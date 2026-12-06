@@ -7,8 +7,10 @@ const readline = require("readline");
 const { assignedKeyOf, readSettings } = require("./ReplacePlaceholderSecrets");
 const {
   INGRESS_PORT_SETTING,
+  PROXY_PROTOCOL_SETTING,
   followIngressPort,
   publishedIngressOf,
+  readsProxyProtocol,
 } = require("./FollowIngressPort");
 const { MARKS, listed } = require("./StartOutput");
 const { rewriteConfig } = require("./WriteConfig");
@@ -290,12 +292,16 @@ const probeUrlFindings = (contents, containers, finding) => {
   const outcome = ingressThere
     ? `${one ? "It reaches" : "They reach"} nothing there, so ${one ? "it shows" : "they show"} Disconnected and ${one ? "runs" : "run"} no monitor.`
     : `Started with these settings, ${one ? "it would reach" : "they would reach"} nothing there.`;
+  // While the ingress takes the PROXY protocol, this server's own requests go to 7848 (#12980).
+  const ingressAt = readsProxyProtocol(settings.get(PROXY_PROTOCOL_SETTING))
+    ? `with ${PROXY_PROTOCOL_SETTING}=true, the ingress takes this server's own requests at ${followed.url} alone`
+    : `${INGRESS_PORT_SETTING} publishes the ingress at ${followed.url}`;
 
   return [
     finding(
       "probe-url-not-ingress",
       ingressThere ? "fix" : "warn",
-      `The bundled ${one ? "probe calls" : "probes call"} OneUptime where the ingress is not (${where} in config.env): ${INGRESS_PORT_SETTING} publishes the ingress at ${followed.url}. ${outcome}`,
+      `The bundled ${one ? "probe calls" : "probes call"} OneUptime where the ingress is not (${where} in config.env): ${ingressAt}. ${outcome}`,
       ingressThere
         ? `Run npm run doctor -- --fix to point ${one ? "it" : "them"} at the ingress, or npm start.`
         : `Run npm start: it publishes the ingress where ${INGRESS_PORT_SETTING} says, and points ${one ? "the probe" : "the probes"} at it.`,

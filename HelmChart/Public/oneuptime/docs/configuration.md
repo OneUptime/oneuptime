@@ -17,6 +17,8 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `exposure`         | How people reach OneUptime: `loadBalancer`, `ingress` (your ingress controller), `gateway` (your Gateway, of Gateway API) or `nodePort`. It turns on the Ingress or the routes, and sets the gateway Service's type and `trustedProxyHops`, unless you set them. Empty: those values decide. See [Exposure and TLS](#exposure-and-tls). | `""` |    |
 | `tls`              | Where TLS ends: `letsEncrypt` (at the chart's gateway, with a certificate for `host` from Let's Encrypt), `external` (at your ingress controller, Gateway, load balancer or CDN) or `none`. It sets `httpProtocol` and `ssl.provision`. Empty: those values decide. See [Exposure and TLS](#exposure-and-tls). | `""` |    |
 | `ssl.provision`    | Auto-provision a Let's Encrypt certificate for the primary host (needs public ports 80 & 443).  | `false`         |    |
+| `ssl.trustedCaBundle.pem`, `.existingConfigMap`, `.existingSecret`, `.key` | Your own certificate authorities, which OneUptime then trusts besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. Set one of the first three. See [Trust your own certificate authority](#trust-your-own-certificate-authority). | `""`, key `ca.crt` |    |
+| `ssl.skipVerification` | `true` turns off the check of every server certificate OneUptime connects to, so anyone on the network can read and change what it sends. Give your certificate authority in `ssl.trustedCaBundle` instead. | `false`         |    |
 | `oneuptimeSecret`  | Value used for `ONEUPTIME_SECRET`, the cluster key OneUptime's own services present to each other. Leave it empty for a generated one, or set a long random string. A value the repository ships (`secret`, a `please-change-this` placeholder) is refused. The bundled global Runner never holds it. | `nil`           |    |
 | `encryptionSecret` | Value used for `ENCRYPTION_SECRET`. Set to a long random string in production.                   | `nil`           |    |
 | `gitops`           | `argocd` when Argo CD installs the chart: a hook Job makes the keys and database passwords in the cluster, and the migrate Job is an Argo CD `Sync` hook. See [Argo CD and `helm template`](#argo-cd-and-helm-template). | `""`            | 🚨 with Argo CD |
@@ -413,16 +415,19 @@ or `nodePort` with `nginx.enabled: false`, which runs no gateway.
 |------------------------------|----------------------------------------------------------------------|----------------|
 | `nginx.ports.http`           | Port the gateway's Service serves OneUptime on. On a port other than 80, put it in `host` as well. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `80` |
 | `nginx.ports.https`          | Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with `ssl.provision`. | `443` |
+| `nginx.ports.otlpGrpc`       | Port the gateway's Service takes OTLP over gRPC on, without TLS; the gateway listens on 4317 in its pod. `null` closes it. See [Send OTLP over gRPC](#send-otlp-over-grpc). | `4317` |
 | `nginx.service.type`         | The gateway's Service type: `LoadBalancer`, `NodePort` or `ClusterIP`. Empty: the type `exposure` names (`loadBalancer`, `nodePort`), or `LoadBalancer`, or `ClusterIP` on a new install with `ingress.enabled` or `gatewayApi.enabled`; an upgrade keeps the type the Service has. See [Use your own ingress controller](#use-your-own-ingress-controller). | `""` |
 | `nginx.service.loadBalancerIP` | Load balancer IP for the nginx service.                            | `nil`          |
 | `nginx.service.externalTrafficPolicy` | `Local` keeps each visitor's own address on the way to the gateway. Empty keeps Kubernetes' default, `Cluster`. See [Visitor addresses](#visitor-addresses). | `""` |
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
 | `nginx.listenOptions`        | Options of the gateway's listening socket, such as `backlog=4096`.  | `""`           |
-| `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true`. `false` turns it off there: OTLP over gRPC to `host` stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
+| `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true`, and on `nginx.ports.otlpGrpc`. `false` turns it off there: OTLP over gRPC to the gateway stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
 | `nginx.statusPageProxyCache.enabled` | The status page micro-cache: the gateway keeps what the app answers about a status page that is open to everyone, answers the next visitors itself, and serves what it kept while the app restarts or fails. See [Status page micro-cache](#status-page-micro-cache). | `true` |
 | `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
 | `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
 | `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
+| `nginx.proxyProtocol.enabled` | The gateway takes only connections that open with the PROXY protocol on its Service's ports, and the visitor's address from it, for a load balancer that ends the connection itself. See [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol). | `false` |
+| `nginx.proxyProtocol.trustedAddresses` | The addresses and CIDR ranges connections reach the gateway from, whose PROXY protocol the gateway takes the visitor's address from. Required with `nginx.proxyProtocol.enabled`. | `[]` |
 | `ingress.enabled`            | An Ingress to the gateway, for an ingress controller you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` for `ingress.className`. `exposure: ingress` turns it on too. See [Use your own ingress controller](#use-your-own-ingress-controller). | `false` |
 | `ingress.className`          | Your controller's IngressClass. With `nginx`, `traefik`, `alb`, `gce` or `gce-internal` the chart sets `trustedProxyHops` and the annotations the controller needs; any other class needs `trustedProxyHops`. Empty: the cluster's default class. | `""` |
 | `ingress.annotations`        | Annotations of the Ingress. They win over the ones the chart adds for its class. | `{}` |
@@ -431,6 +436,8 @@ or `nodePort` with `nginx.enabled: false`, which runs no gateway.
 | `ingress.serviceName`        | The Service the Ingress forwards to. Empty: the gateway, `<release>-nginx`, or the app, `<release>-app`, with `nginx.enabled: false`. A Service of yours needs `trustedProxyHops`. | `""` |
 | `ingress.servicePort`        | That Service's port. Empty: `nginx.ports.http`, or `app.ports.http` with `nginx.enabled: false`. | `nil` |
 | `ingress.extraProxyHops`     | Proxies in front of your controller that add to `X-Forwarded-For`, such as a CDN or WAF: added to the `trustedProxyHops` the chart sets. | `0` |
+| `ingress.otlpGrpc.enabled`   | A second Ingress, `<release>-ingress-otlp-grpc`, for OTLP over gRPC through your controller, to the ingest tier or the app. See [Send OTLP over gRPC](#send-otlp-over-grpc). | `false` |
+| `ingress.otlpGrpc.annotations` | Annotations of that Ingress. They win over the ones the chart adds for `nginx`; it does not take `ingress.annotations`. | `{}` |
 | `gatewayApi.enabled`         | Gateway API routes to the gateway, for a Gateway you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` to `2`. `exposure: gateway` turns them on too. See [Use Gateway API](#use-gateway-api). | `false` |
 | `gatewayApi.parentRefs`      | The Gateway the routes attach to, as a route's `parentRefs`: its `name`, and its `namespace`, `sectionName` or `port` as needed. Required. | `[]` |
 | `gatewayApi.hostnames`       | The names the HTTPRoute answers. Empty: `host` without its port, or every name when `host` is an IP address. | `[]` |
@@ -597,6 +604,58 @@ sees. To switch:
 live Service, so they render as a new install does: there, set
 `nginx.service.type: LoadBalancer` to keep the gateway's address.
 
+## Send OTLP over gRPC
+
+The gateway takes OTLP over gRPC without TLS on port 4317 of its Service
+(`nginx.ports.otlpGrpc`, the OpenTelemetry default). Where people reach the
+gateway's own Service (a `LoadBalancer`, the default without `ingress.enabled`),
+point an exporter at `oneuptime.example.com:4317` with TLS off, and send your
+ingestion key in the `x-oneuptime-token` header:
+
+```yaml
+exporters:
+  otlp:
+    endpoint: oneuptime.example.com:4317
+    tls:
+      insecure: true
+    headers:
+      x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+```
+
+Without TLS, anyone on the network between the exporter and OneUptime can read
+the key and the telemetry. With `ssl.provision: true`, exporters can send over
+TLS to `host` on `nginx.ports.https` instead.
+
+**Through your ingress controller.** `ingress.otlpGrpc.enabled` adds a second
+Ingress, `<release>-ingress-otlp-grpc`, for the OTLP gRPC services alone, on
+the names and with the `tls` of the chart's Ingress. It sends them to the ingest
+tier when it runs, or to the app, as HTTP/2 without TLS. With
+`className: nginx` it carries `nginx.ingress.kubernetes.io/backend-protocol:
+GRPC` for ingress-nginx and `nginx.org/grpc-services` for F5's controller,
+with the gateway's own limits for gRPC: 4 MB requests, 120 seconds to read and
+send. Exporters then send to `oneuptime.example.com:443` over TLS, which
+ingress-nginx needs for HTTP/2:
+
+```yaml
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: oneuptime-tls
+      hosts:
+        - oneuptime.example.com
+  otlpGrpc:
+    enabled: true
+```
+
+For another controller, put what it needs to pass gRPC on to a backend without
+TLS in `ingress.otlpGrpc.annotations`. For a Gateway of Gateway API, see
+`gatewayApi.grpcRoute` in [Use Gateway API](#use-gateway-api).
+
+**Close the port.** `nginx.ports.otlpGrpc: null` takes port 4317 off the
+gateway and its Service; OTLP over HTTP keeps working on `nginx.ports.http`.
+`nginx.http2: false` turns gRPC off on the port too.
+
 ## Use Gateway API
 
 To bring people in through a Gateway you already run (Envoy Gateway, Istio,
@@ -657,12 +716,11 @@ sets one.
 
 **OTLP over gRPC.** OpenTelemetry exporters that send OTLP over gRPC come in by
 a GRPCRoute, `<release>-otlp-grpc`, to the ingest tier when it runs, or to the
-app: the gateway takes gRPC only over HTTPS it serves itself, which a Gateway
-that ends HTTPS does not reach. A Gateway may refuse one of an HTTPRoute and a
-GRPCRoute that share a name on a listener, keeping the older, and that can be
-the HTTPRoute people reach OneUptime through. So the GRPCRoute needs a name of
-its own, pointed at your Gateway (exporters then send to
-`https://otlp.example.com`):
+app, the Services that serve it, around the gateway. A Gateway may refuse one
+of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the
+older, and that can be the HTTPRoute people reach OneUptime through. So the
+GRPCRoute needs a name of its own, pointed at your Gateway (exporters then
+send to `https://otlp.example.com`):
 
 ```yaml
 gatewayApi:
@@ -995,7 +1053,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.customCodeMonitorScriptTimeoutInMs` | Timeout for custom code monitor scripts.                              | `60000` |
 | `probes.<key>.proxy.httpProxyUrl`                 | HTTP proxy URL for HTTP requests made by the probe (optional).        | `nil`   |
 | `probes.<key>.proxy.httpsProxyUrl`                | HTTPS proxy URL for HTTPS requests made by the probe (optional).      | `nil`   |
-| `probes.<key>.proxy.noProxy`                      | Comma-separated hosts that bypass the proxy (optional).               | `nil`   |
+| `probes.<key>.proxy.noProxy`                      | Comma-separated hosts that bypass the proxy (optional). A probe that sets none of these three takes the chart's [outbound proxy](#behind-an-outbound-proxy), when one is set. | `nil`   |
 | `probes.<key>.additionalContainers`              | Additional containers to add to the probe pod.                        | `nil`   |
 | `probes.<key>.resources`                          | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit; see [Resources](#resources). | `nil`   |
 | `probes.<key>.dnsConfig`                          | Per-probe [`dnsConfig`](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config) override. Unset by default — the probe inherits the chart-wide `dnsConfig` (see below). A per-probe value fully replaces the chart-wide default (not merged). | `nil` (inherits chart-wide) |
@@ -1070,7 +1128,7 @@ every boot.
 | `globalRunner.existingSecret.name`     | Read the key from a Secret you manage instead. See [Probe and Runner identity keys](#probe-and-runner-identity-keys). | `nil` |
 | `globalRunner.existingSecret.passwordKey` | Key inside that Secret.                                                  | `nil`   |
 | `globalRunner.resources`               | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 1Gi memory limit; see [Resources](#resources). | `nil`   |
-| `globalRunner.extraEnv`, `globalRunner.extraVolumes`, `globalRunner.extraVolumeMounts` | Extra environment variables and volumes for the global Runner alone, for example `HTTPS_PROXY` when it reaches the internet through a proxy. | `[]` |
+| `globalRunner.extraEnv`, `globalRunner.extraVolumes`, `globalRunner.extraVolumeMounts` | Extra environment variables and volumes for the global Runner alone. It takes `outboundProxy` (see [Behind an outbound proxy](#behind-an-outbound-proxy)); an `HTTPS_PROXY` set here, such as one from a Secret, wins. | `[]` |
 | `globalRunner.keda.enabled`            | Scale the global Runner with KEDA on the AI code-fix tasks waiting for a Runner (`oneuptime_ai_agent_queue_size`, read from its own `/metrics/queue-size`). Needs `keda.enabled` too. | `false` |
 | `globalRunner.keda.minReplicas`, `globalRunner.keda.maxReplicas` | The fewest and the most global Runners KEDA runs.  | `1`, `100` |
 | `globalRunner.keda.queueSizeThreshold` | Waiting tasks per global Runner before KEDA adds one.                       | `5`     |
@@ -1402,10 +1460,18 @@ in-cluster API server, which is trusted through the ServiceAccount CA.
 
 ### Example: trust an internal CA
 
-The case these exist for. OneUptime's services are Node.js, so pointing
-`NODE_EXTRA_CA_CERTS` at a mounted bundle is enough for every outbound TLS call
-— webhooks, SMTP, custom monitors, an internal container registry, an
-OIDC provider with a private issuer.
+`ssl.trustedCaBundle` does this with one value, the global Runner and the
+browsers of synthetic monitors included: see
+[Trust your own certificate authority](#trust-your-own-certificate-authority).
+Before that value, these lists were the way, and an install that uses them
+keeps working: an entry of the same name, or a mount at the same path, wins
+over the one `ssl.trustedCaBundle` adds. They also reach the pods that
+`ssl.trustedCaBundle` leaves out: pgbouncer, test-server and the e2e cron.
+
+OneUptime's services are Node.js, so pointing `NODE_EXTRA_CA_CERTS` at a
+mounted bundle is enough for every outbound TLS call — webhooks, SMTP, custom
+monitors, an internal container registry, an OIDC provider with a private
+issuer.
 
 Put the bundle in a ConfigMap first:
 
@@ -1439,11 +1505,8 @@ steps or AI code fixes need the CA too, set the same three under
 `globalRunner.extraEnv`.
 
 `NODE_EXTRA_CA_CERTS` covers Node.js, which is every outbound call OneUptime's
-own code makes. It does **not** reach the Chromium that probes drive for
-synthetic browser monitors, or the one the e2e cron uses: Chromium reads the OS
-trust store instead. Synthetic monitors against an internally-signed site need
-the certificate baked into the image's `/usr/local/share/ca-certificates` and
-`update-ca-certificates` run at build time.
+own code makes. As they start, the probes also give the file it names to the
+browsers of synthetic monitors. The browser of the e2e cron does not read it.
 
 Confirm what an upgrade would actually change before you run it:
 
@@ -1823,6 +1886,178 @@ for the full picture.
 | `webhooks.privateNetworkAllowlist`        | Comma-separated hosts, wildcards, IPs and CIDRs webhooks may reach regardless of range. Never list `169.254.169.254`.                | `""`    |
 | `outboundConnections.blockPrivateNetwork` | Refuse private ranges for everything that is not a webhook, too (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`). Always on when `billing.enabled` is `true`. With it on, a refused host name, webhooks included, is reported without saying what it resolved to. | `false` |
 
+## Behind an outbound proxy
+
+When the cluster reaches the internet only through a proxy, name it once:
+
+```yaml
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+
+The chart then sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` on every pod
+that runs OneUptime's code: the app, worker, telemetry writer, ingest, nginx,
+home, the migrate Job, the global Runner and the probes. Email and SMS
+providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt
+are reached through the proxy.
+
+OneUptime's own services are always reached directly, whatever `NO_PROXY`
+says. `NO_PROXY` is `noProxy`, then `localhost`, `127.0.0.1`, `::1`, `.svc`
+and `.<global.clusterDomain>` (`.cluster.local` unless you set it). The other
+programs in the pods read it too, such as the browser of a probe's synthetic
+monitors.
+
+| Parameter                  | Description | Default |
+|----------------------------|-------------|---------|
+| `outboundProxy.httpsProxy` | The proxy for `https://` requests, which are nearly all of them. A user name and password go in the URL, percent-encoded: `http://user:p%40ss@proxy.corp.example:3128` for the password `p@ss`. | `""` |
+| `outboundProxy.httpProxy`  | The proxy for `http://` requests. Most proxies take both: set both to the same URL. | `""` |
+| `outboundProxy.noProxy`    | More hosts to reach directly, separated by commas: a name, a suffix such as `.corp.example`, or a range such as `10.0.0.0/8`. Used only with `httpsProxy` or `httpProxy`. | `""` |
+
+- A probe that sets any of `probes.<key>.proxy` keeps its own settings and
+  takes none of these.
+- A variable you set in `extraEnv`, a service's own `extraEnv` or
+  `globalRunner.extraEnv` wins over the one the chart sets. An install that
+  sets the proxy there keeps working as before.
+- Each node's container runtime pulls the images, through a proxy of its own.
+  Set it on the nodes, or mirror the images to a registry the nodes reach
+  (`global.imageRegistry`).
+
+A password in `httpsProxy` is in the pods' specs, which anyone who can read
+the Deployments sees. To keep it in a Secret, set `HTTPS_PROXY` and
+`HTTP_PROXY` from the Secret in `extraEnv` and `globalRunner.extraEnv`. Leave
+`httpsProxy` and `httpProxy` as the proxy's URL without the password, so the
+chart still sets `NO_PROXY`:
+
+```bash
+kubectl create secret generic oneuptime-outbound-proxy \
+  --namespace oneuptime \
+  --from-literal=url='http://user:p%40ss@proxy.corp.example:3128'
+```
+
+```yaml
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+
+extraEnv:
+  - name: HTTPS_PROXY
+    valueFrom:
+      secretKeyRef:
+        name: oneuptime-outbound-proxy
+        key: url
+  - name: HTTP_PROXY
+    valueFrom:
+      secretKeyRef:
+        name: oneuptime-outbound-proxy
+        key: url
+
+globalRunner:
+  extraEnv:
+    - name: HTTPS_PROXY
+      valueFrom:
+        secretKeyRef:
+          name: oneuptime-outbound-proxy
+          key: url
+    - name: HTTP_PROXY
+      valueFrom:
+        secretKeyRef:
+          name: oneuptime-outbound-proxy
+          key: url
+```
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard.
+Its `outboundProxy` names the proxy by host and port, never its user name or
+password, and lists the hosts reached directly whatever `NO_PROXY` says. See
+[Private Network Access](https://oneuptime.com/docs/self-hosted/private-network-access#behind-an-outbound-proxy)
+for which connections use the proxy.
+
+## Trust your own certificate authority
+
+OneUptime trusts the public certificate authorities. A server whose
+certificate your own certificate authority signed is refused until OneUptime
+trusts that authority too: an SMTP relay, an SSO provider, a webhook, a site
+you monitor, or a proxy that inspects TLS. Give the authority's certificate,
+in PEM form, in one of three places:
+
+| Parameter                               | Description | Default |
+|-----------------------------------------|-------------|---------|
+| `ssl.trustedCaBundle.pem`               | The certificates themselves, one after another, each starting with `-----BEGIN CERTIFICATE-----`. The chart keeps them in a ConfigMap of its own, named after what they hold, so a change rolls the pods. | `""` |
+| `ssl.trustedCaBundle.existingConfigMap` | A ConfigMap of yours, in the release's namespace, that holds them under `key`. | `""` |
+| `ssl.trustedCaBundle.existingSecret`    | A Secret of yours, in the release's namespace, that holds them under `key`. | `""` |
+| `ssl.trustedCaBundle.key`               | The key of `existingConfigMap` or `existingSecret` that holds them. | `ca.crt` |
+
+With a ConfigMap of your own:
+
+```bash
+kubectl create configmap corp-ca -n oneuptime --from-file=ca.crt=/path/to/corp-root-ca.pem
+```
+
+```yaml
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+```
+
+Or with the certificates in your values file:
+
+```yaml
+ssl:
+  trustedCaBundle:
+    pem: |
+      -----BEGIN CERTIFICATE-----
+      MIIBwTCCAWegAwIBAgIUFbL3Y06ZSMRxTw9OQYiR/eZwKSowCgYIKoZIzj0EAwIw
+      ...
+      -----END CERTIFICATE-----
+```
+
+Then run `helm upgrade`. The chart mounts the certificates, read-only, in
+every pod that runs OneUptime's code: the app, worker, telemetry writer,
+ingest, nginx, home, the migrate Job, the global Runner and the probes. It
+points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your certificate
+authorities besides the public ones: for email, single sign-on, webhooks, AI
+providers, Let's Encrypt and every monitor. As they start, the probes also
+give them to the browsers of synthetic monitors.
+
+- `helm install` and `helm upgrade` refuse more than one of the three places,
+  a `pem` with no certificate in it, and a `pem` that holds a private key,
+  which every pod would get.
+- Pods read a ConfigMap or Secret of yours as they start. After you change
+  what it holds, restart them (this restarts every Deployment in the
+  namespace):
+
+  ```bash
+  kubectl rollout restart deployment -n oneuptime
+  ```
+
+- A ConfigMap or Secret that is not there leaves OneUptime up, trusting the
+  public certificate authorities only. **OneUptime Health** in the Admin
+  Dashboard then says it could not read the file of certificate authorities
+  it was given.
+- `NODE_EXTRA_CA_CERTS` in `extraEnv`, a service's own `extraEnv` or
+  `globalRunner.extraEnv` wins over the one the chart sets, and so does a
+  volume of the same name or a mount at the same path. An install that
+  trusted its certificate authority through those lists keeps working: see
+  [Example: trust an internal CA](#example-trust-an-internal-ca).
+- `TWILIO_CA_BUNDLE`, when you set it in `extraEnv`, names the only
+  certificate authorities that OneUptime's requests to Twilio trust: not the
+  public ones, and not yours. Leave it unset, and those requests trust both.
+- A probe whose container runs as a user other than root, or with a read-only
+  root file system, cannot give the certificates to its browsers. Its log
+  says so, and its other monitors still trust them.
+
+`ssl.skipVerification: true` turns every certificate check off instead.
+Anyone on the network between OneUptime and a server can then read and change
+what OneUptime sends, passwords and keys included, and `helm install` and
+`helm upgrade` warn about it. Once `ssl.trustedCaBundle` holds your
+certificate authority, set `ssl.skipVerification` to `false`.
+
+**OneUptime Health** warns 30 days before one of your certificate authorities
+expires, and says when one has expired. The Support Bundle lists them in
+`trustedCaCertificates`: the name, issuer, expiry date and fingerprint of each
+one, never the certificates themselves.
+
 ## Update check
 
 Once a day the worker asks GitHub which OneUptime version is the latest
@@ -1984,12 +2219,13 @@ Spreading the gateway's replicas across nodes
 
 **Load balancers that end the connection themselves** - an AWS Classic Load
 Balancer, and the load balancers of DigitalOcean, Hetzner and Linode, among
-others - show the gateway their own address whatever the policy. There, put an
-ingress controller of your own in front that takes the visitor's address from
-the load balancer (most read the PROXY protocol, which these load balancers
-can send), and bring people in through it with the chart's Ingress, which
-makes the gateway's Service internal and sets `trustedProxyHops`: see
-[Use your own ingress controller](#use-your-own-ingress-controller).
+others - show the gateway their own address whatever the policy. Most of them
+can send the PROXY protocol, which names the visitor at the start of each
+connection, and the gateway reads it with `nginx.proxyProtocol.enabled`: see
+[Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol).
+An ingress controller of your own in front works too, through the chart's
+Ingress, which makes the gateway's Service internal and sets
+`trustedProxyHops`: see [Use your own ingress controller](#use-your-own-ingress-controller).
 
 Do not raise `trustedProxyHops` to make up for a shared address: past the
 proxies a visitor really passes through, it reads an entry the visitor writes.
@@ -1997,6 +2233,52 @@ proxies a visitor really passes through, it reads an entry the visitor writes.
 The Admin Dashboard's **OneUptime Health** page says when several people sign
 in from one private network address, which is what a hidden visitor address
 looks like.
+
+### Behind a load balancer that sends the PROXY protocol
+
+`nginx.proxyProtocol.enabled: true` has the gateway take only connections that
+open with the PROXY protocol on its Service's ports (`nginx.ports.http`,
+`nginx.ports.https` and `nginx.ports.otlpGrpc`), and drop any other. Its
+readiness and liveness probes are not affected. For a connection from one of
+`nginx.proxyProtocol.trustedAddresses`, the visitor the load balancer names is
+the visitor OneUptime counts. Turn the PROXY protocol on at the load balancer,
+with your cloud's annotation on the gateway's Service, in the same
+`helm upgrade`:
+
+| Load balancer | `nginx.service.annotations` |
+|---------------|-----------------------------|
+| DigitalOcean | `service.beta.kubernetes.io/do-loadbalancer-enable-proxy-protocol: "true"` |
+| Hetzner Cloud | `load-balancer.hetzner.cloud/uses-proxyprotocol: "true"` |
+| Linode | `service.beta.kubernetes.io/linode-loadbalancer-default-proxy-protocol: v2` |
+| AWS Classic Load Balancer | `service.beta.kubernetes.io/aws-load-balancer-proxy-protocol: "*"` |
+
+```yaml
+nginx:
+  service:
+    annotations:
+      service.beta.kubernetes.io/do-loadbalancer-enable-proxy-protocol: "true"
+  proxyProtocol:
+    enabled: true
+    trustedAddresses:
+      - 10.0.0.0/8
+```
+
+`trustedAddresses` are the addresses connections reach the gateway's pods from:
+under `externalTrafficPolicy: Cluster` your nodes' addresses, so name your
+cluster's private network; under `Local`, the load balancer's own. Let nothing
+but the load balancer reach the gateway's node ports, with your cloud's
+firewall: whoever reaches them can name any address as theirs.
+
+Pods that call OneUptime at the load balancer's address can be sent straight to
+the gateway by Kubernetes, without the load balancer and so without the PROXY
+protocol, and are refused. Give the load balancer a host name and Kubernetes
+sends them through it: DigitalOcean's
+`service.beta.kubernetes.io/do-loadbalancer-hostname`, Hetzner's
+`load-balancer.hetzner.cloud/hostname`.
+
+Keep `trustedProxyHops` as it is: a load balancer that sends the PROXY protocol
+adds no `X-Forwarded-For`. `helm test` asks the gateway over the PROXY protocol
+too.
 
 ## HTTPS
 

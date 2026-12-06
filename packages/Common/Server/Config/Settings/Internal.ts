@@ -2,6 +2,7 @@ import {
   SettingDefinition,
   SettingGroupDefinition,
   SettingOwner,
+  SettingReader,
   SettingType,
 } from "../../../Types/Configuration/Setting";
 
@@ -101,9 +102,36 @@ const InternalSettings: SettingGroupDefinition = {
       owner: SettingOwner.Internal,
     },
     {
+      name: "NGINX_PROXY_PROTOCOL",
+      type: SettingType.Boolean,
+      isExact: true,
+      readBy: [SettingReader.Ingress],
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES",
+      type: SettingType.String,
+      readBy: [SettingReader.Ingress],
+      owner: SettingOwner.Internal,
+    },
+    {
       name: "NODE_ENV",
       type: SettingType.String,
       defaultValue: "production",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "NODE_EXTRA_CA_CERTS",
+      type: SettingType.String,
+      // Names a file of public certificates.
+      isSecret: false,
+      readBy: [
+        SettingReader.App,
+        SettingReader.Probe,
+        SettingReader.Runner,
+        SettingReader.Ingress,
+        SettingReader.Scripts,
+      ],
       owner: SettingOwner.Internal,
     },
     {
@@ -127,6 +155,14 @@ const InternalSettings: SettingGroupDefinition = {
       name: "RUN_DATABASE_MIGRATIONS_ON_BOOT",
       type: SettingType.Boolean,
       defaultValue: "true",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "UPDATE_CHANNEL",
+      type: SettingType.String,
+      description:
+        "The release channel the update check offers releases of (#12895): Docker Compose sets it to APP_TAG, the chart to updateCheck.channel.",
+      helm: "updateCheck.channel",
       owner: SettingOwner.Internal,
     },
   ] as Array<SettingDefinition>,

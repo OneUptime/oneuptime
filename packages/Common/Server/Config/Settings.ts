@@ -14,6 +14,8 @@ import InternalSettings from "./Settings/Internal";
 import MalwareScanningSettings from "./Settings/MalwareScanning";
 import MemoryLimitsSettings from "./Settings/MemoryLimits";
 import NetworkSafetySettings from "./Settings/NetworkSafety";
+import OutboundProxySettings from "./Settings/OutboundProxy";
+import OwnCertificateAuthoritySettings from "./Settings/OwnCertificateAuthority";
 import OwnLogsSettings from "./Settings/OwnLogs";
 import PerformanceSettings from "./Settings/Performance";
 import PlatformSettings from "./Settings/Platform";
@@ -75,6 +77,8 @@ export const SETTING_GROUPS: ReadonlyArray<SettingGroupDefinition> = [
   SecretsSettings,
   PortsSettings,
   ProxySettings,
+  OutboundProxySettings,
+  OwnCertificateAuthoritySettings,
   CustomDomainsSettings,
   VersionSettings,
   BackupsSettings,

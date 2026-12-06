@@ -144,6 +144,54 @@ outboundConnections:
 
 پشت یک پراکسی خروجی، اتصال‌هایی که از راه HTTP برقرار می‌شوند مانند وب‌هوک‌ها از آن می‌گذرند: منابع داده و اتصال‌های رویداد امنیتی که از راه HTTP خوانده می‌شوند، فیدهای اطلاعات تهدید، ارائه‌دهندگان LLM، نشانی‌های توکن OAuth، ورود یکپارچه OIDC، تقویم‌های بیرونی، سرورهای MCP، نسخه‌های پشتیبان، تأیید دامنه سفارشی، گام‌های HTTP رانبوک و درون‌ریزی Grafana OnCall از پراکسی تعیین‌شده در `HTTPS_PROXY`، `HTTP_PROXY` یا `ALL_PROXY` استفاده می‌کنند، چه با نشانی تعیین شده باشد چه با نام میزبان. نام کاربری یا رمز عبوری که نویسه‌ای رزروشده در URL دارد، مانند `@`، `:` یا `%`، با درصد رمزگذاری‌شده نوشته می‌شود، مانند `http://user:p%40ss@proxy.internal:3128` برای رمز عبور `p@ss`، و OneUptime با مقدار رمزگشایی‌شدهٔ آن وارد می‌شود. OneUptime همچنان نخست نشانی را بررسی می‌کند و هرگز تغییر مسیری را دنبال نمی‌کند، اما این پراکسی است که نام را جست‌وجو و اتصال را برقرار می‌کند؛ پس مقصدهای لینک‌محلی را روی خود پراکسی رد کنید، به‌ویژه `169.254.169.254` را. درخواست‌های خود سرور به سرویس‌هایی که با آن‌ها کار می‌کند هم از پراکسی می‌گذرند: ایمیل از راه Amazon SES، Mailgun، Postmark، Resend، SendGrid و Microsoft Graph، پیامک و تماس از راه Twilio، اعلان‌های پوش به اپ موبایل و به مرورگرها، ورود با Google و با Microsoft، جلسه‌های Zoom، Google Meet و Microsoft Teams، Google SecOps، بازارچه‌های ابری و AWS STS برای نقش AWS خود سرور. ربات Microsoft Teams هم از پراکسی می‌گذرد: وقتی کلیدهایی را می‌گیرد که هر پیام Teams را با آن‌ها بررسی می‌کند، وقتی توکن‌هایش را از Microsoft می‌گیرد، و وقتی پاسخ می‌دهد. وقتی پراکسی درخواستی را رد کند، خطا همین را می‌گوید، همراه با پاسخ پراکسی (`407` وقتی نام کاربری و رمز عبور را نپذیرفته باشد)، و هرگز نام پراکسی را نمی‌آورد. میزبانی که در `NO_PROXY` باشد مستقیم وصل می‌شود، و هر جا OneUptime نشانی را بررسی کند، به همان نشانی‌ای که بررسی کرده است: میزبان‌های داخلی خود را آنجا بنویسید، با نام، با پسوندی مانند `.corp.example` یا با محدوده‌ای از نشانی‌ها مانند `10.0.0.0/8`. کلاینت خود Twilio فقط `HTTP_PROXY` را می‌خواند: وقتی تنها پراکسی تعیین‌شده همین باشد، پیامک‌ها و تماس‌ها همچنان از آن می‌گذرند، و سرور یک بار در گزارش خود می‌نویسد که دیگر درخواست‌های HTTPS آن مستقیم می‌روند. سرویس فراداده نمونه EC2 و عامل‌های ECS و EKS Pod Identity، که اعتبارنامه‌های AWS خود سرور را به آن می‌دهند، فقط به همین ماشین پاسخ می‌دهند، پس همیشه مستقیم از آن‌ها پرسیده می‌شود. اتصال‌های پایگاه داده و SMTP و سرورهای Git همیشه مستقیم و بدون پراکسی وصل می‌شوند.
 
+## Behind an outbound proxy
+
+Set the proxy in one place:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+On Docker Compose, the app and the global Runner take them, and so do the worker, the critical worker and the telemetry writer of the scale overlay. The probe takes `GLOBAL_PROBE_1_HTTPS_PROXY_URL` and the settings beside it, and the Docker daemon a proxy of its own: see [Behind an outbound proxy](/docs/installation/docker-compose#behind-an-outbound-proxy). Run `npm start` after you change them. On Kubernetes, the chart sets them on every pod that runs OneUptime's code, the global Runner and the probes included: see [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in the chart's reference.
+
+OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
+
+## Trust your own certificate authority
+
+OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+
+`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+
 ## پراب‌ها و مانیتورها
 
 چهار نوع مانیتور تحت تأثیر قرار می‌گیرند: **API**، **وب‌سایت**، **صفحه وضعیت خارجی** و **کد JavaScript سفارشی**. روی پرابی پیش‌فرض می‌توانند به هدف‌های عمومی HTTP(S) برسند، اما فضای نشانی خصوصی را رد می‌کنند. مانیتورهای API، ‏Website و صفحه وضعیت خارجی نتایج DNS را برای هر اتصال تأیید و سنجاق می‌کنند و هر تغییر مسیری را دوباره تأیید می‌کنند؛ کد JavaScript سفارشی همان سیاست نشانی را در پل محیط ایزوله‌اش اعمال می‌کند.

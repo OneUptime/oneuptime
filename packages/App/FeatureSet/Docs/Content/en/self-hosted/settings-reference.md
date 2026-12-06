@@ -97,15 +97,32 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | --- | --- | --- | --- | --- | --- |
 | `ONEUPTIME_HTTP_PORT` | The port OneUptime answers HTTP on: 80 unless something else uses it. | text |  |  | npm start / helm upgrade |
 | `STATUS_PAGE_HTTPS_PORT` | The port OneUptime answers HTTPS on. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_OTLP_GRPC_PORT` | The port OneUptime's ingress takes OTLP over gRPC on, without TLS: empty closes it. | text |  |  | npm start / helm upgrade |
 
 ## Behind a proxy of your own
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
 | `TRUSTED_PROXY_HOPS` | How many proxies of your own sit in front of OneUptime, so it finds each visitor's real address. | a whole number, 0 or more | `1` |  | npm start / helm upgrade |
+| `INGRESS_PROXY_PROTOCOL` | Whether the ingress takes the PROXY protocol from a load balancer that ends each connection itself, for each visitor's address. | true or false |  |  | npm start / helm upgrade |
+| `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` | The addresses and CIDR ranges the load balancer connects from, comma-separated: the visitor's address is taken from their connections alone. | text |  |  | npm start / helm upgrade |
 | `TRUSTED_GEO_COUNTRY_HEADER` | The header your proxy puts a visitor's country in, for security emails. | text |  | `trustedGeoHeaders.country` | npm start / helm upgrade |
 | `TRUSTED_GEO_REGION_HEADER` | The header your proxy puts a visitor's region in, for security emails. | text |  | `trustedGeoHeaders.region` | npm start / helm upgrade |
 | `TRUSTED_GEO_CITY_HEADER` | The header your proxy puts a visitor's city in, for security emails. | text |  | `trustedGeoHeaders.city` | npm start / helm upgrade |
+
+## An outbound proxy
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `HTTPS_PROXY` | The proxy this server's https:// requests to the internet go through, when it reaches the internet only through one. | a secret |  | `outboundProxy.httpsProxy` | npm start / helm upgrade |
+| `HTTP_PROXY` | The proxy this server's http:// requests to the internet go through. | a secret |  | `outboundProxy.httpProxy` | npm start / helm upgrade |
+| `NO_PROXY` | More hosts to reach directly, not through the outbound proxy, separated by commas: OneUptime's own services always are. | text |  | `outboundProxy.noProxy` | npm start / helm upgrade |
+
+## Your own certificate authority
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `TRUSTED_CA_CERTIFICATES_FILE` | A PEM file of your own certificate authorities' certificates on this server, which OneUptime then trusts besides the public ones. | text |  |  | npm start / helm upgrade |
 
 ## Status pages, dashboards and forms on custom domains
 
@@ -242,6 +259,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |
@@ -386,7 +405,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `HOME_PORT` |  | text | `80` |  | npm start / helm upgrade |
 | `NGINX_LISTEN_ADDRESS` | Where the ingress listens inside its container. | text |  | `nginx.listenAddress` | npm start / helm upgrade |
 | `NGINX_LISTEN_OPTIONS` |  | text |  | `nginx.listenOptions` | npm start / helm upgrade |
-| `NGINX_HTTP2` | HTTP/2 for HOST on the ingress's HTTPS port, which it serves itself only with PROVISION_SSL=true. | on or off |  | `nginx.http2` | npm start / helm upgrade |
+| `NGINX_HTTP2` | HTTP/2 for HOST on the ingress's HTTPS port, which it serves itself only with PROVISION_SSL=true, and on ONEUPTIME_OTLP_GRPC_PORT. | on or off |  | `nginx.http2` | npm start / helm upgrade |
 | `NGINX_WORKER_PROCESSES` |  | text |  |  | npm start / helm upgrade |
 | `NGINX_UPSTREAM_KEEPALIVE` | The ingress's connections to the app. | true or false |  | `nginx.upstreamKeepalive.enabled` | npm start / helm upgrade |
 | `NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS` |  | a whole number |  | `nginx.upstreamKeepalive.connections` | npm start / helm upgrade |
@@ -406,6 +425,14 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT` |  | a whole number |  | `probes.one.monitorFetchLimit` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` | How many network devices this probe polls at once. | a whole number |  | `probes.one.networkDevicePollConcurrency` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SNMP_GET_CHUNK_SIZE` | How many SNMP OIDs this probe asks for in one GET. | a whole number |  | `probes.one.snmpGetChunkSize` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` | What this probe listens for from your network devices. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | a whole number of milliseconds |  | `probes.one.syntheticMonitorScriptTimeoutInMs` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | How many synthetic checks this probe runs at once, and the most memory, in bytes, each check's browser may hold before the probe stops it. | a whole number |  | `probes.one.syntheticMonitorMaxConcurrency` | npm start / helm upgrade |
@@ -424,6 +451,14 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `GLOBAL_PROBE_2_MONITOR_FETCH_LIMIT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY` | How many network devices this probe polls at once. | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SNMP_GET_CHUNK_SIZE` | How many SNMP OIDs this probe asks for in one GET. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYSLOG_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NETFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_IPFIX_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | As probe-1's. | text |  |  | npm start / helm upgrade |
@@ -1029,19 +1064,15 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `HELM_RELEASE_NAME` |  | text |  |  | npm start / helm upgrade |
 | `HOME` |  | text |  |  | npm start / helm upgrade |
 | `HOSTNAME` |  | text |  |  | npm start / helm upgrade |
-| `HTTPS_PROXY` |  | text |  |  | npm start / helm upgrade |
-| `HTTP_PROXY` |  | text |  |  | npm start / helm upgrade |
 | `JEST_WORKER_ID` |  | text |  |  | npm start / helm upgrade |
 | `K8S_CLUSTER_NAME` |  | text |  |  | npm start / helm upgrade |
 | `K8S_DEPLOYMENT_NAME` |  | text |  |  | npm start / helm upgrade |
 | `KUBERNETES_SERVICE_HOST` |  | text |  |  | npm start / helm upgrade |
 | `KUBERNETES_SERVICE_PORT` |  | text |  |  | npm start / helm upgrade |
 | `LD_LIBRARY_PATH` |  | text |  |  | npm start / helm upgrade |
-| `NODE_EXTRA_CA_CERTS` |  | a secret |  |  | npm start / helm upgrade |
 | `NODE_NAME` |  | text |  |  | npm start / helm upgrade |
 | `NODE_OPTIONS` |  | text |  |  | npm start / helm upgrade |
 | `NODE_TLS_REJECT_UNAUTHORIZED` |  | text |  |  | npm start / helm upgrade |
-| `NO_PROXY` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_EDITION` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_EE_DIR` |  | text |  |  | npm start / helm upgrade |
 | `OTEL_EXPORTER_OTLP_HEADERS` |  | a secret |  |  | npm start / helm upgrade |
@@ -1083,11 +1114,15 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME` |  | text |  |  | npm start / helm upgrade |
 | `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` | How long a service has to finish its work as it stops, in milliseconds. OneUptime sets it for each service, inside the time Docker Compose or Kubernetes gives it before stopping it. | text |  |  | npm start / helm upgrade |
 | `INSTALLED_WITH` | How this server was installed, for the guides it links to: the compose files and the Helm chart each set it. | text |  |  | npm start / helm upgrade |
+| `NGINX_PROXY_PROTOCOL` |  | true or false |  |  | npm start / helm upgrade |
+| `NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES` |  | text |  |  | npm start / helm upgrade |
 | `NODE_ENV` |  | text | `production` |  | npm start / helm upgrade |
+| `NODE_EXTRA_CA_CERTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
 | `RUN_DATABASE_MIGRATIONS_ON_BOOT` |  | true or false | `true` |  | npm start / helm upgrade |
+| `UPDATE_CHANNEL` | The release channel the update check offers releases of (#12895): Docker Compose sets it to APP_TAG, the chart to updateCheck.channel. | text |  | `updateCheck.channel` | npm start / helm upgrade |
 
 ## Families of names
 

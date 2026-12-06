@@ -17,7 +17,17 @@ const {
   readSettings,
   replacePlaceholderSecrets,
 } = require("./ReplacePlaceholderSecrets");
-const { ingressRequestOf } = require("./FollowIngressPort");
+const {
+  PROXY_PROTOCOL_SETTING,
+  ingressRequestOf,
+  readsProxyProtocol,
+} = require("./FollowIngressPort");
+const { proxyProtocolFindings } = require("./ProxyProtocolCheck");
+const {
+  askOtlpGrpc: defaultAskOtlpGrpc,
+  otlpGrpcFindings,
+  otlpGrpcTargetOf,
+} = require("./OtlpGrpcCheck");
 const {
   SHIPPED_CNAME_PLACEHOLDER,
   pointCnameRecordsAtHost,
@@ -69,6 +79,7 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { probeReceiverPortHint } = require("./ProbeReceiverPorts");
 const { diskAt } = require("./DataDisk");
 const {
   datastoreWaitFindingOf,
@@ -88,6 +99,10 @@ const {
   readSettingRegistry,
   settingValueFindings,
 } = require("./SettingValues");
+const {
+  tlsSettingInConfigFindings,
+  trustedCaFileFindings,
+} = require("./TrustedCaCertificates");
 const {
   makePrivate,
   sharedFindingOf,
@@ -414,9 +429,6 @@ const fromPreflight = (list) => {
   });
 };
 
-const PROBE_PASSIVE_PORT_PATTERN =
-  /EADDRINUSE[^\n]*\b(5140|2055|4739|6343)\b|\b(5140|2055|4739|6343)\b[^\n]*EADDRINUSE/i;
-
 // What node prints as it stops when its heap is full.
 const HEAP_OUT_OF_MEMORY_PATTERN =
   /JavaScript heap out of memory|Reached heap limit|Ineffective mark-compacts near heap limit/i;
@@ -703,14 +715,17 @@ const sslConfigFindings = (settings) => {
 
 /*
  * Pure: config.env's settings in, what to say about them out. Preflight's
- * checks of HOST, HTTP_PROTOCOL and PROVISION_SSL and of the ingress's
- * ports, every generated secret that still holds config.example.env's
- * placeholder, Let's Encrypt account/contact configuration, and HTTP/2
- * turned off for HOST.
+ * checks of HOST, HTTP_PROTOCOL and PROVISION_SSL, of the ingress's ports
+ * and of the PROXY protocol (ProxyProtocolCheck.js), every generated secret
+ * that still holds config.example.env's placeholder, Let's Encrypt
+ * account/contact configuration, and HTTP/2 turned off for HOST.
  */
 const configFindings = (settings, interfaces) => {
   const findings = fromPreflight(
-    pickedPortFindings(settings).concat(hostFindings(settings, interfaces)),
+    pickedPortFindings(settings).concat(
+      hostFindings(settings, interfaces),
+      proxyProtocolFindings(settings),
+    ),
   ).concat(sslConfigFindings(settings));
 
   // One OneUptime reads from a file instead (NAME_FILE) is the file's, whatever config.env holds.
@@ -937,7 +952,9 @@ const isLoopbackHostname = (hostname) => {
  * Pure: Day 2 operational footguns in config.env:
  *   - inverted Probe classic-monitor batching (#11924: high workers + tiny
  *     fetch limit thrashes poll round-trips);
- *   - NODE_TLS_REJECT_UNAUTHORIZED=0 disabling TLS verification globally;
+ *   - NODE_TLS_REJECT_UNAUTHORIZED=0 and NODE_EXTRA_CA_CERTS, which reach
+ *     no container from config.env (#12974): TRUSTED_CA_CERTIFICATES_FILE
+ *     trusts a certificate authority of your own (TrustedCaCertificates.js);
  *   - HTTP_PROTOCOL=https paired with localhost / loopback HOST (Secure cookie
  *     and HSTS sign-in loop trap);
  *   - non-integer numeric timeouts / pool limits (e.g. "30s" instead of 30000).
@@ -979,17 +996,14 @@ const day2ConfigFindings = (settings) => {
     }
   }
 
-  // 2. Global TLS verification bypass.
-  if (
-    String(settings.get("NODE_TLS_REJECT_UNAUTHORIZED") || "").trim() === "0"
-  ) {
+  /*
+   * 2. TLS settings config.env passes to no container (#12974): each with
+   * its id (#12821), NODE_TLS_REJECT_UNAUTHORIZED=0 the server's for TLS
+   * verification turned off, "insecure-tls-bypass".
+   */
+  for (const entry of tlsSettingInConfigFindings(settings)) {
     findings.push(
-      finding(
-        "insecure-tls-bypass",
-        "warn",
-        `NODE_TLS_REJECT_UNAUTHORIZED=0 in ${CONFIG_FILE} disables TLS certificate verification globally for every outbound HTTPS request (webhooks, OIDC/SSO, email, cloud APIs, and monitors).`,
-        `Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from ${CONFIG_FILE}. To trust a private or corporate CA, set NODE_EXTRA_CA_CERTS=/path/to/ca.pem instead, then run npm start.`,
-      ),
+      finding(identityOf(entry), entry.level, entry.message, entry.fix),
     );
   }
 
@@ -1260,15 +1274,9 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       container.OOMKilled === true ||
       String(container.OOMKilled || "").toLowerCase() === "true";
 
+    // A port of the probe's receivers another program holds (#12979).
     const probePortHint = (serviceLogs) => {
-      if (
-        service.indexOf("probe") !== 0 ||
-        !PROBE_PASSIVE_PORT_PATTERN.test(serviceLogs.join("\n"))
-      ) {
-        return "";
-      }
-
-      return " Another process on the host already holds probe-1's passive listener port (5140 for Syslog, or 2055/4739/6343 for NetFlow/IPFIX/sFlow): set PROBE_SYSLOG_RECEIVER_ENABLED=false and/or PROBE_NETFLOW_RECEIVER_ENABLED=false in config.env and run npm start.";
+      return probeReceiverPortHint(service, serviceLogs, settings);
     };
 
     /*
@@ -2597,11 +2605,19 @@ const succeeded = (result) => {
  * no key of its own. given: run's options, for given.request. npm run
  * finish-setup asks with it too (FinishSetup.js, #12847), so the key is
  * presented in this one place on a Docker Compose host, which
- * ClusterKeyGuard holds.
+ * ClusterKeyGuard holds. While the ingress takes the PROXY protocol
+ * (#12980), at 127.0.0.1:7848, where it takes this server's own requests
+ * without it, as READY_PATH is asked.
  */
 const askTheServer = (given, settings, ready) => {
   const request = given.request || defaultRequest;
-  const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
+  const proxyProtocol = readsProxyProtocol(
+    settings.get(PROXY_PROTOCOL_SETTING),
+  );
+  const ingress = ingressRequestOf(
+    settings.get("ONEUPTIME_HTTP_PORT"),
+    proxyProtocol,
+  );
   const ingressUrl = ingress ? ingress.url : "http://localhost";
   const ingressHost = ingress ? ingress.host : "localhost";
   const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
@@ -2624,11 +2640,12 @@ const askTheServer = (given, settings, ready) => {
  * input), streamCommand(command, args, options, onLine) for the logs
  * (runCommand's output, a line at a time, when not given),
  * request(url, { method, headers }), certificate(hostname, port),
- * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
- * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
- * for --fix: ask(question) (resolves the answer, or null when no one can
- * answer), fileSystem (config.env's writes), host (this machine, as
- * Preflight.js's dockerBootFindings takes it).
+ * askOtlpGrpc(target, { proxyProtocol }) (OtlpGrpcCheck.js's), interfaces,
+ * now, backupSchedule (BackupSchedule.js's scheduleBackups' signature),
+ * offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and for --fix:
+ * ask(question) (resolves the answer, or null when no one can answer),
+ * fileSystem (config.env's writes), host (this machine, as Preflight.js's
+ * dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2647,6 +2664,7 @@ const run = async (options) => {
   const log = asJson || quiet ? () => {} : say;
   const request = given.request || defaultRequest;
   const certificate = given.certificate || defaultCertificate;
+  const askOtlpGrpc = given.askOtlpGrpc || defaultAskOtlpGrpc;
   const now = given.now || new Date();
   const interfaces =
     given.interfaces === undefined ? os.networkInterfaces() : given.interfaces;
@@ -2886,6 +2904,18 @@ const run = async (options) => {
   };
 
   add(configFindings(settings, interfaces));
+
+  // The file of your own certificate authorities, as npm start checks it (#12974).
+  add(
+    trustedCaFileFindings({ settings: settings, cwd: cwd }).map((entry) => {
+      return finding(
+        identityOf(entry),
+        FROM_PREFLIGHT_LEVEL[entry.level] || "warn",
+        entry.message,
+        entry.fix,
+      );
+    }),
+  );
 
   // A config.env other users of this server can read (ConfigFileAccess.js).
   const shared = sharedFindingOf(configPath);
@@ -3162,13 +3192,39 @@ const run = async (options) => {
    * OneUptime at the ingress, then what the server says of itself: asked
    * where ONEUPTIME_HTTP_PORT publishes the ingress, under localhost, the
    * name it serves OneUptime under whatever address it listens on (#10024).
+   * While the ingress takes the PROXY protocol (#12980), at 127.0.0.1:7848,
+   * where it takes this server's own requests without it.
    */
-  const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
+  const proxyProtocol = readsProxyProtocol(
+    settings.get(PROXY_PROTOCOL_SETTING),
+  );
+  const ingress = ingressRequestOf(
+    settings.get("ONEUPTIME_HTTP_PORT"),
+    proxyProtocol,
+  );
   const ingressUrl = ingress ? ingress.url : "http://localhost";
   const ready = await request(`${ingressUrl}${READY_PATH}`, {
     headers: { Host: ingress ? ingress.host : "localhost" },
   });
   add(ingressFindings(ingressUrl, ready));
+
+  /*
+   * OTLP over gRPC without TLS, where ONEUPTIME_OTLP_GRPC_PORT publishes it
+   * (#12977), asked as an exporter with TLS off asks it, once the ingress
+   * answers: until then, the line above says what is wrong. While the
+   * ingress takes the PROXY protocol, the connection opens with it, as a
+   * load balancer's does (#12980).
+   */
+  const otlpGrpcTarget = otlpGrpcTargetOf(settings);
+
+  if (otlpGrpcTarget && ready && ready.status === 200) {
+    add(
+      otlpGrpcFindings(
+        settings,
+        await askOtlpGrpc(otlpGrpcTarget, { proxyProtocol: proxyProtocol }),
+      ),
+    );
+  }
 
   /*
    * No address is built from a HOST the configuration check above stops on

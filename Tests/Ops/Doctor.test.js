@@ -606,6 +606,13 @@ const runDoctor = async (options) => {
           },
       fileSystem: given.fileSystem,
       request: network.request,
+      // The ingest's answer to a call without a key, unless the test gives
+      // its own: no test calls this machine's own port 4317 (#12977).
+      askOtlpGrpc:
+        given.askOtlpGrpc ||
+        (() => {
+          return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+        }),
       certificate: (hostname, port) => {
         certificates.push(`${hostname}:${port}`);
 
@@ -6211,7 +6218,8 @@ describe("the Docker Compose guide", () => {
         "```bash\nnpm run doctor -- --logs --reference 1a2b3c4d\n```",
       );
       expect(check).toContain("`--since 6h`");
-      expect(check).toContain("from inside each database's container");
+      // The free disk paragraph, by its command: its words are each language's own.
+      expect(check).toContain("`npm run cleanup`");
       expect(check).toContain("npm run doctor -- --fix --yes");
       expect(check).toContain("`config.env.bak-<date>-<time>`");
       expect(check).toContain("`1`");
@@ -6226,8 +6234,12 @@ describe("the Docker Compose guide", () => {
           .slice(page.indexOf(`\n${headings[troubleshootingAt]}\n`))
           .split("\n")[3],
       ).toContain("`npm run doctor`");
-      // npm start runs it when a start fails, and "Maximum retries reached" names it first (#12806).
-      expect(check).toContain("`npm start` runs the doctor before it stops");
+      /*
+       * npm start runs it when a start fails, and "Maximum retries reached"
+       * names it first (#12806): the paragraph by its commands, `npm start`
+       * then `npm run update`, as its words are each language's own.
+       */
+      expect(check).toMatch(/`npm start`[^\n]*`npm run update`/);
       const retries = retriesEntryOf(page);
       const doctor = retries.indexOf("```bash\nnpm run doctor\n```");
 
@@ -6644,6 +6656,27 @@ describe("npm run doctor -- --fix: a copy of config.env, whole writes, and fixes
       expect(result.files["config.env"]).toBe(MOVED);
     });
 
+    // While the ingress takes the PROXY protocol, at 7848 (#12980).
+    test("a probe calling where the ingress takes only the PROXY protocol is pointed at 7848", async () => {
+      const config = healthyConfig([
+        "INGRESS_PROXY_PROTOCOL=true",
+        "INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8",
+        "GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost",
+      ]);
+      const result = await runDoctor({
+        argv: ["--fix", "--yes"],
+        config: config,
+        docker: { containers: ingressOn(80) },
+      });
+
+      expect(result.output).toContain(
+        "  ✗ The bundled probe calls OneUptime where the ingress is not (GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost in config.env): with INGRESS_PROXY_PROTOCOL=true, the ingress takes this server's own requests at http://localhost:7848 alone. It reaches nothing there, so it shows Disconnected and runs no monitor.",
+      );
+      expect(
+        lineOf(result.files["config.env"], "GLOBAL_PROBE_1_ONEUPTIME_URL"),
+      ).toBe("GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost:7848");
+    });
+
     test("a probe npm start pointed at the ingress says nothing", async () => {
       const result = await runDoctor({
         config: healthyConfig([
@@ -6788,9 +6821,17 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       },
     );
 
+    /*
+     * probe-1's own settings in config.env, which docker-compose.base.yml
+     * hands it: PROBE_SYSLOG_RECEIVER_ENABLED there would change nothing
+     * (#12979, ProbeReceiverPorts.test.js).
+     */
     expect(collision[0].level).toBe("fix");
-    expect(collision[0].fix).toContain("PROBE_SYSLOG_RECEIVER_ENABLED=false");
-    expect(collision[0].fix).toContain("PROBE_NETFLOW_RECEIVER_ENABLED=false");
+    expect(collision[0].fix).toContain(
+      "GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED=false",
+    );
+    expect(collision[0].fix).toContain("GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT");
+    expect(collision[0].fix).not.toMatch(/(?<!GLOBAL_)PROBE_SYSLOG_RECEIVER/);
   });
 
   /*
@@ -7185,19 +7226,49 @@ describe("day2ConfigFindings", () => {
     ).toEqual([]);
   });
 
-  test("warns when NODE_TLS_REJECT_UNAUTHORIZED=0 disables global TLS verification", () => {
+  /*
+   * Docker Compose passes neither to a container, and the doctor's old fix
+   * sent people to NODE_EXTRA_CA_CERTS in config.env, which did nothing
+   * either (#12974).
+   */
+  test("NODE_TLS_REJECT_UNAUTHORIZED=0 in config.env: says it has no effect there, and names TRUSTED_CA_CERTIFICATES_FILE", () => {
     const findings = day2ConfigFindings(
       settingsOf(["NODE_TLS_REJECT_UNAUTHORIZED=0"]),
     );
 
     expect(findings.length).toBe(1);
+    // The id it had before, the server's for TLS verification turned off (#12821).
+    expect(findings[0].id).toBe("insecure-tls-bypass");
     expect(findings[0].level).toBe("warn");
-    expect(findings[0].message).toContain("NODE_TLS_REJECT_UNAUTHORIZED=0");
-    expect(findings[0].fix).toContain("NODE_EXTRA_CA_CERTS");
+    expect(findings[0].message).toContain(
+      "NODE_TLS_REJECT_UNAUTHORIZED=0 in config.env has no effect",
+    );
+    expect(findings[0].fix).toContain("TRUSTED_CA_CERTIFICATES_FILE");
+    expect(findings[0].fix).not.toContain("NODE_EXTRA_CA_CERTS");
 
     expect(
       day2ConfigFindings(settingsOf(["NODE_TLS_REJECT_UNAUTHORIZED=1"])),
     ).toEqual([]);
+  });
+
+  test("NODE_EXTRA_CA_CERTS in config.env: says it has no effect there, and to rename it TRUSTED_CA_CERTIFICATES_FILE", () => {
+    const findings = day2ConfigFindings(
+      settingsOf(["NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem"]),
+    );
+
+    expect(findings.length).toBe(1);
+    expect(findings[0].id).toBe("node-extra-ca-certs-in-config");
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].message).toContain(
+      "NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem in config.env has no effect",
+    );
+    expect(findings[0].fix).toContain(
+      "Rename NODE_EXTRA_CA_CERTS to TRUSTED_CA_CERTIFICATES_FILE in config.env",
+    );
+
+    expect(day2ConfigFindings(settingsOf(["NODE_EXTRA_CA_CERTS="]))).toEqual(
+      [],
+    );
   });
 
   test.each([
@@ -7903,6 +7974,170 @@ describe("a name in config.env that reaches no part of OneUptime (#12878)", () =
 });
 
 /*
+ * OTLP over gRPC without TLS, on the port ONEUPTIME_OTLP_GRPC_PORT publishes
+ * (#12977): asked once the ingress answers, as an exporter with TLS off
+ * asks it (OtlpGrpcCheck.test.js has the call itself).
+ */
+describe("OTLP over gRPC", () => {
+  const asking = (answer) => {
+    const asked = [];
+
+    return {
+      asked: asked,
+      askOtlpGrpc: (target) => {
+        asked.push(`${target.address}:${target.port}`);
+        return Promise.resolve(answer);
+      },
+    };
+  };
+
+  test("the port config.env publishes is asked, and an answer with a grpc-status is ok", async () => {
+    const grpc = asking({ httpStatus: 200, grpcStatus: "16" });
+    const result = await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+      argv: ["--all"],
+    });
+
+    expect(grpc.asked).toEqual(["127.0.0.1:4317"]);
+    expect(result.output).toContain(
+      "OneUptime takes OTLP over gRPC without TLS at 127.0.0.1:4317 (ONEUPTIME_OTLP_GRPC_PORT): its telemetry ingest answered a call there with grpc-status 16 UNAUTHENTICATED.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("nothing answering there is a warning, with the fix", async () => {
+    const grpc = asking({ error: "ECONNREFUSED" });
+    const result = await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+    });
+
+    expect(result.output).toContain(
+      "Nothing answers OTLP over gRPC at 127.0.0.1:4317, which ONEUPTIME_OTLP_GRPC_PORT publishes (ECONNREFUSED)",
+    );
+    expect(result.output).toContain(
+      "To close the port instead, leave ONEUPTIME_OTLP_GRPC_PORT empty in config.env.",
+    );
+  });
+
+  test("a closed port, and a config.env from before the setting, are not asked", async () => {
+    for (const config of [
+      healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT="]),
+      healthyConfig(),
+    ]) {
+      const grpc = asking({ error: "ECONNREFUSED" });
+      const result = await runDoctor({
+        config: config,
+        askOtlpGrpc: grpc.askOtlpGrpc,
+        argv: ["--all"],
+      });
+
+      expect(grpc.asked).toEqual([]);
+      expect(result.output).not.toContain("OTLP over gRPC");
+    }
+  });
+
+  test("nor is it asked while the ingress does not answer: that is said first", async () => {
+    const grpc = asking({ error: "ECONNREFUSED" });
+
+    await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+      network: { ready: { error: "ECONNREFUSED" } },
+    });
+
+    expect(grpc.asked).toEqual([]);
+  });
+});
+
+/*
+ * The PROXY protocol from a load balancer in front (#12980): the ingress
+ * drops a connection that does not open with it where config.env publishes
+ * it, so the doctor asks it at 127.0.0.1:7848, where it takes this server's
+ * own requests without it, and opens its OTLP over gRPC call with it.
+ */
+describe("the PROXY protocol", () => {
+  const PROXY_PROTOCOL_ON = [
+    "INGRESS_PROXY_PROTOCOL=true",
+    "INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8",
+  ];
+  const ingressRequestsOf = (result) => {
+    return result.network.requests.filter((entry) => {
+      return entry.url.endsWith(READY_PATH) || entry.url.endsWith(DOCTOR_PATH);
+    });
+  };
+  const askingWith = () => {
+    const asked = [];
+
+    return {
+      asked: asked,
+      askOtlpGrpc: (target, options) => {
+        asked.push(options);
+        return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+      },
+    };
+  };
+
+  test("while it is on, the ingress is asked at 127.0.0.1:7848, under localhost:7848", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(PROXY_PROTOCOL_ON),
+      argv: ["--all"],
+    });
+    const asked = ingressRequestsOf(result);
+
+    expect(asked.length).toBeGreaterThan(0);
+    for (const entry of asked) {
+      expect(entry.url.startsWith("http://127.0.0.1:7848/")).toBe(true);
+      expect(entry.headers.Host).toBe("localhost:7848");
+    }
+    expect(result.output).toContain(
+      "OneUptime answers at http://127.0.0.1:7848.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("while it is on, the OTLP over gRPC call opens with it; off, it does not", async () => {
+    const on = askingWith();
+
+    await runDoctor({
+      config: healthyConfig(
+        PROXY_PROTOCOL_ON.concat(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      ),
+      askOtlpGrpc: on.askOtlpGrpc,
+    });
+    expect(on.asked).toEqual([{ proxyProtocol: true }]);
+
+    for (const value of ["", "false", "TRUE"]) {
+      const off = askingWith();
+      const result = await runDoctor({
+        config: healthyConfig([
+          `INGRESS_PROXY_PROTOCOL=${value}`,
+          "ONEUPTIME_OTLP_GRPC_PORT=4317",
+        ]),
+        askOtlpGrpc: off.askOtlpGrpc,
+      });
+
+      expect(off.asked).toEqual([{ proxyProtocol: false }]);
+      for (const entry of ingressRequestsOf(result)) {
+        expect(entry.url.startsWith("http://localhost/")).toBe(true);
+      }
+    }
+  });
+
+  test("on without an address to trust is something to fix, as npm start stops on it", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["INGRESS_PROXY_PROTOCOL=true"]),
+    });
+
+    expect(result.output).toContain(
+      "INGRESS_PROXY_PROTOCOL=true in config.env, but INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address to take visitors' addresses from",
+    );
+    expect(result.code).toBe(1);
+  });
+});
+
+/*
  * --json and --quiet (#12821): the run as one JSON document, of the shape
  * Scripts/Install/DoctorReport.schema.json gives, each finding with its
  * stable id and the server's with their own; or, with --quiet, nothing on
@@ -8227,5 +8462,48 @@ describe("npm run doctor -- --json and --quiet (#12821)", () => {
     expect(Array.from(seen)).toEqual(
       expect.arrayContaining(["docker-boot-disabled", "docker-boot-unknown"]),
     );
+  });
+
+  /*
+   * Your own certificate authority's (#12974), OTLP over gRPC's (#12977) and
+   * the PROXY protocol's (#12980), merged in with the ids: each has its own.
+   */
+  test("the findings of your own certificate authority, OTLP over gRPC and the PROXY protocol have their ids", async () => {
+    const runs = [
+      {
+        options: {
+          config: healthyConfig([
+            "TRUSTED_CA_CERTIFICATES_FILE=certs/missing.pem",
+            "NODE_TLS_REJECT_UNAUTHORIZED=0",
+            "NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem",
+          ]),
+        },
+        ids: [
+          "trusted-ca-file-missing",
+          "insecure-tls-bypass",
+          "node-extra-ca-certs-in-config",
+        ],
+      },
+      {
+        options: {
+          config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+          askOtlpGrpc: () => {
+            return Promise.resolve({ error: "ECONNREFUSED" });
+          },
+        },
+        ids: ["otlp-grpc-unreachable"],
+      },
+      {
+        options: { config: healthyConfig(["INGRESS_PROXY_PROTOCOL=true"]) },
+        ids: ["proxy-protocol-trusted-addresses-empty"],
+      },
+    ];
+
+    for (const run of runs) {
+      const { report } = await reportOfRun(run.options);
+
+      expect(idsOf(report)).not.toContain("unidentified");
+      expect(idsOf(report)).toEqual(expect.arrayContaining(run.ids));
+    }
   });
 });

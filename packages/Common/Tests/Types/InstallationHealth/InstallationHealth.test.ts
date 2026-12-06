@@ -4179,7 +4179,20 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         InstallationHealthFindingId.InvalidEnvironmentConfig,
       ]);
       expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
-      expect(findings[0]!.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
+      /*
+       * The setting that trusts a certificate authority on each install,
+       * never NODE_EXTRA_CA_CERTS, which config.env does not pass (#12974).
+       */
+      expect(findings[0]!.fixSentence).toContain(
+        "TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes",
+      );
+      /*
+       * Its section of the OneUptime Health page (#12794), which names that
+       * setting too and links the whole guide (#12974).
+       */
+      expect(findings[0]!.guidePath).toBe(
+        ONEUPTIME_HEALTH_GUIDES.tlsCertificateVerification,
+      );
       expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
       /*
        * On a running install, a new value alone makes every stored
@@ -4198,6 +4211,60 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
             runtimeConfig: {
               isEncryptionSecretShipped: true,
               isDevelopment: true,
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    // #12974: your own certificate authorities, read from the runtime config.
+    test("the TLS bypass and your own certificate authority that expired, each with the setting for its install", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            installKind: ServerInstallKind.Kubernetes,
+            runtimeConfig: {
+              isTlsVerifyDisabled: true,
+              trustedCaCertificates: {
+                certificates: [
+                  {
+                    subject: "CN=Example Corp Root CA",
+                    expiresAt: "2026-12-01T00:00:00.000Z",
+                    daysUntilExpiry: -3,
+                    fingerprint: "AB:CD:EF:01:23:45:67:89:AB",
+                  },
+                ],
+                problem: null,
+              },
+            },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.InsecureTlsBypass,
+        `${InstallationHealthFindingId.TrustedCaCertificateExpiry}-abcdef0123456789`,
+      ]);
+      expect(findings[0]!.fixSentence).toBe(
+        "Set ssl.skipVerification to false and remove any NODE_TLS_REJECT_UNAUTHORIZED from extraEnv. To trust your own certificate authority, give it in ssl.trustedCaBundle, then run helm upgrade.",
+      );
+      expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[1]!.fixSentence).toContain("ssl.trustedCaBundle");
+
+      // Certificates with more than 30 days left say nothing.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              trustedCaCertificates: {
+                certificates: [
+                  {
+                    subject: "CN=Example Corp Root CA",
+                    expiresAt: "2030-01-01T00:00:00.000Z",
+                    daysUntilExpiry: 1_100,
+                    fingerprint: "AB:CD",
+                  },
+                ],
+              },
             },
           }),
         ),
@@ -4968,7 +5035,14 @@ describe("the runtime checks, in every process (#12772)", () => {
     expect(finding.sentence).toBe(
       "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections of these processes: worker (oneuptime-worker-1).",
     );
-    expect(finding.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
+    /*
+     * The setting that trusts a certificate authority on each install,
+     * never NODE_EXTRA_CA_CERTS, which config.env does not pass (#12974).
+     */
+    expect(finding.fixSentence).toContain(
+      "TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes",
+    );
+    expect(finding.fixSentence).not.toContain("NODE_EXTRA_CA_CERTS");
   });
 
   test("an invalid whole number set only in the worker's settings is in the Environment configuration finding, naming the worker role", () => {
