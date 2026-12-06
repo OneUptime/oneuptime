@@ -26,8 +26,10 @@
 #   ONEUPTIME_PROXY_ON_THIS_SERVER=true|false     with the proxy mode: true
 #                                                 moves OneUptime to
 #                                                 127.0.0.1:8080 and
-#                                                 127.0.0.1:8443, leaving ports
-#                                                 80 and 443 to the proxy;
+#                                                 127.0.0.1:8443, and OTLP
+#                                                 over gRPC to 127.0.0.1:4317,
+#                                                 leaving ports 80 and 443 to
+#                                                 the proxy;
 #                                                 false keeps them for a proxy
 #                                                 on another machine
 #   ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com  contact email for Let's Encrypt
@@ -744,7 +746,9 @@ configure_signups() {
 # Your own reverse proxy in front of OneUptime (#12844), as the Docker
 # Compose guide sets it up. A proxy on this server needs ports 80 and 443
 # itself, so OneUptime moves to 127.0.0.1:8080 and 127.0.0.1:8443, where only
-# this server reaches it, and npm start points the bundled probes there. A
+# this server reaches it, and npm start points the bundled probes there.
+# OTLP over gRPC moves to 127.0.0.1:4317 with them (#12977), so every way in
+# passes the proxy, which the guide shows passing gRPC on. A
 # proxy on another machine reaches OneUptime on ports 80 and 443, which have
 # to be closed to everyone else: with TRUSTED_PROXY_HOPS=2, anyone who reaches
 # OneUptime around the proxy chooses the address OneUptime counts them by.
@@ -756,12 +760,12 @@ configure_reverse_proxy() {
     local on_this_server="${ONEUPTIME_PROXY_ON_THIS_SERVER:-}"
     local guide="${DOCS_URL}#use-your-own-reverse-proxy"
     local around="anyone who reaches OneUptime around the proxy can choose the address OneUptime counts them by"
-    local both_ways="With the proxy on this server, set ONEUPTIME_HTTP_PORT=127.0.0.1:8080 and STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 in config.env, then run npm start. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your cloud provider's firewall: ${around}. See ${guide}"
+    local both_ways="With the proxy on this server, set ONEUPTIME_HTTP_PORT=127.0.0.1:8080, STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 and ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in config.env, then run npm start. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your cloud provider's firewall: ${around}. See ${guide}"
 
     if [ -z "$on_this_server" ] && [ "$interactive" = "true" ]; then
         say ""
         say "Does the proxy run on this server?"
-        say "  Yes moves OneUptime to 127.0.0.1:8080 and 127.0.0.1:8443, where only this server reaches it, and leaves ports 80 and 443 to the proxy. No keeps OneUptime on ports 80 and 443, for a proxy on another machine."
+        say "  Yes moves OneUptime to 127.0.0.1:8080 and 127.0.0.1:8443, and OTLP over gRPC to 127.0.0.1:4317, where only this server reaches them, and leaves ports 80 and 443 to the proxy. No keeps OneUptime on ports 80 and 443, for a proxy on another machine."
         printf 'Proxy on this server? [Y/n]: '
         on_this_server=$(read_wizard_line | tr -d '[:space:]')
         on_this_server="${on_this_server:-yes}"
@@ -771,7 +775,8 @@ configure_reverse_proxy() {
         y | yes | true | 1)
             set_config_value "ONEUPTIME_HTTP_PORT" "127.0.0.1:8080"
             set_config_value "STATUS_PAGE_HTTPS_PORT" "127.0.0.1:8443"
-            done_line "OneUptime listens on 127.0.0.1:8080 and 127.0.0.1:8443, where only this server reaches it, leaving ports 80 and 443 to your proxy (ONEUPTIME_HTTP_PORT, STATUS_PAGE_HTTPS_PORT)"
+            set_config_value "ONEUPTIME_OTLP_GRPC_PORT" "127.0.0.1:4317"
+            done_line "OneUptime listens on 127.0.0.1:8080 and 127.0.0.1:8443, and takes OTLP over gRPC on 127.0.0.1:4317, where only this server reaches them, leaving ports 80 and 443 to your proxy (ONEUPTIME_HTTP_PORT, STATUS_PAGE_HTTPS_PORT, ONEUPTIME_OTLP_GRPC_PORT)"
             say "  Point your proxy at http://127.0.0.1:8080, passing on the host name people open, as the guide shows for Caddy and Nginx: ${guide}"
             ;;
         n | no | false | 0)
