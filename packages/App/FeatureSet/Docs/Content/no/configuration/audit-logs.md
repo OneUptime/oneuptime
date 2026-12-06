@@ -151,7 +151,7 @@ Revisjonslogging er av fra start og registrerer ingenting fra før den ble slåt
 :::details En endring mangler i revisjonsloggen
 Sjekk at ressursen står under [Hva som registreres](#hva-som-registreres), og at endringen ble gjort etter at revisjonslogging ble slått på. En endring OneUptime selv gjorde, registreres bare med **Lagre systemhendelser** slått på.
 
-Når du hoster selv, beholdes en oppføring ClickHouse ikke kunne lagre, til en hovedadministrator prøver den på nytt: Den første siden i OneUptime-tilstand, i Admin Dashboard, sier hvor mange det er, og tilbyr å prøve dem på nytt. Se [Når oppføringer i revisjonsloggen ikke kunne lagres](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
+Når du hoster selv, beholdes en oppføring ClickHouse ikke kunne lagre, til en hovedadministrator prøver den på nytt: Den første siden i OneUptime-tilstand, i Admin Dashboard, sier hvor mange det er, og tilbyr å prøve dem på nytt. Se [Når oppføringer i revisjonsloggen ikke kunne lagres](/docs/self-hosted/architecture#når-oppføringer-i-revisjonsloggen-ikke-kunne-lagres).
 :::
 
 ## Neste steg
