@@ -126,7 +126,10 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
         ]}
         userPreferencesKey="admin-health-probes-table"
       />
-      {/* Each probe's copies, and what is wrong with each (#12791). */}
+      {/*
+       * Each probe's copies, what is wrong with each (#12791), and what
+       * each reported (#12956).
+       */}
       <ProbeReplicas />
 
       {/*

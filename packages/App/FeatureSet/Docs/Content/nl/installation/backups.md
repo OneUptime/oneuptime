@@ -22,10 +22,10 @@ flowchart TB
 
 - **Consistent.** PostgreSQL wordt in één transactie gedumpt, dus de dump is de database zoals die op één moment was, terwijl OneUptime blijft draaien. ClickHouse maakt van elke tabel een back-up zoals die was toen het de parts van de tabel las.
 - **Rechtstreeks naar de bestemming.** De uitvoer van `pg_dump` wordt tijdens het schrijven naar de opslag gestreamd, en ClickHouse schrijft zijn eigen back-up naar de opslag. Er wordt niets naar de schijf van de server geschreven, hoe groot de gegevens ook zijn.
-- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
+- **Gecontroleerd.** Voordat een back-up telt, moet de dump op de bestemming de grootte hebben die is geschreven, moet `pg_restore` de inhoudsopgave van de dump terug kunnen lezen van de bestemming, en moet de registratie die ClickHouse van zijn back-up maakt er zijn. Dat laat zien dat de dump een volledig `pg_dump`-archief is, niet dat de gegevens ervan terug te zetten zijn: een [hersteloefening](#hersteloefeningen) laat dat zien. De SHA-256 van de dump wordt bij de back-up bewaard, en terugzetten controleert die voordat het iets vervangt. Een back-up die mislukt of wordt geannuleerd, verwijdert wat hij heeft geschreven, dus de bestemming bevat alleen volledige back-ups.
 - **Versleuteld.** Back-ups gaan via HTTPS naar de opslag, tenzij u een `http://`-endpoint invult. Amazon S3, Google Cloud Storage, Azure Blob Storage en Cloudflare R2 versleutelen alles wat ze opslaan; zet bij andere opslag de versleuteling in rust van de bucket aan. De inloggegevens van de bestemming worden versleuteld opgeslagen en nooit meer getoond.
-- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
-- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
+- **Eén tegelijk.** Op de hele installatie draait telkens één back-up, terugzetting of hersteloefening. De andere wachten op hun beurt: een geplande back-up die aan de beurt is terwijl een andere draait, begint zodra die klaar is.
+- **Opnieuw na een herstart.** Start OneUptime opnieuw tijdens een geplande back-up, zoals bij een upgrade, dan wordt verwijderd wat de back-up had geschreven en draait de back-up 10 minuten later opnieuw. Dat gebeurt één keer: wordt ook die keer afgebroken, dan draait de volgende back-up volgens het schema.
 
 Elke back-up is een eigen map in de map van de bestemming (`oneuptime/backups/`, tenzij u een andere kiest), genoemd naar het tijdstip waarop hij begon, in UTC:
 
@@ -162,7 +162,7 @@ Voor Ceph, DigitalOcean Spaces, Hetzner Object Storage en elke opslag met een S3
 | **Dag van de week** | De dag waarop wekelijkse back-ups draaien. |
 | **Back-ups bewaren (dagen)** | Van 1 tot 3650 dagen. 30, tenzij u het wijzigt. |
 | **Ook een back-up van ClickHouse maken** | Aan, tenzij u het uitzet. Van PostgreSQL wordt altijd een back-up gemaakt. |
-| **Weekly restore drill** | Under **Meer velden**. Off unless you turn it on. See [Restore drills](#restore-drills). |
+| **Wekelijkse hersteloefening** | Onder **Meer velden**. Uit, tenzij u het aanzet. Zie [Hersteloefeningen](#hersteloefeningen). |
 
 Na elke back-up worden de back-ups die meer dan **Back-ups bewaren (dagen)** geleden begonnen, verwijderd, op de bestemming en uit de lijst, behalve de nieuwste geslaagde back-up, die wordt bewaard hoe oud die ook is. Back-ups uitzetten, of een licentie die verloopt, laat u dus nooit zonder back-up om terug te zetten.
 
@@ -209,34 +209,34 @@ Terugzetten gebeurt stap voor stap, en de pagina toont elke stap:
 OneUptime blijft tot de omschakeling draaien op de huidige gegevens, en niets wat het gebruikt verandert daarvoor. Terugzetten dat mislukt of wordt geannuleerd vóór de omschakeling, laat alles zoals het was, en terugzetten dat tijdens de omschakeling mislukt, zet terug wat het opzij had gezet. Telemetrie die binnenkomt terwijl ClickHouse wordt teruggezet, wordt niet opgeslagen. Nadat PostgreSQL is teruggezet, wordt u mogelijk afgemeld: meld u aan met een account dat in de back-up staat.
 
 :::details Het terugzetten meldt dat de back-up met een andere ENCRYPTION_SECRET is gemaakt
-De inloggegevens die OneUptime opslaat, zoals de sleutel van een bestemming, zijn versleuteld met `ENCRYPTION_SECRET`. Stel vóór het terugzetten de `ENCRYPTION_SECRET` in waarmee de back-up is gemaakt, anders kunnen die inloggegevens daarna niet worden gelezen.
+De inloggegevens die OneUptime opslaat, zoals de sleutel van een bestemming, zijn versleuteld met `ENCRYPTION_SECRET`. Stel vóór het terugzetten de `ENCRYPTION_SECRET` in waarmee de back-up is gemaakt, anders kunnen die inloggegevens daarna niet worden gelezen, mislukken aanmeldingen met een wachtwoord en start OneUptime mogelijk pas weer wanneer u dat doet. Wilt u de back-up toch terugzetten, vink dan in het venster voor terugzetten het vakje aan dat dat zegt.
 :::
 
-## Restore drills
+## Hersteloefeningen
 
-A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **Meer velden** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+Een back-up die is geschreven, is nog geen back-up die terug te zetten is. Zet **Wekelijkse hersteloefening** aan, onder **Meer velden** waar u kiest wanneer back-ups draaien, en één keer per week zet OneUptime de nieuwste geslaagde back-up terug zoals terugzetten dat doet, maar in tijdelijke databases naast de live databases. Niets wat OneUptime gebruikt, verandert, en de tijdelijke databases worden verwijderd, of de oefening nu slaagt of mislukt.
 
-| Step | What happens |
+| Stap | Wat er gebeurt |
 | --- | --- |
-| **De back-up controleren** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
-| **PostgreSQL terugzetten** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
-| **ClickHouse terugzetten** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
-| **Opruimen** | The scratch databases are dropped. |
+| **De back-up controleren** | De nieuwste geslaagde back-up staat ongewijzigd op de bestemming, en deze installatie kan hem terugzetten. |
+| **PostgreSQL terugzetten** | De dump wordt teruggezet in een tijdelijke database, de SHA-256 ervan wordt gecontroleerd, en de projecten, gebruikers, monitors en statuspagina's ervan worden geteld en vergeleken met die van de back-up. |
+| **ClickHouse terugzetten** | De telemetrie wordt teruggezet in een tijdelijke database, en de tabellen en rijen ervan worden geteld. |
+| **Opruimen** | De tijdelijke databases worden verwijderd. |
 
-The drill runs at the backups' time on their **Dag van de week**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+De oefening draait op het tijdstip van de back-ups op hun **Dag van de week**, zondag tenzij u wekelijkse back-ups op een andere dag laat draaien. Ze wacht op de back-up die dan draait, en zet dus die back-up terug. De pagina Back-ups toont naast het schema wanneer de oefening draait.
 
-A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+Een oefening heeft ruimte nodig voor een tweede kopie van de gegevens. De tijdelijke database van PostgreSQL neemt evenveel schijfruimte op de PostgreSQL-server in als de database zelf. ClickHouse wordt alleen teruggezet wanneer de schijf ervan ongeveer 1.25 keer de grootte van de back-up vrij heeft. Anders zegt de stap waarom, en zet de oefening alleen PostgreSQL terug en controleert ze die.
 
-The status card shows how the last drill went, **Restore Drills** lists every drill, and **Stappen bekijken** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+De statuskaart toont hoe de laatste oefening verliep, **Hersteloefeningen** somt elke oefening op, en **Stappen bekijken** toont wat elke stap vond. Een oefening die mislukt, wordt naar elke hoofdbeheerder gemaild. Serverinstelling, in het Admin Dashboard, toont wanneer een oefening voor het laatst slaagde en hoe lang het terugzetten duurde. Staan oefeningen aan en is er in 30 dagen geen enkele geslaagd, dan zegt Serverinstelling dat niet is aangetoond dat de back-ups terug te zetten zijn, en waarschuwt OneUptime-gezondheid.
 
-A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+Een oefening heeft een licentie nodig die back-ups omvat, net als een nieuwe back-up. Start OneUptime opnieuw tijdens een oefening, dan worden de tijdelijke databases ervan verwijderd, en draait de volgende oefening een week later. Zo'n oefening zegt dat ze niet kon draaien, net als een oefening die geen back-up vond om terug te zetten of haar tijdelijke database niet kon maken: ze zegt niets over de back-up, en Serverinstelling telt haar niet als mislukt terugzetten.
 
 ## Naar een nieuwe server verhuizen
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### Eerst ENCRYPTION_SECRET instellen
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+Geef de nieuwe server, voordat die voor het eerst start, de `ENCRYPTION_SECRET` en de andere sleutels van de oude installatie: in `config.env` bij Docker Compose, in de waarden van de chart bij Kubernetes, zoals [OneUptime verhuizen](/docs/installation/move) zegt. Een back-up is op beide terug te zetten, dus zo verhuist u ook een installatie van Docker Compose naar de Helm-chart. Zonder de oude `ENCRYPTION_SECRET` kunnen de inloggegevens in de back-up niet worden gelezen, mislukken aanmeldingen met een wachtwoord en start OneUptime mogelijk niet op de teruggezette gegevens.
 
 ### OneUptime op de nieuwe server installeren
 
@@ -253,7 +253,7 @@ Zet hem terug zoals hierboven. Een back-up die een oudere versie van OneUptime h
 
 ## Als een back-up mislukt
 
-The status card says **De laatste back-up is mislukt**, with the error, and **Stappen bekijken** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
+De statuskaart zegt **De laatste back-up is mislukt**, met de fout, en **Stappen bekijken** toont bij welke stap hij stopte en waarom. Elke hoofdbeheerder krijgt ook een e-mail, hoogstens één keer per 12 uur zolang back-ups blijven mislukken. Een mislukte terugzetting of hersteloefening wordt altijd gemaild.
 
 ## Problemen oplossen
 
@@ -266,7 +266,7 @@ De Enterprise-image bevat `pg_dump` en `pg_restore` 16, 17 en 18, die back-ups m
 :::
 
 :::details Terugzetten van PostgreSQL vereist één wijziging
-A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
+Terugzetten, en een hersteloefening, maakt een database aan, en dat moet de databasegebruiker van OneUptime mogen. Voer dit als superuser uit op PostgreSQL, met uw `DATABASE_USERNAME` in plaats van `oneuptime`, en zet daarna opnieuw terug:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -283,5 +283,5 @@ Nadat u de bestemming hebt gewijzigd, blijven de back-ups die op de oude zijn ge
 - [Enterprise Edition](/docs/self-hosted/enterprise): Licenties, en wat de Enterprise Edition toevoegt.
 - [Upgraden](/docs/installation/upgrading): Maak een back-up vóór elke upgrade.
 - [Docker Compose](/docs/installation/docker-compose): OneUptime op één server draaien.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [Noodherstel](/docs/installation/disaster-recovery): Wat elke back-up kan verliezen, en hoe u terugzetten oefent.
 :::

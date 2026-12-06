@@ -232,28 +232,53 @@ Su un server self-hosted, **Impostazioni > Notifiche > E-mail** nell'Admin Dashb
 - Il log non conserva mai il messaggio stesso, perché un ripristino della password o un link di accesso fa entrare chiunque lo abbia. Un link nell'oggetto viene conservato come `[link]`.
 - Solo gli amministratori principali possono leggerlo. Ogni email viene conservata per 30 giorni.
 
+## Leggere le email respinte e le segnalazioni di spam
+
+Un servizio di posta che accetta un'email non significa che l'email arrivi: una casella eliminata dopo che il suo titolare se n'è andato la respinge più tardi, e un iscritto che non vuole più le email della pagina di stato ne segnala una come spam. Indirizza il servizio di posta del server a OneUptime e li legge entrambi:
+
+- La riga dell'email nel **Log email** del suo progetto passa da **Successo** a **Consegnati**, **Respinto**, con ciò che ha risposto il server di posta del destinatario, o **Segnalato come spam**.
+- Un indirizzo respinto entra in **Indirizzi rifiutati dal server di posta** in **Impostazioni > Notifiche > E-mail**, e ne esce appena un'email a quell'indirizzo viene consegnata.
+- **Integrità di OneUptime > Consegna** conta ogni email respinta come un'email non consegnata, con il suo codice di risposta SMTP.
+- La scheda **Email respinte e segnalazioni di spam** in **Impostazioni > Notifiche > E-mail** mostra i tassi di email respinte e di segnalazioni delle ultime 24 ore. Integrità di OneUptime avvisa quando il tasso di segnalazioni supera lo 0,1% o il tasso di email respinte raggiunge il 5% (almeno cinque email respinte), i tassi a cui Amazon SES esamina un account, e dice di intervenire allo 0,5% e al 10%, dove SES può sospendere l'account e ogni email fallisce.
+
+Viene letto solo il servizio di posta del server stesso. Un'email inviata tramite il server di posta di un progetto, tramite Microsoft Graph, o prima di questa configurazione resta **Successo**. Un rifiuto temporaneo (soft bounce), come una casella piena, non viene letto: il servizio di posta riprova.
+
+Per configurarlo, copia l'indirizzo del servizio di posta da **URL degli eventi** nella scheda, ad esempio `https://oneuptime.example.com/api/notification/email/events/sendgrid`, poi:
+
+| Servizio di posta | Nel servizio di posta | Salva in **Modifica eventi email** |
+| --- | --- | --- |
+| Amazon SES | Crea un topic SNS e inviagli le notifiche Bounce, Complaint e Delivery dell'identità o del set di configurazione. Salva prima qui il suo ARN, poi iscrivi l'indirizzo al topic tramite HTTPS: OneUptime conferma l'iscrizione. | L'ARN del topic, in **ARN dei topic Amazon SNS**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: l'indirizzo come Post URL, con Delivered, Bounced e Spam Reports, e **Signed Event Webhook Requests** attivo. | La **Verification Key** che SendGrid mostra. |
+| Mailgun | **Sending > Webhooks**: l'indirizzo per Delivered Messages, Permanent Failure e Spam Complaints. | La **HTTP webhook signing key**. |
+| Postmark | I **Webhooks** del server: l'indirizzo con un nome utente e una password di tua scelta, ad esempio `https://name:password@oneuptime.example.com/...`, per Delivery, Bounce e Spam Complaint. | Lo stesso nome utente e la stessa password. |
+| Resend | **Webhooks**: l'indirizzo, per `email.delivered`, `email.bounced` e `email.complained`. | Il **Signing Secret** del webhook, che inizia con `whsec_`. |
+
+Un evento non firmato con ciò che hai salvato viene rifiutato, e così ogni evento di un servizio di posta per cui non hai salvato nulla: il log del server dice perché, una volta al minuto. La chiave di firma di Mailgun, il segreto di firma di Resend e la password di Postmark sono conservati cifrati. La chiave di verifica di SendGrid è una chiave pubblica, e l'ARN di un topic non è un segreto.
+
 ## Essere avvisati quando l'email o le sonde si fermano
 
 Quando l'email del server smette di funzionare, nessuna sonda globale invia più dati, una sonda globale resta indietro (i suoi monitor vengono controllati, o i suoi dispositivi di rete interrogati, meno spesso di quanto impostato) o le repliche App smettono di affidare il lavoro alle sonde (ne respingono la maggior parte delle richieste di lavoro per minuti), OneUptime avvisa gli amministratori principali, e ancora una volta quando tutto è a posto. Un server le cui sonde sono tutte personalizzate viene avvisato anche delle repliche App. Scegli dove nella scheda **Notifiche di interruzione** della stessa pagina:
 
 - **Push sui dispositivi degli amministratori principali** invia una notifica push a ogni dispositivo su cui un amministratore principale ha effettuato l'accesso all'app OneUptime. È attivo finché non lo disattivi.
 - **Invia SMS a questo numero** invia un SMS tramite le impostazioni SMS del server.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- L'**E-mail di notifica admin** viene avvisata di tutto tranne che dell'email stessa.
+- Quando nessuno di questi accetta un messaggio, per esempio su un server nuovo il cui push non raggiunge ancora nessun dispositivo, lo riceve l'indirizzo email di ogni amministratore principale, a meno che non riguardi l'email.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+Un messaggio non passa mai dal canale che si è fermato, quindi un messaggio sull'email non viene mai inviato via email, e mai tramite un canale da cui il server non può inviare in quel momento. Un cambiamento viene comunicato al massimo una volta all'ora per ciascuno, e una cosa che resta guasta una volta al giorno, con da quanto tempo. I membri dei progetti non vengono mai avvisati.
 
 Un messaggio sulle repliche App le nomina, dice da quanto tempo rifiutano il lavoro alle sonde e a quante sonde. Che distribuiscono di nuovo il lavoro viene detto solo quando nessuna ha rifiutato per mezz'ora, così una replica che si ferma e riparte di continuo viene segnalata una volta sola. Integrità di OneUptime nel Pannello amministratore le elenca sotto **Distribuzione del lavoro alle sonde**, con quando è cominciato, nel tuo fuso orario e nel tuo formato dell'ora.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **E-mail di notifica admin** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+Viene segnalato anche un [canale di notifica personalizzato](/docs/self-hosted/custom-notification-channels#quando-un-canale-smette-di-consegnare) attivo che smette di consegnare gli avvisi, anche all'**E-mail di notifica admin**, e ancora una volta quando i canali tornano a consegnare. Il messaggio nomina il canale e il motivo, come HTTP 503, mai il suo URL.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+OneUptime li avvisa allo stesso modo anche quando un Runner globale smette di inviare heartbeat. Il messaggio nomina quello che è andato offline, o dice quanti ci sono andati, e se i passaggi dei runbook vengono ancora eseguiti su un altro Runner globale. Un Runner globale conta come offline quando non invia heartbeat da 5 minuti, mai per i minuti in cui OneUptime stesso era inattivo, e come tornato quando invia di nuovo un heartbeat, non prima di 6 minuti da quando è andato offline, così uno che continua a fermarsi e a ripartire viene segnalato una volta sola. Vedi [Quando un Runner globale smette di inviare heartbeat](/docs/runbooks/agents#quando-un-runner-globale-smette-di-inviare-heartbeat).
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+OneUptime li avvisa allo stesso modo anche quando una sonda globale smette di inviare dati mentre un'altra continua a farlo, e ancora una volta quando tutte inviano di nuovo dati. Il messaggio nomina la sonda, dice da quanto tempo non invia dati e quanti dei suoi monitor non vengono controllati da nessun'altra sonda. Una sonda globale conta come ferma quando non invia dati da 3 minuti, mai per i minuti in cui OneUptime stesso era inattivo, e ciascuna viene nominata una volta quando si ferma, poi una volta al giorno finché resta ferma. Una sonda che nessun monitor usa e che si è fermata più di 30 giorni fa non viene segnalata affatto. Integrità di OneUptime nel Pannello amministratore le nomina una per una, con l'ultima volta in cui hanno inviato dati, nel tuo fuso orario e nel tuo formato dell'ora. Vedi [Diagnosticare una sonda disconnessa](/docs/probe/custom-probe#diagnosticare-una-sonda-disconnessa).
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+Vengono segnalati anche gli SMS, le telefonate, le notifiche push, WhatsApp e Telegram del server quando smettono di partire, mai tramite quello che si è fermato. Un messaggio sugli SMS o sulle chiamate riporta il codice di errore di Twilio e cosa significa.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+Viene segnalato anche un backup che non riesce, o nessun backup fatto in una settimana, come lo dice **Configurazione del server** nell'Admin Dashboard, e così qualsiasi altra cosa da correggere trovata da Integrità di OneUptime: quando l'hanno vista due controlli, una volta al giorno finché resta, e quando è risolta, con quanto è durata. Ciò che un'email sulla capacità ha già detto a ogni amministratore principale non viene inviato loro di nuovo via email.
+
+Sotto le sue scelte, la scheda elenca tutto ciò che segnala, quando lo ha fatto l'ultima volta e dove andrà il suo prossimo messaggio. Dice quanti dispositivi raggiunge il push, e avvisa quando nessuno verrebbe a sapere che l'email si è fermata. **Invia prova** invia una prova tramite ogni modo scelto, e dice cosa ha fatto ciascuno.
 
 ## Risoluzione dei problemi
 

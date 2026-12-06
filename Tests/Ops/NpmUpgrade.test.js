@@ -69,7 +69,9 @@ async function upgrade(given) {
   const commands = [];
   const updates = [];
   let doctorRuns = 0;
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-upgrade-"));
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "oneuptime-upgrade-"),
+  );
 
   fs.writeFileSync(
     path.join(directory, "package.json"),
@@ -162,12 +164,15 @@ const indexOfCommand = (commands, part) => {
 
 describe("npm run upgrade's script", () => {
   test("is Upgrade.js alone, so its arguments reach it", () => {
-    expect(ROOT_PACKAGE.scripts.upgrade).toBe("node ./Scripts/Install/Upgrade.js");
+    expect(ROOT_PACKAGE.scripts.upgrade).toBe(
+      "node ./Scripts/Install/Upgrade.js",
+    );
   });
 
   test("leaves npm run update, npm start and npm run rollback as they were", () => {
+    // With a release bundle, its images are loaded instead of pulled (#12978).
     expect(ROOT_PACKAGE.scripts.update).toBe(
-      "node ./Scripts/Install/Update.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start && node ./Scripts/Install/OldImages.js --after-update",
+      'node ./Scripts/Install/Update.js && { [ -n "$ONEUPTIME_UPDATE_BUNDLE" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update',
     );
     expect(ROOT_PACKAGE.scripts.start).toContain("docker compose up");
   });
@@ -184,7 +189,9 @@ describe("npm run upgrade's script", () => {
       "node ./Scripts/Install/CheckIngressPorts.js",
     ]);
     expect(steps.from[0]).toContain("docker compose up --remove-orphans -d");
-    expect(steps.from).toContain("node ./Scripts/Install/Doctor.js --after-start");
+    expect(steps.from).toContain(
+      "node ./Scripts/Install/Doctor.js --after-start",
+    );
     expect(steps.before.concat(steps.from).join(" && ")).toBe(
       ROOT_PACKAGE.scripts.start,
     );
@@ -297,7 +304,10 @@ describe("the upgrade, in order", () => {
       result.commands,
       "Doctor.js --after-start",
     );
-    const oldImages = indexOfCommand(result.commands, "OldImages.js --after-update");
+    const oldImages = indexOfCommand(
+      result.commands,
+      "OldImages.js --after-update",
+    );
 
     expect(pull).toBeGreaterThan(0);
     expect(preflight).toBeGreaterThan(pull);
@@ -341,6 +351,21 @@ describe("the upgrade, in order", () => {
       "18.4.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was",
     );
     expect(indexOfCommand(result.commands, "npm run migrate")).toBe(-1);
+  });
+
+  test("pulls nothing from a release bundle: Update.js loaded its images (#12978)", async () => {
+    const result = await upgrade({
+      env: { ONEUPTIME_UPDATE_BUNDLE: "/srv/oneuptime-bundle-18.4.0" },
+    });
+
+    expect(result.code).toBe(0);
+    expect(indexOfCommand(result.commands, "docker compose pull")).toBe(-1);
+    expect(result.text).toContain(
+      "3. 18.4.0's images came in the release bundle: nothing to pull.",
+    );
+    expect(indexOfCommand(result.commands, "npm run migrate")).toBeGreaterThan(
+      -1,
+    );
   });
 
   test("starts nothing new when the migrations fail, and names the way to stay", async () => {

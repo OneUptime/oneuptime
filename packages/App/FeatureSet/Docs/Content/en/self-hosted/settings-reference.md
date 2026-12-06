@@ -97,15 +97,32 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | --- | --- | --- | --- | --- | --- |
 | `ONEUPTIME_HTTP_PORT` | The port OneUptime answers HTTP on: 80 unless something else uses it. | text |  |  | npm start / helm upgrade |
 | `STATUS_PAGE_HTTPS_PORT` | The port OneUptime answers HTTPS on. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_OTLP_GRPC_PORT` | The port OneUptime's ingress takes OTLP over gRPC on, without TLS: empty closes it. | text |  |  | npm start / helm upgrade |
 
 ## Behind a proxy of your own
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
 | `TRUSTED_PROXY_HOPS` | How many proxies of your own sit in front of OneUptime, so it finds each visitor's real address. | a whole number, 0 or more | `1` |  | npm start / helm upgrade |
+| `INGRESS_PROXY_PROTOCOL` | Whether the ingress takes the PROXY protocol from a load balancer that ends each connection itself, for each visitor's address. | true or false |  |  | npm start / helm upgrade |
+| `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` | The addresses and CIDR ranges the load balancer connects from, comma-separated: the visitor's address is taken from their connections alone. | text |  |  | npm start / helm upgrade |
 | `TRUSTED_GEO_COUNTRY_HEADER` | The header your proxy puts a visitor's country in, for security emails. | text |  | `trustedGeoHeaders.country` | npm start / helm upgrade |
 | `TRUSTED_GEO_REGION_HEADER` | The header your proxy puts a visitor's region in, for security emails. | text |  | `trustedGeoHeaders.region` | npm start / helm upgrade |
 | `TRUSTED_GEO_CITY_HEADER` | The header your proxy puts a visitor's city in, for security emails. | text |  | `trustedGeoHeaders.city` | npm start / helm upgrade |
+
+## An outbound proxy
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `HTTPS_PROXY` | The proxy this server's https:// requests to the internet go through, when it reaches the internet only through one. | a secret |  | `outboundProxy.httpsProxy` | npm start / helm upgrade |
+| `HTTP_PROXY` | The proxy this server's http:// requests to the internet go through. | a secret |  | `outboundProxy.httpProxy` | npm start / helm upgrade |
+| `NO_PROXY` | More hosts to reach directly, not through the outbound proxy, separated by commas: OneUptime's own services always are. | text |  | `outboundProxy.noProxy` | npm start / helm upgrade |
+
+## Your own certificate authority
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `TRUSTED_CA_CERTIFICATES_FILE` | A PEM file of your own certificate authorities' certificates on this server, which OneUptime then trusts besides the public ones. | text |  |  | npm start / helm upgrade |
 
 ## Status pages, dashboards and forms on custom domains
 
@@ -114,7 +131,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `STATUS_PAGE_CNAME_RECORD` | What a custom domain's CNAME record points at: HOST's name, for status pages, dashboards and forms. | text |  | `statusPage.cnameRecord` | npm start / helm upgrade |
 | `DASHBOARD_CNAME_RECORD` | What a public dashboard's custom domain points at, as STATUS_PAGE_CNAME_RECORD. | text |  | `dashboard.cnameRecord` | npm start / helm upgrade |
 | `CUSTOM_DOMAIN_CERTIFICATES` | Who gives custom domains their certificates: letsencrypt for free ones. | text |  | `letsEncrypt.enabled` | npm start / helm upgrade |
-| `CUSTOM_DOMAIN_CERTIFICATE_EMAILS` | Whether a project's owners are emailed when a custom domain's certificate is about to stop working. | true or false | `true` | `letsEncrypt.customDomainCertificateEmails` | npm start / helm upgrade |
+| `CUSTOM_DOMAIN_CERTIFICATE_EMAILS` | Whether the Project Owners are emailed when a custom domain's certificate is about to stop working. | true or false | `true` | `letsEncrypt.customDomainCertificateEmails` | npm start / helm upgrade |
 
 ## Version and edition
 
@@ -122,6 +139,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | --- | --- | --- | --- | --- | --- |
 | `APP_TAG` | The release of OneUptime's images to run, and with it the edition. | text |  | `image.type` | npm start / helm upgrade |
 | `IS_ENTERPRISE_EDITION` | No longer read: the image APP_TAG picks decides the edition. | true or false | `false` | `image.type` | npm start / helm upgrade |
+| `IMAGE_REGISTRY` | The registry every image is pulled from instead of Docker Hub, each under its own name: for a server that cannot reach Docker Hub. | text |  | `global.imageRegistry` | npm start / helm upgrade |
 | `ENTERPRISE_LICENSE_SERVER_URL` | Where the Enterprise Edition checks its license. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_ALLOW_MAJOR_SKIP` | Lets npm run update skip a major release. | text |  |  | npm start / helm upgrade |
 | `SKIP_PRE_UPGRADE_BACKUP` | Lets an upgrade migrate without the backup the Enterprise Edition's backups take before its migrations. | true or false | `false` | `migrate.preUpgradeBackup.skip` | npm start / helm upgrade |
@@ -140,6 +158,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `BACKUP_KEEP_DAYS` | How many days of backups npm run backup keeps. | text |  |  | npm start / helm upgrade |
 | `BACKUP_SCHEDULE` | Whether npm start schedules npm run backup every day. | text |  |  | npm start / helm upgrade |
 | `BACKUP_AT` | When the daily backup runs, as HH:MM in this server's time. | text |  |  | npm start / helm upgrade |
+| `BACKUP_VERIFY` | Whether npm run backup checks once a week that a backup restores: weekly, or empty for never. | text |  |  | npm start / helm upgrade |
 | `BACKUP_OFFSITE_DESTINATION` | Where each backup is copied off this server. | a secret |  |  | npm start / helm upgrade |
 | `BACKUP_OFFSITE_ENDPOINT` | The S3-compatible endpoint of that destination. | text |  |  | npm start / helm upgrade |
 | `BACKUP_OFFSITE_REGION` | The region of that destination. | text |  |  | npm start / helm upgrade |
@@ -173,11 +192,11 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DISABLE_TELEMETRY_FOR_INGRESS` | Keeps the ingress from sending its own traces, logs and metrics. | true or false |  | `nginx.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | Keeps the Runner from sending its own traces, logs and metrics. | true or false |  | `globalRunner.disableTelemetryCollection` | npm start / helm upgrade |
 
-## AI provider
+## LLM provider
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
-| `GLOBAL_LLM_PROVIDER_TYPE` | The kind of AI provider every project can use, set up as the server starts. | text |  | extraEnv | npm start / helm upgrade |
+| `GLOBAL_LLM_PROVIDER_TYPE` | The kind of LLM provider every project can use, set up as the server starts. | text |  | extraEnv | npm start / helm upgrade |
 | `GLOBAL_LLM_PROVIDER_NAME` | That provider's name, as projects see it. | text | `Global LLM Provider` | extraEnv | npm start / helm upgrade |
 | `GLOBAL_LLM_PROVIDER_DESCRIPTION` | That provider's description, as projects see it. | text |  | extraEnv | npm start / helm upgrade |
 | `GLOBAL_LLM_PROVIDER_BASE_URL` | The address OneUptime reaches that provider at. | text |  | extraEnv | npm start / helm upgrade |
@@ -192,6 +211,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ENVIRONMENT` | This supports test \| production \| development \| ci. | text |  |  | npm start / helm upgrade |
 | `COMPOSE_PROJECT_NAME` | What is the name of the docker compose project. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_COMPOSE_OVERLAY` |  | text |  |  | npm start / helm upgrade |
+| `DOCTOR_SCHEDULE` | How often npm run doctor -- --report checks this server and tells OneUptime Health what it found: 5m, 10m, 15m, 30m or 1h, or off. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_CONFIG_FILE` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_KEEP_OLD_DEFAULTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_KEEP_OLD_IMAGES` | true keeps the images of the release npm run update or npm run rollback left behind. | text |  |  | npm start / helm upgrade |
@@ -203,6 +223,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ONEUPTIME_SKIP_PREFLIGHT` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_TIERS_ON_OTHER_HOSTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_UPDATE_TO` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_UPDATE_BUNDLE` | The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network. | text |  |  | npm start / helm upgrade |
 
 ## Memory limits
 
@@ -243,6 +264,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |
@@ -251,6 +274,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `POSTGRES_MAINTENANCE_WORK_MEM` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_AUTOVACUUM_WORK_MEM` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_AUTOVACUUM_MAX_WORKERS` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_VOLUME_SIZE_BYTES` | The size of the disk PostgreSQL keeps its data on, in bytes or as 500G or 500Gi, when that disk is its own. | text |  | `postgresql.primary.persistence.size`, `postgresOperator.cnpg.persistence.size`, `externalPostgres.volumeSize` | npm start / helm upgrade |
 | `PGBOUNCER_BACKEND_HOST` | The pgbouncer profile of the scale overlay (docker-compose.scale.yml). | text |  |  | npm start / helm upgrade |
 | `PGBOUNCER_BACKEND_PORT` |  | text |  |  | npm start / helm upgrade |
 | `PGBOUNCER_POOL_MODE` |  | text |  | `pgbouncer.poolMode` | npm start / helm upgrade |
@@ -387,7 +411,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `HOME_PORT` |  | text | `80` |  | npm start / helm upgrade |
 | `NGINX_LISTEN_ADDRESS` | Where the ingress listens inside its container. | text |  | `nginx.listenAddress` | npm start / helm upgrade |
 | `NGINX_LISTEN_OPTIONS` |  | text |  | `nginx.listenOptions` | npm start / helm upgrade |
-| `NGINX_HTTP2` | HTTP/2 for HOST on the ingress's HTTPS port, which it serves itself only with PROVISION_SSL=true. | on or off |  | `nginx.http2` | npm start / helm upgrade |
+| `NGINX_HTTP2` | HTTP/2 for HOST on the ingress's HTTPS port, which it serves itself only with PROVISION_SSL=true, and on ONEUPTIME_OTLP_GRPC_PORT. | on or off |  | `nginx.http2` | npm start / helm upgrade |
 | `NGINX_WORKER_PROCESSES` |  | text |  |  | npm start / helm upgrade |
 | `NGINX_UPSTREAM_KEEPALIVE` | The ingress's connections to the app. | true or false |  | `nginx.upstreamKeepalive.enabled` | npm start / helm upgrade |
 | `NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS` |  | a whole number |  | `nginx.upstreamKeepalive.connections` | npm start / helm upgrade |
@@ -407,6 +431,14 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT` |  | a whole number |  | `probes.one.monitorFetchLimit` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` | How many network devices this probe polls at once. | a whole number |  | `probes.one.networkDevicePollConcurrency` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SNMP_GET_CHUNK_SIZE` | How many SNMP OIDs this probe asks for in one GET. | a whole number |  | `probes.one.snmpGetChunkSize` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` | What this probe listens for from your network devices. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | a whole number of milliseconds |  | `probes.one.syntheticMonitorScriptTimeoutInMs` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | How many synthetic checks this probe runs at once, and the most memory, in bytes, each check's browser may hold before the probe stops it. | a whole number |  | `probes.one.syntheticMonitorMaxConcurrency` | npm start / helm upgrade |
@@ -425,6 +457,14 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `GLOBAL_PROBE_2_MONITOR_FETCH_LIMIT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY` | How many network devices this probe polls at once. | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SNMP_GET_CHUNK_SIZE` | How many SNMP OIDs this probe asks for in one GET. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYSLOG_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NETFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_IPFIX_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | As probe-1's. | text |  |  | npm start / helm upgrade |
@@ -566,7 +606,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS` | Rate limits for those feed URLs. | a whole number of seconds, more than 0 | `60` | `onCallCalendarFeed.rateLimit.windowSeconds` | npm start / helm upgrade |
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW` |  | a whole number, more than 0 | `60` | `onCallCalendarFeed.rateLimit.perTokenPerWindow` | npm start / helm upgrade |
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, more than 0 | `3000` | `onCallCalendarFeed.rateLimit.perIpPerWindow` | npm start / helm upgrade |
-| `DISABLE_MCP_OAUTH` | OAuth sign-in for the MCP server (https://&lt;host&gt;/mcp). | true or false | `false` | `mcpOAuth.disabled` | npm start / helm upgrade |
+| `DISABLE_MCP_OAUTH` | OAuth sign-in for the MCP server (`https://<host>/mcp`). | true or false | `false` | `mcpOAuth.disabled` | npm start / helm upgrade |
 | `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS` | An MCP client may identify itself by an https URL that this server fetches to read the client's name and redirect URIs (a Client ID Metadata Document). | true or false | `false` | `mcpOAuth.disableClientIdMetadataDocuments` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_MAPS_PER_RELEASE` | Browser source maps, uploaded from CI so exception stack traces show original file names and line numbers instead of minified ones. | a whole number, more than 0 | `1000` | `sourceMaps.maxMapsPerRelease` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_FILES_PER_REQUEST` |  | a whole number, more than 0 | `50` | `sourceMaps.maxFilesPerRequest` | npm start / helm upgrade |
@@ -705,7 +745,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE` | The OAuth app, for oauth or microsoft-graph. | text |  | `email.smtp.oauth.providerType` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID` |  | a secret |  | `email.smtp.oauth.clientId` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET` |  | a secret |  | `email.smtp.oauth.clientSecret` | npm start / helm upgrade |
-| `GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL` | Such as https://login.microsoftonline.com/&lt;tenant&gt;/oauth2/v2.0/token. | text |  | `email.smtp.oauth.tokenUrl` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL` | Such as `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`. | text |  | `email.smtp.oauth.tokenUrl` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_OAUTH_SCOPE` | Such as https://outlook.office365.com/.default. | text |  | `email.smtp.oauth.scope` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SENDGRID_API_KEY` |  | a secret |  | `email.sendgrid.apiKey` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE` |  | text |  | `email.amazonSes.authenticationType` | npm start / helm upgrade |
@@ -872,7 +912,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ENABLE_PROFILING_FOR_TEST_SERVER` |  | true or false |  | `testServer.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_PROBE` |  | true or false |  | `probes.one.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_RUNNER` |  | true or false |  | `globalRunner.enableProfiling` | npm start / helm upgrade |
-| `ENABLE_QUEUE_DASHBOARD` | BullMQ Queue Dashboard (Bull Board) When enabled, exposes the queue inspector UI at /worker/inspect/queue/&lt;QUEUE_DASHBOARD_SECRET&gt;. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
+| `ENABLE_QUEUE_DASHBOARD` | BullMQ Queue Dashboard (Bull Board) When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
 | `QUEUE_DASHBOARD_SECRET` |  | a secret |  | `queueDashboard.secret` | npm start / helm upgrade |
 | `DATASTORE_BOOT_WAIT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
 | `ERROR_STACK_TRACE_LIMIT` |  | text |  |  | npm start / helm upgrade |
@@ -1024,26 +1064,29 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `AWS_WEB_IDENTITY_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
 | `BACKUP_POSTGRES_BIN_DIR` |  | text |  |  | npm start / helm upgrade |
 | `CHART_FINDINGS_FILE` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_POOLER` |  | text |  |  | npm start / helm upgrade |
 | `DATA_SECURITY_MODEL_DIRECTORY` |  | text |  |  | npm start / helm upgrade |
 | `GIT_SHA` |  | text | `unknown` |  | npm start / helm upgrade |
 | `HELM_RELEASE_NAME` |  | text |  |  | npm start / helm upgrade |
 | `HOME` |  | text |  |  | npm start / helm upgrade |
 | `HOSTNAME` |  | text |  |  | npm start / helm upgrade |
-| `HTTPS_PROXY` |  | text |  |  | npm start / helm upgrade |
-| `HTTP_PROXY` |  | text |  |  | npm start / helm upgrade |
 | `JEST_WORKER_ID` |  | text |  |  | npm start / helm upgrade |
 | `K8S_CLUSTER_NAME` |  | text |  |  | npm start / helm upgrade |
 | `K8S_DEPLOYMENT_NAME` |  | text |  |  | npm start / helm upgrade |
 | `KUBERNETES_SERVICE_HOST` |  | text |  |  | npm start / helm upgrade |
 | `KUBERNETES_SERVICE_PORT` |  | text |  |  | npm start / helm upgrade |
 | `LD_LIBRARY_PATH` |  | text |  |  | npm start / helm upgrade |
-| `NODE_EXTRA_CA_CERTS` |  | a secret |  |  | npm start / helm upgrade |
 | `NODE_NAME` |  | text |  |  | npm start / helm upgrade |
 | `NODE_OPTIONS` |  | text |  |  | npm start / helm upgrade |
 | `NODE_TLS_REJECT_UNAUTHORIZED` |  | text |  |  | npm start / helm upgrade |
-| `NO_PROXY` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_SHARDS` | The shards ClickHouse spreads its data over, as the Helm chart tells OneUptime Health &gt; Capacity &gt; Plan. | a whole number, 1 or more | `1` |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_VOLUME_SETTING` | The Helm chart's value that sizes ClickHouse's volume, for the helm upgrade OneUptime Health &gt; Capacity &gt; Plan prints. | clickhouse.persistence.size or clickhouseOperator.altinity.persistence.size |  |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_VOLUME_SIZE` | The size the Helm chart's values give ClickHouse's volume, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_EDITION` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_EE_DIR` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_HELM_CHART_VERSION` | The Helm chart's version, for the helm upgrade OneUptime Health &gt; Capacity &gt; Plan prints. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SCALE` | The Helm chart's scale value as set: empty for the chart's stock defaults, auto or a profile. | auto, small, medium, large or petabyte |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SCALE_PROFILE` | The scale profile the Helm chart runs: the one set, or the one auto chose; none for the chart's stock defaults. | none, small, medium, large or petabyte |  |  | npm start / helm upgrade |
 | `OTEL_EXPORTER_OTLP_HEADERS` |  | a secret |  |  | npm start / helm upgrade |
 | `OTEL_METRIC_EXPORT_INTERVAL` |  | text |  |  | npm start / helm upgrade |
 | `OTEL_METRIC_EXPORT_TIMEOUT` |  | text |  |  | npm start / helm upgrade |
@@ -1055,6 +1098,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `POD_NAME` |  | text |  |  | npm start / helm upgrade |
 | `POD_NAMESPACE` |  | text |  |  | npm start / helm upgrade |
 | `POD_UID` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_VOLUME_SIZE_SETTING` |  | text |  |  | npm start / helm upgrade |
 | `TZ` |  | text |  |  | npm start / helm upgrade |
 | `UV_THREADPOOL_SIZE` |  | text |  |  | npm start / helm upgrade |
 | `all_proxy` |  | text |  |  | npm start / helm upgrade |
@@ -1082,21 +1126,29 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME` |  | text |  |  | npm start / helm upgrade |
 | `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` | How long a service has to finish its work as it stops, in milliseconds. OneUptime sets it for each service, inside the time Docker Compose or Kubernetes gives it before stopping it. | text |  |  | npm start / helm upgrade |
 | `INSTALLED_WITH` | How this server was installed, for the guides it links to: the compose files and the Helm chart each set it. | text |  |  | npm start / helm upgrade |
+| `NGINX_PROXY_PROTOCOL` |  | true or false |  |  | npm start / helm upgrade |
+| `NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES` |  | text |  |  | npm start / helm upgrade |
 | `NODE_ENV` |  | text | `production` |  | npm start / helm upgrade |
+| `NODE_EXTRA_CA_CERTS` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_FILE` | The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines OneUptime Health &gt; Capacity &gt; Plan prints. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PATH_SEPARATOR` | The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PROFILES` | The COMPOSE_PROFILES npm start ran Docker Compose with, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_SCALE_OVERLAY` | Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for OneUptime Health &gt; Capacity &gt; Plan. | true or false | `false` |  | npm start / helm upgrade |
 | `ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
 | `RUN_DATABASE_MIGRATIONS_ON_BOOT` |  | true or false | `true` |  | npm start / helm upgrade |
+| `UPDATE_CHANNEL` | The release channel the update check offers releases of (#12895): Docker Compose sets it to APP_TAG, the chart to updateCheck.channel. | text |  | `updateCheck.channel` | npm start / helm upgrade |
 
 ## Families of names
 
 | Names | What they are |
 | --- | --- |
-| `OTEL_...` | OpenTelemetry's own settings, which its SDK reads. OneUptime's are the OPENTELEMETRY_EXPORTER_OTLP_... settings. |
+| `OTEL_...` | OpenTelemetry's own settings, which its SDK reads. OneUptime's are the `OPENTELEMETRY_EXPORTER_OTLP_...` settings. |
 | `AWS_...` | The AWS SDK's own settings, such as the credentials of an IAM role. |
 | `SUBSCRIPTION_PLAN_...` | OneUptime Cloud's plans, each read by its name: SUBSCRIPTION_PLAN_BASIC, SUBSCRIPTION_PLAN_GROWTH and the others. |
 | `ENTERPRISE_MARKETPLACE...` | Set by the Helm chart on an install from a cloud marketplace: the marketplace and the order it bills. |
-| `PROBE_...` | A probe's own settings, which Docker Compose sets from GLOBAL_PROBE_1_... and GLOBAL_PROBE_2_..., and the Helm chart from probes.&lt;name&gt;. |
-| `ONEUPTIME_RUNNER_...` | The Runner's own settings, which Docker Compose sets from GLOBAL_RUNNER_... and the Helm chart from globalRunner. |
+| `PROBE_...` | A probe's own settings, which Docker Compose sets from `GLOBAL_PROBE_1_...` and `GLOBAL_PROBE_2_...`, and the Helm chart from probes.&lt;name&gt;. |
+| `ONEUPTIME_RUNNER_...` | The Runner's own settings, which Docker Compose sets from `GLOBAL_RUNNER_...` and the Helm chart from globalRunner. |
 | `COMPOSE_...` | Docker Compose's own settings, such as COMPOSE_PROFILES and COMPOSE_FILE, which npm start passes to it. |
 | `DOCKER_...` | The docker command's own settings, such as DOCKER_HOST, which npm start passes to it. |

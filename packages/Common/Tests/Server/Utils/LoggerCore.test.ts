@@ -509,6 +509,149 @@ describe("Logger recent-log ring buffer", () => {
   });
 });
 
+/*
+ * What OneUptime Health > Diagnostic Logs reads of each line (#12827): the
+ * request it was written in, the stack of the Error it logged, and each
+ * line as it is kept, for the fleet's log in Valkey and for the lines a
+ * probe or the Runner sends with its check-in.
+ */
+describe("Logger recent-log references, stacks and listener", () => {
+  const REQUEST_ID: string = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+
+  beforeEach((): void => {
+    setLevel(ConfigLogLevel.INFO);
+  });
+
+  afterEach((): void => {
+    logger.setRecentLogListener(null);
+  });
+
+  test("a line written in a request keeps the request's reference, from the context or the attributes", () => {
+    TelemetryContext.runWithContext({ requestId: REQUEST_ID }, (): void => {
+      logger.warn("in a request");
+    });
+    logger.error("passed with the line", { requestId: REQUEST_ID });
+    logger.info("outside any request");
+
+    expect(
+      logger.getRecentLogs().map((entry: RecentLogEntry) => {
+        return entry.reference;
+      }),
+    ).toEqual(["1a2b3c4d", "1a2b3c4d", undefined]);
+    expect(Object.keys(logger.getRecentLogs()[2]!)).toEqual([
+      "time",
+      "level",
+      "message",
+    ]);
+  });
+
+  test("a line that logged an Error keeps its stack beside its message", () => {
+    const error: Error = new Error("disk full");
+
+    logger.error(error);
+
+    const entry: RecentLogEntry = logger.getRecentLogs()[0]!;
+    expect(entry.message).toBe("disk full");
+    expect(entry.stack).toBe(error.stack);
+    expect(entry.stack).toContain("\n    at ");
+  });
+
+  test("an Error with fields of its own keeps its redacted stack, never a secret field", () => {
+    const error: Error & { password?: string } = new Error("query failed");
+    error.password = "hunter2";
+
+    logger.error(error);
+
+    const entry: RecentLogEntry = logger.getRecentLogs()[0]!;
+    expect(entry.stack).toContain("Error: query failed");
+    expect(entry.stack).toContain("\n    at ");
+    expect(JSON.stringify(entry)).not.toContain("hunter2");
+  });
+
+  test("a stack longer than its most is cut and said to be", () => {
+    const error: Error = new Error("deep");
+    error.stack = `Error: deep\n${"    at frame\n".repeat(1000)}`;
+
+    logger.error(error);
+
+    const stack: string = logger.getRecentLogs()[0]!.stack!;
+    expect(stack.length).toBe(8000 + "… (truncated)".length);
+    expect(stack.endsWith("… (truncated)")).toBe(true);
+  });
+
+  test("a plain object with a stack field but no name is not taken for an Error", () => {
+    logger.warn({ stack: "not an error", depth: 3 });
+
+    expect(logger.getRecentLogs()[0]!.stack).toBeUndefined();
+  });
+
+  test("the listener is told of each kept line, as it is kept", () => {
+    const told: Array<RecentLogEntry> = [];
+
+    logger.setRecentLogListener((entry: RecentLogEntry): void => {
+      told.push(entry);
+    });
+
+    logger.info("one");
+    logger.warn("two", { requestId: REQUEST_ID });
+
+    expect(told).toEqual(logger.getRecentLogs());
+    expect(told[1]).toEqual({
+      time: FIXED_NOW.toISOString(),
+      level: "WARN",
+      message: "two",
+      reference: "1a2b3c4d",
+    });
+  });
+
+  test("a listener that throws never breaks logging, and a line it logs is not handed back to it", () => {
+    let calls: number = 0;
+
+    logger.setRecentLogListener((): void => {
+      calls++;
+      logger.error("the listener itself logged");
+      throw new Error("listener exploded");
+    });
+
+    expect((): void => {
+      logger.warn("still logged");
+    }).not.toThrow();
+
+    expect(calls).toBe(1);
+    expect(
+      logger.getRecentLogs().map((entry: RecentLogEntry): string => {
+        return entry.message;
+      }),
+    ).toEqual(["still logged", "the listener itself logged"]);
+
+    logger.setRecentLogListener(null);
+    logger.warn("no one told");
+    expect(calls).toBe(1);
+  });
+
+  test("getRecentLogsSince gives the lines kept after an earlier count, those the ring still holds", () => {
+    logger.info("before");
+
+    const count: number = logger.getRecordedCount();
+
+    expect(logger.getRecentLogsSince(count)).toEqual([]);
+
+    logger.info("after one");
+    logger.warn("after two");
+
+    expect(logger.getRecordedCount()).toBe(count + 2);
+    expect(
+      logger.getRecentLogsSince(count).map((entry: RecentLogEntry) => {
+        return entry.message;
+      }),
+    ).toEqual(["after one", "after two"]);
+
+    // A count from the future, or nonsense, gives nothing rather than everything.
+    expect(logger.getRecentLogsSince(count + 99)).toEqual([]);
+    expect(logger.getRecentLogsSince(-5).length).toBe(3);
+  });
+});
+
 describe("Logger OPERATOR_NOTICE", () => {
   /*
    * A line an operator must see whatever LOG_LEVEL says, at its own level:

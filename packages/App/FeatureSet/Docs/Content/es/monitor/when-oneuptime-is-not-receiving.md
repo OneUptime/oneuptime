@@ -54,6 +54,8 @@ env:
 
 OneUptime empieza a llevar este registro cuando actualiza a una versión que lo incluye; el tiempo anterior se juzga como siempre. Mientras ningún proceso registra que está recibiendo, el tiempo desde el último registro se trata como una interrupción durante una hora como máximo; después, el silencio vuelve a contar, así que un registro que dejó de escribirse no puede ocultar por mucho tiempo una caída de sus recursos. Los registros se conservan 400 días, y cuando OneUptime no puede leerlos, juzga el silencio como si hubiera estado recibiendo todo el tiempo.
 
+OneUptime también registra la telemetría que aceptó y después perdió, y por qué: ClickHouse la rechazó hasta que OneUptime dejó de intentarlo, esperó en la cola más tiempo del que OneUptime la conserva, el Valkey de la cola perdió lo que guardaba, o no se pudieron leer las reglas de depuración de su proyecto. Ese tiempo también queda fuera, como el resto. Estado de OneUptime, en el Admin Dashboard, muestra ambos registros de la última semana, cada vez con cuándo empezó y terminó, cuánto duró y por qué. Su lista de lo que requiere atención, `npm run doctor` y `diagnose.sh` nombran cada vez durante un día después, y el paquete de soporte guarda el último mes de ambos.
+
 ## Próximos pasos
 
 :::cards

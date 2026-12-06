@@ -77,6 +77,12 @@ spec:
           {{- else }}
           value: ""
           {{- end }}
+        {{- if and $.Values.nginx.enabled (eq (toString (dig "enabled" false ($.Values.nginx.proxyProtocol | default (dict)))) "true") }}
+        # The gateway takes only connections that open with the PROXY
+        # protocol (nginx.proxyProtocol, #12980): the test opens with one.
+        - name: ONEUPTIME_TEST_GATEWAY_PROXY_PROTOCOL
+          value: "true"
+        {{- end }}
         - name: ONEUPTIME_TEST_HOST
           value: {{ toString $.Values.host | quote }}
         - name: ONEUPTIME_TEST_OPEN_URL

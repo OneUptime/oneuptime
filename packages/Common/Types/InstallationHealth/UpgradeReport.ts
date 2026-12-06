@@ -162,15 +162,13 @@ export function isUpgradeReportDue(data: {
 
 /*
  * Whether a period's finding asks for something to be done, at its worst: a
- * fix or a warning. A report names only those.
+ * fix or a warning, not info (#12885), as InstallationHealthUtil.needsAttention
+ * judges a finding. A report names only those.
  */
 const needsAttention: (level: InstallationHealthLevel) => boolean = (
   level: InstallationHealthLevel,
 ): boolean => {
-  return (
-    level === InstallationHealthLevel.Fix ||
-    level === InstallationHealthLevel.Warn
-  );
+  return level !== InstallationHealthLevel.Info;
 };
 
 /*

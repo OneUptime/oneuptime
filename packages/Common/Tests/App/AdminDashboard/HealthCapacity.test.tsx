@@ -97,6 +97,7 @@ import {
   InstanceCapacityTrendPoint,
 } from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
 import { JSONObject } from "../../../Types/JSON";
+import { PostgresVolumeSource } from "../../../Types/InstallationHealth/PostgresDisk";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
@@ -160,6 +161,8 @@ const busyFacts: () => InstanceCapacityFacts = (): InstanceCapacityFacts => {
       };
     }),
     postgres: null,
+    // A size the install does not tell, as on Docker Compose: no line (#12766).
+    postgresDisk: { totalBytes: null, usedBytes: null },
     clickhouseDisks: [
       {
         host: "chi-oneuptime-0-0",
@@ -539,6 +542,59 @@ describe("the capacity checks", () => {
     ]);
   });
 
+  test("PostgreSQL's disk has a line where the install tells the size of its volume, and none where it does not (#12766)", async () => {
+    respond(answerOf(busyFacts()));
+    await renderIn("en");
+
+    expect(
+      screen.queryByTestId(`capacity-${InstanceCapacityCheck.PostgresDisk}`),
+    ).toBeNull();
+
+    cleanup();
+    respond(
+      answerOf({
+        ...busyFacts(),
+        postgresDisk: {
+          totalBytes: 100 * GB,
+          usedBytes: 84 * GB,
+          source: PostgresVolumeSource.Chart,
+        },
+      }),
+    );
+    await renderIn("en");
+
+    const disk: HTMLElement = row(InstanceCapacityCheck.PostgresDisk);
+
+    expect(disk).toHaveAttribute("data-state", "near-limit");
+    expect(within(disk).getByTestId("capacity-title")).toHaveTextContent(
+      "PostgreSQL disk",
+    );
+    expect(
+      withoutIsolateMarks(
+        within(disk).getByTestId("capacity-measure").textContent || "",
+      ),
+    ).toBe(
+      "PostgreSQL's volume is 84% full: 84 GB of 100 GB used, by its databases and WAL.",
+    );
+    expect(
+      within(disk)
+        .getAllByTestId("capacity-limit")
+        .map((limit: HTMLElement) => {
+          return withoutIsolateMarks(limit.textContent || "");
+        }),
+    ).toEqual([
+      "Near the limit from 80%, healthy again below 75%.",
+      "Critical from 90%: master admins are emailed again.",
+    ]);
+    expect(
+      Array.from(
+        within(disk).getByTestId("capacity-setting").querySelectorAll("code"),
+      ).map((code: Element) => {
+        return code.textContent || "";
+      }),
+    ).toEqual(["postgresql.primary.persistence.size", "helm upgrade"]);
+  });
+
   test("says when it was checked, and Re-check reads it again in place", async () => {
     respond(answerOf(busyFacts()));
 
@@ -683,6 +739,7 @@ const PAGE_WORDS: Array<string> = [
   "Valkey Memory Capacity Notification",
   "Background Jobs Capacity Notification",
   "PostgreSQL Connections Capacity Notification",
+  "PostgreSQL Disk Capacity Notification",
   "Global Probes Capacity Notification",
 ];
 

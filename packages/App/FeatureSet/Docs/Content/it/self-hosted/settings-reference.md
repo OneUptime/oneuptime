@@ -1,0 +1,1154 @@
+# Settings Reference
+
+Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
+
+The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+
+:::cards
+- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
+- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
+- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+:::
+
+## Check your settings
+
+On Docker Compose, run this in the folder `config.env` is in:
+
+```bash
+npm run config -- check
+```
+
+It reads `config.env` as OneUptime reads it, and names:
+
+- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
+- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
+- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
+- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
+- a password or key still at the placeholder `config.example.env` ships.
+
+It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+
+On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+
+```bash
+npm run config -- check --kubernetes --namespace oneuptime
+```
+
+`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+
+## What a change needs
+
+| A change needs | What to do |
+| --- | --- |
+| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
+| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
+| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
+
+## See what your server runs with
+
+In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+
+On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+
+<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+
+## Start here
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `HOST` | The domain name or IP address people open OneUptime at, without http://. | text | `localhost` | `host` | npm start / helm upgrade |
+
+## HTTPS
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `PROVISION_SSL` | Whether OneUptime gets and renews a certificate for HOST from Let's Encrypt itself. | true or false | `false` | `ssl.provision` | npm start / helm upgrade |
+| `HTTP_PROTOCOL` | How people reach OneUptime: http, or https once it has a certificate. | http or https | `http` | `httpProtocol` | npm start / helm upgrade |
+| `HSTS_MAX_AGE_SECONDS` | How long a browser keeps to HTTPS for HOST once OneUptime has told it to. | text |  | extraEnv | npm start / helm upgrade |
+| `LETS_ENCRYPT_NOTIFICATION_EMAIL` | Where Let's Encrypt writes when a certificate is about to expire. | text | `notifications@example.com` | `letsEncrypt.email` | npm start / helm upgrade |
+| `LETS_ENCRYPT_ACCOUNT_KEY` | The Let's Encrypt account's key: npm start makes one when PROVISION_SSL=true. | a secret |  | `letsEncrypt.accountKey` | npm start / helm upgrade |
+| `LETS_ENCRYPT_ACCOUNT_KEY_FILE` | A file that holds LETS_ENCRYPT_ACCOUNT_KEY, read in its place. | text |  |  | npm start / helm upgrade |
+
+## Secrets
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `ONEUPTIME_SECRET` | Signs what OneUptime's services send each other: the same in every one of them. | a secret |  | `oneuptimeSecret` | npm start / helm upgrade |
+| `REGISTER_PROBE_KEY` | The key a probe of your own registers with. | a secret |  | `registerProbeKey` | npm start / helm upgrade |
+| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#cambia-la-password-del-database) |
+| `CLICKHOUSE_PASSWORD` | ClickHouse's password. | a secret |  | `externalClickhouse.password`, `clickhouse.auth.password` | npm start / helm upgrade |
+| `VALKEY_PASSWORD` | Valkey's password. | a secret |  | `externalValkey.password`, `valkey.auth.password` | npm start / helm upgrade |
+| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#ruotare-encryption_secret) |
+| `GLOBAL_PROBE_1_KEY` | The key of the first probe Docker Compose runs. | a secret |  | `probes.one.key` | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_KEY` | The key of the second probe Docker Compose runs. | a secret |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SETUP_TOKEN` | Only a sign-up link that holds it creates a new server's first account. | a secret |  |  | npm start / helm upgrade |
+| `ALLOW_ENCRYPTION_SECRET_MISMATCH` | Starts OneUptime even when ENCRYPTION_SECRET does not match the one the data was written with. | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_PASSWORD_FILE` | A file that holds CLICKHOUSE_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |
+| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#cambia-la-password-del-database) |
+| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#ruotare-encryption_secret) |
+| `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |
+| `REGISTER_PROBE_KEY_FILE` | A file that holds REGISTER_PROBE_KEY, read in its place. | text |  |  | npm start / helm upgrade |
+| `VALKEY_PASSWORD_FILE` | A file that holds VALKEY_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |
+
+## Ports
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `ONEUPTIME_HTTP_PORT` | The port OneUptime answers HTTP on: 80 unless something else uses it. | text |  |  | npm start / helm upgrade |
+| `STATUS_PAGE_HTTPS_PORT` | The port OneUptime answers HTTPS on. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_OTLP_GRPC_PORT` | The port OneUptime's ingress takes OTLP over gRPC on, without TLS: empty closes it. | text |  |  | npm start / helm upgrade |
+
+## Behind a proxy of your own
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `TRUSTED_PROXY_HOPS` | How many proxies of your own sit in front of OneUptime, so it finds each visitor's real address. | a whole number, 0 or more | `1` |  | npm start / helm upgrade |
+| `INGRESS_PROXY_PROTOCOL` | Whether the ingress takes the PROXY protocol from a load balancer that ends each connection itself, for each visitor's address. | true or false |  |  | npm start / helm upgrade |
+| `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` | The addresses and CIDR ranges the load balancer connects from, comma-separated: the visitor's address is taken from their connections alone. | text |  |  | npm start / helm upgrade |
+| `TRUSTED_GEO_COUNTRY_HEADER` | The header your proxy puts a visitor's country in, for security emails. | text |  | `trustedGeoHeaders.country` | npm start / helm upgrade |
+| `TRUSTED_GEO_REGION_HEADER` | The header your proxy puts a visitor's region in, for security emails. | text |  | `trustedGeoHeaders.region` | npm start / helm upgrade |
+| `TRUSTED_GEO_CITY_HEADER` | The header your proxy puts a visitor's city in, for security emails. | text |  | `trustedGeoHeaders.city` | npm start / helm upgrade |
+
+## An outbound proxy
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `HTTPS_PROXY` | The proxy this server's https:// requests to the internet go through, when it reaches the internet only through one. | a secret |  | `outboundProxy.httpsProxy` | npm start / helm upgrade |
+| `HTTP_PROXY` | The proxy this server's http:// requests to the internet go through. | a secret |  | `outboundProxy.httpProxy` | npm start / helm upgrade |
+| `NO_PROXY` | More hosts to reach directly, not through the outbound proxy, separated by commas: OneUptime's own services always are. | text |  | `outboundProxy.noProxy` | npm start / helm upgrade |
+
+## Your own certificate authority
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `TRUSTED_CA_CERTIFICATES_FILE` | A PEM file of your own certificate authorities' certificates on this server, which OneUptime then trusts besides the public ones. | text |  |  | npm start / helm upgrade |
+
+## Status pages, dashboards and forms on custom domains
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `STATUS_PAGE_CNAME_RECORD` | What a custom domain's CNAME record points at: HOST's name, for status pages, dashboards and forms. | text |  | `statusPage.cnameRecord` | npm start / helm upgrade |
+| `DASHBOARD_CNAME_RECORD` | What a public dashboard's custom domain points at, as STATUS_PAGE_CNAME_RECORD. | text |  | `dashboard.cnameRecord` | npm start / helm upgrade |
+| `CUSTOM_DOMAIN_CERTIFICATES` | Who gives custom domains their certificates: letsencrypt for free ones. | text |  | `letsEncrypt.enabled` | npm start / helm upgrade |
+| `CUSTOM_DOMAIN_CERTIFICATE_EMAILS` | Whether the Project Owners are emailed when a custom domain's certificate is about to stop working. | true or false | `true` | `letsEncrypt.customDomainCertificateEmails` | npm start / helm upgrade |
+
+## Version and edition
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `APP_TAG` | The release of OneUptime's images to run, and with it the edition. | text |  | `image.type` | npm start / helm upgrade |
+| `IS_ENTERPRISE_EDITION` | No longer read: the image APP_TAG picks decides the edition. | true or false | `false` | `image.type` | npm start / helm upgrade |
+| `IMAGE_REGISTRY` | The registry every image is pulled from instead of Docker Hub, each under its own name: for a server that cannot reach Docker Hub. | text |  | `global.imageRegistry` | npm start / helm upgrade |
+| `ENTERPRISE_LICENSE_SERVER_URL` | Where the Enterprise Edition checks its license. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_ALLOW_MAJOR_SKIP` | Lets npm run update skip a major release. | text |  |  | npm start / helm upgrade |
+| `SKIP_PRE_UPGRADE_BACKUP` | Lets an upgrade migrate without the backup the Enterprise Edition's backups take before its migrations. | true or false | `false` | `migrate.preUpgradeBackup.skip` | npm start / helm upgrade |
+
+## Backups
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `DATABASE_PUBLISHED_PORT` | The port PostgreSQL is published on, on this server's loopback address only. | a whole number | `5400` |  | npm start / helm upgrade |
+| `DATABASE_BACKUP_DIRECTORY` | Where npm run backup writes its dumps. | text |  |  | npm start / helm upgrade |
+| `DATABASE_BACKUP_HOST` | The PostgreSQL npm run backup dumps. | text |  |  | npm start / helm upgrade |
+| `DATABASE_BACKUP_PORT` | The port of the PostgreSQL npm run backup dumps. | text |  |  | npm start / helm upgrade |
+| `DATABASE_BACKUP_NAME` | The database npm run backup dumps. | text |  |  | npm start / helm upgrade |
+| `DATABASE_BACKUP_USERNAME` | The user npm run backup dumps the database as. | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_BACKUP_PASSWORD` | That user's password. | a secret |  |  | npm start / helm upgrade |
+| `BACKUP_KEEP_DAYS` | How many days of backups npm run backup keeps. | text |  |  | npm start / helm upgrade |
+| `BACKUP_SCHEDULE` | Whether npm start schedules npm run backup every day. | text |  |  | npm start / helm upgrade |
+| `BACKUP_AT` | When the daily backup runs, as HH:MM in this server's time. | text |  |  | npm start / helm upgrade |
+| `BACKUP_VERIFY` | Whether npm run backup checks once a week that a backup restores: weekly, or empty for never. | text |  |  | npm start / helm upgrade |
+| `BACKUP_OFFSITE_DESTINATION` | Where each backup is copied off this server. | a secret |  |  | npm start / helm upgrade |
+| `BACKUP_OFFSITE_ENDPOINT` | The S3-compatible endpoint of that destination. | text |  |  | npm start / helm upgrade |
+| `BACKUP_OFFSITE_REGION` | The region of that destination. | text |  |  | npm start / helm upgrade |
+| `BACKUP_OFFSITE_ACCESS_KEY_ID` | The access key of that destination. | a secret |  |  | npm start / helm upgrade |
+| `BACKUP_OFFSITE_SECRET_ACCESS_KEY` | The secret of that access key. | a secret |  |  | npm start / helm upgrade |
+| `BACKUP_OFFSITE_SSH_KEY` | The SSH key for an SFTP destination. | a secret |  |  | npm start / helm upgrade |
+| `BACKUP_OFFSITE_INCLUDE_CONFIG` | Whether config.env is copied there too, encrypted. | text |  |  | npm start / helm upgrade |
+| `BACKUP_OFFSITE_PASSPHRASE` | The passphrase config.env is encrypted with there. | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_NATIVE_BACKUP` | Whether npm run backup backs up ClickHouse too. | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_BACKUP_DESTINATION` | Where ClickHouse's backup goes. | text |  |  | npm start / helm upgrade |
+| `DATABASE_RESTORE_HOST` | The PostgreSQL npm run restore restores into. | text |  |  | npm start / helm upgrade |
+| `DATABASE_RESTORE_DIRECTORY` | Where npm run restore finds the dump. | text |  |  | npm start / helm upgrade |
+| `DATABASE_RESTORE_PORT` | The port of the PostgreSQL npm run restore restores into. | text |  |  | npm start / helm upgrade |
+| `DATABASE_RESTORE_NAME` | The database npm run restore restores into. | text |  |  | npm start / helm upgrade |
+| `DATABASE_RESTORE_USERNAME` | The user npm run restore restores as. | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_RESTORE_PASSWORD` | That user's password. | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_RESTORE_FILENAME` | The dump npm run restore restores. | text |  |  | npm start / helm upgrade |
+
+## Update checks, and what OneUptime sends about itself
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `DISABLE_UPDATE_CHECK` | Stops the daily check for a newer release and for security advisories. | true or false | `false` | `updateCheck.disabled` | npm start / helm upgrade |
+| `LATEST_RELEASE_CHECK_URL` | A mirror the update check asks instead of GitHub. | text | `https://api.github.com/repos/OneUptime/oneuptime/releases/latest` | `updateCheck.url` | npm start / helm upgrade |
+| `SECURITY_ADVISORIES_CHECK_URL` | A mirror the security advisory check asks instead of GitHub. | text | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` | `updateCheck.securityAdvisoriesUrl` | npm start / helm upgrade |
+| `DISABLE_INSTANCE_CHECK_IN` | Stops the daily message that tells oneuptime.com this server's address and version. | true or false | `false` | `instanceCheckIn.disabled` | npm start / helm upgrade |
+| `SELF_HEARTBEAT_URL` | An address OneUptime calls every minute while it is well, for a monitor outside it. | a secret |  | `selfMonitoring.heartbeatUrl` | npm start / helm upgrade |
+| `DISABLE_TELEMETRY_FOR_APP` | Keeps the app from sending its own traces, logs and metrics. | true or false |  | `app.disableTelemetryCollection`, `worker.disableTelemetryCollection`, `telemetryWriter.disableTelemetryCollection`, `ingest.disableTelemetryCollection` | npm start / helm upgrade |
+| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | Keeps the test server from sending its own traces, logs and metrics. | true or false |  | `testServer.disableTelemetryCollection` | npm start / helm upgrade |
+| `DISABLE_TELEMETRY_FOR_PROBE` | Keeps the probes from sending their own traces, logs and metrics. | true or false |  | `probes.one.disableTelemetryCollection` | npm start / helm upgrade |
+| `DISABLE_TELEMETRY_FOR_INGRESS` | Keeps the ingress from sending its own traces, logs and metrics. | true or false |  | `nginx.disableTelemetryCollection` | npm start / helm upgrade |
+| `DISABLE_TELEMETRY_FOR_RUNNER` | Keeps the Runner from sending its own traces, logs and metrics. | true or false |  | `globalRunner.disableTelemetryCollection` | npm start / helm upgrade |
+
+## LLM provider
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `GLOBAL_LLM_PROVIDER_TYPE` | The kind of LLM provider every project can use, set up as the server starts. | text |  | extraEnv | npm start / helm upgrade |
+| `GLOBAL_LLM_PROVIDER_NAME` | That provider's name, as projects see it. | text | `Global LLM Provider` | extraEnv | npm start / helm upgrade |
+| `GLOBAL_LLM_PROVIDER_DESCRIPTION` | That provider's description, as projects see it. | text |  | extraEnv | npm start / helm upgrade |
+| `GLOBAL_LLM_PROVIDER_BASE_URL` | The address OneUptime reaches that provider at. | text |  | extraEnv | npm start / helm upgrade |
+| `GLOBAL_LLM_PROVIDER_MODEL_NAME` | The model OneUptime asks. | text |  | extraEnv | npm start / helm upgrade |
+| `GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME` | A faster model for quick answers. | text |  | extraEnv | npm start / helm upgrade |
+| `GLOBAL_LLM_PROVIDER_API_KEY` | That provider's API key. | a secret |  | extraEnv | npm start / helm upgrade |
+
+## Docker Compose
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `ENVIRONMENT` | This supports test \| production \| development \| ci. | text |  |  | npm start / helm upgrade |
+| `COMPOSE_PROJECT_NAME` | What is the name of the docker compose project. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_OVERLAY` |  | text |  |  | npm start / helm upgrade |
+| `DOCTOR_SCHEDULE` | How often npm run doctor -- --report checks this server and tells OneUptime Health what it found: 5m, 10m, 15m, 30m or 1h, or off. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_CONFIG_FILE` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_KEEP_OLD_DEFAULTS` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_KEEP_OLD_IMAGES` | true keeps the images of the release npm run update or npm run rollback left behind. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_RUN_BACKUP` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SETUP_WAIT_SECONDS` | How long npm run finish-setup waits for the certificate, a global probe and the admin account, in seconds. | a whole number of seconds, 0 or more | `300` |  | npm start / helm upgrade |
+| `ONEUPTIME_SKIP_BACKUP` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SKIP_DISK_CHECK` | true lets npm run update pull the new release's images when the disk has less room than they need. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS` | true lets npm run upgrade start when npm run doctor finds something to fix. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SKIP_PREFLIGHT` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_TIERS_ON_OTHER_HOSTS` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_UPDATE_TO` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_UPDATE_BUNDLE` | The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network. | text |  |  | npm start / helm upgrade |
+
+## Memory limits
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | The most memory each service may take, so that a busy moment in one makes it work within its own limit rather than run the whole server out of memory. | a whole number |  | `app.nodeMaxHeapMb` | npm start / helm upgrade |
+| `INGRESS_NODE_MAX_HEAP_MB` |  | a whole number |  | `nginx.nodeMaxHeapMb` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` |  | a whole number |  | `probes.one.nodeMaxHeapMb` | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` |  | a whole number |  | `globalRunner.nodeMaxHeapMb` | npm start / helm upgrade |
+| `WORKER_NODE_MAX_HEAP_MB` |  | a whole number |  | `worker.nodeMaxHeapMb` | npm start / helm upgrade |
+| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` |  | a whole number |  | `telemetryWriter.nodeMaxHeapMb` | npm start / helm upgrade |
+| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | And docker-compose.scale.yml's critical workers' (#12914). | a whole number |  | `criticalWorker.nodeMaxHeapMb` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | All the memory probe-1's container may take. | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse's memory, in bytes. | text |  |  | npm start / helm upgrade |
+| `VALKEY_MAX_MEMORY` | Valkey's memory ("2gb", "512mb", or bytes. | text |  | `valkey.maxmemory` | npm start / helm upgrade |
+| `SCALE_VALKEY_MAX_MEMORY` | Valkey's memory under the scale overlay (docker-compose.scale.yml), which reads this one instead of VALKEY_MAX_MEMORY. | text |  |  | npm start / helm upgrade |
+| `VALKEY_APPEND_ONLY` |  | yes or no |  | `valkey.master.persistence.enabled` | npm start / helm upgrade |
+| `ONEUPTIME_MEMORY_SIZED_FOR` | The memory, in bytes, npm start sized the limits above for, which it writes here. | text |  |  | npm start / helm upgrade |
+
+## Datastores
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `CLICKHOUSE_USER` | Clickhouse Settings | a secret |  | `externalClickhouse.username` | npm start / helm upgrade |
+| `CLICKHOUSE_DATABASE` |  | text | `oneuptime` | `externalClickhouse.database` | npm start / helm upgrade |
+| `CLICKHOUSE_HOST` |  | text | `clickhouse` | `externalClickhouse.host` | npm start / helm upgrade |
+| `CLICKHOUSE_PORT` |  | a whole number | `8123` | `externalClickhouse.port` | npm start / helm upgrade |
+| `CLICKHOUSE_MAX_OPEN_CONNECTIONS` | Per-container ClickHouse connection pool ceilings. | a whole number, 1 or more | `100` | `app.clickhouseMaxOpenConnections`, `worker.clickhouseMaxOpenConnections`, `telemetryWriter.clickhouseMaxOpenConnections` | npm start / helm upgrade |
+| `CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS` | The connections to ClickHouse that writing telemetry may hold: CLICKHOUSE_MAX_OPEN_CONNECTIONS's number when unset. | a whole number, 1 or more |  | `app.clickhouseIngestMaxOpenConnections`, `worker.clickhouseIngestMaxOpenConnections`, `telemetryWriter.clickhouseIngestMaxOpenConnections` | npm start / helm upgrade |
+| `CLICKHOUSE_COMPRESSION_REQUEST` | How requests to ClickHouse are compressed. | text |  | extraEnv | npm start / helm upgrade |
+| `CLICKHOUSE_INSERT_COMPRESSION` |  | text |  | extraEnv | npm start / helm upgrade |
+| `CLICKHOUSE_MAX_CONCURRENT_QUERIES` | Bundled ClickHouse server memory and concurrency limits (applied via from_env in Clickhouse/config.d/memory-and-concurrency.xml). | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_MARK_CACHE_SIZE` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_PORT` | Postgres DB Settings. | a whole number | `5432` | `externalPostgres.port` | npm start / helm upgrade |
+| `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
+| `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
+| `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#sposta-postgresql-a-una-versione-principale-più-recente) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#sposta-postgresql-a-una-versione-principale-più-recente) |
+| `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
+| `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_EFFECTIVE_CACHE_SIZE` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_WORK_MEM` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_MAINTENANCE_WORK_MEM` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_AUTOVACUUM_WORK_MEM` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_AUTOVACUUM_MAX_WORKERS` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_VOLUME_SIZE_BYTES` | The size of the disk PostgreSQL keeps its data on, in bytes or as 500G or 500Gi, when that disk is its own. | text |  | `postgresql.primary.persistence.size`, `postgresOperator.cnpg.persistence.size`, `externalPostgres.volumeSize` | npm start / helm upgrade |
+| `PGBOUNCER_BACKEND_HOST` | The pgbouncer profile of the scale overlay (docker-compose.scale.yml). | text |  |  | npm start / helm upgrade |
+| `PGBOUNCER_BACKEND_PORT` |  | text |  |  | npm start / helm upgrade |
+| `PGBOUNCER_POOL_MODE` |  | text |  | `pgbouncer.poolMode` | npm start / helm upgrade |
+| `PGBOUNCER_MAX_CLIENT_CONN` |  | a whole number |  | `pgbouncer.maxClientConn` | npm start / helm upgrade |
+| `PGBOUNCER_DEFAULT_POOL_SIZE` |  | a whole number |  | `pgbouncer.defaultPoolSize` | npm start / helm upgrade |
+| `PGBOUNCER_MAX_DB_CONNECTIONS` |  | a whole number |  | `pgbouncer.maxDbConnections` | npm start / helm upgrade |
+| `PGBOUNCER_SERVER_IDLE_TIMEOUT` |  | a whole number of milliseconds |  | `pgbouncer.serverIdleTimeoutSeconds` | npm start / helm upgrade |
+| `PGBOUNCER_QUERY_WAIT_TIMEOUT` |  | a whole number of milliseconds |  | `pgbouncer.queryWaitTimeoutSeconds` | npm start / helm upgrade |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | Whether PostgreSQL's certificate is checked. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one. | true or false |  | `externalPostgres.ssl.verify`, `externalPostgres.ssl.rejectUnauthorized` | npm start / helm upgrade |
+| `DATABASE_SSL_CA` |  | a secret |  | `externalPostgres.ssl.ca` | npm start / helm upgrade |
+| `DATABASE_SSL_KEY` |  | a secret |  | `externalPostgres.ssl.key` | npm start / helm upgrade |
+| `DATABASE_SSL_CERT` |  | a secret |  | `externalPostgres.ssl.cert` | npm start / helm upgrade |
+| `DATABASE_SSL_ENABLED` |  | true or false |  | `externalPostgres.ssl.enabled` | npm start / helm upgrade |
+| `VALKEY_HOST` | Cache / queue settings. | text |  | `externalValkey.host` | npm start / helm upgrade |
+| `VALKEY_PORT` |  | a whole number |  | `externalValkey.port` | npm start / helm upgrade |
+| `VALKEY_DB` |  | a whole number, 0 or more | `0` | `externalValkey.database` | npm start / helm upgrade |
+| `VALKEY_USERNAME` |  | a secret |  | `externalValkey.username` | npm start / helm upgrade |
+| `VALKEY_IP_FAMILY` |  | 4, 6 or 0 | `4` | `externalValkey.ipFamily` | npm start / helm upgrade |
+| `VALKEY_TLS_CA` |  | a secret |  | `externalValkey.tls.ca` | npm start / helm upgrade |
+| `VALKEY_TLS_SENTINEL_MODE` |  | true or false | `false` | `externalValkey.tls.sentinelMode` | npm start / helm upgrade |
+| `VALKEY_TLS_ENABLED` |  | true or false | `false` | `externalValkey.tls.enabled` | npm start / helm upgrade |
+| `CLICKHOUSE_BACKGROUND_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_CLUSTER_NAME` |  | text | `oneuptime` |  | npm start / helm upgrade |
+| `CLICKHOUSE_COMPRESSION_RESPONSE` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_CONNECT_NON_FATAL` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_EXPORT_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_EXPORT_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_INSERT_JSON_COMPACT` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_IS_HOST_HTTPS` |  | true or false | `false` |  | npm start / helm upgrade |
+| `CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_HOST` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_PORT` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_USER` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_READ_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_SHARDING_KEY` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_SUGGESTION_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_SUGGESTION_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_CA` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_ENABLED` |  | true or false | `false` | `externalClickhouse.tls.enabled` | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_CONNECTION_MAX_LIFETIME_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
+| `DATABASE_CONNECTION_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `5000` |  | npm start / helm upgrade |
+| `DATABASE_DISABLE_JIT` |  | true or false | `true` |  | npm start / helm upgrade |
+| `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `60000` |  | npm start / helm upgrade |
+| `DATABASE_IDLE_SESSION_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `300000` |  | npm start / helm upgrade |
+| `DATABASE_IDLE_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `30000` |  | npm start / helm upgrade |
+| `DATABASE_KEEPALIVE_INITIAL_DELAY_MS` |  | a whole number of milliseconds, 0 or more | `10000` |  | npm start / helm upgrade |
+| `DATABASE_LOCK_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `3000` |  | npm start / helm upgrade |
+| `DATABASE_MAX_OPEN_CONNECTIONS` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `DATABASE_MAX_QUEUE_JOB_CONNECTIONS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
+| `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` | How long the migrations of an upgrade wait for the backup taken before them, in minutes, with the Enterprise Edition's backups set up. | a whole number, 1 or more | `60` | `migrate.preUpgradeBackup.timeoutMinutes` | npm start / helm upgrade |
+| `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
+| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `2000` |  | npm start / helm upgrade |
+| `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `900000` |  | npm start / helm upgrade |
+| `DATABASE_QUERY_TIMEOUT_MS` | How long OneUptime waits for a PostgreSQL query before it cancels it: DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `30000` |  | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_HOST` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_PORT` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_SERVER_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_SERVER_MIN_CALLS` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS` |  | a whole number of milliseconds, 0 or more | `1000` |  | npm start / helm upgrade |
+| `DATABASE_STATEMENT_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `30000` |  | npm start / helm upgrade |
+| `REDIS_COMMAND_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_CONNECT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_DB` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_HOST` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_IP_FAMILY` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_PORT` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_HOST` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_PORT` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_SENTINELS` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_QUEUE_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_SENTINELS` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_TLS_CA` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_TLS_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_TLS_SENTINEL_MODE` |  | text |  |  | npm start / helm upgrade |
+| `REDIS_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_COMMAND_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `10000` |  | npm start / helm upgrade |
+| `VALKEY_CONNECT_TIMEOUT_MS` |  | a whole number of milliseconds, more than 0 | `10000` |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_HOST` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_PORT` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_SENTINELS` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_SENTINEL_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_QUEUE_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_SENTINELS` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_SENTINEL_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+
+## OneUptime's services inside Docker
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `SERVER_APP_HOSTNAME` | Hostnames and ports of OneUptime's services inside Docker. | text | `localhost` |  | npm start / helm upgrade |
+| `APP_PORT` |  | text | `80` |  | npm start / helm upgrade |
+| `TEST_SERVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `HOME_PORT` |  | text | `80` |  | npm start / helm upgrade |
+| `NGINX_LISTEN_ADDRESS` | Where the ingress listens inside its container. | text |  | `nginx.listenAddress` | npm start / helm upgrade |
+| `NGINX_LISTEN_OPTIONS` |  | text |  | `nginx.listenOptions` | npm start / helm upgrade |
+| `NGINX_HTTP2` | HTTP/2 for HOST on the ingress's HTTPS port, which it serves itself only with PROVISION_SSL=true, and on ONEUPTIME_OTLP_GRPC_PORT. | on or off |  | `nginx.http2` | npm start / helm upgrade |
+| `NGINX_WORKER_PROCESSES` |  | text |  |  | npm start / helm upgrade |
+| `NGINX_UPSTREAM_KEEPALIVE` | The ingress's connections to the app. | true or false |  | `nginx.upstreamKeepalive.enabled` | npm start / helm upgrade |
+| `NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS` |  | a whole number |  | `nginx.upstreamKeepalive.connections` | npm start / helm upgrade |
+| `NGINX_STATUS_PAGE_PROXY_CACHE` | The status page micro-cache. | true or false |  | `nginx.statusPageProxyCache.enabled` | npm start / helm upgrade |
+| `NGINX_EDGE_RATE_LIMIT` | Rate limiting of the public status page and dashboard APIs at the ingress. | true or false |  | `nginx.edgeRateLimit.enabled` | npm start / helm upgrade |
+| `NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND` |  | a whole number |  | `nginx.edgeRateLimit.requestsPerSecond` | npm start / helm upgrade |
+| `NGINX_EDGE_RATE_LIMIT_BURST` |  | a whole number |  | `nginx.edgeRateLimit.burst` | npm start / helm upgrade |
+| `SERVER_HOME_HOSTNAME` |  | text | `localhost` |  | npm start / helm upgrade |
+
+## Probes and the Runner
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `GLOBAL_PROBE_1_NAME` | Global Probes This is in the format of GLOBAL_PROBE_NAME=ProbeName,ProbeDescription,ProbeKey | text |  | `probes.one.name` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_DESCRIPTION` |  | text |  | `probes.one.description` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_MONITORING_WORKERS` |  | a whole number |  | `probes.one.monitoringWorkers` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT` |  | a whole number |  | `probes.one.monitorFetchLimit` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` | How many network devices this probe polls at once. | a whole number |  | `probes.one.networkDevicePollConcurrency` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SNMP_GET_CHUNK_SIZE` | How many SNMP OIDs this probe asks for in one GET. | a whole number |  | `probes.one.snmpGetChunkSize` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` | What this probe listens for from your network devices. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | a whole number of milliseconds |  | `probes.one.syntheticMonitorScriptTimeoutInMs` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | How many synthetic checks this probe runs at once, and the most memory, in bytes, each check's browser may hold before the probe stops it. | a whole number |  | `probes.one.syntheticMonitorMaxConcurrency` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |  | a whole number |  | `probes.one.syntheticMonitorMaxProcessTreeRssBytes` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |  | a whole number |  | `probes.one.syntheticMonitorMaxDiskBytes` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SHM_SIZE` | Size of /dev/shm for this probe's container (Docker's default is 64MB). | text |  | `probes.one.syntheticMonitorSharedMemorySizeLimit` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | a whole number of milliseconds |  | `probes.one.customCodeMonitorScriptTimeoutInMs` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_HTTP_PROXY_URL` |  | text |  | `probes.one.proxy.httpProxyUrl` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_HTTPS_PROXY_URL` |  | text |  | `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_NO_PROXY` |  | text |  | `probes.one.proxy.noProxy` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_PROXY_URL` |  | text |  | `probes.one.proxy.httpProxyUrl`, `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NAME` | A second global probe. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_DESCRIPTION` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_MONITORING_WORKERS` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_MONITOR_FETCH_LIMIT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY` | How many network devices this probe polls at once. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SNMP_GET_CHUNK_SIZE` | How many SNMP OIDs this probe asks for in one GET. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYSLOG_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NETFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_IPFIX_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SFLOW_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | As probe-1's. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SHM_SIZE` | Size of /dev/shm for this probe's container (Docker's default is 64MB). | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_HTTP_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_HTTPS_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_NO_PROXY` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_RUNNER_KEY` | The bundled global Runner (the global-runner service). | a secret |  | `globalRunner.key` | npm start / helm upgrade |
+| `GLOBAL_RUNNER_REPLICAS` |  | a whole number |  | `globalRunner.replicaCount` | npm start / helm upgrade |
+| `GLOBAL_RUNNER_CONCURRENCY` |  | a whole number |  | `globalRunner.concurrency` | npm start / helm upgrade |
+| `GLOBAL_RUNNER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` | Keep Forgejo, Gitea and Git repositories off global Runners, as OneUptime Cloud does, and the GitLab ones GitLab makes no short-lived token for. | true or false | `false` | `globalRunner.codeFixGitHubOnly` | npm start / helm upgrade |
+| `PROBE_AUTOSCALER` |  | text |  |  | npm start / helm upgrade |
+| `PROBE_AUTOSCALER_MAX_REPLICAS` |  | text |  |  | npm start / helm upgrade |
+| `PROBE_DEPLOYED_BY` |  | text |  |  | npm start / helm upgrade |
+| `PROBE_HELM_VALUES_PATH` |  | text |  |  | npm start / helm upgrade |
+| `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` |  | text |  |  | npm start / helm upgrade |
+| `PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
+| `PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
+
+## Sign-in and sign-up
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `DISABLE_SIGNUP` | Whether people can create an account on the sign-up page. | true or false | `false` | `disableSignup` | npm start / helm upgrade |
+| `ONEUPTIME_FIRST_ADMIN_EMAIL` | The admin account, created as OneUptime starts while it has no account yet, so nobody has to open the sign-up link. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_FIRST_ADMIN_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `ONEUPTIME_FIRST_ADMIN_NAME` |  | text |  |  | npm start / helm upgrade |
+| `CAPTCHA_ENABLED` | Captcha configuration | true or false | `false` | `captcha.enabled` | npm start / helm upgrade |
+| `CAPTCHA_SITE_KEY` |  | text |  | `captcha.siteKey` | npm start / helm upgrade |
+| `CAPTCHA_SECRET_KEY` |  | a secret |  | `captcha.secretKey` | npm start / helm upgrade |
+| `MICROSOFT_SIGN_IN_CLIENT_ID` | Sign in with Microsoft A multi-tenant Microsoft Entra app registration ("Accounts in any organizational directory and personal Microsoft accounts") that lets... | text |  | `microsoftSignInApp.clientId` | npm start / helm upgrade |
+| `MICROSOFT_SIGN_IN_CLIENT_SECRET` |  | a secret |  | `microsoftSignInApp.clientSecret` | npm start / helm upgrade |
+| `GOOGLE_SIGN_IN_CLIENT_ID` | Continue with Google A Google OAuth client (type "Web application") that lets people sign up for and sign in to OneUptime with their Google account, Gmail... | text |  | `googleSignInApp.clientId` | npm start / helm upgrade |
+| `GOOGLE_SIGN_IN_CLIENT_SECRET` |  | a secret |  | `googleSignInApp.clientSecret` | npm start / helm upgrade |
+| `IDENTITY_BACKUP_CODE_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `IDENTITY_BACKUP_CODE_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_BACKUP_CODE_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_DASHBOARD_PRIVATE_USER_LOGIN_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `IDENTITY_DASHBOARD_PRIVATE_USER_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_DASHBOARD_PRIVATE_USER_LOGIN_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_FORM_PRIVATE_USER_LOGIN_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `IDENTITY_FORM_PRIVATE_USER_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_FORM_PRIVATE_USER_LOGIN_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_LOGIN_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_LOGIN_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_MAGIC_LINK_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_MAGIC_LINK_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_MOBILE_SSO_EXCHANGE_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `300` |  | npm start / helm upgrade |
+| `IDENTITY_MOBILE_SSO_EXCHANGE_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_PASSKEY_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `300` |  | npm start / helm upgrade |
+| `IDENTITY_PASSKEY_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_REAUTHENTICATION_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `IDENTITY_REAUTHENTICATION_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_REAUTHENTICATION_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_REFRESH_TOKEN_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `300` |  | npm start / helm upgrade |
+| `IDENTITY_REFRESH_TOKEN_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_SIGN_UP_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `IDENTITY_SIGN_UP_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_SIGN_UP_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_STATUS_PAGE_LOGIN_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `IDENTITY_STATUS_PAGE_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_STATUS_PAGE_LOGIN_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_TWO_FACTOR_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `IDENTITY_TWO_FACTOR_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `IDENTITY_TWO_FACTOR_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `IDENTITY_VERIFICATION_EMAIL_RESEND_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
+| `IDENTITY_VERIFICATION_EMAIL_RESEND_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_MASTER_PASSWORD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW` |  | a whole number, 1 or more | `15` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_MASTER_PASSWORD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `45` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_MASTER_PASSWORD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_PROMQL_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW` |  | a whole number, 1 or more | `240` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_PROMQL_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `480` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_PROMQL_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `60` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW` |  | a whole number, 1 or more | `600` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `1800` |  | npm start / helm upgrade |
+| `PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `60` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_PRIVATE_USER_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_PRIVATE_USER_PASSWORD_RESETS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_SIGN_UP_EMAILS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_SIGN_UP_EMAILS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_SSO_SIGN_IN_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_SSO_SIGN_IN_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `45` |  | npm start / helm upgrade |
+| `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_STATUS_PAGE_PER_WINDOW` |  | a whole number, 1 or more | `15` |  | npm start / helm upgrade |
+| `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+
+## Features and limits
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `DISABLE_AUTOMATIC_INCIDENT_CREATION` | Use this when you want to disable incident creation. | true or false | `false` | `incidents.disableAutomaticCreation` | npm start / helm upgrade |
+| `DISABLE_AUTOMATIC_ALERT_CREATION` | Use this when you want to disable incident creation. | true or false | `false` | `alerts.disableAutomaticCreation` | npm start / helm upgrade |
+| `DISABLE_TELEMETRY_INGESTION` | When set to true, OneUptime will reject all incoming telemetry ingestion (OpenTelemetry traces / metrics / logs / profiles over HTTP and gRPC, Fluentd logs,... | true or false | `false` | `telemetry.disableIngestion` | npm start / helm upgrade |
+| `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` | Telemetry waits in Valkey until a worker stores it. | a whole number |  | `telemetry.projectQueueLimit` | npm start / helm upgrade |
+| `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` |  | a whole number |  | `telemetry.valkeyMemoryLimitPercent` | npm start / helm upgrade |
+| `SERVER_PRODUCTS` | The products every project on this server offers, as the server starts. | text |  | `products.onThisServer` | applies live |
+| `HELP_AND_SUPPORT_SUPPORT_EMAIL` | Where this server sends its people for help (Admin Dashboard &gt; Settings &gt; Help and Support), set from here while nothing is saved on that page yet. | text |  | `helpAndSupport.supportEmail` | applies live |
+| `HELP_AND_SUPPORT_CHAT` |  | text |  | `helpAndSupport.chat` | applies live |
+| `HELP_AND_SUPPORT_REQUEST_DEMO` |  | text |  | `helpAndSupport.requestDemo` | applies live |
+| `HELP_AND_SUPPORT_GIVE_FEEDBACK` |  | text |  | `helpAndSupport.giveFeedback` | applies live |
+| `HELP_AND_SUPPORT_HELP_LINK` |  | text |  | `helpAndSupport.helpLink` | applies live |
+| `HELP_AND_SUPPORT_GITHUB` |  | text |  | `helpAndSupport.gitHub` | applies live |
+| `HELP_AND_SUPPORT_MOBILE_APP` |  | text |  | `helpAndSupport.mobileApp` | applies live |
+| `HELP_AND_SUPPORT_INVITE_MESSAGE` |  | text |  | `helpAndSupport.inviteMessage` | applies live |
+| `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | ClickHouse's disk (Admin Dashboard &gt; OneUptime Health &gt; ClickHouse), set from here once, when the server is new. | text |  |  | applies live |
+| `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` |  | text |  |  | applies live |
+| `CLICKHOUSE_DATA_PRUNING_ENABLED` |  | text |  |  | applies live |
+| `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` |  | text |  |  | applies live |
+| `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` |  | text |  |  | applies live |
+| `DISABLE_ON_CALL_CALENDAR_FEED` | On-call calendar feeds let people subscribe Google Calendar / Outlook / Apple Calendar to their on-call shifts through a secret .ics URL... | true or false | `false` | `onCallCalendarFeed.disabled` | npm start / helm upgrade |
+| `ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS` | Rate limits for those feed URLs. | a whole number of seconds, more than 0 | `60` | `onCallCalendarFeed.rateLimit.windowSeconds` | npm start / helm upgrade |
+| `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW` |  | a whole number, more than 0 | `60` | `onCallCalendarFeed.rateLimit.perTokenPerWindow` | npm start / helm upgrade |
+| `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, more than 0 | `3000` | `onCallCalendarFeed.rateLimit.perIpPerWindow` | npm start / helm upgrade |
+| `DISABLE_MCP_OAUTH` | OAuth sign-in for the MCP server (`https://<host>/mcp`). | true or false | `false` | `mcpOAuth.disabled` | npm start / helm upgrade |
+| `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS` | An MCP client may identify itself by an https URL that this server fetches to read the client's name and redirect URIs (a Client ID Metadata Document). | true or false | `false` | `mcpOAuth.disableClientIdMetadataDocuments` | npm start / helm upgrade |
+| `SOURCE_MAP_MAX_MAPS_PER_RELEASE` | Browser source maps, uploaded from CI so exception stack traces show original file names and line numbers instead of minified ones. | a whole number, more than 0 | `1000` | `sourceMaps.maxMapsPerRelease` | npm start / helm upgrade |
+| `SOURCE_MAP_MAX_FILES_PER_REQUEST` |  | a whole number, more than 0 | `50` | `sourceMaps.maxFilesPerRequest` | npm start / helm upgrade |
+| `SOURCE_MAP_MAX_FILE_SIZE_BYTES` |  | a whole number, more than 0 | `52428800` | `sourceMaps.maxFileSizeBytes` | npm start / helm upgrade |
+| `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` |  | a whole number, more than 0 | `536870912` | `sourceMaps.maxBytesPerResolve` | npm start / helm upgrade |
+| `SOURCE_MAP_RETENTION_DAYS` |  | a whole number of days, more than 0 | `90` | `sourceMaps.retentionDays` | npm start / helm upgrade |
+| `REQUEST_BODY_MAX_BYTES` | Request bodies. | a whole number, more than 0 | `1048576` | extraEnv | npm start / helm upgrade |
+| `REQUEST_BODY_MAX_JSON_VALUES` |  | a whole number, more than 0 | `100000` | extraEnv | npm start / helm upgrade |
+| `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` | This is the timeout for the workflow script in milliseconds. | a whole number of milliseconds, 1 or more | `5000` | `script.workflowScriptTimeoutInMs` | npm start / helm upgrade |
+| `WORKFLOW_TIMEOUT_IN_MS` | How long do we wait for entire workflow to complete. | a whole number of milliseconds, 1 or more | `120000` | `script.workflowTimeoutInMs` | npm start / helm upgrade |
+| `CEPH_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `CLOUD_APP_RETENTION_DAYS` |  | text |  |  | npm start / helm upgrade |
+| `CLOUD_INSTANCE_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
+| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
+| `DOCKER_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `DOCKER_SWARM_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `FORM_CNAME_RECORD` |  | text |  |  | npm start / helm upgrade |
+| `FORM_RATE_LIMIT_PER_FORM_AND_IP_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `FORM_RATE_LIMIT_PER_IP_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `FORM_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `FORM_SUBMIT_FILE_RATE_LIMIT_MEGABYTES_PER_FORM_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `FORM_SUBMIT_FILE_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `FORM_SUBMIT_RATE_LIMIT_PER_FORM_AND_IP_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `FORM_SUBMIT_RATE_LIMIT_PER_FORM_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `FORM_SUBMIT_RATE_LIMIT_PER_FORM_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `FORM_SUBMIT_RATE_LIMIT_PER_IP_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `FORM_SUBMIT_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_RATE_LIMIT_PER_FORM_AND_IP_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_RATE_LIMIT_PER_IP_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_SUBMIT_FILE_RATE_LIMIT_MEGABYTES_PER_FORM_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_SUBMIT_FILE_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_AND_IP_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_IP_PER_WINDOW` |  | text |  |  | npm start / helm upgrade |
+| `INCIDENT_FORM_SUBMIT_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `IOT_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `K8S_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `MCP_ALLOW_DESTRUCTIVE` |  | text |  |  | npm start / helm upgrade |
+| `MCP_READ_ONLY` |  | text |  |  | npm start / helm upgrade |
+| `MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `3000` |  | npm start / helm upgrade |
+| `MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW` |  | a whole number, 1 or more | `1500` |  | npm start / helm upgrade |
+| `MCP_REQUEST_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
+| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
+| `MESSAGE_QUEUE_MIN_SPANS` |  | text |  |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW` |  | a whole number, 1 or more | `5` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_USER_PER_WINDOW` |  | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES` |  | a whole number of minutes, 1 or more | `15` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_MAX_ATTEMPTS` |  | a whole number, 1 or more | `5` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RATE_LIMIT_PER_ITEM_PER_WINDOW` |  | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RATE_LIMIT_PER_USER_PER_WINDOW` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS` |  | a whole number of seconds, 1 or more | `60` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RESEND_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `45` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RESEND_RATE_LIMIT_PER_ITEM_PER_WINDOW` |  | a whole number, 1 or more | `5` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RESEND_RATE_LIMIT_PER_USER_PER_WINDOW` |  | a whole number, 1 or more | `15` |  | npm start / helm upgrade |
+| `NOTIFICATION_VERIFICATION_RESEND_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
+| `OPENSTACK_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `PODMAN_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `PVE_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `PVE_NATIVE_NODE_SILENCE_DETECTION` |  | text |  |  | npm start / helm upgrade |
+| `PVE_SILENT_NODE_RETENTION_HOURS` |  | text |  |  | npm start / helm upgrade |
+| `SERVERLESS_INSTANCE_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `STORAGE_ARRAY_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `VMWARE_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `XCP_NG_INVENTORY_STALE_MINUTES` | How long an XCP-ng pool's inventory is kept after the pool was last read, in minutes. | a number, 5 or more | `15` |  | npm start / helm upgrade |
+
+## Network safety
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `ALLOW_PRIVATE_NETWORK_WEBHOOKS` | Outbound Webhook Egress Policy (self-hosted) By default OneUptime refuses to send any workflow request, project webhook, on-call user webhook or sandboxed... | true or false | `false` | `webhooks.allowPrivateNetwork` | npm start / helm upgrade |
+| `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` | Comma-separated hosts and CIDRs that are allowed regardless of range — hostnames ("mattermost.internal"), wildcards ("\*.svc.cluster.local"), IPs and CIDRs... | text |  | `webhooks.privateNetworkAllowlist` | npm start / helm upgrade |
+| `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` | Outbound Connection Egress Policy (everything that is not a webhook) External data sources (security event connections such as Splunk, threat intel feeds),... | true or false | `false` | `outboundConnections.blockPrivateNetwork` | npm start / helm upgrade |
+| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | Whether API, Website, External Status Page, Custom JavaScript Code and Synthetic MONITORS may reach private network addresses (RFC-1918, CGNAT, IPv6... | true or false |  | `probes.one.allowPrivateNetworkMonitors` | npm start / helm upgrade |
+| `IP_WHITELIST` |  | text |  |  | npm start / helm upgrade |
+
+## Malware scanning of uploaded files
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `CLAMAV_HOST` | OneUptime can scan every file people send it with ClamAV before it is stored. | text |  |  | npm start / helm upgrade |
+| `CLAMAV_PORT` |  | a whole number, 1 to 65535 | `3310` | `clamav.port` | npm start / helm upgrade |
+
+## Push notifications
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `VAPID_PUBLIC_KEY` | VAPID keys for Web Push Notifications. | text |  | `vapid.publicKey` | npm start / helm upgrade |
+| `VAPID_PRIVATE_KEY` |  | a secret |  | `vapid.privateKey` | npm start / helm upgrade |
+| `VAPID_SUBJECT` | Where the browsers' push services can reach you: an https:// address, or mailto: and an email address. Empty means https:// and HOST. | text |  | `vapid.subject` | npm start / helm upgrade |
+| `EXPO_ACCESS_TOKEN` | Expo access token for sending mobile push notifications directly via Expo SDK. | a secret |  | `expo.accessToken` | npm start / helm upgrade |
+| `PUSH_NOTIFICATION_RELAY_URL` | Push notification relay URL for self-hosted instances without Expo credentials. | text | `https://oneuptime.com/api/notification/push-relay/send` | `pushNotification.relayUrl` | npm start / helm upgrade |
+| `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | Whether this server relays mobile push notifications for other OneUptime servers (/api/notification/push-relay), sending what they ask with its... | true or false |  | `pushNotification.relayServerEnabled` | npm start / helm upgrade |
+| `VAPID_PRIVATE_KEY_FILE` |  | text |  |  | npm start / helm upgrade |
+
+## SMS and calls: the server's Twilio account
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `GLOBAL_TWILIO_ACCOUNT_SID` | The Twilio account this server sends SMS and makes calls with, for projects that have none of their own, set here instead of in the Admin Dashboard (Settings... | text |  | `twilio.accountSid` | npm start / helm upgrade |
+| `GLOBAL_TWILIO_AUTH_TOKEN` |  | a secret |  | `twilio.authToken` | npm start / helm upgrade |
+| `GLOBAL_TWILIO_USED_FOR` |  | text |  | `twilio.usedFor` | npm start / helm upgrade |
+| `GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER` | The number calls go out from, with its country code. | text |  | `twilio.primaryPhoneNumber` | npm start / helm upgrade |
+| `GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS` | More numbers, comma-separated (+441234567890,+461234567890). | text |  | `twilio.secondaryPhoneNumbers` | npm start / helm upgrade |
+| `GLOBAL_TWILIO_SMS_PHONE_NUMBERS` | The numbers every SMS goes out from, comma-separated, for phone numbers that can only make calls. | text |  | `twilio.smsPhoneNumbers` | npm start / helm upgrade |
+| `GLOBAL_TWILIO_CALL_VOICE` | The voice the server's calls speak with, with GLOBAL_TWILIO_ACCOUNT_SID or without it. | text |  | `twilio.callVoice` | npm start / helm upgrade |
+| `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` | Whether each project chooses the voice of its own calls through this account, with GLOBAL_TWILIO_ACCOUNT_SID or without it. | true or false |  | `twilio.letProjectsChooseCallVoice` | npm start / helm upgrade |
+| `CALL_PROVIDER` |  | text | `twilio` |  | npm start / helm upgrade |
+| `GLOBAL_TWILIO_AUTH_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
+| `TWILIO_ACCOUNT_SID` |  | text |  |  | npm start / helm upgrade |
+| `TWILIO_AUTH_TOKEN` |  | a secret |  |  | npm start / helm upgrade |
+| `TWILIO_CA_BUNDLE` |  | text |  |  | npm start / helm upgrade |
+| `TWILIO_PHONE_NUMBER` |  | text |  |  | npm start / helm upgrade |
+
+## Email: the server's own email settings
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `GLOBAL_EMAIL_SERVER_TYPE` | How this server sends its own email, set here instead of in the Admin Dashboard (Settings &gt; Notifications &gt; Emails). | text |  | `email.serverType` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_FROM_EMAIL` | The address every email comes from, such as alerts@example.com. | text |  | `email.fromEmail` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_FROM_NAME` | The name every email comes from. | text |  | `email.fromName` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_TRANSPORT` |  | text |  | `email.smtp.transport` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_HOST` | The mail server, such as smtp.example.com, and its port, such as 587. | text |  | `email.smtp.host` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_PORT` |  | a whole number |  | `email.smtp.port` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_REQUIRE_TLS` |  | true or false |  | `email.smtp.requireTls` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_AUTH_TYPE` |  | text |  | `email.smtp.authType` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_USERNAME` |  | a secret |  | `email.smtp.username` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_PASSWORD` |  | a secret |  | `email.smtp.password` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE` | The OAuth app, for oauth or microsoft-graph. | text |  | `email.smtp.oauth.providerType` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID` |  | a secret |  | `email.smtp.oauth.clientId` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET` |  | a secret |  | `email.smtp.oauth.clientSecret` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL` | Such as `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`. | text |  | `email.smtp.oauth.tokenUrl` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_OAUTH_SCOPE` | Such as https://outlook.office365.com/.default. | text |  | `email.smtp.oauth.scope` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SENDGRID_API_KEY` |  | a secret |  | `email.sendgrid.apiKey` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE` |  | text |  | `email.amazonSes.authenticationType` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID` |  | a secret |  | `email.amazonSes.accessKeyId` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY` |  | a secret |  | `email.amazonSes.secretAccessKey` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_AMAZON_SES_REGION` | The Region your sender is verified in, such as us-east-1. | text |  | `email.amazonSes.region` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_MAILGUN_API_KEY` |  | a secret |  | `email.mailgun.apiKey` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_MAILGUN_DOMAIN` |  | text |  | `email.mailgun.domain` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_MAILGUN_REGION` |  | text |  | `email.mailgun.region` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` |  | a secret |  | `email.postmark.serverToken` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_RESEND_API_KEY` |  | a secret |  | `email.resend.apiKey` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY_FILE` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_EMAIL_MAILGUN_API_KEY_FILE` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_EMAIL_RESEND_API_KEY_FILE` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SENDGRID_API_KEY_FILE` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET_FILE` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
+| `MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG` |  | text |  |  | npm start / helm upgrade |
+| `SENDGRID_API_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `SMTP_EMAIL` |  | text |  |  | npm start / helm upgrade |
+| `SMTP_FROM_EMAIL` |  | text |  |  | npm start / helm upgrade |
+| `SMTP_FROM_NAME` |  | text |  |  | npm start / helm upgrade |
+| `SMTP_HOST` |  | text |  |  | npm start / helm upgrade |
+| `SMTP_IS_SECURE` |  | true or false | `false` |  | npm start / helm upgrade |
+| `SMTP_MAX_TRANSPORTER_POOLS` |  | text |  |  | npm start / helm upgrade |
+| `SMTP_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
+| `SMTP_PORT` |  | text |  |  | npm start / helm upgrade |
+| `SMTP_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+
+## Performance and ingest
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `TELEMETRY_CONCURRENCY` | Concurrency settings Max number of telemetry jobs processed concurrently by OpenTelemetry Ingest worker | a whole number, 1 or more | `100` | `app.telemetryConcurrency`, `worker.telemetryConcurrency` | npm start / helm upgrade |
+| `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | Incoming Request monitors whose criteria group by a payload field evaluate every request they receive, in order. | a whole number |  | `incomingRequests.maxPendingRequestsPerMonitor` | npm start / helm upgrade |
+| `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` |  | a whole number |  | `incomingRequests.maxPendingMegabytesPerMonitor` | npm start / helm upgrade |
+| `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` |  | a whole number |  | `incomingRequests.maxRequestsPerJob` | npm start / helm upgrade |
+| `NETWORK_DEVICE_POLL_FETCH_LIMIT` | The most NetworkDevices one probe is handed per fetch. | a whole number |  | `app.networkDevicePollFetchLimit` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_BATCH_ROWS` | Fan-in telemetry writer (per container). | a whole number, 1 or more | `100000` | `app.telemetryFanInMaxBatchRows`, `worker.telemetryFanInMaxBatchRows`, `telemetryWriter.telemetryFanInMaxBatchRows` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY` | Per-table override for session replay chunks. | a whole number, 1 or more | `2000` | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_WAIT_MS` | Longest a buffered row waits (in ms) before its table is flushed anyway. | a whole number of milliseconds, 1 or more | `5000` | `app.telemetryFanInMaxWaitMs`, `worker.telemetryFanInMaxWaitMs`, `telemetryWriter.telemetryFanInMaxWaitMs` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` | Max simultaneous ClickHouse INSERTs per container. | a whole number, 1 or more | `4` | `app.telemetryFanInMaxConcurrentInserts`, `worker.telemetryFanInMaxConcurrentInserts`, `telemetryWriter.telemetryFanInMaxConcurrentInserts` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_PENDING_ROWS` | Backpressure cap. | a whole number, 1 or more | `200000` | `app.telemetryFanInMaxPendingRows`, `worker.telemetryFanInMaxPendingRows`, `telemetryWriter.telemetryFanInMaxPendingRows` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS` | Retry budget for failed inserts. | a whole number, 1 or more | `6` | `app.telemetryFanInRetryMaxAttempts`, `worker.telemetryFanInRetryMaxAttempts`, `telemetryWriter.telemetryFanInRetryMaxAttempts` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_RETRY_BASE_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `250` | `app.telemetryFanInRetryBaseDelayMs`, `worker.telemetryFanInRetryBaseDelayMs`, `telemetryWriter.telemetryFanInRetryBaseDelayMs` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `10000` | `app.telemetryFanInRetryMaxDelayMs`, `worker.telemetryFanInRetryMaxDelayMs`, `telemetryWriter.telemetryFanInRetryMaxDelayMs` | npm start / helm upgrade |
+| `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | Ack mode for telemetry ClickHouse inserts, and for every other analytics row OneUptime creates (audit log entries, incident and alert metrics, API creates). | true or false | `true` | `telemetryWaitForAsyncInsert` | npm start / helm upgrade |
+| `TELEMETRY_WRITER_URL` | Dedicated telemetry-writer tier (advanced. | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_REQUEST_TIMEOUT_MS` | How long a shipped insert may take end-to-end (writer batching + retries). | text |  | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_BODY_BYTES` | Split shipped batches whose JSON body would exceed this many bytes (stay under the 50 MB internal request-body limit. | text |  | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS` | Writer-side admission cap. | a whole number |  | `telemetryWriter.maxInflightRequests` | npm start / helm upgrade |
+| `SESSION_REPLAY_INGEST_ENABLED` | Session replay ingest. | true or false | `true` | extraEnv | npm start / helm upgrade |
+| `SESSION_REPLAY_ENABLED_BY_DEFAULT` | Whether this deployment offers session replay at all. | true or false | `false` | extraEnv | npm start / helm upgrade |
+| `SESSION_REPLAY_DEBUG` | Ask every browser recorder this deployment serves to print its decisions to the console. | true or false | `false` | extraEnv | npm start / helm upgrade |
+| `SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE` | Per-project chunk ceiling per minute, counted in Valkey so it holds across every app pod. | a whole number, 1 or more | `20000` | extraEnv | npm start / helm upgrade |
+| `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` | Per-project daily byte budget (default 1 GiB). | a whole number, 1 or more | `1073741824` | extraEnv | npm start / helm upgrade |
+| `SESSION_REPLAY_INLINE_STAGING_MAX_BYTES` | Chunks at or under this size ride inline in the queue job as base64 instead of being staged in Valkey. | a whole number, 1 or more | `65536` | extraEnv | npm start / helm upgrade |
+| `SESSION_REPLAY_WORKER_CONCURRENCY` | Replay's share of the shared telemetry worker's concurrency slots, per pod. | a whole number, 1 or more | `20` | extraEnv | npm start / helm upgrade |
+| `SESSION_REPLAY_TRUSTED_GEO_HEADER` | The ONE request header whose country code replay ingest is allowed to trust, lowercased (cf-ipcountry behind Cloudflare, x-vercel-ip-country behind Vercel). | text |  | extraEnv | npm start / helm upgrade |
+| `MQTT_INGEST_ENABLED` | MQTT ingest for IoT devices. | true or false | `true` | extraEnv | npm start / helm upgrade |
+| `MQTT_INGEST_PORT` |  | a whole number, 1 or more | `1883` |  | npm start / helm upgrade |
+| `WORKER_CONCURRENCY` | Max number of jobs processed concurrently by Worker service | a whole number, 1 or more | `100` | `app.workerConcurrency`, `worker.workerConcurrency` | npm start / helm upgrade |
+| `AI_INVESTIGATION_CONCURRENCY` | Max number of AI investigations one server runs at once. | a whole number, 1 or more | `10` | `app.aiInvestigationConcurrency`, `worker.aiInvestigationConcurrency` | npm start / helm upgrade |
+| `RECORD_CREATED_FOLLOW_UP_CONCURRENCY` | Max number of new incidents' and alerts' follow-up jobs one server runs at once. | a whole number, 1 or more | `20` | extraEnv | npm start / helm upgrade |
+| `RECORD_CREATED_FOLLOW_UP_IN_QUEUE` | Set to false to run every step of a new incident's or alert's create in the server that made it, with no follow-up job, as before. | text |  | extraEnv | npm start / helm upgrade |
+| `AUDIT_LOG_WRITE_CONCURRENCY` | Max number of audit log jobs one server stores at once (Enterprise Edition). | a whole number, 1 or more | `50` | extraEnv | npm start / helm upgrade |
+| `AUDIT_LOG_WRITE_IN_QUEUE` | Set to false to have each audited change write its audit log entries to ClickHouse itself, and wait for them to be stored, as before. | text |  | extraEnv | npm start / helm upgrade |
+| `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` | Percent of completed incident and alert investigations that keep a recording of what they saw (the context they started from, and every tool result), so... | a whole number, 0 to 100 | `0` | extraEnv | npm start / helm upgrade |
+| `DISABLE_QUEUE_WORKERS` | Role split (advanced, mainly for Kubernetes). | true or false | `false` |  | npm start / helm upgrade |
+| `WORKER_QUEUES` | The queues the app and worker containers take jobs from, separated by commas (#12914). | text |  |  | npm start / helm upgrade |
+| `WORKER_REPLICAS` | The tiers of the scale overlay (docker-compose.scale.yml). | text |  |  | npm start / helm upgrade |
+| `WORKER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `WORKER_APP_ROLE` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_REPLICAS` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_APP_ROLE` |  | text |  |  | npm start / helm upgrade |
+| `CRITICAL_WORKER_REPLICAS` |  | text |  |  | npm start / helm upgrade |
+| `CRITICAL_WORKER_PORT` |  | text |  |  | npm start / helm upgrade |
+| `RECEIVES_INGRESS_TRAFFIC` | Whether ingress traffic - agents, collectors, probes, heartbeat senders - reaches this process. | true or false | `true` |  | npm start / helm upgrade |
+| `CACHE_GENERATIONS_PUBSUB_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
+| `CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS` |  | text |  |  | npm start / helm upgrade |
+| `CACHE_GENERATIONS_SHARED_READ_TTL_MS` |  | text |  |  | npm start / helm upgrade |
+| `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` |  | text |  |  | npm start / helm upgrade |
+| `GRPC_MAX_CONCURRENT_STREAMS` |  | a whole number, 1 or more | `256` |  | npm start / helm upgrade |
+| `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
+| `INGEST_SNAPSHOT_THROTTLE_MS` |  | text |  |  | npm start / helm upgrade |
+| `MONITOR_INGEST_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
+| `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `MONITOR_SWEEP_INLINE_ONLY` |  | true or false | `false` |  | npm start / helm upgrade |
+| `MQTT_BATCH_MAX_PENDING_MIB` |  | text |  |  | npm start / helm upgrade |
+| `MQTT_BATCH_MAX_WAIT_MS` |  | text |  |  | npm start / helm upgrade |
+| `MQTT_MAX_CONNECTIONS` |  | a whole number, 1 or more | `5000` |  | npm start / helm upgrade |
+| `NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS` |  | text |  |  | npm start / helm upgrade |
+| `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `PUBSUB_BATCH_MAX_PENDING_MIB` |  | text |  |  | npm start / helm upgrade |
+| `RECORDING_RULE_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
+| `RUNBOOK_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
+| `SLO_EVALUATION_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
+| `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB` |  | a whole number, 1 or more | `4` |  | npm start / helm upgrade |
+| `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT` |  | a whole number, 1 or more | `2` |  | npm start / helm upgrade |
+| `SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `1000` |  | npm start / helm upgrade |
+| `TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES` |  | a whole number, 1 or more | `104857600` |  | npm start / helm upgrade |
+| `TELEMETRY_BODY_STORE_COMPRESS` |  | true or false | `true` |  | npm start / helm upgrade |
+| `TELEMETRY_BODY_TTL_SECONDS` | How long a batch of telemetry waits in Valkey for a worker to write it to ClickHouse. | a whole number of seconds, 1 or more | `21600` |  | npm start / helm upgrade |
+| `TELEMETRY_COMPATIBLE_INGEST_THREADS` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_DECODE_MAX_INFLIGHT_BYTES` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_ERROR_CLASS_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
+| `TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `500` |  | npm start / helm upgrade |
+| `TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_FANIN_HOLD_MAX_MS` |  | a whole number of milliseconds, 0 or more | `3600000` |  | npm start / helm upgrade |
+| `TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `60000` |  | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_BATCH_BYTES` |  | a whole number, 1 or more | `33554432` |  | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_PENDING_BYTES` |  | a whole number, 1 or more | `134217728` |  | npm start / helm upgrade |
+| `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
+| `TELEMETRY_LOG_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `1000` |  | npm start / helm upgrade |
+| `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` |  | true or false | `false` |  | npm start / helm upgrade |
+| `TELEMETRY_METRIC_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `750` |  | npm start / helm upgrade |
+| `TELEMETRY_MONITOR_EVALUATION_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
+| `TELEMETRY_PROFILE_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `500` |  | npm start / helm upgrade |
+| `TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `500` |  | npm start / helm upgrade |
+| `TELEMETRY_TRACE_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `750` |  | npm start / helm upgrade |
+| `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` |  | true or false | `false` |  | npm start / helm upgrade |
+| `TELEMETRY_USAGE_TRACKER_FLUSH_MS` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_COMPRESS` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_NDJSON` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT` |  | text |  |  | npm start / helm upgrade |
+| `WORKER_CRITICAL_CONCURRENCY` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `WORKER_CRON_STAGGER_ENABLED` | Whether the workers spread their scheduled jobs over each minute, rather than start them all at its first second. | true or false | `true` |  | npm start / helm upgrade |
+| `WORKER_NOTIFICATIONS_CONCURRENCY` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `WORKFLOW_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
+| `WORKFLOW_MAX_LOG_CHARS` |  | text |  |  | npm start / helm upgrade |
+| `WORKFLOW_MAX_RESUME_DATA_BYTES` |  | text |  |  | npm start / helm upgrade |
+| `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` |  | text |  |  | npm start / helm upgrade |
+
+## OneUptime's own logs, telemetry and debugging
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `LOG_LEVEL` | How much each OneUptime service logs. | DEBUG, INFO, WARN, ERROR or OFF | `INFO` | `logLevel` | npm start / helm upgrade |
+| `APP_LOG_LEVEL` | One service's own level instead of LOG_LEVEL, as the Helm chart's app.logLevel and the like. | DEBUG, INFO, WARN, ERROR or OFF |  | `app.logLevel` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_LOG_LEVEL` |  | DEBUG, INFO, WARN, ERROR or OFF |  | `probes.one.logLevel` | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_LOG_LEVEL` |  | DEBUG, INFO, WARN, ERROR or OFF |  |  | npm start / helm upgrade |
+| `GLOBAL_RUNNER_LOG_LEVEL` |  | DEBUG, INFO, WARN, ERROR or OFF |  | `globalRunner.logLevel` | npm start / helm upgrade |
+| `WORKER_LOG_LEVEL` |  | DEBUG, INFO, WARN, ERROR or OFF |  | `worker.logLevel` | npm start / helm upgrade |
+| `TELEMETRY_WRITER_LOG_LEVEL` |  | DEBUG, INFO, WARN, ERROR or OFF |  | `telemetryWriter.logLevel` | npm start / helm upgrade |
+| `CRITICAL_WORKER_LOG_LEVEL` | And docker-compose.scale.yml's critical workers' (#12914). | DEBUG, INFO, WARN, ERROR or OFF |  | `criticalWorker.logLevel` | npm start / helm upgrade |
+| `LOG_FORMAT` | What each line OneUptime logs looks like: text or json. | text or json | `text` | `logFormat` | npm start / helm upgrade |
+| `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | Server-side OpenTelemetry exporter configuration. | text |  | `openTelemetryExporter.endpoint` | npm start / helm upgrade |
+| `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` | You can set the env var to "x-oneuptime-token=&lt;YOUR_ONEUPTIME_TELEMETRY_INGEST_TOKEN&gt;" Write each header as name=value and separate headers with ';', or with... | a secret |  | `openTelemetryExporter.headers` | npm start / helm upgrade |
+| `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | How OneUptime's own counters and histograms are sent. | text |  | `openTelemetryExporter.metricsTemporality` | npm start / helm upgrade |
+| `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | Which of OneUptime's own traces are sent above, as a share from 0 to 1 (0.25 sends one in four). | a number |  | `openTelemetryExporter.tracesSampleRatio` | npm start / helm upgrade |
+| `OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO` |  | a number |  | `openTelemetryExporter.ingestTracesSampleRatio` | npm start / helm upgrade |
+| `OPENTELEMETRY_PROMETHEUS_PORT` | OneUptime's own metrics in Prometheus's text format, at /metrics on this port (9464 is the usual one), for a Prometheus to scrape - beside the export above... | a whole number |  | `metrics.prometheus.port` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_PROMETHEUS_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_PROMETHEUS_PORT` |  | text |  |  | npm start / helm upgrade |
+| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Record what OneUptime AI's own calls said - the system prompt, the messages, the tool calls and their results, and the answer - in the telemetry sent above,... | true or false |  | `openTelemetryExporter.captureAiMessageContent` | npm start / helm upgrade |
+| `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | Optional browser RUM exporter configuration. | text |  | `browserOpenTelemetryExporter.endpoint` | npm start / helm upgrade |
+| `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY` |  | text |  | `browserOpenTelemetryExporter.browserIngestionKey` | npm start / helm upgrade |
+| `ENABLE_PROFILING_FOR_APP` | By default profiling is disabled for all services. | true or false |  | `app.enableProfiling`, `worker.enableProfiling`, `telemetryWriter.enableProfiling`, `ingest.enableProfiling` | npm start / helm upgrade |
+| `ENABLE_PROFILING_FOR_TEST_SERVER` |  | true or false |  | `testServer.enableProfiling` | npm start / helm upgrade |
+| `ENABLE_PROFILING_FOR_PROBE` |  | true or false |  | `probes.one.enableProfiling` | npm start / helm upgrade |
+| `ENABLE_PROFILING_FOR_RUNNER` |  | true or false |  | `globalRunner.enableProfiling` | npm start / helm upgrade |
+| `ENABLE_QUEUE_DASHBOARD` | BullMQ Queue Dashboard (Bull Board) When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
+| `QUEUE_DASHBOARD_SECRET` |  | a secret |  | `queueDashboard.secret` | npm start / helm upgrade |
+| `DATASTORE_BOOT_WAIT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
+| `ERROR_STACK_TRACE_LIMIT` |  | text |  |  | npm start / helm upgrade |
+| `EXIT_ON_UNCAUGHT_EXCEPTION` |  | text |  |  | npm start / helm upgrade |
+| `EXIT_ON_UNHANDLED_REJECTION` |  | text |  |  | npm start / helm upgrade |
+| `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
+| `OPENTELEMETRY_TRACE_PROPAGATION_HOSTS` |  | text |  |  | npm start / helm upgrade |
+
+## Integrations
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `SLACK_APP_CLIENT_ID` | Connect OneUptime with Slack App | text |  | `slackApp.clientId` | npm start / helm upgrade |
+| `SLACK_APP_CLIENT_SECRET` |  | a secret |  | `slackApp.clientSecret` | npm start / helm upgrade |
+| `SLACK_APP_SIGNING_SECRET` |  | a secret |  | `slackApp.signingSecret` | npm start / helm upgrade |
+| `MICROSOFT_TEAMS_APP_CLIENT_ID` | Microsoft Teams. | text |  | `microsoftTeamsApp.clientId` | npm start / helm upgrade |
+| `MICROSOFT_TEAMS_APP_CLIENT_SECRET` |  | a secret |  | `microsoftTeamsApp.clientSecret` | npm start / helm upgrade |
+| `MICROSOFT_TEAMS_APP_TENANT_ID` |  | text |  | `microsoftTeamsApp.tenantId` | npm start / helm upgrade |
+| `MICROSOFT_TEAMS_CLOUD` |  | text |  | `microsoftTeamsApp.cloud` | npm start / helm upgrade |
+| `ZOOM_APP_CLIENT_ID` | Video calls. | text |  | `zoomApp.clientId` | npm start / helm upgrade |
+| `ZOOM_APP_CLIENT_SECRET` |  | a secret |  | `zoomApp.clientSecret` | npm start / helm upgrade |
+| `ZOOM_APP_WEBHOOK_SECRET_TOKEN` |  | a secret |  | `zoomApp.webhookSecretToken` | npm start / helm upgrade |
+| `GOOGLE_MEET_APP_CLIENT_ID` | Google. | text |  | `googleMeetApp.clientId` | npm start / helm upgrade |
+| `GOOGLE_MEET_APP_CLIENT_SECRET` |  | a secret |  | `googleMeetApp.clientSecret` | npm start / helm upgrade |
+| `MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_ID` | Microsoft. | text |  | `microsoftTeamsMeetingsApp.clientId` | npm start / helm upgrade |
+| `MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET` |  | a secret |  | `microsoftTeamsMeetingsApp.clientSecret` | npm start / helm upgrade |
+| `MICROSOFT_TEAMS_MEETINGS_APP_TENANT_ID` |  | text |  | `microsoftTeamsMeetingsApp.tenantId` | npm start / helm upgrade |
+| `CLOUD_CONNECT_AWS_ACCESS_KEY_ID` | Cloud &gt; Connect. | a secret |  | `cloudConnect.aws.accessKeyId` | npm start / helm upgrade |
+| `CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY` |  | a secret |  | `cloudConnect.aws.secretAccessKey` | npm start / helm upgrade |
+| `GITHUB_APP_ID` | GitHub App Configuration Create a GitHub App at https://github.com/settings/apps Required for connecting GitHub repositories to OneUptime The GitHub App must... | text |  | `gitHubApp.id` | npm start / helm upgrade |
+| `GITHUB_APP_NAME` |  | text |  | `gitHubApp.name` | npm start / helm upgrade |
+| `GITHUB_APP_CLIENT_ID` |  | text |  | `gitHubApp.clientId` | npm start / helm upgrade |
+| `GITHUB_APP_CLIENT_SECRET` |  | a secret |  | `gitHubApp.clientSecret` | npm start / helm upgrade |
+| `GITHUB_APP_PRIVATE_KEY` |  | a secret |  | `gitHubApp.privateKey` | npm start / helm upgrade |
+| `GITHUB_APP_WEBHOOK_SECRET` |  | a secret |  | `gitHubApp.webhookSecret` | npm start / helm upgrade |
+| `INBOUND_EMAIL_PROVIDER` | Inbound Email Configuration Required for Incoming Email Monitor feature See documentation. | SendGrid | `SendGrid` | `inboundEmail.provider` | npm start / helm upgrade |
+| `INBOUND_EMAIL_DOMAIN` | The domain configured for inbound email (e.g., inbound.yourdomain.com) | text |  | `inboundEmail.domain` | npm start / helm upgrade |
+| `INBOUND_EMAIL_WEBHOOK_SECRET` | Required once INBOUND_EMAIL_DOMAIN is set. | a secret |  | `inboundEmail.webhookSecret` | npm start / helm upgrade |
+
+## OneUptime Cloud only: billing, plans, analytics and marketplaces
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `SUBSCRIPTION_PLAN_BASIC` | Plans This is in the format of... | text |  | `subscriptionPlan.basic` | npm start / helm upgrade |
+| `SUBSCRIPTION_PLAN_GROWTH` |  | text |  | `subscriptionPlan.growth` | npm start / helm upgrade |
+| `SUBSCRIPTION_PLAN_SCALE` |  | text |  | `subscriptionPlan.scale` | npm start / helm upgrade |
+| `SUBSCRIPTION_PLAN_ENTERPRISE` |  | text |  | `subscriptionPlan.enterprise` | npm start / helm upgrade |
+| `BILLING_ENABLED` | IS BILLING ENABLED for this installer. | true or false | `false` | `billing.enabled` | npm start / helm upgrade |
+| `BILLING_PUBLIC_KEY` | Public and private key for billing provider, usually stripe. | text |  | `billing.publicKey` | npm start / helm upgrade |
+| `BILLING_PRIVATE_KEY` |  | a secret |  | `billing.privateKey` | npm start / helm upgrade |
+| `BILLING_WEBHOOK_SECRET` | Webhook secret for verifying Stripe webhook events (for automatic invoice emails) Get this from Stripe Dashboard &gt; Developers &gt; Webhooks &gt; Your endpoint &gt;... | a secret |  | `billing.webhookSecret` | npm start / helm upgrade |
+| `SMS_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` | `billing.smsDefaultValueInCents` | npm start / helm upgrade |
+| `CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE` |  | a whole number, 0 or more | `0` | `billing.callDefaultValueInCentsPerMinute` | npm start / helm upgrade |
+| `SMS_HIGH_RISK_COST_IN_CENTS` |  | a whole number, 0 or more | `0` | `billing.smsHighRiskValueInCents` | npm start / helm upgrade |
+| `WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` | `billing.whatsAppTextDefaultValueInCents` | npm start / helm upgrade |
+| `CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE` |  | a whole number, 0 or more | `0` | `billing.callHighRiskValueInCentsPerMinute` | npm start / helm upgrade |
+| `AVERAGE_SPAN_ROW_SIZE_IN_BYTES` | Average telemetry row sizes in bytes used to estimate usage when reporting to the billing provider. | a number, more than 0 | `1024` | `billing.telemetry.averageSpanRowSizeInBytes` | npm start / helm upgrade |
+| `AVERAGE_LOG_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageLogRowSizeInBytes` | npm start / helm upgrade |
+| `AVERAGE_METRIC_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageMetricRowSizeInBytes` | npm start / helm upgrade |
+| `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageExceptionRowSizeInBytes` | npm start / helm upgrade |
+| `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN` | This is the number of active monitors allowed in the free plan. | a whole number, 0 or more | `10` | `billing.allowedActiveMonitorCountInFreePlan` | npm start / helm upgrade |
+| `WATCHED_TABLES_INCLUDED_PER_PROJECT` | What Data Observability's watched tables cost. | a number, 0 or more |  | `billing.watchedTables.includedPerProject` | npm start / helm upgrade |
+| `WATCHED_TABLE_PRICE_IN_USD` | What each table past those costs a month, in USD. | a number, 0 or more |  | `billing.watchedTables.pricePerTableInUSD` | npm start / helm upgrade |
+| `WATCHED_TABLE_VOLUME_THRESHOLD` | Past this many tables, each further table costs WATCHED_TABLE_VOLUME_PRICE_IN_USD. | a number, 0 or more |  | `billing.watchedTables.volumeThreshold` | npm start / helm upgrade |
+| `WATCHED_TABLE_VOLUME_PRICE_IN_USD` |  | a number, 0 or more |  | `billing.watchedTables.volumePricePerTableInUSD` | npm start / helm upgrade |
+| `WATCHED_TABLE_STRIPE_PRICE_ID` | The Stripe price watched tables bill against. | text |  | `billing.watchedTables.stripePriceId` | npm start / helm upgrade |
+| `ANALYTICS_KEY` |  | text |  | `analytics.key` | npm start / helm upgrade |
+| `ANALYTICS_HOST` |  | text |  | `analytics.host` | npm start / helm upgrade |
+| `GOOGLE_TAG_MANAGER_ENABLED` | Google Tag Manager. | true or false | `true` | `analytics.googleTagManager.enabled` | npm start / helm upgrade |
+| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | Google Analytics Measurement Protocol API secret (OneUptime Cloud only). | a secret |  | `analytics.googleAnalytics.measurementProtocolApiSecret` | npm start / helm upgrade |
+| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | Open Source Deployment Webhook This webhook is called when a new self-hosted open source deployment registers. | a secret |  | `openSourceDeployment.webhookUrl` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | Notifications Webhook (Slack) This webhook notifies slack when the new user signs up or is created. | a secret |  | `notifications.webhooks.slack.onCreateUser` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | This webhook notifies slack when the new project is created. | a secret |  | `notifications.webhooks.slack.onCreateProject` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | This webhook notifies slack when the project is deleted, with the feedback the customer gave for deleting it. | a secret |  | `notifications.webhooks.slack.onDeleteProject` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE` | This webhook notifies slack when the subscription is updated, and when a project's SMS and call balance or AI balance is refilled or adjusted by a master admin. | a secret |  | `notifications.webhooks.slack.onSubscriptionUpdate` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | This webhook notifies slack of each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, with what they wrote - reports of... | a secret |  | `notifications.webhooks.slack.onAiFeedback` | npm start / helm upgrade |
+| `AWS_MARKETPLACE_ACCESS_KEY_ID` | Cloud marketplaces (OneUptime Cloud only - billing must be enabled) Sell OneUptime on AWS Marketplace, Microsoft Marketplace (Azure) and Google Cloud... | a secret |  | `cloudMarketplace.aws.accessKeyId` | npm start / helm upgrade |
+| `AWS_MARKETPLACE_SECRET_ACCESS_KEY` |  | a secret |  | `cloudMarketplace.aws.secretAccessKey` | npm start / helm upgrade |
+| `AWS_MARKETPLACE_PRODUCT_CODE` |  | text |  | `cloudMarketplace.aws.productCode` | npm start / helm upgrade |
+| `AWS_MARKETPLACE_EVENTS_SECRET` |  | a secret |  | `cloudMarketplace.aws.eventsSecret` | npm start / helm upgrade |
+| `AZURE_MARKETPLACE_TENANT_ID` | Microsoft Marketplace (transactable SaaS offer). | text |  | `cloudMarketplace.azure.tenantId` | npm start / helm upgrade |
+| `AZURE_MARKETPLACE_CLIENT_ID` |  | text |  | `cloudMarketplace.azure.clientId` | npm start / helm upgrade |
+| `AZURE_MARKETPLACE_CLIENT_SECRET` |  | a secret |  | `cloudMarketplace.azure.clientSecret` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID` | Google Cloud Marketplace (integrated SaaS). | text |  | `cloudMarketplace.googleCloud.providerId` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` |  | a secret |  | `cloudMarketplace.googleCloud.serviceAccountKey` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` |  | text |  | `cloudMarketplace.googleCloud.serviceName` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC` |  | text |  | `cloudMarketplace.googleCloud.usageMetric` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL` |  | text |  | `cloudMarketplace.googleCloud.pubSubServiceAccountEmail` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE` | Optional. | text |  | `cloudMarketplace.googleCloud.signupAudience` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE` |  | text |  | `cloudMarketplace.googleCloud.pubSubAudience` | npm start / helm upgrade |
+| `VERCEL_MARKETPLACE_CLIENT_ID` | Vercel Marketplace (native integration). | text |  | `cloudMarketplace.vercel.clientId` | npm start / helm upgrade |
+| `VERCEL_MARKETPLACE_CLIENT_SECRET` |  | a secret |  | `cloudMarketplace.vercel.clientSecret` | npm start / helm upgrade |
+| `MARKETING_WEBHOOK_URL` | Marketing conversion webhooks OneUptime does not store conversions. | a secret |  | `marketing.webhook.url` | npm start / helm upgrade |
+| `MARKETING_WEBHOOK_SECRET` |  | a secret |  | `marketing.webhook.secret` | npm start / helm upgrade |
+| `AIRTABLE_API_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `AIRTABLE_BASE_ID` |  | text |  |  | npm start / helm upgrade |
+| `ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN` |  | a whole number, 0 or more | `1` |  | npm start / helm upgrade |
+| `ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN` |  | a whole number, 0 or more | `100` |  | npm start / helm upgrade |
+| `ALLOW_BILLING_WITHOUT_ENTERPRISE` |  | true or false | `false` |  | npm start / helm upgrade |
+| `AVERAGE_PROFILE_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` |  | npm start / helm upgrade |
+| `AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `512` |  | npm start / helm upgrade |
+| `AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `2048` |  | npm start / helm upgrade |
+| `AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES` |  | a number, more than 0 | `49152` |  | npm start / helm upgrade |
+| `BILLING_METERED_REPORT_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
+| `BILLING_STRIPE_MIN_INTERVAL_MS` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` |  | npm start / helm upgrade |
+
+## Development and tests only
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `DATABASE_MIGRATIONS_HOST` | Where npm run generate-postgres-migration and npm run check-postgres-schema-drift reach PostgreSQL from this machine. | text | `localhost` |  | npm start / helm upgrade |
+| `DATABASE_MIGRATIONS_PORT` |  | a whole number |  |  | npm start / helm upgrade |
+| `E2E_TEST_IS_USER_REGISTERED` | Thse env vars are for E2E tests | true or false |  | `cronJobs.e2e.isUserRegistered` | npm start / helm upgrade |
+| `E2E_TEST_REGISTERED_USER_EMAIL` |  | a secret |  | `cronJobs.e2e.registeredUserEmail` | npm start / helm upgrade |
+| `E2E_TEST_REGISTERED_USER_PASSWORD` |  | a secret |  | `cronJobs.e2e.registeredUserPassword` | npm start / helm upgrade |
+| `E2E_TEST_STATUS_PAGE_URL` | If you want to run the E2E tests on a status page, then you need to fill in the URL. | text |  | `cronJobs.e2e.statusPageUrl` | npm start / helm upgrade |
+| `E2E_TESTS_FAILED_WEBHOOK_URL` | This URL will be called when the E2E tests fail. | a secret |  | `cronJobs.e2e.failedWebhookUrl` | npm start / helm upgrade |
+| `EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E` |  | true or false | `false` |  | npm start / helm upgrade |
+
+## Set by the system OneUptime runs on
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `AI_EVAL_JUDGE_API_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `AI_EVAL_JUDGE_BASE_URL` |  | text |  |  | npm start / helm upgrade |
+| `AI_EVAL_LLM_API_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `AI_EVAL_LLM_BASE_URL` |  | text |  |  | npm start / helm upgrade |
+| `ALL_PROXY` |  | text |  |  | npm start / helm upgrade |
+| `APP_VERSION` |  | text | `unknown` |  | npm start / helm upgrade |
+| `AWS_ACCESS_KEY_ID` |  | a secret |  |  | npm start / helm upgrade |
+| `AWS_CONFIG_FILE` |  | text |  |  | npm start / helm upgrade |
+| `AWS_CONTAINER_AUTHORIZATION_TOKEN` |  | a secret |  |  | npm start / helm upgrade |
+| `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
+| `AWS_CONTAINER_CREDENTIALS_FULL_URI` |  | text |  |  | npm start / helm upgrade |
+| `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` |  | text |  |  | npm start / helm upgrade |
+| `AWS_DEFAULT_REGION` |  | text |  |  | npm start / helm upgrade |
+| `AWS_EC2_METADATA_DISABLED` |  | text |  |  | npm start / helm upgrade |
+| `AWS_EC2_METADATA_SERVICE_ENDPOINT` |  | text |  |  | npm start / helm upgrade |
+| `AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE` |  | text |  |  | npm start / helm upgrade |
+| `AWS_PROFILE` |  | text |  |  | npm start / helm upgrade |
+| `AWS_REGION` |  | text |  |  | npm start / helm upgrade |
+| `AWS_ROLE_ARN` |  | text |  |  | npm start / helm upgrade |
+| `AWS_ROLE_SESSION_NAME` |  | text |  |  | npm start / helm upgrade |
+| `AWS_SECRET_ACCESS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `AWS_SESSION_TOKEN` |  | a secret |  |  | npm start / helm upgrade |
+| `AWS_SHARED_CREDENTIALS_FILE` |  | text |  |  | npm start / helm upgrade |
+| `AWS_WEB_IDENTITY_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
+| `BACKUP_POSTGRES_BIN_DIR` |  | text |  |  | npm start / helm upgrade |
+| `CHART_FINDINGS_FILE` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_POOLER` |  | text |  |  | npm start / helm upgrade |
+| `DATA_SECURITY_MODEL_DIRECTORY` |  | text |  |  | npm start / helm upgrade |
+| `GIT_SHA` |  | text | `unknown` |  | npm start / helm upgrade |
+| `HELM_RELEASE_NAME` |  | text |  |  | npm start / helm upgrade |
+| `HOME` |  | text |  |  | npm start / helm upgrade |
+| `HOSTNAME` |  | text |  |  | npm start / helm upgrade |
+| `JEST_WORKER_ID` |  | text |  |  | npm start / helm upgrade |
+| `K8S_CLUSTER_NAME` |  | text |  |  | npm start / helm upgrade |
+| `K8S_DEPLOYMENT_NAME` |  | text |  |  | npm start / helm upgrade |
+| `KUBERNETES_SERVICE_HOST` |  | text |  |  | npm start / helm upgrade |
+| `KUBERNETES_SERVICE_PORT` |  | text |  |  | npm start / helm upgrade |
+| `LD_LIBRARY_PATH` |  | text |  |  | npm start / helm upgrade |
+| `NODE_NAME` |  | text |  |  | npm start / helm upgrade |
+| `NODE_OPTIONS` |  | text |  |  | npm start / helm upgrade |
+| `NODE_TLS_REJECT_UNAUTHORIZED` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_SHARDS` | The shards ClickHouse spreads its data over, as the Helm chart tells OneUptime Health &gt; Capacity &gt; Plan. | a whole number, 1 or more | `1` |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_VOLUME_SETTING` | The Helm chart's value that sizes ClickHouse's volume, for the helm upgrade OneUptime Health &gt; Capacity &gt; Plan prints. | clickhouse.persistence.size or clickhouseOperator.altinity.persistence.size |  |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_VOLUME_SIZE` | The size the Helm chart's values give ClickHouse's volume, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_EDITION` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_EE_DIR` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_HELM_CHART_VERSION` | The Helm chart's version, for the helm upgrade OneUptime Health &gt; Capacity &gt; Plan prints. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SCALE` | The Helm chart's scale value as set: empty for the chart's stock defaults, auto or a profile. | auto, small, medium, large or petabyte |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SCALE_PROFILE` | The scale profile the Helm chart runs: the one set, or the one auto chose; none for the chart's stock defaults. | none, small, medium, large or petabyte |  |  | npm start / helm upgrade |
+| `OTEL_EXPORTER_OTLP_HEADERS` |  | a secret |  |  | npm start / helm upgrade |
+| `OTEL_METRIC_EXPORT_INTERVAL` |  | text |  |  | npm start / helm upgrade |
+| `OTEL_METRIC_EXPORT_TIMEOUT` |  | text |  |  | npm start / helm upgrade |
+| `OTEL_TRACES_SAMPLER` |  | text |  |  | npm start / helm upgrade |
+| `PATH` |  | text |  |  | npm start / helm upgrade |
+| `PGOPTIONS` |  | text |  |  | npm start / helm upgrade |
+| `PGSSLMODE` |  | text |  |  | npm start / helm upgrade |
+| `PLAYWRIGHT_BROWSERS_PATH` |  | text |  |  | npm start / helm upgrade |
+| `POD_NAME` |  | text |  |  | npm start / helm upgrade |
+| `POD_NAMESPACE` |  | text |  |  | npm start / helm upgrade |
+| `POD_UID` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_VOLUME_SIZE_SETTING` |  | text |  |  | npm start / helm upgrade |
+| `TZ` |  | text |  |  | npm start / helm upgrade |
+| `UV_THREADPOOL_SIZE` |  | text |  |  | npm start / helm upgrade |
+| `all_proxy` |  | text |  |  | npm start / helm upgrade |
+| `http_proxy` |  | text |  |  | npm start / helm upgrade |
+| `https_proxy` |  | text |  |  | npm start / helm upgrade |
+| `no_proxy` |  | text |  |  | npm start / helm upgrade |
+
+## Set by OneUptime for each container
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `APP_ROLE` |  | text |  |  | npm start / helm upgrade |
+| `DISABLE_TELEMETRY` | Whether a service leaves out sending its own traces, logs and metrics. OneUptime sets it for each service from DISABLE_TELEMETRY_FOR_APP, DISABLE_TELEMETRY_FOR_PROBE and the like. | true or false | `false` |  | npm start / helm upgrade |
+| `ENABLED_FEATURES` |  | text |  |  | npm start / helm upgrade |
+| `ENABLE_PROFILING` | Whether a service sends profiles of its own code. OneUptime sets it for each service from ENABLE_PROFILING_FOR_APP, ENABLE_PROFILING_FOR_PROBE and the like. | true or false | `false` |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_AWS_REGION` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID` |  | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME` |  | text |  |  | npm start / helm upgrade |
+| `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` | How long a service has to finish its work as it stops, in milliseconds. OneUptime sets it for each service, inside the time Docker Compose or Kubernetes gives it before stopping it. | text |  |  | npm start / helm upgrade |
+| `INSTALLED_WITH` | How this server was installed, for the guides it links to: the compose files and the Helm chart each set it. | text |  |  | npm start / helm upgrade |
+| `NGINX_PROXY_PROTOCOL` |  | true or false |  |  | npm start / helm upgrade |
+| `NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES` |  | text |  |  | npm start / helm upgrade |
+| `NODE_ENV` |  | text | `production` |  | npm start / helm upgrade |
+| `NODE_EXTRA_CA_CERTS` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_FILE` | The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines OneUptime Health &gt; Capacity &gt; Plan prints. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PATH_SEPARATOR` | The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PROFILES` | The COMPOSE_PROFILES npm start ran Docker Compose with, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_SCALE_OVERLAY` | Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for OneUptime Health &gt; Capacity &gt; Plan. | true or false | `false` |  | npm start / helm upgrade |
+| `ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
+| `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
+| `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
+| `RUN_DATABASE_MIGRATIONS_ON_BOOT` |  | true or false | `true` |  | npm start / helm upgrade |
+| `UPDATE_CHANNEL` | The release channel the update check offers releases of (#12895): Docker Compose sets it to APP_TAG, the chart to updateCheck.channel. | text |  | `updateCheck.channel` | npm start / helm upgrade |
+
+## Families of names
+
+| Names | What they are |
+| --- | --- |
+| `OTEL_...` | OpenTelemetry's own settings, which its SDK reads. OneUptime's are the `OPENTELEMETRY_EXPORTER_OTLP_...` settings. |
+| `AWS_...` | The AWS SDK's own settings, such as the credentials of an IAM role. |
+| `SUBSCRIPTION_PLAN_...` | OneUptime Cloud's plans, each read by its name: SUBSCRIPTION_PLAN_BASIC, SUBSCRIPTION_PLAN_GROWTH and the others. |
+| `ENTERPRISE_MARKETPLACE...` | Set by the Helm chart on an install from a cloud marketplace: the marketplace and the order it bills. |
+| `PROBE_...` | A probe's own settings, which Docker Compose sets from `GLOBAL_PROBE_1_...` and `GLOBAL_PROBE_2_...`, and the Helm chart from probes.&lt;name&gt;. |
+| `ONEUPTIME_RUNNER_...` | The Runner's own settings, which Docker Compose sets from `GLOBAL_RUNNER_...` and the Helm chart from globalRunner. |
+| `COMPOSE_...` | Docker Compose's own settings, such as COMPOSE_PROFILES and COMPOSE_FILE, which npm start passes to it. |
+| `DOCKER_...` | The docker command's own settings, such as DOCKER_HOST, which npm start passes to it. |

@@ -52,7 +52,7 @@ flowchart TB
 | Ingress | `ingress` | `nginx` | Handelt TLS af, bedient uw hostnaam en de domeinen van uw statuspagina's en stuurt elk verzoek naar de app. |
 | App | `app` | `app` | Het Dashboard, statuspagina's, de API- en ingest-eindpunten en, tenzij u ze afsplitst, de achtergrondtaken. |
 | Worker | Onderdeel van `app` | `worker` (standaard uit) | De achtergrondtaken, in eigen pods, zodat zware wachtrijverwerking nooit concurreert met API-verzoeken. |
-| Critical worker | Part of `app` | `criticalWorker` (on from the medium scale profile up) | On-call paging and escalations, the probes' results, the telemetry monitors' evaluations and new incidents' follow-ups, in pods of their own, so a flood of telemetry cannot slow them. |
+| Critical worker | Onderdeel van `app` | `criticalWorker` (aan vanaf het schaalprofiel medium) | Bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitors en de vervolgstappen van nieuwe incidenten, in eigen pods, zodat een stroom telemetrie ze niet kan vertragen. |
 | Telemetry writer | Onderdeel van `app` | `telemetryWriter` (standaard uit) | Een laag van vaste grootte die elke ClickHouse-insert uitvoert, zodat de inserts begrensd blijven hoe ver de workers ook schalen. |
 | Probe | `probe-1` | `probes` | Voert monitorcontroles uit en stuurt de resultaten terug. Elke meegeleverde sonde is een globale sonde die alle projecten kunnen gebruiken. |
 | Globale Runner | `global-runner` | `globalRunner` | Een [globale Runner](/docs/runbooks/agents#globale-runners): hij voert de JavaScript-stappen uit van elk project dat geen eigen Runner kiest, elk in een sandbox die alleen het internet bereikt, en de codecorrecties van OneUptime AI in elke coderepository die er geen kiest. Hij heeft een eigen sleutel en verder niets van de server. Bash-, SSH- en kubectl-stappen draaien op [Runners](/docs/runbooks/agents) die u installeert waar ze moeten draaien. |
@@ -61,7 +61,113 @@ flowchart TB
 | Valkey | `valkey` | `valkey` | De cache, de takenwachtrijen en kortlevende status zoals openstaande push-ontvangstbewijzen. |
 | ClamAV | `clamav` | `clamav` (standaard uit) | Scant de bestanden die mensen sturen op malware voordat ze worden opgeslagen. Draait alleen als u het aanzet: `COMPOSE_PROFILES=clamav` met Docker Compose, `clamav.enabled` met Helm. |
 
-Alle rollen van de app zijn hetzelfde image: Docker Compose draait ze in één `app`-container, en de Helm-chart kan de worker en de telemetry writer als eigen deployments draaien. Hoe u elke laag dimensioneert, leest u in [Dimensionering en capaciteitsplanning](/docs/installation/sizing).
+Alle rollen van de app zijn hetzelfde image: Docker Compose draait ze in één `app`-container, en de Helm-chart kan de worker en de telemetry writer als eigen deployments draaien. Hoe u elke laag dimensioneert, leest u in [Sizing en capaciteitsplanning](/docs/installation/sizing).
+
+## De achtergrondtaken
+
+Het meeste wat OneUptime uit zichzelf doet, draait als achtergrondtaken, via wachtrijen in Valkey: bereikbaarheidsoproepen en escalaties, heartbeatcontroles, meldingen aan abonnees, de resultaten van sondes, telemetrie, workflows, runbooks, en de waarschuwingen die OneUptime over zichzelf naar zijn hoofdbeheerders stuurt.
+
+Een server werkt de wachtrijen af, tenzij hij draait met `DISABLE_QUEUE_WORKERS=true`:
+
+- **Docker Compose:** de `app`-container werkt ze af. Gebruikt u het `worker`-profiel van `docker-compose.scale.yml`, stel dan `DISABLE_QUEUE_WORKERS=true` in; dan werken de `worker`-containers ze af.
+- **Kubernetes:** de `app`-pods werken ze af. Met `worker.enabled` stelt de chart `DISABLE_QUEUE_WORKERS=true` in op de `app`-pods, en dan werken de `<release>-worker`-pods ze af.
+
+`WORKER_QUEUES` noemt de wachtrijen waaruit een server taken haalt, zodat de taken die mensen oproepen, los van de massa telemetrie draaien. Vanaf het schaalprofiel medium draait de chart `<release>-critical-worker`-pods, die als enige de bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitors en de vervolgstappen van nieuwe incidenten oppakken (`WORKER_QUEUES=critical`), en laten de `app`- en `worker`-pods die wachtrijen aan hen over (`WORKER_QUEUES=-critical`): een stroom telemetrie kan de oproepen dan niet vertragen. Bij Docker Compose doet het `critical-worker`-profiel van `docker-compose.scale.yml` hetzelfde.
+
+Bij de Enterprise Edition toont **Admin Dashboard > OneUptime-gezondheid > Achtergrondwachtrijen** hoeveel workers de taken van elke wachtrij oppakken, en welke versie elk van hen draait.
+
+### Wanneer geen server de wachtrijen afwerkt
+
+Wanneer geen enkele server taken uit een wachtrij haalt, wachten de taken ervan en draait er geen, terwijl de wachtrij er rustig uitziet: een geplande taak blijft in de uitgestelde set van de wachtrij staan totdat een worker erom vraagt, dus niets telt als wachtend. Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen zulke wachtrijen, als iets om op te lossen wanneer bereikbaarheidsoproepen of meldingen erbij zijn. Ze zeggen ook wanneer de geplande taken van een wachtrij meer dan vijf minuten te laat zijn terwijl er een worker verbonden is, en wanneer de eigen controles van OneUptime, die hoofdbeheerders hun waarschuwingen en capaciteitsmails sturen, 15 minuten niet hebben gedraaid.
+
+Zo laat u een server de wachtrijen weer afwerken:
+
+- **Docker Compose:** stel `DISABLE_QUEUE_WORKERS=false` in `config.env` in, zodat de `app`-container ze afwerkt. Of houd de `worker`-containers: zet `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` en `COMPOSE_PROFILES=worker` in `config.env`, zodat `npm start` en `npm run update` ze behouden. Voer daarna `npm start` uit. Draaien de `worker`-containers, lees dan hun log met `npm run logs --services=worker`.
+- **Kubernetes:** kijk waarom de worker-pods geen taken oppakken:
+
+  ```bash
+  kubectl get pods -l app=<release>-worker
+  kubectl logs deploy/<release>-worker
+  ```
+
+  Pods die steeds opnieuw starten, hebben vaak te weinig geheugen: verhoog `worker.resources` en voer daarna `helm upgrade` uit.
+
+Zijn het de wachtrijen die `WORKER_QUEUES=-critical` aan de kritieke workers overlaat (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` en `RecordCreatedFollowUp`), dan noemt de oplossing in plaats daarvan de kritieke workers. Controleer bij Docker Compose of `COMPOSE_PROFILES` `critical-worker` noemt, voer `npm start` uit en lees hun log met `npm run logs --services=critical-worker`: de taken van die wachtrijen zeggen daar waarom ze mislukken. Kijk bij Kubernetes op dezelfde manier waarom de `<release>-critical-worker`-pods geen taken oppakken, en in hun log waarom de taken van die wachtrijen mislukken; verhoog `criticalWorker.resources` voor pods die steeds opnieuw starten. Lopen de kritieke workers achter, dan noemt OneUptime-gezondheid `CRITICAL_WORKER_REPLICAS` bij Docker Compose, en `criticalWorker.keda.maxReplicas` of `criticalWorker.replicaCount` bij Kubernetes.
+
+Sommige beheerde Valkey- en Redis-diensten beantwoorden `CLIENT LIST` niet. Daar kan OneUptime de workers niet tellen, en zegt het dat in plaats van de wachtrijen gezond te noemen: het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen **Wachtrijworkers** als een controle die niet kon worden uitgevoerd, en de pagina Achtergrondwachtrijen toont hun workers als onbekend. Een wachtrij waarvan de geplande taken te laat zijn, wordt nog steeds genoemd.
+
+### Wanneer een geplande taak stopt of blijft mislukken
+
+OneUptime draait zo'n 280 geplande taken op deze wachtrijen: bereikbaarheidsescalaties, heartbeatcontroles, bewaartermijnen, het vernieuwen van certificaten en, bij de Enterprise Edition, back-ups. Elke uitvoering legt in Valkey vast wanneer ze begon, hoe lang ze duurde en hoe ze eindigde, of u de eigen telemetrie van OneUptime nu ergens naartoe stuurt of niet. **Admin Dashboard > OneUptime-gezondheid > Geplande taken** somt elke taak op, in elke editie, met haar schema, haar laatste uitvoering, hoe die eindigde en hoeveel uitvoeringen op rij mislukten.
+
+Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen:
+
+- een taak die gedurende drie van haar intervallen niet is gestart: haar schema is mogelijk uit Valkey verdwenen. Een taak op een wachtrij die geen server afwerkt, wordt overgelaten aan de bevinding van die wachtrij, hierboven.
+- een taak waarvan de laatste drie uitvoeringen mislukten of door hun tijd heen raakten, met haar laatste fout. Een uitvoering die mislukt, wordt niet opnieuw gedraaid: de volgende geplande uitvoering van de taak is de nieuwe poging.
+- een taak waarvan de laatste drie uitvoeringen werden overgeslagen omdat de vorige uitvoering nog bezig was: een uitvoering duurt langer dan het schema van de taak toelaat, dus de taak draait minder vaak dan haar schema zegt.
+
+Een taak die niet is gestart, of blijft mislukken, is iets om op te lossen wanneer het een bereikbaarheids-, escalatie- of heartbeattaak is, en anders het bekijken waard. Een taak die wordt overgeslagen, is het bekijken waard. Van een taak die haar dispatcher alleen draait wanneer er werk is, zoals een taak voor eigenaarsmeldingen, wordt nooit gezegd dat ze niet draait: van haar dispatcher wel. Op een nieuwe installatie, of na een herstart van Valkey waarbij de gegevens verloren gingen, wordt een taak zonder vastgelegde uitvoering pas genoemd wanneer drie van haar intervallen voorbij zijn.
+
+Een taak die stopte, draait weer zodra haar schema terug is: elke server die de wachtrijen afwerkt, zet zijn schema's terug wanneer hij start, wanneer zijn verbinding met Valkey terugkomt, en binnen twee minuten nadat Valkey er een verliest terwijl hij draait, door een `FLUSHALL`, door verdringing wanneer de `maxmemory-policy` ervan niet `noeviction` is, of door een verwijdering in het wachtrijdashboard. Hij logt elk schema dat hij terugzet als een fout, met `was missing from Valkey and was added again`. Om te zien waarom een taak mislukt, zoekt u in het log van die servers naar de naam van de taak:
+
+- **Docker Compose:** `npm run logs --services=app`, of `npm run logs --services=worker` wanneer de `worker`-containers de wachtrijen afwerken.
+- **Kubernetes:** `kubectl logs deploy/<release>-app`, of `kubectl logs deploy/<release>-worker` wanneer `worker.enabled` is ingesteld.
+
+### Wanneer achtergrondtaken blijven mislukken
+
+Elke achtergrondtaak die definitief mislukt, na haar laatste poging, wordt in Valkey geteld per wachtrij en per naam, met de eerste regel van haar laatste fout, zonder geheimen. Een taak die zichzelf verwijdert wanneer ze klaar is, zoals een vervolgstap na een statuswijziging van een monitor, laat geen mislukte taak achter, en wordt ook geteld. De gegevens van een taak worden nooit bewaard. Een uitvoering die stopt bij haar tijdslimiet en binnen haar respijttijd afrondt, is geen mislukking.
+
+De eerste pagina van **OneUptime-gezondheid** somt, in elke editie, de achtergrondtaken op die het afgelopen uur mislukten: hoe vaak elke taak in de laatste 15 minuten en in het uur mislukte, wanneer ze voor het eerst en voor het laatst mislukte, en waarom ze het laatst mislukte. Wanneer 10 of meer taken van één wachtrij in de laatste 15 minuten mislukten, noemen het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` die wachtrij, de taak die het laatst mislukte en haar fout, als het bekijken waard. Bij de Enterprise Edition toont **Admin Dashboard > OneUptime-gezondheid > Achtergrondwachtrijen** die wachtrij als falend, en een wachtrij met minder mislukkingen in het afgelopen uur met hoeveel. De mislukte taken die een wachtrij bewaart, hoe oud ook, maken haar niet meer rood.
+
+Om te zien waarom de taken mislukken, leest u de fout die de lijst toont en daarna het log van de servers die de wachtrijen afwerken, met de opdrachten hierboven: elke mislukking wordt gelogd als `Queue job failed`, met de naam van de taak. Verhelp wat de fout noemt, vaak een mailserver, een webhook of een andere dienst die OneUptime weigert. Zodra de taken niet meer mislukken, dalen de aantallen naarmate het uur verstrijkt.
+
+Hebt u het verholpen, draai de mislukte taken dan opnieuw. Een taak in de lijst waarvan de wachtrij haar mislukte taken bewaart, heeft **Opnieuw proberen**, dat elke mislukte taak ervan nog één keer draait, en **Negeren**, dat ze met hun gegevens verwijdert zodra u dat bevestigt. Beide werken op elke mislukte taak ervan die de wachtrij bewaart, hoe oud ook. Een taak die zichzelf verwijdert wanneer ze klaar is, bewaart geen mislukte taak, dus heeft ze geen van beide. Bij de Enterprise Edition toont **Fouten bekijken** naast een wachtrij op **Achtergrondwachtrijen** de mislukte taken ervan, met **Alles opnieuw proberen** en **Alles negeren**. Alleen een hoofdbeheerder kan ze gebruiken, en **Admin Dashboard > OneUptime-gezondheid > Logboeken van de instantie** legt elk gebruik vast: wie, welke wachtrij en taak, en hoeveel taken. U hebt het wachtrijdashboard (`ENABLE_QUEUE_DASHBOARD`) hier niet meer voor nodig.
+
+### Wanneer auditlogvermeldingen niet konden worden opgeslagen
+
+Een worker slaat elke auditlogvermelding op in ClickHouse. Weigert ClickHouse de insert, dan wordt de taak met de vermelding ongeveer een dag lang opnieuw geprobeerd. Een taak die dan nog mislukt, wordt bewaard bij de mislukte taken van het auditlog, de laatste 10.000 ervan, hoe oud ook: herstarts, deploys en nieuwe workers verwijderen ze niet meer. Haar vermeldingen zijn nergens anders opgeslagen.
+
+Zolang het auditlog er een bewaart, zeggen het overzicht bovenaan **OneUptime-gezondheid** en `npm run doctor` dat, met minstens hoeveel vermeldingen: elke taak bevat één vermelding of meer. Zodra ClickHouse weer inserts aanneemt, bijvoorbeeld zodra de schijf ervan ruimte heeft, kiest u **Opnieuw proberen** onder die bevinding op de eerste pagina van **OneUptime-gezondheid**. Elke taak draait nog één keer, en haar vermeldingen verschijnen in het auditlog zodra een worker ze opslaat, met als tijdstip het moment waarop ze worden opgeslagen. Bij de Enterprise Edition doet **Alles opnieuw proberen** in de mislukkingen van de wachtrij `AuditLogWrite` op **Achtergrondwachtrijen** dat ook. **Negeren** verwijdert de vermeldingen definitief. Alleen een hoofdbeheerder kan een van beide doen, en **Admin Dashboard > OneUptime-gezondheid > Logboeken van de instantie** legt elk gebruik vast.
+
+### Wanneer een proces steeds opnieuw start
+
+Elk serverproces van OneUptime (de app, en de worker, ingest en telemetry writer waar die apart draaien) meldt elke 10 seconden aan Valkey: zijn versie, zijn geheugen en hoe lang zijn event loop geblokkeerd was. **Admin Dashboard > OneUptime-gezondheid > Processen** somt ze op, in elke editie, met hoe elke run van de afgelopen 24 uur eindigde: gestopt, beëindigd zonder netjes af te sluiten, gecrasht, of niet gestart, met de eerste regel van de fout. Een mislukte start blijft een dag in de lijst staan, zodat u ook nadat u het hebt verholpen nog kunt lezen waarom.
+
+Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` zeggen wanneer:
+
+- een container of pod in een uur 3 keer of vaker opnieuw is gestart na runs die eindigden zonder netjes af te sluiten, crashten of niet startten. Vanaf 10 keer is het iets om op te lossen. Een rolling upgrade, een scale-out en `docker compose restart` tellen niet mee: die stoppen elk proces netjes, of starten nieuwe pods;
+- een proces in elk van zijn laatste drie meldingen meer dan 90% van zijn heap gebruikte;
+- de event loop van een proces in elk van zijn laatste drie meldingen een seconde of langer geblokkeerd was;
+- geen enkel proces van een rol zich al een tijd heeft gemeld, en de laatste niet netjes stopten.
+
+Een run die eindigde zonder netjes af te sluiten, is afgebroken: meestal omdat het geheugen op was, soms door een mislukte health check of een verloren node. Gebruikte hij op het laatst 90% of meer van zijn geheugen, dan zegt OneUptime dat het geheugen waarschijnlijk op was. Zo geeft u een proces meer geheugen:
+
+- **Docker Compose:** verhoog `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` of `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` voor die containers) en voer daarna `npm start` uit. Draai op een kleine server in plaats daarvan de low-RAM-override: `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`. Lees met `docker compose logs app` wat een container logde voordat hij stopte.
+- **Kubernetes:** verhoog `app.nodeMaxHeapMb` en `app.resources.limits.memory` in uw waarden (hetzelfde onder `worker`, `telemetryWriter` of `ingest` voor die pods) en voer daarna `helm upgrade` uit. Lees met `kubectl logs --previous <pod>` wat een pod logde vóór zijn laatste herstart.
+
+Ligt Valkey eruit, dan kan de pagina de processen niet opsommen, en noemt OneUptime-gezondheid ze bij de controles die het niet kon uitvoeren.
+
+### Wanneer delen van OneUptime verschillende versies of instellingen draaien
+
+Na een upgrade blijft een deel van OneUptime dat niet is meegegaan de oude versie draaien: een nieuwe pod die zijn image niet kan ophalen, zodat de oude blijft draaien, een worker die vastzit aan een oudere tag, een container die niet opnieuw is gemaakt, een globale sonde of Runner die u zelf hebt gestart. **Admin Dashboard > OneUptime-gezondheid > Versies** somt in elke editie de versie, build en editie van deze server op, elk serverproces, elke globale sonde en haar replica's, elke globale Runner, en de versie die PostgreSQL, ClickHouse en Valkey elk melden. Een deel op een andere versie dan de server wordt gemarkeerd, met hoe u het bijwerkt.
+
+**Admin Dashboard > OneUptime-gezondheid > Vloot** somt in elke editie de globale sondes en globale Runners samen op: of elk ervan verbonden is, zijn versie tegenover die van de server, en wanneer hij voor het laatst is gezien. De rij van een globale sonde zegt ook wanneer ze achterloopt, hoeveel van haar replica's rapporteren, hoeveel daarvan problemen hebben, hoe druk ze zijn, hoeveel resultaten ze hebben weggegooid, en de autoscaler die ze draait. De bevindingen van OneUptime-gezondheid die een sonde of een Runner noemen, staan op de rij ervan, en elk ervan opent het overzicht, waar de oplossing staat. Zolang Runbooks en Code allebei uit staan, draait er geen werk op een Runner, dus wordt er geen getoond.
+
+**Admin Dashboard > OneUptime-gezondheid > Globale sondes** somt in elke editie onder **Sondereplica's** elke replica op van elke verbonden sonde die de afgelopen 5 minuten heeft gerapporteerd, met wat die replica rapporteerde: haar versie, wanneer ze voor het laatst rapporteerde, wat er mis mee is en sinds wanneer ze draait, hoeveel controles, synthetische browsercontroles en bevragingen van netwerkapparaten ze tegelijk uitvoert van hoeveel ze er mag uitvoeren, de resultaten die wachten om te worden verzonden en de resultaten die ze sinds haar start heeft weggegooid, haar langste stilstand, haar geheugen, en of ze kan pingen en een browser kan draaien. Het getal waarover een bevinding van OneUptime-gezondheid gaat, is gemarkeerd: in rood waar resultaten of controles verloren gingen, anders in amber. OneUptime-gezondheid leest eerst de replica's van elke verbonden globale sonde, daarna die van de aangepaste sondes die het laatst rapporteerden, tot 200 sondes in totaal, zodat de bevindingen van een globale sonde nooit wegvallen wanneer er veel aangepaste sondes verbonden zijn.
+
+Elk serverproces meldt ook wat het van zijn eigen instellingen leest. Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` zeggen wanneer:
+
+- serverprocessen meer dan 10 minuten verschillende versies naast elkaar hebben gedraaid, met de rollen en hosts op elke versie. Een rolling upgrade vervangt zijn pods binnen enkele minuten en wordt niet gemeld;
+- een instelling die elk proces moet delen, meer dan 10 minuten tussen hen verschilt: `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `DATABASE_NAME`, `CLICKHOUSE_DATABASE`, `HOST` en `HTTP_PROTOCOL`, en `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` tussen de processen app, ingest en worker. De bevinding noemt de instelling en de processen aan elke kant, nooit een waarde. Elk proces vergelijkt een vingerafdruk met een sleutel, nooit de waarde of een gewone hash ervan, en de vingerafdrukken verlaten de server nooit;
+- `NODE_TLS_REJECT_UNAUTHORIZED=0`, of een meegeleverde `ENCRYPTION_SECRET`, in sommige processen is ingesteld en in andere niet, met hun namen, welk proces ook antwoordt;
+- een instelling in een proces een ongeldige waarde heeft, met de rollen die in plaats daarvan haar standaardwaarde gebruiken, zoals `DATABASE_MAX_OPEN_CONNECTIONS (worker)`;
+- een verbonden globale sonde een versie draait die een minor-versie of meer van die van de server afwijkt, nadat de versie van de server 10 minuten heeft gedraaid, of haar replica's 10 minuten verschillende versies naast elkaar hebben gedraaid. Pre-release- en testbuilds van de server worden niet vergeleken.
+
+Zo brengt u elk deel naar één versie en dezelfde instellingen:
+
+- **Docker Compose:** stel elke instelling één keer in `config.env` in, haal haar uit elke `docker-compose.override.yml` die haar voor één service instelt, en voer `npm start` uit. Dat maakt elke container opnieuw op de versie die `config.env` noemt (`APP_TAG`). `npm run update` werkt ook de sondes en de Runner bij die Docker Compose draait.
+- **Kubernetes:** stel elke instelling één keer in voor elk onderdeel in uw waarden, niet in de `extraEnv` van één onderdeel, en voer `helm upgrade` uit. Vervangen nieuwe pods de oude niet, dan tonen `kubectl rollout status deployment/<name>` en `kubectl describe pod <pod>` waarom. Pods die een oude waarde hebben gehouden van een Secret die u hebt gewijzigd, nemen de nieuwe over wanneer ze opnieuw starten: `kubectl rollout restart deployment/<name>`.
+- **Een sonde of Runner die u zelf hebt gestart:** haal `oneuptime/probe:<release>` of `oneuptime/runner:<release>` op voor de versie van de server, en start die opnieuw.
 
 ## Verbindingen uit uw netwerk
 
@@ -84,6 +190,7 @@ Al het andere maakt alleen verbinding naar buiten als u het inschakelt, en voor 
 | `oneuptime.com` | Een Enterprise-licentie online activeren | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certificaten die OneUptime zelf aanvraagt: voor het adres van uw installatie met `PROVISION_SSL=true` (`ssl.provision` in de Helm-chart), en voor eigen domeinen van statuspagina's | [Certificaten van statuspagina's](/docs/status-pages/branding-and-domains#ssl-certificaten) |
 | Updates van ClamAV-handtekeningen, van `database.clamav.net` | Malwarescans van de bestanden die mensen sturen, zodra u de ClamAV inschakelt die bij OneUptime hoort | [Malwarescan](/docs/forms/sharing-and-security#malwarescan) |
+| De heartbeat-URL die u instelt, zoals die van een monitor voor inkomende verzoeken op OneUptime Cloud | Iemand buiten OneUptime laten weten wanneer OneUptime, de databases of de workers stoppen | [OneUptime van buitenaf bewaken](/docs/installation/docker-compose#oneuptime-van-buitenaf-bewaken) |
 
 Verbindingen in de andere richting – SendGrid dat inkomende e-mail aflevert, Slack en Microsoft Teams die terugbellen – vereisen dat de ingress vanaf internet bereikbaar is. Welke privéadressen de app en de sondes mogen bereiken, bepaalt u zelf: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
 
@@ -93,7 +200,7 @@ Het logo van OneUptime zit in elke e-mail die OneUptime verstuurt, dus het versc
 
 :::cards
 - [Docker Compose](/docs/installation/docker-compose): Installeer alle onderdelen op één machine.
-- [Dimensionering en capaciteitsplanning](/docs/installation/sizing): Hoeveel CPU, geheugen en schijfruimte elke laag nodig heeft.
-- [Eigen sondes](/docs/probe/custom-probe): Draai een sonde binnen een ander netwerk.
+- [Sizing en capaciteitsplanning](/docs/installation/sizing): Hoeveel CPU, geheugen en schijfruimte elke laag nodig heeft.
+- [Aangepaste sondes](/docs/probe/custom-probe): Draai een sonde binnen een ander netwerk.
 - [Enterprise Edition](/docs/self-hosted/enterprise): Wat de Enterprise-images toevoegen en hoe licenties werken.
 :::

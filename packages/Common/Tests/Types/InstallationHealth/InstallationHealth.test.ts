@@ -33,6 +33,7 @@ import InstallationHealthUtil, {
   InstallationHealthFinding,
   InstallationHealthFindingId,
   InstallationHealthLevel,
+  InstallationHealthPostgresSnapshot,
   InstallationHealthProduct,
   InstallationHealthProducts,
   InstallationHealthUnchecked,
@@ -104,11 +105,29 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { InstallationHealthDatastoreErrorKind } from "../../../Types/InstallationHealth/DatastoreErrors";
+import {
+  INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
+  PostgresVolumeSource,
+} from "../../../Types/InstallationHealth/PostgresDisk";
+import { INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX } from "../../../Types/InstanceCapacity/PgBouncerPools";
 import fs from "fs";
 import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
+import UpdateAvailableHealthUtil, {
+  INSTALLATION_HEALTH_BREAKING_CHANGES,
+  InstallationHealthUpdate,
+  MAX_UPDATE_DETAILS,
+  UPDATE_BEHIND_DAYS,
+  UpdateAvailableReason,
+} from "../../../Types/InstallationHealth/UpdateAvailableHealth";
+import { JSONObject } from "../../../Types/JSON";
+import {
+  UpdateState,
+  UpdateStatus,
+} from "../../../Types/UpdateCheck/UpdateStatus";
 import path from "path";
 
 /*
@@ -1178,6 +1197,190 @@ describe("ClickHouse's disk", () => {
   });
 });
 
+/*
+ * PostgreSQL's disk (#12766): how full its volume is where the install
+ * tells its size, a replication slot nothing uses keeping WAL on it, and a
+ * write PostgreSQL refused for its disk.
+ */
+describe("PostgreSQL's disk", () => {
+  const GI: number = 1024 * 1024 * 1024;
+  const REFUSED: { at: string; error: string } = {
+    at: "2026-11-10T09:28:00.000Z",
+    error: 'could not extend file "base/16384/2619": No space left on device',
+  };
+
+  const findingOf: (
+    facts: InstallationHealthFacts,
+    id: string,
+  ) => InstallationHealthFinding | undefined = (
+    facts: InstallationHealthFacts,
+    id: string,
+  ): InstallationHealthFinding | undefined => {
+    return InstallationHealthUtil.evaluate(facts).find(
+      (finding: InstallationHealthFinding): boolean => {
+        return finding.id === id;
+      },
+    );
+  };
+
+  const helmFacts: (
+    usedBytes: number,
+    overrides?: Partial<InstallationHealthFacts>,
+  ) => InstallationHealthFacts = (
+    usedBytes: number,
+    overrides: Partial<InstallationHealthFacts> = {},
+  ): InstallationHealthFacts => {
+    return healthyFacts({
+      postgresHealth: {
+        disk: {
+          sizeBytes: 25 * GI,
+          source: PostgresVolumeSource.Chart,
+          databasesBytes: usedBytes - GI,
+          walBytes: GI,
+        },
+        idleSlot: null,
+      },
+      ...overrides,
+    });
+  };
+
+  test("on Helm, 21Gi of a 25Gi volume is worth a look, naming the volume and the value to raise", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      helmFacts(21 * GI),
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      title: "PostgreSQL disk",
+      sentence:
+        "PostgreSQL's volume is 84% full: 23\u00A0GB of 27\u00A0GB. When it fills, PostgreSQL refuses every write, and OneUptime stops working.",
+      fixSentence:
+        "Raise postgresql.primary.persistence.size in your Helm values and run helm upgrade: PostgreSQL's volume grows in place when its StorageClass allows volume expansion.",
+    });
+    expect(findingOf(helmFacts(23 * GI), "postgres-disk")?.level).toBe(
+      InstallationHealthLevel.Fix,
+    );
+    expect(findingOf(helmFacts(19 * GI), "postgres-disk")).toBeUndefined();
+  });
+
+  test("a stock Docker Compose install, which tells no size, gets no second disk finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      installKind: ServerInstallKind.DockerCompose,
+      postgresHealth: { disk: null, idleSlot: null },
+    });
+
+    expect(
+      findingOf(facts, InstallationHealthFindingId.PostgresDisk),
+    ).toBeUndefined();
+  });
+
+  test("a slot nothing uses keeping 2 GB of WAL is worth a look, naming it and the command that drops it", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      healthyFacts({
+        postgresHealth: {
+          disk: null,
+          idleSlot: {
+            name: "old_standby",
+            type: "physical",
+            retainedBytes: 2 * GB,
+          },
+        },
+      }),
+      InstallationHealthFindingId.PostgresSlotRetainingWal,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      title: "PostgreSQL replication slot",
+      sentence:
+        "Replication slot old_standby, which nothing uses, keeps 2\u00A0GB of WAL on PostgreSQL's disk, and keeps more until it is used again or dropped.",
+    });
+    expect(finding?.fixSentence).toContain(
+      "SELECT pg_drop_replication_slot('old_standby')",
+    );
+  });
+
+  test("a slot keeping more WAL than the threshold is named in the disk's own finding, not twice", () => {
+    const facts: InstallationHealthFacts = helmFacts(22 * GI);
+
+    facts.postgresHealth!.idleSlot = {
+      name: "old_standby",
+      type: "physical",
+      retainedBytes: 12 * GB,
+    };
+
+    const findings: Array<string> = ids(InstallationHealthUtil.evaluate(facts));
+    const disk: InstallationHealthFinding | undefined = findingOf(
+      facts,
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(findings).not.toContain(
+      InstallationHealthFindingId.PostgresSlotRetainingWal,
+    );
+    expect(disk?.level).toBe(InstallationHealthLevel.Fix);
+    expect(disk?.sentence).toContain(
+      "Replication slot old_standby, which nothing uses, keeps 12\u00A0GB of WAL on it.",
+    );
+    expect(disk?.fixSentence).toContain(
+      "SELECT pg_drop_replication_slot('old_standby')",
+    );
+  });
+
+  test("a write PostgreSQL refused for its disk is said while it answers, on any install", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      healthyFacts({
+        installKind: ServerInstallKind.DockerCompose,
+        postgresDiskFullWrite: REFUSED,
+      }),
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Fix,
+      sentence:
+        'PostgreSQL refused a write of OneUptime\'s at 2026-11-10 09:28 UTC because its disk is full (could not extend file "base/16384/2619": No space left on device). While it is full, it refuses every write, and OneUptime stops working.',
+    });
+  });
+
+  test("once it does not answer, its own finding says the disk stopped it, instead of the generic words", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      isPostgresConnected: false,
+      postgresDiskFullWrite: REFUSED,
+      datastoreErrors: [
+        {
+          check: InstallationHealthCheck.Postgres,
+          kind: InstallationHealthDatastoreErrorKind.Refused,
+          error: "connect ECONNREFUSED 10.0.0.5:5432",
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      facts,
+      InstallationHealthFindingId.Postgres,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Fix,
+      title: "PostgreSQL",
+      words: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
+    });
+    expect(finding?.sentence).toContain("2026-11-10 09:28 UTC");
+    // Not said twice: the disk's own finding is for a PostgreSQL that answers.
+    expect(
+      findingOf(facts, InstallationHealthFindingId.PostgresDisk),
+    ).toBeUndefined();
+
+    // A wrong password is not what a full disk explains: its own words.
+    facts.datastoreErrors![0]!.kind =
+      InstallationHealthDatastoreErrorKind.Authentication;
+    expect(
+      findingOf(facts, InstallationHealthFindingId.Postgres)?.words,
+    ).not.toBe(INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped);
+  });
+});
+
 describe("the queues", () => {
   test(`more than ${QUEUE_BACKLOG_LIMIT} waiting is worth a look, naming the queue furthest behind`, () => {
     const finding: InstallationHealthFinding = only(
@@ -1439,6 +1642,358 @@ describe("the version", () => {
     expect(finding.fixSentence).toContain("npm run update");
     expect(finding.fixSentence).toContain("helm upgrade");
     expect(finding.guidePath).toBe(INSTALLATION_HEALTH_GUIDES.upgrading);
+  });
+
+  /*
+   * #12885: how much a newer release matters, from what lies between this
+   * version and the latest (UpdateAvailableHealth).
+   */
+  const NEWER: InstallationHealthFacts["version"] = {
+    current: "18.0.0",
+    latest: "18.4.0",
+    isUpdateAvailable: true,
+    isUpdateCheckDisabled: false,
+  };
+
+  const update: (
+    overrides?: Partial<InstallationHealthUpdate>,
+  ) => InstallationHealthUpdate = (
+    overrides?: Partial<InstallationHealthUpdate>,
+  ): InstallationHealthUpdate => {
+    return {
+      breakingChanges: [],
+      breakingChangeCount: 0,
+      areBreakingChangesKnown: true,
+      isSecurityUpdate: false,
+      newerSince: "2026-11-01T09:00:00.000Z",
+      daysBehind: 9,
+      ...(overrides || {}),
+    };
+  };
+
+  test("a newer release with no breaking change is info: the overall status stays all right", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({ version: NEWER, update: update() }),
+      );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.level).toBe(InstallationHealthLevel.Info);
+    expect(findings[0]!.sentence).toBe(
+      "This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+    );
+    expect(findings[0]!.fixSentence).toContain("npm run update");
+    expect(findings[0]!.details).toBeUndefined();
+    // Nothing needs attention, so nothing is counted or to fix.
+    expect(
+      findings.filter((finding: InstallationHealthFinding): boolean => {
+        return InstallationHealthUtil.needsAttention(finding);
+      }),
+    ).toEqual([]);
+  });
+
+  test("breaking changes in between are a warning that names each one, newest release first", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        version: NEWER,
+        update: update({
+          breakingChanges: [
+            {
+              version: "18.4.0",
+              breakingChanges: [
+                "Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+                "Helm: A stock install's pods request CPU and memory (#12133)",
+              ],
+            },
+            {
+              version: "18.1.0",
+              breakingChanges: ["SSO: Sign-in needs the IdP's certificate"],
+            },
+          ],
+          breakingChangeCount: 3,
+        }),
+      }),
+    );
+
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "This server runs OneUptime 18.0.0. 18.4.0 is out, with 3 breaking changes in between. Read them before you update.",
+    );
+    expect(finding.plurals).toEqual({
+      changes: { count: 3, ...INSTALLATION_HEALTH_BREAKING_CHANGES },
+    });
+    expect(finding.details).toEqual([
+      "18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+      "18.4.0: Helm: A stock install's pods request CPU and memory (#12133)",
+      "18.1.0: SSO: Sign-in needs the IdP's certificate",
+    ]);
+    expect(finding.guidePath).toBe(INSTALLATION_HEALTH_GUIDES.upgrading);
+  });
+
+  test("lists at most MAX_UPDATE_DETAILS of them, and counts them all", () => {
+    const many: Array<string> = Array.from(
+      { length: MAX_UPDATE_DETAILS + 5 },
+      (_value: unknown, index: number): string => {
+        return `Area: Change ${index + 1}`;
+      },
+    );
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        version: NEWER,
+        update: update({
+          breakingChanges: [{ version: "18.4.0", breakingChanges: many }],
+          breakingChangeCount: many.length,
+        }),
+      }),
+    );
+
+    expect(finding.details).toHaveLength(MAX_UPDATE_DETAILS);
+    expect(finding.sentence).toContain(`${many.length} breaking changes`);
+  });
+
+  test("a security advisory that affects this version is a warning, whatever lies in between", () => {
+    expect(
+      only(
+        healthyFacts({
+          version: NEWER,
+          update: update({ isSecurityUpdate: true }),
+        }),
+      ),
+    ).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      sentence:
+        "A published security advisory affects OneUptime 18.0.0, which this server runs. 18.4.0 is out.",
+    });
+
+    expect(
+      only(
+        healthyFacts({
+          version: NEWER,
+          update: update({
+            isSecurityUpdate: true,
+            breakingChanges: [
+              { version: "18.1.0", breakingChanges: ["SSO: Sign-in changes"] },
+            ],
+            breakingChangeCount: 1,
+          }),
+        }),
+      ),
+    ).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      sentence:
+        "A published security advisory affects OneUptime 18.0.0, which this server runs. 18.4.0 is out, with 1 breaking change in between. Read them before you update.",
+      details: ["18.1.0: SSO: Sign-in changes"],
+    });
+  });
+
+  test(`a newer release out for more than ${UPDATE_BEHIND_DAYS} days is a warning, with when it came out`, () => {
+    const behind: InstallationHealthFinding = only(
+      healthyFacts({
+        version: NEWER,
+        update: update({ daysBehind: UPDATE_BEHIND_DAYS + 1 }),
+      }),
+    );
+
+    expect(behind.level).toBe(InstallationHealthLevel.Warn);
+    expect(behind.times).toEqual({ time: "2026-11-01T09:00:00.000Z" });
+    expect(behind.sentence).toBe(
+      "This server runs OneUptime 18.0.0, more than 30 days behind: a newer release came out on 2026-11-01 09:00 UTC. 18.4.0 is the latest.",
+    );
+
+    // On the day itself, still info.
+    expect(
+      only(
+        healthyFacts({
+          version: NEWER,
+          update: update({ daysBehind: UPDATE_BEHIND_DAYS }),
+        }),
+      ).level,
+    ).toBe(InstallationHealthLevel.Info);
+  });
+
+  test("a warning, as before, when what lies in between is not known", () => {
+    for (const unknown of [
+      undefined,
+      null,
+      update({ areBreakingChangesKnown: false }),
+    ]) {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ version: NEWER, update: unknown }),
+      );
+
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toBe(
+        "This server runs OneUptime 18.0.0. 18.4.0 is out.",
+      );
+    }
+  });
+
+  test("its lines reach a browser as the server sent them, and nothing that is not one", () => {
+    const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+      facts: healthyFacts({
+        version: NEWER,
+        update: update({
+          breakingChanges: [
+            { version: "18.4.0", breakingChanges: ["Helm: <b>bold</b>"] },
+          ],
+          breakingChangeCount: 1,
+        }),
+      }),
+      addressProof: null,
+      checkedAt: EARLIER,
+    });
+    const sent: JSONObject = JSON.parse(JSON.stringify(answer)) as JSONObject;
+
+    expect(InstallationHealthUtil.parseAnswer(sent)!.findings).toEqual(
+      answer.findings,
+    );
+
+    const finding: JSONObject = (sent["findings"] as Array<JSONObject>)[0]!;
+
+    expect(
+      InstallationHealthUtil.parseAnswer({
+        ...sent,
+        findings: [
+          { ...finding, details: ["One", 7, "", "x".repeat(5000)] },
+          { ...finding, id: "other", details: "One" },
+        ],
+      })!.findings.map((parsed: InstallationHealthFinding) => {
+        return parsed.details;
+      }),
+    ).toEqual([["One", "x".repeat(600)], undefined]);
+  });
+
+  test("worst first: info after every warning", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({
+          version: NEWER,
+          update: update(),
+          migrations: { pending: 1, failure: null },
+        }),
+      );
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.level;
+      }),
+    ).toEqual([InstallationHealthLevel.Warn, InstallationHealthLevel.Info]);
+  });
+});
+
+describe("a newer release, as the update status says it (#12885)", () => {
+  const NOW: Date = new Date("2026-12-04T12:00:00.000Z");
+
+  const status: (overrides?: Partial<UpdateStatus>) => UpdateStatus = (
+    overrides?: Partial<UpdateStatus>,
+  ): UpdateStatus => {
+    return {
+      state: UpdateState.UpdateAvailable,
+      currentVersion: "18.0.0",
+      isVersionComparable: true,
+      isUpdateCheckDisabled: false,
+      latestVersion: "18.4.0",
+      latestVersionPublishedAt: "2026-12-03T00:00:00.000Z",
+      isUpdateAvailable: true,
+      isMajorUpgrade: false,
+      breakingChanges: [],
+      breakingChangeCount: 0,
+      areBreakingChangesKnown: true,
+      newerReleaseSince: "2026-11-01T00:00:00.000Z",
+      recommendedVersion: null,
+      advisories: [],
+      latestVersionCheckedAt: "2026-12-04T08:00:00.000Z",
+      advisoriesCheckedAt: "2026-12-04T08:00:00.000Z",
+      lastCheckAttemptedAt: "2026-12-04T08:00:00.000Z",
+      lastCheckFailure: null,
+      ...(overrides || {}),
+    };
+  };
+
+  test("is nothing without an update to take: the check is off, or this is OneUptime Cloud", () => {
+    expect(UpdateAvailableHealthUtil.fromUpdateStatus(null, NOW)).toBeNull();
+    expect(
+      UpdateAvailableHealthUtil.fromUpdateStatus(
+        status({ isUpdateAvailable: false, state: UpdateState.Unknown }),
+        NOW,
+      ),
+    ).toBeNull();
+  });
+
+  test("counts the days since the first release above this one came out", () => {
+    expect(UpdateAvailableHealthUtil.fromUpdateStatus(status(), NOW)).toEqual({
+      breakingChanges: [],
+      breakingChangeCount: 0,
+      areBreakingChangesKnown: true,
+      isSecurityUpdate: false,
+      newerSince: "2026-11-01T00:00:00.000Z",
+      daysBehind: 33,
+    });
+  });
+
+  test("falls back to when the latest came out, and to no date at all", () => {
+    expect(
+      UpdateAvailableHealthUtil.fromUpdateStatus(
+        status({ newerReleaseSince: null }),
+        NOW,
+      ),
+    ).toMatchObject({ newerSince: "2026-12-03T00:00:00.000Z", daysBehind: 1 });
+    expect(
+      UpdateAvailableHealthUtil.fromUpdateStatus(
+        status({ newerReleaseSince: null, latestVersionPublishedAt: null }),
+        NOW,
+      ),
+    ).toMatchObject({ newerSince: null, daysBehind: null });
+  });
+
+  test("a security update or advisory says so", () => {
+    for (const state of [
+      UpdateState.SecurityUpdate,
+      UpdateState.SecurityAdvisory,
+    ]) {
+      expect(
+        UpdateAvailableHealthUtil.fromUpdateStatus(status({ state }), NOW)
+          ?.isSecurityUpdate,
+      ).toBe(true);
+    }
+  });
+
+  test("why: an advisory first, then breaking changes, then how far behind", () => {
+    const reasonOf: (
+      overrides: Partial<InstallationHealthUpdate>,
+    ) => UpdateAvailableReason = (
+      overrides: Partial<InstallationHealthUpdate>,
+    ): UpdateAvailableReason => {
+      return UpdateAvailableHealthUtil.getReason({
+        breakingChanges: [],
+        breakingChangeCount: 0,
+        areBreakingChangesKnown: true,
+        isSecurityUpdate: false,
+        newerSince: null,
+        daysBehind: 2,
+        ...overrides,
+      });
+    };
+
+    expect(UpdateAvailableHealthUtil.getReason(null)).toBe(
+      UpdateAvailableReason.Unknown,
+    );
+    expect(reasonOf({})).toBe(UpdateAvailableReason.Routine);
+    expect(reasonOf({ daysBehind: null })).toBe(UpdateAvailableReason.Routine);
+    expect(reasonOf({ areBreakingChangesKnown: false })).toBe(
+      UpdateAvailableReason.Unknown,
+    );
+    expect(reasonOf({ daysBehind: 31 })).toBe(UpdateAvailableReason.Behind);
+    expect(reasonOf({ daysBehind: 31, breakingChangeCount: 1 })).toBe(
+      UpdateAvailableReason.BreakingChanges,
+    );
+    expect(
+      reasonOf({
+        daysBehind: 31,
+        breakingChangeCount: 1,
+        isSecurityUpdate: true,
+      }),
+    ).toBe(UpdateAvailableReason.SecurityAdvisory);
   });
 });
 
@@ -2027,8 +2582,9 @@ describe("the answer, read back in a browser", () => {
     const parsed: InstallationHealthAnswer | null =
       InstallationHealthUtil.parseAnswer({
         findings: [
+          { id: "e", level: "info", title: "E", words: "E is out." },
           { id: "a", level: "warn", title: "A", words: "A is slow." },
-          { id: "b", level: "info", title: "B", words: "B." },
+          { id: "b", level: "panic", title: "B", words: "B." },
           { id: "c", level: "fix", title: "C" },
           "nonsense",
           { id: "d", level: "fix", title: "D", words: "D is down." },
@@ -2036,7 +2592,8 @@ describe("the answer, read back in a browser", () => {
         checked: ["postgres", "nonsense"],
       });
 
-    expect(ids(parsed!.findings)).toEqual(["d", "a"]);
+    // A note (#12885) comes after everything worth a look.
+    expect(ids(parsed!.findings)).toEqual(["d", "a", "e"]);
     expect(parsed!.checked).toEqual([InstallationHealthCheck.Postgres]);
     expect(parsed!.version).toEqual({
       current: "",
@@ -2769,18 +3326,108 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).toEqual([]);
     });
 
-    test("PostgreSQL blocked queries warn below 5 and are a Fix at 5+", () => {
+    // PgBouncer's pools hold PostgreSQL's count where large installs' sit (#12913).
+    test("behind PgBouncer, PostgreSQL connections are only something to fix, from 90%, with the pools' fix", () => {
+      const behindPgBouncer: (
+        totalConnections: number,
+        installKind?: ServerInstallKind,
+      ) => InstallationHealthFacts = (
+        totalConnections: number,
+        installKind: ServerInstallKind = ServerInstallKind.Unknown,
+      ): InstallationHealthFacts => {
+        return healthyFacts({
+          isBehindPgBouncer: true,
+          installKind: installKind,
+          postgresHealth: {
+            totalConnections: totalConnections,
+            maxConnections: 100,
+          },
+        });
+      };
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT - 1),
+        ),
+      ).toEqual([]);
+
+      const fix: InstallationHealthFinding = only(
+        behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT),
+      );
+
+      expect(fix.id).toBe(InstallationHealthFindingId.PostgresConnections);
+      expect(fix.level).toBe(InstallationHealthLevel.Fix);
+      expect(fix.sentence).toBe(
+        "PostgreSQL is using 90 of 100 connections (90%), risking connection refusal under load.",
+      );
+      expect(fix.fix).toBe(
+        INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.both,
+      );
+      expect(fix.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.postgres);
+
+      for (const installKind of [
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+      ] as const) {
+        expect(
+          only(behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT, installKind))
+            .fix,
+        ).toBe(
+          INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.byInstallKind[
+            installKind
+          ],
+        );
+      }
+
+      // It runs PgBouncer: never told to turn it on.
+      for (const installKind of [
+        ServerInstallKind.Unknown,
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+      ]) {
+        expect(
+          only(behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT, installKind))
+            .fixSentence,
+        ).not.toMatch(/enable pgbouncer|run pgbouncer|turn on pgbouncer/i);
+      }
+    });
+
+    // Of waits longer than 30 seconds, for a lock that is not advisory (#12780).
+    test("PostgreSQL lock waits warn once one has lasted 5 minutes and are a Fix at 5+", () => {
+      const lockWaits: (
+        waitingLong: number,
+        waitingVeryLong: number,
+      ) => InstallationHealthPostgresSnapshot = (
+        waitingLong: number,
+        waitingVeryLong: number,
+      ): InstallationHealthPostgresSnapshot => {
+        return {
+          lockWaits: {
+            waitingLong: waitingLong,
+            waitingVeryLong: waitingVeryLong,
+            longestWaitSeconds: waitingVeryLong > 0 ? 400 : 60,
+            blocker: null,
+            advisoryWaits: 0,
+            advisoryHolder: null,
+          },
+        };
+      };
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({ postgresHealth: lockWaits(2, 0) }),
+        ),
+      ).toEqual([]);
+
       const warn: InstallationHealthFinding = only(
-        healthyFacts({ postgresHealth: { blockedQueries: 2 } }),
+        healthyFacts({ postgresHealth: lockWaits(2, 1) }),
       );
       expect(warn.id).toBe(InstallationHealthFindingId.PostgresBlockedQueries);
       expect(warn.level).toBe(InstallationHealthLevel.Warn);
 
       const fix: InstallationHealthFinding = only(
         healthyFacts({
-          postgresHealth: {
-            blockedQueries: POSTGRES_BLOCKED_QUERIES_FIX_COUNT,
-          },
+          postgresHealth: lockWaits(POSTGRES_BLOCKED_QUERIES_FIX_COUNT, 0),
         }),
       );
       expect(fix.level).toBe(InstallationHealthLevel.Fix);
@@ -3532,7 +4179,20 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         InstallationHealthFindingId.InvalidEnvironmentConfig,
       ]);
       expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
-      expect(findings[0]!.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
+      /*
+       * The setting that trusts a certificate authority on each install,
+       * never NODE_EXTRA_CA_CERTS, which config.env does not pass (#12974).
+       */
+      expect(findings[0]!.fixSentence).toContain(
+        "TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes",
+      );
+      /*
+       * Its section of the OneUptime Health page (#12794), which names that
+       * setting too and links the whole guide (#12974).
+       */
+      expect(findings[0]!.guidePath).toBe(
+        ONEUPTIME_HEALTH_GUIDES.tlsCertificateVerification,
+      );
       expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
       /*
        * On a running install, a new value alone makes every stored
@@ -3551,6 +4211,60 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
             runtimeConfig: {
               isEncryptionSecretShipped: true,
               isDevelopment: true,
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    // #12974: your own certificate authorities, read from the runtime config.
+    test("the TLS bypass and your own certificate authority that expired, each with the setting for its install", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            installKind: ServerInstallKind.Kubernetes,
+            runtimeConfig: {
+              isTlsVerifyDisabled: true,
+              trustedCaCertificates: {
+                certificates: [
+                  {
+                    subject: "CN=Example Corp Root CA",
+                    expiresAt: "2026-12-01T00:00:00.000Z",
+                    daysUntilExpiry: -3,
+                    fingerprint: "AB:CD:EF:01:23:45:67:89:AB",
+                  },
+                ],
+                problem: null,
+              },
+            },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.InsecureTlsBypass,
+        `${InstallationHealthFindingId.TrustedCaCertificateExpiry}-abcdef0123456789`,
+      ]);
+      expect(findings[0]!.fixSentence).toBe(
+        "Set ssl.skipVerification to false and remove any NODE_TLS_REJECT_UNAUTHORIZED from extraEnv. To trust your own certificate authority, give it in ssl.trustedCaBundle, then run helm upgrade.",
+      );
+      expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[1]!.fixSentence).toContain("ssl.trustedCaBundle");
+
+      // Certificates with more than 30 days left say nothing.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              trustedCaCertificates: {
+                certificates: [
+                  {
+                    subject: "CN=Example Corp Root CA",
+                    expiresAt: "2030-01-01T00:00:00.000Z",
+                    daysUntilExpiry: 1_100,
+                    fingerprint: "AB:CD",
+                  },
+                ],
+              },
             },
           }),
         ),
@@ -4321,7 +5035,14 @@ describe("the runtime checks, in every process (#12772)", () => {
     expect(finding.sentence).toBe(
       "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections of these processes: worker (oneuptime-worker-1).",
     );
-    expect(finding.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
+    /*
+     * The setting that trusts a certificate authority on each install,
+     * never NODE_EXTRA_CA_CERTS, which config.env does not pass (#12974).
+     */
+    expect(finding.fixSentence).toContain(
+      "TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes",
+    );
+    expect(finding.fixSentence).not.toContain("NODE_EXTRA_CA_CERTS");
   });
 
   test("an invalid whole number set only in the worker's settings is in the Environment configuration finding, naming the worker role", () => {

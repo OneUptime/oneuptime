@@ -5,14 +5,22 @@ import MailService from "Common/Server/Services/MailService";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
 import logger from "Common/Server/Utils/Logger";
 import { RESOLVED_EMAIL_DELIVERED_KEY } from "Common/Server/Utils/ServerAlerts/CapacityEmailCoverage";
+import { getServerTranslator } from "Common/Server/Utils/ServerTranslation";
 import MasterAdminRecipients, {
   MasterAdminRecipient,
 } from "Common/Server/Utils/ServerAlerts/MasterAdminRecipients";
 import PartialEntity from "Common/Types/Database/PartialEntity";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
+import InstanceCapacityUtil from "Common/Types/InstanceCapacity/InstanceCapacity";
 import { JSONObject } from "Common/Types/JSON";
 import SafeHtml from "Common/Types/SafeHtml";
 import { forHowLong } from "Common/Types/ServerSending/ServerChannelAlerts";
+import { Translator, translationKey } from "Common/Types/Translator";
+
+// How long it lasted, in the reader's language (#12803).
+export const RESOLVED_EMAIL_LASTED: string = translationKey(
+  "It lasted {{duration}}.",
+);
 
 /*
  * SAYING IT IS OVER, BY EMAIL (#12788).
@@ -89,11 +97,20 @@ export function getResolvedEmailHtml(data: {
   message: string;
   lastedMs: number | null;
   healthPageLink: string;
+  // Its words' language, where the message is in it (#12803); English without.
+  translator?: Translator | undefined;
 }): string {
   const lasted: string =
-    data.lastedMs !== null && data.lastedMs >= 0
-      ? ` It lasted ${forHowLong(data.lastedMs)}.`
-      : "";
+    data.lastedMs === null || data.lastedMs < 0
+      ? ""
+      : data.translator
+        ? ` ${data.translator.translateTemplate(RESOLVED_EMAIL_LASTED, {
+            duration: InstanceCapacityUtil.formatDuration(
+              data.lastedMs,
+              data.translator,
+            ),
+          })}`
+        : ` It lasted ${forHowLong(data.lastedMs)}.`;
   const text: string = SafeHtml.escape(`${data.message}${lasted}`);
 
   if (!data.healthPageLink) {
@@ -109,6 +126,13 @@ export function getResolvedEmailHtml(data: {
 export async function sendResolvedEmailToMasterAdmins(data: {
   subject: string;
   html: string;
+  /*
+   * The email in a master admin's language (#12803), where it can be
+   * written so: each is sent it in the language on their account.
+   */
+  emailIn?:
+    | ((language: string) => { subject: string; html: string })
+    | undefined;
 }): Promise<ResolvedEmailDelivery> {
   const delivery: ResolvedEmailDelivery = {
     attempted: 0,
@@ -127,14 +151,22 @@ export async function sendResolvedEmailToMasterAdmins(data: {
     delivery.attempted++;
 
     try {
+      const language: string | undefined = data.emailIn
+        ? admin.language || "en"
+        : undefined;
+      const email: { subject: string; html: string } =
+        data.emailIn && language
+          ? data.emailIn(language)
+          : { subject: data.subject, html: data.html };
       const response: Awaited<ReturnType<typeof MailService.sendMail>> =
         await MailService.sendMail(
           {
             toEmail: admin.email,
             templateType: EmailTemplateType.SimpleMessage,
-            subject: data.subject,
+            subject: email.subject,
             isSubjectLiteral: true,
-            vars: { subject: data.subject, message: data.html },
+            vars: { subject: email.subject, message: email.html },
+            ...(language ? { language: language } : {}),
           },
           { userId: admin.id },
         );
@@ -162,22 +194,48 @@ export async function sendResolvedEmailToMasterAdmins(data: {
 export async function tellMasterAdminsItIsOver(data: {
   subject: string;
   message: string;
+  // The subject and message in a reader's language, where the check has them (#12803).
+  messageIn?:
+    | ((language: string) => { subject: string; message: string })
+    | undefined;
   startedAt: Date | null;
   now: Date;
   healthPageLink: string;
   resolvedLog: InstanceHealthLog;
 }): Promise<void> {
   try {
+    const lastedMs: number | null = data.startedAt
+      ? data.now.getTime() - data.startedAt.getTime()
+      : null;
+    const messageIn:
+      | ((language: string) => { subject: string; message: string })
+      | undefined = data.messageIn;
     const delivery: ResolvedEmailDelivery =
       await sendResolvedEmailToMasterAdmins({
         subject: data.subject,
         html: getResolvedEmailHtml({
           message: data.message,
-          lastedMs: data.startedAt
-            ? data.now.getTime() - data.startedAt.getTime()
-            : null,
+          lastedMs: lastedMs,
           healthPageLink: data.healthPageLink,
         }),
+        emailIn: messageIn
+          ? (language: string): { subject: string; html: string } => {
+              const words: { subject: string; message: string } =
+                messageIn(language);
+
+              return {
+                subject: words.subject,
+                html: getResolvedEmailHtml({
+                  message: words.message,
+                  lastedMs: lastedMs,
+                  healthPageLink: data.healthPageLink,
+                  translator: getServerTranslator(language, {
+                    readByAPerson: true,
+                  }),
+                }),
+              };
+            }
+          : undefined,
       });
 
     if (!data.resolvedLog.id) {

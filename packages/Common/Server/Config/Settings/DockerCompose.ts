@@ -54,6 +54,28 @@ const DockerComposeSettings: SettingGroupDefinition = {
         ],
       },
     },
+    // npm start schedules npm run doctor -- --report (Scripts/Install/DoctorSchedule.js, #12820).
+    {
+      name: "DOCTOR_SCHEDULE",
+      type: SettingType.String,
+      description:
+        "How often npm run doctor -- --report checks this server and tells OneUptime Health what it found: 5m, 10m, 15m, 30m or 1h, or off.",
+      readBy: [SettingReader.Scripts],
+      template: {
+        value: "15m",
+        isNewBlock: true,
+        comment: [
+          "How often `npm run doctor -- --report` checks this server - its containers,",
+          "its disk, the certificate people get - and tells OneUptime Health what it",
+          "found (Admin Dashboard > OneUptime Health > Seen from the host), which says",
+          "when its reports stop: 5m, 10m, 15m, 30m or 1h. npm start schedules it: a",
+          "systemd timer (oneuptime-doctor.timer) as root, else",
+          "/etc/cron.d/oneuptime-doctor, else your crontab. off removes the schedule",
+          "at the next npm start. See",
+          "https://oneuptime.com/docs/self-hosted/oneuptime-health#seen-from-the-host-and-the-cluster",
+        ],
+      },
+    },
     {
       name: "ONEUPTIME_CONFIG_FILE",
       type: SettingType.String,
@@ -122,6 +144,15 @@ const DockerComposeSettings: SettingGroupDefinition = {
       name: "ONEUPTIME_UPDATE_TO",
       type: SettingType.String,
       readBy: [SettingReader.Scripts],
+    },
+    {
+      // npm run update and rollback from a release bundle (Scripts/Install/ReleaseBundle.js, #12978).
+      name: "ONEUPTIME_UPDATE_BUNDLE",
+      type: SettingType.String,
+      description:
+        "The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network.",
+      readBy: [SettingReader.Scripts],
+      guide: "/docs/installation/air-gapped#update-from-a-bundle",
     },
   ] as Array<SettingDefinition>,
 };

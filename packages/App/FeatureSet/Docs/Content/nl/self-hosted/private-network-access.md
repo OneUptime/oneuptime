@@ -144,6 +144,54 @@ Staat ze aan, dan wordt een geweigerde hostnaam gemeld zonder te zeggen waarnaar
 
 Achter een uitgaande proxy gaan de verbindingen over HTTP daardoorheen, zoals webhooks: gegevensbronnen en verbindingen voor beveiligingsgebeurtenissen die over HTTP worden gelezen, threat-intelfeeds, LLM-providers, OAuth-token-URL's, single sign-on met OIDC, externe agenda's, MCP-servers, back-ups, de verificatie van eigen domeinen, HTTP-stappen in runbooks en de Grafana OnCall-import gebruiken de proxy uit `HTTPS_PROXY`, `HTTP_PROXY` of `ALL_PROXY`, of die nu met een adres of met een hostnaam is opgegeven. Een gebruikersnaam of wachtwoord met een teken dat een URL reserveert, zoals `@`, `:` of `%`, schrijft u met procenttekens gecodeerd, zoals in `http://user:p%40ss@proxy.internal:3128` voor het wachtwoord `p@ss`, en OneUptime meldt zich aan met de gedecodeerde waarde. OneUptime controleert het adres nog steeds eerst en volgt nooit een omleiding, maar de proxy zoekt de naam op en maakt de verbinding, dus weiger link-local-bestemmingen op de proxy zelf, vooral `169.254.169.254`. Ook de eigen verzoeken van de server aan de diensten waarmee hij werkt gaan door de proxy: e-mail via Amazon SES, Mailgun, Postmark, Resend, SendGrid en Microsoft Graph, sms en oproepen via Twilio, pushmeldingen naar de mobiele app en naar browsers, aanmelden met Google en met Microsoft, vergaderingen in Zoom, Google Meet en Microsoft Teams, Google SecOps, de cloudmarktplaatsen en AWS STS voor de eigen AWS-rol van de server. Ook de Microsoft Teams-bot gaat door de proxy: wanneer hij de sleutels ophaalt waarmee hij elk bericht uit Teams controleert, wanneer hij zijn tokens van Microsoft krijgt en wanneer hij antwoordt. Als de proxy een verzoek weigert, zegt de fout dat, met het antwoord van de proxy (`407` als hij de gebruikersnaam en het wachtwoord niet accepteerde), en noemt de fout de proxy nooit. Een host in `NO_PROXY` krijgt rechtstreeks verbinding, op het adres dat OneUptime heeft gecontroleerd waar het er een controleert: zet uw interne hosts daar, met hun naam, met een achtervoegsel zoals `.corp.example` of met een adresbereik zoals `10.0.0.0/8`. De eigen client van Twilio las alleen `HTTP_PROXY`: als dat de enige ingestelde proxy is, gaan sms en oproepen er nog steeds doorheen, en de server logt één keer dat zijn andere HTTPS-verzoeken rechtstreeks gaan. De instantiemetadataservice van EC2 en de agents van ECS en EKS Pod Identity, die de server zijn eigen AWS-referenties geven, antwoorden alleen deze machine, dus ze worden altijd rechtstreeks gevraagd. Database- en SMTP-verbindingen en Git-servers maken altijd rechtstreeks verbinding, zonder proxy.
 
+## Achter een uitgaande proxy
+
+Stel de proxy op één plek in:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+Bij Docker Compose nemen de app en de globale Runner ze over, en ook de worker, de kritieke worker en de telemetrie-writer van de scale-overlay. De sonde neemt `GLOBAL_PROBE_1_HTTPS_PROXY_URL` en de instellingen ernaast, en de Docker-daemon een eigen proxy: zie [Achter een uitgaande proxy](/docs/installation/docker-compose#achter-een-uitgaande-proxy). Voer `npm start` uit nadat u ze hebt gewijzigd. Bij Kubernetes stelt de chart ze in op elke pod die de code van OneUptime draait, de globale Runner en de sondes inbegrepen: zie [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in de referentie van de chart.
+
+De eigen services van OneUptime worden altijd rechtstreeks bereikt, wat `NO_PROXY` ook zegt, dus u hoeft ze daar niet op te sommen. Het zijn de hosts die `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` en `TELEMETRY_WRITER_URL` noemen, en elke Kubernetes-Service: een naam die eindigt op `.svc`, of op `.svc.cluster.local` (`.svc.` en het domein van uw cluster, als het een ander heeft). Deze machine (`localhost`, `127.0.0.1` en `::1`) wordt ook rechtstreeks bereikt, tenzij de proxy erop draait. Som uw andere interne hosts op in `NO_PROXY`, zoals een API die een webhook of een HTTP-stap van een runbook aanroept.
+
+Om te zien wat de server gebruikt, opent u het Ondersteuningspakket in het Admin-dashboard. De `outboundProxy` ervan noemt de proxy met host en poort, nooit met gebruikersnaam of wachtwoord, en somt de hosts op die rechtstreeks worden bereikt, wat `NO_PROXY` ook zegt.
+
+## Uw eigen certificeringsinstantie vertrouwen
+
+OneUptime weigert een server waarvan uw eigen certificeringsinstantie het certificaat heeft ondertekend, totdat het die instantie vertrouwt: een interne webhook, een SMTP-relay, een SSO-provider, een site die een sonde bewaakt, of een proxy die TLS inspecteert. Geef het het certificaat van de instantie, in PEM-vorm, met één instelling:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+Bij Docker Compose staat het bestand op de server, en koppelt Docker Compose het in elke container die de code van OneUptime draait: zie [Uw eigen certificeringsinstantie vertrouwen](/docs/installation/docker-compose#uw-eigen-certificeringsinstantie-vertrouwen). Voer `npm start` uit nadat u het hebt ingesteld. Bij Kubernetes koppelt de chart de ConfigMap, of het Secret dat `existingSecret` noemt, in elke pod die de code van OneUptime draait, de globale Runner en de sondes inbegrepen. `pem` neemt in plaats daarvan de certificaten zelf: zie [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in de referentie van de chart. Hoe dan ook vertrouwt OneUptime uw certificeringsinstanties naast de openbare, en de browsers van synthetische monitors ook.
+
+`NODE_EXTRA_CA_CERTS` in `config.env` bereikt geen enkele container. Certificaatcontroles uitzetten, met `NODE_TLS_REJECT_UNAUTHORIZED=0` of `ssl.skipVerification` van de chart, laat iedereen op het netwerk lezen en wijzigen wat OneUptime verstuurt. **OneUptime-gezondheid** in het Admin-dashboard markeert dat, en noemt de instelling hierboven voor uw installatie.
+
 ## Sondes en monitors
 
 Vier monitortypen zijn betrokken: **API**, **Website**, **Externe statuspagina** en **Aangepaste JavaScript-code**. Op een standaardsonde kunnen ze openbare HTTP(S)-doelen bereiken, maar ze weigeren privéadresruimte. Monitors van het type API, Website en Externe statuspagina valideren en pinnen DNS-resultaten voor elke verbinding en valideren elke omleiding opnieuw; Aangepaste JavaScript-code past hetzelfde adresbeleid toe in de brug van zijn sandbox.
@@ -173,14 +221,14 @@ De meegeleverde sondes zijn **globale sondes**: ze registreren zich met de `REGI
 
 Er is één uitzondering. Een sonde die zich registreert met `REGISTER_PROBE_KEY` en `BILLING_ENABLED=true` in zijn eigen omgeving heeft – een globale sonde van het gehoste product met open aanmelding, waar iedereen zich kan aanmelden en alle projecten de globale sondes delen – blijft ook met de schakelaar aan alleen openbaar, en logt bij het opstarten een waarschuwing dat hij hem negeert. De sondes die met Docker Compose en de Helm-chart worden meegeleverd, krijgen de `BILLING_ENABLED` van de instantie automatisch; geef hem aan elke andere `REGISTER_PROBE_KEY`-sonde die u voor zo'n instantie draait. Een sonde kan op geen andere manier weten dat hij globaal is, dus een globale sonde die in het Admin-dashboard is aangemaakt en met `PROBE_ID` en `PROBE_KEY` draait, volgt de schakelaar net als een privésonde: zet hem daar niet aan als projecten het netwerk van die sonde niet mogen delen. Een privésonde volgt de schakelaar op elke instantie.
 
-Elke sonde logt bij het opstarten zijn effectieve beleid voor privénetwerken: of het bewaken van privénetwerken aan of uit staat, en waarom. Een waarde die wordt genegeerd, en een globale sonde die de schakelaar voor elk project openzet, worden op elk `LOG_LEVEL` als waarschuwingen gelogd. De gewone regel aan of uit, en de JSON "Probe environment" die dezelfde beslissing vastlegt onder `privateNetworkMonitors`, worden gelogd bij `LOG_LEVEL=INFO`, de standaard van de Helm-chart; Docker Compose wordt geleverd met `LOG_LEVEL=ERROR`, dus stel daar `LOG_LEVEL=INFO` in om ze te zien. Controleer eerst dat log wanneer een monitor op een sonde die u net hebt gewijzigd nog steeds wordt geweigerd.
+Elke sonde logt bij het opstarten zijn effectieve beleid voor privénetwerken: of het bewaken van privénetwerken aan of uit staat, en waarom. Een waarde die wordt genegeerd, en een globale sonde die de schakelaar voor elk project openzet, worden op elk `LOG_LEVEL` als waarschuwingen gelogd. De gewone regel aan of uit, en de JSON "Probe environment" die dezelfde beslissing vastlegt onder `privateNetworkMonitors`, worden gelogd bij `LOG_LEVEL=INFO`, de standaard van Docker Compose en de Helm-chart. Een Docker Compose-installatie van vóór die standaard draait misschien nog op `LOG_LEVEL=ERROR`, dat ze niet toont: stel daar `LOG_LEVEL=INFO` in om ze te zien. Controleer eerst dat log wanneer een monitor op een sonde die u net hebt gewijzigd nog steeds wordt geweigerd.
 
 Aanzetten opent loopback, link-local en het cloudmetadata-eindpunt **niet**. Die blijven op elke sonde geweigerd, wat vooral telt voor sondes die draaien in een netwerk dat niet van de auteur van de monitor is.
 
 > [!WARNING]
 > Laat hem uit op sondes die u namens andere mensen beheert.
 
-Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#verbinden-via-een-proxy).
+Achter een uitgaande proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) stuurt een sonde de HTTP-verzoeken van haar monitoren via die proxy, behalve naar de hosts die haar `NO_PROXY` noemt, en een proxy buiten uw netwerk kan een privéadres meestal niet bereiken. Zet die hosts in de `NO_PROXY` van de sonde zoals u ze voor de server opsomt: op naam, met een achtervoegsel zoals `.corp.example` of met een adresbereik zoals `10.0.0.0/8`. Een bereik geldt voor een monitor waarvan de URL een adres in dat bereik bevat, niet voor een hostnaam die naar zo'n adres verwijst. Elke monitor op de sonde leest de lijst op dezelfde manier: zie [Verbinden via een proxy](/docs/probe/custom-probe#verbinden-via-een-proxy).
 
 ## Controleren of het werkt
 

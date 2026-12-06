@@ -1376,7 +1376,9 @@ describe("Session replay storage budget alerts docs", (): void => {
       /*
        * `oneuptime.mergeExtraEnv`: merges chart-wide `extraEnv` with the
        * component's own `extraEnv`, with a component entry winning over a
-       * chart-wide entry of the same name.
+       * chart-wide entry of the same name. Root, the chart's root context,
+       * lets it start from what the chart sets itself, such as the trusted
+       * certificate authority (#12974).
        */
       for (const component of ["app", "worker"]) {
         expect(
@@ -1384,7 +1386,7 @@ describe("Session replay storage budget alerts docs", (): void => {
             `HelmChart/Public/oneuptime/templates/${component}.yaml`,
           ),
         ).toContain(
-          `include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.${component}.extraEnv)`,
+          `include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.${component}.extraEnv "Root" $)`,
         );
       }
 

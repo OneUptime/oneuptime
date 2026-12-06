@@ -2,6 +2,7 @@ import {
   SettingDefinition,
   SettingGroupDefinition,
   SettingReader,
+  SettingRestart,
   SettingTemplatePart,
   SettingType,
 } from "../../../Types/Configuration/Setting";
@@ -190,6 +191,45 @@ const DatastoresSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "POSTGRES_VERSION",
+      type: SettingType.String,
+      description:
+        "The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it.",
+      readBy: [SettingReader.Compose, SettingReader.Scripts],
+      restart: SettingRestart.Recreate,
+      guide:
+        "/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version",
+      template: {
+        value: "17",
+        isNewBlock: true,
+        isCommentedOut: true,
+        comment: [
+          "The bundled PostgreSQL's major version, and the volume its data is in.",
+          "npm start sets POSTGRES_VERSION=17 for a new install, before PostgreSQL",
+          "first starts. An install without them runs 15 on the postgres volume, until",
+          "npm run upgrade-postgres copies its data to PostgreSQL 17 on the postgres-17",
+          "volume, sets both and keeps the old volume. Data belongs to the major",
+          "version that made it, and PostgreSQL does not start on another's: never",
+          "change these by hand on a volume that holds data. They stay comments here,",
+          "as npm run update adds what this file sets to config.env.",
+        ],
+      },
+    },
+    {
+      name: "POSTGRES_VOLUME",
+      type: SettingType.String,
+      description:
+        "The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it.",
+      readBy: [SettingReader.Compose, SettingReader.Scripts],
+      restart: SettingRestart.Recreate,
+      guide:
+        "/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version",
+      template: {
+        value: "postgres",
+        isCommentedOut: true,
+      },
+    },
+    {
       name: "POSTGRES_SHM_SIZE",
       type: SettingType.String,
       readBy: [SettingReader.Compose],
@@ -260,6 +300,28 @@ const DatastoresSettings: SettingGroupDefinition = {
       readBy: [SettingReader.Compose],
       template: {
         value: "",
+      },
+    },
+    {
+      // OneUptime Health's check of PostgreSQL's own disk (#12766).
+      name: "POSTGRES_VOLUME_SIZE_BYTES",
+      type: SettingType.String,
+      helm: [
+        "postgresql.primary.persistence.size",
+        "postgresOperator.cnpg.persistence.size",
+        "externalPostgres.volumeSize",
+      ],
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "The size of the disk PostgreSQL keeps its data on, in bytes or as 500G or",
+          "500Gi, when that disk is its own: OneUptime Health then says how full it is,",
+          "and Health > Capacity emails the master admins before it fills. Leave empty",
+          "while PostgreSQL shares the server's disk, as the bundled one does: the",
+          "ClickHouse disk check watches that disk already. Set it again when you grow",
+          "the disk.",
+        ],
       },
     },
     {
@@ -481,7 +543,6 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "VALKEY_TLS_ENABLED",
       type: SettingType.Boolean,
-      isExact: true,
       defaultValue: "false",
       helm: "externalValkey.tls.enabled",
       template: {

@@ -1,79 +1,79 @@
-# ClickHouse Disk
+# دیسک ClickHouse
 
-ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, exceptions and profiles. When one of its disks fills, ClickHouse stops saving telemetry. OneUptime checks every ClickHouse disk every five minutes, and tells the master admins before one fills.
+ClickHouse همه تله‌متری یک سرور را نگه می‌دارد: لاگ‌ها، متریک‌ها، ترِیس‌ها، استثناها و پروفایل‌هایش. وقتی یکی از دیسک‌هایش پر شود، ClickHouse دیگر تله‌متری ذخیره نمی‌کند. OneUptime هر پنج دقیقه همه دیسک‌های ClickHouse را بررسی می‌کند، و پیش از آنکه یکی پر شود به مدیران ارشد خبر می‌دهد.
 
 :::cards
-- [What you are told](#what-you-are-told): An email, then an outage notification.
-- [When it fills](#when-it-fills): The forecast, and each disk's last 30 days.
-- [Change or turn off the notification](#change-or-turn-off-the-notification): One switch on the ClickHouse page.
-- [Give ClickHouse more room](#give-clickhouse-more-room): A bigger disk, or less telemetry.
-- [Automatic pruning](#automatic-pruning): Delete the oldest telemetry to make room.
-- [Set them from your configuration](#set-them-from-your-configuration): Helm values or `config.env`, for a new server.
-- [When ClickHouse refuses telemetry](#when-clickhouse-refuses-telemetry): Read-only tables, and Keeper.
-- [Telemetry past its retention](#telemetry-past-its-retention): What ClickHouse should have deleted, and how to free it.
+- [آنچه به شما اطلاع داده می‌شود](#آنچه-به-شما-اطلاع-داده-میشود): یک ایمیل، سپس یک اعلان قطعی.
+- [چه وقت پر می‌شود](#چه-وقت-پر-میشود): پیش‌بینی، و ۳۰ روز گذشته هر دیسک.
+- [اعلان را تغییر دهید یا خاموش کنید](#اعلان-را-تغییر-دهید-یا-خاموش-کنید): یک کلید روشن/خاموش در صفحه ClickHouse.
+- [به ClickHouse جای بیشتری بدهید](#به-clickhouse-جای-بیشتری-بدهید): دیسکی بزرگ‌تر، یا تله‌متری کمتر.
+- [پاک‌سازی خودکار](#پاکسازی-خودکار): قدیمی‌ترین تله‌متری را حذف کنید تا جا باز شود.
+- [آن‌ها را از پیکربندی‌تان تنظیم کنید](#آنها-را-از-پیکربندیتان-تنظیم-کنید): مقادیر Helm یا `config.env`، برای یک سرور تازه.
+- [وقتی ClickHouse تله‌متری را رد می‌کند](#وقتی-clickhouse-تلهمتری-را-رد-میکند): جدول‌های فقط‌خواندنی، و Keeper.
+- [تله‌متری فراتر از دوره نگهداری](#تلهمتری-فراتر-از-دوره-نگهداری): آنچه ClickHouse باید حذف می‌کرد، و چگونه فضایش را آزاد کنید.
 :::
 
-## What You Are Told
+## آنچه به شما اطلاع داده می‌شود
 
-The fullest disk counts: on a cluster, that is the fullest disk of any shard or replica. So does a disk forecast to fill within 14 days, however full it is: see [When it fills](#when-it-fills).
+پرترین دیسک ملاک است: در یک خوشه، یعنی پرترین دیسک در میان همه شاردها و رونوشت‌ها. دیسکی هم که پیش‌بینی می‌شود ظرف ۱۴ روز پر شود ملاک است، هر قدر هم پر باشد: [چه وقت پر می‌شود](#چه-وقت-پر-میشود) را ببینید.
 
-| Disk used | What happens |
+| میزان استفاده از دیسک | چه اتفاقی می‌افتد |
 | --- | --- |
-| 80%, the notification threshold | **OneUptime Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
-| Forecast to fill within 14 days | The same as at the threshold. The email says when the disk fills. |
-| Forecast to fill within 3 days | Every master admin gets the second email, marked critical. |
-| 90% | Every master admin gets a second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
-| 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
-| Under 85% after an outage notification | An outage notification says the disk has room again. |
+| ۸۰٪، آستانه اعلان | در **سلامت OneUptime ← ظرفیت**، **دیسک ClickHouse** نزدیک سقفش نشان داده می‌شود، همراه با تنظیمی که به آن جای بیشتری می‌دهد. هر مدیر ارشد یک ایمیل دریافت می‌کند. |
+| پیش‌بینی پر شدن ظرف ۱۴ روز | همان چیزی که در آستانه رخ می‌دهد. ایمیل می‌گوید دیسک کی پر می‌شود. |
+| پیش‌بینی پر شدن ظرف ۳ روز | هر مدیر ارشد ایمیل دوم را با علامت بحرانی دریافت می‌کند. |
+| ۹۰٪ | هر مدیر ارشد ایمیل دوم را با علامت بحرانی دریافت می‌کند، و یک اعلان قطعی از راه اعلان پوش و پیامک، از طریق کانال‌هایی که در داشبورد مدیریت زیر **تنظیمات ← اعلان‌ها ← ایمیل‌ها** انتخاب شده‌اند. |
+| ۵ واحد درصد زیر آستانه (۷۵٪) | دوباره سالم. دفعه بعد که دیسک پر شود، دوباره به شما اطلاع داده می‌شود. |
+| زیر ۸۵٪ پس از یک اعلان قطعی | یک اعلان قطعی می‌گوید دیسک دوباره جا دارد. |
 
-Each email goes out once. An outage notification goes out at most once an hour.
+هر ایمیل یک بار فرستاده می‌شود. اعلان قطعی حداکثر ساعتی یک بار فرستاده می‌شود.
 
-This is on for every server, new or upgraded. A server upgraded from a release that had it off turns it on: see [Upgrading](/docs/installation/upgrading#تغییرات-دیگر-در-18).
+این برای هر سروری روشن است، چه تازه و چه ارتقایافته. سروری که از نسخه‌ای ارتقا یابد که در آن خاموش بود، روشنش می‌کند: [ارتقا](/docs/installation/upgrading#تغییرات-دیگر-در-18) را ببینید.
 
-## When It Fills
+## چه وقت پر می‌شود
 
-OneUptime forecasts when each ClickHouse disk fills from what ClickHouse already knows: what a day of telemetry takes on the disk, over the last seven complete days, and how long a day of it stays before its retention deletes it. So a disk still filling up to what its retention keeps is not said to fill: telemetry kept 15 days stops growing the disk once its first day is deleted.
+OneUptime زمان پر شدن هر دیسک ClickHouse را از روی آنچه ClickHouse از پیش می‌داند پیش‌بینی می‌کند: اینکه یک روز تله‌متری، در هفت روز کامل گذشته، چقدر از دیسک را می‌گیرد، و هر روز از آن چه مدت می‌ماند تا دوره نگهداری‌اش آن را حذف کند. پس برای دیسکی که فقط تا اندازه‌ای که دوره نگهداری‌اش نگه می‌دارد پر می‌شود، پر شدنی پیش‌بینی نمی‌شود: تله‌متری‌ای که ۱۵ روز نگه داشته می‌شود، وقتی نخستین روزش حذف شد دیگر به مصرف دیسک اضافه نمی‌کند.
 
-- **OneUptime Health > Capacity** and **OneUptime Health > ClickHouse** show each disk's last 30 days, and say when it fills, such as "At 40 GB a day, it fills in about 5 days", or what its retention holds it at, such as "At its retention, it settles at about 480 GB of 500 GB".
-- A disk forecast to fill within 14 days is near its limit, however full it is: every master admin gets the email, which says when it fills, and OneUptime Health shows a **ClickHouse disk** finding with the day. Within 3 days, they get the second email, marked critical, and the finding is one to fix. The outage notification by push and SMS still goes out at 90% used.
-- A new server says there is not enough history yet: the forecast needs three days of telemetry on the disk.
-- Where ClickHouse's parts cannot be read, such as on a node that does not answer, the forecast reads the disk's own samples instead: the median of its changes from one day to the next over the last two weeks.
-- A table that holds telemetry ClickHouse should have deleted is forecast to keep all of it, since its retention is not being applied: see [Telemetry past its retention](#telemetry-past-its-retention).
+- **سلامت OneUptime ← ظرفیت** و **سلامت OneUptime → ClickHouse** وضعیت ۳۰ روز گذشته هر دیسک را نشان می‌دهند و می‌گویند کی پر می‌شود، مانند «با روزی ۴۰ GB، حدود ۵ روز دیگر پر می‌شود»، یا دوره نگهداری‌اش آن را در چه اندازه‌ای نگه می‌دارد، مانند «با دوره نگهداری‌اش، در حدود ۴۸۰ GB از ۵۰۰ GB ثابت می‌ماند».
+- دیسکی که پیش‌بینی می‌شود ظرف ۱۴ روز پر شود، هر قدر هم پر باشد، نزدیک سقفش است: هر مدیر ارشد ایمیلی دریافت می‌کند که می‌گوید کی پر می‌شود، و سلامت OneUptime یک یافته **دیسک ClickHouse** با روز پر شدنش نشان می‌دهد. ظرف ۳ روز، ایمیل دوم را با علامت بحرانی دریافت می‌کنند، و یافته به چیزی تبدیل می‌شود که باید رفع شود. اعلان قطعی از راه اعلان پوش و پیامک همچنان در ۹۰٪ استفاده فرستاده می‌شود.
+- یک سرور تازه می‌گوید هنوز سابقه کافی نیست: پیش‌بینی به سه روز تله‌متری روی دیسک نیاز دارد.
+- جایی که بخش‌های داده ClickHouse خوانده نمی‌شوند، مانند گره‌ای که پاسخ نمی‌دهد، پیش‌بینی به‌جای آن نمونه‌برداری‌های خود دیسک را می‌خواند: میانه تغییرات روزبه‌روز آن در دو هفته گذشته.
+- پیش‌بینی برای جدولی که تله‌متری‌ای را نگه می‌دارد که ClickHouse باید حذف می‌کرد، فرض می‌کند همه آن نگه داشته می‌شود، چون دوره نگهداری‌اش اعمال نمی‌شود: [تله‌متری فراتر از دوره نگهداری](#تلهمتری-فراتر-از-دوره-نگهداری) را ببینید.
 
-OneUptime keeps a sample of each disk, and of each other limit on the Capacity page, once an hour, for 400 days. The Workers delete older ones.
+OneUptime ساعتی یک بار از هر دیسک، و از هر سقف دیگر صفحه ظرفیت، یک نمونه‌برداری ثبت می‌کند و آن را ۴۰۰ روز نگه می‌دارد. کارگرها نمونه‌برداری‌های قدیمی‌تر را حذف می‌کنند.
 
-To give a disk that fills more room, on Kubernetes raise `clickhouse.persistence.size` (`clickhouseOperator.altinity.persistence.size` with the Altinity operator) and run `helm upgrade`. On Docker Compose, grow the disk of the server it runs on. Or keep less telemetry: see [Give ClickHouse more room](#give-clickhouse-more-room).
+برای اینکه به دیسکی که در حال پر شدن است جای بیشتری بدهید، روی Kubernetes مقدار `clickhouse.persistence.size` را (با اپراتور Altinity، `clickhouseOperator.altinity.persistence.size` را) افزایش دهید و `helm upgrade` را اجرا کنید. روی Docker Compose، دیسک سروری را که ClickHouse روی آن اجرا می‌شود بزرگ‌تر کنید. یا تله‌متری کمتری نگه دارید: [به ClickHouse جای بیشتری بدهید](#به-clickhouse-جای-بیشتری-بدهید) را ببینید.
 
-## Change or Turn Off the Notification
+## اعلان را تغییر دهید یا خاموش کنید
 
 :::steps
-### Open the ClickHouse page
-In the Admin Dashboard, open **OneUptime Health**, then **ClickHouse**.
+### صفحه ClickHouse را باز کنید
+در داشبورد مدیریت، **سلامت OneUptime** و سپس **ClickHouse** را باز کنید.
 
-### Edit the capacity policy
-Select **Edit capacity policy**. Turn **Notify on high capacity** off, or change **Notification threshold (%)**, then save.
+### سیاست ظرفیت را ویرایش کنید
+**ویرایش سیاست ظرفیت** را انتخاب کنید. **اطلاع‌رسانی در ظرفیت بالا** را خاموش کنید، یا **آستانه اعلان (٪)** را تغییر دهید، سپس ذخیره کنید.
 :::
 
-- Turned off, no email and no outage notification is sent about ClickHouse's disk. **OneUptime Health > Capacity** still shows how full it is.
-- With a threshold above 90%, the second email and the outage notification go out at the threshold instead.
+- وقتی خاموش باشد، هیچ ایمیل و هیچ اعلان قطعی‌ای درباره دیسک ClickHouse فرستاده نمی‌شود. **سلامت OneUptime ← ظرفیت** همچنان نشان می‌دهد چقدر پر است.
+- با آستانه‌ای بالاتر از ۹۰٪، ایمیل دوم و اعلان قطعی به‌جای آن در همان آستانه فرستاده می‌شوند.
 
-## Give ClickHouse More Room
+## به ClickHouse جای بیشتری بدهید
 
-| Install | What to do |
+| نصب | چه کاری انجام دهید |
 | --- | --- |
-| Kubernetes (Helm) | Raise `clickhouse.persistence.size`, or `clickhouseOperator.altinity.persistence.size` with the Altinity operator, and run `helm upgrade`. The chart grows the volume in place when its storage class allows it. |
-| Docker Compose | Grow the disk of the server Docker Compose runs on. ClickHouse keeps its data in the `clickhouse` volume, on that disk. |
-| Any | Keep less telemetry: lower its retention under **Project Settings > Telemetry & APM > Data Retention**. See [Data Retention](/docs/telemetry/data-retention). |
+| Kubernetes (Helm) | `clickhouse.persistence.size` را، یا با اپراتور Altinity `clickhouseOperator.altinity.persistence.size` را، افزایش دهید و `helm upgrade` را اجرا کنید. اگر کلاس ذخیره‌سازی ولوم اجازه دهد، چارت ولوم را درجا بزرگ‌تر می‌کند. |
+| Docker Compose | دیسک سروری را که Docker Compose روی آن اجرا می‌شود بزرگ‌تر کنید. ClickHouse داده‌هایش را در ولوم `clickhouse`، روی همان دیسک، نگه می‌دارد. |
+| هر نصبی | تله‌متری کمتری نگه دارید: دوره نگهداری آن را زیر **تنظیمات پروژه ← تله‌متری و APM ← نگهداری داده** کم کنید. [نگهداری داده](/docs/telemetry/data-retention) را ببینید. |
 
-## Automatic Pruning
+## پاک‌سازی خودکار
 
-Automatic pruning is off unless you turn it on, on the ClickHouse page.
+پاک‌سازی خودکار خاموش است، مگر اینکه آن را در صفحه ClickHouse روشن کنید.
 
-When it is on, OneUptime permanently deletes the oldest telemetry partitions across the cluster once a disk reaches the pruning trigger (90% unless changed), until every disk is back to the pruning target (80% unless changed). Deleted telemetry cannot be brought back unless you have a backup.
+وقتی روشن باشد، همین که یک دیسک به آستانه شروع پاک‌سازی برسد (۹۰٪ مگر اینکه تغییرش دهید)، OneUptime قدیمی‌ترین پارتیشن‌های تله‌متری را در سراسر خوشه برای همیشه حذف می‌کند، تا وقتی هر دیسک به هدف پاک‌سازی برگردد (۸۰٪ مگر اینکه تغییرش دهید). تله‌متری حذف‌شده را نمی‌توان برگرداند، مگر اینکه پشتیبان داشته باشید.
 
-## Set Them From Your Configuration
+## آن‌ها را از پیکربندی‌تان تنظیم کنید
 
-A server installed from Helm or Docker Compose can start with these settings already made. Set them in the Helm chart's `clickhouseCapacity` values, or in `config.env` for Docker Compose:
+سروری که با Helm یا Docker Compose نصب شده می‌تواند از همان ابتدا با این تنظیمات شروع شود. آن‌ها را در مقادیر `clickhouseCapacity` چارت Helm، یا برای Docker Compose در `config.env` تعیین کنید:
 
 ```yaml
 clickhouseCapacity:
@@ -85,31 +85,31 @@ clickhouseCapacity:
     targetPercent: 80
 ```
 
-| Helm value | `config.env` | What it takes |
+| مقدار Helm | `config.env` | چه می‌پذیرد |
 | --- | --- | --- |
-| `notifications.enabled` | `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | `true` or `false`. On unless `false` |
-| `notifications.thresholdPercent` | `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` | A whole percent from 1 to 100. 80 unless set |
-| `pruning.enabled` | `CLICKHOUSE_DATA_PRUNING_ENABLED` | `true` or `false`. Off unless `true` |
-| `pruning.thresholdPercent` | `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` | A whole percent from 1 to 100. 90 unless set |
-| `pruning.targetPercent` | `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` | A whole percent from 1 to 100, lower than the trigger. 80 unless set |
+| `notifications.enabled` | `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | `true` یا `false`. روشن، مگر با `false` |
+| `notifications.thresholdPercent` | `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` | یک درصد صحیح از ۱ تا ۱۰۰. اگر تعیین نشود ۸۰ |
+| `pruning.enabled` | `CLICKHOUSE_DATA_PRUNING_ENABLED` | `true` یا `false`. خاموش، مگر با `true` |
+| `pruning.thresholdPercent` | `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` | یک درصد صحیح از ۱ تا ۱۰۰. اگر تعیین نشود ۹۰ |
+| `pruning.targetPercent` | `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` | یک درصد صحیح از ۱ تا ۱۰۰، کمتر از آستانه شروع. اگر تعیین نشود ۸۰ |
 
-- They are read once, when the server is new. From then on the ClickHouse page holds the settings and shows the ones in force.
-- A value changed in the configuration later is not applied. Change it on the page.
-- Each value is checked as the page checks it. One that would be refused, such as a target above the trigger, is left out, and the server's log says why. The others are still set.
-- Leave a value empty to keep OneUptime's default.
+- آن‌ها فقط یک بار خوانده می‌شوند، وقتی سرور تازه است. از آن پس صفحه ClickHouse تنظیمات را نگه می‌دارد و تنظیمات جاری را نشان می‌دهد.
+- مقداری که بعداً در پیکربندی تغییر کند اعمال نمی‌شود. آن را در صفحه تغییر دهید.
+- هر مقدار همان‌طور بررسی می‌شود که صفحه بررسی‌اش می‌کند. مقداری که رد می‌شد، مانند هدفی بالاتر از آستانه شروع، کنار گذاشته می‌شود و لاگ سرور دلیلش را می‌گوید. بقیه همچنان تنظیم می‌شوند.
+- برای نگه داشتن پیش‌فرض OneUptime، مقدار را خالی بگذارید.
 
-## When ClickHouse Refuses Telemetry
+## وقتی ClickHouse تله‌متری را رد می‌کند
 
-Every ClickHouse table OneUptime keeps telemetry in is replicated, and ClickHouse Keeper coordinates it, on a single server too. There, Keeper runs inside ClickHouse and keeps its log on ClickHouse's disk, so a full disk can stop Keeper. A table whose Keeper session is lost turns read-only, and ClickHouse refuses every insert into it while it still answers. OneUptime Health's overview, and `npm run doctor`, say so:
+هر جدول ClickHouse که OneUptime تله‌متری را در آن نگه می‌دارد تکثیرشده است و ClickHouse Keeper آن را هماهنگ می‌کند، روی یک سرور تنها هم. آنجا Keeper درون ClickHouse اجرا می‌شود و لاگش را روی دیسک ClickHouse نگه می‌دارد، پس دیسک پر می‌تواند Keeper را متوقف کند. جدولی که نشست Keeper آن از دست برود فقط‌خواندنی می‌شود، و ClickHouse هر درجی را در آن رد می‌کند، در حالی که خودش همچنان پاسخ می‌دهد. نمای کلی سلامت OneUptime، و `npm run doctor`، این را می‌گویند:
 
-| Finding | What it means |
+| یافته | چه معنایی دارد |
 | --- | --- |
-| **ClickHouse refused inserts** | In the last 10 minutes ClickHouse refused telemetry, and says why: `NOT_ENOUGH_SPACE` (a full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` or `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (it no longer takes OneUptime's ClickHouse password). That telemetry was not saved. |
-| **ClickHouse read-only tables** | The tables ClickHouse holds read-only, by name. |
-| **ClickHouse Keeper** | ClickHouse cannot reach Keeper. |
-| **ClickHouse distributed inserts** | Telemetry ClickHouse holds for its shards and could not send on, with the table. |
+| **درج‌های ردشده ClickHouse** | در ۱۰ دقیقه گذشته ClickHouse تله‌متری را رد کرده است، و دلیلش را می‌گوید: `NOT_ENOUGH_SPACE` (دیسک پر)، `TABLE_IS_READ_ONLY`، `KEEPER_EXCEPTION` یا `NO_ZOOKEEPER` (Keeper)، `AUTHENTICATION_FAILED` (دیگر گذرواژه‌ای را که OneUptime برای ClickHouse دارد نمی‌پذیرد). آن تله‌متری ذخیره نشد. |
+| **جدول‌های فقط‌خواندنی ClickHouse** | جدول‌هایی که ClickHouse فقط‌خواندنی نگه می‌دارد، با نامشان. |
+| **ClickHouse Keeper** | ClickHouse به Keeper دسترسی ندارد. |
+| **درج‌های توزیع‌شده ClickHouse** | تله‌متری‌ای که ClickHouse برای شاردهایش نگه داشته و نتوانسته برایشان بفرستد، همراه با نام جدول. |
 
-Run the statements below in `clickhouse-client`, and read ClickHouse's log for the error, on your install:
+بسته به نصب خود، دستورهای زیر را در `clickhouse-client` اجرا کنید و خطا را در لاگ ClickHouse بخوانید:
 
 :::tabs
 @tab Docker Compose
@@ -123,47 +123,47 @@ kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickh
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+به‌جای `my-oneuptime` نام release خودتان را به کار ببرید. با اپراتور Altinity، `kubectl get pods` پادهای ClickHouse و Keeper آن را فهرست می‌کند.
 :::
 
-To bring read-only tables back:
+برای برگرداندن جدول‌های فقط‌خواندنی:
 
 :::steps
-### Give ClickHouse room
-If a disk is full, [give ClickHouse more room](#give-clickhouse-more-room) first.
+### به ClickHouse جا بدهید
+اگر دیسکی پر است، اول [به ClickHouse جای بیشتری بدهید](#به-clickhouse-جای-بیشتری-بدهید).
 
-### Check Keeper
-On a single server, Keeper is ClickHouse itself: read ClickHouse's log for the Keeper error. With the Altinity operator, check the `<release>-clickhouse-keeper` pods.
+### Keeper را بررسی کنید
+روی یک سرور تنها، Keeper خود ClickHouse است: خطای Keeper را در لاگ ClickHouse بخوانید. با اپراتور Altinity، پادهای `<release>-clickhouse-keeper` را بررسی کنید.
 
-### Restart the read-only tables
-In `clickhouse-client`, list them, then restart each one:
+### جدول‌های فقط‌خواندنی را دوباره راه‌اندازی کنید
+در `clickhouse-client` آن‌ها را فهرست کنید، سپس هر کدام را دوباره راه‌اندازی کنید:
 
 ```sql
 SELECT database, table FROM system.replicas WHERE is_readonly;
 SYSTEM RESTART REPLICA oneuptime.LogItemV3Local;
 ```
 
-If ClickHouse says a table's metadata in Keeper is lost, run `SYSTEM RESTORE REPLICA` on it instead.
+اگر ClickHouse بگوید فراداده یک جدول در Keeper از دست رفته است، به‌جای آن `SYSTEM RESTORE REPLICA` را روی آن جدول اجرا کنید.
 :::
 
-For telemetry held for the shards, read why it could not be sent on:
+برای تله‌متری‌ای که برای شاردها نگه داشته شده است، بخوانید چرا نتوانسته است فرستاده شود:
 
 ```sql
 SELECT database, table, error_count, data_files, last_exception FROM system.distribution_queue WHERE data_files > 0;
 ```
 
-Fix what `last_exception` names, such as a shard that is down, a read-only table or a full disk. ClickHouse then sends the files by itself; `SYSTEM FLUSH DISTRIBUTED` on the table sends them at once.
+آنچه را `last_exception` نام می‌برد رفع کنید، مانند شاردی که از کار افتاده است، جدولی فقط‌خواندنی یا دیسکی پر. آن‌گاه ClickHouse فایل‌ها را خودش می‌فرستد؛ `SYSTEM FLUSH DISTRIBUTED` روی جدول، آن‌ها را بی‌درنگ می‌فرستد.
 
-## Telemetry Past Its Retention
+## تله‌متری فراتر از دوره نگهداری
 
-ClickHouse deletes telemetry past its retention in its background merges: a day's rows of one retention go together, at the first midnight after their retention ends. Merges cannot run on a nearly full disk, and a failed mutation can hold them up. Then the telemetry stays, and the disk fills faster than the retention settings allow.
+ClickHouse تله‌متری فراتر از دوره نگهداری را در ادغام‌های پس‌زمینه‌اش حذف می‌کند: ردیف‌های یک روز با یک دوره نگهداری با هم حذف می‌شوند، در نخستین نیمه‌شب پس از پایان دوره نگهداری‌شان. ادغام‌ها روی دیسکی که تقریباً پر است اجرا نمی‌شوند، و یک جهش ناموفق می‌تواند آن‌ها را معطل نگه دارد. آن‌گاه تله‌متری می‌ماند، و دیسک سریع‌تر از آنچه تنظیمات نگهداری اجازه می‌دهد پر می‌شود.
 
-OneUptime Health says so when ClickHouse still keeps telemetry it should have deleted at least two days ago, with the tables, their partitions and the size. **OneUptime Health > ClickHouse** shows how much of ClickHouse's disks it takes, every replica's copy counted, as **Past retention**.
+وقتی ClickHouse هنوز تله‌متری‌ای را نگه می‌دارد که باید دست‌کم دو روز پیش حذف می‌کرد، سلامت OneUptime این را همراه با جدول‌ها، پارتیشن‌هایشان و اندازه آن می‌گوید. **سلامت OneUptime → ClickHouse** نشان می‌دهد این تله‌متری، با شمردن کپی هر رونوشت، چقدر از دیسک‌های ClickHouse را گرفته است، با عنوان **فراتر از دوره نگهداری**.
 
-- A partition counts only when all of it is past its retention, on every node. A day that still holds telemetry within its retention, on any shard, does not.
-- It is read from ClickHouse's parts, on every node. While a node does not answer, **Past retention** shows a dash: it cannot be told.
+- پارتیشنی فقط وقتی حساب می‌شود که همه آن، روی همه گره‌ها، از دوره نگهداری‌اش گذشته باشد. روزی که هنوز، روی هر شاردی، تله‌متری درون دوره نگهداری‌اش دارد حساب نمی‌شود.
+- از روی بخش‌های داده ClickHouse، روی همه گره‌ها، خوانده می‌شود. تا وقتی گره‌ای پاسخ نمی‌دهد، **فراتر از دوره نگهداری** یک خط تیره نشان می‌دهد: نمی‌توان آن را دانست.
 
-Run the statements below in `clickhouse-client`, on your install:
+بسته به نصب خود، دستورهای زیر را در `clickhouse-client` اجرا کنید:
 
 :::tabs
 @tab Docker Compose
@@ -177,43 +177,43 @@ kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickh
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+به‌جای `my-oneuptime` نام release خودتان را به کار ببرید. با اپراتور Altinity، `kubectl get pods` پادهای ClickHouse و Keeper آن را فهرست می‌کند.
 :::
 
-To free that room:
+برای آزاد کردن آن فضا:
 
 :::steps
-### Let ClickHouse merge
-If a disk is nearly full, [give ClickHouse more room](#give-clickhouse-more-room). Then, in `clickhouse-client`, look for a mutation that failed, and fix or kill it:
+### بگذارید ClickHouse ادغام کند
+اگر دیسکی تقریباً پر است، [به ClickHouse جای بیشتری بدهید](#به-clickhouse-جای-بیشتری-بدهید). سپس در `clickhouse-client` دنبال جهش ناموفق بگردید، و آن را برطرف یا متوقف کنید:
 
 ```sql
 SELECT database, table, mutation_id, latest_fail_reason FROM system.mutations WHERE latest_fail_reason != '';
 ```
 
-### Apply the retention
-Have ClickHouse apply the retention to each partition OneUptime Health names, oldest first. It shows the command for the oldest, with your database and cluster, such as:
+### دوره نگهداری را اعمال کنید
+از ClickHouse بخواهید دوره نگهداری را روی هر پارتیشنی که سلامت OneUptime نام می‌برد، از قدیمی‌ترین، اعمال کند. سلامت OneUptime دستور مربوط به قدیمی‌ترین را با پایگاه داده و خوشه شما نشان می‌دهد، مانند:
 
 ```sql
 ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' MATERIALIZE TTL IN PARTITION ID '20261112';
 ```
 
-It deletes only the rows past their retention. Follow it in `system.mutations` until it is done:
+این دستور فقط ردیف‌هایی را حذف می‌کند که از دوره نگهداری‌شان گذشته‌اند. روند آن را در `system.mutations` دنبال کنید تا تمام شود:
 
 ```sql
 SELECT database, table, mutation_id, parts_to_do, latest_fail_reason FROM system.mutations WHERE NOT is_done;
 ```
 
-### Or drop the partition
-To free the room at once, drop the partition instead, on every node. `max_partition_size_to_drop = 0` lifts ClickHouse's guard against dropping a partition over 50 GB, for this statement only:
+### یا پارتیشن را حذف کنید
+برای آزاد کردن فوری فضا، به‌جای آن پارتیشن را روی همه گره‌ها حذف کنید. `max_partition_size_to_drop = 0` محافظ ClickHouse در برابر حذف پارتیشن‌های بزرگ‌تر از ۵۰ GB را، فقط برای همین دستور، برمی‌دارد:
 
 ```sql
 ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' DROP PARTITION ID '20261112' SETTINGS max_partition_size_to_drop = 0;
 ```
 :::
 
-## Next Steps
+## گام‌های بعدی
 
 :::cards
-- [Sizing](/docs/installation/sizing): How much disk ClickHouse needs.
-- [Data Retention](/docs/telemetry/data-retention): How long telemetry is kept.
+- [تعیین اندازه](/docs/installation/sizing): ClickHouse چقدر دیسک لازم دارد.
+- [نگهداری داده](/docs/telemetry/data-retention): تله‌متری چه مدت نگه داشته می‌شود.
 :::

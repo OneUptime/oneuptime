@@ -23,6 +23,9 @@ import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
 import TwilioConfigWrite from "Common/Types/CallAndSMS/TwilioConfigWrite";
+import SupportedVersionsUtil, {
+  Datastore,
+} from "Common/Types/Datastore/SupportedVersions";
 import TwilioPhoneNumbers from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
 import Phone from "Common/Types/Phone";
 import {
@@ -1536,16 +1539,36 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "valkey",
     ]);
 
+    // Each image under the registry IMAGE_REGISTRY names, when it names one (#12978).
+    const withoutRegistry: (image: unknown) => unknown = (
+      image: unknown,
+    ): unknown => {
+      return typeof image === "string"
+        ? image.split("${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}").join("")
+        : image;
+    };
+
     for (const row of rows) {
       const service: string = unwrap(row[0] as string);
-      const releaseImage: string | undefined = release[service]?.["image"] as
-        | string
-        | undefined;
-      let image: unknown = base[service]?.["image"];
+      const releaseImage: string | undefined = withoutRegistry(
+        release[service]?.["image"],
+      ) as string | undefined;
+      let image: unknown = withoutRegistry(base[service]?.["image"]);
 
       if (releaseImage) {
         expect(releaseImage.endsWith(":${APP_TAG}")).toBe(true);
         image = releaseImage.slice(0, releaseImage.lastIndexOf(":"));
+      }
+
+      /*
+       * PostgreSQL's major version is POSTGRES_VERSION, which npm start sets
+       * to the one a new install runs (#12893): the table names that one.
+       */
+      if (service === "postgres") {
+        expect(image).toBe("postgres:${POSTGRES_VERSION:-15}");
+        image = `postgres:${
+          SupportedVersionsUtil.getSupport(Datastore.PostgreSQL).recommended
+        }`;
       }
 
       expect({ service, image }).toEqual({
@@ -1658,8 +1681,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     const base: Record<string, ComposeService> = composeServices("baseCompose");
     const command: string = base["valkey"]?.["command"] as string;
 
+    // The postgres volume, or the one npm run upgrade-postgres moved the data to (#12893).
     expect(base["postgres"]?.["volumes"]).toContain(
-      "postgres:/var/lib/postgresql/data",
+      "${POSTGRES_VOLUME:-postgres}:/var/lib/postgresql/data",
     );
     expect(base["clickhouse"]?.["volumes"]).toContain(
       "clickhouse:/var/lib/clickhouse/",
@@ -2748,7 +2772,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(configExample().get("APP_TAG")).toBe("release");
     expect(mergeEnvScript.ENTERPRISE_TAG_PREFIX).toBe("enterprise-");
     expect(composeServices("compose")["app"]?.["image"]).toBe(
-      "oneuptime/app:${APP_TAG}",
+      "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
     );
     expect(page).toContain(
       "`APP_TAG=release` in `config.env` always pulls the latest release of the Community Edition.",

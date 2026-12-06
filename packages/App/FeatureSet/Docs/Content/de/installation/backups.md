@@ -209,7 +209,7 @@ Eine Wiederherstellung läuft Schritt für Schritt, und die Seite zeigt jeden ei
 OneUptime läuft bis zur Umschaltung mit den aktuellen Daten weiter, und vorher ändert sich nichts, was es nutzt. Eine Wiederherstellung, die vor der Umschaltung fehlschlägt oder abgebrochen wird, lässt alles, wie es war, und eine, die während der Umschaltung fehlschlägt, legt zurück, was sie beiseitegelegt hat. Telemetrie, die eintrifft, während ClickHouse wiederhergestellt wird, wird nicht gespeichert. Nachdem PostgreSQL wiederhergestellt ist, werden Sie möglicherweise abgemeldet: Melden Sie sich mit einem Konto an, das im Backup enthalten ist.
 
 :::details Die Wiederherstellung meldet, dass das Backup mit einem anderen ENCRYPTION_SECRET erstellt wurde
-Die Zugangsdaten, die OneUptime speichert, etwa der Schlüssel eines Ziels, sind mit `ENCRYPTION_SECRET` verschlüsselt. Setzen Sie vor der Wiederherstellung das `ENCRYPTION_SECRET`, mit dem das Backup erstellt wurde, sonst lassen sich diese Zugangsdaten danach nicht lesen.
+Die Zugangsdaten, die OneUptime speichert, etwa der Schlüssel eines Ziels, sind mit `ENCRYPTION_SECRET` verschlüsselt. Setzen Sie vor der Wiederherstellung das `ENCRYPTION_SECRET`, mit dem das Backup erstellt wurde, sonst lassen sich diese Zugangsdaten danach nicht lesen, Anmeldungen mit Passwort schlagen fehl, und OneUptime startet womöglich erst wieder, wenn Sie es setzen. Um das Backup trotzdem wiederherzustellen, setzen Sie im Wiederherstellungsdialog das Häkchen, das genau das sagt.
 :::
 
 ## Restore drills
@@ -234,9 +234,9 @@ A drill needs a license that includes backups, as a new backup does. When OneUpt
 ## Auf einen neuen Server umziehen
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### ENCRYPTION_SECRET zuerst setzen
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+Geben Sie dem neuen Server, bevor er zum ersten Mal startet, das `ENCRYPTION_SECRET` und die anderen Schlüssel der alten Installation: bei Docker Compose in `config.env`, bei Kubernetes in den Werten des Charts, wie [OneUptime umziehen](/docs/installation/move) beschreibt. Ein Backup lässt sich auf beiden wiederherstellen, daher zieht so auch eine Installation von Docker Compose auf das Helm-Chart um. Ohne das alte `ENCRYPTION_SECRET` lassen sich die Zugangsdaten im Backup nicht lesen, Anmeldungen mit Passwort schlagen fehl, und OneUptime startet auf den wiederhergestellten Daten womöglich nicht.
 
 ### OneUptime auf dem neuen Server installieren
 
@@ -283,5 +283,5 @@ Nachdem Sie das Ziel geändert haben, bleiben die am alten Ziel erstellten Backu
 - [Enterprise Edition](/docs/self-hosted/enterprise): Lizenzen und was die Enterprise Edition hinzufügt.
 - [Aktualisierung](/docs/installation/upgrading): Vor jedem Upgrade ein Backup erstellen.
 - [Docker Compose](/docs/installation/docker-compose): OneUptime auf einem Server betreiben.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [Notfallwiederherstellung](/docs/installation/disaster-recovery): Was jedes Backup verlieren kann und wie Sie eine Wiederherstellung üben.
 :::

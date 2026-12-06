@@ -32,11 +32,24 @@ const {
   backupsMadeBy,
   refusalLines,
 } = require("./RollbackCheck");
+const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
+const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
 const { PRIVATE_MODE } = require("./ConfigFileAccess");
 const { checkBeforeUpdate } = require("./OldImages");
 const { scheduleBackups } = require("./BackupSchedule");
 const { askTheApp } = require("./DoctorInContainers");
 const PreUpgradeBackup = require("./PreUpgradeBackup");
+const {
+  AIR_GAPPED_COMPOSE_URL,
+  BUNDLE_COMMAND,
+  SAVE_COMMAND,
+  isNetworkFailure,
+  remoteHostOf,
+  placeOf,
+  unreachableMessage,
+  checkedBundle,
+  loadBundleImages,
+} = require("./ReleaseBundle");
 
 /*
  * WHY
@@ -58,12 +71,31 @@ const PreUpgradeBackup = require("./PreUpgradeBackup");
  *      at a fixed commit - a release tag an operator pinned - stays where it
  *      is, and says so. ONEUPTIME_UPDATE_TO=<version> picks a release
  *      instead: its tag.
+ *
+ *      APP_TAG names the release channel too (#12895): release (and
+ *      enterprise-release) follows the release branch, stable (and
+ *      enterprise-stable) the stable branch, which moves only to a release
+ *      that has been out a week with no fix release. A checkout on the
+ *      other channel's branch moves to this one's: APP_TAG set to stable on
+ *      a checkout of release moves it to the stable branch, and git fetches
+ *      that branch from then on, also for a clone of one branch. When the
+ *      newest release on the channel is older than the one that runs, the
+ *      update stops with nothing changed: going back is a rollback, never a
+ *      side effect of a new setting.
  *   3. A major-version jump guard: skipping a major version in one update
  *      (14.x -> 18.x) skips the database migrations and setting changes of
  *      the ones between. Update.js stops it with one command for each major
  *      version in turn, unless `--allow-major-skip` /
  *      `ONEUPTIME_ALLOW_MAJOR_SKIP=true` is set; going up one major version,
  *      it warns, with the link to that version's notes.
+ *
+ *      Going up, the breaking changes of the releases in between are
+ *      printed, with the titles their notes give them, from the list the
+ *      release updated to ships (BreakingChanges.js, #12885) - read from
+ *      git before the checkout moves, so it needs no route to GitHub. At a
+ *      terminal npm run update asks whether to go on; "n" stops it with
+ *      nothing changed. A run with nobody at the terminal prints them and
+ *      goes on.
  *
  *      Going back to an older release is a rollback, which no guard stops
  *      (#12887). It leaves the database as the newer release left it, so
@@ -104,9 +136,43 @@ const PreUpgradeBackup = require("./PreUpgradeBackup");
  * npm run update then pulls the images and runs npm start, which checks the
  * server and gives every new placeholder secret its own value, and ends with
  * OldImages.js, which removes the images of the release it left.
+ *
+ * A server with no internet access reaches neither GitHub nor Docker Hub
+ * (#12978). ONEUPTIME_UPDATE_BUNDLE=<folder> takes the release from a
+ * bundle `bash air-gap.sh save --compose` wrote instead (ReleaseBundle.js):
+ * checked against its checksums first, its tag fetched from the bundle as
+ * ONEUPTIME_UPDATE_TO's is from GitHub, through the same guards and backup,
+ * and its images loaded into Docker before the checkout moves; npm run
+ * update then skips docker compose pull. A git fetch that cannot reach
+ * GitHub says so, and names the bundle, rather than leaving git's words to
+ * explain it.
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
+
+// The branches of the release channels APP_TAG names (#12895).
+const RELEASE_BRANCH = "release";
+const STABLE_BRANCH = "stable";
+const CHANNEL_BRANCHES = [RELEASE_BRANCH, STABLE_BRANCH];
+
+/*
+ * The branch of the channel APP_TAG names: stable for stable and
+ * enterprise-stable, release for release, enterprise-release and nothing,
+ * and null for a version or a tag of one's own, which follow the branch the
+ * checkout is on.
+ */
+const channelBranchOf = (appTag) => {
+  const tag = String(appTag || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^enterprise-/, "");
+
+  if (tag === STABLE_BRANCH) {
+    return STABLE_BRANCH;
+  }
+
+  return tag === "" || tag === RELEASE_BRANCH ? RELEASE_BRANCH : null;
+};
 
 // What every release of OneUptime has (Scripts/Install/WithConfig.sh came in 14.0.94).
 const PIN_COMMAND = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";
@@ -151,6 +217,16 @@ const parseUpdateFlags = (argv, env) => {
         : String(environment.ONEUPTIME_KEEP_OLD_DEFAULTS || "").trim(),
     // The release to move to, instead of the newest on the branch followed.
     updateTo: String(environment.ONEUPTIME_UPDATE_TO || "").trim(),
+    /*
+     * The folder of a release bundle to update from, with no network
+     * (ReleaseBundle.js, #12978): null when ONEUPTIME_UPDATE_BUNDLE is not
+     * set, as written when it is.
+     */
+    bundle:
+      environment.ONEUPTIME_UPDATE_BUNDLE === undefined ||
+      environment.ONEUPTIME_UPDATE_BUNDLE === ""
+        ? null
+        : String(environment.ONEUPTIME_UPDATE_BUNDLE),
   };
 };
 
@@ -342,8 +418,9 @@ const checkMajorVersionJump = (
  *   understandsUpdateTo(version): whether that release's npm run update
  *     reads ONEUPTIME_UPDATE_TO
  *   branch: the branch the last step goes back to, with APP_TAG back at
- *     release (enterprise-release), when the install follows one; null pins
- *     the target release
+ *     its channel - release (enterprise-release) or stable
+ *     (enterprise-stable) - when the install follows one; null pins the
+ *     target release
  *   tagPrefix: "enterprise-" for the Enterprise Edition's images, else ""
  */
 const upgradeSteps = (options) => {
@@ -374,7 +451,11 @@ const upgradeSteps = (options) => {
     let command = "";
 
     if (step.branch) {
-      command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}release && npm run update`;
+      // APP_TAG back at the channel the branch is: stable, else release.
+      const channel =
+        step.branch === STABLE_BRANCH ? STABLE_BRANCH : RELEASE_BRANCH;
+
+      command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && npm run update`;
     } else if (short && step.version) {
       command = `ONEUPTIME_UPDATE_TO=${step.version} npm run update`;
     } else {
@@ -419,7 +500,26 @@ const describeUpgradeSteps = (steps, isCheckout) => {
   return lines;
 };
 
+/*
+ * `inherit`: git's output on the terminal. `keepErrors` too: what git writes
+ * to stderr is read as well, to tell a network that failed from anything
+ * else (#12978), and written to the terminal once git is done.
+ */
 const runGitCommand = (args, options) => {
+  if (options.inherit && options.keepErrors) {
+    const result = spawnSync("git", args, {
+      cwd: options.cwd,
+      encoding: "utf8",
+      stdio: ["inherit", "inherit", "pipe"],
+    });
+
+    if (result.stderr) {
+      process.stderr.write(result.stderr);
+    }
+
+    return result;
+  }
+
   return spawnSync("git", args, {
     cwd: options.cwd,
     encoding: "utf8",
@@ -507,6 +607,31 @@ const versionAt = (runGit, cwd, commit) => {
   }
 };
 
+/*
+ * The host of the remote `remote` names (origin), or of the one the checked
+ * out branch follows when it names none: github.com, for the line that says
+ * it could not be reached. null when git cannot say.
+ */
+const remoteHostAt = (runGit, cwd, remote) => {
+  let name = remote;
+
+  if (!name) {
+    const branch = gitText(runGit, cwd, [
+      "symbolic-ref",
+      "--quiet",
+      "--short",
+      "HEAD",
+    ]);
+
+    name =
+      (branch &&
+        gitText(runGit, cwd, ["config", "--get", `branch.${branch}.remote`])) ||
+      "origin";
+  }
+
+  return remoteHostOf(gitText(runGit, cwd, ["remote", "get-url", name]));
+};
+
 // Whether a release's npm run update reads ONEUPTIME_UPDATE_TO.
 const understandsUpdateTo = (runGit, cwd, version) => {
   const source = gitText(runGit, cwd, [
@@ -545,10 +670,22 @@ const planRelease = (options) => {
     return { stopped: true };
   }
 
-  if (!succeeded(runGit(["fetch", "--tags"], { cwd: cwd, inherit: true }))) {
+  const fetched = runGit(["fetch", "--tags"], {
+    cwd: cwd,
+    inherit: true,
+    keepErrors: true,
+  });
+  const unreachable =
+    !succeeded(fetched) && isNetworkFailure(fetched && fetched.stderr);
+
+  if (!succeeded(fetched)) {
+    const host = unreachable ? remoteHostAt(runGit, cwd, null) : null;
+
     log(
       warn(
-        "git fetch --tags failed, so only the releases this checkout already has can be picked.",
+        unreachable
+          ? `git fetch --tags could not reach ${placeOf(host)}, so only the releases this checkout already has can be picked.`
+          : "git fetch --tags failed, so only the releases this checkout already has can be picked.",
       ),
     );
   }
@@ -571,6 +708,14 @@ const planRelease = (options) => {
           : `This checkout has no release ${wanted} (git tag --list lists the ones it has), so nothing was updated or restarted.`,
       ),
     );
+
+    // With no way to GitHub, the release comes across in a bundle (#12978).
+    if (unreachable) {
+      log(
+        `    To update a server without internet access, bring ${isMajor ? `a release of ${wanted}` : wanted} across in a bundle: on a machine that reaches GitHub and Docker Hub, run ${SAVE_COMMAND.replace("<version>", isMajor ? "<version>" : wanted)}, carry the folder it writes here, then run ${BUNDLE_COMMAND}. ${AIR_GAPPED_COMPOSE_URL}`,
+      );
+    }
+
     return { stopped: true };
   }
 
@@ -597,13 +742,204 @@ const planRelease = (options) => {
   };
 };
 
+// Whether a remote's fetch refspecs bring `branch`: all its branches, or that one.
+const fetchesBranch = (refspecs, remote, branch) => {
+  return String(refspecs || "")
+    .split("\n")
+    .map((line) => {
+      return line.trim().replace(/^\+/, "");
+    })
+    .some((refspec) => {
+      return (
+        refspec === `refs/heads/*:refs/remotes/${remote}/*` ||
+        refspec === `refs/heads/${branch}:refs/remotes/${remote}/${branch}`
+      );
+    });
+};
+
+/*
+ * The plan that moves a checkout from one channel's branch to another's
+ * (#12895), found without moving it: the channel's branch fetched, and the
+ * version at its tip. A shallow clone takes only its tip: all of its
+ * history would be most of OneUptime's. A clone of one branch (the Docker
+ * Compose guide's) fetches only that one, so once the fetch has found the
+ * branch, the remote is told to fetch it too. Only then: a branch the
+ * remote does not have, as stable before its first release, would fail
+ * every git fetch after it, on any channel.
+ */
+const planChannelSwitch = (options) => {
+  const runGit = options.runGit;
+  const log = options.log;
+  const cwd = options.cwd;
+  const tracked = `${options.remote}/${options.branch}`;
+  const isShallow =
+    gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) === "true";
+  const fetched = runGit(
+    [
+      "fetch",
+      ...(isShallow ? ["--depth=1"] : []),
+      options.remote,
+      `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
+    ],
+    { cwd: cwd, inherit: true, keepErrors: true },
+  );
+
+  if (!succeeded(fetched)) {
+    // No way to the remote: the network, not a channel with no release yet (#12978).
+    log(
+      isNetworkFailure(fetched && fetched.stderr)
+        ? unreachableMessage({
+            what: "git fetch",
+            host: remoteHostAt(runGit, cwd, options.remote),
+          })
+        : stop(
+            `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
+          ),
+    );
+    return { stopped: true };
+  }
+
+  if (
+    !fetchesBranch(
+      gitText(runGit, cwd, [
+        "config",
+        "--get-all",
+        `remote.${options.remote}.fetch`,
+      ]),
+      options.remote,
+      options.branch,
+    )
+  ) {
+    runGit(
+      ["remote", "set-branches", "--add", options.remote, options.branch],
+      { cwd: cwd },
+    );
+  }
+
+  const latest = gitText(runGit, cwd, ["rev-parse", `refs/remotes/${tracked}`]);
+
+  if (!latest) {
+    log(
+      stop(
+        `git fetch found no ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  return {
+    kind: "branch",
+    branch: options.branch,
+    upstream: tracked,
+    switchFrom: options.from,
+    target: versionAt(runGit, cwd, latest),
+    move: latest,
+  };
+};
+
+/*
+ * The branch to check out to follow the channel APP_TAG names, said to a
+ * checkout on no branch or on a branch of its own (#12895): { branch, then }.
+ * The stable branch once this clone has one. A clone of the release branch,
+ * as the Docker Compose guide makes, has none until npm run update first
+ * moves it there, which it does from the release branch.
+ */
+const branchToFollow = (runGit, cwd, channelBranch) => {
+  if (channelBranch !== STABLE_BRANCH) {
+    return { branch: RELEASE_BRANCH, then: "" };
+  }
+
+  return succeeded(
+    runGit(
+      ["rev-parse", "--verify", "--quiet", `refs/heads/${STABLE_BRANCH}`],
+      { cwd: cwd },
+    ),
+  )
+    ? { branch: STABLE_BRANCH, then: "" }
+    : { branch: RELEASE_BRANCH, then: ", which moves it to the stable branch" };
+};
+
+/*
+ * The release a bundle holds (ONEUPTIME_UPDATE_BUNDLE, #12978): its tag,
+ * fetched from the bundle's own repository, with no network, as
+ * ONEUPTIME_UPDATE_TO's is from GitHub. The bundle holds that one commit
+ * without its history, so the checkout keeps it as a shallow one
+ * (--update-shallow). { kind: "release", tag, target, move } or
+ * { stopped: true }.
+ */
+const planBundle = (options) => {
+  const runGit = options.runGit;
+  const log = options.log;
+  const cwd = options.cwd;
+  const bundle = options.bundle;
+  const tag = bundle.version;
+
+  if (
+    !succeeded(
+      runGit(
+        [
+          // A bundle carried across belongs to whoever copied it: git reads it all the same.
+          "-c",
+          `safe.directory=${bundle.repository}`,
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--update-shallow",
+          bundle.repository,
+          `+refs/tags/${tag}:refs/tags/${tag}`,
+        ],
+        { cwd: cwd, inherit: true },
+      ),
+    )
+  ) {
+    log(
+      stop(
+        `git could not take release ${tag} from the bundle's files (${bundle.repository}), so nothing was updated or restarted. git says why above.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  const commit = gitText(runGit, cwd, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/tags/${tag}^{commit}`,
+  ]);
+
+  if (
+    !commit ||
+    !succeeded(
+      runGit(["cat-file", "-e", `${commit}:${OLDEST_FILE_NEEDED}`], {
+        cwd: cwd,
+      }),
+    )
+  ) {
+    log(
+      stop(
+        `The bundle's files are not a release npm run update can move to, so nothing was updated or restarted. Follow the upgrade guide for ${tag} instead: ${UPGRADING_DOCS_URL}`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  return {
+    kind: "release",
+    tag: tag,
+    target: versionAt(runGit, cwd, commit) || tag,
+    move: commit,
+  };
+};
+
 /*
  * Where the checkout goes, found without moving it: { kind, target, move,
  * branch, upstream, tag }, or { stopped: true } once a ✗ line has said why
  * the update cannot go on. kind is "not-a-checkout", "detached", "branch" or
  * "release" (ONEUPTIME_UPDATE_TO); target the version the update takes
  * OneUptime to; move the commit the checkout moves to once the guards pass,
- * or null when it stays.
+ * or null when it stays. A checkout on the other channel's branch than
+ * options.channelBranch (channelBranchOf) moves to the channel's: the plan
+ * then has switchFrom, the branch it leaves (#12895).
  */
 const planCheckout = (options) => {
   const runGit = options.runGit || runGitCommand;
@@ -612,6 +948,15 @@ const planCheckout = (options) => {
   const localVersion = options.localVersion || null;
 
   if (!succeeded(runGit(["rev-parse", "--is-inside-work-tree"], { cwd }))) {
+    if (options.bundle) {
+      log(
+        stop(
+          `This folder is not a git checkout, so the files of ${options.bundle.version} in the bundle cannot replace its own, and nothing was updated or restarted. Install ${options.bundle.version} into a new folder from the bundle (bash air-gap.sh load --bundle <folder> --install <new folder>), or put its files in this one by hand, keeping config.env. ${AIR_GAPPED_COMPOSE_URL}`,
+        ),
+      );
+      return { stopped: true };
+    }
+
     if (options.pinnedBack) {
       log(
         stop(
@@ -638,6 +983,15 @@ const planCheckout = (options) => {
     return { kind: "not-a-checkout", target: localVersion, move: null };
   }
 
+  if (options.bundle) {
+    return planBundle({
+      runGit: runGit,
+      log: log,
+      cwd: cwd,
+      bundle: options.bundle,
+    });
+  }
+
   if (options.updateTo) {
     return planRelease({
       runGit: runGit,
@@ -652,9 +1006,11 @@ const planCheckout = (options) => {
   });
 
   if (!succeeded(branch)) {
+    const follow = branchToFollow(runGit, cwd, options.channelBranch);
+
     log(
       warn(
-        "This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> npm run update; to follow the latest release, check out the release branch (git checkout release) and run npm run update again.",
+        `This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> npm run update; to follow ${options.channelBranch === STABLE_BRANCH ? "the stable channel" : "the latest release"}, check out the ${follow.branch} branch (git checkout ${follow.branch}) and run npm run update again${follow.then}.`,
       ),
     );
     return { kind: "detached", target: localVersion, move: null };
@@ -669,19 +1025,48 @@ const planCheckout = (options) => {
   ]);
 
   if (!upstream) {
+    const follow = branchToFollow(runGit, cwd, options.channelBranch);
+
     log(
       stop(
-        `${name} follows no branch of a remote, so npm run update cannot tell which release to update to, and nothing was updated or restarted. Check out the release branch (git checkout release), then run npm run update again.`,
+        `${name} follows no branch of a remote, so npm run update cannot tell which release to update to, and nothing was updated or restarted. Check out the ${follow.branch} branch (git checkout ${follow.branch}), then run npm run update again${follow.then}.`,
       ),
     );
     return { stopped: true };
   }
 
-  if (!succeeded(runGit(["fetch"], { cwd: cwd, inherit: true }))) {
+  if (
+    options.channelBranch &&
+    name !== options.channelBranch &&
+    CHANNEL_BRANCHES.indexOf(name) !== -1
+  ) {
+    return planChannelSwitch({
+      runGit: runGit,
+      log: log,
+      cwd: cwd,
+      from: name,
+      branch: options.channelBranch,
+      remote: upstream.split("/")[0],
+    });
+  }
+
+  const fetched = runGit(["fetch"], {
+    cwd: cwd,
+    inherit: true,
+    keepErrors: true,
+  });
+
+  if (!succeeded(fetched)) {
+    // No way to the remote: the network, not this folder's files (#12978).
     log(
-      stop(
-        `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.`,
-      ),
+      isNetworkFailure(fetched && fetched.stderr)
+        ? unreachableMessage({
+            what: "git fetch",
+            host: remoteHostAt(runGit, cwd, upstream.split("/")[0]),
+          })
+        : stop(
+            `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.`,
+          ),
     );
     return { stopped: true };
   }
@@ -714,6 +1099,38 @@ const planCheckout = (options) => {
       runGit(["merge-base", "--is-ancestor", "HEAD", latest], { cwd: cwd }),
     )
   ) {
+    /*
+     * Or a clone of one commit (the Docker Compose guide's), which holds no
+     * history between that commit and what it moved to: on the stable
+     * branch, a release at or past the commit the clone began at (#12895).
+     * At its own release's tag - nothing committed here since - a newer
+     * release moves the checkout as a pull would have, keeping what was
+     * changed in it by hand.
+     */
+    const ownRelease = parseVersion(localVersion);
+
+    if (
+      ownRelease &&
+      gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) ===
+        "true" &&
+      gitText(runGit, cwd, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `refs/tags/${ownRelease}^{commit}`,
+      ]) === head
+    ) {
+      const shallowTarget = versionAt(runGit, cwd, latest);
+
+      if (shallowTarget && compareVersions(shallowTarget, ownRelease) > 0) {
+        plan.target = shallowTarget;
+        plan.move = latest;
+        plan.byReset = true;
+
+        return plan;
+      }
+    }
+
     log(
       stop(
         handEditedFilesMessage(`git pull could not bring ${name} up to date`),
@@ -737,6 +1154,33 @@ const moveCheckout = (plan, options) => {
   const log = options.log || console.log;
   const cwd = options.cwd;
 
+  if (plan.kind === "branch" && plan.switchFrom) {
+    if (
+      !succeeded(
+        runGit(
+          ["checkout", "--quiet", "-B", plan.branch, "--track", plan.upstream],
+          { cwd: cwd, inherit: true },
+        ),
+      )
+    ) {
+      log(
+        stop(
+          handEditedFilesMessage(
+            `git checkout could not move this checkout to the ${plan.branch} branch`,
+          ),
+        ),
+      );
+      return false;
+    }
+
+    log(
+      ok(
+        `Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which npm run update follows from now on.`,
+      ),
+    );
+    return true;
+  }
+
   if (plan.kind === "branch") {
     if (!plan.move) {
       log(ok(`This checkout already has the latest ${plan.branch}.`));
@@ -745,10 +1189,15 @@ const moveCheckout = (plan, options) => {
 
     if (
       !succeeded(
-        runGit(["merge", "--ff-only", "--quiet", plan.move], {
-          cwd: cwd,
-          inherit: true,
-        }),
+        runGit(
+          plan.byReset
+            ? ["reset", "--keep", "--quiet", plan.move]
+            : ["merge", "--ff-only", "--quiet", plan.move],
+          {
+            cwd: cwd,
+            inherit: true,
+          },
+        ),
       )
     ) {
       log(
@@ -1201,7 +1650,10 @@ const preUpgradeEffectsOf = (given, context) => {
 
   try {
     settings = readSettings(
-      context.fileSystem.readFileSync(path.join(context.cwd, "config.env"), "utf8"),
+      context.fileSystem.readFileSync(
+        path.join(context.cwd, "config.env"),
+        "utf8",
+      ),
     );
   } catch (_error) {
     settings = new Map();
@@ -1379,6 +1831,36 @@ const goingBack = (options) => {
   const target = options.target;
   const plan = options.plan;
 
+  // #12893: a release from before POSTGRES_VERSION runs PostgreSQL 15 on the postgres volume.
+  let settings = new Map();
+
+  try {
+    settings = readSettings(
+      (options.fileSystem || fs).readFileSync(
+        `${options.cwd}/config.env`,
+        "utf8",
+      ),
+    );
+  } catch (_error) {
+    settings = new Map();
+  }
+
+  const postgres = postgresGoingBackRefusal({
+    runGit: options.runGit,
+    cwd: options.cwd,
+    ref: plan.kind !== "not-a-checkout" ? plan.move || "HEAD" : null,
+    settings: settings,
+    target: target,
+  });
+
+  if (postgres) {
+    log(stop(postgres));
+    log(
+      `    Stay on ${from}, or go back to a release from after POSTGRES_VERSION came. How to roll back: ${ROLLING_BACK_URL}`,
+    );
+    return false;
+  }
+
   if (options.restoring) {
     log(
       ok(
@@ -1498,10 +1980,29 @@ const run = async (options) => {
     log("Updating OneUptime:");
   }
 
+  // A release bundle in place of GitHub and Docker Hub, checked before anything moves (#12978).
+  const bundle =
+    flags.bundle === null
+      ? null
+      : checkedBundle({
+          cwd: cwd,
+          log: log,
+          fileSystem: given.fileSystem,
+          given: flags.bundle,
+          updateTo: flags.updateTo,
+          enterprise: tagPrefix === ENTERPRISE_TAG_PREFIX,
+          arch: given.arch,
+        });
+
+  if (flags.bundle !== null && !bundle) {
+    return 1;
+  }
+
   const running = await runningVersionOf(given, cwd, env);
-  const pinnedBack = flags.updateTo
-    ? null
-    : pinnedBackTo(running, appTag, checkoutVersion);
+  const pinnedBack =
+    flags.updateTo || bundle
+      ? null
+      : pinnedBackTo(running, appTag, checkoutVersion);
 
   if (pinnedBack) {
     log(
@@ -1518,6 +2019,8 @@ const run = async (options) => {
     updateTo: flags.updateTo || pinnedBack || "",
     pinnedBack: Boolean(pinnedBack),
     localVersion: checkoutVersion,
+    bundle: bundle,
+    channelBranch: channelBranchOf(appTag),
   });
 
   if (plan.stopped) {
@@ -1538,6 +2041,26 @@ const run = async (options) => {
         `Could not tell which release of OneUptime runs here (${running.answered === false ? "Docker did not answer" : "its app container names no version"}), so the major-version check starts from ${from.version || "nothing"}. If a git pull has already moved this checkout, check the upgrade guide yourself: ${UPGRADING_DOCS_URL}`,
       ),
     );
+  }
+
+  /*
+   * A checkout that moves to another channel's branch (#12895) goes
+   * forward, or nowhere: the newest release of the channel older than the
+   * one that runs - or, with nothing running, than the checkout's - would
+   * be a rollback, which a new APP_TAG never starts.
+   */
+  if (
+    plan.switchFrom &&
+    parseVersion(from.version) &&
+    parseVersion(targetVersion) &&
+    compareVersions(targetVersion, from.version) < 0
+  ) {
+    log(
+      stop(
+        `APP_TAG in config.env is ${appTag}, whose newest release, ${targetVersion} on the ${plan.branch} branch, is older than ${from.version}, ${from.runs ? "which runs here" : "this checkout's release"}. Going back to it would be a rollback, so nothing was updated or restarted, and the checkout is where it was. To stay on ${from.version} until the ${plan.branch} channel passes it, set APP_TAG to it (${PIN_COMMAND} ${tagPrefix}${from.version}), then back to ${appTag} once it has. To go back to ${targetVersion} anyway: ONEUPTIME_UPDATE_TO=${targetVersion} npm run update`,
+      ),
+    );
+    return 1;
   }
 
   const jump = checkMajorVersionJump(
@@ -1573,6 +2096,13 @@ const run = async (options) => {
       plan.kind !== "not-a-checkout",
     )) {
       log(line);
+    }
+
+    // Each release across the gap in a bundle of its own (#12978).
+    if (bundle) {
+      log(
+        `    Without internet access, bring each one across in a bundle of its own (${SAVE_COMMAND}) and update from each in turn: ${BUNDLE_COMMAND}`,
+      );
     }
 
     log(
@@ -1628,6 +2158,45 @@ const run = async (options) => {
     })
   ) {
     return 1;
+  }
+
+  /*
+   * The breaking changes between the release that runs and the one this
+   * update takes it to (#12885), from the list that release ships, and
+   * whether to go on: before the backup, so an update stopped here has
+   * changed nothing.
+   */
+  if (
+    !rollback &&
+    from.version &&
+    parseVersion(targetVersion) &&
+    compareVersions(targetVersion, from.version) > 0
+  ) {
+    const review = reviewBreakingChanges({
+      log: log,
+      from: from.version,
+      to: parseVersion(targetVersion),
+      ledger: readLedgerAt({
+        runGit: runGit,
+        cwd: cwd,
+        commit: plan.move,
+        fileSystem: fileSystem,
+      }),
+      isInteractive:
+        given.isInteractive !== undefined
+          ? Boolean(given.isInteractive)
+          : Boolean(
+              process.stdin &&
+                process.stdin.isTTY &&
+                process.stdout &&
+                process.stdout.isTTY,
+            ),
+      prompt: given.prompt || readLineFromStdin,
+    });
+
+    if (!review.ok) {
+      return 1;
+    }
   }
 
   // What the backup before an update reads, and npm run upgrade's checks too.
@@ -1698,6 +2267,22 @@ const run = async (options) => {
   }
 
   if (!backupResult.ok) {
+    return 1;
+  }
+
+  /*
+   * The bundle's images, into Docker before anything else changes: an image
+   * Docker cannot load stops the update with the checkout where it was, and
+   * npm run update skips docker compose pull (#12978).
+   */
+  if (
+    bundle &&
+    !(given.loadBundleImages || loadBundleImages)({
+      bundle: bundle,
+      log: log,
+      registry: readConfigSetting(cwd, "IMAGE_REGISTRY", fileSystem),
+    })
+  ) {
     return 1;
   }
 
@@ -1773,6 +2358,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  channelBranchOf,
   UPGRADING_DOCS_URL,
   parseUpdateFlags,
   parseMajorVersion,

@@ -43,6 +43,9 @@ const {
   releaseTagImages,
   readBashArray,
 } = require("./Utils/ReleaseWorkflow");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RELEASE = ".github/workflows/release.yml";
@@ -555,7 +558,8 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
     ].flatMap((file) => {
       return Object.values(yaml.load(read(file)).services || {})
         .map((service) => {
-          return service.image;
+          // Without the IMAGE_REGISTRY the e2e jobs leave empty (#12978).
+          return service.image && withoutRegistryPrefix(service.image);
         })
         .filter(Boolean);
     });
@@ -734,7 +738,11 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       const mergeJob = mergeJobFor(image);
       expect(needsOf(job)).toContain(mergeJob);
       expect(
-        callsFor({ [mergeJob]: jobs[mergeJob] }, "merge_docker_manifests.sh", image),
+        callsFor(
+          { [mergeJob]: jobs[mergeJob] },
+          "merge_docker_manifests.sh",
+          image,
+        ),
       ).toHaveLength(1);
     }
   });
@@ -1127,7 +1135,11 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       const mergeJob = mergeJobFor(image);
       expect(sbomAncestors.has(`${image}-docker-image-build`)).toBe(true);
       expect(
-        callsFor({ [mergeJob]: jobs[mergeJob] }, "merge_docker_manifests.sh", image),
+        callsFor(
+          { [mergeJob]: jobs[mergeJob] },
+          "merge_docker_manifests.sh",
+          image,
+        ),
       ).toHaveLength(1);
     }
     expect(sbomAncestors.has("home-docker-image-build")).toBe(false);

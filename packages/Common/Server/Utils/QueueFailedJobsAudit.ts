@@ -5,9 +5,18 @@ import InstanceHealthLog, {
   InstanceHealthLogStatus,
 } from "../../Models/DatabaseModels/InstanceHealthLog";
 import {
+  QUEUE_FAILED_JOBS_AUDIT_WORDS,
+  InstanceHealthLogWords,
+  getInstanceHealthLogColumns,
+  getInstanceHealthLogEnglish,
+  getInstanceHealthLogWho,
+} from "../../Types/InstallationHealth/InstanceHealthLogWords";
+import {
   QueueFailedJobsAction,
   QueueFailedJobsActionAnswer,
 } from "../../Types/InstallationHealth/QueueFailedJobsHealth";
+import { JSONObject } from "../../Types/JSON";
+import { PluralTemplate } from "../../Types/Translator";
 
 /*
  * THE AUDIT TRAIL OF FAILED JOBS RETRIED OR DISCARDED (#12933).
@@ -28,34 +37,41 @@ const EVENT_TYPES: Record<QueueFailedJobsAction, InstanceHealthLogEventType> = {
     InstanceHealthLogEventType.FailedJobsDiscarded,
 };
 
-// Who did it, as a sentence starts with them.
-const whoDid: (userId: string | null | undefined) => string = (
-  userId: string | null | undefined,
-): string => {
-  return userId ? `Master admin ${userId}` : "A master admin";
-};
+/*
+ * The entry's words (#12803): "Master admin <id> retried 12 failed jobs of
+ * the AuditLogWrite queue", or "1 failed Workflow:<id> job of the Workflow
+ * queue", which Instance Logs writes in the reader's language.
+ */
+export function getQueueFailedJobsAuditWords(data: {
+  answer: QueueFailedJobsActionAnswer;
+  userId: string | null | undefined;
+}): InstanceHealthLogWords {
+  const isRetry: boolean = data.answer.action === QueueFailedJobsAction.Retry;
+  const plural: PluralTemplate = data.answer.job
+    ? isRetry
+      ? QUEUE_FAILED_JOBS_AUDIT_WORDS.retriedOfJob
+      : QUEUE_FAILED_JOBS_AUDIT_WORDS.discardedOfJob
+    : isRetry
+      ? QUEUE_FAILED_JOBS_AUDIT_WORDS.retried
+      : QUEUE_FAILED_JOBS_AUDIT_WORDS.discarded;
 
-// "12 failed jobs of the AuditLogWrite queue", "1 failed Workflow:<id> job of the Workflow queue".
-const describeJobs: (answer: QueueFailedJobsActionAnswer) => string = (
-  answer: QueueFailedJobsActionAnswer,
-): string => {
-  const jobs: string = answer.count === 1 ? "job" : "jobs";
-
-  return answer.job
-    ? `${answer.count} failed ${answer.job} ${jobs} of the ${answer.queue} queue`
-    : `${answer.count} failed ${jobs} of the ${answer.queue} queue`;
-};
+  return {
+    template: plural.other,
+    values: {
+      who: getInstanceHealthLogWho(data.userId),
+      count: data.answer.count,
+      queue: data.answer.queue,
+      ...(data.answer.job ? { job: data.answer.job } : {}),
+    },
+  };
+}
 
 // The entry's message, in English, as Instance Logs keeps it.
 export function getQueueFailedJobsAuditMessage(data: {
   answer: QueueFailedJobsActionAnswer;
   userId: string | null | undefined;
 }): string {
-  if (data.answer.action === QueueFailedJobsAction.Retry) {
-    return `${whoDid(data.userId)} retried ${describeJobs(data.answer)}: each runs once more.`;
-  }
-
-  return `${whoDid(data.userId)} discarded ${describeJobs(data.answer)}: each was removed with its data.`;
+  return getInstanceHealthLogEnglish(getQueueFailedJobsAuditWords(data));
 }
 
 export default class QueueFailedJobsAudit {
@@ -63,7 +79,10 @@ export default class QueueFailedJobsAudit {
     answer: QueueFailedJobsActionAnswer;
     userId: string | null | undefined;
   }): Promise<void> {
-    const message: string = getQueueFailedJobsAuditMessage(data);
+    const words: InstanceHealthLogWords = getQueueFailedJobsAuditWords(data);
+    const message: string = getInstanceHealthLogEnglish(words);
+    const columns: { messageTemplate: string; messageValues: JSONObject } =
+      getInstanceHealthLogColumns(words);
 
     logger.info(message, OPERATOR_NOTICE);
 
@@ -71,6 +90,8 @@ export default class QueueFailedJobsAudit {
     log.eventType = EVENT_TYPES[data.answer.action];
     log.status = InstanceHealthLogStatus.Succeeded;
     log.message = message;
+    log.messageTemplate = columns.messageTemplate;
+    log.messageValues = columns.messageValues;
     log.metadata = {
       action: data.answer.action,
       queue: data.answer.queue,

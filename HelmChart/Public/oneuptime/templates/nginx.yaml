@@ -1,15 +1,31 @@
 {{- if and $.Values.nginx.enabled (not $.Values.deployment.disableDeployments) }}
 {{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
 {{- $nginxEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "nginx" "Configured" $.Values.nginx.resources) | fromYaml }}
-{{- $nginxExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.nginx.extraVolumes) }}
-{{- $nginxExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.nginx.extraVolumeMounts) }}
-{{- $nginxExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.nginx.extraEnv) }}
+{{- $nginxExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.nginx.extraVolumes "Root" $) }}
+{{- $nginxExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.nginx.extraVolumeMounts "Root" $) }}
+{{- $nginxExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.nginx.extraEnv "Root" $) }}
 {{- $nginxHpaActive := and (not $.Values.nginx.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling)) "true") }}
 {{- /* The status page micro-cache, on unless nginx.statusPageProxyCache.enabled is false: values without the key keep it on. */}}
 {{- $statusPageProxyCacheEnabled := ne (toString (dig "enabled" true ($.Values.nginx.statusPageProxyCache | default (dict)))) "false" }}
 {{- /* The edge rate limit, off unless nginx.edgeRateLimit.enabled is true. */}}
 {{- $edgeRateLimit := $.Values.nginx.edgeRateLimit | default (dict) }}
 {{- $edgeRateLimitEnabled := eq (toString (dig "enabled" false $edgeRateLimit)) "true" }}
+{{- /* The PROXY protocol (#12980), off unless nginx.proxyProtocol.enabled is true, and then with the addresses to take visitors' from. */}}
+{{- $proxyProtocol := $.Values.nginx.proxyProtocol | default (dict) }}
+{{- $proxyProtocolEnabled := eq (toString (dig "enabled" false $proxyProtocol)) "true" }}
+{{- $proxyProtocolTrusted := list }}
+{{- range ((dig "trustedAddresses" (list) $proxyProtocol) | default (list)) }}
+{{- if trim (toString .) }}
+{{- $proxyProtocolTrusted = append $proxyProtocolTrusted (trim (toString .)) }}
+{{- end }}
+{{- end }}
+{{- if and $proxyProtocolEnabled (not $proxyProtocolTrusted) }}
+{{- fail "nginx.proxyProtocol.enabled needs nginx.proxyProtocol.trustedAddresses: the addresses and CIDR ranges connections reach the gateway's pods from, such as 10.0.0.0/8 for your nodes' network. The gateway takes the visitor's address from the PROXY protocol of those connections alone." }}
+{{- end }}
+{{- /* An ingress controller or a Gateway of yours in front sends the gateway no PROXY protocol, so the gateway would refuse everyone it passes on. */}}
+{{- if and $proxyProtocolEnabled (eq (include "oneuptime.edge.fronted" $) "true") }}
+{{- fail "nginx.proxyProtocol.enabled has the gateway take only connections that open with the PROXY protocol, and your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) sends it none, so the gateway would refuse everyone they pass on. Have the load balancer in front of your controller send the PROXY protocol to the controller instead, and turn nginx.proxyProtocol.enabled off." }}
+{{- end }}
 
 # OneUptime nginx Deployment
 apiVersion: apps/v1
@@ -219,6 +235,11 @@ spec:
             # off, so values without the key keep it on, as it always was.
             - name: NGINX_HTTP2
               value: {{ ternary "off" "on" (eq (toString $.Values.nginx.http2) "false") | quote }}
+            # OTLP over gRPC without TLS on 4317 (#12977): the gateway's
+            # script keeps the server for it only for "true", while
+            # nginx.ports.otlpGrpc names a port.
+            - name: NGINX_OTLP_GRPC
+              value: {{ ternary "true" "false" (not (empty $.Values.nginx.ports.otlpGrpc)) | quote }}
             # Ingest access logging. `default "on"` is deliberately fail-safe:
             # an empty override -- or a YAML-boolean `off` written unquoted,
             # which Helm sees as empty -- keeps the ingest logs rather than
@@ -243,6 +264,16 @@ spec:
               value: {{ int (dig "requestsPerSecond" 60 $edgeRateLimit) | quote }}
             - name: NGINX_EDGE_RATE_LIMIT_BURST
               value: {{ int (dig "burst" 120 $edgeRateLimit) | quote }}
+            {{- if $proxyProtocolEnabled }}
+            # The PROXY protocol (nginx.proxyProtocol, #12980): the gateway's
+            # script has 7849, 7850 and 4317 take only connections that open
+            # with it, and takes the visitor's address from those that come
+            # from these addresses. The probes ask the sidecar on 7851.
+            - name: NGINX_PROXY_PROTOCOL
+              value: "true"
+            - name: NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES
+              value: {{ join "," $proxyProtocolTrusted | quote }}
+            {{- end }}
             - name: NGINX_UPSTREAM_KEEPALIVE
               value: {{ (and $.Values.nginx.upstreamKeepalive $.Values.nginx.upstreamKeepalive.enabled) | default false | quote }}
             - name: NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS
@@ -268,6 +299,7 @@ spec:
               value: {{ $.Values.nginx.disableTelemetryCollection | quote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.nginx.nodeMaxHeapMb "Resources" $nginxEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.nginx.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.nginx.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $nginxExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $nginxExtraEnv }}
             {{- $nginxExtraEnv | nindent 12 }}
             {{- end }}
@@ -279,6 +311,12 @@ spec:
             - containerPort: 7850
               protocol: TCP
               name: statuspage-ssl
+            {{- if $.Values.nginx.ports.otlpGrpc }}
+            # OTLP over gRPC without TLS (nginx.ports.otlpGrpc, #12977).
+            - containerPort: 4317
+              protocol: TCP
+              name: otlp-grpc
+            {{- end }}
           {{- if $nginxEffResources }}
           resources:
             {{- toYaml $nginxEffResources | nindent 12 }}
@@ -375,6 +413,11 @@ spec:
     - port: {{ $.Values.nginx.ports.https }}
       targetPort: 7850
       name: statuspage-ssl
+    {{- if $.Values.nginx.ports.otlpGrpc }}
+    - port: {{ $.Values.nginx.ports.otlpGrpc }}
+      targetPort: 4317
+      name: otlp-grpc
+    {{- end }}
   selector:
       app: {{ printf "%s-%s" $.Release.Name "nginx"  }}
   type: {{ $gatewayService.type }}

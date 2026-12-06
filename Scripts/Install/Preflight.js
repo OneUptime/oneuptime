@@ -27,6 +27,12 @@ const {
   readSettingRegistry,
   settingValueFindings,
 } = require("./SettingValues");
+const { outboundProxyFindings } = require("./OutboundProxyPreflight");
+const { proxyProtocolFindings } = require("./ProxyProtocolCheck");
+const {
+  tlsSettingInConfigFindings,
+  trustedCaFileFindings,
+} = require("./TrustedCaCertificates");
 const {
   makePrivate,
   sharedFindingOf,
@@ -52,6 +58,8 @@ const {
   isUndecided,
   offerLowRamProfile,
 } = require("./LowRamProfile");
+const { imageRegistryFindings } = require("./ImageRegistry");
+const { postgresDataFindings } = require("./PostgresDataVersion");
 
 /*
  * WHY
@@ -85,6 +93,9 @@ const {
  *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
  *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
  *     config.env make it (Scripts/Install/ScaleTiers.js says why).
+ *   - PostgreSQL: the major version POSTGRES_VERSION runs is the one its
+ *     data was made by, or config.env is set to that one
+ *     (Scripts/Install/PostgresDataVersion.js says why).
  *   - The override files: Compose reads one, the one COMPOSE_FILE names or
  *     else the first it finds, and WithConfig.sh adds it to a COMPOSE_FILE
  *     that leaves it out (Scripts/Install/ComposeFiles.js says why). One it
@@ -173,6 +184,36 @@ const PUBLISHED_PORTS = [
     setting: "STATUS_PAGE_HTTPS_PORT",
     example: "8443",
     purpose: "OneUptime's ingress serves HTTPS on it",
+  },
+  /*
+   * OTLP over gRPC without TLS (#12977). Port 4317 is the OpenTelemetry
+   * default, so an OpenTelemetry Collector on this server most likely has
+   * it: closing OneUptime's is a fix too, where exporters send OTLP over
+   * HTTP.
+   */
+  {
+    service: "ingress",
+    target: 4317,
+    setting: "ONEUPTIME_OTLP_GRPC_PORT",
+    example: "14317",
+    purpose: "OneUptime's ingress takes OTLP over gRPC on it",
+    orElse:
+      "Or leave ONEUPTIME_OTLP_GRPC_PORT empty to close OneUptime's, if your exporters send OTLP over HTTP.",
+  },
+  /*
+   * This server's own requests while the ingress takes the PROXY protocol
+   * from a load balancer in front (#12980): on 127.0.0.1, while
+   * INGRESS_PROXY_PROTOCOL is set (docker-compose.base.yml), whatever it says.
+   */
+  {
+    service: "ingress",
+    target: 7848,
+    setting: null,
+    example: null,
+    purpose:
+      "OneUptime's ingress takes this server's own requests on it while INGRESS_PROXY_PROTOCOL is set",
+    orElse:
+      "Or, with no load balancer in front that sends the PROXY protocol, leave INGRESS_PROXY_PROTOCOL empty in config.env.",
   },
   {
     service: "postgres",
@@ -902,6 +943,13 @@ const PICKED_PORT_SETTINGS = [
     defaultPort: 443,
     what: "OneUptime's HTTPS",
   },
+  // Empty closes this one rather than take a default (#12977).
+  {
+    setting: "ONEUPTIME_OTLP_GRPC_PORT",
+    defaultPort: 4317,
+    what: "OneUptime's OTLP over gRPC",
+    orElse: ", or leave it empty to close it",
+  },
 ];
 
 /*
@@ -935,7 +983,7 @@ const pickedPortFindings = (settings) => {
       id: "port-left-to-docker",
       component: entry.setting,
       level: "stop",
-      message: `${entry.setting} in config.env is ${value}, which leaves the port to Docker: it would publish ${entry.what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ${entry.setting}=${address}${entry.defaultPort}.`,
+      message: `${entry.setting} in config.env is ${value}, which leaves the port to Docker: it would publish ${entry.what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ${entry.setting}=${address}${entry.defaultPort}${entry.orElse || ""}.`,
     });
   }
 
@@ -1500,9 +1548,10 @@ const portInUseMessage = (published, holders) => {
         ? "that container"
         : "those containers";
   const entry = published.entry;
+  const orElse = entry.orElse ? ` ${entry.orElse}` : "";
   const fix = entry.setting
-    ? `Stop ${that}, or set ${entry.setting} in config.env to a free port, such as ${entry.setting}=${entry.example}.`
-    : `Stop ${that}, then run npm start again.`;
+    ? `Stop ${that}, or set ${entry.setting} in config.env to a free port, such as ${entry.setting}=${entry.example}.${orElse}`
+    : `Stop ${that}, then run npm start again.${orElse}`;
 
   return `${where} is already in use by ${holder}, and ${entry.purpose}. ${fix}`;
 };
@@ -1952,6 +2001,17 @@ const run = async (options) => {
     );
   }
 
+  /*
+   * Behind an outbound proxy: the Docker daemon's own, for the pulls that
+   * follow, and config.env's, for the containers (OutboundProxyPreflight).
+   */
+  report(
+    outboundProxyFindings({
+      env: env,
+      settings: settings,
+      runCommand: dockerWorks ? runInCwd : null,
+    }),
+  );
   // An overlay setting that names no overlay, and an override file Compose would leave out (ComposeFiles.js).
   const composeFiles = composeFilesOf(composeEnv, isFileIn(cwd));
 
@@ -1974,12 +2034,48 @@ const run = async (options) => {
     if (composeConfig) {
       report(startFindings(composeEnv, composeConfig));
     }
+
+    /*
+     * The PostgreSQL about to run, against the major version of its data
+     * (#12893), with the files Compose is handed, as its other commands are.
+     */
+    report(
+      postgresDataFindings({
+        runCommand: runInCwd,
+        env: filesEnv,
+        config: composeConfig,
+        settings: settings,
+        fileSystem: fs,
+        configPath: path.join(cwd, CONFIG_FILE),
+      }),
+    );
   }
 
   if (settings.size > 0) {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
+    // The registry the images come from instead of Docker Hub (ImageRegistry.js).
+    report(imageRegistryFindings(settings));
     report(sslFindings(settings));
+    // The PROXY protocol from a load balancer in front (ProxyProtocolCheck.js, #12980).
+    report(proxyProtocolFindings(settings));
+    /*
+     * Your own certificate authorities: the file TRUSTED_CA_CERTIFICATES_FILE
+     * names, before Docker Compose mounts it, and the TLS settings in
+     * config.env that reach no container (TrustedCaCertificates.js, #12974).
+     */
+    report(
+      trustedCaFileFindings({ settings: settings, cwd: cwd })
+        .concat(tlsSettingInConfigFindings(settings))
+        .map((finding) => {
+          return {
+            level: finding.level,
+            message: finding.fix
+              ? `${finding.message} ${finding.fix}`
+              : finding.message,
+          };
+        }),
+    );
     // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
     report(
       settingNameFindings(settings, knownSettingNames(cwd, settings)).map(

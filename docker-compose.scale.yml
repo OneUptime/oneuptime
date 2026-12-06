@@ -132,13 +132,20 @@ services:
       # via sh -c in docker-compose.base.yml so it overrides the 2gb default.
       VALKEY_MAX_MEMORY: "${SCALE_VALKEY_MAX_MEMORY:-4gb}"
 
+  # Tells the app it runs with this overlay: OneUptime Health > Capacity >
+  # Plan reads the medium profile from it and the tiers config.env hands
+  # their work (#12915).
+  app:
+    environment:
+      ONEUPTIME_COMPOSE_SCALE_OVERLAY: "true"
+
   # Dedicated BullMQ worker tier (opt-in: --profile worker).
   # Runs the same oneuptime/app image with queue consumers enabled, no ingress
   # traffic, and schema migrations disabled (app applies migrations once).
   worker:
     profiles:
       - worker
-    image: oneuptime/app:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -182,7 +189,7 @@ services:
   critical-worker:
     profiles:
       - critical-worker
-    image: oneuptime/app:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -222,7 +229,7 @@ services:
   telemetry-writer:
     profiles:
       - telemetry-writer
-    image: oneuptime/app:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -262,7 +269,7 @@ services:
   pgbouncer:
     profiles:
       - pgbouncer
-    image: edoburu/pgbouncer:v1.26.1-p0
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}edoburu/pgbouncer:v1.26.1-p0
     restart: always
     stop_grace_period: 30s
     networks:

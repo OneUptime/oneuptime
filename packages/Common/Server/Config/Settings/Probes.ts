@@ -83,6 +83,82 @@ const ProbesSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+        comment: [
+          "What this probe listens for from your network devices: syslog (UDP and",
+          "TCP), NetFlow, IPFIX and sFlow (UDP), and SNMP traps (UDP). probe-1 uses",
+          "the server's own network, so these are the server's ports, open on every",
+          "address: let only your devices reach them. Empty keeps the probe's",
+          "default: on, on ports 5140, 2055, 4739, 6343 and 162. Set an _ENABLED to",
+          "false to turn that receiver off, or move it to a free port when another",
+          "program holds one; a flow port of 0 closes just that one. The probe may not",
+          "open a port below 1024, so for SNMP traps set a port above it, such as",
+          "1162, and send your devices' traps there. npm run doctor names the setting",
+          "when a port is taken.",
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "GLOBAL_PROBE_1_ONEUPTIME_URL",
       type: SettingType.String,
       readBy: [SettingReader.Probe],
@@ -272,6 +348,75 @@ const ProbesSettings: SettingGroupDefinition = {
           "a long health-OID list answered tooBig and the DEVICE was reported offline;",
           "lower this only for an agent with an unusually small maximum message size.",
         ],
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+        comment: [
+          "probe-2's receivers, as probe-1's above. It shares the server's network",
+          "with probe-1, so they are off until you set an _ENABLED to true; give that",
+          "receiver ports probe-1 does not use, or the two fight over them.",
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYSLOG_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_NETFLOW_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_IPFIX_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_SFLOW_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
       },
     },
     {

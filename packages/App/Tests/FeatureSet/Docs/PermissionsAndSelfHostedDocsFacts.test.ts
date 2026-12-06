@@ -2404,7 +2404,9 @@ describe("Architecture, against the compose file and the chart", () => {
   it("runs one app image for every role, and keeps pending push receipts in Valkey", () => {
     const compose: string = readSource("compose");
 
-    expect(compose).toContain("image: oneuptime/app:${APP_TAG}");
+    expect(compose).toContain(
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
+    );
     expect(page).toContain(
       "All of the app's roles are the same image: Docker Compose runs them in one `app` container",
     );

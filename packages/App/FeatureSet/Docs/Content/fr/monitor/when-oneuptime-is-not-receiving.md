@@ -54,6 +54,8 @@ env:
 
 OneUptime commence à tenir cet enregistrement quand vous passez à une version qui le contient ; le temps d'avant est jugé comme il l'a toujours été. Tant qu'aucun processus n'enregistre qu'il reçoit, le temps écoulé depuis le dernier enregistrement est traité comme une interruption pendant une heure au plus ; ensuite, le silence compte de nouveau, si bien qu'un enregistrement qui n'est plus écrit ne peut pas masquer longtemps une panne de vos ressources. Les enregistrements sont conservés 400 jours, et quand OneUptime ne peut pas les lire, il juge le silence comme s'il avait reçu sans interruption.
 
+OneUptime enregistre aussi la télémétrie qu'il a acceptée puis perdue, et pourquoi : ClickHouse l'a refusée jusqu'à ce que OneUptime abandonne, elle a attendu dans la file plus longtemps que OneUptime ne la garde, le Valkey de la file a perdu ce qu'il contenait, ou les règles de nettoyage de son projet n'ont pas pu être lues. Ce temps est laissé de côté comme le reste. Santé OneUptime, dans l'Admin Dashboard, affiche les deux enregistrements de la dernière semaine, chaque fois avec son début et sa fin, sa durée et sa raison. Sa liste de ce qui demande votre attention, `npm run doctor` et `diagnose.sh` nomment chacun pendant un jour après, et le paquet de support contient le dernier mois des deux.
+
 ## Étapes suivantes
 
 :::cards

@@ -1,11 +1,11 @@
 {{- $criticalWorkerEnabled := eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $criticalWorkerEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $criticalWorkerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "criticalWorker" "Configured" $.Values.criticalWorker.resources) | fromYaml }}
-{{- $criticalWorkerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.criticalWorker.extraVolumes) }}
-{{- $criticalWorkerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.criticalWorker.extraVolumeMounts) }}
+{{- $criticalWorkerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.criticalWorker.extraVolumes "Root" $) }}
+{{- $criticalWorkerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.criticalWorker.extraVolumeMounts "Root" $) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
-{{- $criticalWorkerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.criticalWorker.extraEnv) }}
+{{- $criticalWorkerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.criticalWorker.extraEnv "Root" $) }}
 {{- $criticalWorkerHpaActive := and (not $.Values.criticalWorker.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.criticalWorker.autoscaling)) "true") }}
 {{- $criticalWorkerKedaActive := and (not $.Values.criticalWorker.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "criticalWorker")) }}
 # OneUptime critical worker Deployment (#12914)
@@ -217,6 +217,7 @@ spec:
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.criticalWorker.nodeMaxHeapMb "Resources" $criticalWorkerEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.criticalWorker.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.criticalWorker.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $criticalWorkerExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $criticalWorkerExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $criticalWorkerExtraEnv }}
             {{- $criticalWorkerExtraEnv | nindent 12 }}
             {{- end }}

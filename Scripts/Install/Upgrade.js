@@ -25,7 +25,8 @@ const { durationOf } = require("./PreUpgradeBackup");
  *
  *   1. Before anything changes (Update.js, then beforeChanges here): the
  *      release that runs and the one it goes to, the major-version guard,
- *      room on the disk for the new images, OneUptime Health as npm run
+ *      room on the disk for the new images, the breaking changes between
+ *      them (#12885, at a terminal asked about), OneUptime Health as npm run
  *      doctor reads it - each finding to fix stops the upgrade, named,
  *      unless ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true (--accept-findings)
  *      accepts them - and how many schema migrations the new release has to
@@ -34,7 +35,8 @@ const { durationOf } = require("./PreUpgradeBackup");
  *      the app that runs, when its backups are set up; else npm run backup.
  *      ONEUPTIME_SKIP_BACKUP=true leaves it out.
  *   3. The checkout and config.env move to the new release (Update.js), and
- *      its images are pulled. The old release still runs.
+ *      its images are pulled - or, from a release bundle, were loaded by
+ *      Update.js (#12978). The old release still runs.
  *   4. npm start's checks, those before it starts anything, then the new
  *      release's migrations, applied by a one-off container of its app image
  *      (npm run migrate, as the Helm chart's migrate Job does) while the old
@@ -404,9 +406,20 @@ const run = async (options) => {
   const from = state.from || "the release that runs";
   const to = state.to || "the new release";
 
-  log(`3. Pulling ${to}'s images, while ${from} still runs:`);
+  /*
+   * From a release bundle (ONEUPTIME_UPDATE_BUNDLE, #12978), Update.js loaded
+   * its images into Docker before the checkout moved: nothing is pulled, as
+   * npm run update pulls nothing then.
+   */
+  const fromBundle = String(env.ONEUPTIME_UPDATE_BUNDLE || "") !== "";
 
-  if (!succeeded(runCommand("sh", PULL_COMMAND, inFolder))) {
+  log(
+    fromBundle
+      ? `3. ${to}'s images came in the release bundle: nothing to pull.`
+      : `3. Pulling ${to}'s images, while ${from} still runs:`,
+  );
+
+  if (!fromBundle && !succeeded(runCommand("sh", PULL_COMMAND, inFolder))) {
     log(
       stop(
         `${to}'s images could not be pulled, so OneUptime ${from} still runs as it was; this checkout and config.env are ${to}'s now. Once Docker can pull them (it says why above), run npm run upgrade again.`,

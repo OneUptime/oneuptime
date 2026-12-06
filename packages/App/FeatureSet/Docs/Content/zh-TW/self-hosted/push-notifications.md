@@ -242,7 +242,7 @@ Expo 接受了推播，並不表示推播已到達裝置：Apple 或 Google 仍�
 - `DeviceNotRegistered`：行動應用程式已從裝置上移除，或其推播權杖已失效。請參閱下一節。
 - `MessageRateExceeded`：短時間內向裝置傳送了太多通知。之後送往它的推播會照常傳送。
 - `MessageTooBig`：通知超出了推播服務接受的大小。OneUptime 會縮短通知以符合大小，所以這種情況不應發生；如果發生了，請告訴我們。
-- `InvalidCredentials` 或 `MismatchSenderId`：傳送該推播的 Expo 專案的推播憑證無效。使用 `EXPO_ACCESS_TOKEN` 時，請檢查你的 Expo 專案的推播憑證；使用預設中繼時，請聯絡 OneUptime 支援。
+- `InvalidCredentials` 或 `MismatchSenderId`：傳送該推播的 Expo 專案的推播憑證無效。使用 `EXPO_ACCESS_TOKEN` 時，請檢查你的 Expo 專案的推播憑證；使用預設中繼時，請聯絡 OneUptime 支援。此後傳往該類手機的每則推播都會失敗，因此 Admin Dashboard 也會顯示推播失敗。
 
 當 Expo 當場拒絕推播時，推播記錄會立即給出原因。透過推播中繼也一樣：中繼會傳回 Expo 的錯誤代碼，而不是以伺服器錯誤回應。
 
@@ -258,7 +258,7 @@ Expo 接受了推播，並不表示推播已到達裝置：Apple 或 Google 仍�
 
 ### Admin Dashboard 顯示推播失敗
 
-當伺服器本身的推播通知不再送出時，Admin Dashboard 會顯示推播失敗：推播中繼、Expo Push 或 Web Push 拒絕了它們，或者無法連線。它會顯示從何時開始，以及得到了什麼回覆。只有一部裝置拒絕的推播，例如傳往已解除安裝之應用程式的推播，不計在內。一旦推播再次送出，推播就顯示為正常。傳送一則測試推播來確認。
+當伺服器本身的推播通知不再送出時，Admin Dashboard 會顯示推播失敗：推播中繼、Expo Push 或 Web Push 拒絕了它們，或者無法連線。當送達回條顯示 Apple 或 Google 拒絕了推播憑證時，即使 Expo 仍持續接受這些推播，它也會這樣顯示。它會顯示從何時開始，以及得到了什麼回覆或該怎麼做。只有一部裝置拒絕的推播，例如傳往已解除安裝之應用程式的推播，不計在內。一旦推播再次送出，推播就顯示為正常；若是憑證遭拒，則要等到送達回條顯示傳往該類手機（iPhone 或 Android）的推播已送達，大約在傳送後 15 分鐘。傳送一則測試推播來確認。
 
 ## 後續步驟
 

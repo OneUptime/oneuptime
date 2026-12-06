@@ -1452,6 +1452,120 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public resendFromName?: string = undefined;
 
+  /*
+   * WHAT THE MAIL SERVICE'S EVENTS ARE SIGNED WITH (#12950): bounces, spam
+   * complaints and deliveries, posted to /notification/email/events/<mail
+   * service> (EmailEvents). An event that is not signed with what is saved
+   * here is refused, and a mail service with nothing saved has its events
+   * refused. Each secret is encrypted at rest; SendGrid's verification key
+   * is a public key, and an SNS topic's ARN names a topic.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    title: "SendGrid Event Webhook Verification Key",
+    description:
+      "The public key SendGrid signs its Event Webhook's events with, from its Mail Settings.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public sendgridEventWebhookVerificationKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Mailgun Webhook Signing Key",
+    description:
+      "The HTTP webhook signing key Mailgun signs its events with. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public mailgunWebhookSigningKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Postmark Webhook Username",
+    description:
+      "The username of the basic auth Postmark sends with its webhooks' events.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public postmarkWebhookUsername?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Postmark Webhook Password",
+    description:
+      "The password of the basic auth Postmark sends with its webhooks' events. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public postmarkWebhookPassword?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Resend Webhook Signing Secret",
+    description:
+      'The signing secret of the Resend webhook, starting with "whsec_". Encrypted at rest.',
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public resendWebhookSigningSecret?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    title: "Amazon SNS Topic ARNs",
+    description:
+      "The Amazon SNS topics Amazon SES sends bounces, complaints and deliveries to, one a line.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public amazonSesEventTopicArns?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -2088,6 +2202,58 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public latestReleaseCheckedAt?: Date = undefined;
+
+  /*
+   * The release channel latestReleaseVersion is the newest release of
+   * (#12895, Types/UpdateCheck/ReleaseChannel.ts): "stable" on an
+   * installation that follows the stable channel (UPDATE_CHANNEL), else
+   * "release". A version read for the other channel - the channel changed
+   * since - is no answer, and the check reads it again. Null, as for a
+   * version read before there were channels, is the release channel.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Latest Release Channel",
+    description:
+      "The release channel the latest release version is the newest release of: release or stable. Null for the release channel.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public latestReleaseChannel?: string = undefined;
+
+  /*
+   * The releases above the version this installation ran when the update
+   * check last read them, with the breaking changes each one's notes list
+   * (#12885, Types/UpdateCheck/NewerReleases.ts): a cache, like the
+   * latestRelease* columns, written only by the worker
+   * (GlobalConfigService.ROOT_ONLY_UPDATE_CHECK_COLUMNS). What lies between
+   * the version that runs and the latest is worked out when it is read, so
+   * an upgrade shortens the list at once.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Newer Releases",
+    description:
+      "The OneUptime releases newer than the version this installation ran at the last update check, as GitHub listed them: each one's version, when it came out and the breaking changes its release notes list.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public newerReleases?: JSONObject = undefined;
 
   /*
    * The newest version whose migrations completed here (#12864), written by
@@ -3392,6 +3558,34 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public backupScriptLastRun?: JSONObject = undefined;
+
+  /*
+   * What the scheduled doctor last reported (Types/InstallationHealth/
+   * HostChecks, issue #12820): the last report of `npm run doctor` on the
+   * Docker Compose server ("host") and of the Helm chart's doctor CronJob
+   * ("cluster"), each with when it came - the findings' ids, levels,
+   * words and fixes, never a log line. Null until a doctor first reports.
+   * Written by OneUptime only (isRoot), from POST
+   * /api/admin/health/host-checks, which takes the server's cluster key:
+   * GlobalConfigService refuses a write through the CRUD API, so no session
+   * can clear what the host or the cluster said.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Host Checks",
+    description:
+      "The last report of the scheduled doctor from the host and from the cluster: what each found, and when it reported.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public hostChecks?: JSONObject = undefined;
 
   /*
    * Whether OneUptime asks people how things went (issue #6832): the
