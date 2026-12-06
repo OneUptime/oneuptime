@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-Los op wat het log noemt en voer daarna de migraties opnieuw uit, zoals [De migraties opnieuw uitvoeren](/docs/installation/upgrading#run-the-migrations-again) laat zien.
+Los op wat het log noemt en voer daarna de migraties opnieuw uit, zoals [De migraties opnieuw uitvoeren](/docs/installation/upgrading#de-migraties-opnieuw-uitvoeren) laat zien.
 
 ### Het adres opent niet, of het certificaat wordt niet vertrouwd
 
