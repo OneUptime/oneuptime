@@ -108,7 +108,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-最后一行会输出该次恢复的 ID 和 `RESTORED`。`oneuptime` 是 `config.env` 中的 `CLICKHOUSE_DATABASE`：如果你改过它，请换成你的值。ClickHouse 要在 PostgreSQL 之前恢复，因为 PostgreSQL 的恢复结束时会启动 OneUptime。
+最后一行会输出该次恢复的 ID 和 `RESTORED`。`oneuptime` 是 `config.env` 中的 `CLICKHOUSE_DATABASE`：如果你改过它，请换成你的值。ClickHouse 要在 PostgreSQL 之前恢复，因为 PostgreSQL 恢复后，OneUptime 就会通过下面的 `npm start` 启动。
 
 ### 在新服务器上恢复 PostgreSQL
 
