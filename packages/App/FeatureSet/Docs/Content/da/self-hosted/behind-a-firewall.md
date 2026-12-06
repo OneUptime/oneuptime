@@ -21,6 +21,7 @@ Afsendelse kræver aldrig indgående adgang: OneUptime forbinder selv ud til din
 | Nogen forbinder sin Telegram-konto | Telegram | Ja, eller hent beskederne fra Telegram med polling, og tillad intet |
 | Nogen klikker på en knap i en besked i Slack eller Microsoft Teams | Slack eller Microsoft | Nej: Ingen af dem offentliggør faste adresser |
 | WhatsApp melder, at en besked er leveret eller læst | Meta | Nej: Meta offentliggør ingen faste adresser |
+| Serverens mailtjeneste melder, at en e-mail blev afvist, markeret som spam eller leveret | Amazon SNS, SendGrid, Mailgun, Postmark eller Resend | Kun hvor mailtjenesten offentliggør de adresser, den sender fra |
 
 En selvhostet server taler direkte med disse udbydere, aldrig gennem OneUptimes egne servere, så der findes ingen liste over OneUptime-adresser, du skal tillade.
 
