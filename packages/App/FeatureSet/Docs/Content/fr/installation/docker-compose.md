@@ -82,22 +82,22 @@ Il vous faut aussi :
 - **Docker** avec le plugin **Docker Compose v2** (la commande `docker compose`).
 - **Git**, pour récupérer OneUptime.
 - **Node.js et npm**, qui exécutent les scripts `npm start` et `npm run update` qui enveloppent Docker Compose.
-- **Ports 80, 443 and 4317** free on the server. The table below lists every port OneUptime uses on the host.
+- **Ports 80, 443 et 4317** libres sur le serveur. Le tableau ci-dessous liste chaque port que OneUptime utilise sur l'hôte.
 
 | Port de l'hôte | Utilisé par | Paramètre | À quoi il sert |
 | --- | --- | --- | --- |
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | Le tableau de bord, l'API, l'ingestion de télémétrie et la validation Let's Encrypt. |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | HTTPS pour votre instance quand OneUptime gère le certificat, et pour les pages de statut et tableaux de bord sur des domaines personnalisés. |
-| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC without TLS, from OpenTelemetry exporters and from your own proxy. Leave the setting empty to close it. See [Send OTLP over gRPC](#send-otlp-over-grpc). |
+| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | L'OTLP sur gRPC sans TLS, depuis les exportateurs OpenTelemetry et depuis votre propre proxy. Laissez le paramètre vide pour le fermer. Voir [Envoyer l'OTLP sur gRPC](#envoyer-lotlp-sur-grpc). |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | Permet à `npm run backup` et à `restore.sh` de joindre PostgreSQL depuis le serveur lui-même. Il n'est publié que sur `127.0.0.1`. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | Le serveur propre à la sonde. Rien hors du serveur n'en a besoin. |
-| 5140, UDP and TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog from your network devices. See [Network Events](/docs/monitor/network-events). |
-| 2055, 4739 and 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX and sFlow from your network devices. See [Network Traffic](/docs/monitor/network-traffic). |
-| 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP traps. The probe has no privilege for a port below 1024, so on most servers it cannot open this one: set a port above 1024, such as `1162`, and send your devices' traps there. See [Network Device Monitor](/docs/monitor/network-device-monitor). |
+| 5140, UDP et TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Le syslog de vos équipements réseau. Voir [Événements réseau](/docs/monitor/network-events). |
+| 2055, 4739 et 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | Le NetFlow, l'IPFIX et le sFlow de vos équipements réseau. Voir [Trafic réseau](/docs/monitor/network-traffic). |
+| 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | Les traps SNMP. La sonde n'a pas le privilège d'ouvrir un port inférieur à 1024 : sur la plupart des serveurs, elle ne peut donc pas ouvrir celui-ci. Définissez un port supérieur à 1024, comme `1162`, et envoyez-y les traps de vos équipements. Voir [Surveillance des équipements réseau](/docs/monitor/network-device-monitor). |
 
-`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM override, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
+`probe-1` utilise le réseau de l'hôte : la sonde écoute donc le syslog, les enregistrements de flux et les traps SNMP sur chaque adresse du serveur. Ne laissez que vos équipements réseau joindre ces ports à travers votre pare-feu. Pour fermer un récepteur, mettez son paramètre à `false` dans `config.env` et exécutez `npm start` : `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (les trois ports de flux) ou `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. Un port de flux mis à `0` ferme ce seul port. La surcharge faible RAM, `docker-compose.low-ram.yml`, garde le récepteur syslog et le collecteur de flux désactivés.
 
-These ports do not have to be free. When another program holds one, that receiver stays off and the rest of OneUptime runs. The probe's log says which port it could not open, and `npm run doctor` names the setting that moves it.
+Ces ports n'ont pas besoin d'être libres. Quand un autre programme en occupe un, ce récepteur reste désactivé et le reste de OneUptime tourne. Le journal de la sonde indique quel port elle n'a pas pu ouvrir, et `npm run doctor` nomme le paramètre qui le déplace.
 
 Il existe aussi une [vidéo pas à pas](https://youtu.be/j1SWmMW2oL4) de l'installation.
 
@@ -139,8 +139,8 @@ Le démarrage rapide exécute OneUptime à partir d'un seul fichier, pour l'essa
 - `npm run doctor`, et les vérifications que `npm start` fait avant et après le démarrage de OneUptime : le démarrage rapide a son propre doctor, ci-dessous.
 - Des limites de mémoire adaptées au serveur : avec moins de 16 Go de mémoire, définissez-les vous-même dans `.env`, comme le montre l'en-tête du fichier.
 - Les overlays low-RAM et scale, le ClamAV fourni et le fichier append-only de Valkey (`VALKEY_APPEND_ONLY`).
-- OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
-- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no file of them.
+- L'OTLP sur gRPC sur le port 4317, que l'installation complète ouvre : le démarrage rapide ne l'ouvre que si `.env` définit `ONEUPTIME_OTLP_GRPC_PORT`, comme l'indique l'en-tête du fichier.
+- Une autorité de certification à vous (`TRUSTED_CA_CERTIFICATES_FILE`) : le démarrage rapide ne monte aucun fichier de ce type.
 
 Si vous disposez déjà de Docker avec le plugin Compose v2 et souhaitez démarrer OneUptime sans cloner le dépôt ni installer Node.js sur l'hôte, téléchargez le fichier autonome `compose.quickstart.yml`, avec à côté le profil seccomp de la sonde, et démarrez-le dans ce dossier :
 
@@ -195,7 +195,7 @@ cp config.example.env config.env
 
 `config.example.env` liste les paramètres que la plupart des installations changent. Tout autre paramètre que lit le serveur de OneUptime fonctionne aussi dans `config.env`, comme `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` pour la limite de fréquence des connexions : `npm start` le transmet à OneUptime, et un paramètre que vous ne définissez pas garde sa valeur par défaut.
 
-The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
+La [Référence des paramètres](/docs/self-hosted/settings-reference) liste chaque paramètre, avec sa valeur par défaut et la valeur du chart Helm qui le définit.
 
 `npm start` avertit quand un nom de `config.env` n'est lu par aucune partie de OneUptime, et nomme le paramètre que vous vouliez probablement dire :
 
@@ -330,7 +330,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-The last line keeps OTLP over gRPC on the loopback address too. [Through your own proxy](#through-your-own-proxy) passes it on from your proxy.
+La dernière ligne garde aussi l'OTLP sur gRPC sur l'adresse de bouclage. [Via votre propre proxy](#via-votre-propre-proxy) le transmet depuis votre proxy.
 
 La sonde utilise le réseau de l'hôte et joint OneUptime via `http://localhost`. `npm start` la déplace sur le nouveau port de l'ingress, `http://localhost:8080`, et l'indique.
 
@@ -421,11 +421,11 @@ Ouvrez `https://oneuptime.example.com`. Vous devriez voir la page de connexion d
 :::
 
 > [!NOTE]
-> OTLP over HTTP (`/otlp`) reaches OneUptime through your proxy as it is. For OTLP over gRPC, have your proxy pass it on to port 4317: see [Through your own proxy](#through-your-own-proxy).
+> L'OTLP sur HTTP (`/otlp`) atteint OneUptime à travers votre proxy tel quel. Pour l'OTLP sur gRPC, faites-le transmettre par votre proxy au port 4317 : voir [Via votre propre proxy](#via-votre-propre-proxy).
 
-## Send OTLP over gRPC
+## Envoyer l'OTLP sur gRPC
 
-The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default, where `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` publishes it. Point an exporter at `oneuptime.example.com:4317` with TLS off, and send your ingestion key in the `x-oneuptime-token` header. In an OpenTelemetry Collector:
+L'ingress accepte l'OTLP sur gRPC sans TLS sur le port 4317 du serveur, celui par défaut d'OpenTelemetry, là où `ONEUPTIME_OTLP_GRPC_PORT` dans `config.env` le publie. Faites pointer un exportateur vers `oneuptime.example.com:4317` avec TLS désactivé, et envoyez votre clé d'ingestion dans l'en-tête `x-oneuptime-token`. Dans un OpenTelemetry Collector :
 
 ```yaml title="otel-collector-config.yaml"
 exporters:
@@ -437,17 +437,17 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime gets its own certificate (`PROVISION_SSL=true`), or through your own proxy.
+Sans TLS, n'importe qui sur le réseau entre l'exportateur et OneUptime peut lire la clé d'ingestion et la télémétrie : utilisez donc le port 4317 sur un réseau de confiance. Par Internet, envoyez le gRPC sur TLS : vers le port 443 quand OneUptime obtient son propre certificat (`PROVISION_SSL=true`), ou via votre propre proxy.
 
-### Through your own proxy
+### Via votre propre proxy
 
-Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS. With the proxy on this server, publish the port on the loopback address only, as [Use your own reverse proxy](#use-your-own-reverse-proxy) does:
+Votre proxy termine TLS et transmet le gRPC au port 4317 en HTTP/2 sans TLS. Avec le proxy sur ce serveur, ne publiez le port que sur l'adresse de bouclage, comme le fait [Utiliser votre propre reverse proxy](#utiliser-votre-propre-reverse-proxy) :
 
 ```ini title="config.env"
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-Then have the proxy send the OTLP gRPC services there, next to what it sends to OneUptime already:
+Faites ensuite envoyer par le proxy les services gRPC d'OTLP à cet endroit, à côté de ce qu'il envoie déjà à OneUptime :
 
 :::tabs
 @tab Caddy
@@ -476,7 +476,7 @@ server {
     }
 }
 ```
-Add the `location` and `http2 on;` to the server you already have, and keep its certificate and `proxy_set_header` lines. Nginx before 1.25.1 takes `listen 443 ssl http2;` instead of `http2 on;`.
+Ajoutez la `location` et `http2 on;` au serveur que vous avez déjà, et gardez ses lignes de certificat et `proxy_set_header`. Nginx avant la 1.25.1 prend `listen 443 ssl http2;` au lieu de `http2 on;`.
 @tab Traefik
 ```yaml title="traefik-dynamic.yaml"
 http:
@@ -493,29 +493,29 @@ http:
 ```
 :::
 
-Exporters then send to `oneuptime.example.com:443` over TLS, without `insecure: true`. With the proxy on another machine, point it at port 4317 of this server rather than `127.0.0.1:4317`, and let only the proxy reach that port.
+Les exportateurs envoient alors à `oneuptime.example.com:443` sur TLS, sans `insecure: true`. Avec le proxy sur une autre machine, faites-le pointer vers le port 4317 de ce serveur plutôt que vers `127.0.0.1:4317`, et ne laissez que le proxy joindre ce port.
 
-### Close the port
+### Fermer le port
 
-Leave the setting empty in `config.env`, and run `npm start`:
+Laissez le paramètre vide dans `config.env`, et exécutez `npm start` :
 
 ```ini title="config.env"
 ONEUPTIME_OTLP_GRPC_PORT=
 ```
 
-OTLP over HTTP keeps working on `ONEUPTIME_HTTP_PORT`. A `config.env` from before this setting has no line for it, so the port stays closed until `npm run update` adds the line. `NGINX_HTTP2=off` turns gRPC off on this port too.
+L'OTLP sur HTTP continue de fonctionner sur `ONEUPTIME_HTTP_PORT`. Un `config.env` antérieur à ce paramètre n'a pas de ligne pour lui : le port reste donc fermé jusqu'à ce que `npm run update` ajoute la ligne. `NGINX_HTTP2=off` désactive aussi le gRPC sur ce port.
 
-`npm run doctor` sends the port a call with no key, as an exporter would, and says whether OneUptime answers it.
+`npm run doctor` envoie au port un appel sans clé, comme le ferait un exportateur, et indique si OneUptime y répond.
 
 ## Adresses des visiteurs
 
-OneUptime counts each visitor by the address they connect from: the sign-in limits, the other limits per address, and the IP allowlists of status pages and dashboards all read it. Three setups need a setting for that address to be the visitor's own:
+OneUptime compte chaque visiteur selon l'adresse depuis laquelle il se connecte : les limites de connexion, les autres limites par adresse et les listes d'IP autorisées des pages de statut et des tableaux de bord la lisent toutes. Trois configurations ont besoin d'un réglage pour que cette adresse soit bien celle du visiteur :
 
 | Configuration | Réglage |
 | --- | --- |
 | Des personnes joignent OneUptime en IPv6, par exemple via un enregistrement `AAAA` | IPv6 sur le réseau de OneUptime, dans `docker-compose.override.yml` |
 | Votre propre reverse proxy est placé devant OneUptime | `TRUSTED_PROXY_HOPS=2`, avec l'ingress publié sur `127.0.0.1` (voir [Utiliser votre propre reverse proxy](#utiliser-votre-propre-reverse-proxy)) |
-| A load balancer that ends each connection itself is in front: DigitalOcean's, Hetzner's, a Linode NodeBalancer, an AWS Classic Load Balancer, HAProxy | `INGRESS_PROXY_PROTOCOL=true`, with the load balancer's addresses (see [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)) |
+| Un équilibreur de charge qui termine lui-même chaque connexion est placé devant : celui de DigitalOcean, celui de Hetzner, un Linode NodeBalancer, un AWS Classic Load Balancer, HAProxy | `INGRESS_PROXY_PROTOCOL=true`, avec les adresses de l'équilibreur de charge (voir [Derrière un équilibreur de charge qui envoie le protocole PROXY](#derrière-un-équilibreur-de-charge-qui-envoie-le-protocole-proxy)) |
 
 Sans IPv6 sur le réseau de OneUptime, Docker transmet chaque visiteur qui arrive en IPv6 à OneUptime depuis une adresse à lui, et OneUptime les compte tous comme un seul visiteur : les échecs de connexion d'une personne peuvent bloquer les autres. Activer IPv6 demande Docker Engine 27 ou plus récent (`docker version` affiche la vôtre).
 
@@ -548,43 +548,43 @@ docker network ls --quiet --filter name=_oneuptime | xargs docker network inspec
 La commande affiche `"EnableIPv6": true,`.
 :::
 
-### Behind a load balancer that sends the PROXY protocol
+### Derrière un équilibreur de charge qui envoie le protocole PROXY
 
-A load balancer that ends each connection itself passes every visitor on to OneUptime from its own address, so OneUptime counts all of them as one visitor. Most such load balancers can send the PROXY protocol, which names the visitor at the start of each connection: in DigitalOcean's and Hetzner's load balancer settings it is a switch called **Proxy Protocol**, and on a Linode NodeBalancer the **Proxy Protocol** of each port's configuration.
+Un équilibreur de charge qui termine lui-même chaque connexion transmet chaque visiteur à OneUptime depuis sa propre adresse : OneUptime les compte donc tous comme un seul visiteur. La plupart de ces équilibreurs de charge peuvent envoyer le protocole PROXY, qui nomme le visiteur au début de chaque connexion : dans les paramètres des équilibreurs de charge de DigitalOcean et de Hetzner, c'est un interrupteur appelé **Proxy Protocol**, et sur un Linode NodeBalancer, le **Proxy Protocol** de la configuration de chaque port.
 
-Turn it on at the load balancer and in `config.env` at the same time. With it on, the ingress takes only connections that open with the PROXY protocol where `ONEUPTIME_HTTP_PORT`, `STATUS_PAGE_HTTPS_PORT` and `ONEUPTIME_OTLP_GRPC_PORT` publish it, and drops any other:
+Activez-le sur l'équilibreur de charge et dans `config.env` en même temps. Une fois activé, l'ingress n'accepte que les connexions qui commencent par le protocole PROXY là où `ONEUPTIME_HTTP_PORT`, `STATUS_PAGE_HTTPS_PORT` et `ONEUPTIME_OTLP_GRPC_PORT` le publient, et rejette toutes les autres :
 
 ```ini title="config.env"
 INGRESS_PROXY_PROTOCOL=true
 INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8
 ```
 
-`INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` are the addresses the load balancer connects to this server from, separated by commas: the range of its private network, or its own addresses. OneUptime takes the visitor's address from the PROXY protocol only on connections from them, and a connection from anywhere else keeps its own. Then run `npm start`, which stops if the switch is on without an address.
+`INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` sont les adresses depuis lesquelles l'équilibreur de charge se connecte à ce serveur, séparées par des virgules : la plage de son réseau privé, ou ses propres adresses. OneUptime ne prend l'adresse du visiteur dans le protocole PROXY que sur les connexions qui en viennent, et une connexion venue d'ailleurs garde sa propre adresse. Exécutez ensuite `npm start`, qui s'arrête si l'interrupteur est activé sans adresse.
 
-Let nothing but the load balancer reach those ports, with your cloud provider's firewall: whoever reaches them from an address you trust can name any address as theirs.
+Ne laissez rien d'autre que l'équilibreur de charge joindre ces ports, avec le pare-feu de votre fournisseur cloud : quiconque les joint depuis une adresse de confiance peut se faire passer pour n'importe quelle adresse.
 
-This server's own requests, from the bundled probes, the check that ends `npm start` and `npm run doctor`, go to `127.0.0.1:7848`, where the ingress takes them without the PROXY protocol while it is on; `npm start` points the probes there, and says so. Keep `TRUSTED_PROXY_HOPS` as it is: a load balancer that sends the PROXY protocol adds no `X-Forwarded-For`.
+Les requêtes propres à ce serveur, celles des sondes intégrées, de la vérification qui termine `npm start` et de `npm run doctor`, vont vers `127.0.0.1:7848`, où l'ingress les accepte sans le protocole PROXY tant qu'il est activé ; `npm start` y fait pointer les sondes, et l'indique. Gardez `TRUSTED_PROXY_HOPS` tel quel : un équilibreur de charge qui envoie le protocole PROXY n'ajoute aucun `X-Forwarded-For`.
 
-The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) takes both settings in its `.env`. Its probe reaches the ingress by its name on the quickstart's own network, so point it at the port that takes requests without the PROXY protocol there too, with `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` in the same `.env`: otherwise it shows Disconnected and runs no monitor.
+Le [démarrage rapide autonome](#démarrage-rapide-autonome-sans-clonage-sans-nodejs) prend les deux paramètres dans son `.env`. Sa sonde joint l'ingress par son nom sur le réseau propre au démarrage rapide : faites-la donc pointer là aussi vers le port qui accepte les requêtes sans le protocole PROXY, avec `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` dans le même `.env`. Sinon, elle s'affiche avec le statut Déconnecté et n'exécute aucun moniteur.
 
-To turn it off, empty `INGRESS_PROXY_PROTOCOL` in `config.env`, turn it off at the load balancer, and run `npm start`.
+Pour le désactiver, videz `INGRESS_PROXY_PROTOCOL` dans `config.env`, désactivez-le sur l'équilibreur de charge, et exécutez `npm start`.
 
 Quand plusieurs personnes se connectent depuis une même adresse de réseau privé, la page **Santé OneUptime** de l'Admin Dashboard le signale, avec le réglage qui change cela.
 
-## Behind an outbound proxy
+## Derrière un proxy sortant
 
-When this server reaches the internet only through a proxy, three parts of OneUptime need it. Each takes it from a place of its own:
+Quand ce serveur n'atteint Internet qu'à travers un proxy, trois parties de OneUptime en ont besoin. Chacune le prend à un endroit qui lui est propre :
 
-| What reaches the internet | Where its proxy is set |
+| Ce qui atteint Internet | Où son proxy est défini |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
-| The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
-| Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
+| L'application et le Runner global de OneUptime, et le worker, le worker critique et le telemetry writer de la surcharge montée en charge : les fournisseurs d'e-mail et de SMS, Slack, Microsoft Teams, les webhooks, les fournisseurs d'IA et Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` et `NO_PROXY` dans `config.env` |
+| La sonde, pour les sites qu'elle surveille | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` et `GLOBAL_PROBE_1_NO_PROXY` dans `config.env` |
+| Docker, quand il tire les images de OneUptime | Le propre proxy du démon Docker |
 
-Before it pulls anything, `npm start` warns when a proxy is set but the Docker daemon has none, and when your shell has a proxy that `config.env` does not name.
+Avant de tirer quoi que ce soit, `npm start` avertit quand un proxy est défini mais que le démon Docker n'en a aucun, et quand votre shell a un proxy que `config.env` ne nomme pas.
 
 :::steps
-### Set the proxy in config.env
+### Définir le proxy dans config.env
 
 ```bash title="config.env"
 HTTPS_PROXY=http://proxy.corp.example:3128
@@ -592,19 +592,19 @@ HTTP_PROXY=http://proxy.corp.example:3128
 NO_PROXY=.corp.example,10.0.0.0/8
 ```
 
-A user name and password go in the URL, percent-encoded: `http://user:p%40ss@proxy.corp.example:3128` for the password `p@ss`. Name the proxy by an address the containers reach. Inside a container, `127.0.0.1` and `localhost` are the container itself, not this server.
+Un nom d'utilisateur et un mot de passe vont dans l'URL, encodés en pourcentage : `http://user:p%40ss@proxy.corp.example:3128` pour le mot de passe `p@ss`. Nommez le proxy par une adresse que les conteneurs joignent. Dans un conteneur, `127.0.0.1` et `localhost` désignent le conteneur lui-même, pas ce serveur.
 
-OneUptime's own services are always reached directly. `NO_PROXY` names the other hosts to reach directly, separated by commas: a name, a suffix such as `.corp.example`, or a range such as `10.0.0.0/8`. A `config.env` from before these lines does not have them: `npm run update` adds them.
+Les services propres à OneUptime sont toujours joints directement. `NO_PROXY` nomme les autres hôtes à joindre directement, séparés par des virgules : un nom, un suffixe comme `.corp.example`, ou une plage comme `10.0.0.0/8`. Un `config.env` antérieur à ces lignes ne les contient pas : `npm run update` les ajoute.
 
-### Give the Docker daemon the proxy
+### Donner le proxy au démon Docker
 
-On Linux, open a drop-in for Docker's service:
+Sous Linux, ouvrez un fichier drop-in pour le service de Docker :
 
 ```bash
 sudo systemctl edit docker
 ```
 
-Add these lines and save:
+Ajoutez ces lignes et enregistrez :
 
 ```ini
 [Service]
@@ -613,72 +613,72 @@ Environment="HTTP_PROXY=http://proxy.corp.example:3128"
 Environment="NO_PROXY=localhost,127.0.0.1"
 ```
 
-Restart Docker. OneUptime's containers stop while it restarts:
+Redémarrez Docker. Les conteneurs de OneUptime s'arrêtent pendant son redémarrage :
 
 ```bash
 sudo systemctl restart docker
 ```
 
-`docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
+`docker info` affiche maintenant le proxy comme `HTTP Proxy` et `HTTPS Proxy`. Sur Docker Desktop, définissez-le plutôt dans les propres paramètres de Docker Desktop, sous Resources, puis Proxies.
 
-### Start OneUptime with the proxy
+### Démarrer OneUptime avec le proxy
 
 ```bash
 npm start
 ```
 
-The containers are created again with the proxy. `docker compose restart` does not read `config.env` again.
+Les conteneurs sont recréés avec le proxy. `docker compose restart` ne relit pas `config.env`.
 :::
 
-To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#behind-an-outbound-proxy) for which connections use the proxy.
+Pour voir ce qu'utilise le serveur, ouvrez le paquet de support dans l'Admin Dashboard. Son `outboundProxy` nomme le proxy par son hôte et son port, jamais par son nom d'utilisateur ou son mot de passe, et liste les hôtes joints directement quoi que dise `NO_PROXY`. Voir [Accès au réseau privé](/docs/self-hosted/private-network-access#derrière-un-proxy-sortant) pour savoir quelles connexions utilisent le proxy.
 
-## Trust your own certificate authority
+## Faire confiance à votre propre autorité de certification
 
-OneUptime trusts the public certificate authorities. A server whose certificate your own certificate authority signed is refused until OneUptime trusts that authority too: an SMTP relay, an SSO provider, a webhook, a site you monitor, or a proxy that inspects TLS. One setting makes every part of OneUptime trust it.
+OneUptime fait confiance aux autorités de certification publiques. Un serveur dont le certificat a été signé par votre propre autorité de certification est refusé tant que OneUptime ne fait pas aussi confiance à cette autorité : un relais SMTP, un fournisseur SSO, un webhook, un site que vous surveillez, ou un proxy qui inspecte le TLS. Un seul paramètre fait que chaque partie de OneUptime lui fait confiance.
 
 :::steps
-### Put the certificates on the server
+### Mettre les certificats sur le serveur
 
-Copy the certificate of your certificate authority into the `certs` folder of the OneUptime folder, and let every user of the server read it:
+Copiez le certificat de votre autorité de certification dans le dossier `certs` du dossier de OneUptime, et rendez-le lisible par tous les utilisateurs du serveur :
 
 ```bash
 cp /path/to/corp-root-ca.pem certs/ca-certificates.pem
 chmod 644 certs/ca-certificates.pem
 ```
 
-The file is in PEM form: it starts with `-----BEGIN CERTIFICATE-----`. To trust several authorities, put their certificates one after another in the file. A certificate in DER form converts with `openssl x509 -inform der -in ca.crt -out ca.pem`. Git leaves your files in the `certs` folder alone.
+Le fichier est au format PEM : il commence par `-----BEGIN CERTIFICATE-----`. Pour faire confiance à plusieurs autorités, mettez leurs certificats les uns après les autres dans le fichier. Un certificat au format DER se convertit avec `openssl x509 -inform der -in ca.crt -out ca.pem`. Git ne touche pas à vos fichiers du dossier `certs`.
 
-### Name the file in config.env
+### Nommer le fichier dans config.env
 
 ```bash title="config.env"
 TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 ```
 
-A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
+Un chemin qui ne commence pas par `/` est lu depuis le dossier de OneUptime. Un `config.env` antérieur à ce paramètre n'a pas la ligne : `npm run update` l'ajoute.
 
-### Start OneUptime with your certificate authority
+### Démarrer OneUptime avec votre autorité de certification
 
 ```bash
 npm start
 ```
 
-`npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
+`npm start` vérifie d'abord le fichier. Il s'arrête quand le fichier manque ou ne contient aucun certificat, et indique à combien d'autorités de certification OneUptime fait confiance.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose monte le fichier, en lecture seule, dans l'application, l'ingress, les sondes et le Runner global, et dans le worker, le worker critique et le telemetry writer de la surcharge montée en charge. Chacun lui fait confiance en plus des autorités de certification publiques : pour l'e-mail, l'authentification unique, les webhooks, les fournisseurs d'IA, Let's Encrypt et chaque moniteur. À leur démarrage, les sondes le donnent aussi aux navigateurs des moniteurs synthétiques. Le [démarrage rapide autonome](#démarrage-rapide-autonome-sans-clonage-sans-nodejs) ne monte aucun fichier de ce type : pour faire confiance à une autorité de certification à vous, faites tourner OneUptime avec l'installateur.
 
-Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
+Chaque conteneur lit le fichier à son démarrage. Après avoir changé le contenu du fichier, redémarrez OneUptime :
 
 ```bash
 npm stop
 npm start
 ```
 
-`NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED` in `config.env` reach no container, so they change nothing: `npm run doctor` says so when it finds them. Do not turn certificate checks off to reach such a server. Anyone on the network could then read and change what OneUptime sends.
+`NODE_EXTRA_CA_CERTS` et `NODE_TLS_REJECT_UNAUTHORIZED` dans `config.env` n'atteignent aucun conteneur : ils ne changent donc rien, et `npm run doctor` le signale quand il les trouve. Ne désactivez pas les vérifications de certificat pour joindre un tel serveur. N'importe qui sur le réseau pourrait alors lire et modifier ce qu'envoie OneUptime.
 
-`TWILIO_CA_BUNDLE`, when set, names the only certificate authorities that OneUptime's requests to Twilio trust: not the public ones, and not yours. Leave it empty, and those requests trust both.
+`TWILIO_CA_BUNDLE`, quand il est défini, nomme les seules autorités de certification auxquelles font confiance les requêtes de OneUptime vers Twilio : ni les publiques, ni les vôtres. Laissez-le vide, et ces requêtes font confiance aux deux.
 
-**OneUptime Health** in the Admin Dashboard warns 30 days before one of your certificate authorities expires, and says when one has expired or the file cannot be read. The Support Bundle lists them in `trustedCaCertificates`: the name, issuer, expiry date and fingerprint of each one, never the file itself.
+**Santé OneUptime** dans l'Admin Dashboard avertit 30 jours avant l'expiration de l'une de vos autorités de certification, et signale quand l'une a expiré ou que le fichier ne peut pas être lu. Le paquet de support les liste dans `trustedCaCertificates` : le nom, l'émetteur, la date d'expiration et l'empreinte de chacune, jamais le fichier lui-même.
 
 ## Liste de contrôle pour la production
 

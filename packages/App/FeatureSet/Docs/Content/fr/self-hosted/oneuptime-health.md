@@ -10,7 +10,7 @@ OneUptime se vérifie lui-même toutes les 5 minutes : ses bases de données, se
 - [Santé de ClickHouse](#santé-de-clickhouse): Insertions refusées, mutations, parties, son disque et son schéma.
 - [Télémétrie et horloges](#télémétrie-et-horloges): Télémétrie refusée, et horloges en désaccord.
 - [Sondes](#sondes): Regroupement par lots, pings, navigateur synthétique et réplicas.
-- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS and custom domains' certificates.
+- [Address and certificates](#adresse-et-certificats): Visitor addresses, live updates, TLS and custom domains' certificates.
 - [Réglages, licence et messagerie](#réglages-licence-et-messagerie): Variables d'environnement, migrations de démarrage, authentification à deux facteurs des administrateurs principaux, licence Enterprise, canaux de messagerie et canaux personnalisés, et Slack et Microsoft Teams.
 - [Vérifications qui n'ont pas pu s'exécuter](#vérifications-qui-nont-pas-pu-sexécuter): Quand OneUptime n'a pas pu lire ce qu'il vérifie.
 - [Constats qui ont leur propre guide](#constats-qui-ont-leur-propre-guide): Migrations et mises à niveau, tâches en arrière-plan et planifiées, processus et versions, insertions refusées et rétention de ClickHouse, secrets, heartbeat, réseau, callbacks de Twilio et mises à jour.
@@ -923,7 +923,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose) has each step.
+`TRUSTED_PROXY_HOPS=2` compte votre proxy et l'ingress de OneUptime : ajoutez-en un pour chaque proxy supplémentaire qui ajoute à `X-Forwarded-For`, comme un CDN. Exécutez ensuite `npm start`. Avec le proxy sur une autre machine, ne laissez que le proxy joindre les ports 80 et 443, avec votre pare-feu. [Utiliser votre propre reverse proxy](/docs/installation/docker-compose#utiliser-votre-propre-reverse-proxy) donne chaque étape. Un équilibreur de charge qui termine lui-même chaque connexion, comme celui de DigitalOcean ou de Hetzner, n'ajoute aucun `X-Forwarded-For` : faites-lui envoyer le protocole PROXY, et définissez `INGRESS_PROXY_PROTOCOL=true` avec ses adresses dans `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, comme le montre [Derrière un équilibreur de charge qui envoie le protocole PROXY](/docs/installation/docker-compose#derrière-un-équilibreur-de-charge-qui-envoie-le-protocole-proxy).
 @tab Kubernetes
 Avec le Service de la passerelle du chart en `LoadBalancer` ou en `NodePort`, gardez l'adresse de chaque visiteur jusqu'à la passerelle. Définissez ceci dans vos valeurs Helm, puis exécutez `helm upgrade` :
 
@@ -935,7 +935,7 @@ nginx:
 
 Derrière votre propre contrôleur d'ingress (`ingress.enabled`), définissez plutôt `externalTrafficPolicy: Local` sur le Service du contrôleur lui-même. Le chart rend le Service de la passerelle interne, pour que le contrôleur soit la seule voie d'entrée, et définit `trustedProxyHops` selon la classe du contrôleur.
 
-A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
+Un équilibreur de charge qui termine lui-même la connexion, comme un AWS Classic Load Balancer, présente sa propre adresse quelle que soit la politique : faites-lui envoyer le protocole PROXY, et définissez `nginx.proxyProtocol.enabled: true` avec ses adresses dans `nginx.proxyProtocol.trustedAddresses`, comme le montre [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) dans le guide du chart ; ou placez devant un contrôleur d'ingress qui lit le protocole PROXY, et faites entrer les personnes par l'Ingress du chart. N'augmentez pas `trustedProxyHops` pour compenser une adresse partagée : au-delà des proxys par lesquels un visiteur passe réellement, il lit une entrée que le visiteur écrit lui-même.
 :::
 
 ### Mises à jour en direct
@@ -972,18 +972,18 @@ Faites pointer l'enregistrement DNS du domaine vers l'équilibreur de charge du 
 
 ### Vérification des certificats TLS
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` désactive les vérifications de certificat pour chaque connexion HTTPS qu'établit OneUptime : n'importe qui sur le réseau peut donc lire et modifier ce qu'il envoie. Faites plutôt confiance à l'autorité de certification qu'utilise votre réseau, avec un seul paramètre : [Faire confiance à votre propre autorité de certification](/docs/self-hosted/private-network-access#faire-confiance-à-votre-propre-autorité-de-certification) donne chaque étape.
 
 :::tabs
 @tab Docker Compose
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from `config.env`. Put your certificate authority's certificate in a file, and name it with `NODE_EXTRA_CA_CERTS`. Then run `npm start`.
+Retirez `NODE_TLS_REJECT_UNAUTHORIZED` du `docker-compose.override.yml` qui le définit : `config.env` ne le transmet à aucun conteneur, pas plus que `NODE_EXTRA_CA_CERTS`. Mettez le certificat de votre autorité de certification dans un fichier PEM sur le serveur, et nommez ce fichier avec `TRUSTED_CA_CERTIFICATES_FILE` dans `config.env`. Exécutez ensuite `npm start`.
 @tab Kubernetes
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from your Helm values and any `extraEnv`. Mount your certificate authority's certificate in the pods and name it with `NODE_EXTRA_CA_CERTS`. Then run `helm upgrade`.
+Définissez `ssl.skipVerification` à `false`, et retirez `NODE_TLS_REJECT_UNAUTHORIZED` de tout `extraEnv`. Donnez le certificat de votre autorité de certification dans `ssl.trustedCaBundle`, qui le monte dans chaque pod qui exécute le code de OneUptime. Exécutez ensuite `helm upgrade`.
 :::
 
-### Your own certificate authority
+### Votre propre autorité de certification
 
-OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+OneUptime fait confiance aux autorités de certification à vous qu'on lui donne, en plus des autorités publiques : pour un relais SMTP, un fournisseur SSO, un webhook, un site surveillé ou un proxy qui inspecte le TLS. Le constat indique que leur fichier n'a pas pu être lu ou ne contient aucun certificat, si bien que OneUptime refuse les serveurs qu'elles ont signés, ou que l'une d'elles expire bientôt ou a expiré.
 
 :::tabs
 @tab Docker Compose
@@ -992,7 +992,7 @@ grep TRUSTED_CA_CERTIFICATES_FILE config.env
 openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
 ```
 
-The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+La deuxième commande liste les certificats du fichier que nomme `TRUSTED_CA_CERTIFICATES_FILE` : l'expiration de chacun, puis son sujet. Mettez dans ce fichier les certificats de vos autorités de certification au format PEM, y compris les certificats renouvelés, et rendez-le lisible par tous (`chmod 644`). Redémarrez ensuite OneUptime : `npm stop`, puis `npm start`. `npm run doctor` vérifie aussi le fichier.
 @tab Kubernetes
 ```bash
 helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
@@ -1000,10 +1000,10 @@ kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca
 openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
 ```
 
-The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+La dernière commande liste les certificats du bundle : l'expiration de chacun, puis son sujet ; avec `ssl.trustedCaBundle.pem`, mettez-les vous-même dans `ca.pem` ; avec une clé autre que `ca.crt`, nommez-la à la place de `ca\.crt`. Mettez dans le bundle les certificats de vos autorités de certification au format PEM, y compris les certificats renouvelés. Exécutez ensuite `helm upgrade`, et redémarrez les pods de OneUptime quand le bundle est une ConfigMap ou un Secret à vous : ils le lisent à leur démarrage.
 :::
 
-[Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
+[Faire confiance à votre propre autorité de certification](/docs/self-hosted/private-network-access#faire-confiance-à-votre-propre-autorité-de-certification) donne chaque étape.
 
 ### Certificats des domaines personnalisés
 
