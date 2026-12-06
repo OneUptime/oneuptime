@@ -37,6 +37,11 @@ export interface ServerAlertReachSettings {
   isPushOn: boolean;
   adminNotificationEmail: string | null;
   isMasterAdminsFallbackOn?: boolean | undefined;
+  /*
+   * The alert destinations (#12789): those elsewhere are told when the
+   * server's email stops; a project on this server is not.
+   */
+  destinations?: { elsewhere: number; onThisServer: number } | undefined;
 }
 
 // What the reach is worked out from.
@@ -81,7 +86,8 @@ export interface ServerAlertReach {
   masterAdminsEmail: ServerAlertMasterAdminsReach;
   /*
    * A master admin is told when the server's email stops working: push
-   * reaches a device, or an SMS goes to the number given.
+   * reaches a device, an SMS goes to the number given, or an alert
+   * destination elsewhere takes it (#12789).
    */
   reachesWhenEmailFails: boolean;
 }
@@ -159,7 +165,10 @@ export default class ServerAlertReachUtil {
         reaches: isFallbackOn && canEmail && masterAdmins > 0,
         masterAdmins: masterAdmins,
       },
-      reachesWhenEmailFails: push.reaches || sms.reaches,
+      reachesWhenEmailFails:
+        push.reaches ||
+        sms.reaches ||
+        toCount(facts.settings.destinations?.elsewhere) > 0,
     };
   }
 

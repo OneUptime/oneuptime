@@ -100,6 +100,24 @@ jest.mock(
   },
 );
 
+/*
+ * The Alert Destinations card (#12789) lists this server's projects through
+ * the Admin Dashboard's ModelAPI, a class of the ModelAPI mocked above as an
+ * object, which no class can extend. It is not what this test reads, and its
+ * own test draws it (ServerAlertDestinationsCard.test.tsx).
+ */
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
+
 interface DropdownOptionStub {
   label: string;
   value: string;

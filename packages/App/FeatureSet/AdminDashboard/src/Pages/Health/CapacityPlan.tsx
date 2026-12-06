@@ -52,7 +52,7 @@ export const CAPACITY_PLAN_COPY: {
   measuredTitle: string;
   checkedAt: string;
 } = {
-  title: translationKey("Plan"),
+  title: translationKey("Capacity plan"),
   description: translationKey(
     "Which scale profile fits what this server measured over the last 30 days, and the change that gets it there.",
   ),

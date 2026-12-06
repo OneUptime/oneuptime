@@ -93,14 +93,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+代わりに独自の Ingress コントローラーで TLS を終端するには、`ssl.provision` をオフのままにし、`httpProtocol: https` を設定して、コントローラーの `ingress.className` とともに `ingress.enabled: true` を設定します。するとチャートはゲートウェイの Service を内部向けにし、`trustedProxyHops` を設定するため、OneUptime は各訪問者自身のアドレスを認識できます。
 :::
 
-**うまくいったかどうか:** `https://oneuptime.example.com` が証明書の警告なしに開けば完了です。最初の証明書は通常数分以内に届きます。`localhost` で OneUptime を試している場合は、この手順を飛ばしてください。証明書にはドメイン名が必要です。
+**うまくいったかどうか:** `https://oneuptime.example.com` が証明書の警告なしに開けば完了です。最初の証明書は通常数分以内に届きます。`localhost` で OneUptime を試している場合は、この手順を飛ばしてください。証明書にはドメイン名が必要です。以降は、Admin Dashboard の OneUptime のヘルスが、誰が配信しているかにかかわらず、このアドレスで利用者が受け取る証明書をチェックし、ブラウザーが拒否したときや有効期限が近づいたときにマスター管理者にメールを送ります。ヘアピン NAT やスプリット DNS の背後にあって自身のアドレスを開けないサーバーでは、チェックできなかったと表示されます。その場合は、任意のプロジェクトでそのアドレスに SSL 証明書モニターを作成すると、代わりに外部から証明書を監視できます。
 
 ## 管理者アカウントを作成する
 
-Open the sign-up link that holds your server's setup token, and sign up. 新しいサーバーの最初のアカウントがマスター管理者になり、`/admin` で Admin Dashboard を開けます。Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+サーバーのセットアップトークンを含むサインアップリンクを開いて、サインアップしてください。新しいサーバーの最初のアカウントがマスター管理者になり、`/admin` で Admin Dashboard を開けます。このアカウントを作成できるのはそのリンクだけで、トークンのないサインアップは拒否されます。Docker Compose では、OneUptime が起動すると `npm start` がリンクを表示し、`npm run status-check` でもう一度表示できます。Helm チャートでは、`helm install` がリンクを読み取るコマンドを表示します。代わりに OneUptime の起動時にアカウントを作成させるには、 [Docker Compose](/docs/installation/docker-compose) または [Kubernetes と Helm](/docs/installation/kubernetes) を参照してください。
 
 **うまくいったかどうか:** `/admin` で Admin Dashboard が開けば完了です。メール、HTTPS、サインアップについての選択が終わるまでは、**このサーバーのセットアップを完了する** の画面で開きます。
 
@@ -145,7 +145,7 @@ npm run doctor
 [チャートのトラブルシューティングガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)の手順に従って、チャートの診断スクリプトをクラスターに対して実行します。読み取りだけを行い、見つかったことを深刻な順にまとめて終わります。
 :::
 
-**うまくいったかどうか:** doctor が **Everything looks right.** で終わり、`0` で終了すれば完了です。直すべきものがあれば `1`、確認を実行できなかった場合は `2` で終了します。On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**うまくいったかどうか:** doctor が **Everything looks right.** で終わり、`0` で終了すれば完了です。直すべきものがあれば `1`、確認を実行できなかった場合は `2` で終了します。Kubernetes では、診断スクリプトも同じように終了します: 概要に `CRITICAL` の検出事項がなく、すべてのチェックが実行された場合は `0`、直すべきものがある場合は `1`、チェックを実行できなかった場合は `2` で、実行できなかったチェックは概要の `COULD NOT CHECK` に一覧表示されます。
 
 ## 何かを監視して通知を受ける
 

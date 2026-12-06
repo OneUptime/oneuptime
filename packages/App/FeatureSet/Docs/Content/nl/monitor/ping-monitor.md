@@ -140,7 +140,7 @@ Om alleen te waarschuwen wanneer de latentie hoog blijft, zet u **Evalueer deze 
 :::details De host draait, maar de monitor meldt offline
 De host, of een firewall ervoor, beantwoordt geen ICMP-echoverzoeken van de sonde. Veel servers en cloudnetwerken laten ping standaard vallen. Sta ICMP-echoverzoeken van de sondes toe, of bewaak in plaats daarvan een dienst op de host met een [poortmonitor](/docs/monitor/port-monitor). **Netwerkpad op het moment van de storing**, bij de mislukte controle, toont hoe ver de route kwam.
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+Toont het resultaat van de controle **Gecontroleerd met**, dan kon de sonde geen pings versturen en controleerde ze in plaats daarvan TCP-poort `80`, zodat een host die op pings antwoordt maar niets op poort `80` heeft, zoals een router, als offline wordt gemeld. Laat de monitor draaien op een sonde die pings kan versturen.
 :::
 
 :::details De controle mislukt met "This probe could not resolve" voor de host
@@ -150,7 +150,7 @@ De DNS-server van de sonde kent de hostnaam niet. Controleer de naam, of vul in 
 :::details Pakketverlies en jitter zijn leeg
 De sonde die de controle uitvoerde kan geen pings versturen, dus ze controleerde in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+Het resultaat van de controle zegt dat onder **Gecontroleerd met**, met de reden van de sonde. Om een [aangepaste sonde](/docs/probe/custom-probe) weer te laten pingen, geeft u haar container `CAP_NET_RAW` of stelt u `net.ipv4.ping_group_range` in, en start u haar daarna opnieuw; waar haar netwerk ICMP blokkeert, staat u uitgaand ICMP vanaf de sonde toe. De pagina van de sonde toont onder **Zelfcontroles** of ze pings kan versturen.
 :::
 
 ## Volgende stappen

@@ -102,13 +102,13 @@ serviceAccount:
 kubectl get service --namespace <namespace>
 ```
 
-У сервиса, имя которого заканчивается на `-nginx`, есть `EXTERNAL-IP`: создайте для своего доменного имени DNS-запись, которая указывает на этот адрес. Первая учётная запись новой установки становится её главным администратором, который может открыть Admin Dashboard по адресу `/admin`. Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+У сервиса, имя которого заканчивается на `-nginx`, есть `EXTERNAL-IP`: создайте для своего доменного имени DNS-запись, которая указывает на этот адрес. Первая учётная запись новой установки становится её главным администратором, который может открыть Admin Dashboard по адресу `/admin`. Создать её может только ссылка для регистрации с токеном настройки установки. Эта команда выводит ссылку, подставив вместо `<name>` имя, которое вы дали установке:
 
 ```bash
 echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-Open it and sign up.
+Откройте её и зарегистрируйтесь.
 
 В течение часа метка редакции покажет Enterprise Edition, лицензированную через ваш маркетплейс. Главные администраторы видят метку редакции в шапке Admin Dashboard и в подвале Dashboard.
 

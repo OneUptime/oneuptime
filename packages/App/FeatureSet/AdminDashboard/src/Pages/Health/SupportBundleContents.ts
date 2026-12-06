@@ -70,6 +70,18 @@ export const SUPPORT_BUNDLE_CONTENTS: ReadonlyArray<SupportBundleContent> = [
     ),
   },
   {
+    /*
+     * Network & domains as its page shows it (#12982): what the proxy in
+     * front lets through, the visitor addresses several people signed in
+     * from, every project's custom domains counted, and each outbound
+     * service.
+     */
+    keys: ["networkAndDomains"],
+    title: translationKey(
+      "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services",
+    ),
+  },
+  {
     keys: ["doctorHistory"],
     title: translationKey(
       "What needed attention in the last 30 days, and what changed on the server",

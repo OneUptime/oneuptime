@@ -66,7 +66,7 @@ O comando pede a sua senha de sudo, depois constrói as imagens e inicia os cont
 
 ### Abrir o OneUptime
 
-Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. A primeira conta se torna o administrador mestre, que pode abrir o Admin Dashboard em `http://localhost/admin`.
+Abra o link de cadastro que o App escreve no log dele ao iniciar, na linha que começa com `Create the admin account at`, e cadastre-se. Só um link que contém o token de configuração do `config.env` pode criar a primeira conta. A primeira conta se torna o administrador mestre, que pode abrir o Admin Dashboard em `http://localhost/admin`.
 :::
 
 ## Trabalhar no código

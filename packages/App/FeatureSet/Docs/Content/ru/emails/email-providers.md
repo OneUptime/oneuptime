@@ -232,28 +232,28 @@ OneUptime читает переменные при запуске. Если ка
 - Журнал никогда не хранит само письмо: сброс пароля или ссылка для входа впускает любого, у кого она есть. Ссылка в теме сохраняется как `[link]`.
 - Читать его могут только главные администраторы. Каждое письмо хранится 30 дней.
 
-## Read bounces and spam complaints
+## Получать возвраты и жалобы на спам
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+То, что почтовый сервис принял письмо, ещё не значит, что письмо дошло: ящик, удалённый после ухода его владельца, позже вернёт его, а подписчик, которому больше не нужны письма страницы статуса, отметит одно из них как спам. Направьте почтовый сервис сервера на OneUptime, и он будет получать и то и другое:
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- Строка письма в журнале **Email Журнал** его проекта меняется с **Успешно** на **Доставлено**, **Возвращено** (с ответом почтового сервера получателя) или **Отмечено как спам**.
+- Адрес, письмо на который вернулось, попадает в список **Адреса, отклонённые почтовым сервером** на странице **Настройки > Уведомления > Email** и покидает его, как только письмо на него будет доставлено.
+- **Состояние OneUptime > Доставка** считает каждый возврат недоставленным письмом, с его кодом ответа SMTP.
+- Карточка **Возвраты писем и жалобы на спам** на странице **Настройки > Уведомления > Email** показывает доли возвратов и жалоб за последние 24 часа. «Состояние OneUptime» предупреждает, когда доля жалоб превышает 0,1 % или доля возвратов достигает 5 % (не меньше пяти возвратов), — при таких долях Amazon SES начинает проверку аккаунта, — и требует исправить это при 0,5 % и 10 %, когда SES может приостановить аккаунт и ни одно письмо не уйдёт.
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+Читаются только события собственного почтового сервиса сервера. Письмо, отправленное через собственный почтовый сервер проекта, через Microsoft Graph или до этой настройки, остаётся со статусом **Успешно**. Мягкий возврат, например из-за переполненного ящика, не учитывается: почтовый сервис пробует снова.
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+Чтобы настроить это, скопируйте адрес почтового сервиса из **URL событий** на карточке, например `https://oneuptime.example.com/api/notification/email/events/sendgrid`, а затем:
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| Почтовый сервис | В почтовом сервисе | Что сохранить в **Изменить события почты** |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | Создайте тему SNS и отправляйте в неё уведомления о возвратах, жалобах и доставке от удостоверения (identity) или набора конфигураций. Сначала сохраните здесь её ARN, затем подпишите адрес на тему по HTTPS: OneUptime подтвердит подписку. | ARN темы в **ARN тем Amazon SNS**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: адрес в качестве Post URL, с событиями Delivered, Bounced и Spam Reports и включённым **Signed Event Webhook Requests**. | **Verification Key**, который показывает SendGrid. |
+| Mailgun | **Sending > Webhooks**: адрес для Delivered Messages, Permanent Failure и Spam Complaints. | **HTTP webhook signing key**. |
+| Postmark | **Webhooks** сервера в Postmark: адрес с вашими собственными именем пользователя и паролем, например `https://name:password@oneuptime.example.com/...`, для Delivery, Bounce и Spam Complaint. | Те же имя пользователя и пароль. |
+| Resend | **Webhooks**: адрес для `email.delivered`, `email.bounced` и `email.complained`. | **Signing Secret** вебхука, начинающийся с `whsec_`. |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+Событие, не подписанное тем, что вы сохранили, отклоняется, как и любое событие почтового сервиса, для которого ничего не сохранено: журнал сервера объясняет причину, не чаще раза в минуту. Ключ подписи Mailgun, секрет подписи Resend и пароль Postmark хранятся в зашифрованном виде. Ключ проверки SendGrid — открытый ключ, а ARN темы не является секретом.
 
 ## Узнавать, когда почта или зонды перестают работать
 
@@ -261,24 +261,97 @@ An event that is not signed with what you saved is refused, and so is every even
 
 - **Push на устройства главных администраторов** отправляет push-уведомление на каждое устройство, на котором главный администратор вошёл в приложение OneUptime. Оно включено, пока вы его не выключите.
 - **Отправлять SMS на этот номер** отправляет SMS через собственные настройки SMS сервера.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- **Email уведомлений администратора** получает сообщения обо всём, кроме самой почты.
+- Когда ни один из этих способов не принимает сообщение, например на новом сервере, push с которого ещё не доходит ни до одного устройства, его получает собственный адрес почты каждого главного администратора, если только сообщение не о почте.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+Сообщение никогда не идёт через канал, который перестал работать, поэтому сообщение о почте никогда не отправляется по почте и никогда не идёт через канал, через который сервер сейчас не может отправлять. Об изменении сообщается не чаще раза в час для каждого из них, а о том, что остаётся неисправным, — раз в сутки, с указанием, как долго. Участникам проектов никогда не сообщается.
 
 Сообщение об App-репликах называет их, говорит, как долго они отказывают зондам в работе и скольким зондам. О том, что работа снова раздаётся, сообщается только тогда, когда полчаса ни одна реплика не отказывала, поэтому о реплике, которая то останавливается, то снова работает, сообщается один раз. Состояние OneUptime в панели администратора показывает их в разделе **Раздача работы зондам** с временем начала в вашем часовом поясе и в вашем формате времени.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Email уведомлений администратора** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+Сообщается и о включённом [пользовательском канале уведомлений](/docs/self-hosted/custom-notification-channels#когда-канал-перестаёт-доставлять), который перестаёт доставлять вызовы, в том числе на **Email уведомлений администратора**, и ещё раз, когда каналы снова доставляют. Сообщение называет канал и причину, например HTTP 503, но никогда не его URL.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+Так же OneUptime сообщает им, когда глобальный Runner перестаёт присылать сигналы доступности. Сообщение называет Runner, который ушёл в офлайн, или говорит, сколько их ушло, и продолжают ли шаги runbook-ов выполняться на другом глобальном Runner-е. Глобальный Runner считается офлайн, когда не присылал сигналов доступности 5 минут, причём минуты, когда не работал сам OneUptime, не учитываются, и снова в сети, когда опять пришлёт сигнал доступности, но не раньше чем через 6 минут после ухода в офлайн, поэтому о Runner-е, который то останавливается, то запускается, сообщается один раз. См. [Когда глобальный Runner перестаёт присылать сигналы доступности](/docs/runbooks/agents#когда-глобальный-runner-перестаёт-присылать-сигналы-доступности).
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#диагностика-отключённого-зонда).
+Так же OneUptime сообщает им, когда глобальный зонд перестаёт присылать отчёты, пока другой ещё присылает, и ещё раз, когда все снова присылают отчёты. Сообщение называет зонд, говорит, как долго он не присылал отчёты и сколько из его мониторов не проверяет ни один другой зонд. Глобальный зонд считается остановившимся, когда не присылал отчётов 3 минуты, причём минуты, когда не работал сам OneUptime, не учитываются, и о каждом сообщается один раз, когда он останавливается, а затем раз в сутки, пока он остаётся остановленным. О зонде, который не использует ни один монитор и который остановился больше 30 дней назад, не сообщается вовсе. «Состояние OneUptime» в панели администратора называет каждый из них со временем последнего отчёта в вашем часовом поясе и в вашем формате времени. См. [Диагностика отключённого зонда](/docs/probe/custom-probe#диагностика-отключённого-зонда).
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+Сообщается также, когда перестают уходить собственные SMS, телефонные звонки, push-уведомления, WhatsApp и Telegram сервера, и никогда через тот канал, который перестал работать. Сообщение об SMS или звонках приводит код ошибки Twilio и его значение.
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+Сообщается и о неудачной резервной копии или о том, что за неделю не сделано ни одной, так, как это говорит **Настройка сервера** в Admin Dashboard, а также обо всём остальном, что «Состояние OneUptime» находит нужным исправить: когда это увидели две проверки, раз в сутки, пока это остаётся, и когда это исправлено, с указанием, сколько это длилось. То, о чём письмо о ёмкости уже сообщило каждому главному администратору, повторно им по почте не отправляется.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+Под вариантами выбора карточка перечисляет всё, о чём она сообщает, когда сообщала в последний раз и куда пойдёт её следующее сообщение. Она показывает, до скольких устройств доходит push, и предупреждает, если о том, что почта перестала работать, не узнал бы никто. **Отправить тест** отправляет тестовое сообщение всеми выбранными способами и показывает, что произошло с каждым.
+
+### A weekly summary
+
+On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+
+- each day's health score: the share of its checks with nothing to fix;
+- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
+- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
+- a newer release of OneUptime, when one is out.
+
+It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+
+### Send them somewhere else too
+
+Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+
+- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
+- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
+- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
+- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
+- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
+- **A project on this server**.
+
+Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+
+A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+
+A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+
+#### A webhook's events
+
+Each event is a `POST` of JSON:
+
+```json
+{
+  "event": "opened",
+  "findingKey": "clickhouse-disk-default",
+  "level": "fix",
+  "title": "ClickHouse disk",
+  "words": "The disk default is 93% full.",
+  "fix": "Give the disk more space, or turn on automatic pruning.",
+  "adminUrl": "https://oneuptime.example.com/admin/health/clickhouse",
+  "guideUrl": null,
+  "server": "oneuptime.example.com",
+  "at": "2026-12-05T10:00:00.000Z",
+  "openedAt": "2026-12-05T09:50:00.000Z"
+}
+```
+
+- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
+- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
+- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
+- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
+- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
+- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+
+```javascript
+const crypto = require("crypto");
+
+function isFromOneUptime(rawBody, signatureHeader, secret) {
+  const expected =
+    "sha256=" +
+    crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+
+  return (
+    typeof signatureHeader === "string" &&
+    signatureHeader.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expected))
+  );
+}
+```
+
+Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
 
 ## Устранение неполадок
 

@@ -27,6 +27,9 @@ import SchemaMigrationWait, {
 } from "./Postgres/SchemaMigrationWait";
 import ClickhouseSchemaSyncWait from "./Postgres/ClickhouseSchemaSyncWait";
 import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
+import PreUpgradeBackup, {
+  PreUpgradeBackupError,
+} from "./Postgres/PreUpgradeBackup";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
 import PostgresTlsVerification from "./Postgres/PostgresTlsVerification";
 import MigrationRunRecorder from "../Utils/Database/MigrationRunRecorder";
@@ -455,13 +458,16 @@ export default class Database {
          * The runner already spent its whole retry window on a lock, or the
          * wait its whole timeout - for the migrate Job, or for its turn while
          * another process applied the migrations (#12890); another round of
-         * either would only hold the deploy longer.
+         * either would only hold the deploy longer. Nor is the backup an
+         * upgrade takes first tried again when it did not succeed (#12908):
+         * what stopped it says so, and nothing was migrated.
          */
         isFatal: (err: unknown): boolean => {
           return (
             err instanceof SchemaMigrationLockTimeoutError ||
             err instanceof SchemaMigrationWaitTimeoutError ||
-            err instanceof SchemaMigrationRunnerLockTimeoutError
+            err instanceof SchemaMigrationRunnerLockTimeoutError ||
+            err instanceof PreUpgradeBackupError
           );
         },
         attempt: async (): Promise<DataSource> => {
@@ -474,6 +480,7 @@ export default class Database {
             } as DataSourceOptions).initialize();
 
             if (runsSchemaMigrations) {
+              const pool: DataSource = dataSource;
               const appliedMigrations: Array<string> =
                 await SchemaMigrationRunner.runPendingMigrations(
                   dataSourceOptions,
@@ -482,9 +489,26 @@ export default class Database {
                    * This pool sees whether a migration that runs long waits
                    * for a lock: the migrations' own connection is busy with
                    * it (#12884). And the run's row is written through it, for
-                   * every build to read (#12883).
+                   * every build to read (#12883). With the Enterprise
+                   * Edition's backups set up, a backup is taken first, and
+                   * read through it (#12908).
                    */
-                  { observer: dataSource, recorder: MigrationRunRecorder },
+                  {
+                    observer: pool,
+                    recorder: MigrationRunRecorder,
+                    beforeApplying: async (
+                      pendingMigrations: Array<string> | null,
+                    ): Promise<void> => {
+                      await PreUpgradeBackup.takeBeforeMigrating({
+                        database: pool,
+                        pendingMigrations,
+                        options: {
+                          recorder: MigrationRunRecorder,
+                          recorderDataSource: pool,
+                        },
+                      });
+                    },
+                  },
                 );
 
               /*

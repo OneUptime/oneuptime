@@ -82,14 +82,22 @@ También necesitas:
 - **Docker** con el plugin **Docker Compose v2** (el comando `docker compose`).
 - **Git**, para descargar OneUptime.
 - **Node.js y npm**, que ejecutan los scripts `npm start` y `npm run update` que envuelven Docker Compose.
-- **Puertos 80 y 443** libres en el servidor. La tabla de abajo enumera cada puerto que OneUptime usa en el host.
+- **Ports 80, 443 and 4317** free on the server. The table below lists every port OneUptime uses on the host.
 
 | Puerto del host | Lo usa | Ajuste | Para qué sirve |
 | --- | --- | --- | --- |
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | El panel, la API, la ingesta de telemetría y la validación de Let's Encrypt. |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | HTTPS para tu instancia cuando OneUptime gestiona el certificado, y para las páginas de estado y paneles en dominios personalizados. |
+| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC without TLS, from OpenTelemetry exporters and from your own proxy. Leave the setting empty to close it. See [Send OTLP over gRPC](#send-otlp-over-grpc). |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | Permite que `npm run backup` y `restore.sh` lleguen a PostgreSQL desde el propio servidor. Solo se publica en `127.0.0.1`. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | El servidor propio de la sonda. Nada fuera del servidor lo necesita. |
+| 5140, UDP and TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog from your network devices. See [Network Events](/docs/monitor/network-events). |
+| 2055, 4739 and 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX and sFlow from your network devices. See [Network Traffic](/docs/monitor/network-traffic). |
+| 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP traps. The probe has no privilege for a port below 1024, so on most servers it cannot open this one: set a port above 1024, such as `1162`, and send your devices' traps there. See [Network Device Monitor](/docs/monitor/network-device-monitor). |
+
+`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM overlay, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
+
+These ports do not have to be free. When another program holds one, that receiver stays off and the rest of OneUptime runs. The probe's log says which port it could not open, and `npm run doctor` names the setting that moves it.
 
 También hay un [vídeo paso a paso](https://youtu.be/j1SWmMW2oL4) de la instalación.
 
@@ -131,6 +139,8 @@ El inicio rápido ejecuta OneUptime desde un solo archivo, para probarlo: para u
 - `npm run doctor`, y las comprobaciones que hace `npm start` antes y después de iniciar OneUptime.
 - Límites de memoria ajustados al servidor: con menos de 16 GB de memoria, defínelos tú mismo en `.env`, como muestra el encabezado del archivo.
 - Los overlays low-RAM y scale, el ClamAV incluido y el archivo append-only de Valkey (`VALKEY_APPEND_ONLY`).
+- OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
+- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
 
 Si ya tienes Docker con el complemento Compose v2 y quieres iniciar OneUptime sin clonar el repositorio ni instalar Node.js en el host, descarga el archivo independiente `compose.quickstart.yml`, con el perfil seccomp de la sonda a su lado, e inícialo en esa carpeta:
 
@@ -317,7 +327,10 @@ El proxy necesita los puertos 80 y 443, así que mueve el ingress a otros puerto
 ```ini title="config.env"
 ONEUPTIME_HTTP_PORT=127.0.0.1:8080
 STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
+ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
+
+The last line keeps OTLP over gRPC on the loopback address too. [Through your own proxy](#through-your-own-proxy) passes it on from your proxy.
 
 La sonda usa la red del host y llega a OneUptime a través de `http://localhost`. `npm start` la mueve al nuevo puerto del ingress, `http://localhost:8080`, y lo indica.
 
@@ -408,7 +421,7 @@ Abre `https://oneuptime.example.com`. Deberías ver la página de inicio de sesi
 :::
 
 > [!NOTE]
-> Detrás de tu propio proxy, envía la telemetría por OTLP/HTTP (`/otlp`). OTLP por gRPC solo llega a OneUptime cuando su propio ingress termina TLS (`PROVISION_SSL=true`).
+> OTLP over HTTP (`/otlp`) reaches OneUptime through your proxy as it is. For OTLP over gRPC, have your proxy pass it on to port 4317: see [Through your own proxy](#through-your-own-proxy).
 
 ## Send OTLP over gRPC
 
@@ -496,12 +509,13 @@ OTLP over HTTP keeps working on `ONEUPTIME_HTTP_PORT`. A `config.env` from befor
 
 ## Direcciones de los visitantes
 
-OneUptime cuenta a cada visitante por la dirección desde la que se conecta: los límites de inicio de sesión, los demás límites por dirección y las listas de IP permitidas de las páginas de estado y los paneles la leen todos. Dos configuraciones necesitan un ajuste para que esa dirección sea la del propio visitante:
+OneUptime counts each visitor by the address they connect from: the sign-in limits, the other limits per address, and the IP allowlists of status pages and dashboards all read it. Three setups need a setting for that address to be the visitor's own:
 
 | Configuración | Ajuste |
 | --- | --- |
 | Las personas llegan a OneUptime por IPv6, por ejemplo a través de un registro `AAAA` | IPv6 en la red de OneUptime, en `docker-compose.override.yml` |
 | Tu propio proxy inverso está delante de OneUptime | `TRUSTED_PROXY_HOPS=2`, con el ingress publicado en `127.0.0.1` (consulta [Usar tu propio proxy inverso](#usar-tu-propio-proxy-inverso)) |
+| A load balancer that ends each connection itself is in front: DigitalOcean's, Hetzner's, a Linode NodeBalancer, an AWS Classic Load Balancer, HAProxy | `INGRESS_PROXY_PROTOCOL=true`, with the load balancer's addresses (see [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)) |
 
 Sin IPv6 en la red de OneUptime, Docker entrega a OneUptime cada visitante que llega por IPv6 desde una dirección propia, y OneUptime los cuenta a todos como un solo visitante: los inicios de sesión fallidos de una persona pueden bloquear a las demás. Activar IPv6 requiere Docker Engine 27 o posterior (`docker version` muestra la tuya).
 
@@ -534,8 +548,6 @@ docker network ls --quiet --filter name=_oneuptime | xargs docker network inspec
 Muestra `"EnableIPv6": true,`.
 :::
 
-Cuando varias personas inician sesión desde una misma dirección de red privada, la página **Estado de OneUptime** del Admin Dashboard lo indica, con el ajuste que lo cambia.
-
 ### Behind a load balancer that sends the PROXY protocol
 
 A load balancer that ends each connection itself passes every visitor on to OneUptime from its own address, so OneUptime counts all of them as one visitor. Most such load balancers can send the PROXY protocol, which names the visitor at the start of each connection: in DigitalOcean's and Hetzner's load balancer settings it is a switch called **Proxy Protocol**, and on a Linode NodeBalancer the **Proxy Protocol** of each port's configuration.
@@ -557,7 +569,7 @@ The [standalone quickstart](#inicio-rápido-independiente-sin-clonar-sin-nodejs)
 
 To turn it off, empty `INGRESS_PROXY_PROTOCOL` in `config.env`, turn it off at the load balancer, and run `npm start`.
 
-When several people sign in from one private network address, the **OneUptime Health** page of the Admin Dashboard says so, with the setting that changes it.
+Cuando varias personas inician sesión desde una misma dirección de red privada, la página **Estado de OneUptime** del Admin Dashboard lo indica, con el ajuste que lo cambia.
 
 ## Behind an outbound proxy
 
@@ -565,7 +577,7 @@ When this server reaches the internet only through a proxy, three parts of OneUp
 
 | What reaches the internet | Where its proxy is set |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
 | The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
 | Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
 
@@ -653,7 +665,7 @@ npm start
 `npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#inicio-rápido-independiente-sin-clonar-sin-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#inicio-rápido-independiente-sin-clonar-sin-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
 
 Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
 
@@ -887,7 +899,7 @@ En un servidor donde Docker tiene menos de 16 GB de memoria, `npm start` da a ca
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` es de 2048 MB en cada servidor donde se fija: espacio para la sonda y una ejecución sintética de hasta 1,5 GiB, así que `probe-1` hace sus ejecuciones sintéticas de una en una, y su registro lo indica al arrancar. No forma parte de las cuatro quintas partes, porque el navegador de una ejecución, normalmente de 600 a 900 MiB, ocupa su memoria solo mientras dura la ejecución. Mientras `config.env` fije `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` o `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, `npm start` no da ningún límite a `probe-1`, y lo indica en cada arranque: un `config.env` de la versión 18.3.0 o anterior los fija en `4` y `1610612736`, cuatro ejecuciones a la vez de hasta 1,5 GiB cada una, que no caben en 2048 MB. Vacía ambos para que se fije el límite.
 
-`npm start` rellena un ajuste que está vacío o que falta, y conserva un valor que tú defines: un ajuste que vacías se vuelve a dimensionar en el siguiente arranque. Con 16 GB o más no fija ninguno, y cada servicio conserva su propio valor predeterminado. Tampoco fija ninguno con la superposición de poca RAM, que ya limita cada contenedor por sí misma. Una instalación anterior a estos ajustes tiene `VALKEY_MAX_MEMORY=2gb` en `config.env`, que `npm start` conserva: cuando indique que los límites suman una parte excesiva de la memoria, vacía ese ajuste.
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM overlay either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
 
 `npm start` también escribe en `config.env` la memoria para la que dimensionó los límites, como `ONEUPTIME_MEMORY_SIZED_FOR`. Cuando la memoria de Docker cambia más de un 5%, como cuando cambias el tamaño del servidor, vuelve a dimensionar cada límite que aún tiene el valor que escribió. Con 16 GB o más, y sin la superposición de escala, los vacía, para que cada servicio vuelva a tomar su propio valor predeterminado. Imprime cada límite que cambió. Un límite que cambiaste se queda como lo definiste; cuando es menos de la mitad de lo que le daría `npm start`, `npm start` lo dice en cada arranque.
 
@@ -966,6 +978,8 @@ También puedes ajustar los límites de los almacenes de datos directamente en `
 Con el perfil `pgbouncer`, PostgreSQL solo ve las conexiones que abre el pool de PgBouncer: como mucho `PGBOUNCER_DEFAULT_POOL_SIZE` (200 de forma predeterminada), con el tope de `PGBOUNCER_MAX_DB_CONNECTIONS`. Cuando están todas en uso, las sentencias esperan en PgBouncer y, pasado `PGBOUNCER_QUERY_WAIT_TIMEOUT` (30 segundos), se rechazan. **Salud > Capacidad** lee el pool de PgBouncer: en cuanto una sentencia ha esperado en él un segundo, o hay sentencias esperando en dos lecturas separadas por un segundo, **Conexiones de PostgreSQL** está cerca de su límite y los administradores maestros reciben un correo. Un pool lleno sin nada esperando está en buen estado. Aumenta `PGBOUNCER_DEFAULT_POOL_SIZE` en `config.env`, dentro de `PGBOUNCER_MAX_DB_CONNECTIONS` (450 de forma predeterminada) y `POSTGRES_MAX_CONNECTIONS` (500 de forma predeterminada), aumentando también esos cuando haga falta, y ejecuta `npm start`. O da más CPU a PostgreSQL, para que cada sentencia retenga su conexión menos tiempo.
 
 Para mantener activados la superposición y sus perfiles a través de `npm start` y `npm run update`, defínelos en `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, y `COMPOSE_PROFILES` con los perfiles que ejecutas, como `worker,pgbouncer`. `config.example.env` lista todos los ajustes que lee la superposición.
+
+To know whether a server needs the overlay, open **Admin Dashboard → OneUptime Health → Capacity**. Under **Capacity plan**, it holds the telemetry the server took over the last 30 days to the [starting tiers](/docs/installation/sizing#niveles-iniciales), and prints the `config.env` lines that run the `medium` profile's tiers, merged with the files and profiles `config.env` already names, then `npm start`.
 
 ## Poner los datos de OneUptime en su propio disco
 
@@ -1063,7 +1077,7 @@ Para XFS, amplía en su lugar el sistema de archivos con `sudo xfs_growfs` y su 
 ./oneuptime help               # every command
 ```
 
-`logs`, `ps`, `stop` and `restart` need only Docker, so they work on a server without Node.js or npm. The other commands run the same scripts as `npm start`, `npm run update` and the rest, with Node.js and without npm. The npm scripts still work. Give `npm run logs` the service after `--`, as in `npm run logs -- app`: npm warns that `--services=app` will stop working. When `./oneuptime doctor` runs the doctor, its fixes name `./oneuptime` commands.
+`logs`, `ps`, `stop` and `restart` need only Docker, so they work on a server without Node.js or npm. The other commands run the same scripts as `npm start`, `npm run update` and the rest, with Node.js and without npm, except `upgrade`, which needs npm as `npm run upgrade` does. The npm scripts still work. Give `npm run logs` the service after `--`, as in `npm run logs -- app`: npm warns that `--services=app` will stop working. When `./oneuptime doctor` runs the doctor, its fixes name `./oneuptime` commands.
 
 ### Change the address, HTTPS or products
 
@@ -1118,6 +1132,10 @@ Las migraciones de base de datos de la nueva versión se ejecutan al arrancar la
 
 Antes de descargar, `npm run update` comprueba que el disco donde Docker guarda sus imágenes tiene sitio para las nuevas: aproximadamente lo que ocupan las imágenes de OneUptime que se ejecutan ahora, y además 2 GB para las bases de datos. Con menos, se detiene antes de cambiar nada y dice cuánto liberar; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` actualiza de todos modos. Cuando la nueva versión está en marcha, elimina las imágenes de versiones anteriores que ningún contenedor usa, para que no llenen el disco actualización tras actualización. Solo elimina las imágenes de OneUptime y las que ejecutó esta instalación, nunca una imagen que use un contenedor, y nunca un volumen. Para conservarlas, ejecuta `npm run update -- --keep-old-images` o define `ONEUPTIME_KEEP_OLD_IMAGES=true` en `config.env`. `npm run cleanup` las elimina siempre que lo ejecutes.
 
+Before it changes anything, `npm run update` asks whether to run `npm run backup`. With the Enterprise Edition's backups set up and scheduled backups on, it has the app that runs back PostgreSQL up instead, when the new release has database migrations to run, and waits for that backup: when it fails, the update stops with its error and changes nothing. With `npm run backup` scheduled every night and nobody at the terminal to answer, as in a cron job, it runs `npm run backup` first, unless the new release has no migration to run. `ONEUPTIME_SKIP_BACKUP=true npm run update` takes no backup at all, and `SKIP_PRE_UPGRADE_BACKUP=true npm run update` none of the Enterprise Edition's.
+
+`npm run upgrade` does all of this, and more: it stops before it changes anything when `npm run doctor` finds something to fix, applies the new release's migrations while the release that runs still serves, so status pages keep answering, and says afterwards what came and what went. See [Upgrade with one command](/docs/installation/upgrading#upgrade-with-one-command).
+
 Pasar a una versión mayor nueva (de la 13 a la 14, por ejemplo) puede requerir más: lee [Actualizar a una nueva versión de OneUptime](/docs/installation/upgrading) antes de empezar.
 
 `APP_TAG=release` en `config.env` descarga siempre la última versión de la Community Edition. Para quedarte en una versión, define `APP_TAG` con su número, por ejemplo `14.0.22`. Para la Enterprise Edition, las etiquetas son `enterprise-release` y `enterprise-14.0.22`.
@@ -1125,6 +1143,8 @@ Pasar a una versión mayor nueva (de la 13 a la 14, por ejemplo) puede requerir 
 To follow the stable channel instead, set `APP_TAG=stable` (`enterprise-stable` for the Enterprise Edition) and run `npm run update`: this folder then follows the `stable` branch, which holds the newest release that has been out for a week with no fix release. [Release channels](/docs/installation/upgrading#release-channels) says more.
 
 Para pasar a una versión y quedarte en ella, ejecuta `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: obtiene los archivos de esa versión y define `APP_TAG` con ella, para que las imágenes de la versión se ejecuten con sus propios archivos. `npm run update` se detiene antes de cambiar nada cuando la actualización se saltaría una versión mayor, e imprime este comando para cada versión mayor, una tras otra.
+
+On a server with no internet access, `npm run update` takes the release from a bundle that `air-gap.sh` saved on a machine that reaches GitHub and Docker Hub: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` checks it, loads its images and moves the files to it, with no `docker compose pull`. When `npm run update` cannot reach GitHub and has no bundle, it says so and changes nothing. `IMAGE_REGISTRY` in `config.env` pulls every image from your own registry instead of Docker Hub. See [Docker Compose without internet access](/docs/installation/air-gapped#docker-compose).
 
 Un ajuste que sigue en un valor predeterminado que una versión posterior cambió a propósito no es un valor tuyo: `npm run update` define el nuevo valor predeterminado, o dice qué cambió cuando el nuevo valor predeterminado cambia lo que hace OneUptime, como lista [Ajustes cuyo valor predeterminado cambió](/docs/installation/upgrading#ajustes-cuyo-valor-predeterminado-cambió). `ONEUPTIME_KEEP_OLD_DEFAULTS` en `config.env` conserva los ajustes que nombra.
 
@@ -1257,7 +1277,7 @@ Primero corrige `config.env` como lo haría `npm start`: una clave o una contras
 - apuntar las sondas incluidas al ingress, cuando llaman a un puerto en el que no está publicado;
 - cuando un disco está casi lleno, eliminar las imágenes de versiones anteriores de OneUptime que no usa ningún contenedor.
 
-En un script, `npm run doctor -- --fix --yes` las hace todas sin preguntar. `--fix` nunca cambia `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` ni `SERVER_PRODUCTS`, nunca elimina un volumen ni ningún dato, nunca ejecuta, omite ni deshace una migración, nunca pasa OneUptime a una versión anterior y nunca activa ni desactiva la superposición de poca RAM. Para eso, dice qué hacer.
+In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM profile. For those it says what to do.
 
 Termina con el código `1` cuando hay que arreglar algo marcado con ✗, para que un script pueda ejecutarlo. El Admin Dashboard muestra lo que OneUptime ve de sí mismo en la parte superior de **Estado de OneUptime**, y en Kubernetes lo muestra `HelmChart/Public/diagnose.sh`, que además comprueba la dirección que abre la gente y su certificado. Cada línea que OneUptime escribe en sus registros empieza con la hora en que se escribió, en UTC, y su nivel. Una línea escrita al responder a una solicitud también lleva la referencia de esa solicitud, la que un mensaje de error muestra a la persona cuya solicitud falló: búscala en los registros para encontrar todas las líneas de esa solicitud.
 
@@ -1291,7 +1311,7 @@ Para una tarea de cron que solo debe enviar un correo cuando algo va mal:
 npm run --silent doctor -- --quiet
 ```
 
-No imprime nada cuando todo va bien y, si no, lo que necesita atención, lo más grave primero, cada cosa con su solución. `--fix` no se ejecuta con `--json` ni con `--quiet`, porque pregunta antes de cada corrección. En Kubernetes, `diagnose.sh --json` y `diagnose.sh --quiet` hacen lo mismo, y en el inicio rápido independiente lo hace su doctor, con `-T` para que Docker Compose no le dé ningún terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix, nor does `--bundle`, whose archive holds the report they do not print. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## Vigilar OneUptime desde fuera
 

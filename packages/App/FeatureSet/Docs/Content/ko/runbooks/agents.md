@@ -87,19 +87,19 @@ OneUptime Cloud에서는 OneUptime이 글로벌 Runner를 실행합니다. 자�
 
 함께 제공되는 글로벌 Runner를 끄려면 Docker Compose의 `config.env`에서 `GLOBAL_RUNNER_REPLICAS=0`을 설정하거나, Helm 차트에서 `globalRunner.enabled`를 `false`로 설정합니다. 글로벌 Runner가 전혀 없으면 **런북 → Runbook 에이전트**에는 내 Runner만 표시되며, 모든 JavaScript 단계와 모든 코드 저장소는 그중 하나를 고릅니다.
 
-### When a global Runner stops heartbeating
+### 글로벌 Runner가 하트비트를 멈추면
 
-A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+글로벌 Runner에는 알릴 소유자가 없으므로, 글로벌 Runner가 하트비트를 멈추면 OneUptime이 마스터 관리자에게 알립니다:
 
-- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
-- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기).
-- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+- Admin Dashboard의 **OneUptime 상태**는 5분 동안 하트비트를 보내지 않은 각 글로벌 Runner의 이름과 언제부터인지를 알려 줍니다. 하트비트를 보내는 다른 글로벌 Runner가 없는 동안에는 글로벌 Runner를 쓰는 런북 단계가 기다리다가 실패하므로 수정할 항목입니다. Runner가 다시 하트비트를 보내면 바로 사라집니다.
+- **중단 알림**은 이메일이나 글로벌 프로브가 멈출 때처럼, 글로벌 Runner가 오프라인이 되면 알리고 오프라인인 Runner가 없어지면 한 번 더 알립니다. [이메일이나 프로브가 멈추면 알림 받기](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)를 참조하세요.
+- `/admin/setup`의 체크리스트는 글로벌 Runner가 있는 동안 글로벌 Runner가 하트비트를 보내는지 알려 줍니다.
 
-A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+한 번도 하트비트를 보낸 적이 없는 글로벌 Runner는 아직 아무도 시작하지 않은 것이므로 오프라인이라고 하지 않으며, OneUptime 자체가 중단된 시간은 세지 않습니다. 서버에서 런북과 코드가 모두 꺼져 있는 동안에는 글로벌 Runner에 대해 아무것도 알리지 않습니다.
 
-To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+다시 살리려면 호스트에서 컨테이너를 다시 시작하고 로그에서 이유를 확인하세요. 설치에 함께 제공되는 글로벌 Runner라면 Docker Compose의 `global-runner` 서비스나 Helm 차트의 `globalRunner` 디플로이먼트를 확인하세요. 직접 추가했다가 완전히 사라진 글로벌 Runner는 **글로벌 Runner** 페이지에서 삭제하세요.
 
-The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+**글로벌 Runner** 페이지에는 각 Runner의 상태 아래에 릴리스도 표시되며, 서버의 릴리스보다 오래되었으면 그렇게 표시됩니다. 이때는 이미지를 다시 받아 다시 시작하세요.
 
 ## 시작하기 전에
 
@@ -258,7 +258,7 @@ Runbook 실행은 처음부터 끝까지 하나의 Worker에서 실행되므로,
 
 단계가 실행될 때 선택한 Runner가 오프라인이면, 작업은 claim timeout이 지날 때까지 `Pending`으로 기다린 뒤 "No runbook agent picked up this step before the wait window expired."와 함께 단계가 실패합니다. 실제로 Runbook을 실행하기 전에 **Runbook 에이전트** 페이지에서 커버리지를 확인하세요. 글로벌 Runner의 단계는 대신 "No global Runner picked up this step before the wait window expired."와 함께 실패합니다.
 
-So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+런북보다 먼저 알 수 있도록, Runner 페이지에 나오는 Runner 소유자는 Runner가 하트비트 없이 5분이 지나 오프라인이 되면 한 번, 다시 돌아오면 한 번 알림을 받습니다. 소유자가 없는 Runner는 프로젝트 소유자에게 알립니다. 각자 **사용자 설정 → 알림 설정**의 **Runner 상태 변경됨**에서 알림 받는 방법을 고르며, 처음에는 이메일로 켜져 있습니다.
 
 ### 출력 한도
 

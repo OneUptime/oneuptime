@@ -21,6 +21,7 @@ Att skicka kräver aldrig inkommande åtkomst: OneUptime ansluter utåt till din
 | Någon kopplar sitt Telegram-konto | Telegram | Ja, eller polla Telegram och tillåt ingenting |
 | Någon klickar på en knapp i ett meddelande i Slack eller Microsoft Teams | Slack eller Microsoft | Nej: ingen av dem publicerar fasta adresser |
 | WhatsApp rapporterar att ett meddelande har levererats eller lästs | Meta | Nej: Meta publicerar inga fasta adresser |
+| Serverns e-posttjänst rapporterar att ett e-postmeddelande studsade, markerades som spam eller levererades | Amazon SNS, SendGrid, Mailgun, Postmark eller Resend | Bara där e-posttjänsten publicerar de adresser den postar från |
 
 En egenvärdad server pratar direkt med de här leverantörerna, aldrig via OneUptimes egna servrar, så det finns ingen lista med OneUptime-adresser att tillåta.
 
@@ -79,9 +80,9 @@ När en jourhavande trycker 1 för att bekräfta ett samtal postar Twilio knappt
 
 Larm och bekräftelser behöver ingenting inkommande. Meta postar leverans- och läskvitton till `/api/notification/whatsapp/webhook`; utan dem kan OneUptimes WhatsApp-logg inte visa om ett meddelande levererades, lästes eller misslyckades efter att Meta tagit emot det. Meta signerar varje begäran och publicerar inga fasta adresser.
 
-### Email
+### E-post
 
-Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Att skicka e-post behöver ingenting inkommande. För att läsa studsar och spamklagomål postar serverns e-posttjänst dem till `POST /api/notification/email/events/<mail service>`, till exempel `/api/notification/email/events/sendgrid`; utan dem står ett e-postmeddelande som studsade efter att e-posttjänsten tog emot det kvar som **Framgång** i E-postloggen. Varje e-posttjänst signerar sina händelser, och OneUptime avvisar varje händelse som inte är signerad med det du sparade: se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål).
 
 ### Slack och Microsoft Teams
 

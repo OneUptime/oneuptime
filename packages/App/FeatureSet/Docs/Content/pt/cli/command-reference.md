@@ -436,13 +436,17 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Verifica credenciais da CLI, acessibilidade do servidor, alinhamento de versão entre CLI e servidor, autenticação e `/api/admin/health/doctor` ao usar uma chave de administrador.
+Verifica as credenciais da CLI, a acessibilidade do servidor, o alinhamento de versão entre a CLI e o servidor, a autenticação e, com uma chave de API mestra, o que as próprias verificações do servidor encontraram: as descobertas que a Integridade do OneUptime lista no Admin Dashboard, de `/api/admin/health/doctor`.
 
 ```bash
 oneuptime doctor [--json]
 oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
 oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+A verificação `server-health` falha quando o servidor lista uma descoberta a corrigir, como o PostgreSQL não respondendo, e o comando então sai com o código 1. Ela avisa quando uma descoberta só merece uma olhada, ou quando uma das verificações do servidor não pôde rodar, e só passa quando o servidor não encontrou nada errado. Cada descoberta é impressa abaixo da verificação, com a sua correção. Com qualquer outra chave de API, a verificação é pulada.
+
+Com `--json`, a verificação `server-health` tem uma lista `findings`, cada item com o `id` estável do servidor (como `postgres` ou `setup-email`), `level` (`fix` ou `warn`), `title`, `sentence`, `fix` e `link` (a página do Admin Dashboard ou o guia onde ela é corrigida), e uma lista `unchecked` das verificações que não puderam rodar, cada uma com `check`, `title` e `sentence`.
 
 With `--compose` or `--kubernetes`, it checks an installation itself, with no API key. `--compose` runs the checks of `npm run doctor` in the folder OneUptime was installed in with Docker Compose, the one given or the current one: that folder's own checks, so always those of the release installed there. `--kubernetes` checks the Helm release that `kubectl` reaches, on any computer with `kubectl`, Windows included, with no bash, jq or curl: each pod and why one does not start or keeps restarting, the nodes they run on, the migrate Job of an upgrade, the PersistentVolumeClaims, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, asked inside the app pod, and whether the address people open reaches this OneUptime from your computer with a certificate it trusts. `--context` names the kubectl context there, as `--kube-context` does. `diagnose.sh` still checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
 

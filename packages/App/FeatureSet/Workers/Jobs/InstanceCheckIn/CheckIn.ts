@@ -13,16 +13,11 @@ import Protocol from "Common/Types/API/Protocol";
 import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import API from "Common/Utils/API";
+import { INSTANCE_CHECK_IN_URL } from "Common/Server/Utils/InstanceCheckIn";
 import logger from "Common/Server/Utils/Logger";
 
-/*
- * Where every self-hosted install checks in once a day. oneuptime.com keeps
- * one record per instance URL, so it knows which installs still run and on
- * which release, and can reach the admins who registered them about a
- * security issue.
- */
-export const INSTANCE_CHECK_IN_URL: string =
-  "https://oneuptime.com/api/open-source-deployment/check-in";
+// Where every self-hosted install checks in once a day; the Network check asks it too (#12982).
+export { INSTANCE_CHECK_IN_URL };
 
 export async function checkIn(): Promise<void> {
   // The hosted service is no self-hosted install.

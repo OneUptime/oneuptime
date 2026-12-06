@@ -6,8 +6,15 @@ import {
   InstallationHealthProbeBehind,
   InstallationHealthValkeySnapshot,
   POSTGRES_CONNECTIONS_FIX_PERCENT,
-  VALKEY_MEMORY_FIX_PERCENT,
 } from "../InstallationHealth/InstallationHealth";
+import {
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+  isValkeyMemoryShareAtFixLine,
+} from "../InstanceHealth/HealthThresholds";
+import ValkeyCountersUtil, {
+  ValkeyRecentCount,
+} from "../InstanceHealth/ValkeyCounters";
 import InstanceCapacityUtil, {
   CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT,
   InstanceCapacityClickhouseDiskReading,
@@ -39,6 +46,7 @@ import ServerChannelAlerts, {
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnersOutage,
 } from "../Runner/GlobalRunnerHeartbeats";
+import { SERVER_ALERT_SEE_WHY } from "./ServerAlertSeeWhy";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -257,6 +265,14 @@ export enum ServerAlertChannel {
   SMS = "sms",
   Email = "email",
   /*
+   * The alert destinations master admins added (#12789,
+   * ServerAlertDestinations): a webhook, Slack, Microsoft Teams,
+   * PagerDuty, Opsgenie or a OneUptime project. Each message goes to every
+   * one of them that may carry it, over the network, through none of the
+   * server's own channels.
+   */
+  Destinations = "destinations",
+  /*
    * Each master admin's own email (#12787): tried last, and only when
    * nothing master admins chose took the message.
    */
@@ -275,9 +291,10 @@ export const SERVER_ALERT_REMINDER_MS: number = 24 * 60 * 60 * 1000;
 
 /*
  * Where a probe behind is explained, and its fix: the finding OneUptime
- * Health lists for it. Short, so the message fits in one SMS.
+ * Health lists for it. Short, so the message fits in one SMS. The job puts
+ * OneUptime Health's address in its place (ServerAlertSeeWhy, #12790).
  */
-const BEHIND_SEE_WHY: string = "See OneUptime Health in the Admin Dashboard.";
+const BEHIND_SEE_WHY: string = SERVER_ALERT_SEE_WHY;
 
 // The replicas a message about refused probe work names; the rest are counted.
 const REFUSING_REPLICAS_NAMED: number = 2;
@@ -322,6 +339,17 @@ export type ServerAlertState = {
   [subject in ServerAlertSubject]?: ServerAlertSubjectState | undefined;
 };
 
+/*
+ * How many alert destinations there are (#12789): those that reach people
+ * elsewhere - a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie,
+ * another OneUptime - and the projects on this server, whose on-call pages
+ * go out through this server's own channels and background work.
+ */
+export interface ServerAlertDestinationReach {
+  elsewhere: number;
+  onThisServer: number;
+}
+
 // Where master admins chose the alerts go (Settings > Emails).
 export interface ServerAlertSettings {
   smsNumber: string | null;
@@ -333,6 +361,8 @@ export interface ServerAlertSettings {
    * its operator chooses. Left out: off.
    */
   isMasterAdminsFallbackOn?: boolean | undefined;
+  // The alert destinations master admins added (#12789). Left out: none.
+  destinations?: ServerAlertDestinationReach | undefined;
 }
 
 /*
@@ -355,18 +385,29 @@ export const getServerAlertSettings: (data: {
   isPushOn: boolean | null;
   adminNotificationEmail: string | null;
   isBillingEnabled: boolean;
+  /*
+   * The alert destinations added (#12789): a choice of their own, so they
+   * carry the alerts on OneUptime Cloud too. Left out: none.
+   */
+  destinations?: ServerAlertDestinationReach | undefined;
 }) => ServerAlertSettings = (data: {
   smsNumber: string | null;
   isPushOn: boolean | null;
   adminNotificationEmail: string | null;
   isBillingEnabled: boolean;
+  destinations?: ServerAlertDestinationReach | undefined;
 }): ServerAlertSettings => {
+  const destinations: Partial<ServerAlertSettings> = data.destinations
+    ? { destinations: data.destinations }
+    : {};
+
   if (data.isBillingEnabled && data.isPushOn !== true && !data.smsNumber) {
     return {
       smsNumber: null,
       isPushOn: false,
       adminNotificationEmail: null,
       isMasterAdminsFallbackOn: false,
+      ...destinations,
     };
   }
 
@@ -378,6 +419,7 @@ export const getServerAlertSettings: (data: {
         : data.isPushOn,
     adminNotificationEmail: data.adminNotificationEmail || null,
     isMasterAdminsFallbackOn: true,
+    ...destinations,
   };
 };
 
@@ -430,12 +472,40 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
 
 // The server's own channel each alert channel goes out through.
 const SENDING_CHANNEL_OF: {
-  [channel in ServerAlertChannel]: ServerSendingChannel;
+  [channel in ServerAlertChannel]: ServerSendingChannel | null;
 } = {
   [ServerAlertChannel.Push]: ServerSendingChannel.Push,
   [ServerAlertChannel.SMS]: ServerSendingChannel.SMS,
   [ServerAlertChannel.Email]: ServerSendingChannel.Email,
+  // Over the network, through none of the server's own channels (#12789).
+  [ServerAlertChannel.Destinations]: null,
   [ServerAlertChannel.MasterAdmins]: ServerSendingChannel.Email,
+};
+
+/*
+ * What stops a project on this server from paging its on-call (#12789):
+ * its pages go out through the server's own email, SMS, calls, push and
+ * other channels, by its background work, from records in PostgreSQL and
+ * jobs in Valkey. An alert destination that is a project on this server
+ * never carries these: it would be told through what stopped.
+ */
+const SUBJECTS_PAGED_THROUGH_THIS_SERVER: ReadonlyArray<ServerAlertSubject> = [
+  ServerAlertSubject.Email,
+  ServerAlertSubject.SMS,
+  ServerAlertSubject.Call,
+  ServerAlertSubject.Push,
+  ServerAlertSubject.WhatsApp,
+  ServerAlertSubject.Telegram,
+  ServerAlertSubject.CustomChannels,
+  ServerAlertSubject.BackgroundWork,
+  ServerAlertSubject.ValkeyPressure,
+  ServerAlertSubject.PostgresConnections,
+];
+
+export const isServerAlertPagedThroughThisServer: (
+  subject: ServerAlertSubject,
+) => boolean = (subject: ServerAlertSubject): boolean => {
+  return SUBJECTS_PAGED_THROUGH_THIS_SERVER.includes(subject);
 };
 
 const readTime: (value: unknown) => string | null = (
@@ -548,18 +618,33 @@ export default class ServerAlertsUtil {
 
   /*
    * Evaluate primary and optional Queue Valkey snapshots for critical
-   * Day 2 pressure: wrong eviction policy (not noeviction), >=90% memory
-   * utilization, or evicted keys > 0. Returns null when neither Valkey
+   * Day 2 pressure: wrong eviction policy (not noeviction), memory where
+   * OneUptime Health calls it something to fix (HealthThresholds, #12768:
+   * VALKEY_MEMORY_FIX_PERCENT of maxmemory, or the line ingest refuses
+   * telemetry at, on the Valkey that holds the queue, when lower), or
+   * keys evicted lately: in the last half hour, not since Valkey started
+   * (ValkeyCounters, #12769), so it recovers by itself once evictions
+   * stop. Working again only once every Valkey is below
+   * VALKEY_MEMORY_NEAR_LIMIT_PERCENT, and null in between, so a Valkey that
+   * hovers at the line is told of once. Returns null when neither Valkey
    * snapshot was read.
    */
   public static evaluateValkeyPressure(data: {
     primary?: ServerAlertValkeySnapshot | null | undefined;
     queue?: ServerAlertValkeySnapshot | null | undefined;
+    /*
+     * The share of maxmemory at which ingest refuses telemetry
+     * (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT) on the Valkey that
+     * holds the queue: the Queue Valkey when it was read, else the
+     * primary. 0 or left out: refusing is off.
+     */
+    telemetryRefusePercent?: number | undefined;
   }): ServerAlertValkeySignal | null {
     const entries: Array<{
       instance: string;
       snapshot: ServerAlertValkeySnapshot;
     }> = [];
+    let isNearLimit: boolean = false;
 
     if (data.primary) {
       entries.push({ instance: "Valkey", snapshot: data.primary });
@@ -599,23 +684,52 @@ export default class ServerAlertsUtil {
             ? (usedBytes / maxBytes) * 100
             : null;
 
-      if (usedPercent !== null && usedPercent >= VALKEY_MEMORY_FIX_PERCENT) {
+      if (
+        isValkeyMemoryShareAtFixLine({
+          percent: usedPercent,
+          telemetryRefusePercent:
+            entry.snapshot === (data.queue || data.primary)
+              ? data.telemetryRefusePercent
+              : 0,
+        })
+      ) {
         return {
           isFailing: true,
           instance: entry.instance,
-          reason: `memory is at ${Math.round(usedPercent)}% of its limit`,
+          reason: `memory is at ${Math.round(usedPercent ?? 0)}% of its limit`,
         };
       }
 
-      const evictedKeys: number = entry.snapshot.evictedKeys ?? 0;
+      if (
+        usedPercent !== null &&
+        usedPercent >= VALKEY_MEMORY_NEAR_LIMIT_PERCENT
+      ) {
+        isNearLimit = true;
+      }
 
-      if (evictedKeys > 0) {
+      const evicted: ValkeyRecentCount | null = ValkeyCountersUtil.getRecent({
+        total: entry.snapshot.evictedKeys,
+        inWindow: entry.snapshot.counterWindow?.evictedKeys,
+        windowSeconds: entry.snapshot.counterWindow?.seconds,
+        uptimeInSeconds: entry.snapshot.uptimeInSeconds,
+      });
+
+      if (evicted && evicted.count > 0) {
         return {
           isFailing: true,
           instance: entry.instance,
-          reason: `${evictedKeys} keys have been evicted`,
+          reason: ValkeyCountersUtil.describe({
+            counted: evicted,
+            things: "keys",
+            happened: "evicted",
+          }),
         };
       }
+    }
+
+    // Between the lines, what was last told stands (#12768).
+    if (isNearLimit) {
+      return null;
     }
 
     return { isFailing: false };
@@ -623,7 +737,10 @@ export default class ServerAlertsUtil {
 
   /*
    * Evaluate PostgreSQL active vs max_connections against the critical Fix
-   * threshold (>=90%). Returns null when connection counts could not be read.
+   * threshold (>=90%, HealthThresholds' POSTGRES_CONNECTIONS_FIX_PERCENT).
+   * Working again only below POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT, and
+   * null in between, so a count that hovers at the line is told of once
+   * (#12768). Returns null when connection counts could not be read.
    */
   public static evaluatePostgresConnections(
     data:
@@ -638,12 +755,17 @@ export default class ServerAlertsUtil {
       return null;
     }
 
-    const utilizationPercent: number = Math.round(
-      (data.activeConnections / data.maxConnections) * 100,
-    );
+    // Judged unrounded, as the doctor and Capacity judge it (#12768).
+    const share: number = (data.activeConnections / data.maxConnections) * 100;
+    const utilizationPercent: number = Math.round(share);
+    const isFailing: boolean = share >= POSTGRES_CONNECTIONS_FIX_PERCENT;
+
+    if (!isFailing && share >= POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT) {
+      return null;
+    }
 
     return {
-      isFailing: utilizationPercent >= POSTGRES_CONNECTIONS_FIX_PERCENT,
+      isFailing: isFailing,
       activeConnections: data.activeConnections,
       maxConnections: data.maxConnections,
       utilizationPercent,
@@ -932,6 +1054,19 @@ export default class ServerAlertsUtil {
     }
 
     /*
+     * The alert destinations (#12789), when one may carry the subject: one
+     * elsewhere carries every subject, a project on this server none that
+     * stops it paging (isServerAlertPagedThroughThisServer).
+     */
+    if (
+      (settings.destinations?.elsewhere || 0) > 0 ||
+      ((settings.destinations?.onThisServer || 0) > 0 &&
+        !isServerAlertPagedThroughThisServer(subject))
+    ) {
+      chosen.push(ServerAlertChannel.Destinations);
+    }
+
+    /*
      * Last, each master admin's own email (#12787): the job sends through
      * it only when nothing before it took the message - a push that found
      * no device, an SMS refused. Never about email.
@@ -952,15 +1087,20 @@ export default class ServerAlertsUtil {
         return false;
       }
 
-      if (
-        ServerChannelAlerts.getSendingChannel(subject) ===
-        SENDING_CHANNEL_OF[channel]
-      ) {
+      const sendingChannel: ServerSendingChannel | null =
+        SENDING_CHANNEL_OF[channel];
+
+      // An alert destination goes out over the network (#12789).
+      if (sendingChannel === null) {
+        return true;
+      }
+
+      if (ServerChannelAlerts.getSendingChannel(subject) === sendingChannel) {
         return false;
       }
 
       const status: ServerChannelStatus | null =
-        ServerSendingStatusUtil.getChannel(answer, SENDING_CHANNEL_OF[channel]);
+        ServerSendingStatusUtil.getChannel(answer, sendingChannel);
 
       return Boolean(status && ServerSendingStatusUtil.canSendNow(status));
     });

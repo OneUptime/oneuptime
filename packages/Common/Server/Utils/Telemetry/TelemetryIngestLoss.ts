@@ -6,9 +6,12 @@ import logger from "../Logger";
 import AppMetrics from "./AppMetrics";
 import ReceivingCoverage from "./ReceivingCoverage";
 import {
+  LostQueueJobs,
   TelemetryIngestLossReason,
   TelemetryIngestLossReasonCounts,
   countLostBatches,
+  describeLostQueueJobs,
+  joinLostQueueJobs,
 } from "../../../Types/Telemetry/TelemetryIngestLossReason";
 
 /*
@@ -52,6 +55,8 @@ interface PendingLosses {
   earliestReceivedAtMs: number;
   lostBatches: number;
   byReason: Map<TelemetryIngestLossReason, number>;
+  // The jobs the queue's Valkey took with it, by queue: the most seen (#12773).
+  lostQueues: LostQueueJobs | null;
 }
 
 export default class TelemetryIngestLoss {
@@ -74,10 +79,15 @@ export default class TelemetryIngestLoss {
     );
   };
 
-  // A batch that reached OneUptime at `receivedAt` was lost.
+  /*
+   * A batch that reached OneUptime at `receivedAt` was lost - or, for a
+   * queue that lost what it held, what it held then, with the jobs that
+   * waited in each of its queues (`lostQueues`, #12773).
+   */
   public static record(data: {
     receivedAt: Date;
     reason: TelemetryIngestLossReason;
+    lostQueues?: LostQueueJobs | undefined;
   }): void {
     try {
       const receivedAtMs: number = new Date(data.receivedAt).getTime();
@@ -90,6 +100,7 @@ export default class TelemetryIngestLoss {
           earliestReceivedAtMs: earliestMs,
           lostBatches: 0,
           byReason: new Map(),
+          lostQueues: null,
         };
       }
 
@@ -102,6 +113,13 @@ export default class TelemetryIngestLoss {
         data.reason,
         (this.pending.byReason.get(data.reason) || 0) + 1,
       );
+
+      if (data.lostQueues) {
+        this.pending.lostQueues = joinLostQueueJobs(
+          this.pending.lostQueues,
+          data.lostQueues,
+        );
+      }
 
       /*
        * A body that ran out is counted where it is read
@@ -244,7 +262,11 @@ export default class TelemetryIngestLoss {
       reasons[reason] = count;
     }
 
-    return { lostBatches: countLostBatches(reasons), reasons: reasons };
+    return {
+      lostBatches: countLostBatches(reasons),
+      reasons: reasons,
+      ...(losses.lostQueues ? { lostQueues: { ...losses.lostQueues } } : {}),
+    };
   }
 
   // What the log line says was lost: the batches, and the queue's contents, which were not counted.
@@ -256,7 +278,11 @@ export default class TelemetryIngestLoss {
     }
 
     if ((counts.reasons[TelemetryIngestLossReason.QueueLost] || 0) > 0) {
-      lost.push("the queue's Valkey lost every batch it held");
+      lost.push(
+        counts.lostQueues
+          ? `the queue's Valkey lost every batch it held, and the jobs that waited in it, by queue: ${describeLostQueueJobs(counts.lostQueues)}`
+          : "the queue's Valkey lost every batch it held",
+      );
     }
 
     return lost.join(", and ");
@@ -280,6 +306,11 @@ export default class TelemetryIngestLoss {
         (this.pending.byReason.get(reason) || 0) + count,
       );
     }
+
+    this.pending.lostQueues = joinLostQueueJobs(
+      this.pending.lostQueues,
+      losses.lostQueues,
+    );
   }
 
   // A worker that stops still writes the losses it gathered.

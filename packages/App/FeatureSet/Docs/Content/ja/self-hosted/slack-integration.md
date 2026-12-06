@@ -149,7 +149,7 @@ Slack アプリの **Event Subscriptions** で、リクエスト URL を検証�
 | イベント | メンション、メッセージ、リアクション、ピン留め。たとえばメッセージをメモとして保存する | `POST /api/slack/events` |
 | アプリの **Home** タブ | あなたのオンコールのシフトと未解決のインシデントとアラート、およびインシデントの宣言、メンテナンスの予定、誰かの呼び出し、オンコール担当者の確認のためのボタン | `POST /api/slack/events` と `POST /api/slack/interactive` |
 | アプリが追加された各チャネルでのあいさつ | OneUptime AI への質問のしかたと、通知ルールの追加場所 | `POST /api/slack/events` |
-| Hearing that the app was uninstalled | The project's Slack card says **異常** at once, and the プロジェクト所有者 and プロジェクト管理者 are emailed | `POST /api/slack/events` |
+| アプリのアンインストールを知る | プロジェクトの Slack カードにすぐに **異常** と表示され、プロジェクト所有者とプロジェクト管理者にメールが送信されます | `POST /api/slack/events` |
 
 ### メッセージ内の画像
 
@@ -173,7 +173,7 @@ Slack アプリの **Event Subscriptions** で、リクエスト URL を検証�
 
 Slack Enterprise Grid で組織全体にインストールしたアプリも、管理者が組織のワークスペースに OneUptime を追加したり外したりしたことを知るには、同じ更新が必要です。この更新でアプリが `team_access_granted` と `team_access_revoked` のイベントを購読し、OneUptime はすぐにワークスペースを読み直します。それまでは、ワークスペースが必要になったときに前回の読み込みから 10 分以上たっていれば読み直し、誰かが **Slack ワークスペース一覧** カードの **更新** をクリックしたときにも読み直します。スコープは追加されないので、接続し直す必要はありません。
 
-An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **異常**, and the プロジェクト所有者 and プロジェクト管理者 are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
+OneUptime が自身のアンインストールを知るようになる前に作成したアプリも、すぐにそう表示するには同じ更新が必要です。この更新でアプリが `app_uninstalled` と `tokens_revoked` のイベントを購読するようになり、アプリがワークスペースからアンインストールされたり、ボットのトークンが取り消されたりすると、アプリに接続している各プロジェクトの Slack カードに **異常** と表示され、プロジェクト所有者とプロジェクト管理者にメールが送信されます。それまでは、OneUptime がそれを知るのは Slack が最初に投稿を拒否したときです。スコープは追加されないため、何も接続し直す必要はありません。
 
 ## セルフホスト環境のネットワークアクセス
 
@@ -253,17 +253,17 @@ Slack から戻ったときに接続ができていなければ、開始した S
 | **"この OneUptime サーバーでは Slack が設定されていません。"** | `SLACK_APP_CLIENT_ID` と `SLACK_APP_CLIENT_SECRET` を設定し ( [環境変数](#環境変数) を参照)、OneUptime を再起動します。 |
 | **"OneUptime は接続を完了できませんでした。もう一度お試しください。"** | Slack がエラーを返したか、完了処理中にリクエストまたは書き込みが失敗しました。どちらかは OneUptime サーバーのログでわかります。もう一度試し、それでも続く場合はログと Slack アプリの設定を確認してください。 |
 
-### When OneUptime Health says the Slack app does not work
+### OneUptime のヘルスに Slack アプリが動作しないと表示されるとき
 
-The Slack app's settings are the server's, so when they stop working, Slack stops working in every project at once. OneUptime checks them as Slack is used, and **OneUptime のヘルス** and **サーバーの設定** in the Admin Dashboard say what is wrong, with the fix. `npm run doctor` prints the same finding.
+Slack アプリの設定はサーバーのものなので、動作しなくなると、すべてのプロジェクトで同時に Slack が動作しなくなります。OneUptime は Slack が使われるたびに設定を確認し、Admin Dashboard の **OneUptime のヘルス** と **サーバーの設定** に、何が問題かとその直し方が表示されます。`npm run doctor` も同じ検出事項を表示します。
 
-| OneUptime Health says | What to do |
+| OneUptime のヘルスの表示 | 対処法 |
 | --- | --- |
-| OneUptime has refused Slack's requests: their signature does not match `SLACK_APP_SIGNING_SECRET` | Slack's requests have been refused for 10 minutes or more, and none was accepted since, so buttons, slash commands and events do nothing. Copy the **Signing Secret** from the app's **Basic Information** page again, set `SLACK_APP_SIGNING_SECRET`, and [apply the configuration](#設定を適用する). The finding clears at the next request from Slack that matches. |
-| Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
-| The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#環境変数). |
+| OneUptime は Slack のリクエストを拒否しています: 署名が `SLACK_APP_SIGNING_SECRET` と一致しません | Slack のリクエストが 10 分以上拒否され、その後 1 件も受け付けられていないため、ボタン、スラッシュコマンド、イベントは何も起こしません。アプリの **Basic Information** ページから **Signing Secret** をもう一度コピーし、`SLACK_APP_SIGNING_SECRET` を設定して、 [設定を適用](#設定を適用する) してください。Slack から一致するリクエストが次に届くと、この検出事項は消えます。 |
+| Slack が Slack アプリのクライアント ID またはシークレットを拒否しています | Slack が接続に `invalid_client_id` または `bad_client_secret` と応答したため、どのプロジェクトも Slack に接続できず、誰も Slack でサインインできません。 **Client ID** と **Client Secret** をもう一度コピーし（再生成した場合は新しいもの）、`SLACK_APP_CLIENT_ID` と `SLACK_APP_CLIENT_SECRET` を設定して、設定を適用してください。次の接続が完了すると、この検出事項は消えます。 |
+| Slack アプリは一部しか設定されていません | 3 つの設定のうち、設定されているものとされていないものがあります。 [環境変数](#環境変数) のとおりに 3 つすべてを設定してください。 |
 
-Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
+ボタンを押すなど、Slack がサーバーにリクエストを送るまで、サーバーの設定にはアプリがまだ確認されていないと表示され、設定を変更すると確認がやり直されます。署名がない、形式が正しくない、または古いリクエストは、これまでどおり拒否され、数えられません。
 
 ### その他の問題
 

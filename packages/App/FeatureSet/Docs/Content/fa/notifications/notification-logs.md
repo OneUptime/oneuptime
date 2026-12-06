@@ -7,7 +7,7 @@
 - [پیامک](#پیامک): در حال ارسال، سپس ارسال‌شده، سپس تحویل‌شده، همان‌طور که اپراتور گزارش می‌دهد.
 - [تماس‌ها](#تماسها): در حال تماس، و سپس اینکه تماس چگونه تمام شد.
 - [WhatsApp و Telegram](#whatsapp-و-telegram): آنچه هر برنامه پس از پذیرفتن یک پیام گزارش می‌دهد.
-- [ایمیل، پوش، وب‌هوک‌ها و فضاهای کاری](#ایمیل-پوش-وبهوکها-و-فضاهای-کاری): موفق، یا خطا و دلیلش.
+- [Email, push, webhooks and workspaces](#ایمیل-پوش-وبهوکها-و-فضاهای-کاری): Success, or Error and why, and whether an email bounced.
 - [وقتی پیامکی روی ارسال‌شده می‌ماند](#وقتی-پیامکی-روی-ارسالشده-میماند): اپراتورهایی که هرگز پاسخ نمی‌دهند، و گزارش‌هایی که هرگز نمی‌رسند.
 :::
 
@@ -99,7 +99,11 @@ Telegram پس از پذیرفتن یک پیام چیزی گزارش نمی‌د�
 
 ## ایمیل، پوش، وب‌هوک‌ها و فضاهای کاری
 
-این زبانه‌ها **موفق** یا **خطا** نشان می‌دهند. **موفق** آخرین وضعیت است: سرور ایمیل ایمیل را پذیرفت، سرویس پوش اعلان را پذیرفت، نشانی وب‌هوک پاسخ داد که درخواست را گرفت، یا فضای کاری کاری را که خواسته شده بود انجام داد. OneUptime ایمیل را پس از آنکه سرور ایمیل آن را پذیرفت پیگیری نمی‌کند، و یک اعلان پوش اگر سرویس پوش بعداً گزارش دهد که تحویل نشد، به **خطا** تغییر می‌کند. **مشاهده پیام وضعیت** می‌گوید چرا یک پیام **خطا** است، همان‌طور که **دلیل** در زبانهٔ **فضای کاری** می‌گوید.
+These tabs say **Success** or **Error**, and an email can say more, as below. **Success** means the mail server accepted the email, the push service accepted the notification, the webhook's address answered that it took the request, or the workspace did what was asked, and a push notification changes to **Error** if the push service reports later that it was not delivered.
+
+Where the server reads its mail service's bounces and spam complaints (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)), an email sent through the server's own settings moves on from **Success**: to **Delivered** once the recipient's mail server takes it, to **Bounced** if that server refused it for good, or to **Marked as Spam** if the recipient marked it so. Elsewhere, and for an email sent through your project's own mail server, **Success** is its last status.
+
+**View Status Message** says why a message is **Error** or **Bounced**, as **Reason** does on the **Workspace** tab.
 
 ## وقتی پیامکی روی ارسال‌شده می‌ماند
 

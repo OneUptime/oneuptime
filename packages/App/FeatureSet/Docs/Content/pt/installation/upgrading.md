@@ -15,7 +15,7 @@ Três regras tornam uma atualização segura:
 
 - **Atualize uma versão principal de cada vez** (por exemplo 6 → 7 → 8). Não pule nenhuma versão principal.
 - **Pule à vontade as versões secundárias e de correção** (por exemplo 8.1 → 8.4), desde que siga as notas de versão delas.
-- **Faça um backup antes de cada atualização**, e [verifique que consegue restaurá-lo](/docs/installation/disaster-recovery#rehearse-a-restore).
+- **Faça um backup antes de cada atualização**, e [verifique que consegue restaurá-lo](/docs/installation/disaster-recovery#ensaiar-uma-restauração).
 
 ```mermaid title="Uma versão principal de cada vez"
 flowchart TB
@@ -47,7 +47,7 @@ Faça backup do PostgreSQL, e do ClickHouse se precisar da telemetria dele. No D
 
 Você as encontra na [tabela abaixo](#encontrar-as-notas-da-sua-versão). Faça o que elas pedem antes de atualizar: alguns passos, como renomear valores do Helm, precisam ser feitos primeiro.
 
-Minor releases carry breaking changes too: [Breaking changes between releases](#breaking-changes-between-releases) says where OneUptime lists the ones between the release you run and the one you are moving to.
+As versões secundárias também trazem mudanças incompatíveis: [Mudanças incompatíveis entre versões](#mudanças-incompatíveis-entre-versões) diz onde o OneUptime lista as que existem entre a versão que você executa e aquela para a qual está indo.
 
 ### Execute a atualização
 
@@ -57,7 +57,7 @@ Minor releases carry breaking changes too: [Breaking changes between releases](#
 git checkout release
 npm run update
 ```
-`npm run update` acrescenta as novas configurações ao seu `config.env` sem alterar as suas, baixa as novas imagens e reinicia o OneUptime.
+`npm run update` acrescenta as novas configurações ao seu `config.env` sem alterar as suas, cada uma sob o comentário de `config.example.env` que a explica, e imprime os nomes delas. Ele baixa as novas imagens e reinicia o OneUptime. Ele também atualiza os arquivos desta pasta, depois de verificar a versão que está rodando: quando a atualização pularia uma versão principal, ele para antes de mudar qualquer coisa e imprime o comando de cada versão principal, uma de cada vez.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -79,27 +79,48 @@ Depois verifique a sua versão de novo, como no primeiro passo. Se ainda não ch
 Se mais tarde uma versão mais antiga voltar a rodar (um rollback, ou um `APP_TAG` antigo deixado em `config.env`), **Painel do administrador → Integridade do OneUptime** informa que uma versão mais nova migrou o banco de dados: quantas migrações a versão mais antiga não conhece e, onde a versão mais nova registrou isso, qual versão rodou e desde quando. Se as notas da versão disserem que esse rollback é seguro, não há nada a fazer. Caso contrário, rode a versão mais nova de novo ou restaure o backup que você fez antes da atualização.
 :::
 
-### Run the migrations again
+### Executar as migrações de novo
 
-A new version brings your database up to date with migrations. When one fails, or they do not finish, **Admin Dashboard → OneUptime Health** says so, with the error. Fix what the error names, then run the migrations again:
+Uma nova versão atualiza o seu banco de dados com migrações. Quando uma falha, ou elas não terminam, **Painel do administrador → Integridade do OneUptime** informa isso, com o erro. Corrija o que o erro aponta e depois execute as migrações de novo:
 
 :::tabs
 @tab Docker Compose
-The app runs the migrations as it starts. Read its log, then restart OneUptime:
+A aplicação executa as migrações ao iniciar. Leia o log dela e depois reinicie o OneUptime:
 ```bash
 npm run logs --services=app
 npm stop
 npm start
 ```
 @tab Kubernetes
-A Job of the chart's runs the migrations, once for each `helm upgrade`, so restarting the pods does not run them again. Read the Job's log, delete the Job, and upgrade the release again with the values and the chart version it runs:
+Um Job do chart executa as migrações, uma vez a cada `helm upgrade`, então reiniciar os pods não as executa de novo. Leia o log do Job, exclua o Job e atualize a release de novo com os valores e a versão do chart que ela executa:
 ```bash
 kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
 kubectl delete job -n <namespace> -l app=<release>-migrate
 helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
 ```
-`helm list -n <namespace>` shows the release and its chart, such as `oneuptime-18.4.0` for version `18.4.0`. Under Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run the migrations as they start: restart them instead.
+`helm list -n <namespace>` mostra a release e o chart dela, como `oneuptime-18.4.0` para a versão `18.4.0`. Com o Argo CD, exclua o Job e sincronize. Com `migrate.enabled: false`, os pods executam as migrações ao iniciar: reinicie-os em vez disso.
 :::
+
+### Upgrade with one command
+
+On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+
+1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
+2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
+3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
+4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
+5. **It starts the new version.** The app restarts first, with no migration left to run. Until it answers, the ingress serves status pages from its cache. Then `npm start` checks what started.
+6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+
+```bash
+npm run upgrade
+```
+
+`npm run update`, and `docker compose pull` followed by `npm start`, still work. With them the app applies the migrations as it starts, and status pages do not answer until it has.
+
+### The upgrade report
+
+Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
 
 ### Encontrar as notas da sua versão
 
@@ -117,77 +138,77 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 | [8 → 9](#atualização-do-oneuptime-8-9) | No Helm, remover as substituições de `oneuptimeIngress` dos seus valores. |
 | [7 → 8](#atualização-do-oneuptime-7-8) | No Helm, passar para a nova estrutura de valores do Postgres, Redis e ClickHouse. Fazer um backup antes. |
 
-### Breaking changes between releases
+### Mudanças incompatíveis entre versões
 
-A minor release can carry breaking changes too, not only a major version. Each release's notes list them under Breaking changes, and each title says what to do. Before you upgrade, read the ones between the release you run and the one you are moving to. OneUptime lists them, newest release first:
+Uma versão secundária também pode trazer mudanças incompatíveis, não só uma versão principal. As notas de cada versão as listam sob Breaking changes, e cada título diz o que fazer. Antes de atualizar, leia as que existem entre a versão que você executa e aquela para a qual está indo. O OneUptime as lista, da versão mais nova para a mais antiga:
 
-| Where | When | Read from |
+| Onde | Quando | De onde vem a lista |
 | --- | --- | --- |
-| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |
-| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |
-| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |
+| `npm run update` | Antes de fazer backup de qualquer coisa, baixar uma imagem ou mover os arquivos desta pasta. Num terminal, ele pergunta se deve continuar, e `n` o interrompe sem nada mudado. Sem ninguém no terminal, ele continua. | A lista que vem com a versão para a qual ele atualiza |
+| `helm upgrade` | Nas notas que o Helm imprime no fim da atualização. `helm upgrade --dry-run=server` com os mesmos valores as imprime antes que qualquer coisa mude. | A lista que vem com o chart, a partir da versão que a aplicação executava |
+| O rótulo da edição e a Integridade do OneUptime, no painel do administrador | Enquanto houver uma versão mais nova disponível | As notas de cada versão no GitHub, como a [verificação de atualizações](/docs/self-hosted/update-checks) diária as lê |
 
-`npm run update` and `helm upgrade` need no route to GitHub. These lists are new: when you update from a release that does not print them, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` e `helm upgrade` não precisam de acesso ao GitHub. Essas listas são novas: quando você atualiza a partir de uma versão que não as imprime, leia as notas de cada versão intermediária no [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
-### Settings whose default changed
+### Configurações cujo padrão mudou
 
-Your `config.env` began as a copy of `config.example.env`, so it holds the defaults of the release you installed. When a later release changes a default on purpose, `npm run update` keeps the values you set, and does what this table says with a setting still at the old default: it sets the new default or, where the new default changes what OneUptime does, says so and leaves the setting. Either way it prints the setting, its old and new values and why. Above a setting it changes, it writes a comment that says so, and it changes that setting only once. It never changes a value no release shipped. `npm run doctor` lists every setting still at an old default.
+O seu `config.env` começou como uma cópia de `config.example.env`, então ele guarda os padrões da versão que você instalou. Quando uma versão posterior muda um padrão de propósito, `npm run update` mantém os valores que você definiu e faz o que esta tabela diz com uma configuração que ainda está no padrão antigo: define o novo padrão ou, onde o novo padrão muda o que o OneUptime faz, avisa e deixa a configuração como está. Em ambos os casos, ele imprime a configuração, os valores antigo e novo dela e o motivo. Acima de uma configuração que ele muda, escreve um comentário que diz isso, e muda essa configuração só uma vez. Ele nunca muda um valor que nenhuma versão distribuiu. `npm run doctor` lista cada configuração que ainda está num padrão antigo.
 
-| Setting | Old default | New default | Why | What `npm run update` does |
+| Configuração | Padrão antigo | Novo padrão | Por quê | O que `npm run update` faz |
 | --- | --- | --- | --- | --- |
-| `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`, up to 18.0.0 | `true` | ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. | Sets the new default |
-| `LOG_LEVEL` | `ERROR`, up to 18.4.0 | `INFO` | OneUptime's warnings reach its log too, such as telemetry it could not store. | Sets the new default |
-| `VAPID_SUBJECT` | `mailto:support@oneuptime.com`, up to 18.4.0 | empty | Empty, the push services that deliver browser notifications are given your server's own address, `https://` and `HOST`, to reach you on. | Sets the new default |
-| `DATABASE_BACKUP_PASSWORD`, `DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`, up to 18.0.0 | empty | Empty, `backup.sh` and `restore.sh` use `DATABASE_PASSWORD`. | Sets the new default |
-| `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`, up to 18.0.0 | `false` | Session replay is off for every project until you turn it on, so recordings cannot fill ClickHouse's disk first. | Says so, and leaves it |
-| `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, up to 18.0.0 | `./Backups` | `./Backups` is the `Backups` folder beside `config.env`, which `/Backups` also means unless a folder `/Backups` exists at the server's root. | Says so, and leaves them |
-| `DATABASE_RESTORE_FILENAME` | `db-31.backup`, up to 18.4.0 | empty | Empty, `npm run restore` restores the newest backup, and shows when it was made before it asks. | Sets the new default |
-| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
+| `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`, até a 18.0.0 | `true` | O ClickHouse confirma a telemetria, as entradas do log de auditoria e as métricas depois de armazená-las, então uma gravação que ele recusa é tentada de novo, não perdida. | Define o novo padrão |
+| `LOG_LEVEL` | `ERROR`, até a 18.4.0 | `INFO` | Os avisos do OneUptime também chegam ao log dele, como a telemetria que ele não conseguiu armazenar. | Define o novo padrão |
+| `VAPID_SUBJECT` | `mailto:support@oneuptime.com`, até a 18.4.0 | vazio | Vazio, os serviços de push que entregam as notificações do navegador recebem o próprio endereço do seu servidor, `https://` e `HOST`, para entrar em contato com você. | Define o novo padrão |
+| `DATABASE_BACKUP_PASSWORD`, `DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`, até a 18.0.0 | vazios | Vazios, `backup.sh` e `restore.sh` usam `DATABASE_PASSWORD`. | Define o novo padrão |
+| `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`, até a 18.0.0 | `false` | O replay de sessão fica desativado em todos os projetos até você ativá-lo, para que as gravações não possam encher o disco do ClickHouse antes. | Avisa e a deixa como está |
+| `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, até a 18.0.0 | `./Backups` | `./Backups` é a pasta `Backups` ao lado de `config.env`, que é também o que `/Backups` significa, a menos que exista uma pasta `/Backups` na raiz do servidor. | Avisa e as deixa como estão |
+| `DATABASE_RESTORE_FILENAME` | `db-31.backup`, até a 18.4.0 | vazio | Vazio, `npm run restore` restaura o backup mais recente e mostra quando ele foi feito antes de perguntar. | Define o novo padrão |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` e `1610612736`, até a 18.4.0 | vazios | `probe-1` ajusta as suas verificações sintéticas ao seu limite de memória, que `npm start` lhe dá num servidor com menos de 16 GB enquanto as duas estão vazias. | Avisa e as deixa como estão |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` e `1610612736`, até a 18.4.0 | vazios | `probe-2` ajusta as suas verificações sintéticas a um limite de memória que você lhe dá e, sem um, roda como antes. | Define o novo padrão |
 
-To keep an old default, name its setting in `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env`, with a comma between two, as in `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`, or set it to `true` to keep every one. `npm run update` then leaves those settings, and `npm run doctor` no longer lists them. To keep every one for a single update, run `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`.
+Para manter um padrão antigo, nomeie a configuração dele em `ONEUPTIME_KEEP_OLD_DEFAULTS` no `config.env`, com uma vírgula entre duas, como em `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`, ou defina-o como `true` para manter todos. `npm run update` então deixa essas configurações como estão, e `npm run doctor` deixa de listá-las. Para manter todos numa única atualização, execute `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`.
 
-OneUptime Health warns while OneUptime runs with `TELEMETRY_WAIT_FOR_ASYNC_INSERT` set to `false`, kept or not. On Kubernetes, the chart's defaults apply to what your values file leaves out, but a values file copied from the chart before 18.1.0 holds `telemetryWaitForAsyncInsert: false`: set it to `true`, or remove it, and run `helm upgrade`.
+A Integridade do OneUptime avisa enquanto o OneUptime roda com `TELEMETRY_WAIT_FOR_ASYNC_INSERT` definido como `false`, mantido ou não. No Kubernetes, os padrões do chart valem para o que o seu arquivo de valores omite, mas um arquivo de valores copiado do chart antes da 18.1.0 contém `telemetryWaitForAsyncInsert: false`: defina-o como `true`, ou remova-o, e execute `helm upgrade`.
 
-### Datastore versions
+### Versões dos armazenamentos de dados
 
-OneUptime runs a PostgreSQL, a ClickHouse and a Valkey of its own, unless you point it at yours. When a release moves one of them to another version, the top of its release notes says so, with the old version and the new one. The images are `postgres`, or `ghcr.io/cloudnative-pg/postgresql` with CloudNativePG, `clickhouse/clickhouse-server`, and `valkey/valkey`, which took the place of `redis` in 13.0.0. These releases moved one:
+O OneUptime roda um PostgreSQL, um ClickHouse e um Valkey próprios, a menos que você o aponte para os seus. Quando uma versão muda um deles para outra versão, o início das notas dessa versão diz isso, com a versão antiga e a nova. As imagens são `postgres`, ou `ghcr.io/cloudnative-pg/postgresql` com o CloudNativePG, `clickhouse/clickhouse-server` e `valkey/valkey`, que tomou o lugar de `redis` na 13.0.0. Estas versões mudaram um deles:
 
-| Release | Datastore | Install | From | To |
+| Versão | Armazenamento de dados | Instalação | De | Para |
 | --- | --- | --- | --- | --- |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
-| 18.1.0 | PostgreSQL | Helm with CloudNativePG | `latest` | `17` |
-| 17.1.0 | ClickHouse | Docker Compose and Helm | `26.7` | `26.7.38.18` |
+| 18.1.0 | PostgreSQL | Helm com CloudNativePG | `latest` | `17` |
+| 17.1.0 | ClickHouse | Docker Compose e Helm | `26.7` | `26.7.38.18` |
 | 13.0.0 | Valkey | Docker Compose | `redis:7.0.12` | `valkey/valkey:9.1-alpine` |
 | 13.0.0 | Valkey | Helm | `redis:alpine` | `valkey/valkey:9.1-alpine` |
 | 11.6.1 | ClickHouse | Docker Compose | `25.7` | `26.7` |
 | 11.6.1 | ClickHouse | Helm | `latest` | `26.7` |
 | 11.0.2 | Redis | Helm | `redis:latest` | `redis:alpine` |
 | 8.0.5438 | ClickHouse | Docker Compose | `23.7` | `25.7` |
-| 8.0.5124 | PostgreSQL, ClickHouse and Redis | Helm | Bitnami's charts | `latest` |
+| 8.0.5124 | PostgreSQL, ClickHouse e Redis | Helm | Os charts da Bitnami | `latest` |
 | 7.0.738 | PostgreSQL | Docker Compose | `latest` | `15` |
 | 7.0.452 | ClickHouse | Docker Compose | `23.2` | `23.7` |
 | 7.0.452 | Redis | Docker Compose | `redis:7.0.3` | `redis:7.0.12` |
 
-On Helm, the Altinity operator's ClickHouse moves with the chart's own: it ran `latest` from 10.5.36, which brought it, until 11.6.1. CloudNativePG came in 10.5.36 too, at `latest`.
+No Helm, o ClickHouse do operador da Altinity muda junto com o do próprio chart: ele rodou `latest` desde a 10.5.36, que o trouxe, até a 11.6.1. O CloudNativePG também chegou na 10.5.36, em `latest`.
 
-What a move means for an upgrade, and for going back:
+O que uma mudança dessas significa para uma atualização, e para voltar atrás:
 
-- PostgreSQL does not start on data that another major version made, older or newer. Moving its major version takes a dump and a restore, which no release does for you, so going back across such a move takes the backup from before it. Docker Compose has run 15 since 7.0.738.
-- ClickHouse reads what an older ClickHouse wrote, but an older one may not read what a newer one wrote. Going back across a move to a newer version, as from 11.6.1 to a release before it, can take the ClickHouse backup from before the upgrade. Going back from `26.7.38.18` to `26.7` stays within one version.
-- Valkey holds queues and cached values, not records, and starts empty when its engine changes, as [Upgrading from OneUptime 12 → 13](#atualização-do-oneuptime-12-13) describes. Going back to an older engine costs the jobs it held, nothing more.
+- O PostgreSQL não inicia com dados que outra versão principal gerou, mais antiga ou mais nova. Mudar a versão principal dele exige um dump e uma restauração, que nenhuma versão faz por você, então voltar para antes de uma mudança assim exige o backup de antes dela. O Docker Compose roda a 15 desde a 7.0.738.
+- O ClickHouse lê o que um ClickHouse mais antigo escreveu, mas um mais antigo pode não ler o que um mais novo escreveu. Voltar para antes de uma mudança para uma versão mais nova, como da 11.6.1 para uma versão anterior a ela, pode exigir o backup do ClickHouse de antes da atualização. Voltar de `26.7.38.18` para `26.7` fica dentro de uma mesma versão.
+- O Valkey guarda filas e valores em cache, não registros, e começa vazio quando o motor dele muda, como [Atualização do OneUptime 12 → 13](#atualização-do-oneuptime-12-13) descreve. Voltar para um motor mais antigo custa as tarefas que ele guardava, nada mais.
 
-`npm run rollback` and `helm rollback` take the datastore images back with the rest, so going back across a row of the table starts the older image on the data the newer one left.
+`npm run rollback` e `helm rollback` fazem as imagens dos armazenamentos de dados voltarem junto com o resto, então voltar para antes de uma linha da tabela inicia a imagem mais antiga com os dados que a mais nova deixou.
 
-#### PostgreSQL on Helm before 18.1.0
+#### PostgreSQL no Helm antes da 18.1.0
 
-Until 18.1.0, the chart ran `postgres:latest`, and `ghcr.io/cloudnative-pg/postgresql:latest` with CloudNativePG, so the data of an install is in the format of the PostgreSQL that was newest when the install began: 17 or newer for one that began with 8.0.5124 or later. 18.1.0 names 15, and 17 with CloudNativePG, and PostgreSQL does not start on data a newer major version made. Before you upgrade an install that ran `latest` to 18.1.0 or later, read the major version of its data:
+Até a 18.1.0, o chart rodava `postgres:latest`, e `ghcr.io/cloudnative-pg/postgresql:latest` com o CloudNativePG, então os dados de uma instalação estão no formato do PostgreSQL que era o mais novo quando a instalação começou: 17 ou mais novo para uma que começou com a 8.0.5124 ou posterior. A 18.1.0 indica o 15, e o 17 com o CloudNativePG, e o PostgreSQL não inicia com dados que uma versão principal mais nova gerou. Antes de atualizar para a 18.1.0 ou posterior uma instalação que rodava `latest`, leia a versão principal dos dados dela:
 
 ```bash
 kubectl exec -n <namespace> my-oneuptime-postgresql-0 -c postgresql -- cat /var/lib/postgresql/data/data/PG_VERSION
 ```
 
-If it is not `15`, keep that version in your values file, as in:
+Se não for `15`, mantenha essa versão no seu arquivo de valores, como em:
 
 ```yaml
 postgresql:
@@ -195,79 +216,79 @@ postgresql:
     tag: "17"
 ```
 
-With CloudNativePG, `SHOW server_version;` in `psql` on the cluster's primary names the version, and `postgresOperator.cnpg.imageName` keeps it, as in `ghcr.io/cloudnative-pg/postgresql:18`. If you upgraded first and PostgreSQL does not start, its log names the version that made the data: set the tag to it and run `helm upgrade` again. PostgreSQL changes nothing in data it does not start on.
+Com o CloudNativePG, `SHOW server_version;` no `psql` do primário do cluster mostra a versão, e `postgresOperator.cnpg.imageName` a mantém, como em `ghcr.io/cloudnative-pg/postgresql:18`. Se você atualizou primeiro e o PostgreSQL não inicia, o log dele informa a versão que gerou os dados: defina a tag para ela e execute `helm upgrade` de novo. O PostgreSQL não muda nada nos dados com os quais não inicia.
 
-#### Your own datastores
+#### Os seus próprios armazenamentos de dados
 
-An external PostgreSQL, ClickHouse or Valkey, one OneUptime connects to instead of its own (`externalPostgres`, `externalClickhouse` and `externalValkey` on Helm), does not move with OneUptime. Run the versions the newest rows of the table name: PostgreSQL 15 or newer, ClickHouse `26.7.38.18` or a later 26.7, and Valkey 9.1, or a Redis or a managed cache as [If you run your own cache](#se-você-opera-o-seu-próprio-cache) describes. When an upgrade moves a bundled datastore, move yours before you upgrade.
+Um PostgreSQL, ClickHouse ou Valkey externo, ao qual o OneUptime se conecta em vez do próprio (`externalPostgres`, `externalClickhouse` e `externalValkey` no Helm), não muda junto com o OneUptime. Rode as versões que as linhas mais novas da tabela indicam: PostgreSQL 15 ou mais novo, ClickHouse `26.7.38.18` ou uma 26.7 posterior, e Valkey 9.1, ou um Redis ou um cache gerenciado, como [Se você opera o seu próprio cache](#se-você-opera-o-seu-próprio-cache) descreve. Quando uma atualização muda um armazenamento de dados embutido, mude o seu antes de atualizar.
 
-#### Supported versions
+#### Versões suportadas
 
-OneUptime Health compares the version each datastore says it runs with the versions OneUptime runs on, for OneUptime's own datastores and yours alike:
+A Integridade do OneUptime compara a versão que cada armazenamento de dados diz rodar com as versões em que o OneUptime roda, tanto para os armazenamentos de dados do próprio OneUptime quanto para os seus:
 
-| Datastore | Oldest OneUptime runs on | Newest tested | A new install runs |
+| Armazenamento de dados | A mais antiga em que o OneUptime roda | A mais nova testada | Uma nova instalação roda |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
 | ClickHouse | 26.7 | 26.7 | 26.7 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
-- A version older than the oldest is something to fix: OneUptime Health names it and the oldest one OneUptime runs on.
-- From six months before a version's end of life, the day its project stops fixing it, OneUptime Health warns, with that day and the version to move to, and it warns after that day too. PostgreSQL 15 reaches its end of life on 11 November 2027, 16 on 9 November 2028 and 17 on 8 November 2029, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) says.
-- A version newer than the newest tested is worth knowing, nothing to fix: OneUptime works on it as far as anyone knows.
+- Uma versão mais antiga que a mais antiga é algo a corrigir: a Integridade do OneUptime a informa, junto com a mais antiga em que o OneUptime roda.
+- A partir de seis meses antes do fim da vida útil de uma versão, o dia em que o projeto dela deixa de corrigi-la, a Integridade do OneUptime avisa, com esse dia e a versão para a qual mudar, e também avisa depois desse dia. O PostgreSQL 15 chega ao fim da vida útil em 11 de novembro de 2027, o 16 em 9 de novembro de 2028 e o 17 em 8 de novembro de 2029, como diz a [política de versões do PostgreSQL](https://www.postgresql.org/support/versioning/).
+- Uma versão mais nova que a mais nova testada é algo a saber, nada a corrigir: o OneUptime funciona nela, até onde se sabe.
 
-A Redis or a managed cache in Valkey's place says no Valkey version, and OneUptime Health says nothing of it.
+Um Redis ou um cache gerenciado no lugar do Valkey não informa nenhuma versão do Valkey, e a Integridade do OneUptime não diz nada sobre ele.
 
-To move PostgreSQL to a newer major version, which takes a dump and a restore:
+Para mudar o PostgreSQL para uma versão principal mais nova, o que exige um dump e uma restauração:
 
-- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
-- On Kubernetes, the chart's own PostgreSQL stays on 15 for an install that has data, as PostgreSQL 17 does not start on it. Moving it to CloudNativePG, which runs 17, with `postgresOperator.cnpg.migrateFrom: standalone` copies it with a dump and a restore, so across major versions too, as [the chart's guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) describes. A new install can set `postgresql.image.tag: "17"` before its first start.
-- A PostgreSQL of your own moves as its provider describes. Back up first.
+- No Docker Compose, `npm run upgrade-postgres` muda o PostgreSQL do próprio OneUptime do 15 para o 17 e mantém os dados antigos, como [Mudar o PostgreSQL para uma versão principal mais nova](/docs/installation/docker-compose#mudar-o-postgresql-para-uma-versão-principal-mais-nova) descreve. Uma nova instalação roda o 17 desde o início: `npm start` define `POSTGRES_VERSION=17` no `config.env` antes da primeira inicialização do PostgreSQL.
+- No Kubernetes, o PostgreSQL do próprio chart fica no 15 para uma instalação que tem dados, pois o PostgreSQL 17 não inicia com eles. Movê-lo para o CloudNativePG, que roda o 17, com `postgresOperator.cnpg.migrateFrom: standalone` copia os dados com um dump e uma restauração, portanto também entre versões principais, como [o guia do chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) descreve. Uma nova instalação pode definir `postgresql.image.tag: "17"` antes da primeira inicialização.
+- Um PostgreSQL próprio muda como o provedor dele descreve. Faça backup antes.
 
-### Release channels
+### Canais de versão
 
-OneUptime releases often, and a minor release can carry breaking changes. Pick the channel your install follows:
+O OneUptime lança versões com frequência, e uma versão secundária pode trazer mudanças incompatíveis. Escolha o canal que a sua instalação segue:
 
-| Channel | What it runs | Docker Compose | Kubernetes |
+| Canal | O que ele roda | Docker Compose | Kubernetes |
 | --- | --- | --- | --- |
-| `release` | Every release, as soon as it is out. The default. | `APP_TAG=release`, or `enterprise-release` | The newest chart |
-| `stable` | The newest release that has been out for a week with no fix release. Fewer updates, each one proven. | `APP_TAG=stable`, or `enterprise-stable` | The chart of the newest stable release, with `updateCheck.channel: stable` |
+| `release` | Cada versão, assim que sai. O padrão. | `APP_TAG=release`, ou `enterprise-release` | O chart mais novo |
+| `stable` | A versão mais nova que está disponível há uma semana sem versão de correção. Menos atualizações, cada uma comprovada. | `APP_TAG=stable`, ou `enterprise-stable` | O chart da versão estável mais nova, com `updateCheck.channel: stable` |
 
-Once a day, the stable channel moves to the newest release that has been out for 7 days with no fix release of its major and minor version. It never skips a major version, and it moves to a new major version only once that version's notes on this page say what you need to do for it. That release's notes on [GitHub](https://github.com/OneUptime/oneuptime/releases) then begin with "Stable channel", and the `stable` branch and the images' `stable` and `enterprise-stable` tags point at it. `release` stays the newest release, and a pinned version, such as `APP_TAG=18.3.0`, stays where it is.
+Uma vez por dia, o canal estável passa para a versão mais nova que está disponível há 7 dias sem versão de correção da mesma versão principal e secundária. Ele nunca pula uma versão principal, e só passa para uma nova versão principal depois que as notas dessa versão nesta página dizem o que você precisa fazer para ela. As notas dessa versão no [GitHub](https://github.com/OneUptime/oneuptime/releases) passam então a começar com "Stable channel", e o branch `stable` e as tags `stable` e `enterprise-stable` das imagens apontam para ela. `release` continua sendo a versão mais nova, e uma versão fixada, como `APP_TAG=18.3.0`, fica onde está.
 
-- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`. When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.
-- On Kubernetes, upgrade to the chart of the newest stable release, whose version is the release's, with `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, and set `updateCheck.channel: stable` in your values file.
+- No Docker Compose, defina `APP_TAG=stable` no `config.env` e depois execute `npm run update`. Ele muda esta pasta para o branch `stable` e o segue a partir daí, como segue `release` com `APP_TAG=release`. Quando a versão que está rodando é mais nova que a versão estável mais nova, ele para antes de mudar qualquer coisa: defina `APP_TAG` como a versão que está rodando até que o canal estável a ultrapasse.
+- No Kubernetes, atualize para o chart da versão estável mais nova, que tem o número dessa versão, com `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, e defina `updateCheck.channel: stable` no seu arquivo de valores.
 
-On the stable channel, the [update check](/docs/self-hosted/update-checks) offers stable releases only, and the edition label and the footer's pill say the installation follows the stable channel.
+No canal estável, a [verificação de atualizações](/docs/self-hosted/update-checks) oferece só versões estáveis, e o rótulo da edição e o rótulo do rodapé dizem que a instalação segue o canal estável.
 
-### Rolling back
+### Voltar para a versão anterior
 
-Going back to the release you ran before an upgrade takes OneUptime's code back, not its data. No database migration runs backwards: the older release runs on the database as the newer one left it, with the newer schema and everything written since the upgrade. Schema migrations are written so that the releases of the major version before keep working on the schema they make, and `npm run rollback` reads the ones since the release it goes back to before it changes anything. Where the older release cannot run on the newer database, restore the backup you took before the upgrade instead: what was written since that backup is lost. Some major versions' notes say what else going back across them takes, as [Going back across a major version](#going-back-across-a-major-version) lists. Going back also takes PostgreSQL, ClickHouse and Valkey back to the older release's images: [Datastore versions](#datastore-versions) says which of those moves can go back on the same data.
+Voltar para a versão que você executava antes de uma atualização faz o código do OneUptime voltar, não os dados dele. Nenhuma migração do banco de dados roda ao contrário: a versão mais antiga roda no banco de dados como a mais nova o deixou, com o esquema mais novo e tudo o que foi escrito desde a atualização. As migrações de esquema são escritas de modo que as versões da versão principal anterior continuem funcionando no esquema que elas criam, e `npm run rollback` lê as que vieram desde a versão para a qual ele volta antes de mudar qualquer coisa. Onde a versão mais antiga não consegue rodar no banco de dados mais novo, restaure em vez disso o backup que você fez antes da atualização: o que foi escrito desde esse backup se perde. As notas de algumas versões principais dizem o que mais é preciso para voltar para antes delas, como lista [Voltar para a versão principal anterior](#voltar-para-a-versão-principal-anterior). Voltar também faz o PostgreSQL, o ClickHouse e o Valkey voltarem para as imagens da versão mais antiga: [Versões dos armazenamentos de dados](#versões-dos-armazenamentos-de-dados) diz quais dessas mudanças podem voltar com os mesmos dados.
 
-| Install | What to run | What stays | When to restore instead |
+| Instalação | O que executar | O que fica | Quando restaurar em vez disso |
 | --- | --- | --- | --- |
-| Docker Compose | `npm run rollback` | The database, with the newer schema and what was written since the upgrade. `config.env` with your values, and the telemetry in ClickHouse. | When `npm run rollback` stops and names a backup the older release made, or a major version's notes say so: `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
-| Kubernetes with Helm | `helm rollback my-oneuptime` | The database, as the newer release's migration Job left it, and every persistent volume. | When a major version's notes say so: restore the volume snapshot or the PostgreSQL backup you took before the upgrade. |
-| Kubernetes with Helm and CloudNativePG | `helm rollback my-oneuptime` | The CloudNativePG cluster and its data: the chart never deletes its `Cluster`. | When a major version's notes say so: CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`). |
+| Docker Compose | `npm run rollback` | O banco de dados, com o esquema mais novo e o que foi escrito desde a atualização. `config.env` com os seus valores, e a telemetria no ClickHouse. | Quando `npm run rollback` para e indica um backup que a versão mais antiga fez, ou quando as notas de uma versão principal dizem isso: `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
+| Kubernetes com Helm | `helm rollback my-oneuptime` | O banco de dados, como o Job de migração da versão mais nova o deixou, e cada volume persistente. | Quando as notas de uma versão principal dizem isso: restaure o snapshot do volume ou o backup do PostgreSQL que você fez antes da atualização. |
+| Kubernetes com Helm e CloudNativePG | `helm rollback my-oneuptime` | O cluster do CloudNativePG e os dados dele: o chart nunca exclui o seu `Cluster`. | Quando as notas de uma versão principal dizem isso: o CloudNativePG restaura um snapshot de volume como um novo cluster que parte dele (`bootstrap.recovery`). |
 
-#### Going back on Docker Compose
+#### Voltar no Docker Compose
 
 ```bash
 npm run rollback
 ```
 
-`npm run rollback` goes back to the release that ran before this one, which `npm start` and `npm run update` record. To go back to another release, name it, as in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. It checks out the release's tag and sets `APP_TAG` in `config.env` to it, with the `enterprise-` prefix on the Enterprise Edition, then pulls the release's images and starts them with the release's own compose files. Before it changes anything, it reads the schema migrations since that release: when one of them drops or changes what the release uses, it changes nothing, and names the newest backup the release made.
+`npm run rollback` volta para a versão que rodava antes desta, que `npm start` e `npm run update` registram. Para voltar para outra versão, indique-a, como em `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Ele faz checkout da tag da versão e define `APP_TAG` no `config.env` para ela, com o prefixo `enterprise-` na Enterprise Edition, depois baixa as imagens da versão e as inicia com os próprios arquivos compose da versão. Antes de mudar qualquer coisa, ele lê as migrações de esquema desde essa versão: quando uma delas remove ou altera algo que a versão usa, ele não muda nada e indica o backup mais recente que a versão fez.
 
-To go back on a backup the older release made, name the backup:
+Para voltar com um backup que a versão mais antiga fez, indique o backup:
 
 ```bash
 ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
 ```
 
-A backup's name ends with the release that made it, and `npm run restore` shows that release before it restores. `npm run rollback` puts the backup in the database's place with `restore.sh --rollback`, which saves the database it replaces first and keeps the backup's schema as it is, then starts the release that made the backup on it. What was written since the backup is lost.
+O nome de um backup termina com a versão que o fez, e `npm run restore` mostra essa versão antes de restaurar. `npm run rollback` coloca o backup no lugar do banco de dados com `restore.sh --rollback`, que primeiro salva o banco de dados que substitui e mantém o esquema do backup como está, e depois inicia sobre ele a versão que fez o backup. O que foi escrito desde o backup se perde.
 
-`npm run rollback` goes back as far as 14.0.94. To go back to an older release, check out its tag, set `APP_TAG` to it, and run `npm run pull` and `npm start`.
+`npm run rollback` volta até a 14.0.94. Para voltar para uma versão mais antiga, faça checkout da tag dela, defina `APP_TAG` para ela e execute `npm run pull` e `npm start`.
 
-`APP_TAG` stays at the release you went back to, so `npm run update` leaves OneUptime there, and `ONEUPTIME_UPDATE_TO=<version> npm run update` moves it to another release. To follow the newest release again, set `APP_TAG` back to `release`, or `enterprise-release` on the Enterprise Edition, and update:
+`APP_TAG` fica na versão para a qual você voltou, então `npm run update` deixa o OneUptime ali, e `ONEUPTIME_UPDATE_TO=<version> npm run update` o leva para outra versão. Para seguir de novo a versão mais nova, defina `APP_TAG` de volta para `release`, ou `enterprise-release` na Enterprise Edition, e atualize:
 
 ```bash
 git checkout release
@@ -275,27 +296,40 @@ node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release
 npm run update
 ```
 
-#### Going back on Kubernetes
+#### Voltar no Kubernetes
 
 ```bash
 helm rollback my-oneuptime
 ```
 
-`helm rollback` takes the chart, your values and the images back to the revision before. `helm history my-oneuptime` lists the revisions, and `helm rollback my-oneuptime <revision>` goes back to one of them. The images go back while `image.tag` names a version, as the published chart sets it: `release` follows every release, so the pods would pull the newest one again. The database stays as the newer release's migration Job left it, and the older release's pods run on it.
+`helm rollback` faz o chart, os seus valores e as imagens voltarem para a revisão anterior. `helm history my-oneuptime` lista as revisões, e `helm rollback my-oneuptime <revision>` volta para uma delas. As imagens voltam enquanto `image.tag` indica uma versão, como o chart publicado o define: `release` segue cada versão, então os pods baixariam a mais nova de novo. O banco de dados fica como o Job de migração da versão mais nova o deixou, e os pods da versão mais antiga rodam nele.
 
-With CloudNativePG, `helm.sh/resource-policy: keep` leaves the chart's `Cluster`, with its volumes, in place through `helm rollback` and `helm uninstall`. CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`), as the chart's [PostgreSQL notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) describe.
+Com o CloudNativePG, `helm.sh/resource-policy: keep` mantém o `Cluster` do chart, com os volumes dele, no lugar durante `helm rollback` e `helm uninstall`. O CloudNativePG restaura um snapshot de volume como um novo cluster que parte dele (`bootstrap.recovery`), como descrevem as [notas do PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) do chart.
 
-#### Going back across a major version
+#### The backup taken before an upgrade
 
-These major versions' notes say what going back across them takes, besides the above:
+With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
 
-| Going back | What it takes |
+An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+
+:::tabs
+@tab Docker Compose
+`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. Without it, as with `docker compose pull` and `npm start`, no release runs to take the backup when the new one starts: it waits three minutes for one, then migrates without it, and says so in its log.
+@tab Kubernetes
+The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+:::
+
+#### Voltar para a versão principal anterior
+
+As notas destas versões principais dizem o que é preciso para voltar para antes delas, além do que está acima:
+
+| Voltar | O que é preciso |
 | --- | --- |
-| From 16 to 15 | Going back within a day of the upgrade: after that, 15 cannot read the keys and credentials 16 encrypted. See [What you need to do for 16](#o-que-você-precisa-fazer-para-a-16). |
-| From 14 to 13 | See [Rolling back to 13](#voltar-para-a-13). The Kubernetes agent chart goes back with `helm rollback`, and within a week of the upgrade its in-cluster Runner comes back with it: see [Kubernetes agent chart: the Kubernetes AI agent](#chart-do-agente-kubernetes-o-agente-de-ia-do-kubernetes). |
-| From 13 to 12 | Keeping the old cache Secrets and the `REDIS_*` settings until you know you are staying on 13. See [Rolling back to 12](#voltar-para-a-12). |
-| From 12 to 11 | Restoring the backup you took before the upgrade. See [Upgrading from OneUptime 11 → 12](#atualização-do-oneuptime-11-12). |
-| From 11 to 10 | Renaming the old ClickHouse tables back first, if you renamed them. See [Before upgrading, rename the old tables](#antes-de-atualizar-renomeie-as-tabelas-antigas). |
+| Da 16 para a 15 | Voltar até um dia depois da atualização: depois disso, a 15 não consegue ler as chaves e as credenciais que a 16 criptografou. Veja [O que você precisa fazer para a 16](#o-que-você-precisa-fazer-para-a-16). |
+| Da 14 para a 13 | Veja [Voltar para a 13](#voltar-para-a-13). O chart do agente Kubernetes volta com `helm rollback`, e até uma semana depois da atualização o Runner interno ao cluster volta com ele: veja [Chart do agente Kubernetes: o agente de IA do Kubernetes](#chart-do-agente-kubernetes-o-agente-de-ia-do-kubernetes). |
+| Da 13 para a 12 | Manter os Secrets antigos do cache e as configurações `REDIS_*` até saber que vai ficar na 13. Veja [Voltar para a 12](#voltar-para-a-12). |
+| Da 12 para a 11 | Restaurar o backup que você fez antes da atualização. Veja [Atualização do OneUptime 11 → 12](#atualização-do-oneuptime-11-12). |
+| Da 11 para a 10 | Renomear de volta as tabelas antigas do ClickHouse antes, se você as renomeou. Veja [Antes de atualizar, renomeie as tabelas antigas](#antes-de-atualizar-renomeie-as-tabelas-antigas). |
 
 ## Imagens da Community Edition e da Enterprise Edition
 
@@ -344,10 +378,10 @@ O OneUptime 18 monitora o XCP-ng: um agente ao lado do Xen Orchestra adiciona os
 
 ### Outras mudanças na 18
 
-Estas mudanças alteram o comportamento do OneUptime depois da atualização. Leia-as se o seu servidor auto-hospedado precisa manter logs de notificação ou de execução por mais de 30 ou 90 dias, ou as verificações completas por trás de incidentes e alertas por mais de 90 dias, se um monitor sintético verifica um endereço privado, se as pessoas fazem login com OpenID Connect ou colam imagens em registros, ou se chaves de API, o Terraform ou workflows escrevem runbooks, repositórios de código, Runners ou os segredos do projeto.
+Estas mudanças alteram o comportamento do OneUptime depois da atualização. Leia-as se o seu servidor auto-hospedado precisa manter logs de notificação ou de execução por mais de 30 ou 90 dias, ou as verificações completas por trás de incidentes e alertas por mais de 90 dias, se um monitor sintético verifica um endereço privado, se as pessoas fazem login com OpenID Connect ou colam imagens em registros, se chaves de API, o Terraform ou workflows escrevem runbooks, repositórios de código, Runners ou os segredos do projeto, ou se um administrador mestre desativou a notificação do disco do ClickHouse.
 
 :::details Leia as demais mudanças da 18
-- **From the release after 18.3.0, ClickHouse's disk tells the master admins when it is filling, on every self-hosted server, existing ones too.** Its notification, **Avisar com capacidade alta** on the ClickHouse page of OneUptime Health, was off unless a master admin turned it on. It is on now by default, and **the upgrade turns it on where it was off**: OneUptime cannot tell a server whose admin turned it off from one whose admin never opened the page. Master admins get an email when a ClickHouse disk reaches the page's threshold (80% unless changed), another at 90%, and an outage notification by push and SMS at 90%, through the channels chosen under **Painel do administrador → Configurações → Notificações → E-mails**. ClickHouse's disk is listed with the other limits under **Painel do administrador → Integridade do OneUptime → Capacidade**, with its last 30 days and when it fills. They also get the email when a disk is forecast to fill within 14 days, however full it is, and the second one within 3 days. To stay unnotified, turn **Avisar com capacidade alta** off again after the upgrade: it turns off the emails and the outage notification, and the disk still shows on the Capacity page. Automatic pruning stays off unless you turn it on. A new server can start with these set: see [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+- **A partir da versão seguinte à 18.3.0, o disco do ClickHouse avisa os administradores mestres quando está enchendo, em todo servidor auto-hospedado, inclusive nos que já existem.** A notificação dele, **Avisar com capacidade alta** na página do ClickHouse da Integridade do OneUptime, ficava desativada a menos que um administrador mestre a ativasse. Agora ela vem ativada por padrão, e **a atualização a ativa onde estava desativada**: o OneUptime não consegue distinguir um servidor cujo administrador a desativou de um cujo administrador nunca abriu a página. Os administradores mestres recebem um e-mail quando um disco do ClickHouse atinge o limite da página (80%, a menos que alterado), outro a 90%, e uma notificação de interrupção por push e SMS a 90%, pelos canais escolhidos em **Painel do administrador → Configurações → Notificações → E-mails**. O disco do ClickHouse aparece com os outros limites em **Painel do administrador → Integridade do OneUptime → Capacidade**, com os últimos 30 dias dele e quando ele enche. Eles também recebem o e-mail quando a previsão é de que um disco encha em até 14 dias, por mais cheio que esteja, e o segundo em até 3 dias. Para não receber esses avisos, desative **Avisar com capacidade alta** de novo depois da atualização: isso desativa os e-mails e a notificação de interrupção, e o disco continua aparecendo na página Capacidade. A limpeza automática continua desativada a menos que você a ative. Um novo servidor pode começar com isso definido: veja [Disco do ClickHouse](/docs/self-hosted/clickhouse-disk).
 - **Um servidor auto-hospedado exclui os logs de notificação após 30 dias e os logs de execução após 90 dias, a menos que o administrador os mantenha por mais tempo.** Antes da 18, um servidor auto-hospedado mantinha para sempre cada log do que seus projetos enviavam e executavam, e o PostgreSQL crescia com cada um. Os logs de notificação são os e-mails, SMS, chamadas, notificações push, webhooks e mensagens de WhatsApp, Telegram e do espaço de trabalho; os logs de execução são as execuções de fluxos de trabalho, as execuções de políticas de plantão e os chamados que enviaram, as execuções de pipelines de dados e os registros de IA. Agora a limpeza diária exclui os logs de notificação com mais de 30 dias e os logs de execução com mais de 90 dias, e dá conta de um grande acúmulo ao longo dos dias seguintes; uma execução de fluxo de trabalho ou de política de plantão ainda em andamento é mantida, por mais antiga que seja. Para mantê-los por mais tempo, ou para sempre, escolha um período maior ou Para sempre em **Painel do administrador > Configurações > Retenção de dados** logo após a atualização. O OneUptime Cloud mantém seus próprios períodos, como antes. Veja [Retenção de dados](/docs/telemetry/data-retention).
 - **Incidentes, alertas e mudanças de status dos monitores mantêm a verificação completa que os originou por 90 dias e depois seu resumo, a menos que o administrador de um servidor auto-hospedado a mantenha por mais tempo.** Antes da 18, cada um mantinha a verificação completa, com o corpo da resposta e tudo, enquanto o registro fosse mantido: dezenas de kilobytes do PostgreSQL para cada verificação de um monitor de site. Agora uma tarefa de hora em hora reduz uma verificação com mais de 90 dias ao seu resumo: o código de status, o tempo de resposta e os critérios que atendeu. Uma verificação que já é pequena, como a maioria das verificações de API, fica como está, e um grande acúmulo é processado ao longo dos primeiros dias. Depois, **Ver registros** mostra o resumo, com uma nota que explica o motivo; **Ver causa** é lido como antes. Para manter as verificações completas por mais tempo, ou para sempre, escolha um período maior ou Para sempre em **Painel do administrador > Configurações > Retenção de dados** logo após a atualização. O PostgreSQL reutiliza o espaço que uma verificação reduzida libera, mas não o devolve ao disco: para isso, execute pg_repack, ou `VACUUM FULL`, que bloqueia cada tabela enquanto é executado, em `MonitorStatusTimeline`, `IncidentStateTimeline`, `AlertStateTimeline`, `Incident` e `Alert`. O OneUptime Cloud mantém as verificações completas por 90 dias. Veja [Retenção de dados](/docs/telemetry/data-retention).
 - **O navegador de um monitor sintético só alcança um endereço privado numa sonda que o permite, e nunca endereços de loopback, link-local ou de metadados da nuvem.** Antes da 18, o navegador de um monitor sintético carregava qualquer endereço que a sua sonda conseguisse alcançar, entre eles o endpoint de metadados da nuvem que entrega as credenciais de uma VM na nuvem. Tudo o que o navegador carrega e cada requisição HTTP do seu script passam agora pela sonda, que lhes aplica a mesma política de rede privada dos monitores API e Website: endereços privados só onde `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` é `true`, e nunca endereços de loopback, link-local ou de metadados da nuvem. Uma navegação que a sonda recusa falha com o seu motivo como erro do script, e o log da execução nomeia a recusa. Veja [Acesso à rede privada](/docs/self-hosted/private-network-access).

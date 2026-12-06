@@ -58,6 +58,15 @@ const VersionSettings: SettingGroupDefinition = {
       description: "Lets npm run update skip a major release.",
       readBy: [SettingReader.App, SettingReader.Scripts],
     },
+    {
+      name: "SKIP_PRE_UPGRADE_BACKUP",
+      type: SettingType.Boolean,
+      description:
+        "Lets an upgrade migrate without the backup the Enterprise Edition's backups take before its migrations.",
+      defaultValue: "false",
+      readBy: [SettingReader.App, SettingReader.Scripts],
+      helm: "migrate.preUpgradeBackup.skip",
+    },
   ] as Array<SettingDefinition>,
 };
 

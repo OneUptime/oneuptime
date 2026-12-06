@@ -1,9 +1,13 @@
 import fs from "fs";
+import { runAddressCheck } from "./AdminHealthAddress";
+import { Host, HttpProtocol } from "Common/Server/EnvironmentConfig";
 import {
   ExpressRequest,
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import logger from "Common/Server/Utils/Logger";
+import AddressCheck from "Common/Server/Utils/Network/AddressCheck";
 import NetworkCheck, {
   NetworkCheckOptions,
 } from "Common/Server/Utils/Network/NetworkCheck";
@@ -11,11 +15,23 @@ import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
 import NetworkCheckTargets from "Common/Server/Utils/Network/NetworkCheckTargets";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
 import Response from "Common/Server/Utils/Response";
+import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInstallKind";
+import { AddressCheckResult } from "Common/Types/InstallationHealth/AddressCheck";
+import {
+  InstallationHealthTlsCertificateIssue,
+  InstallationHealthUploadedCertificates,
+} from "Common/Types/InstallationHealth/InstallationHealth";
 import {
   NetworkCheckResult,
   NetworkCheckService,
   NetworkCheckTarget,
 } from "Common/Types/InstallationHealth/NetworkCheck";
+import NetworkPageUtil, {
+  NetworkPageAnswer,
+  NetworkPageCustomDomainCounts,
+  NetworkPageVisitors,
+} from "Common/Types/InstallationHealth/NetworkPage";
+import { ServedCertificateFact } from "Common/Types/InstallationHealth/ServedCertificate";
 import { JSONObject } from "Common/Types/JSON";
 
 /*
@@ -28,6 +44,12 @@ import { JSONObject } from "Common/Types/JSON";
  *
  * Only the POST - the admin's button - runs a check: loading the Health
  * page, the doctor and the support bundle read what the last one found.
+ *
+ * Both answer Admin > Health > Network & domains too (#12982): `page`, the
+ * Network check with your address, the visitor addresses, the custom
+ * domains and each part's findings (NetworkPageUtil). The page's Run again
+ * posts { address: true }, which runs the address check (#12976) beside
+ * the Network check.
  */
 
 // Twilio's API: SMS and calls through the server's Twilio account.
@@ -116,17 +138,172 @@ export const runNetworkCheck: () => Promise<NetworkCheckResult> =
   };
 
 /*
- * { result }: what the check found, or null when none ran in the last day
- * (GET). `runsCheck` runs one first (POST).
+ * What Admin > Health > Network & domains reads besides the Network check
+ * (#12982), each within NETWORK_PAGE_READ_TIMEOUT_MS: one that fails or
+ * takes longer is null, and the page says it could not be read, so the page
+ * answers within seconds whatever is slow. AdminHealth hands them over:
+ * they are OneUptime Health's own readers.
+ */
+export interface NetworkPageReaders {
+  // The last address check, while it is fresh: never a new one.
+  addressCheck: () => Promise<AddressCheckResult | null>;
+  servedCertificate: () => Promise<ServedCertificateFact | null>;
+  visitors: () => Promise<NetworkPageVisitors | null>;
+  customDomainCounts: () => Promise<NetworkPageCustomDomainCounts | null>;
+  tlsCertificateIssues: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
+  uploadedCertificatesExpiring: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
+}
+
+export const NETWORK_PAGE_READ_TIMEOUT_MS: number = 5 * 1000;
+
+const readWithin: <T>(
+  read: () => Promise<T | null>,
+  what: string,
+) => Promise<T | null> = async <T>(
+  read: () => Promise<T | null>,
+  what: string,
+): Promise<T | null> => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<null>((resolve: (value: null) => void) => {
+        timer = setTimeout(() => {
+          logger.warn(
+            `Network & domains: ${what} took over ${NETWORK_PAGE_READ_TIMEOUT_MS} ms to read, and is shown as not read.`,
+          );
+          resolve(null);
+        }, NETWORK_PAGE_READ_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (err) {
+    logger.error(`Network & domains could not read ${what}.`);
+    logger.error(err);
+
+    return null;
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+};
+
+/*
+ * The page, from what the readers read and the Network check found. An
+ * address check this request ran is shown as it ran (`address`), whether
+ * or not it could be kept; otherwise the last one is read.
+ */
+export const readNetworkPage: (data: {
+  readers: NetworkPageReaders;
+  network: NetworkCheckResult | null;
+  address?: AddressCheckResult | undefined;
+}) => Promise<NetworkPageAnswer> = async (data: {
+  readers: NetworkPageReaders;
+  network: NetworkCheckResult | null;
+  address?: AddressCheckResult | undefined;
+}): Promise<NetworkPageAnswer> => {
+  const [
+    address,
+    servedCertificate,
+    visitors,
+    customDomainCounts,
+    tlsCertificateIssues,
+    uploadedCertificatesExpiring,
+  ] = await Promise.all([
+    data.address
+      ? Promise.resolve(data.address)
+      : readWithin<AddressCheckResult>(
+          data.readers.addressCheck,
+          "the last address check",
+        ),
+    readWithin<ServedCertificateFact>(
+      data.readers.servedCertificate,
+      "the certificate people get at HOST",
+    ),
+    readWithin<NetworkPageVisitors>(
+      data.readers.visitors,
+      "the visitor addresses",
+    ),
+    readWithin<NetworkPageCustomDomainCounts>(
+      data.readers.customDomainCounts,
+      "the custom domains",
+    ),
+    readWithin<Array<InstallationHealthTlsCertificateIssue>>(
+      data.readers.tlsCertificateIssues,
+      "the certificates OneUptime got",
+    ),
+    readWithin<Array<InstallationHealthUploadedCertificates>>(
+      data.readers.uploadedCertificatesExpiring,
+      "the uploaded certificates",
+    ),
+  ]);
+
+  return NetworkPageUtil.build({
+    facts: {
+      installKind: getServerInstallKind(process.env),
+      publicAddress:
+        AddressCheck.targetOf({ protocol: HttpProtocol, host: Host })
+          ?.address || null,
+      address: address,
+      servedCertificate: servedCertificate,
+      visitors: visitors,
+      customDomainCounts: customDomainCounts,
+      tlsCertificateIssues: tlsCertificateIssues,
+      uploadedCertificatesExpiring: uploadedCertificatesExpiring,
+      network: data.network,
+    },
+    readAt: new Date(),
+  });
+};
+
+// Whether a POST asks for the address check too: Network & domains' Run again.
+const asksForAddressCheck: (req: ExpressRequest) => boolean = (
+  req: ExpressRequest,
+): boolean => {
+  const body: unknown = req.body;
+
+  return (
+    Boolean(body) &&
+    typeof body === "object" &&
+    (body as Record<string, unknown>)["address"] === true
+  );
+};
+
+/*
+ * An address check now, beside the Network check: one that cannot run is
+ * logged and leaves the page reading the last one, so the Network check's
+ * answer still comes.
+ */
+const runAddressCheckForPage: () => Promise<
+  AddressCheckResult | undefined
+> = async (): Promise<AddressCheckResult | undefined> => {
+  try {
+    return await runAddressCheck();
+  } catch (err) {
+    logger.error("Network & domains could not run the address check.");
+    logger.error(err);
+
+    return undefined;
+  }
+};
+
+/*
+ * { result, page }: what the Network check found, or null when none ran in
+ * the last day (GET), and Network & domains built around it. `runsCheck`
+ * runs one first (POST), and the address check too when the body asks for
+ * it.
  */
 export const answerNetworkCheck: (options: {
   runsCheck: boolean;
+  pageReaders: NetworkPageReaders;
 }) => (
   req: ExpressRequest,
   res: ExpressResponse,
   next: NextFunction,
 ) => Promise<void> = (options: {
   runsCheck: boolean;
+  pageReaders: NetworkPageReaders;
 }): ((
   req: ExpressRequest,
   res: ExpressResponse,
@@ -138,14 +315,23 @@ export const answerNetworkCheck: (options: {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const result: NetworkCheckResult | null = options.runsCheck
-        ? await runNetworkCheck()
-        : await NetworkCheckStore.read();
+      const [result, address] = await Promise.all([
+        options.runsCheck ? runNetworkCheck() : NetworkCheckStore.read(),
+        options.runsCheck && asksForAddressCheck(req)
+          ? runAddressCheckForPage()
+          : Promise.resolve(undefined),
+      ]);
+      const page: NetworkPageAnswer = await readNetworkPage({
+        readers: options.pageReaders,
+        network: result,
+        address: address,
+      });
 
       return Response.sendJsonObjectResponse(req, res, {
         result: result
           ? (JSON.parse(JSON.stringify(result)) as JSONObject)
           : null,
+        page: JSON.parse(JSON.stringify(page)) as JSONObject,
       });
     } catch (err) {
       return next(err);

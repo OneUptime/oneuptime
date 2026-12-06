@@ -141,6 +141,18 @@ describe("./oneuptime", () => {
       expect(result.docker).toBeNull();
     });
 
+    // npm run upgrade runs npm start's steps itself, npm run status-check among them (#12894).
+    test("upgrade says it needs npm, and that update does not, before it changes anything", () => {
+      const result = runWithDockerOnly(["upgrade"]);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        "upgrade runs npm start's steps with npm, which is not installed",
+      );
+      expect(result.stderr).toContain("update, which needs Node.js alone");
+      expect(result.docker).toBeNull();
+    });
+
     test("uninstall --delete-data removes nothing unless delete is typed at a terminal", () => {
       const result = runWithDockerOnly(["uninstall", "--delete-data"]);
 
@@ -165,6 +177,7 @@ describe("./oneuptime", () => {
       "config set",
       "doctor",
       "update",
+      "upgrade",
       "backup",
       "cleanup",
       "enable-boot",
@@ -288,6 +301,11 @@ describe("the commands the doctor names, run by ./oneuptime", () => {
       "ONEUPTIME_UPDATE_TO=18.4.0 ./oneuptime update",
     ],
     ["Run npm run backup -- --verify.", "Run ./oneuptime backup --verify."],
+    // npm run upgrade (#12894), and npm run upgrade-postgres, each by its own name.
+    [
+      "Run npm run upgrade, or npm run upgrade-postgres first.",
+      "Run ./oneuptime upgrade, or ./oneuptime upgrade-postgres first.",
+    ],
     ["npm stop", "./oneuptime stop"],
     // Not an operation: as it is.
     ["npm run generate-settings", "npm run generate-settings"],

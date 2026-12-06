@@ -133,6 +133,19 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.ServerStack}
         />
+        {/*
+         * Whether the network around OneUptime is right: your address, the
+         * visitors' addresses, custom domains and outbound (#12982).
+         */}
+        <SideMenuItem
+          link={{
+            title: "Network & domains",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_NETWORK] as Route,
+            ),
+          }}
+          icon={IconProp.Globe}
+        />
       </SideMenuSection>
 
       <SideMenuSection title="Datastores">

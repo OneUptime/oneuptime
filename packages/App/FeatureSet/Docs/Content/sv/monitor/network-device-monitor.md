@@ -978,13 +978,15 @@ Mottagaren är påslagen som standard och lyssnar på UDP 162. Konfigurera den p
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Hur många traps den vidarebefordrar per minut innan den kastar resten. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Sondens SNMPv3-motor-ID i hex (5 till 32 oktetter). Ange det bara för att behålla motor-ID:t för en mottagare som den här sonden ersätter. | Härlett från sondens ID |
 
-With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
+Med värdnätverk, som varje installation på sidan [Anpassade sonder](/docs/probe/custom-probe) använder, tar sonden emot traps på värdens egen adress. Utan det publicerar du UDP-porten så att traps kan nå den:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Utanför Docker kräver en port under 1024 förhöjda behörigheter: kör sonden med dem, eller sätt `PROBE_SNMP_TRAP_RECEIVER_PORT` till en port över 1024 och skicka dina enheters traps dit. En misslyckad bindning loggas och påverkar aldrig avsökningen.
+
+`probe-1`, sonden som en självhostad OneUptime kör med Docker Compose, använder serverns eget nätverk och har ingen behörighet för port 162. Sätt `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` i `config.env`, kör `npm start` och skicka dina enheters traps till port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` stänger av dess trapmottagare.
 
 Peka sedan dina enheters trapdestination mot sonden; på Cisco IOS till exempel:
 

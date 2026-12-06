@@ -10,7 +10,7 @@ OneUptime هر ۵ دقیقه خودش را بررسی می‌کند: پایگا�
 - [سلامت ClickHouse](#سلامت-clickhouse): درج‌های ردشده، جهش‌ها، بخش‌ها، دیسک و طرح‌وارهٔ آن.
 - [تله‌متری و ساعت‌ها](#تلهمتری-و-ساعتها): تله‌متری ردشده، و ساعت‌هایی که هم‌خوان نیستند.
 - [پراب‌ها](#پرابها): دسته‌بندی، پینگ‌ها، مرورگر شبیه‌سازی و رپلیکاها.
-- [نشانی و گواهی‌ها](#نشانی-و-گواهیها): نشانی‌های بازدیدکنندگان، به‌روزرسانی‌های زنده، و گواهی‌های TLS و دامنه‌های سفارشی.
+- [Address and certificates](#نشانی-و-گواهیها): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
 - [تنظیمات، پروانه و پیام‌رسانی](#تنظیمات-پروانه-و-پیامرسانی): متغیرهای محیطی، مهاجرت‌های هنگام راه‌اندازی، احراز هویت دو مرحله‌ای مدیران ارشد، پروانهٔ Enterprise، کانال‌های پیام‌رسانی و سفارشی، و Slack و Microsoft Teams.
 - [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [بررسی‌هایی که نتوانستند اجرا شوند](#بررسیهایی-که-نتوانستند-اجرا-شوند): وقتی OneUptime نتوانست آنچه را بررسی می‌کند بخواند.
@@ -127,6 +127,8 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ### اتصال‌های PostgreSQL
 
 PostgreSQL به `max_connections` نزدیک است. وقتی همهٔ اتصال‌ها گرفته شوند، اتصال‌های تازه را رد می‌کند، و درخواست‌ها و کارهای پس‌زمینه ناموفق می‌شوند.
+
+OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once the count is back under 80%.
 
 :::tabs
 @tab Docker Compose
@@ -468,7 +470,9 @@ Valkey چارت با `noeviction` راه‌اندازی می‌شود: اگر `v
 
 ### حافظه Valkey
 
-Valkey به `maxmemory` خود نزدیک است. وقتی پر شود، نوشتن‌ها را رد می‌کند: کارهای پس‌زمینه را نمی‌توان در صف گذاشت، و تله‌متری رد می‌شود.
+Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+
+OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
 
 :::tabs
 @tab Docker Compose
@@ -489,6 +493,8 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey برای باز کردن جا کلیدهایی را حذف کرده است، و با آن‌ها کارهای پس‌زمینه، شمارنده‌های محدودیت نرخ یا قفل‌ها را هم. این وقتی رخ می‌دهد که سیاست حذف کلید `noeviction` نباشد و حافظه پر باشد. هر دو را رفع کنید، همان‌طور که در [سیاست حذف کلید Valkey](#سیاست-حذف-کلید-valkey) و [حافظه Valkey](#حافظه-valkey) آمده است.
 
+Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the Master Admin Alert, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+
 :::tabs
 @tab Docker Compose
 ```bash
@@ -503,6 +509,8 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 ### اتصال‌های ردشدهٔ Valkey
 
 Valkey اتصال‌هایی را رد کرد، چون به `maxclients` رسیده بود. هر اتصالی که برنامه، کارگر یا پراب باز می‌کند به حساب می‌آید.
+
+As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
 
 :::tabs
 @tab Docker Compose
@@ -541,6 +549,33 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 ```
 
 اگر ولوم پر است: `valkey.master.persistence.size` را بالا ببرید، سپس `helm upgrade` را اجرا کنید.
+:::
+
+### Valkey restarted
+
+The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+
+The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+
+Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
+sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
+npm run logs --services=valkey
+```
+
+To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+@tab Kubernetes
+```bash
+kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
+kubectl describe pod my-oneuptime-valkey-0
+```
+
+To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## سلامت ClickHouse
@@ -906,6 +941,8 @@ Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`
 
 ## نشانی و گواهی‌ها
 
+**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+
 ### نشانی مشترک بازدیدکنندگان
 
 چند نفر از یک نشانی شبکهٔ خصوصی وارد شده‌اند. OneUptime هر بازدیدکننده را با نشانی‌اش می‌شمارد، پس آن‌ها را یک بازدیدکننده می‌شمارد: ورودهای ناموفق یک نفر می‌تواند دیگران را مسدود کند. معمولاً چیزی جلوی OneUptime همهٔ بازدیدکنندگان را با نشانی خودش به OneUptime می‌سپارد. اگر این افراد یک رایانه یا یک VPN مشترک دارند، لازم نیست چیزی تغییر کند.
@@ -924,7 +961,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` پراکسی شما و ingress در OneUptime را می‌شمارد: برای هر پراکسی دیگری که چیزی به `X-Forwarded-For` می‌افزاید، مانند یک CDN، یکی اضافه کنید. سپس `npm start` را اجرا کنید. اگر پراکسی روی ماشین دیگری است، با فایروال خود بگذارید فقط پراکسی به پورت‌های ۸۰ و ۴۴۳ برسد. [استفاده از پراکسی معکوس خودتان](/docs/installation/docker-compose#استفاده-از-پراکسی-معکوس-خودتان) همهٔ گام‌ها را دارد.
+`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#استفاده-از-پراکسی-معکوس-خودتان) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) shows.
 @tab Kubernetes
 اگر Service دروازهٔ چارت از نوع `LoadBalancer` یا `NodePort` است، نشانی هر بازدیدکننده را در راه رسیدن به دروازه نگه دارید. این را در مقادیر Helm خود تنظیم کنید، سپس `helm upgrade` را اجرا کنید:
 
@@ -936,18 +973,45 @@ nginx:
 
 پشت کنترلر ingress خودتان (`ingress.enabled`)، به‌جای آن `externalTrafficPolicy: Local` را روی Service خود کنترلر تنظیم کنید. چارت Service دروازه را داخلی می‌کند تا کنترلر تنها راه ورود باشد، و `trustedProxyHops` را برای کلاس کنترلر تنظیم می‌کند.
 
-متعادل‌کننده باری که اتصال را خودش پایان می‌دهد، مانند AWS Classic Load Balancer، با هر سیاستی نشانی خودش را نشان می‌دهد: یک کنترلر ingress که پروتکل PROXY را می‌خواند جلوی OneUptime بگذارید و افراد را از راه Ingress چارت وارد کنید. برای جبران یک نشانی مشترک، `trustedProxyHops` را بالا نبرید: فراتر از پراکسی‌هایی که بازدیدکننده واقعاً از آن‌ها می‌گذرد، مدخلی را می‌خواند که خود بازدیدکننده نوشته است.
+A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
 :::
 
 ### به‌روزرسانی‌های زنده
 
-صفحه‌ها از راه یک اتصال به `/realtime/socket` خودبه‌خود به‌روز می‌شوند. پراکسی‌ای جلوی OneUptime که سرآیندهای `Upgrade` و `Connection` را منتقل نکند، اتصال‌های WebSocket را متوقف می‌کند؛ پراکسی‌ای که اتصال‌هایی را که باز می‌مانند می‌بندد، آن‌ها را قطع می‌کند؛ و پراکسی‌ای که درخواست‌های long-polling یک صفحه را میان سرورهای برنامه پخش می‌کند، راه جایگزین را از کار می‌اندازد.
+Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
 
 :::tabs
 @tab Docker Compose
 پراکسی شما باید سرآیندهای `Upgrade` و `Connection` را برای `/realtime/socket` منتقل کند و اتصال‌ها را بیش از یک دقیقه باز نگه دارد. [پراکسی را پیکربندی کنید](/docs/installation/docker-compose#پراکسی-را-پیکربندی-کنید) تنظیمات Caddy، NGINX و Traefik را دارد.
 @tab Kubernetes
 دروازهٔ OneUptime اتصال‌های WebSocket را منتقل می‌کند. پشت کنترلر ingress خودتان، مهلت‌های خواندن و ارسال آن را به بیش از یک دقیقه برسانید و بگذارید اتصال‌های WebSocket را منتقل کند: [به‌روزرسانی‌های زنده به مرورگر نمی‌رسند](/docs/installation/kubernetes#بهروزرسانیهای-زنده-به-مرورگر-نمیرسند) را ببینید.
+:::
+
+### The proxy in front of OneUptime
+
+`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+
+- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
+- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#through-your-own-proxy) shows.
+
+OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#پراکسی-را-پیکربندی-کنید) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+@tab Kubernetes
+```bash
+bash diagnose.sh
+```
+
+`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#نصب-خود-را-بررسی-کنید) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
 :::
 
 ### گواهی TLS
@@ -973,13 +1037,13 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 ### اعتبارسنجی گواهی TLS
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` بررسی گواهی را برای هر اتصال HTTPS که OneUptime برقرار می‌کند خاموش می‌کند، پس هر کسی در شبکه می‌تواند آنچه را می‌فرستد بخواند و تغییر دهد. به‌جای آن، به مرجع صدور گواهی‌ای که شبکهٔ شما به کار می‌برد اعتماد کنید.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 :::tabs
 @tab Docker Compose
-`NODE_TLS_REJECT_UNAUTHORIZED` را از `config.env` حذف کنید. گواهی مرجع صدور گواهی خود را در یک فایل بگذارید و نام آن فایل را با `NODE_EXTRA_CA_CERTS` بدهید. سپس `npm start` را اجرا کنید.
+Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
 @tab Kubernetes
-`NODE_TLS_REJECT_UNAUTHORIZED` را از مقادیر Helm خود و هر `extraEnv` حذف کنید. گواهی مرجع صدور گواهی خود را در پادها mount کنید و نام آن را با `NODE_EXTRA_CA_CERTS` بدهید. سپس `helm upgrade` را اجرا کنید.
+Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
 :::
 
 ### Your own certificate authority

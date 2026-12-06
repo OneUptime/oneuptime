@@ -140,7 +140,7 @@ flowchart TB
 :::details होस्ट चालू है, लेकिन मॉनिटर ऑफ़लाइन कहता है
 होस्ट, या उसके सामने का फ़ायरवॉल, प्रोब के ICMP इको अनुरोधों का जवाब नहीं देता। कई सर्वर और क्लाउड नेटवर्क डिफ़ॉल्ट रूप से ping गिरा देते हैं। प्रोब से आने वाले ICMP इको अनुरोधों को अनुमति दें, या इसकी जगह [पोर्ट मॉनिटर](/docs/monitor/port-monitor) से होस्ट पर किसी सेवा की निगरानी करें। विफल जांच पर **विफलता के समय नेटवर्क पथ** दिखाता है कि रूट कहां तक पहुंचा।
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+अगर जाँच के परिणाम में **जाँच का तरीका** दिखता है, तो प्रोब पिंग नहीं भेज सका और उसने इसके बजाय TCP पोर्ट `80` की जाँच की, इसलिए जो होस्ट पिंग का जवाब देता है पर जिसके पोर्ट `80` पर कुछ नहीं है, जैसे कोई राउटर, वह ऑफ़लाइन दिखता है। मॉनिटर को ऐसे प्रोब पर चलाएँ जो पिंग भेज सकता है।
 :::
 
 :::details जांच होस्ट के लिए "This probe could not resolve" के साथ विफल होती है
@@ -150,7 +150,7 @@ If the check's result shows **Checked With**, the probe could not send pings and
 :::details पैकेट लॉस और जिटर खाली हैं
 जांच चलाने वाला प्रोब ping नहीं भेज सकता, इसलिए उसने इसकी जगह TCP पोर्ट `80` जांचा, जो इनमें से कुछ भी नहीं मापता। मॉनिटर को ऐसे प्रोब पर चलाएं जिसे ICMP भेजने की अनुमति हो।
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+जाँच का परिणाम **जाँच का तरीका** के अंतर्गत यह बताता है, प्रोब के कारण के साथ। किसी [कस्टम प्रोब](/docs/probe/custom-probe) को उसके पिंग वापस देने के लिए, उसके कंटेनर को `CAP_NET_RAW` दें या `net.ipv4.ping_group_range` सेट करें, फिर उसे फिर से शुरू करें; जहाँ उसका नेटवर्क ICMP रोकता है, वहाँ उससे आउटबाउंड ICMP की अनुमति दें। प्रोब का पेज **स्व-जाँच** के अंतर्गत दिखाता है कि वह पिंग भेज सकता है या नहीं।
 :::
 
 ## अगले कदम

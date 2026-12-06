@@ -2661,6 +2661,79 @@ describe("why a datastore does not answer (#12767)", () => {
 
     expect(DEFAULT_INSTALLATION_HEALTH_READERS.postgresPool!()).toBeNull();
   });
+
+  /*
+   * Valkey's counters count from its start (#12769): the default reader
+   * keeps a reading of them in Valkey, and says what they grew by since
+   * the last, with Valkey's uptime and run, so the findings speak of what
+   * it evicted and refused lately.
+   */
+  test("the default readers: Valkey's evictions and refused connections, with what they grew by since its last reading", async () => {
+    const stored: Map<string, string> = new Map<string, string>();
+    let info: string = "";
+    const valkey: Record<string, unknown> = {
+      status: "ready",
+      info: async (): Promise<string> => {
+        return info;
+      },
+      call: async (): Promise<Array<string>> => {
+        return ["maxclients", "10000"];
+      },
+      get: async (key: string): Promise<string | null> => {
+        return stored.get(key) ?? null;
+      },
+      set: async (key: string, value: string): Promise<string> => {
+        stored.set(key, value);
+        return "OK";
+      },
+      expire: async (): Promise<number> => {
+        return 1;
+      },
+    };
+    const infoAt: (uptime: number, evicted: number) => string = (
+      uptime: number,
+      evicted: number,
+    ): string => {
+      return [
+        "run_id:run-1",
+        `uptime_in_seconds:${uptime}`,
+        "maxmemory_policy:noeviction",
+        `evicted_keys:${evicted}`,
+        "rejected_connections:4",
+      ].join("\r\n");
+    };
+
+    jest
+      .spyOn(Redis, "getClient")
+      .mockReturnValue(valkey as unknown as ReturnType<typeof Redis.getClient>);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+
+    info = infoAt(86400, 8000);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.valkeyHealth!(),
+    ).toMatchObject({
+      evictedKeys: 8000,
+      rejectedConnections: 4,
+      uptimeInSeconds: 86400,
+      runId: "run-1",
+      // The first reading: nothing to measure from.
+      counterWindow: null,
+    });
+
+    info = infoAt(86400 + 300, 8120);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.valkeyHealth!(),
+    ).toMatchObject({
+      evictedKeys: 8120,
+      counterWindow: {
+        seconds: 300,
+        evictedKeys: 120,
+        rejectedConnections: 0,
+      },
+    });
+  });
 });
 
 // The router's layers for /doctor, in the order they were registered.

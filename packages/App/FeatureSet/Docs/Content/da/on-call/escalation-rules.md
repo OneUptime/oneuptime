@@ -88,6 +88,15 @@ En hændelse, en advarsel eller en episode, der oprettes allerede bekræftet ell
 
 Et niveau, der ikke har nogen at tilkalde, når det nås, springes straks over: næste niveau tilkaldes med det samme uden at vente. Det er et niveau uden modtagere, og et niveau, hvis modtagere ikke giver nogen at tilkalde i det øjeblik: et team uden medlemmer, en vagtplan, hvor ingen har vagt, eller folk, der er fraværende uden nogen til at dække, har forladt projektet eller slet ikke kan nås. Har intet niveau nogen at tilkalde, stopper politikken straks og gentages ikke.
 
+Et niveau, hvor ingen af tilkaldene blev leveret, springes også straks over. Når operatøren eller push-tjenesten melder, at hvert tilkald, et niveau sendte, fejlede (en SMS, der ikke blev leveret, et opkald, der fejlede, en push-notifikation, telefonen aldrig fik), og de personer, det tilkaldte, ikke har mere at sende, tilkaldes næste niveau med det samme uden at vente niveauets ventetid ud. Hændelsens eller advarslens feed siger det. Niveauet venter som før, når et af dets tilkald stadig kan nå nogen:
+
+- et tilkald, der ikke er meldt endnu eller stadig er ved at blive sendt;
+- en e-mail, mailserveren tog imod: OneUptime kan ikke se, om den kom frem, så den tæller som leveret;
+- et opkald, der ringede, men ikke blev besvaret: det nåede telefonen;
+- en person, hvis regler stadig har noget at sende, f.eks. et opkald efter 5 minutter eller en notifikation, der gentages, indtil den bliver bekræftet.
+
+Et tilkald, der sendes igen efter en fejl, er ikke fejlet, før dets sidste forsøg fejler. Politikkens sidste niveau venter altid sin ventetid ud, før politikken starter forfra eller stopper, så en telefon, der er slukket, ikke tilkaldes igen inden for et minut. Tilkaldene stopper som sædvanlig, så snart hændelsen eller advarslen er bekræftet eller løst.
+
 For at gentage en politik skal du klikke på **Rediger** på kortet **Gentagelsespolitik**, vælge **Start forfra fra Level 1** og angive **Hvor mange gange mere?**.
 
 ### Eskaleringsoversigten

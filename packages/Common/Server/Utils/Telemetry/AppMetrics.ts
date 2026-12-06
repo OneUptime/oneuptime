@@ -1463,6 +1463,9 @@ export default class AppMetrics {
     "oneuptime.realtime.event_type";
   public static readonly REALTIME_OUTCOME_ATTRIBUTE: string =
     "oneuptime.realtime.outcome";
+  // How a live updates connection came: websocket, polling, or upgraded (#12976).
+  public static readonly REALTIME_TRANSPORT_ATTRIBUTE: string =
+    "oneuptime.realtime.transport";
 
   private static realtimeBeforeWriteDecisionDuration: TelemetryHistogram | null =
     null;
@@ -1942,6 +1945,7 @@ export default class AppMetrics {
 
   private static realtimeGaugesRegistered: boolean = false;
   private static realtimeJoinCounter: TelemetryCounter | null = null;
+  private static realtimeConnectionCounter: TelemetryCounter | null = null;
   private static realtimeEventCounter: TelemetryCounter | null = null;
   private static realtimeClusterRpcDuration: TelemetryHistogram | null = null;
   private static realtimeClusterRpcTimeoutCounter: TelemetryCounter | null =
@@ -2003,6 +2007,24 @@ export default class AppMetrics {
     }
 
     return this.realtimeJoinCounter;
+  }
+
+  /*
+   * The live updates connections accepted, by the transport they opened on,
+   * and those that upgraded to WebSocket after (RealtimeTransports, #12976):
+   * none on WebSocket says a proxy in front blocks it.
+   */
+  public static getRealtimeConnectionCounter(): TelemetryCounter {
+    if (!this.realtimeConnectionCounter) {
+      this.realtimeConnectionCounter = Telemetry.getCounter({
+        name: "oneuptime.realtime.connection.count",
+        description:
+          "Number of live updates connections accepted, partitioned by the transport they opened on (websocket or polling), and of long-polling connections that upgraded to WebSocket.",
+        unit: "1",
+      });
+    }
+
+    return this.realtimeConnectionCounter;
   }
 
   public static getRealtimeEventCounter(): TelemetryCounter {

@@ -318,6 +318,11 @@ const ADMIN_KEYS: Record<string, string> = {
   "OneUptime Health": "OneUptime Health",
   // Its Capacity page, which shows how full ClickHouse's disk is (#12783).
   Capacity: "Capacity",
+  /*
+   * Its plan card, the scale profile that fits what the server measured
+   * (#12915): its own key, as the billing plan is another word.
+   */
+  "Capacity plan": "Capacity plan",
   // Its Diagnostic Logs page raises one service's log level for a while (#12835).
   "Diagnostic Logs": "Diagnostic Logs",
   "Back to LOG_LEVEL now": "Back to LOG_LEVEL now",
@@ -367,6 +372,9 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Choose products one by one",
     "This server is backed up",
     "PostgreSQL connections",
+    // Whether a server needs the scale overlay (#12915).
+    "Admin Dashboard → OneUptime Health → Capacity",
+    "Capacity plan",
   ],
   [TWILIO]: [
     "Admin Dashboard > Settings > Call and SMS",
@@ -379,6 +387,7 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Keep for at most",
     "Admin Dashboard → Settings → Server → Data Retention",
     "Admin Dashboard → OneUptime Health → Capacity",
+    "Capacity plan",
   ],
   // Where the server says its Slack or Teams app stopped working (#12944).
   [SLACK]: ["OneUptime Health", "Server Setup"],

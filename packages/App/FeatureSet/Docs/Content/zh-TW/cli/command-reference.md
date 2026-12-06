@@ -436,13 +436,17 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-檢查 CLI 憑證、伺服器可達性、CLI 與伺服器版本一致性、驗證狀態，以及使用管理員金鑰時檢查 `/api/admin/health/doctor`。
+檢查 CLI 憑證、伺服器可達性、CLI 與伺服器版本一致性、驗證狀態；使用主 API 金鑰時，還會檢查伺服器自身的檢查所發現的問題：也就是 Admin Dashboard 中 OneUptime 健康狀態所列出的問題，來自 `/api/admin/health/doctor`。
 
 ```bash
 oneuptime doctor [--json]
 oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
 oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+當伺服器列出需要修正的問題（例如 PostgreSQL 沒有回應）時，`server-health` 檢查會失敗，命令隨後以代碼 1 結束。當某個問題只值得查看，或伺服器的某項檢查無法執行時，它會發出警告；只有在伺服器沒有發現任何問題時，它才會通過。每個問題都會連同修正方式列在該檢查之下。使用任何其他 API 金鑰時，會略過此檢查。
+
+使用 `--json` 時，`server-health` 檢查會有一份 `findings` 清單，每一項都有伺服器的固定 `id`（例如 `postgres` 或 `setup-email`）、`level`（`fix` 或 `warn`）、`title`、`sentence`、`fix` 和 `link`（修正它的 Admin Dashboard 頁面或指南），以及一份 `unchecked` 清單，列出無法執行的檢查，每一項都有 `check`、`title` 和 `sentence`。
 
 With `--compose` or `--kubernetes`, it checks an installation itself, with no API key. `--compose` runs the checks of `npm run doctor` in the folder OneUptime was installed in with Docker Compose, the one given or the current one: that folder's own checks, so always those of the release installed there. `--kubernetes` checks the Helm release that `kubectl` reaches, on any computer with `kubectl`, Windows included, with no bash, jq or curl: each pod and why one does not start or keeps restarting, the nodes they run on, the migrate Job of an upgrade, the PersistentVolumeClaims, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, asked inside the app pod, and whether the address people open reaches this OneUptime from your computer with a certificate it trusts. `--context` names the kubectl context there, as `--kube-context` does. `diagnose.sh` still checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
 

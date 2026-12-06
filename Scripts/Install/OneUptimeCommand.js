@@ -46,6 +46,7 @@ const OPERATOR_SCRIPTS = [
   "stop",
   "uninstall",
   "update",
+  "upgrade",
   "upgrade-postgres",
   "write-logs",
 ];

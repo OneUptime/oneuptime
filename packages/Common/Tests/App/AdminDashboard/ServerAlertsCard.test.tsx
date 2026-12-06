@@ -83,6 +83,7 @@ jest.mock("../../../UI/Config", () => {
 import ServerAlertsCard, {
   SERVER_ALERTS_CARD_TEST_ID,
   SERVER_ALERTS_COPY,
+  SERVER_ALERTS_DIGEST_TEST_ID,
   SERVER_ALERTS_NOBODY_TEST_ID,
   SERVER_ALERTS_REACH_TEST_ID,
   SERVER_ALERTS_TEST_RESULTS_TEST_ID,
@@ -283,6 +284,7 @@ describe("the card", () => {
     expect(select).toMatchObject({
       serverAlertPhoneNumber: true,
       isServerAlertPushOn: true,
+      isWeeklyHealthDigestOn: true,
     });
     expect(select).not.toHaveProperty("serverAlertState");
   });
@@ -309,6 +311,25 @@ describe("the card", () => {
 
     expect(card).toHaveTextContent("+15550100");
     expect(card).toHaveTextContent(SERVER_ALERTS_COPY.off);
+  });
+
+  test("the weekly health digest: on with nobody's choice on a self-hosted server, off once a master admin turns it off (#12801)", async () => {
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_CARD_TEST_ID)).toHaveTextContent(
+      SERVER_ALERTS_COPY.digestTitle,
+    );
+    expect(screen.getByTestId(SERVER_ALERTS_DIGEST_TEST_ID)).toHaveTextContent(
+      SERVER_ALERTS_COPY.on,
+    );
+
+    cleanup();
+    stored = { isWeeklyHealthDigestOn: false };
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_DIGEST_TEST_ID)).toHaveTextContent(
+      SERVER_ALERTS_COPY.off,
+    );
   });
 
   test("the push switch reads as the job reads it", () => {

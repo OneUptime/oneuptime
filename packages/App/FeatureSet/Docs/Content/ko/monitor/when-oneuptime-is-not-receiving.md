@@ -54,6 +54,8 @@ env:
 
 OneUptime은 이 기록이 들어 있는 버전으로 업그레이드할 때부터 기록을 시작하며, 그 이전의 시간은 늘 하던 대로 판정됩니다. 수신 중임을 기록하는 프로세스가 없는 동안에는 마지막 기록 이후의 시간을 최대 한 시간까지만 공백으로 봅니다. 그 뒤에는 침묵이 다시 계산되므로, 더 이상 쓰이지 않는 기록이 리소스의 장애를 오래 숨길 수 없습니다. 기록은 400일 동안 보관되며, OneUptime이 기록을 읽지 못하면 계속 수신하고 있었던 것처럼 침묵을 판정합니다.
 
+OneUptime also records telemetry it accepted and then lost, and why: ClickHouse refused it until OneUptime gave up, it waited in the queue longer than OneUptime keeps it, the queue's Valkey lost what it held, or its project's scrub rules could not be read. That time is left out like the rest. When the queue's Valkey lost what it held, the record also names the queues that held jobs then, with how many, such as the notifications not yet sent and the workflow runs. OneUptime Health in the Admin Dashboard shows both records for the last week, each time with when it started and ended, how long it lasted and why. Its list of what needs attention, `npm run doctor` and `diagnose.sh` name each one for a day after it, and the support bundle holds the last month of both.
+
 ## 다음 단계
 
 :::cards

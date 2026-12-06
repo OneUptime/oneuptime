@@ -45,6 +45,17 @@ jest.mock(
   },
 );
 
+// The upgrade reports have their own suite (RecordUpgradeReports.test.ts).
+jest.mock(
+  "../../../../FeatureSet/Workers/Jobs/InstanceHealth/RecordUpgradeReports",
+  () => {
+    return {
+      __esModule: true,
+      recordUpgradeReports: jest.fn(),
+    };
+  },
+);
+
 import RunCron from "../../../../FeatureSet/Workers/Utils/Cron";
 import { getInstallationHealthFacts } from "../../../../API/AdminHealth";
 import {
@@ -52,6 +63,7 @@ import {
   recordInstallationHealthCheck,
 } from "Common/Server/Utils/InstanceHealth/InstallationHealthHistory";
 import { storeInstallationHealthAnswer } from "Common/Server/Utils/InstanceHealth/StoredInstallationHealthAnswer";
+import { recordUpgradeReports } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/RecordUpgradeReports";
 import {
   RECORD_FINDINGS_JOB_NAME,
   recordFindings,
@@ -88,6 +100,8 @@ const storeMock: jest.MockedFunction<typeof storeInstallationHealthAnswer> =
   storeInstallationHealthAnswer as jest.MockedFunction<
     typeof storeInstallationHealthAnswer
   >;
+const upgradeReportsMock: jest.MockedFunction<typeof recordUpgradeReports> =
+  recordUpgradeReports as jest.MockedFunction<typeof recordUpgradeReports>;
 
 const facts: InstallationHealthFacts = {
   isPostgresConnected: true,
@@ -122,6 +136,7 @@ beforeEach(() => {
   pruneMock
     .mockReset()
     .mockResolvedValue({ periods: 0, checks: 0, changes: 0 });
+  upgradeReportsMock.mockReset().mockResolvedValue(0);
 });
 
 afterEach(() => {
@@ -185,6 +200,28 @@ describe("recordFindings", () => {
 
     await expect(recordFindings()).rejects.toThrow("PostgreSQL went away");
     expect(storeMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("then writes the report of each upgrade that has settled, from the record it just wrote (#12894)", async () => {
+    expect(await recordFindings()).toBe(recorded);
+    expect(upgradeReportsMock).toHaveBeenCalledTimes(1);
+    expect(recordMock.mock.invocationCallOrder[0]).toBeLessThan(
+      upgradeReportsMock.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("an upgrade report that cannot be written is logged, and the check is still kept", async () => {
+    const errorSpy: jest.SpyInstance = jest
+      .spyOn(logger, "error")
+      .mockImplementation((): void => {});
+    upgradeReportsMock.mockRejectedValue(new Error("PostgreSQL went away"));
+
+    expect(await recordFindings()).toBe(recorded);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "could not write an upgrade report: PostgreSQL went away",
+      ),
+    );
   });
 });
 

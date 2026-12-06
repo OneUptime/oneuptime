@@ -67,6 +67,7 @@ OneUptime on Docker Compose: $ONEUPTIME_COMMAND <command> [arguments]
   doctor [--fix] [--logs]     check this installation, and say how to fix what it finds
 
   update                      update OneUptime to its latest release
+  upgrade                     update it, with the doctor's checks before and after
   rollback                    go back to the release before the last update
   backup / restore            back up OneUptime's data, or restore a backup
   cleanup                     remove this installation's unused OneUptime images
@@ -91,7 +92,7 @@ need_node() {
 # The scripts of package.json the operations run, among them what start and uninstall run in turn.
 is_operator_script() {
     case "$1" in
-        backup | cleanup | config | doctor | down | exec | export-helm-values | finish-setup | follow-logs | logs | ps | pull | restore | rollback | rotate-encryption-secret | run-probes | save-logs | start | status-check | stop | update | upgrade-postgres | write-logs) return 0 ;;
+        backup | cleanup | config | doctor | down | exec | export-helm-values | finish-setup | follow-logs | logs | ps | pull | restore | rollback | rotate-encryption-secret | run-probes | save-logs | start | status-check | stop | update | upgrade | upgrade-postgres | write-logs) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -232,6 +233,15 @@ case "$oneuptime_command" in
                 exit 2
                 ;;
         esac
+        ;;
+
+    upgrade)
+        # npm run upgrade runs npm start's steps itself, npm run status-check among them (Upgrade.js, #12894): with npm.
+        if ! command -v npm >/dev/null 2>&1; then
+            echo "$ONEUPTIME_COMMAND upgrade runs npm start's steps with npm, which is not installed: install npm, or run $ONEUPTIME_COMMAND update, which needs Node.js alone." >&2
+            exit 1
+        fi
+        run_script upgrade "$@"
         ;;
 
     run-script)

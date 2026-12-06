@@ -25,6 +25,8 @@ import ScheduledMaintenanceStateTimelineService from "../Services/ScheduledMaint
 import StatusPageAnnouncementService from "../Services/StatusPageAnnouncementService";
 import StatusPageDomainService from "../Services/StatusPageDomainService";
 import CustomDomainServerReadiness from "../Utils/CustomDomain/CustomDomainServerReadiness";
+import { LARGE_REQUEST_BODY_BYTES } from "../Utils/RequestBodyLimit";
+import { stopReadingRequestBody } from "../Utils/RequestBodyRefusal";
 import StatusPageFooterLinkService from "../Services/StatusPageFooterLinkService";
 import StatusPageGroupService from "../Services/StatusPageGroupService";
 import StatusPageHeaderLinkService from "../Services/StatusPageHeaderLinkService";
@@ -106,6 +108,7 @@ import {
 } from "../../Types/StatusPage/SubscriberRestrictions";
 import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
+import PayloadTooLargeException from "../../Types/Exception/PayloadTooLargeException";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 import ObjectID from "../../Types/ObjectID";
@@ -1727,6 +1730,61 @@ export default class StatusPageAPI extends BaseAPI<
           res,
           CustomDomainServerReadiness.answerTo({ proof: proof, req: req }),
         );
+      },
+    );
+
+    /*
+     * The address check's bodies (#12976, AddressCheck): a body of 5 MB,
+     * then 50 MB, sent through the proxy in front of OneUptime to the
+     * proof's address under /api, where OneUptime's ingress takes 50 MB,
+     * read and thrown away as it comes, and answered with how many bytes
+     * arrived - so a 413 is the proxy's. Only with a proof made within
+     * minutes (isFreshProof), checked before a byte is read: StartServer
+     * leaves this body unread (RequestBodyLimit, readsBodyAfterAuthentication),
+     * and a body past LARGE_REQUEST_BODY_BYTES is refused once it passes
+     * it. Writes nothing.
+     */
+    this.router.post(
+      `${new this.entityType()
+        .getCrudApiPath()
+        ?.toString()}/custom-domain-readiness/:proof`,
+      async (req: ExpressRequest, res: ExpressResponse) => {
+        const proof: string = (req.params["proof"] as string) || "";
+
+        if (!CustomDomainServerReadiness.isFreshProof(proof)) {
+          stopReadingRequestBody(req, res);
+
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException("Invalid proof."),
+          );
+        }
+
+        const received: number | null =
+          await CustomDomainServerReadiness.countBody(
+            req,
+            LARGE_REQUEST_BODY_BYTES,
+          );
+
+        if (received === null) {
+          stopReadingRequestBody(req, res);
+
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new PayloadTooLargeException(
+              "What was sent is larger than the 50 MB OneUptime takes in one request.",
+            ),
+          );
+        }
+
+        Response.setNoCacheHeaders(res);
+
+        return Response.sendJsonObjectResponse(req, res, {
+          proof: proof,
+          received: received,
+        });
       },
     );
 

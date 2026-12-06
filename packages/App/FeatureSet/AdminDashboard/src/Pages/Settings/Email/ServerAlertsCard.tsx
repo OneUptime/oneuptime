@@ -3,6 +3,10 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
+import {
+  isWeeklyHealthDigestOn,
+  isWeeklyHealthDigestOnByDefault,
+} from "Common/Types/InstallationHealth/WeeklyHealthDigest";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { ServerAlertReach } from "Common/Types/ServerSending/ServerAlertReach";
@@ -64,6 +68,11 @@ import React, {
  * new server's push reaches no device until a master admin signs in to
  * the OneUptime app. Send Test tries every way chosen, and says what each
  * did and what its provider said.
+ *
+ * The Weekly Health Digest switch (#12801): whether the master admins and
+ * the Admin Notification Email are emailed the week of OneUptime Health on
+ * Monday mornings, when there is something to say. On until turned off on
+ * a self-hosted server, off on OneUptime Cloud until turned on.
  */
 
 export const SERVER_ALERTS_CARD_TEST_ID: string = "server-alerts";
@@ -71,6 +80,7 @@ export const SERVER_ALERTS_REACH_TEST_ID: string = "server-alerts-reach";
 export const SERVER_ALERTS_NOBODY_TEST_ID: string = "server-alerts-nobody";
 export const SERVER_ALERTS_TEST_RESULTS_TEST_ID: string =
   "server-alerts-test-results";
+export const SERVER_ALERTS_DIGEST_TEST_ID: string = "server-alerts-digest";
 
 export const SERVER_ALERTS_COPY: {
   title: string;
@@ -80,6 +90,9 @@ export const SERVER_ALERTS_COPY: {
   phoneDescription: string;
   pushTitle: string;
   pushDescription: string;
+  // The week of OneUptime Health, on Monday mornings (#12801).
+  digestTitle: string;
+  digestDescription: string;
   on: string;
   off: string;
   none: string;
@@ -118,6 +131,10 @@ export const SERVER_ALERTS_COPY: {
   pushDescription: translationKey(
     "A push notification goes to every device a master admin signed in to the OneUptime app on.",
   ),
+  digestTitle: translationKey("Weekly Health Digest"),
+  digestDescription: translationKey(
+    "Each Monday morning, master admins and the Admin Notification Email get the week of OneUptime Health by email, when there is something to say.",
+  ),
   on: translationKey("On"),
   off: translationKey("Off"),
   none: translationKey("None"),
@@ -149,6 +166,7 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertChannel.Push]: translationKey("Push to master admins' devices"),
     [ServerAlertChannel.SMS]: translationKey("SMS to the number above"),
     [ServerAlertChannel.Email]: translationKey("Admin Notification Email"),
+    [ServerAlertChannel.Destinations]: translationKey("Alert Destinations"),
     [ServerAlertChannel.MasterAdmins]: translationKey(
       "Master admins' own email, sent to you alone for the test",
     ),
@@ -222,6 +240,7 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertChannel.Push]: translationKey("Push"),
     [ServerAlertChannel.SMS]: translationKey("SMS"),
     [ServerAlertChannel.Email]: translationKey("Admin Notification Email"),
+    [ServerAlertChannel.Destinations]: translationKey("Alert Destinations"),
     [ServerAlertChannel.MasterAdmins]: translationKey(
       "Master admins' own email",
     ),
@@ -486,6 +505,17 @@ const ServerAlertsCard: FunctionComponent = (): ReactElement => {
             defaultValue: isServerAlertPushOnByDefault(BILLING_ENABLED),
             startsOnDefaultWhenEmpty: true,
           },
+          {
+            field: {
+              isWeeklyHealthDigestOn: true,
+            },
+            title: SERVER_ALERTS_COPY.digestTitle,
+            description: SERVER_ALERTS_COPY.digestDescription,
+            fieldType: FormFieldSchemaType.Toggle,
+            required: false,
+            defaultValue: isWeeklyHealthDigestOnByDefault(BILLING_ENABLED),
+            startsOnDefaultWhenEmpty: true,
+          },
         ]}
         modelDetailProps={{
           modelType: GlobalConfig,
@@ -535,6 +565,30 @@ const ServerAlertsCard: FunctionComponent = (): ReactElement => {
                       <></>
                     )}
                   </div>
+                );
+              },
+            },
+            {
+              field: {
+                isWeeklyHealthDigestOn: true,
+              },
+              title: SERVER_ALERTS_COPY.digestTitle,
+              fieldType: FieldType.Element,
+              getElement: (item: GlobalConfig): ReactElement => {
+                return (
+                  <span
+                    className="text-sm text-gray-900"
+                    data-testid={SERVER_ALERTS_DIGEST_TEST_ID}
+                  >
+                    {translator.translateText(
+                      isWeeklyHealthDigestOn(
+                        item.isWeeklyHealthDigestOn,
+                        BILLING_ENABLED,
+                      )
+                        ? SERVER_ALERTS_COPY.on
+                        : SERVER_ALERTS_COPY.off,
+                    )}
+                  </span>
                 );
               },
             },

@@ -345,7 +345,8 @@ describe("a capacity check as the state machine takes it", () => {
       },
       {
         title: "Its limit:",
-        text: "Near the limit from 70%, healthy again below 60%. Bulk telemetry is refused from 85%.",
+        // And where OneUptime Health calls it something to fix (#12768).
+        text: "Near the limit from 70%, healthy again below 60%. Bulk telemetry is refused from 85%. Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
       },
       {
         title: "The setting to change:",
@@ -415,6 +416,32 @@ describe("a capacity check as the state machine takes it", () => {
     );
     expect(check!.observedPercent).toBeUndefined();
     expect(check!.thresholdPercent).toBeUndefined();
+  });
+
+  /*
+   * Critical where OneUptime Health calls a queue something to fix, its
+   * oldest job an hour old (HealthThresholds, #12768): the email is marked
+   * so, and told once more when a queue already told of gets there.
+   */
+  test("a queue whose oldest job has waited an hour is critical", () => {
+    const behind: (minutes: number) => InstanceHealthCheckResult | null = (
+      minutes: number,
+    ): InstanceHealthCheckResult | null => {
+      return evaluateWith(
+        healthyFacts({
+          queues: [{ queue: "Telemetry", oldestWaitingMs: minutes * MINUTE }],
+        }),
+        InstanceCapacityCheck.QueueBacklog,
+      );
+    };
+
+    expect(behind(59)!.isCritical).toBe(false);
+    expect(behind(59)!.badgeText).toBe("Capacity Warning");
+    expect(behind(70)!.isCritical).toBe(true);
+    expect(behind(70)!.badgeText).toBe("Capacity Critical");
+    expect(behind(70)!.details[2]!.text).toBe(
+      "Near the limit from 10\u00A0minutes, healthy again below 2\u00A0minutes. Critical once its oldest job has waited 1\u00A0hour: master admins are emailed again.",
+    );
   });
 
   test("the Telemetry queue behind while the writers shed asks for more writers", () => {

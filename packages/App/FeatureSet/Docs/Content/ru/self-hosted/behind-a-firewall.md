@@ -21,6 +21,7 @@
 | Кто-то привязывает свою учётную запись Telegram | Telegram | Да, или опрашивайте Telegram и ничего не разрешайте |
 | Кто-то нажимает кнопку в сообщении Slack или Microsoft Teams | Slack или Microsoft | Нет: ни один из них не публикует фиксированных адресов |
 | WhatsApp сообщает, что сообщение доставлено или прочитано | Meta | Нет: Meta не публикует фиксированных адресов |
+| Почтовый сервис сервера сообщает, что письмо вернулось, было отмечено как спам или доставлено | Amazon SNS, SendGrid, Mailgun, Postmark или Resend | Только если почтовый сервис публикует адреса, с которых отправляет события |
 
 Самостоятельно размещённый сервер обращается к этим поставщикам напрямую, никогда не через собственные серверы OneUptime, поэтому никакого списка адресов OneUptime, которые нужно разрешить, не существует.
 
@@ -79,9 +80,9 @@
 
 Оповещениям и подтверждениям входящий доступ не нужен. Meta отправляет отчёты о доставке и прочтении на `/api/notification/whatsapp/webhook`; без них журнал WhatsApp в OneUptime не может показать, было ли сообщение доставлено, прочитано или не дошло уже после того, как Meta его приняла. Meta подписывает каждый запрос и не публикует фиксированных адресов.
 
-### Email
+### Электронная почта
 
-Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Для отправки писем входящий доступ не нужен. Чтобы OneUptime узнавал о возвратах и жалобах на спам, почтовый сервис сервера отправляет их на `POST /api/notification/email/events/<mail service>`, например `/api/notification/email/events/sendgrid`; без них письмо, которое вернулось уже после того, как почтовый сервис его принял, остаётся в журнале писем со статусом **Успешно**. Каждый почтовый сервис подписывает свои события, и OneUptime отклоняет любое событие, подписанное не тем, что вы сохранили: см. [Получать возвраты и жалобы на спам](/docs/emails/email-providers#получать-возвраты-и-жалобы-на-спам).
 
 ### Slack и Microsoft Teams
 

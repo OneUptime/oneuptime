@@ -118,7 +118,7 @@ OneUptime Cloud पर, जो स्विच आपके प्लान म�
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | प्रति विंडो एक प्रोजेक्ट से एक पते पर निमंत्रण, उसके निजी स्थिति पृष्ठों और टीमों को मिलाकर। |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | प्रति विंडो एक पते पर निमंत्रण, सभी प्रोजेक्ट से मिलाकर। |
 
-न `config.env` और न Helm चार्ट की वैल्यू इन्हें आगे भेजती हैं: इन्हें `app` कंटेनर के एनवायरनमेंट में खुद जोड़ें, Helm चार्ट में `app.extraEnv` से, या पूरे चार्ट के `extraEnv` से, या Docker Compose के लिए `docker-compose.override.yml` में। `TRUSTED_PROXY_HOPS` तय करता है कि हर नेटवर्क वाली सीमाएँ किस पते को गिनती हैं।
+Docker Compose पर, इन्हें `config.env` में सेट करें और `npm start` फिर से चलाएँ। Helm चार्ट की वैल्यू इन्हें आगे नहीं भेजतीं: इन्हें `app` कंटेनर के एनवायरनमेंट में खुद जोड़ें, `app.extraEnv` से, या पूरे चार्ट के `extraEnv` से। `TRUSTED_PROXY_HOPS` तय करता है कि हर नेटवर्क वाली सीमाएँ किस पते को गिनती हैं।
 
 ## सब्सक्राइबर को संसाधन और इवेंट प्रकार चुनने देना
 
@@ -467,7 +467,7 @@ OneUptime Cloud पर सब्सक्राइबर सूचना टे�
 - **कस्टम SMTP**: **कस्टम SMTP कॉन्फ़िग** सब्सक्राइबर ईमेल को डिफ़ॉल्ट के बजाय आपके अपने मेल सर्वर से भेजता है।
 - **Twilio कॉन्फ़िगरेशन**: **Twilio कॉन्फ़िगरेशन** SMS सब्सक्राइबर के लिए इस्तेमाल होने वाला Twilio खाता है।
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **स्थिति** column of its table, under **और सेटिंग्स** in **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना चैनल**, then says **विफल** and since when, with what the mail server or Twilio said under **विवरण**; **सेटअप स्वास्थ्य** lists it under **पेज नहीं पहुँचेंगे**; and the प्रोजेक्ट स्वामी get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+जब किसी स्थिति पृष्ठ का कस्टम SMTP कॉन्फ़िग या Twilio कॉन्फ़िगरेशन भेजना बंद कर देता है, उदाहरण के लिए क्योंकि उसका पासवर्ड या Auth Token बदल गया, तो उसके सब्सक्राइबर के संदेश नहीं पहुँचते। तब **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना चैनल** में **और सेटिंग्स** के अंतर्गत उसकी टेबल का **स्थिति** कॉलम **विफल** और कब से, यह बताता है, साथ में **विवरण** के अंतर्गत यह कि मेल सर्वर या Twilio ने क्या कहा; **सेटअप स्वास्थ्य** उसे **पेज नहीं पहुँचेंगे** के अंतर्गत सूचीबद्ध करता है; और हर बार उसके विफल होना शुरू होने पर प्रोजेक्ट स्वामी को एक ईमेल मिलता है। किसी एक पते या नंबर के अस्वीकार होने से कॉन्फ़िग जैसा है वैसा ही रहता है। उससे जाने वाला अगला संदेश, या उसकी सेटिंग्स सहेजना, इसे साफ़ कर देता है।
 
 अगर आपके ईमेल सब्सक्राइबर हैं, तो कस्टम SMTP जल्दी कर लेना फ़ायदेमंद है: आपके अपने डोमेन से आने वाला मेल फ़िल्टर होने की संभावना बहुत कम है, और रात 2 बजे उसे पढ़ने वाले ग्राहक द्वारा उस पर भरोसा किए जाने की संभावना बहुत ज़्यादा।
 

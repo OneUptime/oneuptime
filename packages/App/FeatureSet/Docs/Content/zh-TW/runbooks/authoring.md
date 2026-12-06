@@ -121,7 +121,7 @@ return { durationMs: Date.now() - start };
 當許多步驟呼叫由你自己的 CA 簽發的服務時，把它的憑證存放在一個 [Runbook 變數](/docs/runbooks/variables) 中，並在 **CA 憑證** 中只寫 `{{global.variables.INTERNAL_CA}}`。步驟每次執行都會讀取該變數，因此 CA 更換時，你只需修改一次變數。一般變數就夠了，因為憑證不是機密；機密變數也可以，並會在步驟記錄的內容中隱藏。不存在的變數，或不包含憑證的變數，會在傳送任何內容之前讓步驟失敗，錯誤會指出該變數。在 **允許自簽憑證** 開啟期間，步驟不會讀取該變數。
 
 > [!TIP]
-> 若要改為在所有請求中一次信任你自己的 CA（包括監測器），自行託管的安裝會在其容器上設定 `NODE_EXTRA_CA_CERTS`。
+> To trust your own CA for every request at once instead, monitors included, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
 
 透過 API 和 Terraform，開關是步驟設定中的 `allowSelfSignedCertificates`，取值 `true` 或 `false`；CA 憑證是其中的 `caCertificate`：文字形式的 PEM，或單獨的一個變數參照。當 `caCertificate` 兩者都不是或包含私密金鑰時，儲存會被拒絕。
 

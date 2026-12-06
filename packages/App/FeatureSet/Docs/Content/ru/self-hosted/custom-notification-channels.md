@@ -187,13 +187,13 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Результат каждой попытки есть в журнале дежурств человека — с названием канала и статусом, которым ответил ваш сервис, но никогда с URL. Недоставленный вызов не останавливает политику дежурства: если никто не подтвердит, она эскалирует как обычно. Оставьте правило с электронной почтой или SMS дальше в своих правилах, если ваш сервис — единственный способ связаться с людьми.
 
-### When a Channel Stops Delivering
+### Когда канал перестаёт доставлять
 
-On the **Пользовательские каналы** page, each channel's **Статус** says how its pages go. **Сбой** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+На странице **Пользовательские каналы** **Статус** каждого канала показывает, как проходят его вызовы. **Сбой** показывает, с какого времени они не проходят, и почему: статус, которым ответил ваш сервис, например HTTP 503, или что он не ответил вовремя, отклонил подключение, его имя хоста не найдено или у него TLS-сертификат, который OneUptime отклоняет. **Работает** показывает, когда вызов последний раз прошёл, а **Не проверено** — что через канал ещё не прошёл ни один вызов или тест. URL он никогда не называет.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#узнавать-когда-почта-или-зонды-перестают-работать), and once more when the channels deliver again.
+Пока включённый канал даёт сбой, «Состояние OneUptime» в Admin Dashboard показывает его как то, что нужно исправить, если канал отправляет вызовы всем. Главные администраторы узнают об этом из своих [уведомлений о сбоях](/docs/emails/email-providers#узнавать-когда-почта-или-зонды-перестают-работать) и ещё раз — когда каналы снова начнут доставлять.
 
-The next page or **Отправить тест** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+Сбой снимается, как только проходит следующий вызов или **Отправить тест**. Если сохранить другой URL или секрет подписи, канал снова получает статус **Не проверено**.
 
 ## Тестовые запросы
 

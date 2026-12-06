@@ -314,10 +314,10 @@ OneUptime AI が承認を求めて提案する修正は、その変更と 3 つ�
 ボットがそのチームにいないため、Microsoft が投稿を拒否しました。チームにアプリを追加します ([Microsoft Teams を接続する](#microsoft-teams-を接続する) を参照)。プライベートチャネルの場合は、チャネル自体に追加します。1 つのチームに追加しても、ほかのチームには何の効果もありません。
 :::
 
-:::details The Microsoft Teams card or a rule says Not working
-The project's Microsoft Teams card says **異常**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The プロジェクト所有者 and プロジェクト管理者 are emailed once each time it happens, and **セットアップのヘルス** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+:::details Microsoft Teams のカードまたはルールに「異常」と表示される
+Microsoft Teams がこのプロジェクトについて OneUptime が行う投稿をすべて拒否すると、プロジェクトの Microsoft Teams カードに **異常** と表示され、いつからか、Microsoft Teams が何と応答したかも表示されます。Teams の管理者がアプリをブロックした（`403 BotDisabledByAdmin`）、または接続がアクセス権を失った（`401`、`403`）場合です。OneUptime は、Microsoft が最初に投稿を拒否した時点でこれを知ります。そのたびにプロジェクト所有者とプロジェクト管理者にメールが 1 回送信され、 **セットアップのヘルス** にも表示されます。アプリがブロックされた場合は Teams 管理センターでブロックを解除してから、カードの **もう一度接続** を押してください。Microsoft 365 の管理者にもう一度同意が求められます。通知ルールは保持されます。
 
-A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **異常** on its card and in **通知ルール**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+アプリがチームに追加されていない、またはチャネルが削除されたために、チームやチャネルが投稿を拒否するルールは、カードと **通知ルール** に **異常** と表示され、Microsoft の応答も表示されます。アプリをチームに追加するか、ルールで別のチャネルを選択してください。そこへ次の投稿が送信されると表示は消え、ルールを編集しても消えます。Microsoft が混雑している場合（`429`、`503`）は、異常とは表示されません。
 :::
 
 :::details Microsoft Teams が接続されなかった

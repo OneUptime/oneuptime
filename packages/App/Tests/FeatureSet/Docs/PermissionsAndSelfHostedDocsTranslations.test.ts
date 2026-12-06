@@ -243,6 +243,14 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
      * English key of the Admin locales.
      */
     "OneUptime Health": "OneUptime Health",
+    /*
+     * The page that connects to each outside service the way OneUptime's
+     * own requests do, directly or through the outbound proxy (#12982): its
+     * name, its button and its card, flat English keys of the Admin locales.
+     */
+    "Network & domains": "Network & domains",
+    "Run again": "Run again",
+    Outbound: "Outbound",
   },
   /*
    * The license page's button, a flat English key of the Admin locales: it

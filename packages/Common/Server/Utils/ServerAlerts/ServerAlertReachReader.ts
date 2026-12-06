@@ -18,6 +18,7 @@ import {
   ServerAlertSettings,
 } from "../../../Types/ServerSending/ServerAlerts";
 import { ServerChannelStatus } from "../../../Types/ServerSending/ServerSendingStatus";
+import ServerAlertDestinationsUtil from "../../../Types/ServerSending/ServerAlertDestinations";
 
 /*
  * WHOM OUTAGE NOTIFICATIONS REACH NOW, READ FROM THE SERVER (#12787).
@@ -36,6 +37,8 @@ export const SERVER_ALERT_SETTINGS_SELECT: Select<GlobalConfig> = {
   serverAlertPhoneNumber: true,
   isServerAlertPushOn: true,
   adminNotificationEmail: true,
+  // The alert destinations (#12789): how many, and which are on this server.
+  serverAlertDestinations: true,
 };
 
 export default class ServerAlertReachReader {
@@ -47,6 +50,9 @@ export default class ServerAlertReachReader {
       adminNotificationEmail:
         config?.adminNotificationEmail?.toString() || null,
       isBillingEnabled: IsBillingEnabled,
+      destinations: ServerAlertDestinationsUtil.getReachOf(
+        ServerAlertDestinationsUtil.read(config?.serverAlertDestinations),
+      ),
     });
   }
 

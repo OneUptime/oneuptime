@@ -118,7 +118,7 @@ På en selvdriftet installasjon endrer disse miljøvariablene i OneUptime-appen 
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitasjoner fra ett prosjekt til én adresse per tidsvindu, til prosjektets private statussider og team til sammen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitasjoner til én adresse per tidsvindu, fra alle prosjekter til sammen. |
 
-Verken `config.env` eller Helm-chartets verdier sender dem videre: legg dem selv til i miljøet til containeren `app`, med `app.extraEnv`, eller den felles `extraEnv` for hele chartet, i Helm-chartet, eller i en `docker-compose.override.yml` for Docker Compose. `TRUSTED_PROXY_HOPS` bestemmer hvilken adresse grensene per nettverk teller.
+På Docker Compose setter du dem i `config.env` og kjører `npm start` på nytt. Helm-chartets verdier sender dem ikke videre: Legg dem selv til i miljøet til containeren `app`, med `app.extraEnv`, eller den felles `extraEnv` for hele chartet. `TRUSTED_PROXY_HOPS` bestemmer hvilken adresse grensene per nettverk teller.
 
 ## La abonnentene velge ressurser og hendelsestyper
 
@@ -467,7 +467,7 @@ Fire avsnitt til, under **Flere innstillinger** nederst på **Abonnentsinnstilli
 - **Egendefinert SMTP** — **Egendefinert SMTP-konfigurasjon** sender e-post til abonnenter via din egen e-postserver i stedet for standardserveren.
 - **Twilio-konfigurasjon** — **Twilio-konfigurasjon** er Twilio-kontoen som brukes for SMS-abonnenter.
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Status** column of its table, under **Flere innstillinger** in **Prosjektinnstillinger > Varslinger > Varslingskanaler**, then says **Feiler** and since when, with what the mail server or Twilio said under **Detaljer**; **Oppsettets helse** lists it under **Varsler kommer ikke frem**; and the Prosjekteier get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+Når en sides egendefinerte SMTP-konfigurasjon eller Twilio-konfigurasjon slutter å sende, for eksempel fordi passordet eller Auth Token er endret, kommer ikke meldingene til abonnentene frem. Kolonnen **Status** i tabellen, under **Flere innstillinger** i **Prosjektinnstillinger > Varslinger > Varslingskanaler**, sier da **Feiler** og siden når, med det e-postserveren eller Twilio sa under **Detaljer**; **Oppsettets helse** viser den under **Varsler kommer ikke frem**; og Prosjekteierne får én e-post hver gang den begynner å feile. En avvisning av én adresse eller ett nummer lar konfigurasjonen være som den er. Den neste meldingen som går ut gjennom den, eller å lagre innstillingene, fjerner dette.
 
 Egendefinert SMTP er verdt å sette opp tidlig hvis du har e-postabonnenter: e-post som kommer fra ditt eget domene, blir langt sjeldnere filtrert bort og langt oftere stolt på av kunden som leser den klokken 2 om natten.
 
