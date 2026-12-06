@@ -149,7 +149,7 @@ Slack ऐप के **Event Subscriptions** में अनुरोध URL स
 | इवेंट | मेंशन, संदेश, रिएक्शन और पिन, जैसे किसी संदेश को नोट के रूप में सहेजना | `POST /api/slack/events` |
 | ऐप का **Home** टैब | आपकी ऑन-कॉल शिफ़्ट और खुली घटनाएं और अलर्ट, साथ में घटना घोषित करने, रखरखाव शेड्यूल करने, किसी को पेज करने और ऑन-कॉल पर कौन है यह देखने के बटन | `POST /api/slack/events` और `POST /api/slack/interactive` |
 | हर उस चैनल में अभिवादन जिसमें ऐप जोड़ा जाता है | OneUptime AI से सवाल कैसे पूछें, और सूचना नियम कहाँ जोड़ें | `POST /api/slack/events` |
-| Hearing that the app was uninstalled | The project's Slack card says **काम नहीं कर रहा** at once, and the प्रोजेक्ट स्वामी and प्रोजेक्ट एडमिन are emailed | `POST /api/slack/events` |
+| यह सुनना कि ऐप अनइंस्टॉल कर दिया गया | प्रोजेक्ट का Slack कार्ड तुरंत **काम नहीं कर रहा** दिखाता है, और प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन को ईमेल भेजा जाता है | `POST /api/slack/events` |
 
 ### संदेशों में इमेज
 
@@ -173,7 +173,7 @@ OneUptime के किसी पुराने मैनिफ़ेस्ट 
 
 Slack Enterprise Grid पर पूरे संगठन के लिए इंस्टॉल किए गए ऐप को भी यही अपडेट चाहिए, ताकि उसे पता चले कि कब कोई एडमिन OneUptime को संगठन के किसी वर्कस्पेस में जोड़ता है या उससे हटाता है। अपडेट ऐप को `team_access_granted` और `team_access_revoked` इवेंट की सदस्यता देता है, और फिर OneUptime वर्कस्पेस को तुरंत फिर से पढ़ता है। तब तक, वह उन्हें तब फिर से पढ़ता है जब उनकी ज़रूरत होती है और उन्हें पिछली बार 10 मिनट से ज़्यादा पहले पढ़ा गया था, या जब कोई **Slack वर्कस्पेस सूची** कार्ड पर **रिफ्रेश** पर क्लिक करता है। यह कोई नया स्कोप नहीं जोड़ता, इसलिए कुछ भी फिर से कनेक्ट करने की ज़रूरत नहीं है।
 
-An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **काम नहीं कर रहा**, and the प्रोजेक्ट स्वामी and प्रोजेक्ट एडमिन are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
+जो ऐप उस समय से पहले बनाया गया था जब OneUptime को अपने अनइंस्टॉल होने का पता चलने लगा, उसे भी यह तुरंत बताने के लिए यही अपडेट चाहिए। अपडेट ऐप को `app_uninstalled` और `tokens_revoked` इवेंट की सदस्यता देता है: जब ऐप किसी वर्कस्पेस से अनइंस्टॉल किया जाता है, या उसके बॉट का टोकन रद्द किया जाता है, तो उससे जुड़े हर प्रोजेक्ट का Slack कार्ड **काम नहीं कर रहा** दिखाता है, और प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन को ईमेल भेजा जाता है। तब तक, OneUptime को यह उस पहली पोस्ट पर पता चलता है जिसे Slack अस्वीकार करता है। यह कोई नया स्कोप नहीं जोड़ता, इसलिए कुछ भी फिर से कनेक्ट करने की ज़रूरत नहीं है।
 
 ## सेल्फ़-होस्टेड डिप्लॉयमेंट के लिए नेटवर्क एक्सेस
 
@@ -253,17 +253,17 @@ Slack तुरंत पुष्टि की उम्मीद करता 
 | **"इस OneUptime सर्वर पर Slack सेट अप नहीं है।"** | `SLACK_APP_CLIENT_ID` और `SLACK_APP_CLIENT_SECRET` सेट करें (देखें [एनवायरनमेंट वेरिएबल](#एनवायरनमेंट-वेरिएबल)) और OneUptime को रीस्टार्ट करें। |
 | **"OneUptime कनेक्ट करना पूरा नहीं कर सका। कृपया फिर से कोशिश करें।"** | Slack ने त्रुटि के साथ जवाब दिया, या पूरा करते समय कोई अनुरोध या राइट विफल हुआ। OneUptime सर्वर का लॉग बताता है कि कौन-सा। फिर से कोशिश करें; अगर यह होता रहे, तो लॉग और Slack ऐप की सेटिंग्स जाँचें। |
 
-### When OneUptime Health says the Slack app does not work
+### जब OneUptime स्वास्थ्य कहे कि Slack ऐप काम नहीं करता
 
-The Slack app's settings are the server's, so when they stop working, Slack stops working in every project at once. OneUptime checks them as Slack is used, and **OneUptime स्वास्थ्य** and **सर्वर सेटअप** in the Admin Dashboard say what is wrong, with the fix. `npm run doctor` prints the same finding.
+Slack ऐप की सेटिंग्स सर्वर की हैं, इसलिए जब वे काम करना बंद कर देती हैं, तो Slack हर प्रोजेक्ट में एक साथ काम करना बंद कर देता है। Slack के उपयोग के साथ OneUptime उन्हें जाँचता है, और Admin Dashboard में **OneUptime स्वास्थ्य** और **सर्वर सेटअप** बताते हैं कि क्या ग़लत है, और उसे कैसे ठीक करें। `npm run doctor` वही निष्कर्ष प्रिंट करता है।
 
-| OneUptime Health says | What to do |
+| OneUptime स्वास्थ्य कहता है | क्या करें |
 | --- | --- |
-| OneUptime has refused Slack's requests: their signature does not match `SLACK_APP_SIGNING_SECRET` | Slack's requests have been refused for 10 minutes or more, and none was accepted since, so buttons, slash commands and events do nothing. Copy the **Signing Secret** from the app's **Basic Information** page again, set `SLACK_APP_SIGNING_SECRET`, and [apply the configuration](#कॉन्फ़िगरेशन-लागू-करें). The finding clears at the next request from Slack that matches. |
-| Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
-| The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#एनवायरनमेंट-वेरिएबल). |
+| OneUptime Slack के अनुरोध अस्वीकार कर रहा है: उनका सिग्नेचर `SLACK_APP_SIGNING_SECRET` से मेल नहीं खाता | Slack के अनुरोध 10 मिनट या उससे ज़्यादा समय से अस्वीकार हो रहे हैं, और तब से कोई स्वीकार नहीं हुआ, इसलिए बटन, स्लैश कमांड और इवेंट कुछ नहीं करते। ऐप के **Basic Information** पेज से **Signing Secret** फिर से कॉपी करें, `SLACK_APP_SIGNING_SECRET` सेट करें, और [कॉन्फ़िगरेशन लागू करें](#कॉन्फ़िगरेशन-लागू-करें)। Slack का अगला मेल खाता अनुरोध आते ही निष्कर्ष हट जाता है। |
+| Slack, Slack ऐप की क्लाइंट ID या सीक्रेट अस्वीकार कर रहा है | Slack ने किसी कनेक्शन का जवाब `invalid_client_id` या `bad_client_secret` से दिया, इसलिए कोई भी प्रोजेक्ट Slack कनेक्ट नहीं कर सकता और कोई भी इससे साइन इन नहीं कर सकता। **Client ID** और **Client Secret** फिर से कॉपी करें (अगर आपने सीक्रेट फिर से बनाया है, तो नया वाला), `SLACK_APP_CLIENT_ID` और `SLACK_APP_CLIENT_SECRET` सेट करें, और कॉन्फ़िगरेशन लागू करें। अगला कनेक्शन पूरा होते ही निष्कर्ष हट जाता है। |
+| Slack ऐप केवल आंशिक रूप से सेट अप है | तीन सेटिंग्स में से कुछ सेट हैं और कुछ नहीं। तीनों सेट करें, जैसा [एनवायरनमेंट वेरिएबल](#एनवायरनमेंट-वेरिएबल) में है। |
 
-Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
+जब तक Slack सर्वर को कोई अनुरोध नहीं भेजता, जैसे बटन दबाना, तब तक सर्वर सेटअप बताता है कि ऐप अभी जाँचा नहीं गया, और उसकी सेटिंग्स बदलने से जाँच फिर से शुरू होती है। जिस अनुरोध का सिग्नेचर नहीं है, ग़लत बना है या पुराना है, वह पहले की तरह अस्वीकार होता है और कभी गिना नहीं जाता।
 
 ### अन्य समस्याएँ
 
