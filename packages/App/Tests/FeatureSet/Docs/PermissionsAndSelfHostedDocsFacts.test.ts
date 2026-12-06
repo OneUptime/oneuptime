@@ -155,6 +155,7 @@ const SOURCES: Record<string, string> = {
   updateCheckJob:
     "packages/App/FeatureSet/Workers/Jobs/InstanceUpdate/CheckForNewVersion.ts",
   checkInJob: "packages/App/FeatureSet/Workers/Jobs/InstanceCheckIn/CheckIn.ts",
+  checkInUrl: "packages/Common/Server/Utils/InstanceCheckIn.ts",
   signUpApi: "packages/App/FeatureSet/Identity/API/Authentication.ts",
   registerPage: "packages/App/FeatureSet/Accounts/src/Pages/Register.tsx",
   accountsLocale: "packages/App/FeatureSet/Accounts/src/Locales/en.json",
@@ -2513,9 +2514,14 @@ describe("Architecture, against the compose file and the chart", () => {
      */
     const checkInJob: string = readSource("checkInJob");
 
-    expect(checkInJob).toContain(
+    // The address lives beside the Network check that asks it (#12982).
+    expect(readSource("checkInUrl")).toContain(
       '"https://oneuptime.com/api/open-source-deployment/check-in"',
     );
+    expect(checkInJob).toContain(
+      'import { INSTANCE_CHECK_IN_URL } from "Common/Server/Utils/InstanceCheckIn";',
+    );
+    expect(checkInJob).toContain("url: URL.fromString(INSTANCE_CHECK_IN_URL),");
     expect(checkInJob).toContain("schedule: EVERY_DAY,");
     expect(checkInJob).toContain("if (DisableInstanceCheckIn) {");
     expect(

@@ -1080,6 +1080,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "logs",
           "migrations",
           "network",
+          // Network & domains, as the page shows it (#12982).
+          "networkAndDomains",
           // How every project's notifications went, by the hour (#12948).
           "notificationDelivery",
           // The outbound proxy, without its password (#12973).

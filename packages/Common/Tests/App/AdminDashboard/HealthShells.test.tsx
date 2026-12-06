@@ -754,6 +754,8 @@ describe("Health > Overview (the landing page)", () => {
         PageMap.HEALTH_PROBES,
         // Every global probe and global Runner (#12966): the side menu's too.
         PageMap.HEALTH_FLEET,
+        // Network & domains (#12982): the side menu's too.
+        PageMap.HEALTH_NETWORK,
         PageMap.HEALTH_MIGRATIONS,
         PageMap.HEALTH_SUPPORT_BUNDLE,
       ]) {

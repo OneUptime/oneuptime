@@ -3380,6 +3380,9 @@ export const INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES: Readonly<
   [NetworkCheckService.Updates]: translationKey("Update check"),
   [NetworkCheckService.Ai]: translationKey("LLM provider"),
   [NetworkCheckService.License]: translationKey("License server"),
+  // Admin > Health > Network & domains asks these too (#12982).
+  [NetworkCheckService.CheckIn]: translationKey("Check-in with oneuptime.com"),
+  [NetworkCheckService.Push]: translationKey("Mobile app push notifications"),
 };
 
 /*

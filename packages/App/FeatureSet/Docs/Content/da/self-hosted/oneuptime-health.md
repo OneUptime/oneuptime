@@ -905,6 +905,8 @@ Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`
 
 ## Address and certificates
 
+**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+
 ### Shared visitor address
 
 Several people signed in from one private network address. OneUptime counts a visitor by their address, so it counts them as one: one person's failed sign-ins can lock the others out. Usually something in front of OneUptime hands it every visitor from an address of its own. Nothing needs to change if these people share one computer or one VPN.

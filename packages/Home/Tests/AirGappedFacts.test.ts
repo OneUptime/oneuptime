@@ -66,6 +66,8 @@ const UPDATE_CHECK_JOB: string =
   "packages/App/FeatureSet/Workers/Jobs/InstanceUpdate/CheckForNewVersion.ts";
 const CHECK_IN_JOB: string =
   "packages/App/FeatureSet/Workers/Jobs/InstanceCheckIn/CheckIn.ts";
+// Where the check-in goes, which the Network check asks too (#12982).
+const CHECK_IN_URL: string = "packages/Common/Server/Utils/InstanceCheckIn.ts";
 const SIGN_UP_API: string =
   "packages/App/FeatureSet/Identity/API/Authentication.ts";
 const REGISTER_PAGE: string =
@@ -849,7 +851,8 @@ describe("what reaches out, and how it is stopped", () => {
     const address: string =
       "https://oneuptime.com/api/open-source-deployment/check-in";
 
-    expectFileToSay(CHECK_IN_JOB, `"${address}"`);
+    expectFileToSay(CHECK_IN_URL, `"${address}"`);
+    expectFileToSay(CHECK_IN_JOB, "url: URL.fromString(INSTANCE_CHECK_IN_URL),");
     expect(new URL(address).host).toBe(
       plainText(connection("instance-check-in").destination),
     );

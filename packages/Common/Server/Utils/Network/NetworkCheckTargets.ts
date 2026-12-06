@@ -1,15 +1,22 @@
 import {
+  DisableInstanceCheckIn,
   DisableUpdateCheck,
   EnterpriseLicenseServerUrl,
+  ExpoAccessToken,
+  IsBillingEnabled,
   IsEnterpriseEdition,
   LatestReleaseCheckUrl,
   MicrosoftTeamsAppClientId,
   ProvisionSsl,
+  PushNotificationRelayUrl,
   SlackAppClientId,
 } from "../../EnvironmentConfig";
 import AcmeCertificateService from "../../Services/AcmeCertificateService";
 import GlobalConfigService from "../../Services/GlobalConfigService";
 import LlmProviderService from "../../Services/LlmProviderService";
+import UserPushService from "../../Services/UserPushService";
+import { INSTANCE_CHECK_IN_URL } from "../InstanceCheckIn";
+import logger from "../Logger";
 import toServerEmailSettings from "../ServerEmailSettings";
 import ServerChannelSetup, {
   SERVER_CHANNEL_SETUP_SELECT,
@@ -21,6 +28,8 @@ import GlobalConfig, {
   EmailServerType,
 } from "../../../Models/DatabaseModels/GlobalConfig";
 import LlmProvider from "../../../Models/DatabaseModels/LlmProvider";
+import UserPush from "../../../Models/DatabaseModels/UserPush";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import CallAndSmsProviders from "../../../Types/CallAndSMS/CallAndSmsProvider";
 import { isAwsRegion } from "../../../Types/Cloud/AwsRegionCode";
 import MailTransportType from "../../../Types/Email/MailTransportType";
@@ -36,6 +45,7 @@ import NetworkCheckUtil, {
 } from "../../../Types/InstallationHealth/NetworkCheck";
 import LlmType from "../../../Types/LLM/LlmType";
 import ObjectID from "../../../Types/ObjectID";
+import { EXPO_PUSH_DEVICE_TYPES } from "../../../Types/PushNotification/ExpoPushDeviceType";
 import LlmProviderEndpoint from "../../../Utils/LLM/LlmProviderEndpoint";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 
@@ -47,9 +57,11 @@ import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
  * (ServerChannelSetup), SMS and calls through the gateway or Twilio, the
  * WhatsApp and Telegram channels, the Slack and Microsoft Teams apps, Let's
  * Encrypt while OneUptime orders certificates, the update check unless it
- * is turned off, the server's own LLM providers, and the license server of
- * a licensed Enterprise Edition. A host nothing uses is never asked about,
- * so a network that rightly blocks it reads as nothing wrong.
+ * is turned off, the server's own LLM providers, the license server of a
+ * licensed Enterprise Edition, the daily check-in with oneuptime.com unless
+ * it is turned off, and - while a phone or tablet is registered for pushes -
+ * Expo or the push relay (#12982). A host nothing uses is never asked
+ * about, so a network that rightly blocks it reads as nothing wrong.
  *
  * `build` is the rule, from the settings as `read` gathers them.
  */
@@ -75,6 +87,14 @@ export interface NetworkCheckSettings {
   llmBaseUrls: Array<string>;
   // The license server, for a licensed Enterprise Edition.
   licenseServerUrl: string | null;
+  // Where the daily check-in goes, unless it is turned off (#12982).
+  checkInUrl?: string | null | undefined;
+  /*
+   * Where pushes to the mobile app go - Expo with EXPO_ACCESS_TOKEN, else
+   * the push relay - while a phone or tablet is registered for them
+   * (#12982).
+   */
+  pushUrl?: string | null | undefined;
 }
 
 // The ACME directory OneUptime orders certificates from (Greenlock: acme.directory.letsencrypt.production).
@@ -90,6 +110,8 @@ export const TWILIO_API_URL: string = "https://api.twilio.com";
 export const WHATSAPP_API_URL: string = "https://graph.facebook.com";
 export const TELEGRAM_API_URL: string = "https://api.telegram.org";
 export const SLACK_API_URL: string = "https://slack.com";
+// Expo's push API, which pushes to the mobile app go to with EXPO_ACCESS_TOKEN.
+export const EXPO_PUSH_API_URL: string = "https://exp.host";
 
 // An LLM provider's base URL when it sets none (LLMService, LlmProviderEndpoint).
 export const LLM_DEFAULT_BASE_URLS: Readonly<Partial<Record<LlmType, string>>> =
@@ -207,6 +229,17 @@ export default class NetworkCheckTargets {
         NetworkCheckService.License,
         settings.licenseServerUrl,
       ),
+    );
+
+    targets.push(
+      NetworkCheckUtil.getTargetOfUrl(
+        NetworkCheckService.CheckIn,
+        settings.checkInUrl,
+      ),
+    );
+
+    targets.push(
+      NetworkCheckUtil.getTargetOfUrl(NetworkCheckService.Push, settings.pushUrl),
     );
 
     return NetworkCheckUtil.withoutRepeats(
@@ -369,7 +402,49 @@ export default class NetworkCheckTargets {
         IsEnterpriseEdition && text(config?.enterpriseLicenseKey)
           ? EnterpriseLicenseServerUrl.toString()
           : null,
+      // As the Workers' check-in job decides: never on OneUptime's cloud.
+      checkInUrl:
+        IsBillingEnabled || DisableInstanceCheckIn
+          ? null
+          : INSTANCE_CHECK_IN_URL,
+      pushUrl: await NetworkCheckTargets.readPushUrl(),
     };
+  }
+
+  /*
+   * Where pushes to the mobile app go, as PushNotificationService sends
+   * them - to Expo with EXPO_ACCESS_TOKEN, else through the push relay -
+   * while a phone or tablet is registered for them; none when none is, or
+   * when the devices could not be read.
+   */
+  private static async readPushUrl(): Promise<string | null> {
+    try {
+      const device: UserPush | null = await UserPushService.findOneBy({
+        query: {
+          deviceType: new Includes([...EXPO_PUSH_DEVICE_TYPES]),
+          isVerified: true,
+        },
+        select: {
+          _id: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!device) {
+        return null;
+      }
+    } catch (err) {
+      logger.debug(
+        "Network check: the phones registered for pushes could not be read.",
+      );
+      logger.debug(err);
+
+      return null;
+    }
+
+    return ExpoAccessToken ? EXPO_PUSH_API_URL : PushNotificationRelayUrl;
   }
 
   /*

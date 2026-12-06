@@ -292,8 +292,18 @@ import {
   InstallationHealthTwilioCallbacks,
   TwilioCallbackKindReading,
 } from "Common/Types/InstallationHealth/TwilioCallbacks";
-import { answerNetworkCheck } from "./AdminHealthNetwork";
+import {
+  answerNetworkCheck,
+  NetworkPageReaders,
+  readNetworkPage,
+} from "./AdminHealthNetwork";
 import { answerAddressCheck } from "./AdminHealthAddress";
+import CustomDomainCounts from "Common/Server/Utils/CustomDomain/CustomDomainCounts";
+import {
+  NetworkPageAnswer,
+  NetworkPageCustomDomainCounts,
+  NetworkPageVisitors,
+} from "Common/Types/InstallationHealth/NetworkPage";
 // Every setting, with the value it runs with and where that comes from (#12879).
 import { getSupportBundleSettings } from "Common/Server/Config/EffectiveSettings";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
@@ -3385,6 +3395,51 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
 };
 
+/*
+ * What Admin > Health > Network & domains reads besides the Network check
+ * (#12982): the readers What needs attention reads with, so the page says
+ * what it says, and every project's custom domains counted. Each reads what
+ * was last found; none runs a check.
+ */
+export const NETWORK_PAGE_READERS: NetworkPageReaders = {
+  addressCheck: (): Promise<AddressCheckResult | null> => {
+    return AddressCheckStore.read();
+  },
+  servedCertificate: (): Promise<ServedCertificateFact | null> => {
+    return ServedCertificate.check();
+  },
+  visitors: async (): Promise<NetworkPageVisitors | null> => {
+    const report: SharedVisitorAddressesReport =
+      await getSharedVisitorAddresses();
+
+    return {
+      trustedProxyHops: report.trustedProxyHops,
+      windowDays: report.windowDays,
+      sharedAddresses: report.checked
+        ? report.addresses.map(
+            (
+              entry: SharedVisitorAddress,
+            ): InstallationHealthSharedVisitorAddress => {
+              return {
+                address: entry.address,
+                people: entry.people,
+              };
+            },
+          )
+        : null,
+    };
+  },
+  customDomainCounts: (): Promise<NetworkPageCustomDomainCounts | null> => {
+    return CustomDomainCounts.read();
+  },
+  tlsCertificateIssues: (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
+    return DEFAULT_INSTALLATION_HEALTH_READERS.tlsCertificateIssues!();
+  },
+  uploadedCertificatesExpiring: (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
+    return DEFAULT_INSTALLATION_HEALTH_READERS.uploadedCertificatesExpiring!();
+  },
+};
+
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
 async function readOr<T>(
   read: () => Promise<T>,
@@ -4400,18 +4455,19 @@ router.post(
  * The Health page's Network check (#12778, AdminHealthNetwork): what the
  * last one found, kept for a day, and a new one when the admin asks for
  * it - only the POST runs one, never loading the page. A master admin's
- * session only.
+ * session only. Both answer Network & domains too (#12982), whose Run
+ * again runs the address check beside it.
  */
 router.get(
   "/network",
   MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
-  answerNetworkCheck({ runsCheck: false }),
+  answerNetworkCheck({ runsCheck: false, pageReaders: NETWORK_PAGE_READERS }),
 );
 
 router.post(
   "/network",
   MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
-  answerNetworkCheck({ runsCheck: true }),
+  answerNetworkCheck({ runsCheck: true, pageReaders: NETWORK_PAGE_READERS }),
 );
 
 /*
@@ -4556,6 +4612,21 @@ router.get(
           },
           null,
           "the last Network check for support bundle",
+        );
+      /*
+       * Network & domains, as the page shows it and Copy for support copies
+       * it (#12982), from what the last checks found: the bundle runs none.
+       */
+      const networkPageRead: Promise<NetworkPageAnswer | null> =
+        readOr<NetworkPageAnswer | null>(
+          async (): Promise<NetworkPageAnswer> => {
+            return await readNetworkPage({
+              readers: NETWORK_PAGE_READERS,
+              network: await networkCheckRead,
+            });
+          },
+          null,
+          "Network & domains for support bundle",
         );
       // How every project's notifications went, the last 24 hours by the hour (#12948).
       const notificationDeliveryRead: Promise<NotificationDeliveryBundle | null> =
@@ -4774,6 +4845,10 @@ router.get(
           : null,
         network: JSON.parse(
           JSON.stringify(await networkCheckRead),
+        ) as JSONObject | null,
+        // Network & domains, as the page shows it (#12982).
+        networkAndDomains: JSON.parse(
+          JSON.stringify(await networkPageRead),
         ) as JSONObject | null,
         /*
          * Counts by channel, settings, outcome and reason code (#12948):

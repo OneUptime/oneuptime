@@ -3,8 +3,9 @@
  *
  * OneUptime sends through services outside the server: its email server or
  * provider, Twilio or an SMS and call gateway, WhatsApp, Telegram, Slack,
- * Microsoft Teams, Let's Encrypt, the update server, an LLM provider and the
- * licence server. On a locked-down network each fails on its own, in its
+ * Microsoft Teams, Let's Encrypt, the update server, an LLM provider, the
+ * licence server, oneuptime.com's daily check-in and the push relay or
+ * Expo for the mobile app (#12982). On a locked-down network each fails on its own, in its
  * own log, at the moment it is needed - an incident's SMS - for one of a few
  * reasons: names that do not resolve inside the containers, a firewall or
  * NetworkPolicy that refuses or drops the connection, an outbound proxy
@@ -34,6 +35,10 @@ export enum NetworkCheckService {
   Updates = "updates",
   Ai = "ai",
   License = "license",
+  // The daily check-in with oneuptime.com, unless DISABLE_INSTANCE_CHECK_IN (#12982).
+  CheckIn = "check-in",
+  // Pushes to the mobile app: through Expo, or the push relay (#12982).
+  Push = "push",
 }
 
 // What came of one host.
