@@ -234,7 +234,7 @@ OneUptime 存储的凭据（例如目标的密钥）使用 `ENCRYPTION_SECRET` �
 :::steps
 ### 先设置 ENCRYPTION_SECRET
 
-在新服务器首次启动之前，把旧安装的 `ENCRYPTION_SECRET` 及其他密钥交给它：Docker Compose 上写在 `config.env` 中，Kubernetes 上写在 chart 的 values 中，如[迁移 OneUptime](/docs/installation/move)所述。备份在两者上都能恢复，因此这也能把安装从 Docker Compose 迁移到 Helm chart。没有旧的 `ENCRYPTION_SECRET`，备份中保存的凭据就无法读取，密码登录会失败，OneUptime 也可能无法在恢复的数据上启动。
+在新服务器首次启动之前，把旧安装的 `ENCRYPTION_SECRET` 及其他密钥交给它：Docker Compose 上写在 `config.env` 中，Kubernetes 上写在 chart 的 values 中，如[迁移 OneUptime](/docs/installation/move) 所述。备份在两者上都能恢复，因此这也能把安装从 Docker Compose 迁移到 Helm chart。没有旧的 `ENCRYPTION_SECRET`，备份中保存的凭据就无法读取，密码登录会失败，OneUptime 也可能无法在恢复的数据上启动。
 
 ### 在新服务器上安装 OneUptime
 
