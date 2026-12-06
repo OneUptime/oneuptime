@@ -101,26 +101,26 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 `helm list -n <namespace>` 会显示该发布及其 chart，例如版本 `18.4.0` 对应 `oneuptime-18.4.0`。在 Argo CD 下，删除该 Job 并同步。设置了 `migrate.enabled: false` 时，Pod 会在启动时运行迁移：请改为重启它们。
 :::
 
-### Upgrade with one command
+### 用一条命令升级
 
-On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+在 Docker Compose 上，`npm run upgrade` 会一步一步地运行整个升级，在第一个失败的步骤处停下，并说明它让哪些内容保持原样：
 
-1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
-2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
-3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
-4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
-5. **It starts the new version.** The app restarts first, with no migration left to run. Until it answers, the ingress serves status pages from its cache. Then `npm start` checks what started.
-6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+1. **在做出任何更改之前，它会先检查**：正在运行的版本和要升级到的版本、是否跳过了主要版本、磁盘上是否有容纳新镜像的空间、两个版本之间的破坏性变更（在终端中，它会询问是否继续），以及 `npm run doctor`。`npm run doctor` 指出需要修复的每一项都会使升级停止，并指明是哪一项。要带着它发现的问题升级，请运行 `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`。它还会说明新版本将应用多少个数据库迁移。
+2. **它会备份 PostgreSQL**：如果设置了 Enterprise Edition 的备份，就由正在运行的应用进行备份，如[升级前的备份](#升级前的备份)所述；否则运行 `npm run backup`。`ONEUPTIME_SKIP_BACKUP=true` 会跳过备份。
+3. **它会把此文件夹迁移到新版本**，与 `npm run update` 的做法相同，并拉取新镜像，或从 `ONEUPTIME_UPDATE_BUNDLE` 指定的发布包中加载它们。
+4. **它会应用新版本的迁移**，迁移在单独的容器中运行，同时正在运行的版本仍继续提供服务，状态页也照常可用。
+5. **它会启动新版本。** 应用先重启，此时已没有要运行的迁移。在它响应之前，ingress 会从其缓存中提供状态页。然后 `npm start` 会检查启动了什么。
+6. **它会再次运行 `npm run doctor`**，说明自升级以来新出现和已消失的问题，以及在新版本带来需要修复的问题时如何回退（`npm run rollback`）。
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, and `docker compose pull` followed by `npm start`, still work. With them the app applies the migrations as it starts, and status pages do not answer until it has.
+`npm run update`，以及先 `docker compose pull` 再 `npm start`，仍然可用。使用它们时，应用会在启动时应用迁移，在迁移完成之前状态页不会响应。
 
-### The upgrade report
+### 升级报告
 
-Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
+每次升级，无论以哪种方式运行，都会在新版本启动 15 分钟后在 **管理员仪表板 → OneUptime 健康状况 → 健康日志** 中留下一份报告。它给出升级前的版本和升级后的版本，以及升级用了多长时间：从升级前的备份或迁移开始，到新版本启动为止。它列出新版本应用的数据库迁移，以及自升级以来 OneUptime 健康状况中新出现或已消失的发现。主管理员也会通过电子邮件收到它。回退到较旧的版本同样会留下一份报告。
 
 ### 查找你的版本的说明
 
@@ -306,17 +306,17 @@ helm rollback my-oneuptime
 
 使用 CloudNativePG 时，`helm.sh/resource-policy: keep` 会让 chart 的 `Cluster` 及其卷在 `helm rollback` 和 `helm uninstall` 之后仍保留在原处。CloudNativePG 会把卷快照恢复为一个从该快照启动的新集群（`bootstrap.recovery`），如 chart 的 [PostgreSQL 说明](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)所述。
 
-#### The backup taken before an upgrade
+#### 升级前的备份
 
-With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
+如果设置了 Enterprise Edition 的[备份](/docs/installation/backups)并开启了计划备份，需要运行数据库迁移的升级会先备份 PostgreSQL，在该备份成功之前不运行任何迁移。备份由正在运行的版本进行，因此 OneUptime 在此期间会继续提供服务。**设置 → 备份** 会把它列为 **升级之前**。当较旧的版本无法在较新的数据库上运行时，要恢复的就是这份备份：像恢复其他备份一样恢复它，此后写入的内容会丢失。无论它有多旧都会保留，直到下一次升级的备份成功为止。
 
-An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+没有迁移要运行的升级不会进行这种备份。如果备份失败、被取消，或未在 `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES`（60）分钟内完成，则不会运行任何迁移，升级会因备份的错误而停止。要在不做这种备份的情况下升级一次（你的数据已用其他方式备份），请为那一次升级设置 `SKIP_PRE_UPGRADE_BACKUP=true`。
 
 :::tabs
 @tab Docker Compose
-`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. Without it, as with `docker compose pull` and `npm start`, no release runs to take the backup when the new one starts: it waits three minutes for one, then migrates without it, and says so in its log.
+`npm run update` 会在做出任何更改之前让正在运行的应用进行这次备份，应用在此期间仍继续提供服务，它每 30 秒报告一次进度。新版本启动时会找到这份备份，并立即进行迁移。不使用它时（例如使用 `docker compose pull` 和 `npm start` 时），新版本启动时没有正在运行的版本来进行备份：新版本会等待备份三分钟，然后在没有备份的情况下进行迁移，并在日志中说明这一点。
 @tab Kubernetes
-The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+迁移 Job 会等待备份，备份由正在运行的版本的 Pod 进行。使用 `migrate.hook: true` 时，该 Job 是一个 pre-upgrade 钩子，因此 `helm upgrade` 也会等待备份：请为它设置足够长的 `--timeout`。如果你为该 Job 设置了 `activeDeadlineSeconds`，它会延长 `migrate.preUpgradeBackup.timeoutMinutes`（60）。`migrate.preUpgradeBackup.skip: true` 会在不做备份的情况下升级一次。
 :::
 
 #### 跨主要版本回滚
