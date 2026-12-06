@@ -42,7 +42,7 @@ OneUptime sagt voraus, wann jeder ClickHouse-Datenträger voll ist, aus dem, was
 
 OneUptime speichert einmal pro Stunde eine Stichprobe jedes Datenträgers und jedes anderen Grenzwerts auf der Seite „Kapazität“, 400 Tage lang. Die Worker löschen ältere.
 
-To give a disk that fills more room, on Kubernetes raise `clickhouse.persistence.size` (`clickhouseOperator.altinity.persistence.size` with the Altinity operator) and run `helm upgrade`. On Docker Compose, grow the disk of the server it runs on. Or keep less telemetry: see [Give ClickHouse more room](#give-clickhouse-more-room).
+Um einem Datenträger, der sich füllt, mehr Platz zu geben, erhöhen Sie auf Kubernetes `clickhouse.persistence.size` (`clickhouseOperator.altinity.persistence.size` mit dem Altinity-Operator) und führen `helm upgrade` aus. Mit Docker Compose vergrößern Sie den Datenträger des Servers, auf dem es läuft. Oder bewahren Sie weniger Telemetrie auf: siehe [ClickHouse mehr Platz geben](#clickhouse-mehr-platz-geben).
 
 ## Die Benachrichtigung ändern oder ausschalten
 
@@ -109,7 +109,7 @@ Jede ClickHouse-Tabelle, in der OneUptime Telemetrie speichert, ist repliziert, 
 | **ClickHouse Keeper** | ClickHouse kann Keeper nicht erreichen. |
 | **Verteilte Einfügungen in ClickHouse** | Telemetrie, die ClickHouse für seine Shards zurückhält und nicht weitersenden konnte, mit der Tabelle. |
 
-Run the statements below in `clickhouse-client`, and read ClickHouse's log for the error, on your install:
+Führen Sie die folgenden Anweisungen in `clickhouse-client` aus, und lesen Sie den Fehler im Log von ClickHouse nach, je nach Installation:
 
 :::tabs
 @tab Docker Compose
@@ -123,7 +123,7 @@ kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickh
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+Verwenden Sie den Namen Ihres Releases anstelle von `my-oneuptime`. Mit dem Altinity-Operator listet `kubectl get pods` seine ClickHouse- und Keeper-Pods auf.
 :::
 
 So holen Sie schreibgeschützte Tabellen zurück:
@@ -146,13 +146,13 @@ SYSTEM RESTART REPLICA oneuptime.LogItemV3Local;
 Meldet ClickHouse, dass die Metadaten einer Tabelle in Keeper verloren sind, führen Sie stattdessen `SYSTEM RESTORE REPLICA` für sie aus.
 :::
 
-For telemetry held for the shards, read why it could not be sent on:
+Für Telemetrie, die für die Shards zurückgehalten wird, lesen Sie nach, warum sie nicht weitergesendet werden konnte:
 
 ```sql
 SELECT database, table, error_count, data_files, last_exception FROM system.distribution_queue WHERE data_files > 0;
 ```
 
-Fix what `last_exception` names, such as a shard that is down, a read-only table or a full disk. ClickHouse then sends the files by itself; `SYSTEM FLUSH DISTRIBUTED` on the table sends them at once.
+Beheben Sie, was `last_exception` nennt, etwa einen ausgefallenen Shard, eine schreibgeschützte Tabelle oder einen vollen Datenträger. ClickHouse sendet die Dateien dann von selbst; `SYSTEM FLUSH DISTRIBUTED` für die Tabelle sendet sie sofort.
 
 ## Telemetrie über ihre Aufbewahrung hinaus
 
@@ -163,7 +163,7 @@ OneUptime-Zustand meldet es, wenn ClickHouse noch Telemetrie behält, die es vor
 - Eine Partition zählt nur, wenn sie vollständig über ihre Aufbewahrung hinaus ist, auf jedem Knoten. Ein Tag, der auf irgendeinem Shard noch Telemetrie innerhalb ihrer Aufbewahrung enthält, zählt nicht.
 - Es wird aus den Parts von ClickHouse gelesen, auf jedem Knoten. Solange ein Knoten nicht antwortet, zeigt **Über die Aufbewahrung hinaus** einen Strich: Es lässt sich nicht sagen.
 
-Run the statements below in `clickhouse-client`, on your install:
+Führen Sie die folgenden Anweisungen in `clickhouse-client` aus, je nach Installation:
 
 :::tabs
 @tab Docker Compose
@@ -177,7 +177,7 @@ kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickh
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+Verwenden Sie den Namen Ihres Releases anstelle von `my-oneuptime`. Mit dem Altinity-Operator listet `kubectl get pods` seine ClickHouse- und Keeper-Pods auf.
 :::
 
 So geben Sie diesen Platz frei:
