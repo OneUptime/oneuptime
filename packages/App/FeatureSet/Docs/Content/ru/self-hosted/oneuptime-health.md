@@ -1276,7 +1276,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | Запланированные задания, которые не выполняются, постоянно завершаются ошибкой или пропускаются | [Когда запланированное задание останавливается или постоянно завершается ошибкой](/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing) |
 | Перезапуски процессов, память, цикл событий и отсутствующие процессы | [Когда процесс постоянно перезапускается](/docs/self-hosted/architecture#when-a-process-keeps-restarting) |
 | Смешанные версии, настройки, которые различаются между подами, и выпуск глобального зонда | [Когда части OneUptime работают на разных выпусках или с разными настройками](/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings) |
-| Глобальные Runner-ы | [Когда глобальный Runner перестаёт отправлять сигнал доступности](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
+| Глобальные Runner-ы | [Когда глобальный Runner перестаёт присылать сигналы доступности](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
 | Отклонённые вставки ClickHouse, таблицы только для чтения, Keeper и распределённые вставки | [Когда ClickHouse отклоняет телеметрию](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
 | Телеметрия сверх срока хранения | [Телеметрия сверх срока хранения](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
 | Диск ClickHouse, который по прогнозу заполнится | [Когда он заполняется](/docs/self-hosted/clickhouse-disk#when-it-fills) |
