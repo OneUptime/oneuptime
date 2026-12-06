@@ -187,13 +187,13 @@ En anmodning tæller som leveret, når din tjeneste svarer med en 2xx-status ind
 
 Resultatet af hvert forsøg står i personens vagtlog med kanalens navn og den status, din tjeneste svarede med, aldrig URL'en. Et tilkald, der ikke bliver leveret, stopper ikke vagtpolitikken: Hvis ingen bekræfter, eskalerer den som sædvanlig. Behold en e-mail- eller SMS-regel længere nede i dine regler, hvis din tjeneste er den eneste måde at nå folk på.
 
-### When a Channel Stops Delivering
+### Når en kanal holder op med at levere
 
-On the **Brugerdefinerede kanaler** page, each channel's **Status** says how its pages go. **Fejler** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+På siden **Brugerdefinerede kanaler** siger hver kanals **Status**, hvordan dens tilkald går. **Fejler** siger, siden hvornår de ikke er kommet igennem, og hvorfor: den status, din tjeneste svarede med, f.eks. HTTP 503, eller at den ikke svarede i tide, afviste forbindelsen, har et værtsnavn, der ikke findes, eller et TLS-certifikat, OneUptime afviser. **Virker** siger, hvornår et tilkald sidst kom igennem, og **Ikke testet**, at intet tilkald eller test er gået igennem den endnu. Den nævner aldrig URL'en.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper), and once more when the channels deliver again.
+Mens en kanal, der er slået til, fejler, viser OneUptime-tilstand i Admin Dashboard den som noget, der skal rettes, når den tilkalder alle. Masteradministratorer får besked via deres [Besked om nedbrud](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper) og én gang til, når kanalerne leverer igen.
 
-The next page or **Send test** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+Det næste tilkald eller **Send test**, der kommer igennem, rydder det. Gemmer du en anden URL eller signeringshemmelighed, bliver kanalen **Ikke testet** igen.
 
 ## Testanmodninger
 
