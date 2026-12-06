@@ -238,22 +238,22 @@ OneUptime は起動時に変数を読み取ります。数値ではないポー�
 
 - **マスター管理者のデバイスにプッシュ** は、マスター管理者が OneUptime アプリにサインインしているすべてのデバイスにプッシュ通知を送ります。オフにするまでオンのままです。
 - **この番号に SMS を送る** は、サーバー自身の SMS 設定で SMS を送ります。
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- **管理者通知メール** には、メール自体のこと以外のすべてが知らされます。
+- これらのどれもメッセージを受け取らない場合（プッシュがまだどのデバイスにも届かない新しいサーバーなど）は、メールについての知らせでない限り、各マスター管理者自身のメールアドレスに届きます。
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+メッセージが止まったチャネルを通ることはないため、メールについての知らせがメールで届くことはなく、サーバーが今送信できないチャネルを通ることもありません。変化はそれぞれ 1 時間に 1 回まで知らされ、壊れたままのものは 1 日に 1 回、どのくらい続いているかとともに知らされます。プロジェクトのメンバーに知らされることはありません。
 
 App レプリカについての知らせは、レプリカの名前、プローブに作業を渡さなくなってからの時間、何件のプローブに渡さなかったかを伝えます。再び作業を配るようになったと知らせるのは、30 分間どのレプリカも作業を断らなかったときだけなので、止まったり動いたりを繰り返すレプリカについての知らせは 1 回だけです。管理者ダッシュボードの OneUptime のヘルスは、それらのレプリカを **プローブへの作業の割り当て** に、始まった時刻とともに、あなたのタイムゾーンと時刻の形式で表示します。
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **管理者通知メール** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+オンになっている [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels#チャネルが配信しなくなったとき) が呼び出しを配信しなくなった場合も、 **管理者通知メール** を含めて知らされ、チャネルが再び配信するようになるともう一度知らされます。メッセージにはチャネルとその理由（HTTP 503 など）が示され、URL が示されることはありません。
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+グローバル Runner のハートビートが止まったときも、OneUptime は同じように知らせます。メッセージには、オフラインになった Runner の名前かその数と、Runbook のステップがまだほかのグローバル Runner で実行されるかどうかが示されます。グローバル Runner は、5 分間ハートビートがないとオフラインと見なされ（OneUptime 自体が停止していた時間は数えません）、再びハートビートすると復帰と見なされます。復帰はオフラインになってから早くても 6 分後なので、止まったり動いたりを繰り返す Runner について知らされるのは 1 回だけです。 [グローバル Runner のハートビートが止まったとき](/docs/runbooks/agents#グローバル-runner-のハートビートが止まったとき) を参照してください。
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+サーバー自身の SMS、電話、プッシュ通知、WhatsApp、Telegram が送信されなくなったときも、止まったものを通さずに知らされます。SMS や通話についての知らせには、Twilio のエラーコードとその意味が示されます。
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+バックアップが失敗したときや、1 週間バックアップが作られていないときも、Admin Dashboard の **サーバーの設定** の表示どおりに知らされます。OneUptime のヘルスが見つけたそのほかの直すべきものも同様で、2 回のチェックで確認されたとき、残っている間は 1 日に 1 回、直ったときにどのくらい続いたかとともに知らされます。容量のメールですでにすべてのマスター管理者に知らせた内容が、もう一度メールで送られることはありません。
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+カードの選択肢の下には、知らせるすべてのもの、最後に知らせた日時、次のメッセージの送り先が一覧表示されます。プッシュが届くデバイスの数が表示され、メールが止まったことを誰にも知らせられない場合は警告が出ます。 **テストを送信** は、選んだすべての方法でテストを送り、それぞれの結果を表示します。
 
 ## トラブルシューティング
 
