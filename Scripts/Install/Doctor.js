@@ -101,6 +101,14 @@ const {
 } = require("./UncheckedChecks");
 const { scheduleBackups } = require("./BackupSchedule");
 const { checkOffsite } = require("./BackupOffsiteCheck");
+const { scheduleDoctor } = require("./DoctorSchedule");
+const {
+  awaitsHostReports,
+  everyMinutesOf,
+  hostChecksBodyOf,
+  sendHostChecks,
+  stoppedBodyOf,
+} = require("./HostChecksReport");
 const { finding } = require("./DoctorFinding");
 const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
 
@@ -207,6 +215,12 @@ const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
  *                                nothing when all is well, else what needs
  *                                attention: for cron (--silent keeps npm's
  *                                own lines out of both)
+ *   npm run doctor -- --report   and tells OneUptime Health what it found,
+ *                                which lists it under "Seen from the host"
+ *                                (HostChecksReport.js, #12820): npm start
+ *                                schedules it as DOCTOR_SCHEDULE says, with
+ *                                --every 15m, how often it runs
+ *                                (DoctorSchedule.js)
  *
  * `npm start` ends with `--after-start`: the configuration checks and the
  * server's answer (its preflight checked Docker and the disk, and the
@@ -2542,7 +2556,9 @@ const succeeded = (result) => {
  * (runCommand's output, a line at a time, when not given),
  * request(url, { method, headers }), certificate(hostname, port),
  * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
- * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
+ * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's),
+ * doctorSchedule (DoctorSchedule.js's scheduleDoctor's), sendHostChecks
+ * (HostChecksReport.js's, handed `request` when one is given), and
  * for --fix: ask(question) (resolves the answer, or null when no one can
  * answer), fileSystem (config.env's writes), host (this machine, as
  * Preflight.js's dockerBootFindings takes it).
@@ -2590,6 +2606,15 @@ const run = async (options) => {
         ? DEFAULT_REFERENCE_SINCE
         : DEFAULT_SINCE
       : sinceOf(givenSince);
+  /*
+   * --report: what this run found told to OneUptime Health (#12820,
+   * HostChecksReport.js); --every: how often the schedule that runs it does
+   * (DoctorSchedule.js), none for a run by hand.
+   */
+  const shouldReport = argv.indexOf("--report") !== -1;
+  const givenEvery = optionValueOf(argv, "--every");
+  const everyMinutes =
+    givenEvery === undefined ? null : everyMinutesOf(givenEvery);
   // HOST, and the server's answer to the doctor, for --json's report, once read.
   let reportHost = null;
   let serverAnswer = null;
@@ -2654,6 +2679,22 @@ const run = async (options) => {
           ? `--reference ${givenReference} is not a reference.`
           : "--reference needs the reference to look for.",
         "Give the reference the error message shows, such as --reference 1a2b3c4d.",
+      ),
+    );
+  }
+
+  if (givenEvery !== undefined && (!shouldReport || everyMinutes === null)) {
+    return stop(
+      2,
+      finding(
+        "doctor-option-invalid",
+        "fix",
+        !shouldReport
+          ? "--every says how often a schedule runs --report, so it goes with --report."
+          : givenEvery
+            ? `--every ${givenEvery} is not how often the doctor may run.`
+            : "--every needs how often the doctor runs.",
+        "Give 5m, 10m, 15m, 30m or 1h, such as --report --every 15m, or leave --every out for a run by hand.",
       ),
     );
   }
@@ -3180,12 +3221,31 @@ const run = async (options) => {
   add(backups.findings);
 
   /*
+   * The scheduled doctor (#12820, DoctorSchedule.js): npm start and --fix
+   * schedule `npm run doctor -- --report` as DOCTOR_SCHEDULE says; the
+   * doctor says what is missing. What it changed is said at once.
+   */
+  const doctorSchedule = (given.doctorSchedule || scheduleDoctor)({
+    folder: cwd,
+    settings: settings,
+    env: composeEnv,
+    apply: afterStart || shouldFix,
+  });
+
+  for (const line of doctorSchedule.lines) {
+    log(line);
+  }
+
+  add(doctorSchedule.findings);
+
+  /*
    * The copy of each backup off this server (#12899, BackupOffsiteCheck.js):
    * a test file written, read, listed and deleted at
    * BACKUP_OFFSITE_DESTINATION. Only while Docker works, and not after
-   * `npm start`, which does not wait on the destination.
+   * `npm start`, which does not wait on the destination, nor in a scheduled
+   * run (--every), which would write there every few minutes.
    */
-  if (!afterStart && dockerWorks) {
+  if (!afterStart && dockerWorks && givenEvery === undefined) {
     add(
       (given.offsiteCheck || checkOffsite)({
         folder: cwd,
@@ -3247,6 +3307,63 @@ const run = async (options) => {
         : [];
 
     add(certificateFindings(hostname, presented, now, sslLog));
+  }
+
+  /*
+   * What this run found on this server, told to OneUptime Health with
+   * --report (#12820, HostChecksReport.js): the doctor's own findings, but
+   * not those that stand in for the server's (their `covers`), which it
+   * says itself. With DOCTOR_SCHEDULE=off, npm start and --fix say so while
+   * the server still has this server's reports, so it no longer awaits them.
+   */
+  const hostChecksBody = shouldReport
+    ? hostChecksBodyOf(
+        composeReportOf({
+          folder: cwd,
+          host: reportHost,
+          now: now,
+          findings: findings.filter((entry) => {
+            return !(Array.isArray(entry.covers) && entry.covers.length > 0);
+          }),
+          answer: serverAnswer,
+          exitCode: findings.some((entry) => {
+            return entry.level === "fix";
+          })
+            ? 1
+            : 0,
+        }),
+        everyMinutes,
+      )
+    : doctorSchedule.mode === "off" &&
+        (afterStart || shouldFix) &&
+        awaitsHostReports(serverAnswer)
+      ? stoppedBodyOf()
+      : null;
+
+  if (hostChecksBody) {
+    const told = await (given.sendHostChecks || sendHostChecks)({
+      settings: settings,
+      body: hostChecksBody,
+      request: given.request,
+    });
+
+    if (!told.told) {
+      add([
+        finding("host-checks-not-reported", "warn", told.message, told.fix),
+      ]);
+    } else if (shouldReport) {
+      add([
+        finding(
+          "host-checks-reported",
+          "note",
+          "OneUptime Health was told what this run found, and lists it under Seen from the host.",
+        ),
+      ]);
+    } else {
+      log(
+        `  ${MARKS.ok} Checks: OneUptime Health no longer awaits the reports of npm run doctor -- --report: DOCTOR_SCHEDULE=off in config.env.`,
+      );
+    }
   }
 
   /*

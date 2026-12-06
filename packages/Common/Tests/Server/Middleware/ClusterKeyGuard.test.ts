@@ -948,11 +948,16 @@ const BACKUP_RUN_ROUTE_KEY: string =
 const INGRESS_CERTIFICATES_ROUTE_KEY: string =
   'POST packages/App/API/IngressCertificates.ts "/certificates"';
 
+// The scheduled doctor saying what it saw on the host or in the cluster (#12820): the fourth.
+const HOST_CHECKS_ROUTE_KEY: string =
+  'POST packages/App/API/AdminHealth.ts "/host-checks"';
+
 // The routes the installation's own tools call, and no others.
 const TOOL_ROUTE_KEYS: Array<string> = [
   DOCTOR_ROUTE_KEY,
   BACKUP_RUN_ROUTE_KEY,
   INGRESS_CERTIFICATES_ROUTE_KEY,
+  HOST_CHECKS_ROUTE_KEY,
 ];
 
 // How the key travels: URI-encoded with JavaScript's own function, as getClusterKey() encodes it.
@@ -2400,7 +2405,7 @@ describe("the installation's own tools present the key to their own routes alone
     });
   });
 
-  test("the tools call the doctor's POST, the backup run's or the ingress's certificates, and no other route that takes the key", () => {
+  test("the tools call the doctor's POST, the backup run's, the host checks' or the ingress's certificates, and no other route that takes the key", () => {
     // The tools' routes, which the route finder finds, and nothing else.
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
       expect({
@@ -2445,6 +2450,20 @@ describe("the installation's own tools present the key to their own routes alone
         return entry.tool;
       }),
     ).toEqual(["packages/Nginx/CertificateFetch.js"]);
+
+    // Only the scheduled doctor says what it saw on the host or in the cluster.
+    expect(
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return (
+            `${entry.route.method} ${entry.route.file} ${entry.route.path}` ===
+            HOST_CHECKS_ROUTE_KEY
+          );
+        },
+      ).map((entry: ClusterKeyRouteToolCaller): string => {
+        return entry.tool;
+      }),
+    ).toEqual(["Scripts/Install/HostChecksReport.js"]);
 
     for (const key of TOOL_ROUTE_KEYS) {
       expect(

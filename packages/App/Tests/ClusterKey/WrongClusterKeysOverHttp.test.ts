@@ -202,6 +202,12 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
       '"/backup-run"',
       "/api/admin/health/backup-run",
     ),
+    // The scheduled doctor's report (#12820): no guessing the key to say what the host saw.
+    route(
+      "packages/App/API/AdminHealth.ts",
+      '"/host-checks"',
+      "/api/admin/health/host-checks",
+    ),
     // The ingress's certificates (#12140): no guessing the key to read the TLS private keys.
     route(
       "packages/App/API/IngressCertificates.ts",
@@ -524,6 +530,7 @@ describe("on each route, one client's different wrong keys", () => {
     "/workflow/incoming-email/deliver",
     "/api/admin/health/doctor",
     "/api/admin/health/backup-run",
+    "/api/admin/health/host-checks",
     "/api/ingress/certificates",
   ])(
     "%s: ten are answered as wrong, the next is refused with Retry-After, and so is the right key after it",

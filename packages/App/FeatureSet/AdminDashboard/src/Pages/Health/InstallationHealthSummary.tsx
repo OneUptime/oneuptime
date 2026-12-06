@@ -19,6 +19,11 @@ import {
   withBrowserFindings,
 } from "./BrowserHealthFindings";
 import { useLiveUpdatesCheck } from "./UseLiveUpdatesCheck";
+import {
+  HostChecksFindings,
+  HostChecksGroups,
+  splitHostChecksFindings,
+} from "./HostChecksGroup";
 import { EnterpriseHealthPagePlugin, getFindingLinkPath } from "./FindingLink";
 import { isEnterprisePluginShown } from "../../Enterprise/EnterprisePluginPage";
 import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
@@ -52,6 +57,7 @@ import {
 import SelfHeartbeatHealthUtil, {
   InstallationHealthSelfHeartbeat,
 } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import { InstallationHealthHostChecksLine } from "Common/Types/InstallationHealth/HostChecks";
 import { JSONObject } from "Common/Types/JSON";
 import {
   composedValue,
@@ -691,6 +697,18 @@ const InstallationHealthSummary: FunctionComponent<
       );
     }, [state, liveUpdatesFindings]);
 
+  /*
+   * The scheduled doctor's findings under their own headings, Seen from
+   * the host and Seen from the cluster, with when each last reported
+   * (#12820, HostChecksGroup). The verdict counts them still.
+   */
+  const hostChecksLines: Array<InstallationHealthHostChecksLine> =
+    state.kind === "answer" ? state.answer.hostChecks || [] : [];
+  const listed: HostChecksFindings = splitHostChecksFindings({
+    findings: findings,
+    lines: hostChecksLines,
+  });
+
   const onFindings:
     | ((state: InstallationHealthFindingsState) => void)
     | undefined = props.onFindings;
@@ -967,13 +985,19 @@ const InstallationHealthSummary: FunctionComponent<
                 <></>
               )}
             </div>
-            <FindingList
-              findings={findings}
-              history={record}
-              now={now}
-              after={<UncheckedRows answer={state.answer} />}
-              onActed={handleRecheck}
-            />
+            {/* What only the scheduled doctor found is listed under its views, below. */}
+            {listed.own.length > 0 ||
+            (state.answer.unchecked || []).length > 0 ? (
+              <FindingList
+                findings={listed.own}
+                history={record}
+                now={now}
+                after={<UncheckedRows answer={state.answer} />}
+                onActed={handleRecheck}
+              />
+            ) : (
+              <></>
+            )}
           </div>
         )}
         {state.kind === "answer" && state.answer.selfHeartbeat ? (
@@ -981,6 +1005,22 @@ const InstallationHealthSummary: FunctionComponent<
         ) : (
           <></>
         )}
+        <HostChecksGroups
+          lines={hostChecksLines}
+          bySource={listed.bySource}
+          renderFindings={(
+            viewFindings: Array<InstallationHealthFinding>,
+          ): ReactElement => {
+            return (
+              <FindingList
+                findings={viewFindings}
+                history={record}
+                now={now}
+                onActed={handleRecheck}
+              />
+            );
+          }}
+        />
         {clearedRecently.length > 0 ? (
           <div
             className="mt-4 space-y-2 border-t border-gray-100 pt-4"

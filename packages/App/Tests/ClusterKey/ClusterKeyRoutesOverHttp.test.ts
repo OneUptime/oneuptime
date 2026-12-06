@@ -288,6 +288,10 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
     route("packages/App/API/AdminHealth.ts", "POST", '"/backup-run"', [
       "/api/admin/health/backup-run",
     ]),
+    // The scheduled doctor says what it saw on the host or in the cluster (#12820).
+    route("packages/App/API/AdminHealth.ts", "POST", '"/host-checks"', [
+      "/api/admin/health/host-checks",
+    ]),
     // The ingress asks for the TLS certificates nginx serves (#12140).
     route(
       "packages/App/API/IngressCertificates.ts",

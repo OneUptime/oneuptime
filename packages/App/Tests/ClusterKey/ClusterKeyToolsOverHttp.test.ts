@@ -48,7 +48,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * to the doctor's POST, `npm run backup`'s report to the backup run's, and
  * the ingress's certificate fetch (packages/Nginx/CertificateFetch.js, #12140)
  * to the certificates' (CLUSTER_KEY_ROUTE_TOOL_CALLERS), as the quickstart's
- * doctor presents its server-secrets volume's to the doctor's (#12818);
+ * doctor presents its server-secrets volume's to the doctor's (#12818) and
+ * `npm run doctor -- --report` what it saw to the host checks' (#12820);
  * ClusterKeyGuard holds how each writes that request. Here each runs as it
  * runs on a server, with this machine's node - the doctor as `npm start`
  * ends, in a folder with a config.env, the scripts diagnose.sh hands the app
@@ -86,6 +87,8 @@ const BACKUP_TOOL: string = "Scripts/Install/BackupScriptRun.js";
 const INGRESS_TOOL: string = "packages/Nginx/CertificateFetch.js";
 // compose.quickstart.yml's doctor service (#12818).
 const QUICKSTART_DOCTOR_TOOL: string = "Scripts/Install/QuickstartDoctor.js";
+// `npm run doctor -- --report`'s report of what it saw on this host (#12820).
+const HOST_CHECKS_TOOL: string = "Scripts/Install/HostChecksReport.js";
 
 // The path each tool's route is at on the app.
 const TOOL_PATHS: Record<string, string> = {
@@ -95,6 +98,7 @@ const TOOL_PATHS: Record<string, string> = {
   [DIAGNOSE_TOOL]: "/api/admin/health/doctor",
   [HELM_TEST_TOOL]: "/api/admin/health/doctor",
   [BACKUP_TOOL]: "/api/admin/health/backup-run",
+  [HOST_CHECKS_TOOL]: "/api/admin/health/host-checks",
   [INGRESS_TOOL]: "/api/ingress/certificates",
 };
 
@@ -455,6 +459,56 @@ const TOOL_RUNS: Record<string, ToolRun> = {
     },
     printed: "OneUptime was told about this backup",
   },
+  [HOST_CHECKS_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      const directory: string = fs.mkdtempSync(
+        path.join(os.tmpdir(), "host-checks-key-"),
+      );
+
+      try {
+        fs.writeFileSync(
+          path.join(directory, "config.env"),
+          doctorConfig(port, key),
+        );
+
+        startApp(
+          await runProgram(
+            "sh",
+            [
+              WITH_CONFIG,
+              process.execPath,
+              "-e",
+              'process.stdout.write(process.env.ONEUPTIME_SECRET || "")',
+            ],
+            { cwd: directory },
+          ),
+        );
+
+        /*
+         * As npm start schedules it, where config.env is, without --quiet:
+         * the doctor with --report, which tells the app what it saw. It
+         * exits 1 for ANSWER's finding to fix, as a run that found one does.
+         */
+        return await runProgram(
+          "sh",
+          [
+            "-c",
+            '"$0" "$1" --report --every 15m || [ "$?" -eq 1 ]',
+            process.execPath,
+            path.join(REPOSITORY_ROOT, DOCTOR_TOOL),
+          ],
+          { cwd: directory },
+        );
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    printed: "OneUptime Health was told what this run found",
+  },
   [INGRESS_TOOL]: {
     run: async (
       port: number,
@@ -494,6 +548,12 @@ describe("the key the installation's own tools present is the key the app accept
   };
   // Whether the app accepted each key presented to a tool's route.
   const answered: Array<boolean> = [];
+  /*
+   * The route of the tool being run: `npm run doctor -- --report` asks the
+   * doctor's route before it reports, and only what the app said at the
+   * tool's own route is the tool's.
+   */
+  let answering: string = "";
 
   beforeAll(async () => {
     server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -520,12 +580,18 @@ describe("the key the installation's own tools present is the key the app accept
       if (
         req.method === "POST" &&
         (req.url === toolCaller(DOCTOR_TOOL).path ||
-          req.url === toolCaller(BACKUP_TOOL).path)
+          req.url === toolCaller(BACKUP_TOOL).path ||
+          req.url === toolCaller(HOST_CHECKS_TOOL).path)
       ) {
         const isAccepted: boolean = accepts(req.headers["clusterkey"]);
         const isBackupRun: boolean = req.url === toolCaller(BACKUP_TOOL).path;
+        const isHostChecks: boolean =
+          req.url === toolCaller(HOST_CHECKS_TOOL).path;
 
-        answered.push(isAccepted);
+        if (req.url === answering) {
+          answered.push(isAccepted);
+        }
+
         res.writeHead(isAccepted ? 200 : 400, {
           "content-type": "application/json",
         });
@@ -535,7 +601,14 @@ describe("the key the installation's own tools present is the key the app accept
               ? { message: "Invalid cluster key provided" }
               : isBackupRun
                 ? { recorded: true, at: new Date().toISOString() }
-                : ANSWER,
+                : isHostChecks
+                  ? {
+                      received: true,
+                      source: "host",
+                      receivedAt: new Date().toISOString(),
+                      findings: 0,
+                    }
+                  : ANSWER,
           ),
         );
         return;
@@ -586,6 +659,7 @@ describe("the key the installation's own tools present is the key the app accept
         "%s presents it as the app accepts it, and reads the app's answer",
         async (tool: string) => {
           answered.length = 0;
+          answering = TOOL_PATHS[tool]!;
 
           const output: string = await TOOL_RUNS[tool]!.run(
             port,

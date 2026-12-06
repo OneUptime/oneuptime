@@ -214,15 +214,16 @@ export const CLUSTER_KEY_ROUTE_CALLERS: Array<ClusterKeyRouteCaller> = [
  * container or pod's environment, the file ONEUPTIME_SECRET_FILE names, the
  * quickstart's server-secrets volume - and ask the app at an address of
  * that server alone, never at HOST, so the key never leaves it. They call
- * three routes: the doctor's POST (`npm run doctor` at the ingress and
+ * four routes: the doctor's POST (`npm run doctor` at the ingress and
  * inside the app's container, diagnose.sh inside the app pod, `helm test`
  * at the release's own Service, the quickstart's doctor at the app's name
  * on its network), the one `npm run backup` tells the server it ran with
- * (#7026), and the one the ingress's certificate fetch asks for the TLS
+ * (#7026), the one the ingress's certificate fetch asks for the TLS
  * certificates nginx serves (#12140), at the app's address where the
- * ingress proxies to it. ClusterKeyGuard holds each to how it is listed
- * here, and fails on any other file outside the product's own code that
- * names the key's header.
+ * ingress proxies to it, and the one the scheduled doctor reports what it
+ * saw to (#12820). ClusterKeyGuard holds each to how it is listed here, and
+ * fails on any other file outside the product's own code that names the
+ * key's header.
  */
 export interface ClusterKeyRouteToolCaller {
   route: {
@@ -315,6 +316,13 @@ export const INGRESS_CERTIFICATES_ROUTE: ClusterKeyRouteToolCaller["route"] = {
   file: "packages/App/API/IngressCertificates.ts",
   method: "POST",
   path: '"/certificates"',
+};
+
+// What the scheduled doctor saw on the host or in the cluster (#12820), beside the doctor's POST.
+export const HOST_CHECKS_ROUTE: ClusterKeyRouteToolCaller["route"] = {
+  file: "packages/App/API/AdminHealth.ts",
+  method: "POST",
+  path: '"/host-checks"',
 };
 
 export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
@@ -445,6 +453,35 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       presents: "encodeURIComponent(secret)",
       client: "node-http",
       body: "outcome",
+      check: "isPlaceholderValue",
+      host: {
+        value: "ingressHost",
+        declarations: [
+          'const ingressHost = ingress ? ingress.host : "localhost";',
+        ],
+      },
+    },
+    /*
+     * `npm run doctor -- --report` (#12820), which npm start schedules: it
+     * tells the ingress on this host what the doctor saw, with the key in
+     * its config.env.
+     */
+    {
+      route: HOST_CHECKS_ROUTE,
+      tool: "Scripts/Install/HostChecksReport.js",
+      script: null,
+      calls: "`${ingressUrl}${HOST_CHECKS_PATH}`",
+      address: [
+        'const HOST_CHECKS_PATH = "/api/admin/health/host-checks";',
+        'const { ingressRequestOf } = require("./FollowIngressPort");',
+        'const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));',
+        'const ingressUrl = ingress ? ingress.url : "http://localhost";',
+      ],
+      path: "/api/admin/health/host-checks",
+      key: 'String(settings.get("ONEUPTIME_SECRET") || "").trim()',
+      presents: "encodeURIComponent(secret)",
+      client: "node-http",
+      body: "body",
       check: "isPlaceholderValue",
       host: {
         value: "ingressHost",
