@@ -381,8 +381,10 @@ router.post(
        * that could not be written the first time, the database failing, is
        * written now, and one written already is not written again (issue #6874).
        *
-       * A failed/undelivered on-call SMS could trigger escalation to the next rule
-       * here in the future. Intentionally not implemented yet.
+       * A failed/undelivered on-call SMS written so may leave its escalation rule
+       * with no page that can reach anybody: the timeline entry's update hook
+       * looks at the rule again, and moves the policy on to its next rule at
+       * once if so (OnCallUndeliveredLevel, #12945).
        */
       if (
         smsLog.userOnCallLogTimelineId &&

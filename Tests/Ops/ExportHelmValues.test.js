@@ -333,7 +333,8 @@ describe("what the export carries", () => {
   test("names a key still at its placeholder, a setting emptied and one config.example.env does not have", () => {
     const settings = installedConfig({
       ENCRYPTION_SECRET: TEMPLATE.get("ENCRYPTION_SECRET"),
-      VAPID_SUBJECT: "",
+      // One config.example.env sets: VAPID_SUBJECT ships empty since #12843.
+      PUSH_NOTIFICATION_RELAY_URL: "",
       SOMETHING_OF_MY_OWN: "1",
       ENCRYPTION_SECRET_PREVIOUS: "the-old-key",
     });
@@ -341,13 +342,32 @@ describe("what the export carries", () => {
 
     expect(reasonFor(result, "ENCRYPTION_SECRET")).toMatch(/placeholder/);
     expect(result.values.encryptionSecret).toBeUndefined();
-    expect(reasonFor(result, "VAPID_SUBJECT")).toMatch(/^empty in config.env/);
+    expect(reasonFor(result, "PUSH_NOTIFICATION_RELAY_URL")).toMatch(
+      /^empty in config.env/,
+    );
+    expect(hasPath(result.values, "pushNotification.relayUrl")).toBe(false);
     expect(reasonFor(result, "SOMETHING_OF_MY_OWN")).toBe(
       "config.example.env has no such setting",
     );
     expect(reasonFor(result, "ENCRYPTION_SECRET_PREVIOUS")).toMatch(
       /npm run rotate-encryption-secret -- --apply/,
     );
+  });
+
+  /*
+   * #12843: VAPID_SUBJECT ships empty, which OneUptime reads as https:// and
+   * HOST, as the chart's vapid.subject does: an install that kept it as
+   * shipped has nothing to carry over, and nothing to be told about it.
+   */
+  test("VAPID_SUBJECT as config.example.env ships it, empty, is the chart's default too", () => {
+    const result = exportHelmValues(
+      installedConfig({ VAPID_SUBJECT: "" }),
+      TEMPLATE,
+    );
+
+    expect(TEMPLATE.get("VAPID_SUBJECT")).toBe("");
+    expect(reasonFor(result, "VAPID_SUBJECT")).toBeUndefined();
+    expect(hasPath(result.values, "vapid.subject")).toBe(false);
   });
 
   test("a PostgreSQL, ClickHouse and Valkey of your own go to the chart's external values, every setting of them, with the chart's own off", () => {

@@ -54,6 +54,9 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeIcmp: string;
   probeSyntheticBrowser: string;
   probeReplicaHealth: string;
+  probeClock: string;
+  probeInternetAccess: string;
+  probeAgreement: string;
   sharedVisitorAddress: string;
   liveUpdates: string;
   tlsCertificate: string;
@@ -100,6 +103,10 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeIcmp: sectionOf("probe-icmp-pings"),
   probeSyntheticBrowser: sectionOf("probe-synthetic-browser"),
   probeReplicaHealth: sectionOf("probe-replica-health"),
+  // A global probe's clock, its way out to the internet, and its checks that others pass (#12967, #12957).
+  probeClock: sectionOf("probe-clock"),
+  probeInternetAccess: sectionOf("probe-internet-access"),
+  probeAgreement: sectionOf("probe-agreement"),
   sharedVisitorAddress: sectionOf("shared-visitor-address"),
   // Both installs' proxies; each install has its own guide too (below).
   liveUpdates: sectionOf("live-updates"),

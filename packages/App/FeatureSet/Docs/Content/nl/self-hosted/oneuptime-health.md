@@ -667,6 +667,62 @@ Set these in your Helm values, then run `helm upgrade`:
 
 A probe you run yourself takes `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` and `PROBE_MONITORING_WORKERS`.
 
+### Probe clock
+
+A global probe's clock was more than 30 seconds off OneUptime's when it checked in, by the amount the finding names. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much. Past five minutes it is a finding to fix. Turn on time sync, with chrony or systemd-timesyncd, where the probe runs.
+
+:::tabs
+@tab Docker Compose
+OneUptime's probes `probe-1` and `probe-2` use the server's clock. Check it:
+
+```bash
+timedatectl status
+```
+
+`System clock synchronized: no`: turn on time sync, for example `sudo timedatectl set-ntp true`.
+@tab Kubernetes
+A probe's pods use their node's clock. Compare the probe's with the app's:
+
+```bash
+kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-app -- date -u
+```
+
+Turn on time sync on the node whose clock is off.
+:::
+
+### Probe internet access
+
+A global probe reached the internet and then lost it. When it starts, and every ten minutes, it asks well-known sites over HTTPS, through its own proxy settings, and since the time the finding names it has reached none of them. Until it reaches them again, it holds the results of its failed checks of public addresses, so their monitors keep their status instead of each opening an incident, and it still reports its checks of private addresses. A **Test Monitor** run is never held. Restore the probe's way out to the internet: its firewall rules, its proxy (`HTTP_PROXY`, `HTTPS_PROXY`), its DNS resolver and its NAT gateway. A probe that has not reached the sites since it started is taken to be air-gapped, and reports its failed checks as before. A probe you run yourself reports them all with `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
+
+The probe's log says when it lost its access, why, and when it reached the internet again:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=probe-1 | grep -i internet
+```
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-probe-one --tail=500 | grep -i internet
+```
+:::
+
+### Probe agreement
+
+A global probe failed most of its checks of monitors that other probes saw up in the last 10 minutes, so the way from this probe to those monitors is more likely at fault than the monitors. Only monitors that two or more probes check are counted. Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses. Its log says why each check failed:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=probe-1
+```
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-probe-one --tail=200
+```
+:::
+
 ## Address and certificates
 
 ### Shared visitor address

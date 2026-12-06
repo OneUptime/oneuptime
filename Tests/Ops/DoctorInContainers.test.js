@@ -52,6 +52,10 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
+const ROOT_PACKAGE = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8"),
+);
+
 const KEY = "a+b/c=d@e&f%g-ä-0123456789abcdef";
 const PASSWORD = "p4ss word with $ and 'quotes\" and \\ too";
 
@@ -1146,12 +1150,16 @@ describe("the disk each datastore's volume is on", () => {
     }
   });
 
-  test("the fix removes images no container uses, not only untagged ones, and never a volume", () => {
+  test("the fix removes the images of earlier releases no container uses, of this install alone, and never a volume (#12845)", () => {
     expect(FREE_DISK_FIX).toContain(
-      "docker image prune -a --filter until=168h",
+      "npm run cleanup removes the images of earlier OneUptime releases that no container uses",
     );
-    expect(FREE_DISK_FIX).toContain("docker system prune -a");
-    expect(FREE_DISK_FIX).not.toMatch(/prune[^.:]*--volumes/);
-    expect(FREE_DISK_FIX).toContain("never add --volumes");
+    expect(ROOT_PACKAGE.scripts.cleanup).toBe(
+      "node ./Scripts/Install/OldImages.js",
+    );
+    // Not the commands that act on every project on the server.
+    expect(FREE_DISK_FIX).not.toContain("prune");
+    expect(FREE_DISK_FIX).not.toContain("--volumes");
+    expect(FREE_DISK_FIX).toContain("Never remove a volume");
   });
 });

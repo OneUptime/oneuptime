@@ -277,10 +277,10 @@ describe("the script the app pod runs", () => {
 
   /*
    * A finding's guide (#12794), the docs section that says how to confirm
-   * and fix it: a fifth field, on oneuptime.com. A finding without one, or
-   * from an app older than its guides, keeps its four.
+   * and fix it: a field after its id (#12821), on oneuptime.com. A finding
+   * without one, or from an app older than its guides, ends at its id.
    */
-  test("a finding with a guide prints it as a fifth field", async () => {
+  test("a finding with a guide prints it after its id", async () => {
     const original = ANSWER.findings;
     ANSWER.findings = [
       {
@@ -309,8 +309,8 @@ describe("the script the app pod runs", () => {
       });
 
       expect(output.trim().split("\n").slice(0, 2)).toEqual([
-        "warn|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space.|https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
-        "fix|Valkey|Valkey does not answer.|Check that Valkey is running.",
+        "warn|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space.|clickhouse-disk|https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+        "fix|Valkey|Valkey does not answer.|Check that Valkey is running.|valkey",
       ]);
     } finally {
       ANSWER.findings = original;

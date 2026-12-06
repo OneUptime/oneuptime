@@ -210,7 +210,7 @@ jobs:
       - name: Publish only the shell scripts the docs give
         working-directory: ./HelmChart/Public
         run: |
-          allowed="diagnose.sh kubernetes-agent/troubleshoot.sh"
+          allowed="configure.sh diagnose.sh kubernetes-agent/troubleshoot.sh"
           unexpected=""
           while IFS= read -r -d '' file; do
             file="${file#./}"

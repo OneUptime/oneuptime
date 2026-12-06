@@ -472,6 +472,32 @@ export const PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS: number =
   });
 
 /*
+ * Whether the probe sends, with its check-ins, the warnings and errors it
+ * logged, when it could not reach OneUptime and where its requests stalled,
+ * and the settings it started with (#12964, Utils/ProbeRecentProblems), for
+ * its page to show its project's owners and admins. Set to "false" to keep
+ * them in the probe's own log: nothing of them is sent.
+ */
+export const PROBE_SEND_RECENT_LOGS: boolean = parseBooleanEnvVar(
+  "PROBE_SEND_RECENT_LOGS",
+  true,
+);
+
+/*
+ * Whether a probe that reached the internet and then lost it holds the
+ * results of failed checks of public addresses until it is back, as
+ * OneUptime Cloud's probes do (#12957, Utils/ProbeEgress), so their
+ * monitors keep their status instead of all reading down at once. Checks
+ * of private addresses are reported either way, and a probe that never
+ * reached the internet (air-gapped) reports every check. Set to "false" to
+ * report every failed check.
+ */
+export const PROBE_HOLD_RESULTS_WHEN_OFFLINE: boolean = parseBooleanEnvVar(
+  "PROBE_HOLD_RESULTS_WHEN_OFFLINE",
+  true,
+);
+
+/*
  * The host's addresses, for a probe without host networking (#10633): a
  * Kubernetes pod, or a container on a Docker bridge network, whose polls
  * leave the host source-NATed to the host's address. Listed beside the

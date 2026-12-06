@@ -39,7 +39,7 @@ Web 推播通知仍然使用 VAPID 金鑰與 Web Push 通訊協定。
 
 ## 自架設定
 
-使用官方行動應用程式和預設中繼時，伺服器不需要 Expo 憑證。若要透過 Expo 直接投遞，請以適合你應用程式之 Expo 專案的憑證設定 `EXPO_ACCESS_TOKEN`。Web Push 需要 `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY` 和 `VAPID_SUBJECT`。
+使用官方行動應用程式和預設中繼時，伺服器不需要 Expo 憑證。若要透過 Expo 直接投遞，請以適合你應用程式之 Expo 專案的憑證設定 `EXPO_ACCESS_TOKEN`。Web Push 需要 VAPID 金鑰組，OneUptime 會自行產生一組。
 
 | 變數 | Helm 值 | 預設值 | 作用 |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Web 推播通知仍然使用 VAPID 金鑰與 Web Push 通訊協定。
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | 空 | 用本伺服器的 `EXPO_ACCESS_TOKEN`，為其他 OneUptime 伺服器中繼行動推播。為空時，僅在 `BILLING_ENABLED` 為 `true` 時開啟。 |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | 空 | 瀏覽器訂閱時使用的金鑰組的公開部分。 |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | 空 | 私密部分，用於為每則 Web 推播簽署。 |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | 瀏覽器推播服務可以聯絡到你的聯絡位址。 |
+| `VAPID_SUBJECT` | `vapid.subject` | 空 | 瀏覽器推播服務可以聯絡到你的聯絡位址：一個 `https://` 位址，或 `mailto:` 加上一個電子郵件地址。空白表示 `https://` 加上你的 `HOST`。 |
 
-用 `npx web-push generate-vapid-keys` 產生一次 VAPID 金鑰組並妥善保存：以某個金鑰組訂閱的瀏覽器，會在金鑰組變更後收不到推播。
+只要兩個金鑰都是空的，OneUptime 就會自行產生金鑰組：`npm start` 會將一組寫入 `config.env`；在其他任何地方，例如 Kubernetes 上，OneUptime 會在第一次啟動時產生一組，並將它保存在自己的資料庫中，私密金鑰經過加密。若要使用你自己的金鑰組，請同時設定兩個金鑰。請妥善保存金鑰組：以某個金鑰組訂閱的瀏覽器，會在金鑰組變更後收不到推播。
 
 :::tabs
 @tab Docker Compose

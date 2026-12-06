@@ -36,6 +36,17 @@ import {
   ProbeReplicaIssueKind,
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
+import { ProbeDisagreement } from "../Probe/ProbeDisagreement";
+import ProbeEgressUtil, {
+  PROBE_EGRESS_LOST_NOT_HOLDING_WORDS,
+  PROBE_EGRESS_UNKNOWN_ERROR,
+  ProbeEgress,
+  ProbeEgressLoss,
+} from "../Probe/ProbeEgress";
+import ProbeClockSkewUtil, {
+  PROBE_CLOCK_SKEW_AHEAD_WORDS,
+  ProbeClockSkewVerdict,
+} from "../Probe/ProbeClockSkew";
 import ReceivingHistoryUtil, {
   NOT_RECEIVING_TIMES,
   NOT_RECEIVING_WORDS,
@@ -489,6 +500,21 @@ export enum InstallationHealthFindingId {
   ProbeIcmpUnavailable = "probe-icmp-unavailable",
   ProbePlaywrightUnavailable = "probe-playwright-unavailable",
   ProbeReplicaDegraded = "probe-replica-degraded",
+  /*
+   * A probe whose clock is more than 30 seconds off OneUptime's when it
+   * checked in (#12967, ProbeClockSkew): one finding a probe.
+   */
+  ProbeClockSkew = "probe-clock-skew",
+  /*
+   * A probe that reached the internet and lost it (#12957, ProbeEgress):
+   * one finding a probe.
+   */
+  ProbeEgressLost = "probe-egress-lost",
+  /*
+   * A probe that failed most of its checks of monitors another probe saw
+   * up in the last ten minutes (#12957, ProbeDisagreement): one a probe.
+   */
+  ProbeDisagreement = "probe-disagreement",
   SharedVisitorAddresses = "shared-visitor-addresses",
   /*
    * The Admin Dashboard opened at another address than HTTP_PROTOCOL://HOST
@@ -1018,6 +1044,9 @@ export const CLICKHOUSE_DISK_WARN_FREE_PERCENT: number = 20;
  * ClickHouse's disk's fix on a server that says how it was installed
  * (#12783): the Helm value that sizes its volume, or the Docker Compose
  * server's own disk. A server that cannot tell keeps the catalogue's fix.
+ * On Docker Compose the images of earlier releases, which each update used
+ * to leave behind, usually fill the same disk: removing them comes first
+ * (#12845).
  */
 export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
   kubernetes: string;
@@ -1027,7 +1056,7 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
     "Raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
   ),
   dockerCompose: translationKey(
-    "Grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+    "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
   ),
 };
 
@@ -1455,7 +1484,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ClickHouse's disk {{disk}} has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
     ),
     fix: translationKey(
-      "Give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+      "On Docker Compose, run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, or on Kubernetes, give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseDiskForecast]: {
@@ -1834,6 +1863,39 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "See which of its copies, and what each is short of, under Probe replicas on the Global Probes page of OneUptime Health.",
+    ),
+  },
+  // Its words say the probe's clock is behind; PROBE_CLOCK_SKEW_AHEAD_WORDS, ahead.
+  [InstallationHealthFindingId.ProbeClockSkew]: {
+    title: translationKey("Probe clock"),
+    guide: ONEUPTIME_HEALTH_GUIDES.probeClock,
+    words: translationKey(
+      "Probe {{probe}}'s clock is {{amount}} behind OneUptime's. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
+    ),
+    fix: translationKey("Turn on NTP (chrony, systemd-timesyncd) on its host."),
+  },
+  /*
+   * Its words say it holds the results of public addresses;
+   * PROBE_EGRESS_LOST_NOT_HOLDING_WORDS, that it does not.
+   */
+  [InstallationHealthFindingId.ProbeEgressLost]: {
+    title: translationKey("Probe internet access"),
+    guide: ONEUPTIME_HEALTH_GUIDES.probeInternetAccess,
+    words: translationKey(
+      "Probe {{probe}} lost its internet access at {{time}} ({{error}}). Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{monitors}} so far.",
+    ),
+    fix: translationKey(
+      "Restore the probe's way out to the internet: its firewall rules, proxy (HTTP_PROXY, HTTPS_PROXY), DNS resolver and NAT gateway. Its checks of private addresses are still judged.",
+    ),
+  },
+  [InstallationHealthFindingId.ProbeDisagreement]: {
+    title: translationKey("Probe agreement"),
+    guide: ONEUPTIME_HEALTH_GUIDES.probeAgreement,
+    words: translationKey(
+      "Probe {{probe}} failed {{percent}}% of its checks of {{monitors}} in the last 10 minutes while other probes saw the same monitors up.",
+    ),
+    fix: translationKey(
+      "Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses.",
     ),
   },
   /*
@@ -2408,6 +2470,12 @@ export const INSTALLATION_HEALTH_BEHIND_BY: Readonly<
 export const INSTALLATION_HEALTH_PROBES: InstallationHealthPluralWords = {
   one: translationKey("{{count}} probe"),
   other: translationKey("{{count}} probes"),
+};
+
+// How many monitors a probe holds, or fails while others pass (#12957).
+export const INSTALLATION_HEALTH_MONITORS: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} monitor"),
+  other: translationKey("{{count}} monitors"),
 };
 
 /*
@@ -4612,6 +4680,130 @@ export default class InstallationHealthUtil {
             fix: degraded.fix,
             values: { probe: probeName, ...degraded.values },
             plurals: degraded.plurals,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      /*
+       * Its clock against OneUptime's (#12967): the replica furthest off,
+       * worth a look past 30 seconds, something to fix past five minutes.
+       */
+      const clock: ProbeClockSkewVerdict | null = ProbeClockSkewUtil.getVerdict(
+        replicas.map(
+          (replica: ProbeReplicaDiagnostics): number | null | undefined => {
+            return replica.clockSkewMs;
+          },
+        ),
+      );
+
+      if (clock) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ProbeClockSkew];
+        const amount: ClockSkewAmount = ProbeClockSkewUtil.getAmount(
+          clock.skewMs,
+        );
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeClockSkew}-${probeEntry.probeId}`,
+            level: clock.isFix
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+            title: words.title,
+            words: clock.isProbeAhead
+              ? PROBE_CLOCK_SKEW_AHEAD_WORDS
+              : words.words,
+            fix: words.fix,
+            values: { probe: probeName },
+            plurals: {
+              amount: {
+                count: amount.count,
+                ...(amount.unit === "second"
+                  ? CLOCK_SKEW_SECONDS
+                  : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+              },
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      /*
+       * The internet access it had and lost (#12957, ProbeEgress): when,
+       * why, and the monitors of public addresses it holds meanwhile. Never
+       * a probe that did not reach the internet since it started.
+       */
+      const egressLoss: ProbeEgressLoss | null = ProbeEgressUtil.getLoss(
+        replicas.map(
+          (replica: ProbeReplicaDiagnostics): ProbeEgress | undefined => {
+            return replica.egress;
+          },
+        ),
+      );
+
+      if (egressLoss) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ProbeEgressLost
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeEgressLost}-${probeEntry.probeId}`,
+            level: InstallationHealthLevel.Fix,
+            title: words.title,
+            words: egressLoss.holdsResults
+              ? words.words
+              : PROBE_EGRESS_LOST_NOT_HOLDING_WORDS,
+            fix: words.fix,
+            values: {
+              probe: probeName,
+              error: egressLoss.error || PROBE_EGRESS_UNKNOWN_ERROR,
+            },
+            ...(egressLoss.holdsResults
+              ? {
+                  plurals: {
+                    monitors: {
+                      count: egressLoss.heldMonitorCount,
+                      ...INSTALLATION_HEALTH_MONITORS,
+                    },
+                  },
+                }
+              : {}),
+            times: { time: egressLoss.lostAt },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      // Most of its checks failed while other probes saw them up (#12957).
+      const disagreement: ProbeDisagreement | undefined =
+        probeEntry.disagreement;
+
+      if (disagreement) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ProbeDisagreement
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeDisagreement}-${probeEntry.probeId}`,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: words.fix,
+            values: {
+              probe: probeName,
+              percent: String(disagreement.failedPercent),
+            },
+            plurals: {
+              monitors: {
+                count: disagreement.monitorCount,
+                ...INSTALLATION_HEALTH_MONITORS,
+              },
+            },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
           }),
         );

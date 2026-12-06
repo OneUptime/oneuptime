@@ -2,6 +2,7 @@ import OneUptimeDate from "../../../Types/Date";
 import {
   getOnCallEscalationDueAt,
   getOnCallEscalationWaitInMinutes,
+  getOnCallEscalationWaitInMinutesUntil,
   getOnCallEscalationWaitStartedAt,
   isOnCallEscalationWaitOver,
   OnCallEscalationWaitRun,
@@ -329,6 +330,78 @@ describe("getOnCallEscalationDueAt: the first moment the wait is over", () => {
           after(dueAt, random(10 * MINUTE_IN_MS)),
         ),
       ).toBe(true);
+    }
+  });
+});
+
+/*
+ * The wait that keeps a run on its level until a moment set by another -
+ * the end of an undelivered level's own wait (#12945): whole minutes, as
+ * the worker counts them, and never before the moment.
+ */
+describe("getOnCallEscalationWaitInMinutesUntil", () => {
+  test("whole minutes to the moment, rounded up", () => {
+    expect(
+      getOnCallEscalationWaitInMinutesUntil({
+        startedAt: LEVEL_STARTED_AT,
+        until: after(LEVEL_STARTED_AT, 28 * MINUTE_IN_MS),
+      }),
+    ).toBe(28);
+    expect(
+      getOnCallEscalationWaitInMinutesUntil({
+        startedAt: LEVEL_STARTED_AT,
+        until: after(LEVEL_STARTED_AT, 27 * MINUTE_IN_MS + 1),
+      }),
+    ).toBe(28);
+  });
+
+  test("none, for a moment already here or past - or not a moment at all", () => {
+    expect(
+      getOnCallEscalationWaitInMinutesUntil({
+        startedAt: LEVEL_STARTED_AT,
+        until: LEVEL_STARTED_AT,
+      }),
+    ).toBe(0);
+    expect(
+      getOnCallEscalationWaitInMinutesUntil({
+        startedAt: LEVEL_STARTED_AT,
+        until: after(LEVEL_STARTED_AT, -5 * MINUTE_IN_MS),
+      }),
+    ).toBe(0);
+    expect(
+      getOnCallEscalationWaitInMinutesUntil({
+        startedAt: LEVEL_STARTED_AT,
+        until: new Date(NaN),
+      }),
+    ).toBe(0);
+  });
+
+  test("over a seeded sweep: the worker finds the wait over at the moment's first whole minute, never before the moment", () => {
+    const random: SeededRandom = seededRandom(12945);
+
+    for (let sample: number = 0; sample < 2000; sample++) {
+      const startedAt: Date = after(
+        LEVEL_STARTED_AT,
+        random(24 * 60 * 60) * 1000 + random(1000),
+      );
+      const until: Date = after(startedAt, random(120 * MINUTE_IN_MS));
+      const run: OnCallEscalationWaitRun = {
+        lastEscalationRuleExecutedAt: startedAt,
+        executeNextEscalationRuleInMinutes:
+          getOnCallEscalationWaitInMinutesUntil({
+            startedAt: startedAt,
+            until: until,
+          }),
+      };
+      const dueAt: Date = getOnCallEscalationDueAt(run)!;
+
+      expect(dueAt.getTime()).toBeGreaterThanOrEqual(until.getTime());
+      expect(dueAt.getTime() - until.getTime()).toBeLessThan(MINUTE_IN_MS);
+      expect(asTheWorkerDecided(run, dueAt)).toBe(true);
+
+      if (until.getTime() > startedAt.getTime()) {
+        expect(asTheWorkerDecided(run, after(until, -1))).toBe(false);
+      }
     }
   });
 });

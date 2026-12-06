@@ -97,6 +97,7 @@ describe("helm-chart-check publishes only the shell scripts the docs give", () =
     expect(STEP).toBeDefined();
     expect(STEP["working-directory"]).toBe("./HelmChart/Public");
     expect(allowedScripts()).toEqual([
+      "configure.sh",
       "diagnose.sh",
       "kubernetes-agent/troubleshoot.sh",
     ]);
@@ -113,7 +114,7 @@ describe("helm-chart-check publishes only the shell scripts the docs give", () =
     expect(result.stdout).not.toContain("::error");
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(
-      "HelmChart/Public publishes these shell scripts only: diagnose.sh kubernetes-agent/troubleshoot.sh",
+      "HelmChart/Public publishes these shell scripts only: configure.sh diagnose.sh kubernetes-agent/troubleshoot.sh",
     );
   });
 

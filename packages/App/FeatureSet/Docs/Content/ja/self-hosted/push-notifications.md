@@ -39,7 +39,7 @@ Web のプッシュ通知は引き続き VAPID キーと Web Push プロトコ�
 
 ## セルフホストの設定
 
-公式のモバイルアプリと既定のリレーを使う場合、サーバーに Expo の認証情報は不要です。Expo から直接配信するには、アプリの Expo プロジェクトに合った認証情報で `EXPO_ACCESS_TOKEN` を設定します。Web Push には `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT` が必要です。
+公式のモバイルアプリと既定のリレーを使う場合、サーバーに Expo の認証情報は不要です。Expo から直接配信するには、アプリの Expo プロジェクトに合った認証情報で `EXPO_ACCESS_TOKEN` を設定します。Web Push には VAPID のキーペアが必要で、OneUptime は自分でキーペアを作成します。
 
 | 変数 | Helm の値 | 既定値 | 役割 |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Web のプッシュ通知は引き続き VAPID キーと Web Push プロトコ�
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | 空 | このサーバーの `EXPO_ACCESS_TOKEN` で、ほかの OneUptime サーバーのモバイルのプッシュをリレーします。空の場合は、`BILLING_ENABLED` が `true` のときだけオンです。 |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | 空 | ブラウザーが購読に使うキーペアの公開側。 |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | 空 | すべての Web Push に署名する秘密側。 |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | ブラウザーのプッシュサービスがあなたに連絡できる連絡先アドレス。 |
+| `VAPID_SUBJECT` | `vapid.subject` | 空 | ブラウザーのプッシュサービスがあなたに連絡できる連絡先アドレス。`https://` のアドレス、または `mailto:` とメールアドレスです。空の場合は `https://` と `HOST` になります。 |
 
-VAPID のキーペアは `npx web-push generate-vapid-keys` で一度だけ生成し、保管してください。あるキーペアで購読したブラウザーは、キーペアが変わるとプッシュを受け取れなくなります。
+両方のキーが空の間は、OneUptime がキーペアを自分で作成します。`npm start` は `config.env` にキーペアを書き込み、Kubernetes などそれ以外の環境では、OneUptime が初回起動時にキーペアを作成して、秘密鍵を暗号化したうえでデータベースに保管します。独自のキーペアを使うには、両方のキーを設定してください。キーペアは保管してください。あるキーペアで購読したブラウザーは、キーペアが変わるとプッシュを受け取れなくなります。
 
 :::tabs
 @tab Docker Compose

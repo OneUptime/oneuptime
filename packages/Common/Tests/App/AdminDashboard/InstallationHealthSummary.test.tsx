@@ -151,6 +151,7 @@ import {
   CLOCK_SKEW_BEHIND_WORDS,
   CLOCK_SKEW_SECONDS,
 } from "../../../Types/InstallationHealth/ClockSkew";
+import { PROBE_CLOCK_SKEW_AHEAD_WORDS } from "../../../Types/Probe/ProbeClockSkew";
 import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
 import { ClickhouseInsertRefusalCode } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
@@ -1930,6 +1931,8 @@ const CARD_WORDS: Array<string> = [
   // Whether the clocks OneUptime compares agree (#12781).
   CLOCK_SKEW_BEHIND_WORDS,
   CLOCK_SKEW_SECONDS.other,
+  // A probe whose clock is ahead of OneUptime's (#12967).
+  PROBE_CLOCK_SKEW_AHEAD_WORDS,
   ...SERVER_SETUP_CHECKS.map((check: { title: string }): string => {
     return check.title;
   }),

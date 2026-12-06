@@ -588,6 +588,7 @@ describe("init", () => {
         "FollowIngressPort.js",
         "ReplacePlaceholderSecrets.js",
         "StartOutput.js",
+        "VapidKeys.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),

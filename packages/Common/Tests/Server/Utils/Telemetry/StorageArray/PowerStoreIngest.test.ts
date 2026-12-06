@@ -759,8 +759,8 @@ describe("what the shipped collector sent OneUptime", () => {
       expect(one.resource).toMatchObject({
         "storage.array.name": "ps-prod-01",
         "storage.system": StorageSystem.DellPowerStore,
-        // The agent's files' version in the recording (its README says why 0.165.3).
-        "oneuptime.agent.version": "0.165.3",
+        // The agent's files' version in the recording (its README says why 0.165.4).
+        "oneuptime.agent.version": "0.165.4",
       });
       expect(one.resource).not.toHaveProperty("service.name");
       expect(one.resource).not.toHaveProperty("service.instance.id");

@@ -2534,6 +2534,38 @@ const succeeded = (result) => {
 };
 
 /*
+ * What the server says of itself (#6826), asked at the ingress on this host:
+ * where ONEUPTIME_HTTP_PORT publishes it, under localhost, the name it
+ * serves OneUptime under whatever address it listens on (#10024), with
+ * config.env's key. A POST, as every request that presents the cluster key,
+ * and the key URI-encoded, as the app presents its own and compares what it
+ * is sent (ClusterKeyAuthorization.getClusterKey): a key with + / = @ & % or
+ * a letter beyond ASCII is accepted too, and Node's http can send it.
+ * Asked only once OneUptime answers there (ready, the answer to READY_PATH),
+ * and resolves null, asking nothing, while it does not or config.env holds
+ * no key of its own. given: run's options, for given.request. npm run
+ * finish-setup asks with it too (FinishSetup.js, #12847), so the key is
+ * presented in this one place on a Docker Compose host, which
+ * ClusterKeyGuard holds.
+ */
+const askTheServer = (given, settings, ready) => {
+  const request = given.request || defaultRequest;
+  const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
+  const ingressUrl = ingress ? ingress.url : "http://localhost";
+  const ingressHost = ingress ? ingress.host : "localhost";
+  const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
+
+  if (ready && ready.status === 200 && secret && !isPlaceholderValue(secret)) {
+    return request(`${ingressUrl}${DOCTOR_PATH}`, {
+      method: "POST",
+      headers: { Host: ingressHost, clusterkey: encodeURIComponent(secret) },
+    });
+  }
+
+  return Promise.resolve(null);
+};
+
+/*
  * Runs every check and prints what it found. Returns the exit code: 1 when
  * something is marked ✗, 0 otherwise (always 0 after `npm start`).
  * Options, every effect passed in: cwd, env, log, argv, runCommand
@@ -3082,9 +3114,8 @@ const run = async (options) => {
    */
   const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
   const ingressUrl = ingress ? ingress.url : "http://localhost";
-  const ingressHost = ingress ? ingress.host : "localhost";
   const ready = await request(`${ingressUrl}${READY_PATH}`, {
-    headers: { Host: ingressHost },
+    headers: { Host: ingress ? ingress.host : "localhost" },
   });
   add(ingressFindings(ingressUrl, ready));
 
@@ -3098,23 +3129,13 @@ const run = async (options) => {
     return entry.level === "stop";
   });
   const publicUrl = hostIsAnAddress ? publicUrlOf(settings) : null;
-  const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
   let addressProof = null;
   // Whether the Enterprise Edition's scheduled backups are on (#12897); undefined when not asked.
   let areScheduledBackupsOn;
+  // What the server says of itself, with config.env's key: null when it was not asked (askTheServer).
+  const answer = await askTheServer(given, settings, ready);
 
-  if (ready && ready.status === 200 && secret && !isPlaceholderValue(secret)) {
-    /*
-     * A POST, as every request that presents the cluster key, and the key
-     * URI-encoded, as the app presents its own and compares what it is sent
-     * (ClusterKeyAuthorization.getClusterKey): a key with + / = @ & % or a
-     * letter beyond ASCII is accepted too, and Node's http can send it.
-     */
-    const answer = await request(`${ingressUrl}${DOCTOR_PATH}`, {
-      method: "POST",
-      headers: { Host: ingressHost, clusterkey: encodeURIComponent(secret) },
-    });
-
+  if (answer !== null) {
     add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
 
     if (answer && answer.status === 200 && answer.json) {
@@ -3131,7 +3152,7 @@ const run = async (options) => {
      * which never leaves it; and each datastore's, asked inside theirs,
      * when the app cannot give it (DoctorInContainers.js, #12808). The
      * script in the container holds back a key the app refuses from every
-     * caller itself: config.env's key is for the request above alone
+     * caller itself: config.env's key is for askTheServer's request alone
      * (ClusterKeyGuard).
      */
     const inside =
@@ -3435,6 +3456,7 @@ module.exports = {
   optionValueOf,
   logsSectionOf,
   publicUrlOf,
+  answerOf,
   ingressFindings,
   serverFixOf,
   serverGuideOf,
@@ -3447,6 +3469,7 @@ module.exports = {
   summaryOf,
   linesOf,
   defaultRequest,
+  askTheServer,
   defaultCertificate,
   run,
 };

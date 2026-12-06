@@ -1,3 +1,4 @@
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { UncheckedRows, UncheckedSummary } from "./UncheckedChecks";
@@ -423,7 +424,7 @@ export const FindingRow: FunctionComponent<{
             })}
             {props.history.alsoSeenCount > 0 ? (
               <span data-testid="installation-health-finding-also-seen">
-                {" · "}
+                <InlineSeparator />
                 {translator.translatePlural(
                   FINDINGS_HISTORY_COPY.alsoSeen,
                   props.history.alsoSeenCount,
@@ -912,7 +913,7 @@ const InstallationHealthSummary: FunctionComponent<
                 )}
                 {fixCount > 0 && warnCount > 0 ? (
                   <span aria-hidden="true" className="text-gray-400">
-                    ·
+                    <InlineSeparator markOnly={true} />
                   </span>
                 ) : (
                   <></>

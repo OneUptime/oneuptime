@@ -1,6 +1,8 @@
 import PingMonitor from "./Monitors/MonitorTypes/PingMonitor";
 import PortMonitor from "./Monitors/MonitorTypes/PortMonitor";
 import WebsiteMonitor from "./Monitors/MonitorTypes/WebsiteMonitor";
+import ProbeEgress, { ReferenceSitesVerdict } from "./ProbeEgress";
+import { redactLogString } from "Common/Server/Utils/LogRedaction";
 import Hostname from "Common/Types/API/Hostname";
 import URL from "Common/Types/API/URL";
 import Port from "Common/Types/Port";
@@ -30,11 +32,24 @@ export const ONLINE_CHECK_POSITIVE_TTL_IN_MS: number = 15 * 1000;
 
 interface InProgressCheck {
   promise: Promise<boolean>;
+  // The same answer, with why no reference site was reached (ProbeEgress).
+  verdict: Promise<ReferenceSitesVerdict>;
   startedAt: number;
 }
 
 type OnlineCheckProtocol = "website" | "ping" | "port";
-type ReferenceProbe = (domain: string) => Promise<{ isOnline: boolean } | null>;
+
+interface ReferenceAnswer {
+  isOnline: boolean;
+  failureCause?: string | undefined;
+}
+
+type ReferenceProbe = (domain: string) => Promise<ReferenceAnswer | null>;
+
+const ONLINE_VERDICT: Readonly<ReferenceSitesVerdict> = Object.freeze({
+  isOnline: true,
+  error: null,
+});
 
 export default class OnlineCheck {
   /*
@@ -55,11 +70,18 @@ export default class OnlineCheck {
   }
 
   public static canProbeMonitorWebsiteMonitors(): Promise<boolean> {
-    return OnlineCheck.checkOnline("website", (domain: string) => {
-      return WebsiteMonitor.ping(URL.fromString(`https://${domain}`), {
-        isOnlineCheckRequest: true,
-      });
-    });
+    return OnlineCheck.checkOnline("website", OnlineCheck.askWebsite);
+  }
+
+  /*
+   * Whether this probe reaches the reference sites over HTTPS - through its
+   * proxy settings, as its website checks go - on any installation, and if
+   * not, why: what a self-hosted probe learns its internet access from
+   * (ProbeEgress, #12957). It shares the website checks' question, and
+   * their answer while it is fresh.
+   */
+  public static checkWebsiteReferences(): Promise<ReferenceSitesVerdict> {
+    return OnlineCheck.askReferences("website", OnlineCheck.askWebsite).verdict;
   }
 
   public static canProbeMonitorPingMonitors(): Promise<boolean> {
@@ -78,15 +100,36 @@ export default class OnlineCheck {
     });
   }
 
+  private static askWebsite(domain: string): Promise<ReferenceAnswer | null> {
+    return WebsiteMonitor.ping(URL.fromString(`https://${domain}`), {
+      isOnlineCheckRequest: true,
+    });
+  }
+
   private static checkOnline(
     protocol: OnlineCheckProtocol,
     probe: ReferenceProbe,
   ): Promise<boolean> {
     if (!IsBillingEnabled) {
-      // Self-hosted probes do not require public internet connectivity.
-      return Promise.resolve(true);
+      /*
+       * A self-hosted probe does not need the internet: one that never
+       * reached the reference sites (air-gapped) reports every failed check.
+       * One that reached them and lost them holds the failed checks of
+       * public addresses it runs on schedule, as below, asking over HTTPS
+       * whatever the check (ProbeEgress, #12957).
+       */
+      return ProbeEgress.canReportFailedCheck(
+        OnlineCheck.checkWebsiteReferences,
+      );
     }
 
+    return OnlineCheck.askReferences(protocol, probe).promise;
+  }
+
+  private static askReferences(
+    protocol: OnlineCheckProtocol,
+    probe: ReferenceProbe,
+  ): Pick<InProgressCheck, "promise" | "verdict"> {
     const now: number = Date.now();
     const cachedOnlineAt: number | undefined =
       OnlineCheck.lastOnlineAt.get(protocol);
@@ -96,7 +139,10 @@ export default class OnlineCheck {
         now >= cachedOnlineAt &&
         now - cachedOnlineAt < ONLINE_CHECK_POSITIVE_TTL_IN_MS
       ) {
-        return Promise.resolve(true);
+        return {
+          promise: Promise.resolve(true),
+          verdict: Promise.resolve(ONLINE_VERDICT),
+        };
       }
 
       OnlineCheck.lastOnlineAt.delete(protocol);
@@ -110,40 +156,66 @@ export default class OnlineCheck {
       now >= inProgress.startedAt &&
       now - inProgress.startedAt < ONLINE_CHECK_MAX_SHARING_AGE_IN_MS
     ) {
-      return inProgress.promise;
+      return inProgress;
     }
 
     /*
      * Defer execution until the shared promise is registered. Synchronous
      * errors also become rejections, and finally releases either outcome.
      */
-    const check: Promise<boolean> = Promise.resolve()
-      .then(async (): Promise<boolean> => {
+    const verdict: Promise<ReferenceSitesVerdict> = Promise.resolve()
+      .then(async (): Promise<ReferenceSitesVerdict> => {
+        let error: string | null = null;
+
         for (const domain of REFERENCE_DOMAINS) {
-          if ((await probe(domain))?.isOnline) {
-            if (OnlineCheck.checksInProgress.get(protocol)?.promise === check) {
+          const answer: ReferenceAnswer | null = await probe(domain);
+
+          if (answer?.isOnline) {
+            if (
+              OnlineCheck.checksInProgress.get(protocol)?.verdict === verdict
+            ) {
               OnlineCheck.lastOnlineAt.set(protocol, Date.now());
             }
-            return true;
+            return ONLINE_VERDICT;
           }
+
+          // What the last of them answered, without a secret it named.
+          error = redactLogString(
+            `${domain}: ${answer?.failureCause || "no answer"}`,
+          );
         }
 
-        if (OnlineCheck.checksInProgress.get(protocol)?.promise === check) {
+        if (OnlineCheck.checksInProgress.get(protocol)?.verdict === verdict) {
           OnlineCheck.lastOnlineAt.delete(protocol);
         }
-        return false;
+        return { isOnline: false, error: error };
       })
       .finally(() => {
         // An older operation can finish after its replacement has started.
-        if (OnlineCheck.checksInProgress.get(protocol)?.promise === check) {
+        if (OnlineCheck.checksInProgress.get(protocol)?.verdict === verdict) {
           OnlineCheck.checksInProgress.delete(protocol);
         }
       });
 
-    OnlineCheck.checksInProgress.set(protocol, {
-      promise: check,
+    const promise: Promise<boolean> = verdict.then(
+      (answer: ReferenceSitesVerdict): boolean => {
+        return answer.isOnline;
+      },
+    );
+
+    /*
+     * A caller waits on one of the two; the one it does not wait on must not
+     * become an unhandled rejection. The caller still sees its own.
+     */
+    promise.catch(() => {});
+
+    const check: InProgressCheck = {
+      promise: promise,
+      verdict: verdict,
       startedAt: now,
-    });
+    };
+
+    OnlineCheck.checksInProgress.set(protocol, check);
     return check;
   }
 }

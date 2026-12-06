@@ -42,6 +42,35 @@ global:
 host: localhost
 httpProtocol: http
 
+# How people reach OneUptime, and where TLS ends: two words that set up the
+# values which have to agree with them, unless you set those yourself.
+# configure.sh asks both, checks your cluster and writes a values.yaml:
+#   curl -fsSL https://helm-chart.oneuptime.com/configure.sh | bash
+#
+# exposure:
+#   loadBalancer  the gateway's own LoadBalancer Service
+#   ingress       your ingress controller: the chart's Ingress (ingress.*),
+#                 an internal gateway Service, and trustedProxyHops for
+#                 ingress.className, or for a controller that adds each
+#                 visitor's address, as most do, when the chart does not
+#                 know the class
+#   gateway       your Gateway: Gateway API routes (gatewayApi.*, which needs
+#                 gatewayApi.parentRefs), an internal gateway Service, and
+#                 trustedProxyHops for a Gateway
+#   nodePort      a port on every node: a NodePort gateway Service
+# tls:
+#   letsEncrypt   the gateway gets a certificate for host from Let's Encrypt
+#                 (ssl.provision): host is a domain name that reaches the
+#                 gateway on ports 80 and 443
+#   external      TLS ends in front of OneUptime: at your ingress controller,
+#                 Gateway, load balancer or CDN
+#   none          plain HTTP
+# tls decides httpProtocol and ssl.provision, and the chart refuses a value
+# of theirs set against it. Empty, each leaves the values below to decide.
+# See "Exposure and TLS" in docs/configuration.md.
+exposure: ""
+tls: ""
+
 # Set to argocd when Argo CD installs this chart. Argo CD renders the chart
 # with `helm template`, which cannot read the cluster, so a key the chart
 # generates into the manifests would be a new random one on every render: a
@@ -512,7 +541,8 @@ nginx:
     # install with ingress.enabled gets ClusterIP instead, so people come in
     # through your ingress controller alone; an upgrade that turns it on keeps
     # a LoadBalancer or NodePort Service as it is, since changing its type
-    # releases its address. Set a type here to choose it yourself.
+    # releases its address. Set a type here to choose it yourself;
+    # exposure (above) chooses LoadBalancer or NodePort too.
     type: ""
     # Whether visitors keep their own address on the way to the gateway, which
     # is the address OneUptime counts them by (sign-in limits, IP allowlists).
@@ -616,6 +646,9 @@ nginx:
 #     cluster. For any other class, set trustedProxyHops.
 #   - annotations: nginx gets a 50m body size and 300 s timeouts, alb
 #     target-type ip, and gce and gce-internal their class. Yours win.
+# exposure: ingress (above) turns it on too, and counts the one entry most
+# controllers add for a class the chart does not know, rather than ask for
+# trustedProxyHops.
 # See "Use your own ingress controller" in docs/configuration.md.
 ingress:
   enabled: false
@@ -662,6 +695,7 @@ ingress:
 #     X-Forwarded-For, as they do; 1 while the gateway's own Service still
 #     takes visitors from outside the cluster.
 # Your cluster needs Gateway API's CRDs (v1.1 or later for grpcRoute).
+# exposure: gateway (above) turns it on too.
 # See "Use Gateway API" in docs/configuration.md.
 gatewayApi:
   enabled: false
@@ -2319,12 +2353,18 @@ outboundConnections:
   # logs the reason.
   blockPrivateNetwork: false
 
-# VAPID Configuration for Web Push Notifications
-# Generate VAPID keys using: npx web-push generate-vapid-keys
+# VAPID Configuration for Web Push Notifications: the key pair browsers
+# subscribe to notifications with. With publicKey and privateKey both empty,
+# OneUptime makes a pair of its own on its first start and keeps it in
+# Postgres, the private key encrypted, across restarts and upgrades. To use a
+# pair of your own, set both. Keep the pair: a browser registered with one gets
+# no notification signed with another.
 vapid:
   publicKey:
   privateKey:
-  subject: mailto:support@oneuptime.com
+  # Where the browsers' push services can reach you: an https:// address, or
+  # mailto: and an email address. Empty means https:// and host.
+  subject: ""
   # Read the private key from a Secret you manage instead of privateKey, to
   # keep it out of these values (Helm stores them with every revision). Create
   # it in the release's namespace:
@@ -3021,6 +3061,11 @@ probes:
       httpsProxyUrl:
       # Comma-separated list of hosts that should bypass the proxy (optional)
       # Example: localhost,.internal.example.com,10.0.0.0/8
+      # An entry is a host name, a domain with a leading dot or "*." for every
+      # name under it, either with an optional :port, an address, an address
+      # range, or "*". A range matches a monitor whose URL holds an address in
+      # it, not a host name that resolves into it. The probe logs a warning at
+      # startup for each entry it cannot read.
       noProxy:
     # KEDA autoscaling configuration based on monitor queue metrics
     keda:

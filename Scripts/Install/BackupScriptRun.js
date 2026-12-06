@@ -195,7 +195,8 @@ const describeAnswer = (answer, outcome, ingressUrl) => {
 /*
  * Sends options.body as JSON, with options.method: { status, json } or
  * { error } (an error code). It never follows a redirect and waits
- * REQUEST_TIMEOUT_MS at most.
+ * options.timeout milliseconds at most, REQUEST_TIMEOUT_MS when it gives
+ * none. FinishSetup.js asks the app with it too.
  */
 const defaultRequest = (url, options) => {
   return new Promise((resolve) => {
@@ -225,7 +226,7 @@ const defaultRequest = (url, options) => {
         {
           method: options.method || "POST",
           headers: headers,
-          timeout: REQUEST_TIMEOUT_MS,
+          timeout: options.timeout || REQUEST_TIMEOUT_MS,
         },
         (response) => {
           let text = "";
@@ -321,6 +322,7 @@ module.exports = {
   OFFSITE_OUTCOMES,
   REFUSALS,
   backupOutcomeOf,
+  defaultRequest,
   describeAnswer,
   optionsOf,
   run,
