@@ -925,6 +925,23 @@ const SETTINGS = {
     path: "probes.one.allowPrivateNetworkMonitors",
     as: asBoolean,
   },
+  // Another ACME server, and HOST's name proved over DNS (#12984).
+  ACME_DIRECTORY_URL: { path: "ssl.acme.directoryUrl" },
+  ACME_EAB_KID: { path: "ssl.acme.externalAccountBinding.keyId" },
+  ACME_EAB_HMAC_KEY: { path: "ssl.acme.externalAccountBinding.hmacKey" },
+  ACME_DNS_PROVIDER: { path: "ssl.acme.dns01.provider" },
+  ACME_DNS_CLOUDFLARE_API_TOKEN: {
+    path: "ssl.acme.dns01.cloudflare.apiToken",
+  },
+  ACME_DNS_ROUTE53_ACCESS_KEY_ID: {
+    path: "ssl.acme.dns01.route53.accessKeyId",
+  },
+  ACME_DNS_ROUTE53_SECRET_ACCESS_KEY: {
+    path: "ssl.acme.dns01.route53.secretAccessKey",
+  },
+  ACME_DNS_ROUTE53_HOSTED_ZONE_ID: {
+    path: "ssl.acme.dns01.route53.hostedZoneId",
+  },
   // clamav is the ClamAV Docker Compose runs (COMPOSE_PROFILES=clamav): the
   // chart runs its own. Any other host is a clamd of your own.
   CLAMAV_HOST: { clamav: true },

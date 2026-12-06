@@ -193,6 +193,53 @@ ssl:
     existingConfigMap: ""
     existingSecret: ""
     key: ca.crt
+  # Certificates from another ACME server than Let's Encrypt, or with host's
+  # name proved over DNS (#12984), for provision above and
+  # letsEncrypt.enabled. See "Order certificates from another ACME server, or
+  # over DNS" in docs/configuration.md.
+  acme:
+    # The directory URL of the ACME server to order certificates from, host's
+    # and the custom domains': a certificate authority of your own (step-ca,
+    # HashiCorp Vault, Active Directory Certificate Services), which an
+    # install without internet access can reach, or one that asks for an
+    # external account binding (ZeroSSL, Sectigo). Empty: Let's Encrypt. Give
+    # your own authority's certificate in trustedCaBundle above, so that
+    # OneUptime trusts its HTTPS.
+    # Example: "https://ca.example.internal/acme/acme/directory"
+    directoryUrl: ""
+    # The external account binding that ACME server asks for, as it gives it.
+    externalAccountBinding:
+      keyId: ""
+      hmacKey: ""
+    # Host's name proved with a TXT record that OneUptime adds through your
+    # DNS provider's API, and removes again (DNS-01), so the internet need not
+    # reach the gateway on port 80: cloudflare or route53. Empty: on port 80.
+    # The custom domains are their owners' names, in zones OneUptime cannot
+    # write to: they are still checked on port 80.
+    dns01:
+      provider: ""
+      cloudflare:
+        # An API token with Zone > Zone > Read and Zone > DNS > Edit for
+        # host's zone.
+        apiToken: ""
+      route53:
+        # An IAM user's access key that may list hosted zones, change record
+        # sets and read changes. Empty: the pods' own AWS credentials, such as
+        # an IAM role for their service account (IRSA) or EKS Pod Identity.
+        accessKeyId: ""
+        secretAccessKey: ""
+        # Empty: the public hosted zone whose name host ends with.
+        hostedZoneId: ""
+    # A Secret of yours, in the release's namespace, that holds hmacKey,
+    # apiToken, accessKeyId and secretAccessKey instead of the values above,
+    # each under the key named here. A key the Secret does not hold is left
+    # unset.
+    existingSecret:
+      name: ""
+      hmacKeyKey: hmacKey
+      apiTokenKey: apiToken
+      accessKeyIdKey: accessKeyId
+      secretAccessKeyKey: secretAccessKey
 
 # The version of the chart this values.yaml comes with. Do not set it, and
 # leave it out of a values file you keep: the release pipeline stamps it with

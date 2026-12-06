@@ -3,8 +3,9 @@ The credentials set in the values (#12865): the integrations' (the GitHub
 App, Slack, Microsoft Teams, Zoom, Google Meet, the sign-in apps, Cloud
 Connect, the cloud marketplaces, Twilio, email, billing), the headers of
 OneUptime's own telemetry, and the server's keys and secrets for web push
-(VAPID), Let's Encrypt, CAPTCHA, Google Analytics, the marketing and inbound
-email webhooks, Expo, the queue dashboard and the e2e cron's test user.
+(VAPID), Let's Encrypt and another ACME server (ssl.acme), CAPTCHA, Google
+Analytics, the marketing and inbound email webhooks, Expo, the queue
+dashboard and the e2e cron's test user.
 
 Set inline, each was rendered as a plain `value:` in the spec of every pod
 that reads it, where whoever can read a Deployment, a Job or a CronJob could
@@ -102,6 +103,14 @@ and the valueFrom below in its env entry.
 
 {{- $letsEncrypt := $values.letsEncrypt | default dict -}}
 {{- $credentials = append $credentials (list "LETS_ENCRYPT_ACCOUNT_KEY" $letsEncrypt.accountKey true (include "oneuptime.integrations.named" $letsEncrypt.existingSecret)) -}}
+
+{{- /* ssl.acme (#12984): another ACME server's account binding, and the DNS provider's for host's DNS-01. */ -}}
+{{- $acme := ($values.ssl | default dict).acme | default dict -}}
+{{- $acmeDns := $acme.dns01 | default dict -}}
+{{- $own = include "oneuptime.integrations.named" $acme.existingSecret -}}
+{{- $credentials = append $credentials (list "ACME_EAB_HMAC_KEY" ($acme.externalAccountBinding | default dict).hmacKey true $own) -}}
+{{- $credentials = append $credentials (list "ACME_DNS_CLOUDFLARE_API_TOKEN" ($acmeDns.cloudflare | default dict).apiToken true $own) -}}
+{{- $credentials = append $credentials (list "ACME_DNS_ROUTE53_SECRET_ACCESS_KEY" ($acmeDns.route53 | default dict).secretAccessKey true $own) -}}
 
 {{- $captcha := $values.captcha | default dict -}}
 {{- $credentials = append $credentials (list "CAPTCHA_SECRET_KEY" $captcha.secretKey false (include "oneuptime.integrations.named" $captcha.existingSecret)) -}}

@@ -2125,9 +2125,13 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "schedule: IsDevelopment ? EVERY_FIFTEEN_MINUTE : EVERY_HOUR",
     );
     expect(job).toContain("runOnStartup: true");
-    // 30 days of 24 hours, on a server in any zone (8876c082b44, #8473).
+    /*
+     * 30 days of 24 hours, on a server in any zone (8876c082b44, #8473): the
+     * same share of the life of a certificate that lives less than 90 days
+     * (#12984).
+     */
     expect(job).toMatch(
-      /addRemoveDurationInDays\(\s*OneUptimeDate\.getCurrentDate\(\),\s*30,\s*\)/,
+      /OneUptimeDate\.getCurrentDate\(\)\.getTime\(\)\s*\+\s*CertificateLifetime\.leadTimeInMs\(\{\s*leadTimeInMs: 30 \* 24 \* 60 \* 60 \* 1000,/,
     );
     expect(job).toContain("if (!ProvisionSsl) {");
     expect(job).toContain("if (!Domain.isValidDomain(hostnameOnly)) {");

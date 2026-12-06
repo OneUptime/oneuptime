@@ -4,6 +4,7 @@ import {
   ServesOwnHostCertificate,
 } from "../../EnvironmentConfig";
 import HostAddressUtil from "../../../Utils/HostAddressUtil";
+import CertificateLifetime from "../Greenlock/CertificateLifetime";
 import Protocol from "../../../Types/API/Protocol";
 import {
   SERVED_CERTIFICATE_WARNING_DAYS,
@@ -314,11 +315,29 @@ export default class ServedCertificate {
       };
     }
 
-    if (hasExpiry && msLeft <= SERVED_CERTIFICATE_WARNING_DAYS * DAY_IN_MS) {
+    if (
+      hasExpiry &&
+      msLeft <= ServedCertificate.warningLeadInMs(validFrom, validTo)
+    ) {
       return { ...fact, state: ServedCertificateState.ExpiringSoon };
     }
 
     return fact;
+  }
+
+  /*
+   * How long before it expires a certificate is said to expire soon:
+   * SERVED_CERTIFICATE_WARNING_DAYS, or the same share of its life for one
+   * that lives less than 90 days. An ACME server of your own may issue
+   * HOST's for a day (step-ca's default, #12984): it would otherwise expire
+   * "soon" all its life.
+   */
+  public static warningLeadInMs(validFrom: Date, validTo: Date): number {
+    return CertificateLifetime.leadTimeInMs({
+      leadTimeInMs: SERVED_CERTIFICATE_WARNING_DAYS * DAY_IN_MS,
+      issuedAt: Number.isNaN(validFrom.getTime()) ? null : validFrom,
+      expiresAt: validTo,
+    });
   }
 
   // "oneuptime.example.com", or "oneuptime.example.com:8443" off 443.

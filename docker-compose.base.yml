@@ -476,6 +476,14 @@ x-common-runtime-variables: &common-runtime-variables
 # app's environment names, and npm start reads it to warn about a name in
 # config.env that reaches no part of OneUptime (Scripts/Install/ConfigSettings.js).
 x-settings-by-name: &settings-by-name
+  ACME_DIRECTORY_URL:
+  ACME_DNS_CLOUDFLARE_API_TOKEN:
+  ACME_DNS_PROVIDER:
+  ACME_DNS_ROUTE53_ACCESS_KEY_ID:
+  ACME_DNS_ROUTE53_HOSTED_ZONE_ID:
+  ACME_DNS_ROUTE53_SECRET_ACCESS_KEY:
+  ACME_EAB_HMAC_KEY:
+  ACME_EAB_KID:
   AIRTABLE_API_KEY:
   AIRTABLE_BASE_ID:
   ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN:

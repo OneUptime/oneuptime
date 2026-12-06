@@ -777,6 +777,8 @@ const OWN_VALUES = {
   GLOBAL_PROBE_1_SHM_SIZE: "768m",
   POSTGRES_SHM_SIZE: "2g",
   VALKEY_MAX_MEMORY: "700mb",
+  ACME_DIRECTORY_URL: "https://ca.example.com/acme/acme/directory",
+  ACME_DNS_PROVIDER: "cloudflare",
   CLAMAV_HOST: "clamd.example.com",
   OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: "https://otlp.example.com",
   OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY: "delta",

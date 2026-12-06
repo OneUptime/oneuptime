@@ -246,7 +246,10 @@ Before you settle on another port, check these:
   Gateway of yours: see [Use Gateway API](configuration.md#use-gateway-api).
 - **Let's Encrypt.** Let's Encrypt checks that you own a name by connecting to
   it on port 80, so `ssl.provision: true` and certificates for status pages
-  on custom domains work only while port 80 reaches the gateway. For HTTPS on
+  on custom domains work only while port 80 reaches the gateway. With
+  `ssl.acme.dns01`, `host`'s name is checked with a DNS record instead: see
+  [Order certificates from another ACME server, or over DNS](configuration.md#order-certificates-from-another-acme-server-or-over-dns).
+  For HTTPS on
   another port, end TLS at a load balancer or proxy in front of OneUptime (see
   [HTTPS](configuration.md#https) and
   [Trusted proxies](configuration.md#trusted-proxies)), set

@@ -559,8 +559,10 @@ const VALID_CERTIFICATE = {
 
 /*
  * Runs the doctor with stubs; { code, output, docker, network, certificates,
- * files, configMode }, certificates the "hostname:port" of each certificate
- * it asked for, files what the folder holds after it: { name: contents },
+ * trustedCas, files, configMode }, certificates the "hostname:port" of each
+ * certificate it asked for, trustedCas the certificate authorities of your
+ * own it checked each against (null for none, #12984), files what the
+ * folder holds after it: { name: contents },
  * configMode config.env's mode after it (#12881). ask(question,
  * { output, calls }) is given what was said and run before each question.
  */
@@ -585,6 +587,7 @@ const runDoctor = async (options) => {
   const docker = fakeDocker(given.docker);
   const network = fakeNetwork(given.network);
   const certificates = [];
+  const trustedCas = [];
   const lines = [];
 
   try {
@@ -616,8 +619,9 @@ const runDoctor = async (options) => {
         (() => {
           return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
         }),
-      certificate: (hostname, port) => {
+      certificate: (hostname, port, trustedCa) => {
         certificates.push(`${hostname}:${port}`);
+        trustedCas.push(trustedCa === undefined ? null : trustedCa);
 
         return Promise.resolve(
           given.certificate === undefined
@@ -654,6 +658,7 @@ const runDoctor = async (options) => {
       docker: docker,
       network: network,
       certificates: certificates,
+      trustedCas: trustedCas,
       cwd: directory,
       files: files,
       configMode: configMode,
@@ -3654,6 +3659,35 @@ describe("the certificate, when PROVISION_SSL is on", () => {
   });
 
   /*
+   * An ACME server of your own may issue HOST's certificate for a day
+   * (step-ca's default, #12984): it expires soon in the same share of its
+   * life as a 90-day one does in two weeks, not all its life.
+   */
+  test("a certificate that lives a day expires soon only in the last share of its life", () => {
+    const hoursFromNow = (hours) => {
+      return new Date(NOW.getTime() + hours * 60 * 60 * 1000).toUTCString();
+    };
+    const dayLong = (hoursLeft) => {
+      return certificateFindings(
+        "oneuptime.example.com",
+        Object.assign({}, VALID_CERTIFICATE, {
+          issuer: "Smallstep",
+          validFrom: hoursFromNow(hoursLeft - 24),
+          validTo: hoursFromNow(hoursLeft),
+        }),
+        NOW,
+        [],
+      )[0];
+    };
+
+    expect(dayLong(12).level).toBe("ok");
+    expect(dayLong(3).level).toBe("warn");
+    expect(dayLong(3).message).toContain(
+      "in 3 hours, and has not been renewed yet",
+    );
+  });
+
+  /*
    * PROVISION_SSL as the app (EnvironmentConfig's ProvisionSsl) and the
    * ingress (run.sh) read it: "true" alone. The doctor took yes, 1 and on
    * as well, asked HOST for a certificate neither of them serves, and
@@ -3684,8 +3718,70 @@ describe("the certificate, when PROVISION_SSL is on", () => {
       });
 
       expect(result.certificates).toEqual(["oneuptime.example.com:443"]);
+      // Against the public certificate authorities alone.
+      expect(result.trustedCas).toEqual([null]);
     },
   );
+
+  /*
+   * An ACME server of your own issues HOST's certificate (#12984): browsers
+   * on your devices trust it, and so does the doctor, through
+   * TRUSTED_CA_CERTIFICATES_FILE, which the app trusts the ACME server by.
+   */
+  test("checks HOST's certificate against TRUSTED_CA_CERTIFICATES_FILE's certificate authorities too", async () => {
+    const pem =
+      "-----BEGIN CERTIFICATE-----\nTUlJ\n-----END CERTIFICATE-----\n";
+    const result = await runDoctor({
+      config: healthyConfig([
+        "PROVISION_SSL=true",
+        "TRUSTED_CA_CERTIFICATES_FILE=./ca-certificates.pem",
+      ]),
+      files: { "ca-certificates.pem": pem },
+    });
+
+    expect(result.certificates).toEqual(["oneuptime.example.com:443"]);
+    expect(result.trustedCas).toEqual([pem]);
+  });
+
+  test("from an ACME server of your own, or over DNS: the fix says who checks HOST's name, and how (#12984)", () => {
+    const fixWith = (acme, sslLog) => {
+      return certificateFindings(
+        "oneuptime.example.com",
+        {
+          authorized: false,
+          authorizationError: "DEPTH_ZERO_SELF_SIGNED_CERT",
+          validTo: "Feb 10 10:00:00 2027 GMT",
+        },
+        NOW,
+        sslLog || [],
+        acme,
+      )[0].fix;
+    };
+    const ownServer = {
+      directoryUrl: "https://ca.example.internal/acme/acme/directory",
+    };
+
+    expect(fixWith(ownServer)).toBe(
+      "Check that HOST's DNS record points at this server and port 80 is open to the ACME server, so the ACME server can check the domain.",
+    );
+    expect(fixWith({ dnsProvider: "cloudflare" })).toBe(
+      "Check that the ACME_DNS_ settings in config.env may add TXT records to HOST's zone through Cloudflare, so Let's Encrypt can check the domain over DNS.",
+    );
+    expect(
+      fixWith(Object.assign({ dnsProvider: "route53" }, ownServer)),
+    ).toContain("so the ACME server can check the domain over DNS.");
+    expect(
+      fixWith(ownServer, [
+        "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com: The ACME server at ca.example.internal refused the order.",
+      ]),
+    ).toBe(
+      "Do what the app's last CoreSSL line above says: it gives the order's own reason, and the next step.",
+    );
+    // Neither set, or empty: Let's Encrypt, on port 80, as before.
+    expect(fixWith({ directoryUrl: "", dnsProvider: "" })).toBe(
+      "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.",
+    );
+  });
 });
 
 /*

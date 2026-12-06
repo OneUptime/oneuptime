@@ -4018,14 +4018,18 @@ const checkCertificate = async () => {
   const isDated = !Number.isNaN(validTo.getTime());
   const until = isDated ? validTo.toISOString().slice(0, 10) : "an unknown date";
   const daysLeft = isDated ? Math.floor((validTo.getTime() - Date.now()) / DAY) : null;
+  // A certificate that lives less than 90 days, as an ACME server of your own may issue for a day (#12984), expires soon in the same share of its life.
+  const lifetime = validTo.getTime() - new Date(certificate.valid_from).getTime();
+  const warnMs = WARN_DAYS * DAY * (lifetime > 0 && lifetime < 89 * DAY ? lifetime / (90 * DAY) : 1);
+  const isExpiringSoon = isDated && validTo.getTime() - Date.now() < warnMs;
   if (daysLeft !== null && daysLeft < 0) {
     say("fix", "HTTPS", "The certificate " + hostname + " presents expired on " + until + ", so browsers refuse it.", certificateFix, "certificate-expired");
   } else if (presented.isForAnotherName) {
     say("fix", "HTTPS", "The certificate " + hostname + " presents is not for it: it is for " + (names.length > 0 ? listOf(names) : "no host name") + ", from " + issuer + ", so browsers refuse it.", "Have a certificate issued for " + hostname + ": name it in the tls hosts of your Ingress, or set ssl.provision for host in your Helm values. " + certificateFix, "certificate-wrong-name");
   } else if (!presented.authorized) {
     say("fix", "HTTPS", "Browsers do not trust the certificate " + hostname + " presents: " + wordsOf(presented.reason) + " (from " + issuer + ").", "If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: " + certificateFix, "certificate-untrusted");
-  } else if (daysLeft !== null && daysLeft < WARN_DAYS) {
-    say("warn", "HTTPS", "The certificate for " + hostname + " expires on " + until + ", in " + daysLeft + " days, and has not been renewed yet.", certificateFix, "certificate-expiring");
+  } else if (isExpiringSoon) {
+    say("warn", "HTTPS", "The certificate for " + hostname + " expires on " + until + ", in " + (daysLeft >= 1 ? daysLeft + " days" : Math.floor((validTo.getTime() - Date.now()) / 3600000) + " hours") + ", and has not been renewed yet.", certificateFix, "certificate-expiring");
   } else {
     say("ok", "HTTPS", "The certificate for " + hostname + ", from " + issuer + ", covers " + listOf(names) + " and is valid until " + until + ".", "", "certificate-valid");
   }

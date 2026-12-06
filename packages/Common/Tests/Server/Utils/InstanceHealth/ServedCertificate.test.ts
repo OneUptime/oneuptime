@@ -136,6 +136,26 @@ describe("what the certificate people get means", () => {
   test("a trusted certificate for HOST with weeks to go is fine", () => {
     expect(classify(certificate()).state).toBe(ServedCertificateState.Ok);
   });
+
+  /*
+   * An ACME server of your own may issue HOST's for a day (step-ca's
+   * default, #12984): it expires soon in the same share of its life as a
+   * 90-day certificate does in two weeks, not all its life.
+   */
+  test("a certificate that lives a day expires soon only in the last share of its life", () => {
+    const hoursIn: (hours: number) => string = (hours: number): string => {
+      return new Date(NOW.getTime() + hours * 60 * 60 * 1000).toUTCString();
+    };
+
+    expect(
+      classify(certificate({ valid_from: hoursIn(-12), valid_to: hoursIn(12) }))
+        .state,
+    ).toBe(ServedCertificateState.Ok);
+    expect(
+      classify(certificate({ valid_from: hoursIn(-21), valid_to: hoursIn(3) }))
+        .state,
+    ).toBe(ServedCertificateState.ExpiringSoon);
+  });
 });
 
 describe("what is opened", () => {

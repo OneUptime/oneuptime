@@ -190,6 +190,35 @@ describe("CoreSSL:EnsurePrimaryHostCertificate", () => {
     expect(mockOrderCert).toHaveBeenCalledTimes(1);
   });
 
+  /*
+   * An ACME server of your own may issue HOST's for a day (step-ca's
+   * default, #12984): it is renewed with a third of its life left, not on
+   * every run.
+   */
+  test("a certificate that lives a day is renewed with a third of its life left, not every hour", async () => {
+    const inHours: (hours: number) => Date = (hours: number): Date => {
+      return new Date(Date.now() + hours * 60 * 60 * 1000);
+    };
+
+    mockFindOneBy.mockResolvedValue({
+      issuedAt: inHours(-12),
+      expiresAt: inHours(12),
+    } as never);
+
+    await JobDictionary.getJobFunction(JOB_NAME)();
+
+    expect(mockOrderCert).not.toHaveBeenCalled();
+
+    mockFindOneBy.mockResolvedValue({
+      issuedAt: inHours(-17),
+      expiresAt: inHours(7),
+    } as never);
+
+    await JobDictionary.getJobFunction(JOB_NAME)();
+
+    expect(mockOrderCert).toHaveBeenCalledTimes(1);
+  });
+
   test.each([
     [CertificateOrderOutcome.NotOrderedNow],
     [CertificateOrderOutcome.LimitReached],

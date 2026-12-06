@@ -686,6 +686,19 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | Whether API, Website, External Status Page, Custom JavaScript Code and Synthetic MONITORS may reach private network addresses (RFC-1918, CGNAT, IPv6... | true or false |  | `probes.one.allowPrivateNetworkMonitors` | npm start / helm upgrade |
 | `IP_WHITELIST` |  | text |  |  | npm start / helm upgrade |
 
+## Certificates from another ACME server, or over DNS
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `ACME_DIRECTORY_URL` | The directory of the ACME server OneUptime orders certificates from, HOST's and the custom domains': Let's Encrypt's when empty. | an address | `https://acme-v02.api.letsencrypt.org/directory` | `ssl.acme.directoryUrl` | npm start / helm upgrade |
+| `ACME_EAB_KID` | The key ID of the external account binding the ACME server asks for, as it gives it. | text |  | `ssl.acme.externalAccountBinding.keyId` | npm start / helm upgrade |
+| `ACME_EAB_HMAC_KEY` | The HMAC key of that external account binding, as the ACME server gives it. | a secret |  | `ssl.acme.externalAccountBinding.hmacKey` | npm start / helm upgrade |
+| `ACME_DNS_PROVIDER` | Proves HOST's name to the ACME server with a TXT record that OneUptime adds through this DNS provider's API (DNS-01), so port 80 can stay closed: cloudflare or route53. Empty: on port 80 (HTTP-01). | cloudflare or route53 |  | `ssl.acme.dns01.provider` | npm start / helm upgrade |
+| `ACME_DNS_CLOUDFLARE_API_TOKEN` | ACME_DNS_PROVIDER=cloudflare: a Cloudflare API token with Zone &gt; Zone &gt; Read and Zone &gt; DNS &gt; Edit for HOST's zone. | a secret |  | `ssl.acme.dns01.cloudflare.apiToken` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_ACCESS_KEY_ID` | ACME_DNS_PROVIDER=route53: the access key of an IAM user or role that may list hosted zones, change record sets and read changes (route53:ListHostedZonesByName, route53:ChangeResourceRecordSets, route53:GetChange). Empty: the server's own AWS credentials, such as its IAM role. | a secret |  | `ssl.acme.dns01.route53.accessKeyId` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_SECRET_ACCESS_KEY` | The secret of ACME_DNS_ROUTE53_ACCESS_KEY_ID. | a secret |  | `ssl.acme.dns01.route53.secretAccessKey` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_HOSTED_ZONE_ID` | The ID of the public hosted zone that holds HOST. Empty: the one whose name HOST ends with. | text |  | `ssl.acme.dns01.route53.hostedZoneId` | npm start / helm upgrade |
+
 ## Malware scanning of uploaded files
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
