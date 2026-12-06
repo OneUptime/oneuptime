@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-检查 CLI 凭据、服务器可达性、CLI 与服务器版本一致性、身份认证，以及在使用管理员密钥时检查 `/api/admin/health/doctor`。
+检查 CLI 凭据、服务器可达性、CLI 与服务器版本一致性、身份认证，以及在使用主 API 密钥时，服务器自身的检查发现了什么：即 Admin Dashboard 中 OneUptime 健康状况列出的发现，来自 `/api/admin/health/doctor`。
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+当服务器列出需要修复的发现（例如 PostgreSQL 没有响应）时，`server-health` 检查会失败，命令随后以代码 1 退出。当某个发现只值得关注，或服务器的某项检查无法运行时，它会发出警告；只有服务器没有发现任何问题时，它才会通过。每个发现都会连同其修复方法打印在该检查下方。使用其他任何 API 密钥时，会跳过此检查。
+
+使用 `--json` 时，`server-health` 检查带有一个 `findings` 列表，其中每一项都有服务器的稳定 `id`（例如 `postgres` 或 `setup-email`）、`level`（`fix` 或 `warn`）、`title`、`sentence`、`fix` 和 `link`（修复它的 Admin Dashboard 页面或指南），还有一个 `unchecked` 列表，列出无法运行的检查，每一项都有 `check`、`title` 和 `sentence`。
 
 ### `oneuptime logs`
 
