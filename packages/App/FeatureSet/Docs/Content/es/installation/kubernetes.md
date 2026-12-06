@@ -89,25 +89,25 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-The schedule above backs PostgreSQL up every day at 03:00. CloudNativePG does not delete old volume snapshots, so delete the ones you no longer need yourself. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+La programación de arriba hace una copia de PostgreSQL cada día a las 03:00. CloudNativePG no elimina las instantáneas de volumen antiguas, así que elimina tú mismo las que ya no necesites. [Recuperación ante desastres](/docs/installation/disaster-recovery) dice cuánto puede perder cada forma y cómo ensayar una restauración.
 
-### Tell OneUptime about your backups
+### Informar a OneUptime de tus copias de seguridad
 
-OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+OneUptime no puede ver tus instantáneas salvo que se lo digan. Haz que tu herramienta de copias de seguridad ejecute este comando cada vez que termine una copia, con `failed` en lugar de `succeeded` para una que falló:
 
 ```bash
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
 ```
 
-The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+El comando se ejecuta en el pod de la aplicación de OneUptime, que tiene la clave del clúster, y le dice a OneUptime que una copia acaba de terminar. Ejecútalo desde cualquier lugar donde `kubectl` llegue a tu clúster.
 
-The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+El comando también puede decir el tamaño de la copia, con `--size-bytes`, y cuándo terminó, con `--finished-at`, como `--finished-at 2026-12-04T03:00:00Z`. Sin `--finished-at`, OneUptime toma la hora a la que se ejecuta el comando.
 
-The Backups item on the Admin Dashboard's **Server Setup** page then shows when the last backup finished. It says so when the last one failed, and it shows your backups as out of date when none has finished for 7 days.
+El elemento Copias de seguridad de la página **Configuración del servidor** del Admin Dashboard muestra entonces cuándo terminó la última copia. Lo indica cuando la última falló, y muestra tus copias como desactualizadas cuando ninguna ha terminado en 7 días.
 
-With CloudNativePG's backups on, the chart tells OneUptime about them for you: every hour, a small CronJob reports how the newest one went. To turn that off, set `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false`.
+Con las copias de seguridad de CloudNativePG activadas, el chart informa de ellas a OneUptime por ti: cada hora, un pequeño CronJob informa de cómo fue la más reciente. Para desactivarlo, define `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false`.
 
-With Velero, add a post-backup hook to your Schedule. Velero runs it in the OneUptime app pod, which has the cluster key, after it backs up that pod. It tells OneUptime that a backup ran, though not whether every part of it worked:
+Con Velero, añade un hook posterior a la copia a tu Schedule. Velero lo ejecuta en el pod de la aplicación de OneUptime, que tiene la clave del clúster, después de hacer la copia de ese pod. Le dice a OneUptime que se hizo una copia, aunque no si funcionaron todas sus partes:
 
 ```yaml title="velero-schedule.yaml"
 apiVersion: velero.io/v1
@@ -136,14 +136,14 @@ spec:
                 onError: Continue
 ```
 
-With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+Con cualquier otra herramienta, termina con el comando el script que ejecuta tus copias de seguridad, para que una copia fallida también lo diga:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
 ```
 
-If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
+Si tus copias de seguridad no pueden ejecutar el comando, haz clic en **Este servidor tiene copias de seguridad** en el elemento Copias de seguridad, y OneUptime te toma la palabra.
 
 ## Guardar tus claves
 

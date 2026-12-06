@@ -99,9 +99,9 @@ En un servidor nuevo con Ubuntu, Debian o una distribución basada en RHEL, un s
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-It also asks for the admin account's email and password and for your mail server, each of which Enter skips. Once OneUptime is up, it runs `npm run finish-setup`. That checks the admin account, HTTPS, email, with a test email to the admin, the probe and backups, and waits a few minutes for what comes on its own, such as the certificate from Let's Encrypt. It ends with one summary that says what to do for each that is not done. Run `npm run finish-setup` in the `oneuptime` folder to check again.
+También te pide el correo y la contraseña de la cuenta de administrador y tu servidor de correo, y Enter se salta cada pregunta. Cuando OneUptime está en marcha, ejecuta `npm run finish-setup`. Eso comprueba la cuenta de administrador, HTTPS, el correo, con un correo de prueba al administrador, la sonda y las copias de seguridad, y espera unos minutos a lo que llega por sí solo, como el certificado de Let's Encrypt. Termina con un resumen que dice qué hacer con cada cosa que no está hecha. Ejecuta `npm run finish-setup` en la carpeta `oneuptime` para volver a comprobarlo.
 
-To install without questions, as from cloud-init, give the answers as environment variables. The comments at the top of the installer list them all. This command sets up HTTPS with Let's Encrypt, the admin account and email, and turns sign-up off:
+Para instalar sin preguntas, como desde cloud-init, da las respuestas como variables de entorno. Los comentarios del principio del instalador las enumeran todas. Este comando configura HTTPS con Let's Encrypt, la cuenta de administrador y el correo, y desactiva el registro:
 
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | \
@@ -513,17 +513,17 @@ systemctl list-timers oneuptime-backup.timer
 
 En un crontab, `crontab -l` la muestra. Para hacer la copia a otra hora, define `BACKUP_AT` en `config.env` (como `BACKUP_AT=01:30`) y ejecuta `npm start`. Para desactivar la programación, define `BACKUP_SCHEDULE=off` y ejecuta `npm start`. `npm run doctor` avisa cuando la programación falta o está desactualizada, y `npm run doctor -- --fix` la vuelve a poner. `npm start` no programa nada mientras estén activadas las copias de seguridad programadas de la Enterprise Edition, o mientras una tarea de cron propia ejecute `npm run backup`. `backup.sh` y `restore.sh` se ejecutan desde su propia carpeta, así que `bash /opt/oneuptime/backup.sh` funciona desde cualquier carpeta.
 
-### Check that a backup restores
+### Comprueba que una copia de seguridad se restaura
 
-A backup that was written is not yet a backup that restores. To check one, run:
+Una copia de seguridad que se escribió todavía no es una copia que se restaure. Para comprobar una, ejecuta:
 
 ```bash
 npm run backup -- --verify
 ```
 
-After the backup, it restores the dump into a scratch PostgreSQL in Docker, with `pg_restore --exit-on-error`, counts its projects, and removes the scratch PostgreSQL. Nothing OneUptime uses changes. When the dump does not restore, the run says why and ends with an error, and the dump is kept. Set `BACKUP_VERIFY=weekly` in `config.env`, and the nightly backup checks its dump once a week, and every night after a check that did not pass.
+Después de la copia, restaura el volcado en un PostgreSQL temporal en Docker, con `pg_restore --exit-on-error`, cuenta sus proyectos y elimina el PostgreSQL temporal. No cambia nada de lo que usa OneUptime. Cuando el volcado no se restaura, la ejecución dice por qué y termina con un error, y el volcado se conserva. Define `BACKUP_VERIFY=weekly` en `config.env` y la copia nocturna comprobará su volcado una vez a la semana, y cada noche después de una comprobación que no salió bien.
 
-The check needs free disk space where Docker keeps its data, for a second copy of the database. When there is not enough, or Docker cannot start the scratch PostgreSQL, the check does not run: the run says why and ends with an error, and the backup is kept. Each check tells OneUptime how it went, so Server Setup shows when a backup last restored and how long the restore took. With `BACKUP_VERIFY=weekly` and no check passed in 30 days, Server Setup says the backups are not proven restorable.
+La comprobación necesita espacio libre en el disco donde Docker guarda sus datos, para una segunda copia de la base de datos. Cuando no hay suficiente, o Docker no puede iniciar el PostgreSQL temporal, la comprobación no se ejecuta: la ejecución dice por qué y termina con un error, y la copia se conserva. Cada comprobación le dice a OneUptime cómo fue, así que Configuración del servidor muestra cuándo se restauró una copia por última vez y cuánto tardó la restauración. Con `BACKUP_VERIFY=weekly` y ninguna comprobación correcta en 30 días, Configuración del servidor dice que no está demostrado que las copias se puedan restaurar.
 
 ### Copia las copias de seguridad fuera del servidor
 
@@ -580,7 +580,7 @@ ClickHouse guarda tu telemetría en el volumen de Docker `oneuptime_clickhouse`.
 - **Instancias pequeñas**: pasa `--with-clickhouse` (`npm run backup -- --with-clickhouse`, o define `BACKUP_CLICKHOUSE=true` en `config.env`) para exportar cada tabla de ClickHouse a `Backups/clickhouse-<date>T<time>Z-v<version>/`.
 - **Grandes volúmenes de telemetría (`BACKUP DATABASE` nativo)**: define `CLICKHOUSE_BACKUP_DESTINATION` en `config.env` con el lugar donde ClickHouse escribe la copia, y ejecuta `npm run backup -- --clickhouse-native-backup` (o define `CLICKHOUSE_NATIVE_BACKUP=true`). `File('clickhouse-{BACKUP}/')` la guarda en el volumen `oneuptime_clickhouse`, sin nada que configurar; `S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` la mantiene fuera del servidor. ClickHouse la escribe comprimida, sin pasar filas por el script.
 
-`--with-clickhouse` guarda una sola vez cada tabla que contiene filas, no las tablas y vistas que hay sobre ellas, que OneUptime vuelve a crear por sí mismo. Escribe las filas sin comprimir, y rechaza la ejecución cuando la carpeta no tiene espacio para ellas. Ninguna de las dos formas guarda las bóvedas de direcciones y de usuarios de Security Events, que recuerdan quién era una dirección o un usuario solo durante 30 días.
+`--with-clickhouse` guarda una sola vez cada tabla que contiene filas, no las tablas y vistas que hay sobre ellas, que OneUptime vuelve a crear por sí mismo. Escribe las filas sin comprimir, y rechaza la ejecución cuando la carpeta no tiene espacio para ellas. Ninguna de las dos formas guarda las bóvedas de direcciones y de usuarios de Eventos de seguridad, que recuerdan quién era una dirección o un usuario solo durante 30 días.
 
 En el destino de una copia nativa, `{BACKUP}` se convierte en el nombre del volcado, así que cada copia tiene su propio lugar: ClickHouse no sobrescribe ninguna copia, por lo que un destino con `{DAY}` falla un mes después, cuando la copia de ese día ya está allí. Una copia `File(...)` necesita espacio en el disco de ClickHouse, y una ejecución se rechaza cuando hay demasiado poco; se elimina junto con su volcado. Una en S3 se queda hasta que las reglas de ciclo de vida del propio bucket la eliminan. Las claves nunca aparecen en una línea de comandos ni en lo que imprime la copia.
 
@@ -743,7 +743,7 @@ Con la superposición, `npm start` dimensiona el límite de memoria de cada serv
 
 También puedes ajustar los límites de los almacenes de datos directamente en `config.env` mediante `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, y la memoria de Valkey: con esta superposición es `SCALE_VALKEY_MAX_MEMORY` (`4gb` si está vacío), no `VALKEY_MAX_MEMORY`.
 
-With the `pgbouncer` profile, PostgreSQL sees only the connections PgBouncer's pool opens: at most `PGBOUNCER_DEFAULT_POOL_SIZE` (200 by default), capped by `PGBOUNCER_MAX_DB_CONNECTIONS`. Once they are all in use, statements wait in PgBouncer and, after `PGBOUNCER_QUERY_WAIT_TIMEOUT` (30 seconds), are refused. **Health > Capacity** reads PgBouncer's pool: once a statement has waited a second in it, or statements wait at two reads a second apart, **PostgreSQL connections** is near its limit and the master admins get an email. A pool that is full with nothing waiting is healthy. Raise `PGBOUNCER_DEFAULT_POOL_SIZE` in `config.env`, within `PGBOUNCER_MAX_DB_CONNECTIONS` (450 by default) and `POSTGRES_MAX_CONNECTIONS` (500 by default), raising those too when it needs more, and run `npm start`. Or give PostgreSQL more CPU, so each statement holds its connection for less time.
+Con el perfil `pgbouncer`, PostgreSQL solo ve las conexiones que abre el pool de PgBouncer: como mucho `PGBOUNCER_DEFAULT_POOL_SIZE` (200 de forma predeterminada), con el tope de `PGBOUNCER_MAX_DB_CONNECTIONS`. Cuando están todas en uso, las sentencias esperan en PgBouncer y, pasado `PGBOUNCER_QUERY_WAIT_TIMEOUT` (30 segundos), se rechazan. **Salud > Capacidad** lee el pool de PgBouncer: en cuanto una sentencia ha esperado en él un segundo, o hay sentencias esperando en dos lecturas separadas por un segundo, **Conexiones de PostgreSQL** está cerca de su límite y los administradores maestros reciben un correo. Un pool lleno sin nada esperando está en buen estado. Aumenta `PGBOUNCER_DEFAULT_POOL_SIZE` en `config.env`, dentro de `PGBOUNCER_MAX_DB_CONNECTIONS` (450 de forma predeterminada) y `POSTGRES_MAX_CONNECTIONS` (500 de forma predeterminada), aumentando también esos cuando haga falta, y ejecuta `npm start`. O da más CPU a PostgreSQL, para que cada sentencia retenga su conexión menos tiempo.
 
 Para mantener activados la superposición y sus perfiles a través de `npm start` y `npm run update`, defínelos en `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, y `COMPOSE_PROFILES` con los perfiles que ejecutas, como `worker,pgbouncer`. `config.example.env` lista todos los ajustes que lee la superposición.
 
@@ -843,7 +843,7 @@ Al reiniciarse, Docker da a la aplicación un minuto para detenerse. La aplicaci
 
 Las migraciones de base de datos de la nueva versión se ejecutan al arrancar la aplicación, antes de que responda. La mayoría tarda segundos. Una que crea un índice en una tabla grande, o que espera un bloqueo, puede tardar muchos minutos. Docker da a la aplicación 20 minutos para estar lista, e inicia `ingress`, `probe-1` y `global-runner` en cuanto lo está. Mientras tanto, `npm run doctor` nombra la migración que se está ejecutando, con las últimas líneas de la aplicación, y el `/status/ready` de la aplicación responde `503` con su nombre y desde cuándo. Deja que termine: reiniciar la aplicación revierte la migración, y el siguiente arranque la vuelve a ejecutar. Si las migraciones tardan más de 20 minutos, `npm run update` se detiene con `dependency failed to start`, y el doctor dice cuál sigue ejecutándose. Cuando termine, ejecuta `npm start` para iniciar el resto.
 
-Before it pulls, `npm run update` checks that the disk where Docker keeps its images has room for the new ones: about as much as the OneUptime images that run now take, and 2 GB for the databases besides. With less, it stops before it changes anything and says how much to free; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` updates anyway. Once the new release is up, it removes the images of earlier releases that no container uses, so they do not fill the disk update after update. It removes only OneUptime's images and the ones this installation ran, never an image a container uses, and never a volume. To keep them, run `npm run update -- --keep-old-images` or set `ONEUPTIME_KEEP_OLD_IMAGES=true` in `config.env`. `npm run cleanup` removes them whenever you run it.
+Antes de descargar, `npm run update` comprueba que el disco donde Docker guarda sus imágenes tiene sitio para las nuevas: aproximadamente lo que ocupan las imágenes de OneUptime que se ejecutan ahora, y además 2 GB para las bases de datos. Con menos, se detiene antes de cambiar nada y dice cuánto liberar; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` actualiza de todos modos. Cuando la nueva versión está en marcha, elimina las imágenes de versiones anteriores que ningún contenedor usa, para que no llenen el disco actualización tras actualización. Solo elimina las imágenes de OneUptime y las que ejecutó esta instalación, nunca una imagen que use un contenedor, y nunca un volumen. Para conservarlas, ejecuta `npm run update -- --keep-old-images` o define `ONEUPTIME_KEEP_OLD_IMAGES=true` en `config.env`. `npm run cleanup` las elimina siempre que lo ejecutes.
 
 Pasar a una versión mayor nueva (de la 13 a la 14, por ejemplo) puede requerir más: lee [Actualizar a una nueva versión de OneUptime](/docs/installation/upgrading) antes de empezar.
 
@@ -928,7 +928,7 @@ Cuando un arranque falla, porque Docker Compose no pudo iniciar un contenedor o 
 
 Cuando OneUptime no está listo, el doctor pregunta a la aplicación qué ve de sí misma desde dentro de su contenedor, para que la respuesta no dependa del ingress. Cuando la aplicación no está en marcha, comprueba cada base de datos desde su propio contenedor: si PostgreSQL acepta el `DATABASE_PASSWORD` de `config.env` y, si no, por qué; si Valkey responde y cuánto está de lleno; y si ClickHouse responde.
 
-Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.
+El espacio libre se comprueba en el disco donde Docker guarda sus imágenes y, desde dentro del contenedor de cada base de datos, en el disco en el que está su volumen, así que también se comprueban un volumen en otro disco y la máquina virtual de Docker Desktop. Cuando un disco está casi lleno, la solución es `npm run cleanup`, que elimina las imágenes de versiones anteriores de OneUptime que ningún contenedor usa, y nunca un volumen.
 
 Un servicio que ahora está en marcha puede haberse detenido y vuelto a iniciar durante la noche. Cuando un contenedor se reinició en las últimas 24 horas, el doctor dice cuántas veces, cuándo se inició por última vez y cómo terminó su última ejecución, con las líneas que imprimió en el minuto anterior. Cuando se detuvo por quedarse sin memoria, nombra el ajuste de `config.env` que dimensiona su memoria. Un servicio que usa más del 90% del límite de memoria de su contenedor también merece un vistazo, antes de que lo detengan.
 
@@ -1118,56 +1118,56 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 El Admin Dashboard muestra la sonda en **Ajustes > Compartido con todos los proyectos > Sondas globales**. Llega a OneUptime en `GLOBAL_PROBE_1_ONEUPTIME_URL`, que de forma predeterminada es `http://localhost` (puerto 80). `npm start` la mueve al puerto del ingress mientras apunte a `localhost`. Si la definiste con otra dirección, o iniciaste OneUptime con la Docker CLI, defínela con el nuevo puerto del ingress, por ejemplo `http://localhost:8080`, y reinicia OneUptime.
 :::
 
-:::details OneUptime Health says PostgreSQL queries wait for a lock
-**OneUptime Health** counts the queries that have waited more than 30 seconds for a lock, and names the session holding it: its process ID, application, user, address and state, such as `pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`. Five such waits are something to fix, and one that has waited more than 5 minutes is worth a look. A wait for one of OneUptime's own advisory locks never counts: a replica waits for one while another runs the migrations, and writes held to a project's limits take turns on purpose.
+:::details Estado de OneUptime dice que hay consultas de PostgreSQL esperando un bloqueo
+**Estado de OneUptime** cuenta las consultas que llevan más de 30 segundos esperando un bloqueo y nombra la sesión que lo retiene: su ID de proceso, aplicación, usuario, dirección y estado, como `pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`. Cinco esperas así son algo que arreglar, y una que lleva más de 5 minutos esperando merece un vistazo. Nunca cuenta la espera de uno de los bloqueos consultivos propios de OneUptime: una réplica espera uno mientras otra ejecuta las migraciones, y las escrituras sujetas a los límites de un proyecto se turnan a propósito.
 
-The usual cause is a session left in a transaction, such as a `psql` left open after `BEGIN`. End it with the process ID the finding names. Its open transaction is rolled back:
+La causa habitual es una sesión que se quedó en una transacción, como un `psql` que se dejó abierto después de `BEGIN`. Termínala con el ID de proceso que indica el hallazgo. Su transacción abierta se revierte:
 
 ```bash
 echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
 ```
 
-Never end a session that runs a migration: the finding says when the session holding the lock runs one of OneUptime's, and the queries carry on once it is done.
+Nunca termines una sesión que ejecuta una migración: el hallazgo dice cuándo la sesión que retiene el bloqueo ejecuta una de las de OneUptime, y las consultas siguen en cuanto ha terminado.
 :::
 
-:::details OneUptime Health says a PostgreSQL transaction has been open for hours
-OneUptime's own sessions cannot hold a transaction open for long. Another client of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a reporting tool, a prepared transaction nobody committed, or a replication slot whose standby or consumer fell behind. Vacuum cannot remove a row such a transaction may still see, so tables and their indexes grow and queries slow down.
+:::details Estado de OneUptime dice que una transacción de PostgreSQL lleva horas abierta
+Las sesiones propias de OneUptime no pueden mantener una transacción abierta mucho tiempo. Otro cliente de su base de datos sí: un `psql` que se dejó abierto después de `BEGIN`, un `pg_dump` largo, una herramienta de informes, una transacción preparada que nadie confirmó o un slot de replicación cuyo standby o consumidor se quedó atrás. El vacuum no puede eliminar una fila que esa transacción todavía podría ver, así que las tablas y sus índices crecen y las consultas se ralentizan.
 
-**OneUptime Health** names what has held a transaction open for more than an hour: the session, with its process ID, application, user, address and state; the prepared transaction, with its gid; or the replication slot. Past 6 hours, or once it holds vacuum back by more than 100 million transaction IDs, it is something to fix. A backup or a restore, such as `npm run backup`'s `pg_dump`, is said to be one: let it finish unless it is stuck. Never end a session that runs a OneUptime migration.
+**Estado de OneUptime** nombra lo que ha mantenido una transacción abierta más de una hora: la sesión, con su ID de proceso, aplicación, usuario, dirección y estado; la transacción preparada, con su gid; o el slot de replicación. Pasadas 6 horas, o en cuanto retrasa el vacuum en más de 100 millones de ID de transacción, es algo que arreglar. De una copia de seguridad o una restauración, como el `pg_dump` de `npm run backup`, se dice que lo es: deja que termine salvo que esté atascada. Nunca termines una sesión que ejecuta una migración de OneUptime.
 
-End a session with the process ID the finding names. Its open transaction is rolled back:
+Termina una sesión con el ID de proceso que indica el hallazgo. Su transacción abierta se revierte:
 
 ```bash
 echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
 ```
 
-OneUptime Health also names a table with more than a million dead rows, over a fifth of its live rows, that vacuum has not cleaned for a day. Once nothing holds vacuum back, vacuum the table the finding names:
+Estado de OneUptime también nombra una tabla con más de un millón de filas muertas, más de una quinta parte de sus filas vivas, que el vacuum no ha limpiado en un día. Cuando nada retrase ya el vacuum, pásale el vacuum a la tabla que indica el hallazgo:
 
 ```bash
 echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
 ```
 
-If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+Si vuelve a ocurrir, comprueba que el autovacuum está activado, para PostgreSQL y para esa tabla.
 :::
 
-:::details OneUptime Health says PostgreSQL, ClickHouse or Valkey does not answer
-**OneUptime Health** says why, with the first line of the error: the connection was refused, the host name does not resolve, TLS failed, authentication failed, the database does not exist, the datastore has all the clients it allows, it is still starting, or it cannot write to its disk. The fix names the settings in `config.env` to change, such as `DATABASE_PASSWORD` for a wrong PostgreSQL password, then `npm start`. A password or a connection string in the error is never shown.
+:::details Estado de OneUptime dice que PostgreSQL, ClickHouse o Valkey no responde
+**Estado de OneUptime** dice por qué, con la primera línea del error: se rechazó la conexión, el nombre de host no se resuelve, falló TLS, falló la autenticación, la base de datos no existe, el almacén de datos tiene todos los clientes que permite, todavía se está iniciando o no puede escribir en su disco. La solución nombra los ajustes de `config.env` que hay que cambiar, como `DATABASE_PASSWORD` para una contraseña de PostgreSQL incorrecta, y después `npm start`. Nunca se muestra una contraseña ni una cadena de conexión que aparezca en el error.
 
-PostgreSQL can answer while OneUptime's queries fail: every connection of OneUptime's own pool is held, by slow or blocked queries, so each query waits for one and fails. OneUptime Health then opens one connection of its own, outside the pool, and says the pool is full while PostgreSQL answers. Its PostgreSQL lock waits and long transactions name the sessions in the way: end those first. A pool that was full as the check began and as it ended, with queries waiting, is worth a look even while its queries still get through.
+PostgreSQL puede responder mientras las consultas de OneUptime fallan: todas las conexiones del propio pool de OneUptime están ocupadas por consultas lentas o bloqueadas, así que cada consulta espera una y falla. Estado de OneUptime abre entonces una conexión propia, fuera del pool, y dice que el pool está lleno mientras PostgreSQL responde. Sus esperas de bloqueo y transacciones largas de PostgreSQL nombran las sesiones que estorban: termina esas primero. Un pool que estaba lleno al empezar y al terminar la comprobación, con consultas esperando, merece un vistazo aunque sus consultas sigan pasando.
 
-Each container's pool holds `DATABASE_MAX_OPEN_CONNECTIONS` connections, 50 by default. If OneUptime needs more, raise it in `config.env` within PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`, 500 by default), with room for every container's pool, then run `npm start`.
+El pool de cada contenedor tiene `DATABASE_MAX_OPEN_CONNECTIONS` conexiones, 50 de forma predeterminada. Si OneUptime necesita más, auméntalo en `config.env` dentro del `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, 500 de forma predeterminada), con sitio para el pool de cada contenedor, y ejecuta `npm start`.
 :::
 
-:::details PostgreSQL's disk is filling up
-The bundled PostgreSQL keeps its data in the `postgres` volume, on the server's own disk, which the ClickHouse disk check already watches. When PostgreSQL has a disk of its own, set `POSTGRES_VOLUME_SIZE_BYTES` in `config.env` to its size (`500G`, `500Gi`, or bytes) and run `npm start`: **OneUptime Health** then says how full it is, counting every database and the WAL, worth a look from 80% used and something to fix from 90%, and **Health > Capacity** emails the master admins too. Set it again when you grow the disk.
+:::details El disco de PostgreSQL se está llenando
+El PostgreSQL incluido guarda sus datos en el volumen `postgres`, en el propio disco del servidor, que ya vigila la comprobación del disco de ClickHouse. Cuando PostgreSQL tiene un disco propio, define `POSTGRES_VOLUME_SIZE_BYTES` en `config.env` con su tamaño (`500G`, `500Gi` o bytes) y ejecuta `npm start`: **Estado de OneUptime** dice entonces cuánto está de lleno, contando todas las bases de datos y el WAL, merece un vistazo a partir del 80 % usado y es algo que arreglar a partir del 90 %, y **Salud > Capacidad** también envía un correo a los administradores maestros. Vuelve a definirlo cuando amplíes el disco.
 
-A replication slot that nothing uses - a standby that was removed, a backup or change-data-capture tool that stopped - keeps every WAL segment since it was last used. OneUptime Health names one that keeps more than 1 GB, with the command that drops it. Drop it only when nothing needs it any more:
+Un slot de replicación que nada usa - un standby que se retiró, una herramienta de copias de seguridad o de captura de cambios que se detuvo - conserva cada segmento de WAL desde la última vez que se usó. Estado de OneUptime nombra uno que conserva más de 1 GB, con el comando que lo elimina. Elimínalo solo cuando ya nada lo necesite:
 
 ```bash
 echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
 ```
 
-When PostgreSQL refuses a write because its disk is full, OneUptime Health says so for 10 minutes after the last one, whether or not the size is set, and, once PostgreSQL no longer answers, says that its disk stopped it.
+Cuando PostgreSQL rechaza una escritura porque su disco está lleno, Estado de OneUptime lo dice durante los 10 minutos siguientes a la última, se haya definido o no el tamaño, y, cuando PostgreSQL deja de responder, dice que lo detuvo su disco.
 :::
 
 :::details Necesitas las líneas DEBUG de un servicio

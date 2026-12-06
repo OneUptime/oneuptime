@@ -82,7 +82,7 @@ Hasta que una copia de seguridad se ha restaurado, no sabes si se puede restaura
 
 ### Ensayar en Docker Compose
 
-`npm run restore` restores into a database of another name while OneUptime keeps running on its own. Run it without `--with-clickhouse`, which would replace ClickHouse's tables. Between rehearsals, `npm run backup -- --verify`, or `BACKUP_VERIFY=weekly` in `config.env`, restores the dump into a scratch PostgreSQL and says whether it restores: see [Check that a backup restores](/docs/installation/docker-compose#check-that-a-backup-restores).
+`npm run restore` restaura en una base de datos de otro nombre mientras OneUptime sigue funcionando con la suya. Ejecútalo sin `--with-clickhouse`, que sustituiría las tablas de ClickHouse. Entre ensayos, `npm run backup -- --verify`, o `BACKUP_VERIFY=weekly` en `config.env`, restaura el volcado en un PostgreSQL temporal y dice si se restaura: consulta [Comprueba que una copia de seguridad se restaura](/docs/installation/docker-compose#comprueba-que-una-copia-de-seguridad-se-restaura).
 
 :::steps
 #### Apuntar la restauración a una base de datos provisional
@@ -122,7 +122,7 @@ Una vez al año, ensaya la pérdida del servidor entero: en otro servidor, sigue
 
 ### Ensayar las copias de seguridad de la Edición Enterprise
 
-Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. A restored database also brings the backup settings of the install that made it, so the steps below keep the staging install away from your production backups. Between rehearsals, the weekly [restore drill](/docs/installation/backups#restore-drills) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
+Ensaya en una instalación de staging, nunca en producción: una restauración sustituye los datos de la instalación en la que se ejecuta. Una base de datos restaurada también trae los ajustes de copia de seguridad de la instalación que la hizo, así que los pasos de abajo mantienen la instalación de staging lejos de tus copias de producción. Entre ensayos, el [simulacro de restauración](/docs/installation/backups#simulacros-de-restauración) semanal restaura la copia más reciente en bases de datos temporales junto a las activas, y Configuración del servidor muestra cuándo salió bien uno por última vez.
 
 :::steps
 #### Hacer una copia con la programación desactivada
