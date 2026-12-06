@@ -69114,7 +69114,7 @@
   "Rotation Key Check": "Sjekk av rotasjonsnøkkel",
   "{{workspace}} has refused OneUptime's posts since {{time}}, so the messages your notification rules post there don't arrive.": "{{workspace}} har avvist innleggene fra OneUptime siden {{time}}, så meldingene varslingsreglene dine poster der, kommer ikke frem.",
   "{{workspace}} refuses OneUptime's posts, so the messages your notification rules post there don't arrive. Connect {{workspace}} again: your notification rules are kept, and post again once it is connected.": "{{workspace}} avviser innleggene fra OneUptime, så meldingene varslingsreglene dine poster der, kommer ikke frem. Koble til {{workspace}} på nytt: Varslingsreglene dine beholdes og poster igjen så snart det er tilkoblet.",
-  "{{workspace}} refuses this rule's posts to its channel. Unarchive the channel, add the OneUptime app to it again, or pick another channel: the next post that goes out clears this.": "{{workspace}} avviser denne regelens innlegg i kanalen. Hent kanalen ut av arkivet, legg til OneUptime-appen i den igjen, eller velg en annen kanal: Det neste innlegget som går ut, fjerner dette.",
+  "{{workspace}} refuses this rule's posts to its channel. Unarchive the channel, add the OneUptime app to it again, or pick another channel: the next post that goes out clears this.": "{{workspace}} avviser denne regelens innlegg i kanalen. Fjern kanalen fra arkivet, legg til OneUptime-appen i den igjen, eller velg en annen kanal: Det neste innlegget som går ut, fjerner dette.",
   "Actor User ID": "Aktørens bruker-ID",
   "Check Count": "Antall sjekker",
   "Clear Check Count": "Antall sjekker uten funnet",
