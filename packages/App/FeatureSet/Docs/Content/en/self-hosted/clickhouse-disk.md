@@ -22,7 +22,7 @@ The fullest disk counts: on a cluster, that is the fullest disk of any shard or 
 | 80%, the notification threshold | **OneUptime Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
 | Forecast to fill within 14 days | The same as at the threshold. The email says when the disk fills. |
 | Forecast to fill within 3 days | Every master admin gets the second email, marked critical. |
-| 90% | Every master admin gets a second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
 | Under 85% after an outage notification | An outage notification says the disk has room again. |
 
