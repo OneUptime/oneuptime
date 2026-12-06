@@ -140,7 +140,7 @@ Pour n'alerter que lorsque la latence reste élevée, activez **Évaluer ce crit
 :::details L'hôte fonctionne, mais le moniteur le dit hors ligne
 L'hôte, ou un pare-feu devant lui, ne répond pas aux requêtes d'écho ICMP de la sonde. Beaucoup de serveurs et de réseaux cloud ignorent le ping par défaut. Autorisez les requêtes d'écho ICMP depuis les sondes, ou surveillez plutôt un service sur l'hôte avec un [moniteur de port](/docs/monitor/port-monitor). **Chemin réseau au moment de l'échec**, sur la vérification échouée, montre jusqu'où la route est allée.
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+Si le résultat de la vérification affiche **Vérifié avec**, la sonde n'a pas pu envoyer de pings et a vérifié le port TCP `80` à la place : un hôte qui répond aux pings mais n'a rien sur le port `80`, comme un routeur, apparaît donc hors ligne. Exécutez le moniteur sur une sonde qui peut envoyer des pings.
 :::
 
 :::details La vérification échoue avec « This probe could not resolve » pour l'hôte
@@ -150,7 +150,7 @@ Le serveur DNS de la sonde ne connaît pas le nom d'hôte. Vérifiez le nom, ou 
 :::details La perte de paquets et la gigue sont vides
 La sonde qui a exécuté la vérification ne peut pas envoyer de pings, donc elle a vérifié à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings.
 :::
 
 ## Étapes suivantes

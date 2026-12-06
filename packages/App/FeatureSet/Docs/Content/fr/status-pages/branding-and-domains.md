@@ -220,7 +220,7 @@ Dans **Domaine** (texte indicatif `status.example.com`), saisissez l'adresse com
 
 #### Garder le certificat gratuit, ou téléverser le vôtre
 
-**Plus de champs** est replié, et son en-tête indique le certificat qu'utilisera le domaine : « Nous émettons un certificat SSL gratuit pour ce domaine et le renouvelons automatiquement. » Ne l'ouvrez que pour utiliser votre propre certificat : activez **Téléverser un certificat personnalisé**, puis collez le **Certificat** et la **Clé privée du certificat** au format PEM. Les deux deviennent alors obligatoires. La clé est stockée chiffrée et n'est plus jamais affichée. Un certificat et une clé qui ne vont pas ensemble sont refusés, avec la raison sous le champ en cause.
+**Plus de champs** est replié, et son en-tête indique le certificat qu'utilisera le domaine : « Nous émettons un certificat SSL gratuit pour ce domaine et le renouvelons automatiquement. » Ne l'ouvrez que pour utiliser votre propre certificat : activez **Téléverser un certificat personnalisé**, puis collez le **Certificat** et la **Clé privée du certificat** au format PEM. Les deux deviennent alors obligatoires. La clé est stockée chiffrée et n'est plus jamais affichée. Un certificat et une clé qui ne vont pas ensemble sont refusés, avec la raison sous le champ en cause. Il en va de même d'un certificat expiré ou pas encore valide, et d'un certificat dont les noms ne couvrent pas le domaine : un certificat wildcard couvre les noms situés un niveau sous le sien.
 
 #### Continuer
 
@@ -273,7 +273,9 @@ Si une commande échoue, la colonne Statut l'indique, avec la raison sur la lign
 
 Si vous avez téléversé votre propre certificat sous **Plus de champs**, OneUptime sert celui-ci à la place, dans les 15 minutes qui suivent l'enregistrement. Téléversez son remplaçant avant son expiration en modifiant le domaine.
 
-Une installation auto-hébergée sans clé de compte Let's Encrypt, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` dans le chart Helm), n'émet pas de certificats gratuits. Là, un domaine est en ligne dès que son enregistrement CNAME est vérifié, et sa colonne Statut le dit : servez son HTTPS depuis votre propre proxy ou répartiteur de charge, ou téléversez un certificat sous **Plus de champs**.
+Quand un domaine est sur le point de ne plus s'ouvrir en HTTPS pour une cause que seul votre projet peut corriger, les Propriétaires du projet reçoivent un e-mail qui nomme le domaine, la cause, la date à laquelle il cesse de fonctionner et sa page **Domaines personnalisés**, et la Santé de la configuration du projet l'indique en haut. Il s'agit d'un certificat gratuit dont le renouvellement échoue depuis un jour alors qu'il lui reste moins de trois semaines, d'un enregistrement CNAME qui ne pointe plus vers OneUptime alors que le certificat est encore servi, ou d'un certificat que vous avez téléversé et qui expire dans les 30 jours, puis de nouveau dans les 7 jours. Chacun n'est signalé qu'une fois, dans un e-mail par jour au plus. Une cause côté serveur, comme le port 80 fermé pour tous les domaines, est signalée aux administrateurs du serveur à la place. Un serveur auto-hébergé n'envoie aucun de ces e-mails avec `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` dans le chart Helm).
+
+Une installation auto-hébergée émet des certificats gratuits quand elle dispose d'une clé de compte Let's Encrypt. Avec `PROVISION_SSL=true` (`ssl.provision` dans le chart Helm), OneUptime en crée une et la conserve. Derrière votre propre proxy, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` dans le chart Helm) fait de même : les domaines personnalisés doivent alors atteindre le serveur lui-même sur les ports 80 et 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` dans le chart Helm) définit à la place une clé à vous. Sans aucun de ces réglages, elle n'émet pas de certificats gratuits. Là, un domaine est en ligne dès que son enregistrement CNAME est vérifié, et sa colonne Statut le dit : servez son HTTPS depuis votre propre proxy ou répartiteur de charge, ou téléversez un certificat sous **Plus de champs**.
 
 ### Réémettre un certificat
 
@@ -290,7 +292,7 @@ Le même bouton, avec la même limite de 24 heures, existe sur les domaines pers
 
 ### Lire la colonne Statut du domaine
 
-La colonne **Statut** indique où en est chaque domaine sur le chemin de HTTPS, dans l'un de huit états. Quand une commande a échoué, la raison figure sur la ligne en dessous.
+La colonne **Statut** indique où en est chaque domaine sur le chemin de HTTPS, dans l'un de dix états. Quand une commande a échoué, la raison figure sur la ligne en dessous.
 
 | Ce qu'indique la colonne Statut | Ce que cela signifie |
 | --------------------------- | ------------- |
@@ -301,8 +303,8 @@ La colonne **Statut** indique où en est chaque domaine sur le chemin de HTTPS, 
 | Certificat émis, renouvelé automatiquement. | Terminé. Le domaine sert son certificat en HTTPS, et OneUptime le renouvelle. |
 | Certificat émis, mais son renouvellement a échoué. Nous continuons d'essayer. | Le domaine sert toujours un certificat valide, mais son dernier renouvellement a échoué, pour la raison indiquée sur la ligne en dessous. OneUptime réessaie bien avant l'expiration du certificat. |
 | Utilise votre certificat téléversé. | L'enregistrement est vérifié, et le domaine est servi avec le certificat que vous avez téléversé. |
-| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
-| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
+| Le certificat téléversé expire bientôt. Téléversez-en un renouvelé. | Le certificat que vous avez téléversé expire dans les 30 jours, à la date indiquée sur la ligne en dessous. Modifiez le domaine et collez son certificat renouvelé avant cette date. La Santé de la configuration du projet l'indique aussi. |
+| Le certificat téléversé a expiré. Téléversez-en un renouvelé. | Le certificat que vous avez téléversé a expiré à la date indiquée sur la ligne en dessous : les navigateurs refusent donc le domaine. Modifiez le domaine et collez son certificat renouvelé. |
 | Vérifié. Utilise le HTTPS de votre propre proxy. | Sur une installation auto-hébergée sans clé de compte Let's Encrypt, l'enregistrement est vérifié et le domaine est en ligne. Son HTTPS revient à votre propre proxy, sauf si vous téléversez un certificat. |
 
 :::details Un domaine reste sur « En attente du DNS » longtemps après l'ajout de l'enregistrement
@@ -310,7 +312,7 @@ Ouvrez **Configuration DNS** et cliquez sur **Vérifier maintenant** : sous l'en
 :::
 
 :::details La colonne Statut indique qu'aucun certificat gratuit n'a pu être émis
-Cherchez sur votre domaine un enregistrement CAA qui omet `letsencrypt.org` et, sur une installation auto-hébergée, vérifiez que votre serveur répond sur le port 80. Corrigez la cause, puis cliquez sur **Vérifier maintenant** dans **Configuration DNS** pour commander de nouveau.
+La colonne Statut donne la raison de Let's Encrypt lui-même et ce qu'il faut faire : souvent un enregistrement CAA sur votre domaine qui omet `letsencrypt.org` ou, sur une installation auto-hébergée, un serveur qui ne répond pas sur le port 80. Corrigez la cause, puis cliquez sur **Vérifier maintenant** dans **Configuration DNS** pour commander de nouveau.
 :::
 
 ### Qui peut vérifier et réémettre
