@@ -193,6 +193,13 @@ import {
   ServedCertificateFact,
   ServedCertificateState,
 } from "./ServedCertificate";
+import TrustedCaCertificatesHealthUtil, {
+  INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
+  InstallationHealthTrustedCaCertificates,
+  TrustedCaCertificateNotice,
+  TrustedCaCertificateNoticeKind,
+} from "./TrustedCaCertificatesHealth";
 import WorkspaceAppHealthUtil, {
   WORKSPACE_APP_PROBLEM_WORDS,
   WORKSPACE_APPS_TITLE,
@@ -631,6 +638,14 @@ export enum InstallationHealthFindingId {
   NetworkTlsFailed = "network-tls-failed",
   NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
+  /*
+   * The certificate authorities of your own OneUptime trusts (#12974,
+   * TrustedCaCertificatesHealth): the file NODE_EXTRA_CA_CERTS names cannot
+   * be read or holds no certificate, or one of them expires soon or has. A
+   * certificate's own carries `-<its fingerprint>`.
+   */
+  TrustedCaCertificatesUnreadable = "trusted-ca-certificates-unreadable",
+  TrustedCaCertificateExpiry = "trusted-ca-certificate-expiry",
   // PostgreSQL reached over TLS without checking its certificate (#12856).
   DatabaseTlsUnverified = "database-tls-unverified",
   ShippedEncryptionSecret = "shipped-encryption-secret",
@@ -2177,11 +2192,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Docker Compose behind a proxy of your own: make the proxy the only way in to OneUptime first (with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only), then set TRUSTED_PROXY_HOPS=2 in config.env. Docker Compose without one: turn IPv6 on for OneUptime's network. Kubernetes: set nginx.service.externalTrafficPolicy: Local in your Helm values, or, behind your own ingress controller, externalTrafficPolicy: Local on the controller's own Service.",
     ),
     fixOn: {
+      /*
+       * A load balancer that ends the connection itself (DigitalOcean's,
+       * Hetzner's, an AWS Classic Load Balancer) is every visitor whatever
+       * the hops say; the PROXY protocol hands the ingress each one (#12980).
+       */
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in config.env, one more for each further proxy such as a CDN, and run npm start. Without a proxy of your own, turn IPv6 on for OneUptime's network instead.",
+        "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in config.env, one more for each further proxy such as a CDN, and run npm start. Without a proxy of your own, turn IPv6 on for OneUptime's network instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set INGRESS_PROXY_PROTOCOL=true and INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in config.env and run npm start.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
-        "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead.",
+        "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set nginx.proxyProtocol.enabled and nginx.proxyProtocol.trustedAddresses and run helm upgrade.",
       ),
     },
   },
@@ -2291,8 +2311,17 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "OneUptime reached {{host}}, but does not trust the certificate it was shown, issued by {{issuer}}: something on this network, such as a proxy, may be intercepting TLS.",
     ),
     fix: translationKey(
-      "If this network inspects TLS, have OneUptime trust its certificate authority with NODE_EXTRA_CA_CERTS; otherwise check that {{host}} is the right address.",
+      "If this network inspects TLS, have OneUptime trust its certificate authority: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes. Otherwise check that {{host}} is the right address.",
     ),
+    // The one setting each install trusts a certificate authority with (#12974).
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "If this network inspects TLS, name its certificate authority's PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env and run npm start. Otherwise check that {{host}} is the right address.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "If this network inspects TLS, give its certificate authority in ssl.trustedCaBundle and run helm upgrade. Otherwise check that {{host}} is the right address.",
+      ),
+    },
   },
   [InstallationHealthFindingId.NetworkProxyFailed]: {
     title: translationKey("Network"),
@@ -2311,8 +2340,57 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections.",
     ),
     fix: translationKey(
-      "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 and configure your custom CA certificate via NODE_EXTRA_CA_CERTS instead.",
+      "Remove NODE_TLS_REJECT_UNAUTHORIZED=0, and have OneUptime trust your own certificate authority instead: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
     ),
+    /*
+     * The setting that works on each install (#12974): on Docker Compose,
+     * config.env passes neither NODE_TLS_REJECT_UNAUTHORIZED nor
+     * NODE_EXTRA_CA_CERTS to a container.
+     */
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from the Docker Compose override file that sets it: config.env passes it to no container. To trust your own certificate authority, name its PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env, then run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set ssl.skipVerification to false and remove any NODE_TLS_REJECT_UNAUTHORIZED from extraEnv. To trust your own certificate authority, give it in ssl.trustedCaBundle, then run helm upgrade.",
+      ),
+    },
+  },
+  [InstallationHealthFindingId.TrustedCaCertificatesUnreadable]: {
+    title: translationKey("Your own certificate authority"),
+    guide: ONEUPTIME_HEALTH_GUIDES.ownCertificateAuthority,
+    words: translationKey(
+      "OneUptime could not read the file of certificate authorities it was given to trust ({{reason}}), so it refuses the servers your own certificate authority signed.",
+    ),
+    fix: translationKey(
+      "Point the setting at a readable PEM file of your certificate authorities, then restart OneUptime: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Put your certificate authorities' certificates, as PEM, in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, and let everyone read it (chmod 644). Then restart OneUptime: npm stop, then npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Check that ssl.trustedCaBundle names a ConfigMap or Secret that holds your certificate authorities under its key, then run helm upgrade and restart OneUptime's pods.",
+      ),
+    },
+  },
+  [InstallationHealthFindingId.TrustedCaCertificateExpiry]: {
+    title: translationKey("Your own certificate authority"),
+    guide: ONEUPTIME_HEALTH_GUIDES.ownCertificateAuthority,
+    words: translationKey(
+      "{{subject}}, a certificate authority OneUptime trusts as your own, expired on {{expiresAt}}, so OneUptime refuses the servers it signed.",
+    ),
+    fix: translationKey(
+      "Put its renewed certificate in the bundle OneUptime trusts, then restart OneUptime: the file TRUSTED_CA_CERTIFICATES_FILE names in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Put its renewed certificate in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, then restart OneUptime: npm stop, then npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Put its renewed certificate in ssl.trustedCaBundle and run helm upgrade. With an existing ConfigMap or Secret, restart OneUptime's pods afterwards: they read it when they start.",
+      ),
+    },
   },
   [InstallationHealthFindingId.DatabaseTlsUnverified]: {
     title: translationKey("PostgreSQL TLS certificate"),
@@ -3520,6 +3598,12 @@ export interface InstallationHealthSharedVisitorAddress {
 // Runtime security and environment variable traps.
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
+  /*
+   * The file of certificate authorities NODE_EXTRA_CA_CERTS names (#12974):
+   * each one's subject and expiry. Left out where none is named, and by a
+   * server from before it.
+   */
+  trustedCaCertificates?: InstallationHealthTrustedCaCertificates | undefined;
   /*
    * PostgreSQL reached over TLS without checking its certificate
    * (DATABASE_SSL_REJECT_UNAUTHORIZED not true, #12856). Left out by a
@@ -5719,6 +5803,17 @@ export default class InstallationHealthUtil {
       InstallationHealthUtil.getInvalidEnvVars(facts);
 
     if (config) {
+      /*
+       * The certificate authorities of your own OneUptime trusts: a file it
+       * cannot read, or one of them that expires soon or has (#12974).
+       */
+      findings.push(
+        ...InstallationHealthUtil.trustedCaCertificateFindings(
+          config.trustedCaCertificates,
+          facts.installKind,
+        ),
+      );
+
       findings.push(
         ...InstallationHealthUtil.bootWarningFindings(config, facts),
       );
@@ -6306,7 +6401,8 @@ export default class InstallationHealthUtil {
       const catalogue: { title: string; words: string; fix: string } =
         INSTALLATION_HEALTH_WORDS[id];
       let words: string = catalogue.words;
-      let fix: string = catalogue.fix;
+      // In the words of this install where it has its own (#12974).
+      let fix: string = InstallationHealthUtil.getFix(id, facts.installKind);
 
       if (id === InstallationHealthFindingId.NetworkUnreachable) {
         words =
@@ -6355,6 +6451,73 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * The certificate authorities of your own OneUptime trusts (#12974): the
+   * file that cannot be read or holds none is to fix; each certificate that
+   * expires within TRUSTED_CA_CERTIFICATE_EXPIRY_WARN_DAYS is worth a look,
+   * one that has expired is to fix (TrustedCaCertificatesHealth).
+   */
+  public static trustedCaCertificateFindings(
+    trusted: InstallationHealthTrustedCaCertificates | null | undefined,
+    installKind: ServerInstallKind | null | undefined,
+  ): Array<InstallationHealthFinding> {
+    return TrustedCaCertificatesHealthUtil.getNotices(trusted).map(
+      (notice: TrustedCaCertificateNotice): InstallationHealthFinding => {
+        const id: InstallationHealthFindingId = notice.certificate
+          ? InstallationHealthFindingId.TrustedCaCertificateExpiry
+          : InstallationHealthFindingId.TrustedCaCertificatesUnreadable;
+        const catalogue: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[id];
+
+        if (!notice.certificate) {
+          return InstallationHealthUtil.finding({
+            id: id,
+            level: InstallationHealthLevel.Fix,
+            title: catalogue.title,
+            words:
+              notice.kind === TrustedCaCertificateNoticeKind.NoCertificates
+                ? INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS
+                : catalogue.words,
+            fix: InstallationHealthUtil.getFix(id, installKind),
+            values: { reason: (trusted && trusted.reason) || "-" },
+            // No page sets it: its guide says how (#12791).
+            adminPath: null,
+          });
+        }
+
+        const isExpired: boolean =
+          notice.kind === TrustedCaCertificateNoticeKind.Expired;
+
+        return InstallationHealthUtil.finding({
+          id: `${id}-${TrustedCaCertificatesHealthUtil.getIdSuffix(notice.certificate)}`,
+          level: isExpired
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: isExpired
+            ? catalogue.words
+            : INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
+          fix: InstallationHealthUtil.getFix(id, installKind),
+          values: { subject: notice.certificate.subject },
+          plurals: isExpired
+            ? undefined
+            : {
+                expiresIn: {
+                  count: Math.max(
+                    1,
+                    Math.floor(notice.certificate.daysUntilExpiry),
+                  ),
+                  ...INSTALLATION_HEALTH_BEHIND_BY.day,
+                },
+              },
+          times: { expiresAt: notice.certificate.expiresAt },
+          // No page sets it: its guide says how (#12791).
+          adminPath: null,
+        });
+      },
+    );
   }
 
   public static tlsCertificateFindings(

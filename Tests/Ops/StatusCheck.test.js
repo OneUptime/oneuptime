@@ -475,6 +475,119 @@ describe("the address it checks", () => {
 });
 
 /*
+ * Behind a load balancer that sends the PROXY protocol (#12980): with
+ * INGRESS_PROXY_PROTOCOL=true the ingress takes only connections that open
+ * with it where ONEUPTIME_HTTP_PORT and STATUS_PAGE_HTTPS_PORT publish it,
+ * and this server's own requests on 127.0.0.1:7848, which
+ * docker-compose.base.yml publishes then.
+ */
+describe("with INGRESS_PROXY_PROTOCOL=true", () => {
+  test.each(["80", "8080", "127.0.0.1:8080", "10.0.0.5:80"])(
+    "ONEUPTIME_HTTP_PORT=%s: every request goes to 127.0.0.1:7848, for localhost:7848",
+    (setting) => {
+      const result = statusCheck({
+        config: configWith([
+          "HOST=oneuptime.example.com",
+          `ONEUPTIME_HTTP_PORT=${setting}`,
+          "INGRESS_PROXY_PROTOCOL=true",
+        ]),
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.requests.length).toBeGreaterThan(ENDPOINTS.length);
+      for (const argv of result.requests) {
+        expect(requestOf(argv)).toEqual(
+          expect.objectContaining({
+            host: "localhost:7848",
+            connectsTo: "127.0.0.1:7848",
+          }),
+        );
+        expect(argv).not.toContain("--haproxy-protocol");
+      }
+      expect(result.output).toContain(
+        "Waiting for OneUptime to answer at 127.0.0.1:7848, the ingress's port for this server's own requests (INGRESS_PROXY_PROTOCOL=true).",
+      );
+    },
+  );
+
+  test("nothing answering there names the setting that publishes it", () => {
+    const result = statusCheck({
+      config: configWith(["INGRESS_PROXY_PROTOCOL=true"]),
+      code: "000",
+      exitFor: { "": 7 },
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "Nothing answered at 127.0.0.1:7848, where INGRESS_PROXY_PROTOCOL in config.env publishes OneUptime's ingress.",
+    );
+  });
+
+  test("HOST over HTTPS is asked where STATUS_PAGE_HTTPS_PORT publishes it, opening with the PROXY protocol, as the load balancer does", () => {
+    const result = statusCheck({
+      config: configWith([
+        "HOST=oneuptime.example.com",
+        "PROVISION_SSL=true",
+        "STATUS_PAGE_HTTPS_PORT=443",
+        "INGRESS_PROXY_PROTOCOL=true",
+      ]),
+    });
+    const https = result.requests.filter((argv) => {
+      return argv[argv.length - 1].startsWith("https://");
+    });
+
+    expect(result.status).toBe(0);
+    expect(https.length).toBeGreaterThan(0);
+    for (const argv of https) {
+      expect(argv).toContain("--haproxy-protocol");
+      expect(optionOf(argv, "--resolve")).toBe(
+        "oneuptime.example.com:443:127.0.0.1",
+      );
+    }
+  });
+
+  test.each(["", "false", "TRUE", "yes", "1"])(
+    "INGRESS_PROXY_PROTOCOL=%s is off, as the ingress reads it: the check asks where ONEUPTIME_HTTP_PORT says",
+    (value) => {
+      const result = statusCheck({
+        config: configWith([
+          "ONEUPTIME_HTTP_PORT=8080",
+          "HOST=oneuptime.example.com",
+          "PROVISION_SSL=true",
+          `INGRESS_PROXY_PROTOCOL=${value}`,
+        ]),
+      });
+
+      expect(result.status).toBe(0);
+      expect(requestOf(result.requests[0])).toEqual(
+        expect.objectContaining({ connectsTo: "localhost:8080" }),
+      );
+      for (const argv of result.requests) {
+        expect(argv).not.toContain("--haproxy-protocol");
+      }
+    },
+  );
+
+  test("the doctor, the backup report and the version check ask where the check asks", () => {
+    const request = ingressRequestOf("8080", true);
+    const url = new URL(request.url);
+    const checked = statusCheck({
+      config: configWith([
+        "ONEUPTIME_HTTP_PORT=8080",
+        "INGRESS_PROXY_PROTOCOL=true",
+      ]),
+    });
+
+    expect(requestOf(checked.requests[0])).toEqual(
+      expect.objectContaining({
+        host: request.host,
+        connectsTo: `${url.hostname}:${url.port}`,
+      }),
+    );
+  });
+});
+
+/*
  * npm start ends with this check, then the doctor, which asks the ingress
  * itself (Scripts/Install/Doctor.js, by FollowIngressPort's
  * ingressRequestOf), as backup.sh's report does: both must ask the same

@@ -41,6 +41,7 @@ const {
   getServerBlocks,
   readTemplate,
   resolveLocation,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
 
 const MIB = 1024 * 1024;
@@ -114,7 +115,8 @@ function serverLabel(serverBlock) {
  * plain-HTTP one and the TLS one.
  */
 function readServers(source) {
-  const serverBlocks = getServerBlocks(source);
+  // The OTLP over gRPC port's server takes no probe's reports (#12977).
+  const serverBlocks = getServerBlocks(withoutOtlpGrpcPort(source));
   const primary = serverBlocks.find((block) => {
     return getDirectives(block.body, "server_name").some((directive) => {
       return directive.startsWith("server_name localhost ingress");

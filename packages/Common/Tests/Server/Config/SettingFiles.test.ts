@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { describe, expect, test } from "@jest/globals";
 import {
@@ -24,6 +25,7 @@ import {
   ExpectedSettingFile,
   driftedSettingFiles,
   expectedSettingFiles,
+  localizeReferenceAnchors,
 } from "../../../Server/Config/SettingFilesOnDisk";
 import {
   SettingGroupDefinition,
@@ -399,6 +401,52 @@ describe("the settings reference in the docs", () => {
     expect(rendered).not.toContain("The password of the database: keep it.");
   });
 
+  test("writes a family of names and an address to fill in as code, which the docs draw as written", () => {
+    const rendered: string = renderSettingsReference({
+      current: REFERENCE_MARKER,
+      groups: [
+        group({
+          title: "Code in words",
+          settings: [
+            {
+              name: "AN_MCP_SWITCH",
+              type: SettingType.Boolean,
+              description:
+                "OAuth sign-in for the MCP server (https://<host>/mcp).",
+              helm: "a.b",
+            },
+            {
+              name: "A_QUEUE_PAGE",
+              type: SettingType.Boolean,
+              description:
+                "Shows the queues at /worker/inspect/queue/<SECRET>. Kept `as <written>`.",
+              helm: "a.c",
+            },
+          ],
+        }),
+      ],
+      prefixes: [
+        {
+          ...SETTING_PREFIXES[0]!,
+          prefix: "PROBE_",
+          description:
+            "A probe's own settings, which Docker Compose sets from GLOBAL_PROBE_1_... and GLOBAL_PROBE_2_..., and the Helm chart from probes.<name>.",
+        },
+      ],
+    });
+
+    expect(rendered).toContain(
+      "| `AN_MCP_SWITCH` | OAuth sign-in for the MCP server (`https://<host>/mcp`). |",
+    );
+    expect(rendered).toContain(
+      "| `A_QUEUE_PAGE` | Shows the queues at `/worker/inspect/queue/<SECRET>`. Kept `as <written>`. |",
+    );
+    // A name's own underscores stay as written; a Helm value's placeholder is no address.
+    expect(rendered).toContain(
+      "| `PROBE_...` | A probe's own settings, which Docker Compose sets from `GLOBAL_PROBE_1_...` and `GLOBAL_PROBE_2_...`, and the Helm chart from probes.&lt;name&gt;. |",
+    );
+  });
+
   test("says what a change needs, and where a guide says more", () => {
     expect(
       describeSettingRestart({ name: "A", type: SettingType.String }),
@@ -457,6 +505,71 @@ describe("the settings reference in the docs", () => {
     expect(describeSettingValues({ name: "A", type: SettingType.Url })).toBe(
       "an address",
     );
+  });
+});
+
+describe("the settings reference in a translated copy", () => {
+  // A docs folder of its own: an English page and its German copy.
+  const docsRoot: (de: string) => string = (de: string): string => {
+    const root: string = fs.mkdtempSync(
+      path.join(os.tmpdir(), "setting-files-"),
+    );
+    const content: string = path.join(
+      root,
+      "packages/App/FeatureSet/Docs/Content",
+    );
+
+    fs.mkdirSync(path.join(content, "en/installation"), { recursive: true });
+    fs.mkdirSync(path.join(content, "de/installation"), { recursive: true });
+    fs.writeFileSync(
+      path.join(content, "en/installation/docker-compose.md"),
+      "# Docker Compose\n\n## Install\n\n```bash\nnpm start\n```\n\n## Change the database password\n",
+    );
+    fs.writeFileSync(
+      path.join(content, "de/installation/docker-compose.md"),
+      de,
+    );
+
+    return root;
+  };
+
+  const reference: string = `# Settings Reference\n\nSee [the guide](/docs/installation/docker-compose#install).\n\n${REFERENCE_MARKER}\n\n| \`A\` | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |\n`;
+
+  test("points a link to another page's heading at the heading the language's copy has in its place", () => {
+    const root: string = docsRoot(
+      "# Docker Compose\n\n## Installieren\n\n```bash\nnpm start\n```\n\n## Das Datenbankpasswort ändern\n",
+    );
+
+    const localized: string = localizeReferenceAnchors({
+      root: root,
+      language: "de",
+      text: reference,
+    });
+
+    expect(localized).toContain(
+      "[its guide](/docs/installation/docker-compose#das-datenbankpasswort-ändern)",
+    );
+    // The opening is the translator's, who localizes its anchors as on every other page.
+    expect(localized).toContain(
+      "[the guide](/docs/installation/docker-compose#install)",
+    );
+    expect(
+      localizeReferenceAnchors({ root: root, language: "en", text: reference }),
+    ).toBe(reference);
+
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("keeps the English anchor while the copy is not the English page's shape", () => {
+    const root: string = docsRoot(
+      "# Docker Compose\n\n## Installieren\n\n## Das Datenbankpasswort ändern\n",
+    );
+
+    expect(
+      localizeReferenceAnchors({ root: root, language: "de", text: reference }),
+    ).toBe(reference);
+
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });
 

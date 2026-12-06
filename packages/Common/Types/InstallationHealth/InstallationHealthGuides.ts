@@ -67,6 +67,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   liveUpdates: string;
   tlsCertificate: string;
   tlsCertificateVerification: string;
+  ownCertificateAuthority: string;
   customDomainCertificates: string;
   environmentConfiguration: string;
   masterAdminTwoFactor: string;
@@ -131,6 +132,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   liveUpdates: sectionOf("live-updates"),
   tlsCertificate: sectionOf("tls-certificate"),
   tlsCertificateVerification: sectionOf("tls-certificate-verification"),
+  // A file of your own certificate authorities, and one that expires (#12974).
+  ownCertificateAuthority: sectionOf("your-own-certificate-authority"),
   // The projects' custom domains: the certificates OneUptime orders, and those uploaded (#12969, #12972).
   customDomainCertificates: sectionOf("custom-domain-certificates"),
   environmentConfiguration: sectionOf("environment-configuration"),

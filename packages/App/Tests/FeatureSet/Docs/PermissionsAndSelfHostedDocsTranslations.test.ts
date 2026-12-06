@@ -237,6 +237,12 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
   [PRIVATE_NETWORK_PAGE]: {
     Settings: "breadcrumbs.settings",
     "Global LLM Providers": "breadcrumbs.globalLlmProviders",
+    /*
+     * The page that flags certificate checks turned off and names the
+     * setting that trusts your own certificate authority (#12974), a flat
+     * English key of the Admin locales.
+     */
+    "OneUptime Health": "OneUptime Health",
   },
   /*
    * The license page's button, a flat English key of the Admin locales: it

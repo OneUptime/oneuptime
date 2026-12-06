@@ -160,8 +160,29 @@ ssl:
   # If you enable this, please make sure that the host is publicly accessible via port 80 and 443.
   provision: false
   # Skip TLS certificate verification for outbound HTTPS requests (self-signed certs / internal endpoints).
-  # Not safe for production — risk of MITM attacks.
+  # Not safe for production — risk of MITM attacks. To reach servers your own
+  # certificate authority signed, give it in trustedCaBundle below instead.
   skipVerification: false
+  # Your own certificate authorities (#12974), for the servers they signed that
+  # OneUptime connects to: an SMTP relay, an SSO provider, a webhook, a
+  # monitored site, a proxy that inspects TLS. Set one of pem,
+  # existingConfigMap and existingSecret. The chart mounts the bundle in every
+  # pod that runs OneUptime's code, the global Runner and the probes included,
+  # and points NODE_EXTRA_CA_CERTS at it; OneUptime then trusts it besides the
+  # public certificate authorities, and so do the browsers of synthetic
+  # monitors. NODE_EXTRA_CA_CERTS in extraEnv, or a service's own, wins over
+  # the chart's. See "Trust your own certificate authority" in
+  # docs/configuration.md.
+  trustedCaBundle:
+    # The certificates themselves, in PEM form, one after another. The chart
+    # keeps them in a ConfigMap of its own, and a change rolls the pods.
+    pem: ""
+    # Or a ConfigMap or Secret of yours, in the release's namespace, that holds
+    # them under `key`. Pods read it as they start: restart them after you
+    # change it.
+    existingConfigMap: ""
+    existingSecret: ""
+    key: ca.crt
 
 # The version of the chart this values.yaml comes with. Do not set it, and
 # leave it out of a values file you keep: the release pipeline stamps it with
@@ -487,11 +508,11 @@ nginx:
   listenAddress: ""
   listenOptions: ""
   # HTTP/2 for host on the gateway's HTTPS port, which the gateway serves itself
-  # only with ssl.provision: true. OTLP over gRPC to host needs it. false turns
-  # it off there, and changes nothing else: OTLP over gRPC to host stops, while
-  # OTLP over HTTP and browsers keep working over HTTP/1.1. Turn it off when
-  # nginx fixes a vulnerability in HTTP/2 and you cannot upgrade OneUptime yet;
-  # upgrading is the fix. See /docs/self-hosted/hardening.
+  # only with ssl.provision: true, and on ports.otlpGrpc. OTLP over gRPC needs
+  # it. false turns it off there, and changes nothing else: OTLP over gRPC
+  # stops, while OTLP over HTTP and browsers keep working over HTTP/1.1. Turn
+  # it off when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade
+  # OneUptime yet; upgrading is the fix. See /docs/self-hosted/hardening.
   http2: true
   # Per-request access logging for the high-volume ingest locations (/otlp,
   # /telemetry, /session-replay, /kubernetes-cost, /pyroscope). "on" keeps every
@@ -522,6 +543,21 @@ nginx:
     enabled: false
     requestsPerSecond: 60
     burst: 120
+  # The PROXY protocol, from a load balancer that ends each connection itself
+  # (DigitalOcean's, Hetzner's, Linode's, an AWS Classic Load Balancer), which
+  # otherwise hands the gateway every visitor from its own address whatever
+  # service.externalTrafficPolicy says (#12980). enabled has the gateway take
+  # only connections that open with it on its Service's ports, and drop any
+  # other; turn it on at the load balancer too, with your cloud's annotation in
+  # service.annotations. trustedAddresses, required then, are the addresses
+  # and CIDR ranges connections reach the gateway's pods from (your nodes'
+  # network under externalTrafficPolicy Cluster): the visitor's address is
+  # taken from those connections alone. Keep trustedProxyHops as it is. See
+  # "Behind a load balancer that sends the PROXY protocol" in
+  # docs/configuration.md.
+  proxyProtocol:
+    enabled: false
+    trustedAddresses: []
   serverNamesHash:
     bucketSize: ""
     maxSize: ""
@@ -532,6 +568,13 @@ nginx:
   ports:
     http: 80
     https: 443
+    # OTLP over gRPC without TLS (#12977): the gateway listens on 4317 in its
+    # pod, and its Service on this port, 4317 by default, the OpenTelemetry
+    # default. Exporters with TLS off send to host on it, and a proxy that
+    # ends TLS passes gRPC on to it without TLS. null closes it; OTLP over
+    # HTTP keeps working on ports.http. See "Send OTLP over gRPC" in
+    # docs/configuration.md.
+    otlpGrpc: 4317
   service:
     loadBalancerIP:
     loadBalancerClass:
@@ -683,6 +726,19 @@ ingress:
   # such as a CDN or WAF (Cloudflare, CloudFront): the chart adds them to the
   # trustedProxyHops it sets from className. trustedProxyHops, set, wins.
   extraProxyHops: 0
+  # OTLP over gRPC from OpenTelemetry exporters, through your ingress
+  # controller (#12977): a second Ingress, <release>-ingress-otlp-grpc, for
+  # the OTLP gRPC services alone, with ingress.enabled. It sends them to the
+  # Service that serves them, the ingest tier's or the app's, as
+  # gatewayApi.grpcRoute does, on the names and with the tls of the Ingress
+  # above. Exporters send to host on your controller's HTTPS port, over TLS.
+  # For className nginx it carries what ingress-nginx and F5's NGINX Ingress
+  # Controller need for gRPC; for other controllers, put what yours needs for
+  # gRPC to a backend without TLS in annotations, which win. It does not take
+  # ingress.annotations.
+  otlpGrpc:
+    enabled: false
+    annotations: {}
 
 # Gateway API routes (gateway.networking.k8s.io/v1) to OneUptime's gateway,
 # for a Gateway you already run: Envoy Gateway, Istio, Cilium, NGINX Gateway
@@ -2364,6 +2420,31 @@ outboundConnections:
   # could not be reached." without saying what it resolved to; LOG_LEVEL=DEBUG
   # logs the reason.
   blockPrivateNetwork: false
+
+# The outbound proxy, for a cluster that reaches the internet only through one
+# (#12973). Email and SMS providers, Slack, Microsoft Teams, webhooks, AI
+# providers and Let's Encrypt are then reached through it. Rendered as
+# HTTPS_PROXY, HTTP_PROXY and NO_PROXY on every pod that runs OneUptime's code:
+# the app, worker, telemetry writer, ingest, nginx, home, the migrate Job, the
+# global Runner, and each probe that sets no probes.<key>.proxy of its own.
+# OneUptime's own services are always reached directly, whatever NO_PROXY says.
+# A name set in extraEnv (chart-wide, a service's own, or
+# globalRunner.extraEnv) wins over the one rendered here.
+outboundProxy:
+  # For https:// requests, which are nearly all of them, such as
+  # "http://proxy.corp.example:3128". A user name and password go in the URL,
+  # percent-encoded: http://user:p%40ss@proxy.corp.example:3128 for the
+  # password p@ss. To keep the password out of the pods' specs, set
+  # HTTPS_PROXY and HTTP_PROXY from a Secret in extraEnv instead (see "Behind
+  # an outbound proxy" in docs/configuration.md).
+  httpsProxy: ""
+  # For http:// requests. Most proxies take both: set both to the same URL.
+  httpProxy: ""
+  # More hosts to reach directly, separated by commas: a name, a suffix such
+  # as .corp.example, or a range such as 10.0.0.0/8. NO_PROXY is these, then
+  # localhost, 127.0.0.1, ::1, .svc and .<global.clusterDomain>. Rendered
+  # only with httpsProxy or httpProxy.
+  noProxy: ""
 
 # VAPID Configuration for Web Push Notifications: the key pair browsers
 # subscribe to notifications with. With publicKey and privateKey both empty,

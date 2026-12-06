@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { SETTING_GROUPS, SETTING_PREFIXES } from "./Settings";
 import {
+  REFERENCE_MARKER,
   SETTING_FILES,
   renderChartSettingNames,
   renderCloudTemplate,
@@ -9,6 +10,11 @@ import {
   renderSettingsReference,
   renderTemplate,
 } from "./SettingFiles";
+import {
+  MarkdownHeading,
+  getMarkdownHeadingShape,
+  readMarkdownHeadings,
+} from "../Types/MarkdownHeadings";
 
 /*
  * The files `npm run generate-settings` writes, as they should read now
@@ -42,6 +48,87 @@ const readIfThere: (file: string) => string | null = (
   } catch {
     return null;
   }
+};
+
+// A link to a heading of another docs page: its page and its anchor.
+const DOCS_ANCHOR_LINK: RegExp =
+  /\]\(\/docs\/([a-z0-9-]+\/[a-z0-9-]+)#([^)\s]+)\)/g;
+
+/*
+ * The reference's tables in one language, their links to a heading of
+ * another page pointing at that heading as the language's copy of the page
+ * names it, as docs:localize-anchors does for the pages written by hand
+ * (Scripts/Docs/LocalizeAnchors.ts). A heading's anchor is made of its
+ * words, so a translated heading has an anchor of its own; a copy keeps
+ * its English page's shape, so the heading in the English heading's place
+ * is the one meant. A link into a copy of another shape, a stale
+ * translation, keeps its English anchor until that page is translated
+ * again.
+ */
+export const localizeReferenceAnchors: (data: {
+  root: string;
+  language: string;
+  text: string;
+}) => string = (data: {
+  root: string;
+  language: string;
+  text: string;
+}): string => {
+  const at: number = data.text.indexOf(REFERENCE_MARKER);
+
+  if (data.language === "en" || at === -1) {
+    return data.text;
+  }
+
+  const anchorsByPage: Map<string, Map<string, string> | null> = new Map();
+
+  const anchorsOf: (page: string) => Map<string, string> | null = (
+    page: string,
+  ): Map<string, string> | null => {
+    if (anchorsByPage.has(page)) {
+      return anchorsByPage.get(page) || null;
+    }
+
+    const english: string | null = readIfThere(
+      path.join(data.root, DOCS_CONTENT, "en", `${page}.md`),
+    );
+    const translated: string | null = readIfThere(
+      path.join(data.root, DOCS_CONTENT, data.language, `${page}.md`),
+    );
+    let anchors: Map<string, string> | null = null;
+
+    if (english !== null && translated !== null) {
+      const from: Array<MarkdownHeading> = readMarkdownHeadings(english);
+      const to: Array<MarkdownHeading> = readMarkdownHeadings(translated);
+
+      if (getMarkdownHeadingShape(from) === getMarkdownHeadingShape(to)) {
+        anchors = new Map();
+
+        from.forEach((heading: MarkdownHeading, index: number): void => {
+          if (!anchors!.has(heading.anchor)) {
+            anchors!.set(heading.anchor, to[index]!.anchor);
+          }
+        });
+      }
+    }
+
+    anchorsByPage.set(page, anchors);
+
+    return anchors;
+  };
+
+  const tables: string = data.text
+    .slice(at)
+    .replace(
+      DOCS_ANCHOR_LINK,
+      (link: string, page: string, anchor: string): string => {
+        const translated: string | undefined = anchorsOf(page)?.get(anchor);
+
+        return translated ? `](/docs/${page}#${translated})` : link;
+      },
+    );
+
+  return data.text.slice(0, at) + tables;
 };
 
 export const expectedSettingFiles: (
@@ -115,10 +202,14 @@ export const expectedSettingFiles: (
 
     files.push({
       path: referencePathIn(language),
-      text: renderSettingsReference({
-        current: current,
-        groups: SETTING_GROUPS,
-        prefixes: SETTING_PREFIXES,
+      text: localizeReferenceAnchors({
+        root: root,
+        language: language,
+        text: renderSettingsReference({
+          current: current,
+          groups: SETTING_GROUPS,
+          prefixes: SETTING_PREFIXES,
+        }),
       }),
     });
   }

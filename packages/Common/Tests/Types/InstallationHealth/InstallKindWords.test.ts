@@ -21,6 +21,10 @@ import InstanceCapacityUtil, {
   InstanceCapacityValkey,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  NetworkCheckOutcome,
+  NetworkCheckService,
+} from "../../../Types/InstallationHealth/NetworkCheck";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import { TwilioCallbackKey } from "../../../Types/InstallationHealth/TwilioCallbacks";
 import { PostgresVolumeSource } from "../../../Types/InstallationHealth/PostgresDisk";
@@ -191,6 +195,63 @@ function fixesOn(
     }
   }
 
+  /*
+   * And those of a certificate authority of your own (#12974): TLS
+   * verification turned off, one that expired, a file the server could not
+   * read, and a certificate a TLS-inspecting proxy showed.
+   */
+  for (const overrides of [
+    {
+      runtimeConfig: {
+        isTlsVerifyDisabled: true,
+        trustedCaCertificates: {
+          certificates: [
+            {
+              subject: "CN=Example Corp Root CA",
+              expiresAt: EARLIER,
+              daysUntilExpiry: -3,
+              fingerprint: "AB:CD:EF",
+            },
+          ],
+        },
+      },
+      networkCheck: {
+        checkedAt: EARLIER,
+        resolvers: ["127.0.0.11"],
+        hosts: [
+          {
+            service: NetworkCheckService.Slack,
+            host: "slack.com",
+            port: 443,
+            isTls: true,
+            outcome: NetworkCheckOutcome.TlsFailed,
+            usesProxy: true,
+            via: "proxy.corp.example:3128",
+            latencyMs: null,
+            addresses: [],
+            issuer: "Corp Inspection CA",
+            error: "SELF_SIGNED_CERT_IN_CHAIN",
+          },
+        ],
+      },
+    },
+    {
+      runtimeConfig: {
+        trustedCaCertificates: {
+          certificates: [],
+          problem: "unreadable",
+          reason: "ENOENT",
+        },
+      },
+    },
+  ]) {
+    for (const finding of InstallationHealthUtil.evaluate(
+      facts({ installKind: installKind, ...overrides }),
+    )) {
+      fixes[finding.id] = finding.fixSentence;
+    }
+  }
+
   return fixes;
 }
 
@@ -304,6 +365,14 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.MigrationsPending,
         // #12893: npm run upgrade-postgres, or the chart's CloudNativePG.
         InstallationHealthFindingId.DatastoreVersionEndOfLife,
+        /*
+         * #12974: the one setting that trusts a certificate authority,
+         * TRUSTED_CA_CERTIFICATES_FILE or ssl.trustedCaBundle.
+         */
+        InstallationHealthFindingId.NetworkTlsFailed,
+        InstallationHealthFindingId.InsecureTlsBypass,
+        InstallationHealthFindingId.TrustedCaCertificatesUnreadable,
+        InstallationHealthFindingId.TrustedCaCertificateExpiry,
         // #12856: externalPostgres.ssl.verify, or DATABASE_SSL_REJECT_UNAUTHORIZED.
         InstallationHealthFindingId.DatabaseTlsUnverified,
         // #12940: HOST and HTTP_PROTOCOL in config.env, or the Helm values.

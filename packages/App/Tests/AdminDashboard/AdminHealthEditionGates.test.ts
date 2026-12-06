@@ -1082,6 +1082,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "network",
           // How every project's notifications went, by the hour (#12948).
           "notificationDelivery",
+          // The outbound proxy, without its password (#12973).
+          "outboundProxy",
           "postgres",
           "postgresClusterHealth",
           "postgresDiagnostics",
@@ -1097,6 +1099,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           // Every setting, its value and where it comes from (#12879).
           "settings",
           "tlsCertificates",
+          // Your own certificate authorities, never their contents (#12974).
+          "trustedCaCertificates",
           // Twilio's callbacks refused, and those never arriving (#12940).
           "twilioCallbacks",
           // Every part of OneUptime and the release it runs (#12772).

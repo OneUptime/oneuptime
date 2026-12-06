@@ -358,9 +358,11 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
     },
     /*
      * `npm run doctor`: the ingress on this host, with the key in its
-     * config.env. `npm run finish-setup` (FinishSetup.js, #12847) asks with
-     * this same request, Doctor.js's askTheServer, and does not name the
-     * key's header itself.
+     * config.env. While the ingress takes the PROXY protocol (#12980), at
+     * 127.0.0.1:7848, where it takes this server's own requests without it.
+     * `npm run finish-setup` (FinishSetup.js, #12847) asks with this same
+     * request, Doctor.js's askTheServer, and does not name the key's header
+     * itself.
      */
     {
       route: DOCTOR_ROUTE,
@@ -369,8 +371,9 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: "`${ingressUrl}${DOCTOR_PATH}`",
       address: [
         'const DOCTOR_PATH = "/api/admin/health/doctor";',
-        'const { ingressRequestOf } = require("./FollowIngressPort");',
-        'const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));',
+        'const { PROXY_PROTOCOL_SETTING, ingressRequestOf, readsProxyProtocol, } = require("./FollowIngressPort");',
+        "const proxyProtocol = readsProxyProtocol( settings.get(PROXY_PROTOCOL_SETTING), );",
+        'const ingress = ingressRequestOf( settings.get("ONEUPTIME_HTTP_PORT"), proxyProtocol, );',
         'const ingressUrl = ingress ? ingress.url : "http://localhost";',
       ],
       path: "/api/admin/health/doctor",
@@ -432,7 +435,8 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
     /*
      * `npm run backup`: backup.sh, through WithConfig.sh, hands it
      * config.env's settings; it tells the ingress on this host how the run
-     * went (#7026).
+     * went (#7026), at 127.0.0.1:7848 while the ingress takes the PROXY
+     * protocol (#12980), as the doctor does.
      */
     {
       route: BACKUP_RUN_ROUTE,
@@ -441,8 +445,8 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: "`${ingressUrl}${BACKUP_SCRIPT_RUN_PATH}`",
       address: [
         'const BACKUP_SCRIPT_RUN_PATH = "/api/admin/health/backup-run";',
-        'const { ingressRequestOf } = require("./FollowIngressPort");',
-        "const ingress = ingressRequestOf(env.ONEUPTIME_HTTP_PORT);",
+        'const { PROXY_PROTOCOL_SETTING, ingressRequestOf, readsProxyProtocol, } = require("./FollowIngressPort");',
+        "const ingress = ingressRequestOf( env.ONEUPTIME_HTTP_PORT, readsProxyProtocol(env[PROXY_PROTOCOL_SETTING]), );",
         'const ingressUrl = ingress ? ingress.url : "http://localhost";',
       ],
       path: "/api/admin/health/backup-run",

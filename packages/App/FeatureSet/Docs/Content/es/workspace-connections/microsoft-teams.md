@@ -314,10 +314,10 @@ Cuando las notas públicas de tu proyecto necesitan aprobación y activas Micros
 Microsoft rechazó la publicación porque el bot no está en ese equipo. Añade la app al equipo (consulta [Conectar Microsoft Teams](#conectar-microsoft-teams)) o, para un canal privado, al propio canal. Añadirla a un equipo no hace nada por los demás.
 :::
 
-:::details The Microsoft Teams card or a rule says Not working
-The project's Microsoft Teams card says **No funciona**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Propietario del proyecto and Administrador del proyecto are emailed once each time it happens, and **Salud de la configuración** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+:::details La tarjeta de Microsoft Teams o una regla dice «No funciona»
+La tarjeta de Microsoft Teams del proyecto dice **No funciona**, desde cuándo y qué respondió Microsoft Teams, cuando rechaza todas las publicaciones que OneUptime hace para el proyecto: un administrador de Teams bloqueó la app (`403 BotDisabledByAdmin`), o la conexión perdió su acceso (`401`, `403`). OneUptime se entera con la primera publicación que Microsoft rechaza. Los Propietarios del proyecto y los Administradores del proyecto reciben un correo una vez cada vez que ocurre, y **Salud de la configuración** lo enumera. Desbloquea la app en el centro de administración de Teams si se bloqueó y, después, pulsa **Volver a conectar** en la tarjeta, que vuelve a pedir el consentimiento de un administrador de Microsoft 365: las reglas de notificación se conservan.
 
-A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **No funciona** on its card and in **Reglas de notificación**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+Una regla cuyo equipo o canal rechaza sus publicaciones, porque la app no está en el equipo o porque se eliminó el canal, dice **No funciona** en su tarjeta y en **Reglas de notificación**, con lo que respondió Microsoft. Añade la app al equipo, o elige otro canal en la regla. La siguiente publicación que sale allí lo resuelve, y también editar la regla. Que Microsoft esté ocupado (`429`, `503`) no marca nada.
 :::
 
 :::details Microsoft Teams no se conectó

@@ -181,16 +181,6 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
-      name: "HTTPS_PROXY",
-      type: SettingType.String,
-      owner: SettingOwner.Platform,
-    },
-    {
-      name: "HTTP_PROXY",
-      type: SettingType.String,
-      owner: SettingOwner.Platform,
-    },
-    {
       name: "JEST_WORKER_ID",
       type: SettingType.String,
       owner: SettingOwner.Platform,
@@ -221,11 +211,6 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
-      name: "NODE_EXTRA_CA_CERTS",
-      type: SettingType.String,
-      owner: SettingOwner.Platform,
-    },
-    {
       name: "NODE_NAME",
       type: SettingType.String,
       owner: SettingOwner.Platform,
@@ -240,11 +225,6 @@ const PlatformSettings: SettingGroupDefinition = {
       type: SettingType.String,
       isSecret: false,
       readBy: [SettingReader.App, SettingReader.Scripts],
-      owner: SettingOwner.Platform,
-    },
-    {
-      name: "NO_PROXY",
-      type: SettingType.String,
       owner: SettingOwner.Platform,
     },
     {

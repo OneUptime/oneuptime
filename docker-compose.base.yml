@@ -1143,6 +1143,23 @@ services:
       # links the steps it can run, such as npm run backup. Not a setting:
       # the Helm chart's pods are told apart by Kubernetes itself.
       INSTALLED_WITH: docker-compose
+      # The outbound proxy the server's requests to the internet go through
+      # - email and SMS providers, Slack, webhooks, LLMs - and the hosts they
+      # reach directly: NO_PROXY in config.env, then OneUptime's own
+      # services, which are always reached directly. Empty: no proxy. The
+      # worker, critical worker and telemetry writer of
+      # docker-compose.scale.yml extend this (#12973).
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
+      # Your own certificate authorities (#12974): the PEM file
+      # TRUSTED_CA_CERTIFICATES_FILE in config.env names, mounted below, which
+      # Node.js then trusts besides the public ones - for an SMTP relay, an SSO
+      # provider or a webhook they signed. Empty when it names none. The
+      # ingress, the probes and the global Runner take the same, and the
+      # worker, critical worker and telemetry writer of
+      # docker-compose.scale.yml extend this.
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       # Set to true when running dedicated `worker` containers via
       # docker-compose.scale.yml (--profile worker) so the API container does
       # not compete with background queue processing.
@@ -1224,6 +1241,16 @@ services:
       # the port with a compose override.
       MQTT_INGEST_ENABLED: ${MQTT_INGEST_ENABLED}
       MQTT_INGEST_PORT: ${MQTT_INGEST_PORT}
+    # The file TRUSTED_CA_CERTIFICATES_FILE names, read-only, where
+    # NODE_EXTRA_CA_CERTS above points (#12974). With none named,
+    # certs/README.md stands in, as Docker mounts only a file that is there,
+    # and nothing reads it. npm start checks the file before Docker mounts it
+    # (Scripts/Install/TrustedCaCertificates.js).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1341,9 +1368,24 @@ services:
       PROBE_MONITOR_FETCH_LIMIT: ${GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT}
       PROBE_NETWORK_DEVICE_POLL_CONCURRENCY: ${GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY:-}
       PROBE_SNMP_GET_CHUNK_SIZE: ${GLOBAL_PROBE_1_SNMP_GET_CHUNK_SIZE:-}
+      # What devices send the probe - syslog, flow records, SNMP traps - on
+      # the server's own ports, as it uses the host's network. Empty keeps
+      # the probe's default: on, on 5140, 2055, 4739, 6343 and 162. npm run
+      # doctor names these when another program holds a port (#12979).
+      PROBE_SYSLOG_RECEIVER_ENABLED: ${GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED:-}
+      PROBE_SYSLOG_RECEIVER_PORT: ${GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT:-}
+      PROBE_NETFLOW_RECEIVER_ENABLED: ${GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED:-}
+      PROBE_NETFLOW_RECEIVER_PORT: ${GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT:-}
+      PROBE_IPFIX_RECEIVER_PORT: ${GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT:-}
+      PROBE_SFLOW_RECEIVER_PORT: ${GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT:-}
+      PROBE_SNMP_TRAP_RECEIVER_ENABLED: ${GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED:-}
+      PROBE_SNMP_TRAP_RECEIVER_PORT: ${GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT:-}
       HTTP_PROXY_URL: ${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
       NO_PROXY: ${GLOBAL_PROBE_1_NO_PROXY:-}
+      # Your own certificate authorities, as the app takes them; at start the
+      # probe hands them to its synthetic monitors' browsers too (#12974).
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       PORT: ${GLOBAL_PROBE_1_PORT}
       # The probe's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # Its synthetic monitors' browsers run beside it, outside this heap.
@@ -1363,6 +1405,12 @@ services:
       # this computer's network, so they listen on 127.0.0.1 only.
       OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_1_PROMETHEUS_PORT:-}
       OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1426,9 +1474,21 @@ services:
       PROBE_MONITOR_FETCH_LIMIT: ${GLOBAL_PROBE_2_MONITOR_FETCH_LIMIT}
       PROBE_NETWORK_DEVICE_POLL_CONCURRENCY: ${GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY:-}
       PROBE_SNMP_GET_CHUNK_SIZE: ${GLOBAL_PROBE_2_SNMP_GET_CHUNK_SIZE:-}
+      # As probe-1's, on the same host network, so off unless config.env
+      # turns them on: two probes cannot both hold a port (#12979).
+      PROBE_SYSLOG_RECEIVER_ENABLED: ${GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED:-false}
+      PROBE_SYSLOG_RECEIVER_PORT: ${GLOBAL_PROBE_2_SYSLOG_RECEIVER_PORT:-}
+      PROBE_NETFLOW_RECEIVER_ENABLED: ${GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED:-false}
+      PROBE_NETFLOW_RECEIVER_PORT: ${GLOBAL_PROBE_2_NETFLOW_RECEIVER_PORT:-}
+      PROBE_IPFIX_RECEIVER_PORT: ${GLOBAL_PROBE_2_IPFIX_RECEIVER_PORT:-}
+      PROBE_SFLOW_RECEIVER_PORT: ${GLOBAL_PROBE_2_SFLOW_RECEIVER_PORT:-}
+      PROBE_SNMP_TRAP_RECEIVER_ENABLED: ${GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED:-false}
+      PROBE_SNMP_TRAP_RECEIVER_PORT: ${GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_PORT:-}
       HTTP_PROXY_URL: ${GLOBAL_PROBE_2_HTTP_PROXY_URL:-${GLOBAL_PROBE_2_PROXY_URL:-}}
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_2_HTTPS_PROXY_URL:-${GLOBAL_PROBE_2_PROXY_URL:-}}
       NO_PROXY: ${GLOBAL_PROBE_2_NO_PROXY:-}
+      # Your own certificate authorities, as probe-1 takes them (#12974).
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       PORT: ${GLOBAL_PROBE_2_PORT}
       NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_2_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
@@ -1444,6 +1504,12 @@ services:
       # As probe-1's, on a port of its own.
       OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_2_PROMETHEUS_PORT:-}
       OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1477,6 +1543,13 @@ services:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: http://app:${APP_PORT}
+      # The app's outbound proxy, for what a Runner reaches on the internet;
+      # the app itself, and the rest of OneUptime, directly (#12973).
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
+      # Your own certificate authorities, as the app takes them (#12974).
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"
       ONEUPTIME_RUNNER_KEY: ${GLOBAL_RUNNER_KEY}
       ONEUPTIME_RUNNER_CONCURRENCY: ${GLOBAL_RUNNER_CONCURRENCY:-4}
@@ -1497,6 +1570,12 @@ services:
       # The Runner's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # Its sandboxes run beside it, outside this heap.
       NODE_MAX_HEAP_MB: ${GLOBAL_RUNNER_NODE_MAX_HEAP_MB:-}
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
       interval: 15s
@@ -1596,6 +1675,9 @@ services:
       # The Node.js sidecar's heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # nginx itself runs beside it, outside this heap.
       NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
+      # Your own certificate authorities, as the app takes them, for the
+      # sidecar's calls: an ACME server of your own, say (#12974).
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       # nginx's worker processes, a number or auto. Empty: one for each CPU
       # core the ingress may use, about 7 MiB each (run.sh).
       # docker-compose.low-ram.yml holds it to 2.
@@ -1603,10 +1685,21 @@ services:
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS}
       # HTTP/2 for HOST on the HTTPS port, which the ingress serves itself only
-      # with PROVISION_SSL=true; OTLP over gRPC to HOST needs it. "on" here
-      # too, so a config.env from before the setting keeps it on. off in
-      # config.env turns it off (see config.example.env).
+      # with PROVISION_SSL=true, and on ONEUPTIME_OTLP_GRPC_PORT's: OTLP over
+      # gRPC needs it. "on" here too, so a config.env from before the setting
+      # keeps it on. off in config.env turns it off (see config.example.env).
       NGINX_HTTP2: ${NGINX_HTTP2:-on}
+      # OTLP over gRPC without TLS, on 4317 in the ingress (#12977): "true",
+      # which keeps the server for it in nginx's config, while
+      # ONEUPTIME_OTLP_GRPC_PORT publishes it (the ports below).
+      NGINX_OTLP_GRPC: ${ONEUPTIME_OTLP_GRPC_PORT:+true}
+      # The PROXY protocol from a load balancer in front (#12980): with
+      # INGRESS_PROXY_PROTOCOL=true, the ingress takes only connections that
+      # open with it on 7849, 7850 and 4317, and the visitor's address from
+      # it for a connection from INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES.
+      # "false" when unset, as before.
+      NGINX_PROXY_PROTOCOL: ${INGRESS_PROXY_PROTOCOL:-false}
+      NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES: ${INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES:-}
       # Per-request access logging for the high-volume ingest locations
       # (/otlp, /telemetry, /session-replay, /kubernetes-cost, /pyroscope).
       # Defaults to "on" here rather than to config.env, so an operator who has
@@ -1638,6 +1731,12 @@ services:
       # its Postgres pool well below the app's default of 50 connections.
       DATABASE_MAX_OPEN_CONNECTIONS: ${INGRESS_DATABASE_MAX_OPEN_CONNECTIONS:-5}
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     # An empty or unset ONEUPTIME_HTTP_PORT or STATUS_PAGE_HTTPS_PORT is port
     # 80 or 443, config.example.env's own, which everything on the server
     # assumes: npm start's status check, the doctor, backup.sh's report and
@@ -1646,9 +1745,23 @@ services:
     # none of them looked (#10170). PostgreSQL's port in docker-compose.yml
     # does the same. A port Docker picks some other way (0, or an address
     # with no port after it) stops npm start (Preflight.js).
+    #
+    # OTLP over gRPC without TLS is published where ONEUPTIME_OTLP_GRPC_PORT
+    # says: 4317 in config.example.env (#12977). Empty or unset closes it:
+    # the ingress does not listen on 4317 then (NGINX_OTLP_GRPC above), and
+    # Compose, which cannot leave a port out, publishes it on a port of the
+    # loopback address that Docker picks, where nothing answers.
+    #
+    # While INGRESS_PROXY_PROTOCOL is set, 7848 takes this server's own
+    # requests without the PROXY protocol (the bundled probes, npm start's
+    # check, npm run doctor; FollowIngressPort.js), on 127.0.0.1 alone (#12980).
+    # Unset, Docker publishes it on a port of the loopback address that it
+    # picks, where nothing answers.
     ports:
       - "${ONEUPTIME_HTTP_PORT:-80}:7849"
       - "${STATUS_PAGE_HTTPS_PORT:-443}:7850"
+      - "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317"
+      - "127.0.0.1:${INGRESS_PROXY_PROTOCOL:+7848}:7848"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-7851}/status/ready\" >/dev/null"]
       interval: 15s

@@ -3042,6 +3042,12 @@ describe("over HTTP", () => {
     // Each limit, its last 30 days and when it runs out (#12799).
     expect(body).toHaveProperty("capacity");
     expect(body).toHaveProperty("visitorAddresses");
+    // The outbound proxy and what goes directly (#12973).
+    expect(body).toHaveProperty("outboundProxy.isSet");
+    expect(body).toHaveProperty("outboundProxy.directWhateverNoProxySays");
+    // The certificate authorities of your own it trusts (#12974).
+    expect(body).toHaveProperty("trustedCaCertificates.isSet");
+    expect(body).toHaveProperty("trustedCaCertificates.certificates");
     expect(body).toHaveProperty("globalProbesBehind");
     expect(body).toHaveProperty("probeWorkRefusals");
     expect(body).toHaveProperty("probeFleetDiagnostics");

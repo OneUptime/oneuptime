@@ -30,6 +30,20 @@ const PortsSettings: SettingGroupDefinition = {
         value: "443",
       },
     },
+    {
+      name: "ONEUPTIME_OTLP_GRPC_PORT",
+      type: SettingType.String,
+      description:
+        "The port OneUptime's ingress takes OTLP over gRPC on, without TLS: empty closes it.",
+      readBy: [
+        SettingReader.Ingress,
+        SettingReader.Compose,
+        SettingReader.Scripts,
+      ],
+      template: {
+        value: "4317",
+      },
+    },
   ] as Array<SettingDefinition>,
 };
 
