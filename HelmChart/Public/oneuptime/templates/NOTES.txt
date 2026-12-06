@@ -475,13 +475,15 @@ These are ceilings it is set up for, not measured throughput: see docs/sizing.md
 {{- /*
   A floating image tag. The published chart pins image.tag to its own version
   (the release workflow stamps it), so this shows for an install that sets
-  `release` or `latest` itself, or renders the chart from the repository
+  `release`, `stable` (the stable channel's, #12895) or `latest` itself, or
+  renders the chart from the repository
   (tests/image-tag-floating-note_test.yaml).
 */}}
 {{- $imageTag := toString (.Values.image.tag | default "release") }}
-{{- if has (trimPrefix "enterprise-" $imageTag) (list "release" "latest") }}
+{{- $floating := trimPrefix "enterprise-" $imageTag }}
+{{- if has $floating (list "release" "stable" "latest") }}
 
-Note: image.tag is {{ $imageTag }}, which moves to every new OneUptime release. A pod that restarts - a node drain, an eviction - can come back on a newer version than the others before helm upgrade has run that version's migrations, and helm rollback cannot take the code back. To change versions only when you run helm upgrade, set image.tag to a version (the published chart sets the one it was released with) and image.pullPolicy: IfNotPresent.
+Note: image.tag is {{ $imageTag }}, which moves to {{ if eq $floating "stable" }}each release the stable channel promotes{{ else }}every new OneUptime release{{ end }}. A pod that restarts - a node drain, an eviction - can come back on a newer version than the others before helm upgrade has run that version's migrations, and helm rollback cannot take the code back. To change versions only when you run helm upgrade, set image.tag to a version (the published chart sets the one it was released with) and image.pullPolicy: IfNotPresent.
 {{- end }}
 {{- /*
   People come in through an ingress controller of yours (ingress.enabled,
@@ -633,6 +635,16 @@ Helm before 3.14:
 
   helm get values {{ .Release.Name }} --namespace {{ .Release.Namespace }} -o yaml > values.yaml
   {{ $helmUpgrade }} -f values.yaml
+{{- end }}
+{{- /*
+  The breaking changes between the release this upgrade replaces and the one
+  it brings, with the title each release's notes give them (#12885,
+  templates/_breaking-changes.tpl, tests/breaking-changes-notes_test.yaml).
+  helm upgrade --dry-run=server prints them before anything changes.
+*/}}
+{{- with (include "oneuptime.breakingChangesNotes" .) }}
+
+{{ . }}
 {{- end }}
 {{- /*
   The gateway's Service is one visitors reach from outside the cluster, and

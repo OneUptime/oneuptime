@@ -218,7 +218,9 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * receiving, and the telemetry it lost, #12761) takes a master admin's
  * session only, as /capacity does. /network (what the last Network check
  * found, #12778) takes a master admin's session only too, and answers a
- * POST that runs one (AdminHealthNetwork.test.ts). /clickhouse-mutations
+ * POST that runs one (AdminHealthNetwork.test.ts). /fleet (every global
+ * probe and global Runner, #12966) takes a master admin's session only,
+ * as /versions does (FleetHealthRoute.test.ts). /clickhouse-mutations
  * (ClickHouse's unfinished and failed mutations and its merges) and
  * /probe-replicas (each copy of each probe), where the mutation, insert
  * and probe findings send the admin (#12791), take a master admin's
@@ -231,8 +233,10 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
   "/clickhouse-capacity",
   "/clickhouse-mutations",
+  "/delivery",
   "/doctor",
   "/findings-history",
+  "/fleet",
   "/instance-health-logs",
   "/job-failures",
   "/logs",
@@ -1076,6 +1080,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "logs",
           "migrations",
           "network",
+          // How every project's notifications went, by the hour (#12948).
+          "notificationDelivery",
           "postgres",
           "postgresClusterHealth",
           "postgresDiagnostics",

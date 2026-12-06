@@ -20,6 +20,9 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryStatus,
   NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
 import TwilioPhoneNumbers, {
@@ -348,6 +351,12 @@ router.post(
           timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
             current.createdAt,
           ),
+          // Twilio's error code, for OneUptime Health > Delivery.
+          reason: NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Twilio,
+            errorCode,
+          ),
+          projectId: current.projectId,
         });
 
         /*

@@ -1471,8 +1471,10 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         /*
          * #12952: Move Monitors, a master admin's move of every monitor of
          * one global probe to another, beside the global probes' list.
+         * #12954: Add to Existing Monitors, a master admin's adding of one
+         * global probe to the monitors made before it, beside it.
          */
-        "packages/Common/Server/API/ProbeAPI.ts": 2,
+        "packages/Common/Server/API/ProbeAPI.ts": 3,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
         /*
@@ -1528,6 +1530,11 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Notification/API/Call.ts": 4,
         "packages/App/FeatureSet/Notification/API/SMS.ts": 3,
         "packages/App/FeatureSet/Notification/API/Mail.ts": 1,
+        /*
+         * #12950: the server's mail service posts its bounces, spam
+         * complaints and deliveries, signed by it, for every product's email.
+         */
+        "packages/App/FeatureSet/Notification/API/EmailEvents.ts": 1,
         "packages/App/FeatureSet/Notification/API/Webhook.ts": 1,
         "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 3,
         "packages/App/FeatureSet/Notification/API/Telegram.ts": 3,

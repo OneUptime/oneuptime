@@ -3501,6 +3501,9 @@ describe("run as a script", () => {
       "StartOutput.js",
       "MemoryBudget.js",
       "ScaleTiers.js",
+      // #12893: the major version of PostgreSQL's data.
+      "PostgresDataVersion.js",
+      "UpgradePostgres.js",
       "ComposeFiles.js",
       "DataDisk.js",
       "LowRamProfile.js",

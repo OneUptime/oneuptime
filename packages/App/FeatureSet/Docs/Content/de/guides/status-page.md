@@ -20,7 +20,7 @@ flowchart TB
 @tab OneUptime Cloud
 Eine eigene Domain und ihr kostenloses SSL-Zertifikat sind in jedem Tarif enthalten. Der Free-Tarif umfasst eine Statusseite pro Projekt: Haben Sie bereits eine, öffnen Sie deren **Benutzerdefinierte Domains** und beginnen Sie mit dem Schritt, der Ihre Domain hinzufügt. Eine neue Statusseite ist öffentlich; um sie privat zu machen, brauchen Sie den Growth-Tarif.
 @tab Selbst gehostet
-Ihr Server braucht einen eigenen Hostnamen mit einem A-Eintrag, der auf ihn zeigt, etwa `oneuptime.example.com`, und der auf den Ports 80 und 443 antwortet. Setzen Sie ihn als `STATUS_PAGE_CNAME_RECORD` in `config.env` (`statusPage.cnameRecord` im Helm-Chart), anstelle des Beispielwerts dort. Kostenlose Zertifikate brauchen außerdem `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey`): einen privaten Schlüssel, mit openssl erzeugt und in base64 kodiert. Starten Sie OneUptime neu, nachdem Sie diese Werte geändert haben. **Benutzerdefinierte Domain hinzufügen** prüft zuerst den Server und listet auf, was noch fehlt.
+Ihr Server braucht einen eigenen Hostnamen mit einem A-Eintrag, der auf ihn zeigt, etwa `oneuptime.example.com`, und der auf den Ports 80 und 443 antwortet. Setzen Sie ihn als `STATUS_PAGE_CNAME_RECORD` in `config.env` (`statusPage.cnameRecord` im Helm-Chart), anstelle des Beispielwerts dort. Kostenlose Zertifikate gibt es mit `PROVISION_SSL=true` (`ssl.provision`) oder, hinter Ihrem eigenen Proxy, mit `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true`). Starten Sie OneUptime neu, nachdem Sie diese Werte geändert haben. **Benutzerdefinierte Domain hinzufügen** prüft zuerst den Server und listet auf, was noch fehlt.
 :::
 
 ## Schritte
@@ -88,11 +88,11 @@ Mehr ist nicht nötig: OneUptime erneuert das Zertifikat von selbst. Sobald die 
 :::
 
 :::details Der Status sagt, dass kein kostenloses Zertifikat ausgestellt werden konnte
-Ein CAA-Eintrag Ihrer Domain, der `letsencrypt.org` auslässt, blockiert das Zertifikat. Auf einem selbst gehosteten Server muss Let's Encrypt den Server auf Port 80 erreichen. Beheben Sie die Ursache: OneUptime versucht es von selbst weiter, und **Jetzt prüfen** in **DNS-Einrichtung** bestellt erneut, höchstens einmal alle 15 Minuten pro Domain.
+Der Status nennt den Grund von Let's Encrypt und was zu tun ist, etwa ein CAA-Eintrag, der `letsencrypt.org` auslässt, oder bei einem selbst gehosteten Server ein geschlossener Port 80. Beheben Sie die Ursache: OneUptime versucht es von selbst weiter, und **Jetzt prüfen** in **DNS-Einrichtung** bestellt erneut, höchstens einmal alle 15 Minuten pro Domain.
 :::
 
 :::details Selbst gehostet: Der Server ist nicht bereit für benutzerdefinierte Domains
-**Benutzerdefinierte Domain hinzufügen** zeigt **Dieser Server ist noch nicht bereit für benutzerdefinierte Domains**, mit einer Zeile für jeden noch fehlenden Punkt und dem, was zu ändern ist: die Einstellungen unter [Was Sie brauchen](#was-sie-brauchen). Ohne `LETS_ENCRYPT_ACCOUNT_KEY` zeigt eine verifizierte Domain **Verifiziert. Verwendet das HTTPS Ihres eigenen Proxys.**: Stellen Sie ihr HTTPS über Ihren eigenen Proxy bereit. [Statusseiten – Branding & Domains](/docs/status-pages/branding-and-domains#bevor-sie-anfangen) hat die Details.
+**Benutzerdefinierte Domain hinzufügen** zeigt **Dieser Server ist noch nicht bereit für benutzerdefinierte Domains**, mit einer Zeile für jeden noch fehlenden Punkt und dem, was zu ändern ist: die Einstellungen unter [Was Sie brauchen](#was-sie-brauchen). Ohne kostenlose Zertifikate zeigt eine verifizierte Domain **Verifiziert. Verwendet das HTTPS Ihres eigenen Proxys.**: Stellen Sie ihr HTTPS über Ihren eigenen Proxy bereit. [Statusseiten – Branding & Domains](/docs/status-pages/branding-and-domains#bevor-sie-anfangen) hat die Details.
 :::
 
 ## Nächste Schritte

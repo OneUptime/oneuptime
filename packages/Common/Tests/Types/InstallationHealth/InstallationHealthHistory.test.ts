@@ -419,6 +419,53 @@ describe("what one check changes in the record", () => {
       kind: "tls-certificate-expiry",
     });
   });
+
+  // Worth knowing, nothing to fix (#12885): never a period, never a warning.
+  test("an info finding opens no period, and one that turns info is as if it cleared", () => {
+    const opened: InstallationHealthPeriodChanges =
+      planInstallationHealthPeriodChanges({
+        openPeriods: [],
+        answer: answer([
+          finding(
+            InstallationHealthFindingId.UpdateAvailable,
+            InstallationHealthLevel.Info,
+          ),
+        ]),
+        checkedAt: checkedAt,
+      });
+
+    expect(opened.toOpen).toEqual([]);
+    expect(opened.seen).toEqual([]);
+
+    // A newer release with breaking changes was a warning; it is info now.
+    const turnedInfo: InstallationHealthPeriodChanges =
+      planInstallationHealthPeriodChanges({
+        openPeriods: [
+          openPeriod({
+            findingKey: InstallationHealthFindingId.UpdateAvailable,
+            level: InstallationHealthLevel.Warn,
+          }),
+        ],
+        answer: answer([
+          finding(
+            InstallationHealthFindingId.UpdateAvailable,
+            InstallationHealthLevel.Info,
+          ),
+        ]),
+        checkedAt: checkedAt,
+      });
+
+    expect(turnedInfo.seen).toEqual([]);
+    expect(turnedInfo.notSeen).toEqual([
+      {
+        id: `period-${InstallationHealthFindingId.UpdateAvailable}`,
+        findingKey: InstallationHealthFindingId.UpdateAvailable,
+        clearCheckCount: 1,
+        clearedAt: checkedAt,
+        isClosed: false,
+      },
+    ]);
+  });
 });
 
 describe("a Fix that came and went overnight is there in the morning", () => {

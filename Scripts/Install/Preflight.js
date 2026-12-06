@@ -52,6 +52,7 @@ const {
   isUndecided,
   offerLowRamProfile,
 } = require("./LowRamProfile");
+const { postgresDataFindings } = require("./PostgresDataVersion");
 
 /*
  * WHY
@@ -85,6 +86,9 @@ const {
  *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
  *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
  *     config.env make it (Scripts/Install/ScaleTiers.js says why).
+ *   - PostgreSQL: the major version POSTGRES_VERSION runs is the one its
+ *     data was made by, or config.env is set to that one
+ *     (Scripts/Install/PostgresDataVersion.js says why).
  *   - The override files: Compose reads one, the one COMPOSE_FILE names or
  *     else the first it finds, and WithConfig.sh adds it to a COMPOSE_FILE
  *     that leaves it out (Scripts/Install/ComposeFiles.js says why). One it
@@ -1974,6 +1978,21 @@ const run = async (options) => {
     if (composeConfig) {
       report(startFindings(composeEnv, composeConfig));
     }
+
+    /*
+     * The PostgreSQL about to run, against the major version of its data
+     * (#12893), with the files Compose is handed, as its other commands are.
+     */
+    report(
+      postgresDataFindings({
+        runCommand: runInCwd,
+        env: filesEnv,
+        config: composeConfig,
+        settings: settings,
+        fileSystem: fs,
+        configPath: path.join(cwd, CONFIG_FILE),
+      }),
+    );
   }
 
   if (settings.size > 0) {

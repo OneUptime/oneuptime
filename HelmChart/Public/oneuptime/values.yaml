@@ -1057,6 +1057,18 @@ postgresOperator:
       # Online (hot) snapshot — no downtime. false = cold snapshot (fences a standby;
       # on a single-instance cluster this briefly stops the primary).
       online: true
+      # Tells OneUptime how these backups go, so the Backups item of the Admin
+      # Dashboard's Server Setup page measures them: done, failing, or out of
+      # date once none has finished for 7 days. A small CronJob, in the app's
+      # image, reads the cluster's newest Backup (its Role may only get and
+      # list Backups) and posts how it went to the app, with the cluster key.
+      # false: no CronJob, and the item takes an admin's word that the server
+      # is backed up.
+      reportToOneUptime:
+        enabled: true
+        # 5-field Kubernetes CronJob format (not the 6-field one above).
+        # Default: every hour, at a quarter past.
+        schedule: "15 * * * *"
 
 clickhouse:
   enabled: true
@@ -2751,6 +2763,13 @@ updateCheck:
   disabled: false
   url:
   securityAdvisoriesUrl:
+  # The release channel the check offers releases of (#12895): release, every
+  # release, or stable, the newest release that has been out a week with no
+  # fix release. Empty: the one image.tag names - stable for stable and
+  # enterprise-stable, else release. To follow the stable channel, upgrade to
+  # the chart of the newest stable release and set stable here: see
+  # /docs/installation/upgrading.
+  channel:
 
 # Once a day this installation tells oneuptime.com its URL and the OneUptime
 # version it runs, so OneUptime knows which installations still run a release
@@ -3592,6 +3611,12 @@ externalPostgres:
   # could open more connections than this at full scale-out. Empty: not
   # checked (the chart cannot see an external database's limit).
   maxConnections:
+  # Optional: the size of the disk your Postgres keeps its data on, as a
+  # quantity (500Gi) or in bytes. OneUptime Health then says how full it is,
+  # and Health > Capacity emails the master admins before it fills. Empty:
+  # not checked (the chart cannot see an external database's disk). Set it
+  # again when you grow the disk.
+  volumeSize:
   # Optional read-replica endpoint (DATABASE_READ_REPLICA_HOST /
   # DATABASE_READ_REPLICA_PORT) for offloading read-only queries.
   readReplica:

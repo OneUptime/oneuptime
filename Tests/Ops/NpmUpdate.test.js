@@ -21,6 +21,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const {
   UPGRADING_DOCS_URL,
+  channelBranchOf,
   parseUpdateFlags,
   parseMajorVersion,
   checkMajorVersionJump,
@@ -37,6 +38,11 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  LEDGER_PATH,
+  RELEASES_URL,
+  formatLedger,
+} = require("../../Scripts/Install/BreakingChanges");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -1203,6 +1209,695 @@ describe("run: the release that runs, not the checkout, is where an update start
   });
 });
 
+/*
+ * #12895: APP_TAG names the release channel the install follows - release
+ * or stable, and the Enterprise Edition's enterprise-release and
+ * enterprise-stable - and npm run update follows the channel's branch. A
+ * checkout on the other channel's branch moves to this one's, forward only,
+ * and git fetches that branch from then on, in a clone of one branch too.
+ */
+describe("the release channel APP_TAG names (#12895)", () => {
+  const STABLE = "c".repeat(40);
+
+  /*
+   * A clone of the release branch alone, of one commit, as the Docker
+   * Compose guide makes, whose APP_TAG names the stable channel: the stable
+   * branch is at `version`.
+   */
+  const onReleaseForStable = (version, extra) => {
+    return (extra || []).concat([
+      ["symbolic-ref", answer("release\n")],
+      ["rev-parse --abbrev-ref", answer("origin/release\n")],
+      [
+        "config --get-all remote.origin.fetch",
+        answer("+refs/heads/release:refs/remotes/origin/release\n"),
+      ],
+      ["rev-parse --is-shallow-repository", answer("true\n")],
+      ["rev-parse refs/remotes/origin/stable", answer(`${STABLE}\n`)],
+      [`show ${STABLE}:package.json`, answer(JSON.stringify({ version }))],
+      ["tag --list", tagList],
+    ]);
+  };
+
+  test("the channel's branch: stable for stable and enterprise-stable, release for release, enterprise-release and nothing, none for a version", () => {
+    expect(channelBranchOf("stable")).toBe("stable");
+    expect(channelBranchOf("enterprise-stable")).toBe("stable");
+    expect(channelBranchOf(" Stable ")).toBe("stable");
+    expect(channelBranchOf("release")).toBe("release");
+    expect(channelBranchOf("enterprise-release")).toBe("release");
+    expect(channelBranchOf("")).toBe("release");
+    expect(channelBranchOf(undefined)).toBe("release");
+    expect(channelBranchOf("18.2.1")).toBe(null);
+    expect(channelBranchOf("enterprise-18.2.1")).toBe(null);
+    expect(channelBranchOf("my-own-build")).toBe(null);
+  });
+
+  test("on the release branch, APP_TAG=stable: the stable branch is fetched - its tip alone in a clone of one commit - and git fetches it from then on", () => {
+    const git = gitScript(onReleaseForStable("18.2.1"));
+    const out = logger();
+    const plan = planCheckout({
+      cwd: "/x",
+      log: out.log,
+      runGit: git.runGit,
+      localVersion: "18.1.0",
+      channelBranch: "stable",
+    });
+
+    expect(plan).toEqual({
+      kind: "branch",
+      branch: "stable",
+      upstream: "origin/stable",
+      switchFrom: "release",
+      target: "18.2.1",
+      move: STABLE,
+    });
+    // Added to what git fetches only once the fetch has found it.
+    expect(git.commands()).toEqual([
+      "rev-parse --is-inside-work-tree",
+      "symbolic-ref --quiet --short HEAD",
+      "rev-parse --abbrev-ref --symbolic-full-name @{u}",
+      "rev-parse --is-shallow-repository",
+      "fetch --depth=1 origin +refs/heads/stable:refs/remotes/origin/stable",
+      "config --get-all remote.origin.fetch",
+      "remote set-branches --add origin stable",
+      "rev-parse refs/remotes/origin/stable",
+      `show ${STABLE}:package.json`,
+    ]);
+    expect(git.calls[4].inherit).toBe(true);
+    expect(out.lines).toEqual([]);
+  });
+
+  test("a clone of every branch, with all of its history, fetches the stable branch as it is", () => {
+    const git = gitScript(
+      onReleaseForStable("18.2.1", [
+        [
+          "config --get-all remote.origin.fetch",
+          answer("+refs/heads/*:refs/remotes/origin/*\n"),
+        ],
+        ["rev-parse --is-shallow-repository", answer("false\n")],
+      ]),
+    );
+
+    planCheckout({
+      cwd: "/x",
+      log: () => {},
+      runGit: git.runGit,
+      localVersion: "18.1.0",
+      channelBranch: "stable",
+    });
+
+    expect(git.commands()).not.toContain(
+      "remote set-branches --add origin stable",
+    );
+    expect(git.commands()).toContain(
+      "fetch origin +refs/heads/stable:refs/remotes/origin/stable",
+    );
+  });
+
+  test("on the stable branch, APP_TAG=release: back to the release branch", () => {
+    const git = gitScript([
+      ["symbolic-ref", answer("stable\n")],
+      ["rev-parse --abbrev-ref", answer("origin/stable\n")],
+      ["rev-parse refs/remotes/origin/release", answer(`${LATEST}\n`)],
+      [`show ${LATEST}:package.json`, answer('{"version":"18.4.0"}')],
+    ]);
+    const plan = planCheckout({
+      cwd: "/x",
+      log: () => {},
+      runGit: git.runGit,
+      localVersion: "18.2.1",
+      channelBranch: "release",
+    });
+
+    expect(plan).toEqual({
+      kind: "branch",
+      branch: "release",
+      upstream: "origin/release",
+      switchFrom: "stable",
+      target: "18.4.0",
+      move: LATEST,
+    });
+    expect(git.commands()).toContain(
+      "fetch origin +refs/heads/release:refs/remotes/origin/release",
+    );
+  });
+
+  test("on the channel's own branch, or a branch of one's own: the branch it is on is pulled, as before", () => {
+    for (const [branch, channelBranch] of [
+      ["release", "release"],
+      ["my-changes", "stable"],
+    ]) {
+      const git = gitScript(
+        behindUpstream("18.3.0", [
+          ["symbolic-ref", answer(`${branch}\n`)],
+          ["rev-parse --abbrev-ref", answer(`origin/${branch}\n`)],
+        ]),
+      );
+      const plan = planCheckout({
+        cwd: "/x",
+        log: () => {},
+        runGit: git.runGit,
+        localVersion: "18.2.1",
+        channelBranch: channelBranch,
+      });
+
+      expect(plan).toEqual({
+        kind: "branch",
+        branch: branch,
+        upstream: `origin/${branch}`,
+        target: "18.3.0",
+        move: LATEST,
+      });
+      expect(git.commands()).toContain("fetch");
+    }
+  });
+
+  test("a fetch of the channel's branch that fails stops the update before anything moves", () => {
+    const git = gitScript(
+      onReleaseForStable("18.2.1", [["fetch --depth=1 origin", failure(128)]]),
+    );
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "18.1.0",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    // git's own words say which: no such branch yet, or no way to the remote.
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not get origin/stable, the branch of the stable channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the stable channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.",
+    ]);
+    // A branch the remote may not have stays out of what git fetches.
+    expect(git.commands()).not.toContain(
+      "remote set-branches --add origin stable",
+    );
+  });
+
+  test("at a fixed commit, APP_TAG=stable: how to follow the stable channel is said", () => {
+    const git = gitScript([["symbolic-ref", failure()]]);
+    const out = logger();
+
+    planCheckout({
+      cwd: "/x",
+      log: out.log,
+      runGit: git.runGit,
+      localVersion: "18.2.1",
+      channelBranch: "stable",
+    });
+
+    expect(out.lines[0]).toContain(
+      "to follow the stable channel, check out the stable branch (git checkout stable)",
+    );
+  });
+
+  test("at a fixed commit in a clone with no stable branch yet, APP_TAG=stable: the release branch is the way there", () => {
+    const git = gitScript([
+      ["symbolic-ref", failure()],
+      ["rev-parse --verify --quiet refs/heads/stable", failure()],
+    ]);
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "18.2.1",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ kind: "detached", target: "18.2.1", move: null });
+    expect(out.lines[0]).toContain(
+      "to follow the stable channel, check out the release branch (git checkout release) and run npm run update again, which moves it to the stable branch.",
+    );
+    expect(git.commands()).not.toContain("fetch");
+  });
+
+  test("on a branch of its own, APP_TAG=stable: the branch to check out is one this clone has", () => {
+    const own = [
+      ["symbolic-ref", answer("my-changes\n")],
+      ["rev-parse --abbrev-ref", failure(128)],
+    ];
+    const withStable = gitScript(own);
+    const withoutStable = gitScript(
+      own.concat([["rev-parse --verify --quiet refs/heads/stable", failure()]]),
+    );
+    const first = logger();
+    const second = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: first.log,
+        runGit: withStable.runGit,
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(first.lines[0]).toContain(
+      "Check out the stable branch (git checkout stable), then run npm run update again.",
+    );
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: second.log,
+        runGit: withoutStable.runGit,
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(second.lines[0]).toContain(
+      "Check out the release branch (git checkout release), then run npm run update again, which moves it to the stable branch.",
+    );
+  });
+
+  test("then the checkout moves to the channel's branch, which follows the remote's", () => {
+    const git = gitScript([]);
+    const out = logger();
+
+    expect(
+      moveCheckout(
+        {
+          kind: "branch",
+          branch: "stable",
+          upstream: "origin/stable",
+          switchFrom: "release",
+          move: STABLE,
+        },
+        { cwd: "/x", log: out.log, runGit: git.runGit },
+      ),
+    ).toBe(true);
+    expect(git.calls).toEqual([
+      {
+        command: "checkout --quiet -B stable --track origin/stable",
+        inherit: true,
+      },
+    ]);
+    expect(out.lines).toEqual([
+      "  ✓ Moved this checkout from the release branch to stable, which npm run update follows from now on.",
+    ]);
+  });
+
+  test("a move git refuses (files changed by hand) stops the update, saying why", () => {
+    const git = gitScript([["checkout", failure(1)]]);
+    const out = logger();
+
+    expect(
+      moveCheckout(
+        {
+          kind: "branch",
+          branch: "stable",
+          upstream: "origin/stable",
+          switchFrom: "release",
+          move: STABLE,
+        },
+        { cwd: "/x", log: out.log, runGit: git.runGit },
+      ),
+    ).toBe(false);
+    expect(out.lines).toEqual([
+      "  ✗ git checkout could not move this checkout to the stable branch, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run update again.",
+    ]);
+  });
+
+  test("a clone of one commit on the stable branch, at its own release: a newer release moves it, though git cannot see the history in between", () => {
+    const rules = (tagCommit) => {
+      return [
+        ["symbolic-ref", answer("stable\n")],
+        ["rev-parse --abbrev-ref", answer("origin/stable\n")],
+        ["rev-parse HEAD", answer(`${HEAD}\n`)],
+        ["rev-parse @{u}", answer(`${LATEST}\n`)],
+        [`merge-base --is-ancestor ${LATEST} HEAD`, failure()],
+        [`merge-base --is-ancestor HEAD ${LATEST}`, failure()],
+        ["rev-parse --is-shallow-repository", answer("true\n")],
+        [
+          "rev-parse --verify --quiet refs/tags/18.2.1^{commit}",
+          answer(`${tagCommit}\n`),
+        ],
+        [`show ${LATEST}:package.json`, answer('{"version":"18.4.0"}')],
+      ];
+    };
+    const git = gitScript(rules(HEAD));
+    const out = logger();
+    const plan = planCheckout({
+      cwd: "/x",
+      log: out.log,
+      runGit: git.runGit,
+      localVersion: "18.2.1",
+      channelBranch: "stable",
+    });
+
+    expect(plan).toEqual({
+      kind: "branch",
+      branch: "stable",
+      upstream: "origin/stable",
+      target: "18.4.0",
+      move: LATEST,
+      byReset: true,
+    });
+    expect(out.lines).toEqual([]);
+
+    // git reset --keep: what was changed by hand stays, or git refuses.
+    const moving = gitScript([]);
+
+    expect(
+      moveCheckout(plan, { cwd: "/x", log: out.log, runGit: moving.runGit }),
+    ).toBe(true);
+    expect(moving.calls).toEqual([
+      { command: `reset --keep --quiet ${LATEST}`, inherit: true },
+    ]);
+    expect(out.lines).toEqual(["  ✓ Pulled the latest stable."]);
+
+    // A commit made here is no release's: the update stops, as it did.
+    const own = gitScript(rules("d".repeat(40)));
+    const stopped = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: stopped.log,
+        runGit: own.runGit,
+        localVersion: "18.2.1",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(stopped.lines[0]).toContain(
+      "  ✗ git pull could not bring stable up to date",
+    );
+  });
+
+  test("run: a stable release older than the one that runs is a rollback, which APP_TAG=stable never starts", () => {
+    return inWorkspace("18.4.0", "APP_TAG=stable\n", async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.4.0",
+        rules: onReleaseForStable("18.2.1"),
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        `  ✗ APP_TAG in config.env is stable, whose newest release, 18.2.1 on the stable branch, is older than 18.4.0, which runs here. Going back to it would be a rollback, so nothing was updated or restarted, and the checkout is where it was. To stay on 18.4.0 until the stable channel passes it, set APP_TAG to it (${PIN} 18.4.0), then back to stable once it has. To go back to 18.2.1 anyway: ONEUPTIME_UPDATE_TO=18.2.1 npm run update`,
+      ]);
+      expect(moved(result.git)).toEqual([]);
+      expect(result.backups).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        "APP_TAG=stable\n",
+      );
+    });
+  });
+
+  test("run: with nothing running, the checkout's own release is the one not to go back from", () => {
+    return inWorkspace(
+      "18.4.0",
+      "APP_TAG=enterprise-stable\n",
+      async (directory) => {
+        const result = await runUpdate(directory, {
+          running: null,
+          rules: onReleaseForStable("18.2.1"),
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.text()).toContain(
+          `is older than 18.4.0, this checkout's release. Going back to it would be a rollback, so nothing was updated or restarted, and the checkout is where it was. To stay on 18.4.0 until the stable channel passes it, set APP_TAG to it (${PIN} enterprise-18.4.0), then back to enterprise-stable once it has.`,
+        );
+        expect(moved(result.git)).toEqual([]);
+      },
+    );
+  });
+
+  test("run: a stable release newer than the one that runs moves the checkout to the stable branch, and APP_TAG stays stable", () => {
+    return inWorkspace("18.4.0", "APP_TAG=stable\n", async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.1.0",
+        rules: onReleaseForStable("18.2.1"),
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(0);
+      expect(moved(result.git)).toEqual([
+        "checkout --quiet -B stable --track origin/stable",
+      ]);
+      expect(result.out.text()).toContain(
+        "  ✓ Moved this checkout from the release branch to stable, which npm run update follows from now on.",
+      );
+      expect(
+        readSettings(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).get("APP_TAG"),
+      ).toBe("stable");
+    });
+  });
+
+  test("a blocked update's last step goes back to the stable branch, on the channel's tag", () => {
+    for (const [tagPrefix, tag] of [
+      ["", "stable"],
+      ["enterprise-", "enterprise-stable"],
+    ]) {
+      const steps = upgradeSteps({
+        currentMajor: 16,
+        targetMajor: 18,
+        targetVersion: "18.2.1",
+        newestRelease: () => {
+          return "17.3.0";
+        },
+        understandsUpdateTo: () => {
+          return false;
+        },
+        branch: "stable",
+        tagPrefix: tagPrefix,
+      });
+
+      expect(steps[steps.length - 1].command).toBe(
+        `git checkout stable && ${PIN} ${tag} && npm run update`,
+      );
+      expect(describeUpgradeSteps(steps, true).slice(-2)[0]).toContain(
+        "OneUptime 18.2.1, back on the stable branch.",
+      );
+    }
+  });
+});
+
+/*
+ * #12885: breaking changes ship in minor releases too (RELEASING.md). Before
+ * it backs anything up, pulls an image or moves the checkout, npm run
+ * update prints the breaking changes between the release that runs and the
+ * one it updates to, with the titles their notes give them, from the list
+ * that release ships - read with git, so no route to GitHub is needed - and
+ * at a terminal asks whether to go on.
+ */
+describe("the breaking changes in between (#12885)", () => {
+  // The list 18.4.0 ships.
+  const LEDGER = formatLedger({
+    through: "18.4.0",
+    releases: [
+      {
+        version: "18.4.0",
+        breakingChanges: [
+          "Retention: A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer (48cce9c)",
+          "Deploy: On a server under 16 GB, npm start sizes each service's memory limit (#12131) (18022d3)",
+        ],
+      },
+      {
+        version: "18.1.0",
+        breakingChanges: [
+          "Docker Compose: The ingress listens on 127.0.0.1 unless ONEUPTIME_HTTP_HOST says otherwise (#12207)",
+        ],
+      },
+      {
+        version: "17.3.0",
+        breakingChanges: ["RUM: Not between 18.0.0 and 18.4.0 (#11000)"],
+      },
+    ],
+  });
+
+  // The release branch, moved on to 18.4.0, which ships LEDGER.
+  const toRelease = (ledger) => {
+    return behindUpstream(
+      "18.4.0",
+      ledger === null
+        ? []
+        : [[`show ${LATEST}:${LEDGER_PATH}`, answer(ledger || LEDGER)]],
+    );
+  };
+
+  const LISTED = [
+    "  ! 3 breaking changes between 18.0.0 and 18.4.0. Each title says what to do:",
+    "    18.4.0",
+    "      - Retention: A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer (48cce9c)",
+    "      - Deploy: On a server under 16 GB, npm start sizes each service's memory limit (#12131) (18022d3)",
+    "    18.1.0",
+    "      - Docker Compose: The ingress listens on 127.0.0.1 unless ONEUPTIME_HTTP_HOST says otherwise (#12207)",
+    `    Each release's notes say more: ${RELEASES_URL}`,
+  ];
+
+  test("prints each one, from the release it updates to, before the backup, the pull or the images", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+      });
+      const lines = result.out.lines;
+      const first = lines.indexOf(LISTED[0]);
+
+      expect(result.code).toBe(0);
+      expect(lines.slice(first, first + LISTED.length)).toEqual(LISTED);
+      // Read from git, before the checkout moves.
+      expect(result.git.commands()).toContain(`show ${LATEST}:${LEDGER_PATH}`);
+      expect(
+        result.git.commands().indexOf(`show ${LATEST}:${LEDGER_PATH}`),
+      ).toBeLessThan(
+        result.git.commands().indexOf(`merge --ff-only --quiet ${LATEST}`),
+      );
+      // Then the backup's reminder and the pull.
+      expect(
+        lines.findIndex((line) => {
+          return line.includes("Reminder: back up PostgreSQL");
+        }),
+      ).toBeGreaterThan(first);
+      expect(lines.indexOf("  ✓ Pulled the latest release.")).toBeGreaterThan(
+        first,
+      );
+    });
+  });
+
+  test("at a terminal, n stops the update before anything is backed up, pulled or moved", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(asked).toEqual(["Go on with the update? [Y/n]: "]);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ Update stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run npm run update again.",
+      ]);
+      expect(result.backups).toEqual([]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        "HOST=oneuptime.example.com\n",
+      );
+    });
+  });
+
+  test("at a terminal, Enter goes on, to the backup's own question", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "";
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(asked[0]).toBe("Go on with the update? [Y/n]: ");
+      expect(asked[1]).toContain(
+        "Back up PostgreSQL before pulling new images?",
+      );
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+
+  test("none in between: nothing is said, and nothing is asked", () => {
+    return inWorkspace("18.1.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.1.0",
+        rules: toRelease(
+          formatLedger({
+            through: "18.4.0",
+            releases: [{ version: "18.1.0", breakingChanges: ["Not above"] }],
+          }),
+        ),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.out.text()).not.toContain("breaking change");
+      expect(asked).toEqual([
+        expect.stringContaining(
+          "Back up PostgreSQL before pulling new images?",
+        ),
+      ]);
+    });
+  });
+
+  test("a release from before the list: says to read each release's notes, and goes on", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(null),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines).toContain(
+        `  ! 18.4.0 ships no list of the breaking changes since 18.0.0, so read each release's notes before you go on: ${RELEASES_URL}`,
+      );
+    });
+  });
+
+  test("a list that stops before the release says where", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(
+          formatLedger({
+            through: "18.3.0",
+            releases: [{ version: "18.1.0", breakingChanges: ["SSO: One"] }],
+          }),
+        ),
+      });
+
+      expect(result.out.lines).toContain(
+        `  ! The list of breaking changes that 18.4.0 ships stops at 18.3.0: read the notes of the releases after it before you go on: ${RELEASES_URL}`,
+      );
+    });
+  });
+
+  test("a checkout git pull already moved: the list in its own files", () => {
+    return inWorkspace("18.4.0", undefined, async (directory) => {
+      fs.mkdirSync(path.dirname(path.join(directory, LEDGER_PATH)), {
+        recursive: true,
+      });
+      fs.writeFileSync(path.join(directory, LEDGER_PATH), LEDGER);
+
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: upToDate(),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines).toContain(LISTED[0]);
+    });
+  });
+
+  test("the same release, or going back: nothing to say of them", () => {
+    return inWorkspace("18.4.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.4.0",
+        rules: upToDate(),
+      });
+
+      expect(result.out.text()).not.toContain("breaking change");
+      expect(result.git.commands().join("\n")).not.toContain(LEDGER_PATH);
+    });
+  });
+});
+
 describe("merging config.env", () => {
   test("adds what config.example.env gained, with its defaults, and keeps the operator's values", () => {
     return inWorkspace(
@@ -2139,5 +2834,228 @@ describe("the documented sequence, with git: git pull, then npm run update (#128
     expect(result.calls.slice(-5)).toEqual(
       ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
     );
+  });
+});
+
+/*
+ * #12895, with git: the Docker Compose guide's clone - the release branch's
+ * newest commit alone - set to the stable channel by APP_TAG, then the
+ * stable branch moving on, past the commit the clone began at, which git
+ * holds no history before.
+ */
+describe("the stable channel, with git: a clone of one commit moves to the stable branch and follows it (#12895)", () => {
+  let scratch;
+  let origin;
+  const commits = {};
+
+  const git = (cwd, args) => {
+    const result = spawnSync("git", args, {
+      cwd: cwd,
+      env: Object.assign(gitEnvironment(), {
+        HOME: scratch,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "OneUptime Tests",
+        GIT_AUTHOR_EMAIL: "tests@example.com",
+        GIT_COMMITTER_NAME: "OneUptime Tests",
+        GIT_COMMITTER_EMAIL: "tests@example.com",
+      }),
+      encoding: "utf8",
+    });
+
+    expect({ args, status: result.status, stderr: result.stderr }).toEqual({
+      args,
+      status: 0,
+      stderr: expect.any(String),
+    });
+
+    return result.stdout.trim();
+  };
+
+  // A release on origin's release branch, tagged as OneUptime tags them.
+  const release = (version) => {
+    fs.writeFileSync(
+      path.join(origin, "package.json"),
+      JSON.stringify({
+        name: "oneuptime",
+        version: version,
+        private: true,
+        scripts: {
+          update: ROOT_PACKAGE.scripts.update,
+          start: 'echo "npm start" >> "$ONEUPTIME_TEST_CALLS"',
+        },
+      }),
+    );
+    git(origin, ["add", "--all"]);
+    git(origin, ["commit", "--quiet", "-m", `OneUptime ${version}`]);
+    git(origin, ["tag", version]);
+    commits[version] = git(origin, ["rev-parse", "HEAD"]);
+  };
+
+  // What Scripts/Release/StableChannel.js's workflow does: a fast-forward.
+  const promote = (version) => {
+    git(origin, ["branch", "--force", "stable", commits[version]]);
+  };
+
+  beforeAll(() => {
+    scratch = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-update-stable-"),
+    );
+    origin = path.join(scratch, "origin");
+    fs.mkdirSync(origin);
+    git(origin, ["init", "--quiet"]);
+    git(origin, ["checkout", "--quiet", "-b", "release"]);
+    fs.writeFileSync(
+      path.join(origin, ".gitignore"),
+      "config.env\n/.oneuptime/\n",
+    );
+    fs.writeFileSync(path.join(origin, "config.example.env"), TEMPLATE);
+    scratchInstall(origin, {});
+
+    for (const version of ["18.1.0", "18.2.0", "18.3.0", "18.4.0"]) {
+      release(version);
+    }
+
+    git(origin, ["branch", "stable", commits["18.2.0"]]);
+  });
+
+  afterAll(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  // The guide's clone, as of now, with APP_TAG=stable in its config.env.
+  const install = (source) => {
+    const directory = fs.mkdtempSync(path.join(scratch, "install-"));
+    const folder = path.join(directory, "oneuptime");
+
+    git(directory, [
+      "clone",
+      "--quiet",
+      "--depth",
+      "1",
+      "--single-branch",
+      "--branch",
+      "release",
+      `file://${source || origin}`,
+      folder,
+    ]);
+    fs.writeFileSync(path.join(folder, "config.env"), "APP_TAG=stable\n");
+    fakeDocker(path.join(directory, "bin"));
+
+    expect(git(folder, ["rev-parse", "--is-shallow-repository"])).toBe("true");
+
+    return { directory: directory, folder: folder };
+  };
+
+  // npm run update there, with `running` the release that runs.
+  const update = (installed, running) => {
+    const calls = path.join(installed.directory, "calls.log");
+
+    fs.writeFileSync(calls, "");
+
+    const result = spawnSync("npm", ["run", "update"], {
+      cwd: installed.folder,
+      env: npmEnvironment(path.join(installed.directory, "bin"), {
+        HOME: scratch,
+        GIT_CONFIG_NOSYSTEM: "1",
+        ONEUPTIME_TEST_CALLS: calls,
+        ONEUPTIME_TEST_RUNNING: running,
+      }),
+      encoding: "utf8",
+      timeout: 120 * 1000,
+    });
+
+    return {
+      status: result.status,
+      output: `${result.stdout || ""}${result.stderr || ""}`,
+      head: git(installed.folder, ["rev-parse", "HEAD"]),
+      branch: spawnSync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+        cwd: installed.folder,
+        env: gitEnvironment(),
+        encoding: "utf8",
+      }).stdout.trim(),
+      calls: fs.readFileSync(calls, "utf8").trim().split("\n"),
+    };
+  };
+
+  test("the release that runs is newer than the stable channel's: nothing moves, and nothing is pulled", () => {
+    const installed = install();
+    const result = update(installed, "18.4.0");
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "  ✗ APP_TAG in config.env is stable, whose newest release, 18.2.0 on the stable branch, is older than 18.4.0, which runs here.",
+    );
+    expect(result.branch).toBe("release");
+    expect(result.head).toBe(commits["18.4.0"]);
+    expect(result.calls).not.toContain("docker compose pull");
+  });
+
+  test("before the first promotion there is no stable branch: nothing moves, and git fetch still works", () => {
+    const bare = fs.mkdtempSync(path.join(scratch, "no-stable-"));
+
+    git(scratch, [
+      "clone",
+      "--quiet",
+      "--bare",
+      "--single-branch",
+      "--branch",
+      "release",
+      origin,
+      bare,
+    ]);
+
+    const installed = install(bare);
+    const result = update(installed, "18.1.0");
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "  ✗ git fetch could not get origin/stable, the branch of the stable channel APP_TAG names, so nothing was updated or restarted.",
+    );
+    expect(result.output).toContain(
+      "When it found no such branch, the stable channel has no release yet: set APP_TAG back to what it was until it has one.",
+    );
+    expect(result.branch).toBe("release");
+    expect(result.calls).not.toContain("docker compose pull");
+    // A fetch that names a branch the remote lacks fails, on any channel.
+    expect(
+      git(installed.folder, ["config", "--get-all", "remote.origin.fetch"]),
+    ).toBe("+refs/heads/release:refs/remotes/origin/release");
+    git(installed.folder, ["fetch", "--quiet"]);
+  });
+
+  test("an older release runs: the checkout moves to the stable branch, then follows it past the commit the clone began at", () => {
+    const installed = install();
+    let result = update(installed, "18.1.0");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(
+      "  ✓ Moved this checkout from the release branch to stable, which npm run update follows from now on.",
+    );
+    expect(result.branch).toBe("stable");
+    expect(result.head).toBe(commits["18.2.0"]);
+    expect(result.calls.slice(-5)).toEqual(
+      ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
+    );
+    expect(
+      git(installed.folder, ["rev-parse", "--abbrev-ref", "stable@{u}"]),
+    ).toBe("origin/stable");
+
+    // To the commit the clone began at, whose history git does not hold.
+    promote("18.4.0");
+    result = update(installed, "18.2.0");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("  ✓ Pulled the latest stable.");
+    expect(result.head).toBe(commits["18.4.0"]);
+
+    // And on, as git pull would.
+    release("18.5.0");
+    promote("18.5.0");
+    result = update(installed, "18.4.0");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("  ✓ Pulled the latest stable.");
+    expect(result.head).toBe(commits["18.5.0"]);
+    expect(result.branch).toBe("stable");
   });
 });

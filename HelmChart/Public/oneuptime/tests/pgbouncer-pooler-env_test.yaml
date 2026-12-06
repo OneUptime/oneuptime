@@ -1,0 +1,81 @@
+# Which services reach PostgreSQL through PgBouncer, told to the app (#12913).
+#
+# Behind PgBouncer, PostgreSQL sees only the connections PgBouncer's pools
+# open: once they are all in use, statements wait in PgBouncer, and
+# PostgreSQL's own count never reads as near its limit. So every service the
+# chart points at PgBouncer is told DATABASE_POOLER=pgbouncer: Health >
+# Capacity then reads PgBouncer's pools for the clients waiting in them, and
+# names PgBouncer's pool size rather than telling the install to turn
+# PgBouncer on. The migrate Job reaches PostgreSQL directly and is not told.
+suite: which services reach PostgreSQL through PgBouncer, told to the app
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: tells the app it reaches PostgreSQL through PgBouncer
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      pgbouncer:
+        enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_POOLER
+            value: pgbouncer
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: ou-pgbouncer.oneuptime.svc.cluster.local
+
+  - it: tells the workers too
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      pgbouncer:
+        enabled: true
+      worker:
+        enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_POOLER
+            value: pgbouncer
+
+  - it: tells nothing while the app reaches PostgreSQL directly
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_POOLER
+          any: true
+
+  - it: tells nothing to the migrate Job, which bypasses PgBouncer
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      pgbouncer:
+        enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_POOLER
+          any: true

@@ -6,6 +6,7 @@ Ejecuta OneUptime en tu propio clúster de Kubernetes con el chart de Helm. Tu s
 - [Instalar el chart](#instalar-el-chart): Un archivo de valores y dos comandos.
 - [Hacer copias de seguridad de tus datos](#hacer-copias-de-seguridad-de-tus-datos): PostgreSQL y ClickHouse, en un almacenamiento fuera del clúster.
 - [Guardar tus claves](#guardar-tus-claves): Aquello sin lo que tus copias de seguridad no se pueden leer.
+- [Vigilar OneUptime desde fuera](#vigilar-oneuptime-desde-fuera): Entérate de cuándo se detiene, desde otro lugar.
 - [Troubleshooting](#troubleshooting): diagnose.sh, the pods' logs, OneUptime Health, and what to check first.
 :::
 
@@ -15,7 +16,12 @@ Crea un `values.yaml` con el nombre de dominio o la dirección IP que se usará,
 
 ```yaml title="values.yaml"
 host: oneuptime.example.com
+# One team: small.
+# Production: medium.
+scale: small
 ```
+
+`scale` sizes every pod and volume. `small` runs one pod of each service, for one team or a trial. `medium` runs two of each, with autoscaling, for production. With `scale: auto`, the chart chooses between the two from your cluster's nodes. [Sizing](/docs/installation/sizing) says how much telemetry each keeps. Without `scale`, each service runs one pod with little CPU and memory, and the install notes say what that leaves out.
 
 Después instala el chart:
 
@@ -26,17 +32,17 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **Ha funcionado cuando** `kubectl get pods` muestra todos los pods `Running` y la dirección abre OneUptime. La [Guía de autoalojamiento](/docs/installation/self-hosting-guide) sigue desde ahí: HTTPS, la cuenta de administración y el correo, los SMS y las llamadas.
 
-To check it from inside the cluster, run `helm test my-oneuptime --logs`. It asks OneUptime what is wrong with itself, such as a database it cannot reach or a migration that failed, and prints each problem with its fix. The setup steps a new server still has open, such as email and HTTPS, are listed and do not fail it.
+Para comprobarlo desde dentro del clúster, ejecuta `helm test my-oneuptime --logs`. Pregunta a OneUptime qué le pasa, como una base de datos a la que no llega o una migración que falló, e imprime cada problema con su solución. Los pasos de configuración que un servidor nuevo aún tiene pendientes, como el correo y HTTPS, aparecen en la lista y no hacen que falle.
 
-### Create the admin account
+### Crear la cuenta de administración
 
-The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+La primera cuenta de un servidor nuevo se convierte en su administrador principal, y solo el enlace de registro que lleva el token de configuración del servidor puede crearla. El chart guarda el token en el Secret `my-oneuptime-secrets`, y `helm install` imprime el comando que imprime el enlace:
 
 ```bash
 echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+Para que OneUptime cree la cuenta al arrancar, sin navegador, pon su contraseña en un Secret y nómbralo en `values.yaml`:
 
 ```bash
 kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
@@ -49,7 +55,7 @@ firstAdmin:
     name: oneuptime-first-admin
 ```
 
-Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+Cuando el servidor ya tiene una cuenta, no se usa ninguno de los dos, y puedes borrar ese Secret. Para que el registro esté desactivado desde el primer arranque, de modo que solo las personas invitadas a un proyecto puedan crear una cuenta, define también `disableSignup: true`. OneUptime lo lee una sola vez, mientras el servidor es nuevo: a partir de ahí decide **Permitir el registro** en **Ajustes > Autenticación** del Admin Dashboard.
 
 ### Check your installation
 
@@ -83,9 +89,61 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Con esta programación se hace una copia de seguridad de PostgreSQL cada día a las 03:00. CloudNativePG no borra las instantáneas de volumen antiguas, así que borra tú las que ya no necesites.
+Con esta programación se hace una copia de seguridad de PostgreSQL cada día a las 03:00. CloudNativePG no borra las instantáneas de volumen antiguas, así que borra tú las que ya no necesites. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
-OneUptime no ve las copias de seguridad que se hacen fuera de él. Cuando las tuyas estén en marcha, haz clic en **Este servidor tiene copias de seguridad** en el elemento Copias de seguridad de la página **Configuración del servidor** del Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+### Avisar a OneUptime de tus copias de seguridad
+
+OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+
+```bash
+kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+```
+
+The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+
+The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+
+El elemento Copias de seguridad de la página **Configuración del servidor** del Admin Dashboard muestra entonces cuándo terminó la última copia. Lo dice cuando la última falló, y muestra tus copias de seguridad como desactualizadas cuando ninguna ha terminado en 7 días.
+
+Con las copias de seguridad de CloudNativePG activadas, el chart avisa a OneUptime por ti: cada hora, un pequeño CronJob informa de cómo fue la más reciente. Para desactivarlo, define `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false`.
+
+Con Velero, añade a tu Schedule un hook posterior a la copia. Velero lo ejecuta en el pod de la app de OneUptime, que tiene la clave del clúster, después de copiar ese pod. Le dice a OneUptime que se hizo una copia, pero no si funcionó cada parte de ella:
+
+```yaml title="velero-schedule.yaml"
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: oneuptime
+  namespace: velero
+spec:
+  schedule: "0 3 * * *"
+  template:
+    includedNamespaces:
+      - default # OneUptime's namespace
+    hooks:
+      resources:
+        - name: tell-oneuptime
+          labelSelector:
+            matchLabels:
+              app: my-oneuptime-app
+          post:
+            - exec:
+                container: my-oneuptime-app
+                command:
+                  - node
+                  - /usr/src/app/scripts/backup-check-in.js
+                  - succeeded
+                onError: Continue
+```
+
+With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+
+```bash
+if <your backup command>; then outcome=succeeded; else outcome=failed; fi
+kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+```
+
+If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
 
 ## Guardar tus claves
 
@@ -95,6 +153,25 @@ Lo que OneUptime cifra solo se puede leer con el `encryptionSecret` con el que s
 oneuptimeSecret: <random string>
 encryptionSecret: <random string>
 ```
+
+## Vigilar OneUptime desde fuera
+
+OneUptime avisa a sus administradores principales cuando fallan su correo, sus sondas o sus bases de datos, pero los avisa desde dentro. Cuando se detienen el clúster, PostgreSQL, Valkey o los pods de los workers, nada dentro de él puede avisar a nadie. Así que vigílalo también desde otro lugar: desde OneUptime Cloud, desde un segundo OneUptime o desde cualquier servicio de disponibilidad.
+
+Envía un heartbeat: una solicitud que OneUptime envía cada minuto mientras está bien, es decir, mientras PostgreSQL, ClickHouse y Valkey responden y un servidor toma sus tareas en segundo plano. En OneUptime Cloud o en otro OneUptime, [crea un monitor de solicitudes entrantes](/docs/monitor/incoming-request-monitor#crear-un-monitor-de-solicitudes-entrantes) que se ponga sin conexión cuando no llegue ninguna solicitud, como en [Alertar cuando dejan de llegar pings](/docs/monitor/incoming-request-monitor#marcar-sin-conexión-si-no-hay-latido-en-10-minutos-un-interruptor-de-hombre-muerto). Pon su URL de heartbeat en `values.yaml` y aplica el cambio:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+```
+
+```bash
+helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
+```
+
+Cada solicitud es un POST con la versión de OneUptime, y nada más. La parte superior de **Estado de OneUptime** en el Admin Dashboard muestra cuándo se envió la última y qué respondió la URL.
+
+Apunta también un monitor HTTP a `https://<host>/status/health`. Responde `200` mientras nada en **Estado de OneUptime** necesite arreglo, y `503` mientras algo lo necesite, o mientras OneUptime no pueda saberlo. No necesita iniciar sesión, así que no dice más que `ok`, `degraded` o `unknown`. `/status/database`, `/status/global-cache` y `/status/analytics-database` responden `200` mientras PostgreSQL, Valkey y ClickHouse respondan.
 
 ## Troubleshooting
 

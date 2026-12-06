@@ -282,6 +282,14 @@ const TROUBLESHOOTING_COVERAGE = {
     "Detected: the certificate HOST presents, and the app's CoreSSL lines when it is not issued.",
   "The bundled probe shows Disconnected after you moved the ingress port":
     "Detected: probe-1 not running, and the server's probe check (no global probe reporting).",
+  "OneUptime Health says PostgreSQL queries wait for a lock":
+    "Detected: OneUptime's own check of PostgreSQL's lock waits (#12780), which names the session holding the lock and whether it runs a migration.",
+  "OneUptime Health says a PostgreSQL transaction has been open for hours":
+    "Detected: OneUptime's own check of what holds PostgreSQL's vacuum back (#12771), which names the session, prepared transaction or replication slot, and a table vacuum has not cleaned.",
+  "OneUptime Health says PostgreSQL, ClickHouse or Valkey does not answer":
+    "Detected: OneUptime's own pings of each datastore (#12767), which say why one does not answer, with the settings to change, and whether OneUptime's PostgreSQL pool is full while PostgreSQL answers.",
+  "PostgreSQL's disk is filling up":
+    "Detected: the disk where Docker keeps the bundled PostgreSQL's volume, and OneUptime's own check of PostgreSQL's disk (#12766) where POSTGRES_VOLUME_SIZE_BYTES tells its size, with a replication slot nothing uses that keeps WAL, and a write PostgreSQL refused for its full disk.",
   "You need one service's DEBUG lines":
     "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
   "An error message gives a reference":
@@ -1896,27 +1904,40 @@ const serverFindings = (response, publicUrl) => {
 
   const answer = response.json;
   const findings = [];
+  // Info (#12885): worth knowing, nothing to fix - a note, after the rest.
+  const notes = [];
 
   for (const entry of Array.isArray(answer.findings) ? answer.findings : []) {
     if (
       !entry ||
       !entry.sentence ||
-      (entry.level !== "fix" && entry.level !== "warn")
+      (entry.level !== "fix" &&
+        entry.level !== "warn" &&
+        entry.level !== "info")
     ) {
       continue;
     }
 
-    const fix = serverFixOf(entry, publicUrl);
+    const fix = entry.level === "info" ? null : serverFixOf(entry, publicUrl);
     const guide = serverGuideOf(entry, fix);
+    // Lines under it, as written: a newer release's breaking changes.
+    const details = (Array.isArray(entry.details) ? entry.details : [])
+      .filter((line) => {
+        return typeof line === "string" && line.trim();
+      })
+      .map((line) => {
+        return `- ${line.trim()}`;
+      });
 
     // With the server's own id, which --json keeps (#12821), and its guide (#12794).
-    findings.push(
+    (entry.level === "info" ? notes : findings).push(
       Object.assign(
         finding(
           { id: entry.id, component: entry.title },
-          entry.level,
+          entry.level === "info" ? "note" : entry.level,
           `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
           fix,
+          details,
         ),
         { source: "server", sentence: entry.sentence },
         guide ? { guide: guide } : {},
@@ -1984,7 +2005,7 @@ const serverFindings = (response, publicUrl) => {
     );
   }
 
-  return findings;
+  return findings.concat(notes);
 };
 
 // Where the products to run are chosen, and what SERVER_PRODUCTS takes.

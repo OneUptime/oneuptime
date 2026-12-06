@@ -514,6 +514,61 @@ describe("the script the app pod runs", () => {
   });
 
   /*
+   * #12885: a newer release with nothing to read before taking it is info,
+   * and the breaking changes in between follow their finding, one
+   * DETAIL line each, as the notes title them.
+   */
+  test("prints info too, and each line under a finding after it", async () => {
+    const original = ANSWER.findings;
+
+    try {
+      ANSWER.findings = [
+        {
+          id: "update-available",
+          level: "warn",
+          title: "Version",
+          sentence: "This server runs OneUptime 18.0.0. 18.4.0 is out.",
+          fixSentence: "Back up, then update.",
+          details: [
+            "18.4.0: Helm: Pods | request\nCPU (#12133)",
+            7,
+            "  ",
+            "18.1.0: SSO: Sign-in changes",
+          ],
+        },
+        {
+          id: "update-available",
+          level: "info",
+          title: "Version",
+          sentence: "No release in between lists a breaking change.",
+          fixSentence: null,
+          details: "not a list",
+        },
+      ];
+
+      expect(
+        (
+          await runNode(podScript(), {
+            PORT: String(port),
+            ONEUPTIME_SECRET: SECRET,
+          })
+        )
+          .trim()
+          .split("\n")
+          .slice(0, 4),
+      ).toEqual([
+        // Each with its id after the fix, for --json (#12821).
+        "warn|Version|This server runs OneUptime 18.0.0. 18.4.0 is out.|Back up, then update.|update-available",
+        "DETAIL|18.4.0: Helm: Pods request CPU (#12133)",
+        "DETAIL|18.1.0: SSO: Sign-in changes",
+        "info|Version|No release in between lists a breaking change.||update-available",
+      ]);
+    } finally {
+      ANSWER.findings = original;
+    }
+  });
+
+  /*
    * #12759: the checks that could not run. One whose own read failed is a
    * finding, printed as every other; the rest a line for each reason,
    * naming its checks; then how many could not run, and how many ran.
@@ -760,6 +815,71 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(result.stdout).toContain("info  OneUptime 14.0.100");
     // Inside the app pod, with node.
     expect(result.args.startsWith("oneuptime-app-abc node -e ")).toBe(true);
+  });
+
+  // #12885: worth knowing, nothing to fix.
+  test("info is said after the rest and is never a problem, and each line under a finding follows it", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "info|Version|This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.|Back up, then update.|update-available|https://oneuptime.com/docs/installation/upgrading",
+        "DETAIL|An info line's own detail",
+        "warn|Disk|The disk is filling.|Give it more space.|disk",
+        "DETAIL|18.4.0: Helm: Pods request CPU (#12133)",
+        "VERSION|18.0.0",
+      ].join("\n"),
+      [
+        'for i in "${!FINDINGS[@]}"; do echo "ID ${FINDING_IDS[$i]}|${FINDING_SOURCES[$i]}"; done',
+      ],
+    );
+
+    /*
+     * INFO, which --json makes a note, with OneUptime's id (#12821): it
+     * changes no exit code, and --quiet leaves it out.
+     */
+    expect(findingsOf(result.stdout)).toEqual([
+      "INFO|Version|This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.|Back up, then update. Guide: https://oneuptime.com/docs/installation/upgrading",
+      "WARN|Disk|The disk is filling.|Give it more space.",
+    ]);
+    expect(
+      result.stdout.split("\n").filter((line) => {
+        return line.startsWith("ID ");
+      }),
+    ).toEqual(["ID update-available|server", "ID disk|server"]);
+
+    const lines = result.stdout.split("\n");
+    const warning = lines.indexOf("  WARN  Disk: The disk is filling.");
+    const info = lines.indexOf(
+      "  info  Version: This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+    );
+
+    expect(warning).toBeGreaterThan(-1);
+    expect(lines[warning + 1]).toBe(
+      "          - 18.4.0: Helm: Pods request CPU (#12133)",
+    );
+    expect(info).toBeGreaterThan(warning);
+    expect(lines[info + 1]).toBe("          - An info line's own detail");
+  });
+
+  test("info alone leaves the passing line", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "info|Version|This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.||update-available",
+        "VERSION|18.0.0",
+      ].join("\n"),
+    );
+
+    // Kept for --json, where it is a note (#12821), and nothing more.
+    expect(findingsOf(result.stdout)).toEqual([
+      "INFO|Version|This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.|See Admin > OneUptime Health.",
+    ]);
+    expect(result.stdout).toContain(
+      "OK    PostgreSQL, ClickHouse and Valkey answer",
+    );
+    expect(result.stdout).toContain(
+      "info  Version: This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+    );
   });
 
   test("a finding's guide follows its id, and its fix, or the action without one (#12794)", () => {
