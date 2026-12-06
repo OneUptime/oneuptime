@@ -180,7 +180,7 @@ probes:
 > [!WARNING]
 > 他の人に代わって運用するプローブでは、オフのままにしてください。
 
-Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#プロキシ経由で接続する).
+送信プロキシ（`HTTPS_PROXY_URL`、`HTTP_PROXY_URL`）の背後では、プローブは `NO_PROXY` に挙げたホストを除き、モニターの HTTP リクエストをそのプロキシ経由で送ります。ネットワークの外にあるプロキシは、通常プライベートなアドレスに到達できません。そうしたホストは、サーバーに挙げるのと同じようにプローブの `NO_PROXY` に挙げてください。名前、`.corp.example` のようなサフィックス、`10.0.0.0/8` のようなアドレス範囲で指定できます。範囲に一致するのは URL にその範囲のアドレスを含むモニターで、その範囲に名前解決されるホスト名は一致しません。プローブのどのモニターもこのリストを同じように読みます。 [プロキシ経由で接続する](/docs/probe/custom-probe#プロキシ経由で接続する) を参照してください。
 
 ## 動作を確認する
 
