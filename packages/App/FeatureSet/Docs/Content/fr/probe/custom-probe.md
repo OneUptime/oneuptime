@@ -444,7 +444,7 @@ Les limites dans lesquelles tourne un moniteur synthétique (combien tournent à
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Nombre maximal de résultats d'interrogation d'équipements réseau regroupés par la sonde dans une requête par lot vers OneUptime, de 1 à 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Attente maximale en millisecondes avant que la sonde n'envoie un lot partiel de résultats d'équipements réseau, de 0 à 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Nombre maximal de résultats d'équipements réseau non envoyés conservés en mémoire sur la sonde lorsque OneUptime est occupé, de 1 à 20000. |
-| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#ce-quune-sonde-envoie-quand-elle-se-signale). |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Réglez sur `false` pour n'envoyer avec ses signalements aucun des avertissements et erreurs que la sonde journalise, ni les moments où elle n'a pas pu joindre OneUptime, ni ses paramètres de démarrage : ils restent dans son propre journal. Voir [Ce qu'une sonde envoie quand elle se signale](#ce-quune-sonde-envoie-quand-elle-se-signale). |
 
 ### Découverte réseau
 
