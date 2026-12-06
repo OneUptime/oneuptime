@@ -195,7 +195,7 @@ O `config.env` vai guardar todas as senhas e chaves da sua instalação. `npm st
 
 O `config.example.env` lista as configurações que a maioria das instalações muda. Todas as outras configurações que o servidor do OneUptime lê também funcionam no `config.env`, como `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` para o limite de tentativas de login: `npm start` as passa ao OneUptime, e uma configuração que você não define mantém o seu padrão.
 
-A [Referência de configurações](/docs/self-hosted/settings-reference) lista cada configuração, com o padrão dela e o value do chart do Helm que a define.
+A [Referência de configurações](/docs/self-hosted/settings-reference) lista cada configuração, com o padrão dela e o valor do chart do Helm que a define.
 
 `npm start` avisa sobre um nome no `config.env` que nenhuma parte do OneUptime lê, e indica a configuração que você provavelmente quis dizer:
 
