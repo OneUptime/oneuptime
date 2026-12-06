@@ -47,7 +47,7 @@ PostgreSQL을 백업하고, ClickHouse의 텔레메트리가 필요하면 ClickH
 
 노트는 [아래 표](#버전별-노트-찾기) 에 있습니다. 업그레이드하기 전에 노트에서 요구하는 작업을 하십시오. Helm 값 이름 변경처럼 먼저 해야 하는 단계도 있습니다.
 
-Minor releases carry breaking changes too: [Breaking changes between releases](#breaking-changes-between-releases) says where OneUptime lists the ones between the release you run and the one you are moving to.
+마이너 릴리스에도 호환되지 않는 변경 사항이 있을 수 있습니다. 실행 중인 릴리스와 옮겨 갈 릴리스 사이의 변경 사항을 OneUptime이 어디에 나열하는지는 [릴리스 사이의 호환되지 않는 변경 사항](#릴리스-사이의-호환되지-않는-변경-사항) 에 나와 있습니다.
 
 ### 업그레이드 실행하기
 
@@ -117,17 +117,17 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 | [8 → 9](#oneuptime-8-9-업그레이드) | Helm에서는 값에서 `oneuptimeIngress` 재정의를 제거합니다. |
 | [7 → 8](#oneuptime-7-8-업그레이드) | Helm에서는 Postgres, Redis, ClickHouse의 새 값 구조로 옮겨 갑니다. 먼저 백업하십시오. |
 
-### Breaking changes between releases
+### 릴리스 사이의 호환되지 않는 변경 사항
 
-A minor release can carry breaking changes too, not only a major version. Each release's notes list them under Breaking changes, and each title says what to do. Before you upgrade, read the ones between the release you run and the one you are moving to. OneUptime lists them, newest release first:
+메이저 버전만이 아니라 마이너 릴리스에도 호환되지 않는 변경 사항이 있을 수 있습니다. 각 릴리스의 노트는 이를 Breaking changes 아래에 나열하며, 각 제목이 해야 할 일을 알려 줍니다. 업그레이드하기 전에 실행 중인 릴리스와 옮겨 갈 릴리스 사이의 변경 사항을 읽으십시오. OneUptime은 이를 최신 릴리스부터 나열합니다:
 
-| Where | When | Read from |
+| 위치 | 시점 | 읽어 오는 곳 |
 | --- | --- | --- |
-| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |
-| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |
-| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |
+| `npm run update` | 무엇이든 백업하거나, 이미지를 가져오거나, 이 폴더의 파일을 옮기기 전입니다. 터미널에서는 계속할지 묻고, `n` 을 입력하면 아무것도 바꾸지 않고 멈춥니다. 터미널에 아무도 없으면 계속합니다. | 업데이트할 릴리스에 들어 있는 목록 |
+| `helm upgrade` | 업그레이드가 끝날 때 Helm이 출력하는 노트에 나옵니다. 같은 값으로 `helm upgrade --dry-run=server` 를 실행하면 아무것도 바뀌기 전에 출력됩니다. | 앱이 실행하던 릴리스부터, 차트에 들어 있는 목록 |
+| 관리자 대시보드의 에디션 라벨과 OneUptime 상태 | 더 새로운 릴리스가 나와 있는 동안 | 매일 실행되는 [업데이트 확인](/docs/self-hosted/update-checks)이 읽는 GitHub의 각 릴리스 노트 |
 
-`npm run update` and `helm upgrade` need no route to GitHub. These lists are new: when you update from a release that does not print them, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` 와 `helm upgrade` 는 GitHub로 가는 경로가 필요 없습니다. 이 목록은 새로 생겼으므로, 목록을 출력하지 않는 릴리스에서 업데이트할 때는 그 사이의 각 릴리스 노트를 [GitHub](https://github.com/OneUptime/oneuptime/releases)에서 읽으십시오.
 
 ### 기본값이 바뀐 설정
 
@@ -201,43 +201,43 @@ CloudNativePG에서는 클러스터의 프라이머리에서 `psql`로 `SHOW ser
 
 OneUptime이 자체 데이터 저장소 대신 연결하는 외부 PostgreSQL, ClickHouse, Valkey(Helm에서는 `externalPostgres`, `externalClickhouse`, `externalValkey`)는 OneUptime과 함께 옮겨지지 않습니다. 표의 가장 최근 행이 지정하는 버전을 실행하십시오. PostgreSQL 15 이상, ClickHouse `26.7.38.18` 또는 그 이후의 26.7, 그리고 Valkey 9.1, 또는 [직접 운영하는 캐시를 쓰는 경우](#직접-운영하는-캐시를-쓰는-경우)에서 설명하는 Redis나 관리형 캐시입니다. 업그레이드가 내장 데이터 저장소를 옮기면, 업그레이드하기 전에 직접 운영하는 것도 옮기십시오.
 
-#### Supported versions
+#### 지원되는 버전
 
-OneUptime Health compares the version each datastore says it runs with the versions OneUptime runs on, for OneUptime's own datastores and yours alike:
+OneUptime 상태는 OneUptime 자체의 데이터 저장소와 직접 운영하는 데이터 저장소 모두에 대해, 각 데이터 저장소가 실행 중이라고 알리는 버전을 OneUptime이 실행되는 버전과 비교합니다:
 
-| Datastore | Oldest OneUptime runs on | Newest tested | A new install runs |
+| 데이터 저장소 | OneUptime이 실행되는 가장 오래된 버전 | 테스트된 최신 버전 | 새 설치가 실행하는 버전 |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
 | ClickHouse | 26.7 | 26.7 | 26.7 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
-- A version older than the oldest is something to fix: OneUptime Health names it and the oldest one OneUptime runs on.
-- From six months before a version's end of life, the day its project stops fixing it, OneUptime Health warns, with that day and the version to move to, and it warns after that day too. PostgreSQL 15 reaches its end of life on 11 November 2027, 16 on 9 November 2028 and 17 on 8 November 2029, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) says.
-- A version newer than the newest tested is worth knowing, nothing to fix: OneUptime works on it as far as anyone knows.
+- 가장 오래된 버전보다 오래된 버전은 고쳐야 할 것입니다. OneUptime 상태가 그 버전과 OneUptime이 실행되는 가장 오래된 버전을 알려 줍니다.
+- 버전의 지원 종료일, 곧 그 프로젝트가 버전을 더 이상 고치지 않는 날의 6개월 전부터 OneUptime 상태가 그날과 옮겨 갈 버전을 알려 주며 경고하고, 그날이 지난 뒤에도 경고합니다. [PostgreSQL의 버전 정책](https://www.postgresql.org/support/versioning/)에 따르면 PostgreSQL 15는 2027년 11월 11일, 16은 2028년 11월 9일, 17은 2029년 11월 8일에 지원이 종료됩니다.
+- 테스트된 최신 버전보다 새로운 버전은 알아 둘 만한 것일 뿐 고쳐야 할 것은 아닙니다. 알려진 바로는 OneUptime이 그 버전에서도 동작합니다.
 
-A Redis or a managed cache in Valkey's place says no Valkey version, and OneUptime Health says nothing of it.
+Valkey 대신 쓰는 Redis나 관리형 캐시는 Valkey 버전을 알리지 않으므로, OneUptime 상태도 그에 대해 아무것도 알리지 않습니다.
 
-To move PostgreSQL to a newer major version, which takes a dump and a restore:
+PostgreSQL을 더 새로운 메이저 버전으로 옮기려면 덤프와 복원이 필요합니다:
 
-- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
-- On Kubernetes, the chart's own PostgreSQL stays on 15 for an install that has data, as PostgreSQL 17 does not start on it. Moving it to CloudNativePG, which runs 17, with `postgresOperator.cnpg.migrateFrom: standalone` copies it with a dump and a restore, so across major versions too, as [the chart's guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) describes. A new install can set `postgresql.image.tag: "17"` before its first start.
-- A PostgreSQL of your own moves as its provider describes. Back up first.
+- Docker Compose에서는 [PostgreSQL을 더 새로운 메이저 버전으로 옮기기](/docs/installation/docker-compose#postgresql을-더-새로운-메이저-버전으로-옮기기) 에 나온 대로 `npm run upgrade-postgres` 가 OneUptime 자체의 PostgreSQL을 15에서 17로 옮기고 기존 데이터를 보관합니다. 새 설치는 처음부터 17을 실행합니다. PostgreSQL이 처음 시작되기 전에 `npm start` 가 `config.env` 에 `POSTGRES_VERSION=17` 을 설정합니다.
+- Kubernetes에서는 데이터가 있는 설치의 경우 차트 자체의 PostgreSQL이 15에 머뭅니다. PostgreSQL 17은 그 데이터로 시작되지 않기 때문입니다. `postgresOperator.cnpg.migrateFrom: standalone` 으로 17을 실행하는 CloudNativePG로 옮기면 덤프와 복원으로 복사하므로, 메이저 버전을 넘어서도 옮겨집니다. [차트의 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 를 참고하십시오. 새 설치는 처음 시작하기 전에 `postgresql.image.tag: "17"` 을 설정할 수 있습니다.
+- 직접 운영하는 PostgreSQL은 제공업체가 설명하는 대로 옮기십시오. 먼저 백업하십시오.
 
-### Release channels
+### 릴리스 채널
 
-OneUptime releases often, and a minor release can carry breaking changes. Pick the channel your install follows:
+OneUptime은 자주 릴리스되며, 마이너 릴리스에도 호환되지 않는 변경 사항이 있을 수 있습니다. 설치가 따를 채널을 고르십시오:
 
-| Channel | What it runs | Docker Compose | Kubernetes |
+| 채널 | 실행하는 것 | Docker Compose | Kubernetes |
 | --- | --- | --- | --- |
-| `release` | Every release, as soon as it is out. The default. | `APP_TAG=release`, or `enterprise-release` | The newest chart |
-| `stable` | The newest release that has been out for a week with no fix release. Fewer updates, each one proven. | `APP_TAG=stable`, or `enterprise-stable` | The chart of the newest stable release, with `updateCheck.channel: stable` |
+| `release` | 나오는 즉시 모든 릴리스. 기본값입니다. | `APP_TAG=release` 또는 `enterprise-release` | 최신 차트 |
+| `stable` | 나온 지 일주일이 지나도록 수정 릴리스가 없었던 최신 릴리스. 업데이트는 적고, 각각 검증되었습니다. | `APP_TAG=stable` 또는 `enterprise-stable` | `updateCheck.channel: stable` 을 설정한 최신 안정 릴리스의 차트 |
 
-Once a day, the stable channel moves to the newest release that has been out for 7 days with no fix release of its major and minor version. It never skips a major version, and it moves to a new major version only once that version's notes on this page say what you need to do for it. That release's notes on [GitHub](https://github.com/OneUptime/oneuptime/releases) then begin with "Stable channel", and the `stable` branch and the images' `stable` and `enterprise-stable` tags point at it. `release` stays the newest release, and a pinned version, such as `APP_TAG=18.3.0`, stays where it is.
+하루에 한 번, 안정 채널은 나온 지 7일이 지나도록 같은 메이저·마이너 버전의 수정 릴리스가 없었던 최신 릴리스로 옮겨 갑니다. 메이저 버전을 건너뛰지 않으며, 새 메이저 버전으로는 이 페이지의 그 버전 노트가 해야 할 일을 알려 준 뒤에만 옮겨 갑니다. 그러면 그 릴리스의 [GitHub](https://github.com/OneUptime/oneuptime/releases) 노트는 "Stable channel"로 시작하고, `stable` 브랜치와 이미지의 `stable` 및 `enterprise-stable` 태그가 그 릴리스를 가리킵니다. `release` 는 계속 최신 릴리스이며, `APP_TAG=18.3.0` 처럼 고정한 버전은 그대로 유지됩니다.
 
-- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`. When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.
-- On Kubernetes, upgrade to the chart of the newest stable release, whose version is the release's, with `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, and set `updateCheck.channel: stable` in your values file.
+- Docker Compose에서는 `config.env` 에 `APP_TAG=stable` 을 설정한 다음 `npm run update` 를 실행하십시오. 이 폴더를 `stable` 브랜치로 옮기고, `APP_TAG=release` 일 때 `release` 를 따르듯이 그때부터 그 브랜치를 따릅니다. 실행 중인 릴리스가 최신 안정 릴리스보다 새로우면 아무것도 바꾸기 전에 멈춥니다. 안정 채널이 그 릴리스를 따라잡을 때까지 `APP_TAG` 를 실행 중인 릴리스로 설정해 두십시오.
+- Kubernetes에서는 `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml` 로 최신 안정 릴리스의 차트(버전은 릴리스의 버전과 같습니다)로 업그레이드하고, 값 파일에 `updateCheck.channel: stable` 을 설정하십시오.
 
-On the stable channel, the [update check](/docs/self-hosted/update-checks) offers stable releases only, and the edition label and the footer's pill say the installation follows the stable channel.
+안정 채널에서는 [업데이트 확인](/docs/self-hosted/update-checks)이 안정 릴리스만 제안하며, 에디션 라벨과 바닥글의 배지가 설치가 안정 채널을 따른다고 알려 줍니다.
 
 ### 롤백하기
 
