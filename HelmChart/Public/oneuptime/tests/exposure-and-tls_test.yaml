@@ -1,0 +1,555 @@
+# exposure and tls (#12868) set up, in one word each, what configure.sh asks:
+# how people reach OneUptime and where TLS ends (templates/_exposure.tpl).
+#
+#   - exposure: ingress is ingress.enabled, with one difference: behind a
+#     class the chart does not know, or the cluster's default class, it
+#     counts the one X-Forwarded-For entry most controllers add rather than
+#     ask for trustedProxyHops. On its own it renders an internal (ClusterIP)
+#     gateway, an Ingress, and TRUSTED_PROXY_HOPS 2. exposure: gateway is
+#     gatewayApi.enabled; loadBalancer and nodePort name the gateway
+#     Service's type. nginx.service.type, ingress.className and
+#     trustedProxyHops, set, win, and an upgrade keeps a live LoadBalancer
+#     behind an ingress controller, as with ingress.enabled;
+#   - tls decides httpProtocol and ssl.provision, and the chart refuses a
+#     value of theirs set against it, and a certificate from Let's Encrypt
+#     that nobody could reach;
+#   - the notes, the helm test hook and every pod open OneUptime over the
+#     protocol tls names.
+#
+# Without either, the chart renders as it did: the other suites pin that.
+suite: exposure and tls
+release:
+  name: oneuptime
+  namespace: oneuptime
+set:
+  host: oneuptime.example.com
+tests:
+  # ---------------------------------------------------------------------------
+  # exposure: ingress
+  # ---------------------------------------------------------------------------
+  - it: makes the gateway internal with exposure ingress on its own
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      exposure: ingress
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+
+  - it: renders an Ingress to the gateway with exposure ingress on its own
+    templates:
+      - templates/ingress.yaml
+    set:
+      exposure: ingress
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Ingress
+      - notExists:
+          path: spec.ingressClassName
+      - equal:
+          path: spec.rules[0].host
+          value: oneuptime.example.com
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.name
+          value: oneuptime-nginx
+
+  - it: reads the address two proxies in with exposure ingress on its own
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      exposure: ingress
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: counts the one entry most controllers add for a class the chart does not know
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      exposure: ingress
+      ingress.className: haproxy
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: still asks for trustedProxyHops with ingress.enabled and a class the chart does not know
+    templates:
+      - templates/nginx.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: haproxy
+    asserts:
+      - failedTemplate:
+          errorPattern: 'ingress\.className is "haproxy", and the chart does not know how many proxies that ingress controller puts in front of OneUptime'
+
+  - it: counts a class the chart knows as it knows it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      exposure: ingress
+      ingress.className: gce
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "3"
+
+  - it: adds ingress.extraProxyHops to the entry it counts
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      exposure: ingress
+      ingress.extraProxyHops: 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "3"
+
+  - it: lets trustedProxyHops win over exposure
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      exposure: ingress
+      trustedProxyHops: 4
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "4"
+
+  - it: lets nginx.service.type keep a LoadBalancer beside the Ingress, and reads one proxy in while it does
+    templates:
+      - templates/nginx.yaml
+      - templates/app.yaml
+    set:
+      exposure: ingress
+      nginx.service.type: LoadBalancer
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+        template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Service
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: keeps the existing LoadBalancer when an upgrade sets exposure ingress
+    release:
+      name: oneuptime
+      namespace: oneuptime
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Service":
+          gvr:
+            group: ""
+            version: "v1"
+            resource: "services"
+          namespaced: true
+      objects:
+        - kind: Service
+          apiVersion: v1
+          metadata:
+            name: oneuptime-nginx
+            namespace: oneuptime
+          spec:
+            type: LoadBalancer
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      exposure: ingress
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: says what it counted for the cluster's default ingress class, and how to change it
+    templates:
+      - templates/NOTES.txt
+    set:
+      exposure: ingress
+    asserts:
+      - matchRegexRaw:
+          pattern: 'People reach OneUptime through your ingress controller \(the cluster''s default ingress class\), and the gateway''s Service, oneuptime-nginx, is internal \(ClusterIP\)\. trustedProxyHops is 2, which the chart set for a controller that adds each visitor''s address to X-Forwarded-For, as most do \(exposure: ingress, with the cluster''s default ingress class, which it does not know\)\. If yours adds more, or a proxy or CDN in front of it adds its own, set ingress\.className to its class, or trustedProxyHops: see "Use your own ingress controller" in the chart''s docs/configuration\.md\.'
+      - notMatchRegexRaw:
+          pattern: "ACTION REQUIRED"
+
+  - it: names the class it does not know in the notes
+    templates:
+      - templates/NOTES.txt
+    set:
+      exposure: ingress
+      ingress.className: haproxy
+    asserts:
+      - matchRegexRaw:
+          pattern: 'trustedProxyHops is 2, which the chart set for a controller that adds each visitor''s address to X-Forwarded-For, as most do \(exposure: ingress, with ingress class haproxy, which it does not know\)\.'
+
+  - it: says nothing it assumed for a class it knows
+    templates:
+      - templates/NOTES.txt
+    set:
+      exposure: ingress
+      ingress.className: nginx
+    asserts:
+      - matchRegexRaw:
+          pattern: 'trustedProxyHops is 2, which the chart set for that class\.'
+      - notMatchRegexRaw:
+          pattern: "which it does not know"
+
+  # ---------------------------------------------------------------------------
+  # exposure: gateway, loadBalancer, nodePort
+  # ---------------------------------------------------------------------------
+  - it: renders Gateway API routes, an internal gateway and two hops with exposure gateway
+    templates:
+      - templates/gateway-api-routes.yaml
+      - templates/nginx.yaml
+      - templates/app.yaml
+    set:
+      exposure: gateway
+      gatewayApi.parentRefs:
+        - name: eg
+          namespace: envoy-gateway-system
+    asserts:
+      - isKind:
+          of: HTTPRoute
+        template: templates/gateway-api-routes.yaml
+      - equal:
+          path: spec.parentRefs[0].name
+          value: eg
+        template: templates/gateway-api-routes.yaml
+      - equal:
+          path: spec.type
+          value: ClusterIP
+        template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Service
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: names exposure when exposure gateway has no Gateway to attach to
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      exposure: gateway
+    asserts:
+      - failedTemplate:
+          errorMessage: 'exposure is gateway, and gatewayApi.parentRefs names no Gateway for OneUptime''s routes to attach to. Set it to your Gateway: its name, and its namespace when that is not oneuptime (kubectl get gateways --all-namespaces lists them). See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  - it: gives the gateway a LoadBalancer, and no Ingress, with exposure loadBalancer
+    templates:
+      - templates/nginx.yaml
+      - templates/ingress.yaml
+    set:
+      exposure: loadBalancer
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+        template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Service
+      - hasDocuments:
+          count: 0
+        template: templates/ingress.yaml
+
+  - it: gives the gateway a NodePort with exposure nodePort, reading one proxy in
+    templates:
+      - templates/nginx.yaml
+      - templates/app.yaml
+    set:
+      exposure: nodePort
+    asserts:
+      - equal:
+          path: spec.type
+          value: NodePort
+        template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Service
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: lets nginx.service.type win over exposure
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      exposure: loadBalancer
+      nginx.service.type: ClusterIP
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+
+  - it: refuses exposure loadBalancer without the chart's gateway
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      exposure: loadBalancer
+      nginx.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "exposure is loadBalancer, which brings visitors in at the chart's gateway Service, and nginx.enabled is false, so the chart runs no gateway. Set nginx.enabled: true, or exposure: ingress or gateway to bring them in through an ingress controller or a Gateway of yours."
+
+  # ---------------------------------------------------------------------------
+  # tls
+  # ---------------------------------------------------------------------------
+  - it: has the gateway get a certificate from Let's Encrypt, over https, with tls letsEncrypt
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      tls: letsEncrypt
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROTOCOL
+            value: "https"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROVISION_SSL
+            value: "true"
+
+  - it: opens OneUptime over https, with no certificate of the gateway's own, with tls external
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      exposure: ingress
+      tls: external
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROTOCOL
+            value: "https"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROVISION_SSL
+            value: "false"
+
+  - it: opens OneUptime over plain http with tls none
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      tls: none
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROTOCOL
+            value: "http"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROVISION_SSL
+            value: "false"
+
+  - it: agrees with httpProtocol and ssl.provision set the same way
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      tls: letsEncrypt
+      httpProtocol: https
+      ssl.provision: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROVISION_SSL
+            value: "true"
+
+  - it: refuses httpProtocol https with tls none
+    templates:
+      - templates/nginx.yaml
+    set:
+      tls: none
+      httpProtocol: https
+    asserts:
+      - failedTemplate:
+          errorMessage: "tls is none, so people open OneUptime over plain HTTP, but httpProtocol is https. If TLS ends in front of OneUptime, at your ingress controller, Gateway, load balancer or CDN, set tls: external; otherwise remove httpProtocol from your values."
+
+  - it: refuses ssl.provision with tls external
+    templates:
+      - templates/nginx.yaml
+    set:
+      tls: external
+      ssl.provision: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "tls is external, so the chart's gateway gets no certificate of its own, but ssl.provision is true, which has it get one for host from Let's Encrypt. To have it do that, set tls: letsEncrypt; otherwise remove ssl.provision from your values."
+
+  - it: refuses a certificate from Let's Encrypt on a gateway behind an ingress controller
+    templates:
+      - templates/nginx.yaml
+    set:
+      exposure: ingress
+      tls: letsEncrypt
+    asserts:
+      - failedTemplate:
+          errorMessage: "tls is letsEncrypt, which has the chart's gateway get a certificate for host from Let's Encrypt and serve it on oneuptime-nginx, but people come in through your ingress controller, and that Service is internal (ClusterIP), so nobody reaches the certificate. End TLS there instead: set tls: external, and give it a certificate for host (cert-manager can get one from Let's Encrypt). Or set exposure: loadBalancer to bring people in at the gateway itself."
+
+  - it: refuses a certificate from Let's Encrypt for localhost
+    templates:
+      - templates/nginx.yaml
+    set:
+      host: localhost
+      tls: letsEncrypt
+    asserts:
+      - failedTemplate:
+          errorPattern: "tls is letsEncrypt, and host is localhost: Let's Encrypt gives certificates to domain names, not to localhost or an IP address\\."
+
+  - it: refuses a certificate from Let's Encrypt for an IP address
+    templates:
+      - templates/nginx.yaml
+    set:
+      host: 203.0.113.10
+      tls: letsEncrypt
+    asserts:
+      - failedTemplate:
+          errorPattern: "tls is letsEncrypt, and host is 203\\.0\\.113\\.10: Let's Encrypt gives certificates to domain names"
+
+  - it: refuses a certificate from Let's Encrypt without the chart's gateway
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      tls: letsEncrypt
+      nginx.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "tls is letsEncrypt, which has the chart's gateway get a certificate for host from Let's Encrypt, and nginx.enabled is false, so the chart runs no gateway. End TLS in front of OneUptime instead: set tls: external."
+
+  # Every pod that runs OneUptime refuses them, as host's refusals, and helm
+  # stops at the first template that fails: nginx's, or the migrate Job's
+  # without the gateway. The notes refuse them too, with every workload off.
+  - it: refuses them in the app
+    templates:
+      - templates/app.yaml
+    set:
+      tls: none
+      httpProtocol: https
+      nginx:
+        enabled: false
+      migrate:
+        enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "tls is none, so people open OneUptime over plain HTTP, but httpProtocol is https\\."
+
+  - it: refuses them in the notes, with every workload turned off
+    templates:
+      - templates/NOTES.txt
+    set:
+      tls: none
+      httpProtocol: https
+      deployment:
+        disableDeployments: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "tls is none, so people open OneUptime over plain HTTP, but httpProtocol is https\\."
+
+  - it: refuses an exposure or tls the chart does not have
+    templates:
+      - templates/app.yaml
+    set:
+      tls: https
+    asserts:
+      - failedTemplate: {}
+
+  - it: says to open OneUptime over https with tls external
+    templates:
+      - templates/NOTES.txt
+    set:
+      exposure: ingress
+      tls: external
+    asserts:
+      - matchRegexRaw:
+          pattern: 'Then open https://oneuptime\.example\.com\.'
+      - matchRegexRaw:
+          pattern: 'echo "https://oneuptime\.example\.com/accounts/register\?setup='
+
+  - it: has helm test open OneUptime over https with tls external
+    template: templates/tests/test.yaml
+    set:
+      exposure: ingress
+      tls: external
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_OPEN_URL
+            value: https://oneuptime.example.com

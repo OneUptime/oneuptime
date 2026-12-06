@@ -1926,10 +1926,8 @@ its userlist at startup.
 {{- /* The credentials set in the values, which the pods read from <release>-integrations (templates/_integrations.tpl, #12865). */}}
 {{- $integrations := include "oneuptime.integrations.inline" $ | fromJson }}
 {{- $isEnterpriseEdition := eq (default "community-edition" $.Values.image.type) "enterprise-edition" }}
-{{- $provisionSSL := false -}}
-{{- if kindIs "map" $.Values.ssl }}
-  {{- $provisionSSL = default false $.Values.ssl.provision -}}
-{{- end }}
+{{- /* ssl.provision, or tls: letsEncrypt (templates/_exposure.tpl, #12868). */}}
+{{- $provisionSSL := eq (include "oneuptime.ssl.provision" $) "true" -}}
 
 {{- /*
 IS_ENTERPRISE_EDITION is deprecated and never turns anything on. It is derived
@@ -2095,6 +2093,7 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ $.Values.gitHubApp.clientId | quote }}
 {{- include "oneuptime.validateHost" $ }}
 {{- include "oneuptime.validateDatastores" $ }}
+{{- include "oneuptime.validateExposure" $ }}
 - name: HOST
   value: {{ include "oneuptime.envValue" $.Values.host }}
 - name: PROVISION_SSL
@@ -2126,7 +2125,7 @@ entry either way, where a LOG_LEVEL in a service's extraEnv adds a second one
 - name: LOG_FORMAT
   value: {{ include "oneuptime.envValue" $.Values.logFormat }}
 - name: HTTP_PROTOCOL
-  value: {{ include "oneuptime.envValue" $.Values.httpProtocol }}
+  value: {{ include "oneuptime.envValue" (include "oneuptime.httpProtocol" $) }}
 - name: NODE_ENV
   value: {{ include "oneuptime.envValue" $.Values.nodeEnvironment }}
 {{- if $.Values.ssl.skipVerification }}

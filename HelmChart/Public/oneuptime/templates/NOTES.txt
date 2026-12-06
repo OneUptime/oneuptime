@@ -10,7 +10,8 @@
   without brackets, which the chart refuses (oneuptime.validateHost).
 */ -}}
 {{- include "oneuptime.validateHost" $ -}}
-{{- $openAt := printf "%s://%s" ($.Values.httpProtocol | default "http") (toString $.Values.host) }}
+{{- include "oneuptime.validateExposure" $ -}}
+{{- $openAt := printf "%s://%s" (include "oneuptime.httpProtocol" $ | default "http") (toString $.Values.host) }}
 {{- $firstAdmin := $.Values.firstAdmin | default dict }}
 {{- $setupTokenSecret := printf "%s-secrets" $.Release.Name }}
 {{- $setupTokenKey := "setup-token" }}
@@ -517,6 +518,8 @@ Note: image.tag is {{ $imageTag }}, which moves to every new OneUptime release. 
 {{- $frontAddsThen = ", and the chart's gateway then adds your Gateway's" }}
 {{- $hopsFor = "a Gateway" }}
 {{- end }}
+{{- else if $derivedHops.assumed }}
+{{- $hopsFor = printf "a controller that adds each visitor's address to X-Forwarded-For, as most do (exposure: ingress, with %s, which it does not know)" (ternary (printf "ingress class %s" $ingressClass) "the cluster's default ingress class" (ne $ingressClass "")) }}
 {{- end }}
 {{- $extraHops := list }}
 {{- if and $ingressOn .Values.ingress.extraProxyHops }}
@@ -548,6 +551,8 @@ To close it, first point everything that still uses that address at {{ $front }}
 {{- else }}
 
 People reach OneUptime through {{ if $ingressOn }}your ingress controller ({{ if $ingressClass }}ingress class {{ $ingressClass }}{{ else }}the cluster's default ingress class{{ end }}){{ end }}{{ if and $ingressOn $routesOn }} and {{ end }}{{ if $routesOn }}your Gateway ({{ join ", " $gatewayNames }}){{ end }}{{ if $throughGateway }}, and the gateway's Service, {{ .Release.Name }}-nginx, is internal (ClusterIP){{ end }}. trustedProxyHops is {{ $hops }}{{ if $hopsSet }}, as your values set it{{ else }}, which the chart set for {{ $hopsFor }}{{ range $extraHops }} and {{ . }}{{ end }}{{ end }}.
+{{- if and $derivedHops.assumed (not $hopsSet) (not $routesOn) }} If yours adds more, or a proxy or CDN in front of it adds its own, set ingress.className to its class, or trustedProxyHops: see "Use your own ingress controller" in the chart's docs/configuration.md.
+{{- end }}
 {{- if and .Values.nginx.enabled .Values.nginx.service.externalTrafficPolicy (not $gatewayService.explicit) (not $gatewayService.external) }}
 
 nginx.service.externalTrafficPolicy is left out of that Service, since it applies only to a Service visitors reach from outside the cluster: whether visitors keep their own address is now up to {{ $frontShort }}'s own Service.
@@ -654,7 +659,7 @@ To keep things as they are, set nginx.service.externalTrafficPolicy=Cluster.
   (tests/notes-nginx-http2_test.yaml).
 */}}
 {{- $http2Host := trim (toString (default "" .Values.host)) }}
-{{- $gatewayProvisionsSsl := and (kindIs "map" .Values.ssl) .Values.ssl.provision }}
+{{- $gatewayProvisionsSsl := eq (include "oneuptime.ssl.provision" .) "true" }}
 {{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayProvisionsSsl $http2Host (eq (toString .Values.nginx.http2) "false") }}
 {{- if hasPrefix "[" $http2Host }}
 {{- $http2Host = regexReplaceAll `^(\[[^\]]*\]).*$` $http2Host "${1}" }}
