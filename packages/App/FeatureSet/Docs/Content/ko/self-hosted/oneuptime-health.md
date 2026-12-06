@@ -10,7 +10,7 @@ OneUptime은 5분마다 데이터베이스, 백그라운드 작업, 프로브, �
 - [ClickHouse 상태](#clickhouse-상태): 거부된 삽입, 뮤테이션, 파트, 디스크, 스키마.
 - [텔레메트리와 시계](#텔레메트리와-시계): 거부된 텔레메트리와 서로 맞지 않는 시계.
 - [프로브](#프로브): 배치, 핑, 합성 브라우저, 레플리카.
-- [주소와 인증서](#주소와-인증서): 방문자 주소, 실시간 업데이트, TLS, 사용자 정의 도메인의 인증서.
+- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS, your own certificate authority and custom domains' certificates.
 - [설정, 라이선스, 메시징](#설정-라이선스-메시징): 환경 변수, 시작 마이그레이션, 마스터 관리자의 2단계 인증, Enterprise 라이선스, 메시징과 사용자 지정 채널, Slack과 Microsoft Teams.
 - [실행할 수 없었던 검사](#실행할-수-없었던-검사): OneUptime이 검사 대상을 읽을 수 없었을 때.
 - [자체 가이드가 있는 발견 사항](#자체-가이드가-있는-발견-사항): 마이그레이션과 업그레이드, 백그라운드 작업과 예약 작업, 프로세스와 릴리스, ClickHouse의 거부된 삽입과 보존, 시크릿, 하트비트, 네트워크, Twilio의 콜백, 업데이트.
@@ -878,6 +878,31 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 :::
 
+### A global probe stopped reporting
+
+A global probe has not reported since the time the finding names, while another global probe still reports. Its monitors are checked by their other probes only, and a monitor no other probe checks is not checked at all: the finding says how many of each. The usual causes: its container or pod stopped or keeps restarting, it cannot reach OneUptime's address, or the server no longer knows its key. If you no longer run it, move its monitors to another global probe with **Move Monitors** under **Settings > Global Probes**, then delete it there.
+
+:::tabs
+@tab Docker Compose
+See whether it runs, and read why it stopped:
+
+```bash
+npm run ps
+npm run logs --services=probe-1
+```
+
+Then run `npm start` to start it again. For the second probe, use `probe-2`.
+@tab Kubernetes
+See whether it runs, and read why it stopped:
+
+```bash
+kubectl get pods | grep probe
+kubectl logs deploy/my-oneuptime-probe-one --tail=200
+```
+
+Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`. Each probe of the Helm values' `probes` runs as `my-oneuptime-probe-<key>`.
+:::
+
 ## 주소와 인증서
 
 ### 공유 방문자 주소
@@ -898,7 +923,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2`는 여러분의 프록시와 OneUptime의 ingress를 셉니다. CDN처럼 `X-Forwarded-For`에 값을 덧붙이는 프록시가 더 있다면 하나씩 더하세요. 그런 다음 `npm start`를 실행하세요. 프록시가 다른 머신에 있다면 방화벽으로 프록시만 포트 80과 443에 연결할 수 있게 하세요. 각 단계는 [직접 운영하는 리버스 프록시 사용](/docs/installation/docker-compose#직접-운영하는-리버스-프록시-사용)에 나와 있습니다.
+`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) shows.
 @tab Kubernetes
 차트의 gateway Service가 `LoadBalancer`나 `NodePort`라면 gateway까지 가는 동안 각 방문자의 주소가 유지되게 하세요. Helm 값에 다음을 설정한 다음 `helm upgrade`를 실행하세요:
 
@@ -910,7 +935,7 @@ nginx:
 
 직접 운영하는 인그레스 컨트롤러(`ingress.enabled`) 뒤에 있다면, 대신 컨트롤러 자체의 Service에 `externalTrafficPolicy: Local`을 설정하세요. 차트는 컨트롤러가 유일한 진입로가 되도록 gateway의 Service를 내부용으로 만들고, 컨트롤러의 클래스에 맞게 `trustedProxyHops`를 설정합니다.
 
-AWS Classic Load Balancer처럼 연결을 직접 종료하는 로드 밸런서는 정책과 관계없이 자신의 주소를 보여 줍니다. PROXY 프로토콜을 읽는 인그레스 컨트롤러를 앞에 두고, 차트의 Ingress를 통해 사람들이 들어오게 하세요. 공유 주소를 보완하려고 `trustedProxyHops`를 높이지 마세요. 방문자가 실제로 거치는 프록시 수를 넘어서면 방문자가 직접 쓴 항목을 읽게 됩니다.
+A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
 :::
 
 ### 실시간 업데이트
@@ -947,14 +972,38 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 ### TLS 인증서 검증
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0`은 OneUptime이 만드는 모든 HTTPS 연결의 인증서 검사를 끄므로, 네트워크에 있는 누구나 OneUptime이 보내는 내용을 읽고 바꿀 수 있습니다. 대신 네트워크가 사용하는 인증 기관을 신뢰하게 하세요.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 :::tabs
 @tab Docker Compose
-`config.env`에서 `NODE_TLS_REJECT_UNAUTHORIZED`를 제거하세요. 인증 기관의 인증서를 파일에 넣고 `NODE_EXTRA_CA_CERTS`로 그 파일을 지정하세요. 그런 다음 `npm start`를 실행하세요.
+Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
 @tab Kubernetes
-Helm 값과 모든 `extraEnv`에서 `NODE_TLS_REJECT_UNAUTHORIZED`를 제거하세요. 인증 기관의 인증서를 파드에 마운트하고 `NODE_EXTRA_CA_CERTS`로 지정하세요. 그런 다음 `helm upgrade`를 실행하세요.
+Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
 :::
+
+### Your own certificate authority
+
+OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+
+:::tabs
+@tab Docker Compose
+```bash
+grep TRUSTED_CA_CERTIFICATES_FILE config.env
+openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+@tab Kubernetes
+```bash
+helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
+kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca.pem
+openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+:::
+
+[Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 ### 사용자 정의 도메인 인증서
 
@@ -1140,6 +1189,66 @@ helm test my-oneuptime --logs
 ```
 :::
 
+### On-call pages failing
+
+On-call pages failed to deliver in the last hour, across every project: the finding says how many, and the codes the providers answered with. **Delivery**, under **OneUptime Health** in the Admin Dashboard, lists each code with what it means, how many projects it affects, and whether those pages went through the server's settings or a project's own. Fix the settings or the provider account the code names: the server's on their page under **Settings** in the Admin Dashboard, and a project's own Twilio account, SMTP server or workspace connection in that project. Each message, and what the provider answered, is in its project's [notification logs](/docs/notifications/notification-logs).
+
+The finding clears an hour after the failures stop:
+
+:::tabs
+@tab Docker Compose
+`npm run doctor` lists it until then:
+
+```bash
+npm run doctor
+```
+@tab Kubernetes
+`helm test` lists it until then:
+
+```bash
+helm test my-oneuptime --logs
+```
+:::
+
+### On-call policies that do not start
+
+On-call policy runs could not be started in the last hour, so they paged nobody: the finding says how many. A run does not start when, for example, the database times out or its policy was deleted a moment before. The log names each run's policy, the incident, alert or episode it was for, and why, on a line with `could not be started`. That record's on-call tab shows the runs that did start: page anyone else it needs by hand. The finding clears an hour after the last run that did not start.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep "could not be started"
+```
+
+Read `npm run logs --services=worker` too when the `worker` containers run.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
+```
+
+Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`.
+:::
+
+### Email bounces and spam complaints
+
+The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
+
+- Bounces: **Addresses the mail server refused**, on the same page, lists each address that bounced, and each project's **Email Log** marks the emails that did. Take those addresses off status page subscribers and notification methods.
+- Spam complaints: send status page emails only to subscribers who asked for them, and keep unsubscribing one click away.
+
+The rates count only the events the server took. A post it refused, and an event it could not save, are in the app's log:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep -i "email event"
+```
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
+```
+:::
+
 ## 실행할 수 없었던 검사
 
 OneUptime은 검사 대상을 읽을 수 없었을 때 정상이라고 하지 않고 그 사실을 알려 줍니다. 데이터 저장소의 시계, 텔레메트리를 거부하고 있는지, `ENCRYPTION_SECRET`이 데이터베이스를 암호화한 키인지 등입니다. 이유는 app의 로그에서 `AdminHealth`가 들어 있는 줄에 나옵니다. 대개 데이터 저장소가 응답하지 않은 것이므로 그 발견 사항부터 고치세요. 그런 다음 **다시 확인**을 선택하세요.
@@ -1186,3 +1295,4 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | Kubernetes의 Helm 차트 | [차트가 경고하는 것](/docs/installation/kubernetes#차트가-경고하는-것) |
 | 텔레메트리 쓰기 | [기본값이 바뀐 설정](/docs/installation/upgrading#기본값이-바뀐-설정) |
 | 버전, 진행 중인 업그레이드, 더 새로운 버전이 마이그레이션한 데이터베이스 | [업그레이드](/docs/installation/upgrading) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |

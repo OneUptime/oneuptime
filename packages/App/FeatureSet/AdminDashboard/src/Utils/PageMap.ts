@@ -13,8 +13,12 @@ enum PageMap {
   HEALTH_PROCESSES = "HEALTH_PROCESSES",
   // Every part of OneUptime and the release it runs (#12772).
   HEALTH_VERSIONS = "HEALTH_VERSIONS",
+  // Every global probe and global Runner on one page (#12966).
+  HEALTH_FLEET = "HEALTH_FLEET",
   // Every scheduled job and how its runs went, on every edition (#12929).
   HEALTH_SCHEDULED_JOBS = "HEALTH_SCHEDULED_JOBS",
+  // How every project's notifications went, and why they failed (#12948).
+  HEALTH_DELIVERY = "HEALTH_DELIVERY",
   HEALTH_INSTANCE_LOGS = "HEALTH_INSTANCE_LOGS",
   HEALTH_POSTGRES = "HEALTH_POSTGRES",
   HEALTH_CLICKHOUSE = "HEALTH_CLICKHOUSE",

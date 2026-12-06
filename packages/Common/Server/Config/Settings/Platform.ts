@@ -181,16 +181,6 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
-      name: "HTTPS_PROXY",
-      type: SettingType.String,
-      owner: SettingOwner.Platform,
-    },
-    {
-      name: "HTTP_PROXY",
-      type: SettingType.String,
-      owner: SettingOwner.Platform,
-    },
-    {
       name: "JEST_WORKER_ID",
       type: SettingType.String,
       owner: SettingOwner.Platform,
@@ -221,11 +211,6 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
-      name: "NODE_EXTRA_CA_CERTS",
-      type: SettingType.String,
-      owner: SettingOwner.Platform,
-    },
-    {
       name: "NODE_NAME",
       type: SettingType.String,
       owner: SettingOwner.Platform,
@@ -243,8 +228,34 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
-      name: "NO_PROXY",
+      // What the Helm chart tells OneUptime Health > Capacity > Plan of ClickHouse (#12915).
+      name: "ONEUPTIME_CLICKHOUSE_SHARDS",
+      type: SettingType.Integer,
+      description:
+        "The shards ClickHouse spreads its data over, as the Helm chart tells OneUptime Health > Capacity > Plan.",
+      defaultValue: "1",
+      min: 1,
+      isAnyNumberForm: true,
+      owner: SettingOwner.Platform,
+    },
+    {
+      name: "ONEUPTIME_CLICKHOUSE_VOLUME_SETTING",
+      type: SettingType.Enum,
+      description:
+        "The Helm chart's value that sizes ClickHouse's volume, for the helm upgrade OneUptime Health > Capacity > Plan prints.",
+      defaultValue: "",
+      values: [
+        "clickhouse.persistence.size",
+        "clickhouseOperator.altinity.persistence.size",
+      ],
+      isExact: true,
+      owner: SettingOwner.Platform,
+    },
+    {
+      name: "ONEUPTIME_CLICKHOUSE_VOLUME_SIZE",
       type: SettingType.String,
+      description:
+        "The size the Helm chart's values give ClickHouse's volume, for OneUptime Health > Capacity > Plan.",
       owner: SettingOwner.Platform,
     },
     {
@@ -255,6 +266,32 @@ const PlatformSettings: SettingGroupDefinition = {
     {
       name: "ONEUPTIME_EE_DIR",
       type: SettingType.String,
+      owner: SettingOwner.Platform,
+    },
+    {
+      // The Helm chart's version and scale profile, for OneUptime Health > Capacity > Plan (#12915).
+      name: "ONEUPTIME_HELM_CHART_VERSION",
+      type: SettingType.String,
+      description:
+        "The Helm chart's version, for the helm upgrade OneUptime Health > Capacity > Plan prints.",
+      owner: SettingOwner.Platform,
+    },
+    {
+      name: "ONEUPTIME_SCALE",
+      type: SettingType.Enum,
+      description:
+        "The Helm chart's scale value as set: empty for the chart's stock defaults, auto or a profile.",
+      defaultValue: "",
+      values: ["auto", "small", "medium", "large", "petabyte"],
+      owner: SettingOwner.Platform,
+    },
+    {
+      name: "ONEUPTIME_SCALE_PROFILE",
+      type: SettingType.Enum,
+      description:
+        "The scale profile the Helm chart runs: the one set, or the one auto chose; none for the chart's stock defaults.",
+      defaultValue: "",
+      values: ["none", "small", "medium", "large", "petabyte"],
       owner: SettingOwner.Platform,
     },
     {

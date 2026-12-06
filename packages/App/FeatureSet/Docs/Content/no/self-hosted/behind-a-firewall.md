@@ -79,6 +79,10 @@ Når en vakthavende trykker 1 under et anrop for å bekrefte varslingen, sender 
 
 Varsler og bekreftelser trenger ingenting innkommende. Meta sender leverings- og lesekvitteringer til `/api/notification/whatsapp/webhook`; uten dem kan ikke WhatsApp-loggen i OneUptime vise om en melding ble levert, lest eller feilet etter at Meta godtok den. Meta signerer hver forespørsel og publiserer ingen faste adresser.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack og Microsoft Teams
 
 Knapper, menyer og kommandoer i meldingene deres kaller opp serveren din fra adresser som ingen av dem publiserer. Stiene, og hvordan du publiserer dem, finner du i [Slack-integrasjon](/docs/self-hosted/slack-integration) og [Microsoft Teams-integrasjon](/docs/self-hosted/microsoft-teams-integration).

@@ -85,12 +85,22 @@ folder.)
 ```bash
 echo 14.0.106 > VERSION
 node Scripts/Install/SyncPackageVersions.js
-git add -A VERSION '*package.json' '*package-lock.json'
+GH_TOKEN=$(gh auth token) node Scripts/Release/WriteBreakingChanges.js --to main
+git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json
 git commit -m "chore: bump version to 14.0.106"
 ```
 
-The commit is `VERSION` and the package.json / package-lock.json pairs, about 55
-files, nothing else.
+The commit is `VERSION`, the package.json / package-lock.json pairs, about 55
+files, and the list of breaking changes, nothing else.
+
+`WriteBreakingChanges.js` adds the release's breaking changes, as its notes will
+list them, to the list every release ships
+(`HelmChart/Public/oneuptime/files/breaking-changes.json`): `npm run update`
+prints the ones between the release that runs and the new one, and so does
+`helm upgrade`, without asking GitHub. After a fix with a `!` lands on the
+release branch, run it again with `--to release-14.0.106` and commit the list.
+`Tests/Ops/BreakingChanges.test.js` fails while the list does not run through
+`VERSION`.
 
 ### 3. Push it and open the release pull request into `release`
 
@@ -366,6 +376,36 @@ release branch into `main` add nothing of their own, so they are not listed.
 - Nothing listed: there is nothing to release. Stop `PrioritizeReleaseRuns.sh`,
   so `main` and pull requests get their CI again, and check again later; cut the
   next release when something has merged.
+
+## The stable channel
+
+Installs that want fewer updates follow the stable channel instead of `release`
+(`APP_TAG=stable` on Docker Compose; the upgrade guide's "Release channels" says
+how). Once a day, `.github/workflows/stable-channel.yml` ("Promote a Release to
+the Stable Channel") moves it to the newest release that has been out for 7 days
+with no fix release of its major and minor version. `Scripts/Release/StableChannel.js`
+picks the release and says why in the run's log. The run then moves the `stable`
+branch to the release's tag, moves the `stable` and `enterprise-stable` tags of
+the app, probe, runner and nginx images, and puts "Stable channel" at the top of
+the release's notes on GitHub, which the update check of an install on the
+stable channel looks for. It never touches `release`, and the release loop does
+not wait for it. `PrioritizeReleaseRuns.sh` never cancels it.
+
+- It never skips a major version, and it moves into one only once the release's
+  own upgrade guide has that major's "### What you need to do for 18" under
+  "## Upgrading from OneUptime 17 → 18". Until then the run says the release
+  waits, and stable stays where it is.
+- To see which release it would promote, run it with the dry run:
+  `gh workflow run stable-channel.yml -f dry_run=true`.
+- A run that failed can be run again: each step moves what it moves to the same
+  release.
+- `stable` moves by fast-forward only, as `npm run update` follows it with
+  `git merge --ff-only`. When the push is refused as not a fast-forward,
+  `stable` has a commit that `release` does not have. Find out why before you
+  move it by hand.
+- The first run creates the `stable` branch. A ruleset or branch protection
+  that stops GitHub Actions from creating or pushing `stable` stops the
+  channel, so allow fast-forward pushes to `stable` from GitHub Actions.
 
 ## Vulnerabilities found after a release
 

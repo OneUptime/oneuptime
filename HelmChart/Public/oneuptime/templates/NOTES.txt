@@ -241,6 +241,20 @@ network addresses (RFC-1918, CGNAT, IPv6 unique-local) through them. Loopback,
 link-local and cloud metadata addresses stay blocked.
 {{- end }}
 {{- end }}
+{{- /*
+  ssl.skipVerification turns every certificate check off (#12974): said at
+  every install and upgrade while it is on, with the value that trusts a
+  certificate authority of your own instead.
+*/ -}}
+{{- if .Values.ssl.skipVerification }}
+
+WARNING: ssl.skipVerification is true, so OneUptime checks the certificate of
+no server it connects to: anyone on the network between them can read and
+change what it sends, passwords and keys included. To reach servers your own
+certificate authority signed, give it in ssl.trustedCaBundle and set
+ssl.skipVerification to false. Details:
+https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority
+{{- end }}
 {{- if include "oneuptime.altinity.operatorInstalled" . }}
 {{- if eq (include "oneuptime.altinityOperator.password" .) (include "oneuptime.altinityOperator.shippedPassword" .) }}
 
@@ -475,13 +489,15 @@ These are ceilings it is set up for, not measured throughput: see docs/sizing.md
 {{- /*
   A floating image tag. The published chart pins image.tag to its own version
   (the release workflow stamps it), so this shows for an install that sets
-  `release` or `latest` itself, or renders the chart from the repository
+  `release`, `stable` (the stable channel's, #12895) or `latest` itself, or
+  renders the chart from the repository
   (tests/image-tag-floating-note_test.yaml).
 */}}
 {{- $imageTag := toString (.Values.image.tag | default "release") }}
-{{- if has (trimPrefix "enterprise-" $imageTag) (list "release" "latest") }}
+{{- $floating := trimPrefix "enterprise-" $imageTag }}
+{{- if has $floating (list "release" "stable" "latest") }}
 
-Note: image.tag is {{ $imageTag }}, which moves to every new OneUptime release. A pod that restarts - a node drain, an eviction - can come back on a newer version than the others before helm upgrade has run that version's migrations, and helm rollback cannot take the code back. To change versions only when you run helm upgrade, set image.tag to a version (the published chart sets the one it was released with) and image.pullPolicy: IfNotPresent.
+Note: image.tag is {{ $imageTag }}, which moves to {{ if eq $floating "stable" }}each release the stable channel promotes{{ else }}every new OneUptime release{{ end }}. A pod that restarts - a node drain, an eviction - can come back on a newer version than the others before helm upgrade has run that version's migrations, and helm rollback cannot take the code back. To change versions only when you run helm upgrade, set image.tag to a version (the published chart sets the one it was released with) and image.pullPolicy: IfNotPresent.
 {{- end }}
 {{- /*
   People come in through an ingress controller of yours (ingress.enabled,
@@ -635,6 +651,16 @@ Helm before 3.14:
   {{ $helmUpgrade }} -f values.yaml
 {{- end }}
 {{- /*
+  The breaking changes between the release this upgrade replaces and the one
+  it brings, with the title each release's notes give them (#12885,
+  templates/_breaking-changes.tpl, tests/breaking-changes-notes_test.yaml).
+  helm upgrade --dry-run=server prints them before anything changes.
+*/}}
+{{- with (include "oneuptime.breakingChangesNotes" .) }}
+
+{{ . }}
+{{- end }}
+{{- /*
   The gateway's Service is one visitors reach from outside the cluster, and
   nothing says whether kube-proxy hands them to the gateway from their own
   address (externalTrafficPolicy Local) or from a node's (Cluster, Kubernetes'
@@ -644,9 +670,12 @@ Helm before 3.14:
   load balancer's health check stops sending them there. So it says so, until
   nginx.service.externalTrafficPolicy names a choice. Not while an ingress
   controller of yours fronts the gateway: the note above says what matters
-  then.
+  then. Nor while the gateway takes the PROXY protocol
+  (nginx.proxyProtocol.enabled, #12980), which names each visitor whatever
+  the policy.
 */}}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) }}
+{{- $proxyProtocolOn := eq (toString (dig "enabled" false (.Values.nginx.proxyProtocol | default (dict)))) "true" }}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) (not $proxyProtocolOn) }}
 
 ACTION RECOMMENDED -- OneUptime sees visitors at a node's address.
 
@@ -663,8 +692,9 @@ then keeps their own address, and is sent only to nodes that run a gateway pod;
 until the load balancer's health check catches up, from seconds to about a
 minute depending on its interval, a node without one refuses visitors, so
 switch at a quiet time. A load balancer that ends the connection itself hides
-the address from the cluster either way: docs/configuration.md in the chart,
-"Visitor addresses", says what to do then.
+the address from the cluster either way: have it send the PROXY protocol, and
+set nginx.proxyProtocol.enabled (docs/configuration.md in the chart, "Visitor
+addresses").
 
 To keep things as they are, set nginx.service.externalTrafficPolicy=Cluster.
 {{- end }}
@@ -676,14 +706,15 @@ To keep things as they are, set nginx.service.externalTrafficPolicy=Cluster.
   install and upgrade while it is off (#9973): the upgrade that brings a
   fixed nginx is the time to set it back. Only where it changes anything: a
   gateway this chart runs, which serves host over HTTPS itself
-  (ssl.provision, with a host to name the certificate by); otherwise it
+  (ssl.provision, with a host to name the certificate by) or takes OTLP over
+  gRPC on a port of its own (nginx.ports.otlpGrpc, #12977); otherwise it
   speaks HTTP/1.1 alone. false is read as templates/nginx.yaml reads it, and
   host without its port as the gateway names it
   (tests/notes-nginx-http2_test.yaml).
 */}}
 {{- $http2Host := trim (toString (default "" .Values.host)) }}
 {{- $gatewayProvisionsSsl := eq (include "oneuptime.ssl.provision" .) "true" }}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayProvisionsSsl $http2Host (eq (toString .Values.nginx.http2) "false") }}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) (or $gatewayProvisionsSsl .Values.nginx.ports.otlpGrpc) $http2Host (eq (toString .Values.nginx.http2) "false") }}
 {{- if hasPrefix "[" $http2Host }}
 {{- $http2Host = regexReplaceAll `^(\[[^\]]*\]).*$` $http2Host "${1}" }}
 {{- else }}

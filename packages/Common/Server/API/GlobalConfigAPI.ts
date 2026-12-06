@@ -73,10 +73,14 @@ import {
   AppVersion,
   DisableUpdateCheck,
   IsBillingEnabled,
+  UpdateChannel,
 } from "../EnvironmentConfig";
 import ProjectCallVoice from "../../Types/Call/ProjectCallVoice";
 import SecurityAdvisoryMatcher from "../../Utils/SecurityAdvisoryMatcher";
 import UpdateStatusUtil from "../../Types/UpdateCheck/UpdateStatus";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "../../Types/UpdateCheck/ReleaseChannel";
 import EnterpriseLicenseInstanceSummary from "../../Types/EnterpriseLicense/EnterpriseLicenseInstanceSummary";
 import EnterpriseMarketplaceBillingUtil, {
   EnterpriseMarketplaceBillingState,
@@ -169,6 +173,7 @@ export const LICENSE_RESPONSE_CONFIG_SELECT: Select<GlobalConfig> = {
   latestReleaseVersion: true,
   latestReleasePublishedAt: true,
   latestReleaseCheckedAt: true,
+  latestReleaseChannel: true,
 };
 
 // Everything buildUpdateStatusResponse reads off the GlobalConfig row.
@@ -176,10 +181,12 @@ export const UPDATE_STATUS_CONFIG_SELECT: Select<GlobalConfig> = {
   latestReleaseVersion: true,
   latestReleasePublishedAt: true,
   latestReleaseCheckedAt: true,
+  latestReleaseChannel: true,
   securityAdvisories: true,
   securityAdvisoriesCheckedAt: true,
   updateCheckLastAttemptAt: true,
   updateCheckLastFailure: true,
+  newerReleases: true,
 };
 
 export default class GlobalConfigAPI extends BaseAPI<
@@ -1399,7 +1406,7 @@ export default class GlobalConfigAPI extends BaseAPI<
         licenseConfig?.enterpriseMarketplaceBilling,
       ),
       currentVersion: AppVersion,
-      latestVersion: config?.latestReleaseVersion || null,
+      latestVersion: GlobalConfigAPI.getLatestVersion(config),
       latestVersionPublishedAt: GlobalConfigAPI.toIsoString(
         config?.latestReleasePublishedAt,
       ),
@@ -1408,7 +1415,7 @@ export default class GlobalConfigAPI extends BaseAPI<
       ),
       isUpdateAvailable: VersionUtil.isUpdateAvailable({
         currentVersion: AppVersion,
-        latestVersion: config?.latestReleaseVersion,
+        latestVersion: GlobalConfigAPI.getLatestVersion(config),
       }),
       /*
        * Lets the dialog say "update checks are off" instead of "has not
@@ -1420,6 +1427,29 @@ export default class GlobalConfigAPI extends BaseAPI<
         snapshot ? data.seatUsage : null,
       ),
     };
+  }
+
+  /*
+   * The release channel the update check follows (#12895): the one
+   * UPDATE_CHANNEL names on a self-hosted installation.
+   */
+  public static getUpdateChannel(): ReleaseChannel {
+    return ReleaseChannelUtil.getFollowed({
+      setting: UpdateChannel,
+      isSelfHosted: !IsBillingEnabled,
+    });
+  }
+
+  /*
+   * The newest release the update check stored, when it read it for the
+   * channel this installation follows; null when it read it for the other.
+   */
+  public static getLatestVersion(config: GlobalConfig | null): string | null {
+    return ReleaseChannelUtil.getLatestVersion({
+      followed: GlobalConfigAPI.getUpdateChannel(),
+      storedChannel: config?.latestReleaseChannel,
+      storedVersion: config?.latestReleaseVersion,
+    });
   }
 
   /*
@@ -1438,8 +1468,11 @@ export default class GlobalConfigAPI extends BaseAPI<
         latestVersion: config?.latestReleaseVersion,
         latestVersionPublishedAt: config?.latestReleasePublishedAt,
         latestVersionCheckedAt: config?.latestReleaseCheckedAt,
+        channel: GlobalConfigAPI.getUpdateChannel(),
+        latestVersionChannel: config?.latestReleaseChannel,
         advisories: config?.securityAdvisories,
         advisoriesCheckedAt: config?.securityAdvisoriesCheckedAt,
+        newerReleases: config?.newerReleases,
         lastCheckAttemptedAt: config?.updateCheckLastAttemptAt,
         lastCheckFailure: config?.updateCheckLastFailure,
       }),

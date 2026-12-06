@@ -244,6 +244,15 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
    * asked, what can be undone - and the answer to their press.
    */
   "packages/Common/Utils/SecurityPlaybook/SecurityPlaybookApprovalWords.ts",
+  /*
+   * What a capacity check found (#12803), in the email that tells each
+   * master admin of it in the language on their account
+   * (Workers/Jobs/InstanceHealth/InstanceCapacityNotification): what is
+   * running out, how close it is, when it runs out, its limit and the
+   * setting that gives it more room, as OneUptime Health > Capacity says.
+   */
+  "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
+  "packages/Common/Types/InstanceCapacity/QueueWait.ts",
   "packages/App/FeatureSet/Workers/Jobs",
   "packages/App/FeatureSet/Notification/Templates",
   // Sentences the Dashboard writes too, worded as it words them (above).

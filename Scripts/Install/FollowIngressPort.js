@@ -42,6 +42,28 @@ const BUNDLED_URL_SETTINGS = [
 
 const INGRESS_PORT_SETTING = "ONEUPTIME_HTTP_PORT";
 
+/*
+ * THE PROXY PROTOCOL (#12980)
+ *
+ * With INGRESS_PROXY_PROTOCOL=true, a load balancer in front of this server
+ * sends each connection's visitor first, in the PROXY protocol, and the
+ * ingress takes only connections that start with it where ONEUPTIME_HTTP_PORT,
+ * STATUS_PAGE_HTTPS_PORT and ONEUPTIME_OTLP_GRPC_PORT publish it. Nothing on
+ * this server sends it, so the bundled probes, npm start's status check, npm
+ * run doctor and backup.sh's report ask the ingress on a port of its own for
+ * this server's requests instead: 7848, which docker-compose.base.yml
+ * publishes on 127.0.0.1 alone while the setting is set.
+ */
+const PROXY_PROTOCOL_SETTING = "INGRESS_PROXY_PROTOCOL";
+const LOCAL_INGRESS_PORT = 7848;
+
+// Whether the ingress takes the PROXY protocol, as its script reads the setting: "true" alone.
+const readsProxyProtocol = (value) => {
+  return (
+    String(value === undefined || value === null ? "" : value).trim() === "true"
+  );
+};
+
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "[::1]"];
 
 const PORT_NUMBER = /^\d{1,5}$/;
@@ -134,9 +156,19 @@ const portSuffixOf = (port) => {
  * the ingress serves OneUptime under; elsewhere the address itself
  * (connectableAddressOf), as localhost need not reach it. { url, port,
  * address }, address as publishedIngressOf says it, or null when the
- * setting is neither.
+ * setting is neither. With `proxyProtocol` (readsProxyProtocol),
+ * http://localhost:7848, the ingress's port for this server's own
+ * requests, which takes no PROXY protocol.
  */
-const ingressUrlOf = (value) => {
+const ingressUrlOf = (value, proxyProtocol) => {
+  if (proxyProtocol) {
+    return {
+      url: `http://localhost:${LOCAL_INGRESS_PORT}`,
+      port: LOCAL_INGRESS_PORT,
+      address: "127.0.0.1",
+    };
+  }
+
   const published = publishedIngressOf(value);
 
   if (!published) {
@@ -164,9 +196,18 @@ const ingressUrlOf = (value) => {
  * ingress serves OneUptime under whatever address it listens on. By the
  * address it listens on, the ingress serves a status page's custom domain
  * instead (#10024). null when the setting is neither a port nor an address
- * and a port.
+ * and a port. With `proxyProtocol` (readsProxyProtocol), the ingress's port
+ * for this server's own requests, which takes no PROXY protocol.
  */
-const ingressRequestOf = (value) => {
+const ingressRequestOf = (value, proxyProtocol) => {
+  if (proxyProtocol) {
+    return {
+      url: `http://127.0.0.1:${LOCAL_INGRESS_PORT}`,
+      host: `localhost:${LOCAL_INGRESS_PORT}`,
+      port: LOCAL_INGRESS_PORT,
+    };
+  }
+
   const published = publishedIngressOf(value);
 
   if (!published) {
@@ -236,7 +277,10 @@ const followedUrl = (value, ingress) => {
  */
 const followIngressPort = (contents) => {
   const settings = readSettings(contents);
-  const ingress = ingressUrlOf(settings.get(INGRESS_PORT_SETTING));
+  const ingress = ingressUrlOf(
+    settings.get(INGRESS_PORT_SETTING),
+    readsProxyProtocol(settings.get(PROXY_PROTOCOL_SETTING)),
+  );
   const moved = [];
 
   const lines = contents.split("\n").map((line) => {
@@ -326,6 +370,9 @@ if (require.main === module) {
 module.exports = {
   BUNDLED_URL_SETTINGS,
   INGRESS_PORT_SETTING,
+  LOCAL_INGRESS_PORT,
+  PROXY_PROTOCOL_SETTING,
+  readsProxyProtocol,
   LOOPBACK_HOSTNAMES,
   publishedIngressOf,
   connectableAddressOf,

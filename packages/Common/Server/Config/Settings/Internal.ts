@@ -2,6 +2,7 @@ import {
   SettingDefinition,
   SettingGroupDefinition,
   SettingOwner,
+  SettingReader,
   SettingType,
 } from "../../../Types/Configuration/Setting";
 
@@ -101,9 +102,66 @@ const InternalSettings: SettingGroupDefinition = {
       owner: SettingOwner.Internal,
     },
     {
+      name: "NGINX_PROXY_PROTOCOL",
+      type: SettingType.Boolean,
+      isExact: true,
+      readBy: [SettingReader.Ingress],
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES",
+      type: SettingType.String,
+      readBy: [SettingReader.Ingress],
+      owner: SettingOwner.Internal,
+    },
+    {
       name: "NODE_ENV",
       type: SettingType.String,
       defaultValue: "production",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "NODE_EXTRA_CA_CERTS",
+      type: SettingType.String,
+      // Names a file of public certificates.
+      isSecret: false,
+      readBy: [
+        SettingReader.App,
+        SettingReader.Probe,
+        SettingReader.Runner,
+        SettingReader.Ingress,
+        SettingReader.Scripts,
+      ],
+      owner: SettingOwner.Internal,
+    },
+    {
+      // How npm start ran Docker Compose, for OneUptime Health > Capacity > Plan (#12915).
+      name: "ONEUPTIME_COMPOSE_FILE",
+      type: SettingType.String,
+      description:
+        "The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines OneUptime Health > Capacity > Plan prints.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ONEUPTIME_COMPOSE_PATH_SEPARATOR",
+      type: SettingType.String,
+      description:
+        "The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for OneUptime Health > Capacity > Plan.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ONEUPTIME_COMPOSE_PROFILES",
+      type: SettingType.String,
+      description:
+        "The COMPOSE_PROFILES npm start ran Docker Compose with, for OneUptime Health > Capacity > Plan.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ONEUPTIME_COMPOSE_SCALE_OVERLAY",
+      type: SettingType.Boolean,
+      description:
+        "Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for OneUptime Health > Capacity > Plan.",
+      defaultValue: "false",
       owner: SettingOwner.Internal,
     },
     {
@@ -127,6 +185,14 @@ const InternalSettings: SettingGroupDefinition = {
       name: "RUN_DATABASE_MIGRATIONS_ON_BOOT",
       type: SettingType.Boolean,
       defaultValue: "true",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "UPDATE_CHANNEL",
+      type: SettingType.String,
+      description:
+        "The release channel the update check offers releases of (#12895): Docker Compose sets it to APP_TAG, the chart to updateCheck.channel.",
+      helm: "updateCheck.channel",
       owner: SettingOwner.Internal,
     },
   ] as Array<SettingDefinition>,

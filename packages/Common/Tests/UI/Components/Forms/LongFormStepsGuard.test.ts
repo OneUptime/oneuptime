@@ -281,6 +281,12 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
       "The installation's Telegram bot: the token and username @BotFather gives together, then how the bot's messages arrive - Poll Telegram for Messages, or a webhook whose secret token shows only while polling is off. Three rows when the bot polls; as two steps, one setup the guide above walks in one go would split across a Next.",
   },
   {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/EmailEventsCard.tsx",
+    form: "CardModelDetail: Email Events",
+    reason:
+      "What each mail service's bounces and spam complaints are checked with (#12950): one optional field for each of five mail services, two for Postmark's username and password, each titled with its mail service's name. A server sends through one of them and fills in only its own; as steps, one a mail service, the server's own could sit four Nexts away, and the steps would read as five things to fill in.",
+  },
+  {
     file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Projects/View/Users.tsx",
     form: "ModelFormModal: Invite New User",
     reason:

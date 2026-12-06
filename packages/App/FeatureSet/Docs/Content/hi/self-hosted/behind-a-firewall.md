@@ -79,6 +79,10 @@
 
 अलर्ट भेजने और उन्हें स्वीकार करने के लिए कुछ भी इनबाउंड नहीं चाहिए। Meta डिलीवरी और पढ़े जाने की रसीदें `/api/notification/whatsapp/webhook` पर भेजता है; इनके बिना OneUptime का WhatsApp लॉग यह नहीं दिखा सकता कि Meta के संदेश ले लेने के बाद वह डिलीवर हुआ, पढ़ा गया या विफल रहा। Meta हर अनुरोध पर हस्ताक्षर करता है, और कोई तय पता प्रकाशित नहीं करता।
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack और Microsoft Teams
 
 उनके संदेशों के बटन, मेन्यू और कमांड आपके सर्वर को ऐसे पतों से कॉल करते हैं जिन्हें दोनों में से कोई प्रकाशित नहीं करता। पाथ, और उन्हें प्रकाशित करने का तरीक़ा, [Slack एकीकरण](/docs/self-hosted/slack-integration) और [Microsoft Teams एकीकरण](/docs/self-hosted/microsoft-teams-integration) में दिए गए हैं।

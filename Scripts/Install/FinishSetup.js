@@ -23,7 +23,11 @@ const {
   serverFixOf,
   summaryOf,
 } = require("./Doctor");
-const { ingressRequestOf } = require("./FollowIngressPort");
+const {
+  PROXY_PROTOCOL_SETTING,
+  ingressRequestOf,
+  readsProxyProtocol,
+} = require("./FollowIngressPort");
 const { isIpAddress, provisionsSsl, splitHost } = require("./Preflight");
 const {
   isPlaceholderValue,
@@ -821,7 +825,15 @@ const run = async (options) => {
 
   const settings = readSettings(fs.readFileSync(configPath, "utf8"));
   const publicUrl = publicUrlOf(settings) || "http://localhost";
-  const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
+  /*
+   * While the ingress takes the PROXY protocol (#12980), at 127.0.0.1:7848,
+   * where it takes this server's own requests without it, as npm run doctor
+   * asks it.
+   */
+  const ingress = ingressRequestOf(
+    settings.get("ONEUPTIME_HTTP_PORT"),
+    readsProxyProtocol(settings.get(PROXY_PROTOCOL_SETTING)),
+  );
   const ingressUrl = ingress ? ingress.url : "http://localhost";
   const ingressHost = ingress ? ingress.host : "localhost";
 

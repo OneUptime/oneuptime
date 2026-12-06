@@ -13,6 +13,7 @@ import JavaScriptSandbox from "../Utils/JavaScriptSandbox/SandboxProcess";
 import { JSONObject } from "Common/Types/JSON";
 import { KubernetesRunnerPosture } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import logger from "Common/Server/Utils/Logger";
+import CheckInLogLineSender from "Common/Server/Utils/Fleet/CheckInLogLineSender";
 import { applyRaisedLogLevel } from "Common/Server/Utils/RaisedLogLevel";
 
 /*
@@ -278,6 +279,15 @@ export class HeartbeatLoop {
         agentVersion: RUNNER_VERSION,
         hostInfo,
         takesCodeFixes: RunnerCapabilities.takesCodeFixes(),
+        /*
+         * A global Runner's warnings and errors since its last answered
+         * heartbeat, for OneUptime Health > Diagnostic Logs (#12827). A
+         * project's own Runner sends none: its lines stay on its
+         * project's machines.
+         */
+        ...(GlobalRunnerMode.isActive()
+          ? { logLines: CheckInLogLineSender.read(os.hostname()) }
+          : {}),
       });
 
       if (!result.ok) {
@@ -292,6 +302,9 @@ export class HeartbeatLoop {
 
       this.rejectedInARow = 0;
       RunnerReadiness.markHeartbeatSuccess();
+
+      // The server has the log lines it carried: the next sends newer ones.
+      CheckInLogLineSender.markSent();
 
       // Whether this is a global Runner, as the server says now.
       GlobalRunnerMode.setFromServer(result.isGlobalRunner);

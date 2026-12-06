@@ -118,7 +118,7 @@ Sur une installation auto-hébergée, ces variables d'environnement de l'applica
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitations d'un projet vers une adresse par fenêtre, à ses pages de statut privées et à ses équipes ensemble. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitations vers une adresse par fenêtre, depuis tous les projets ensemble. |
 
-Ni `config.env` ni les valeurs du chart Helm ne les transmettent : ajoutez-les vous-même à l'environnement du conteneur `app`, avec `app.extraEnv`, ou le `extraEnv` global du chart, dans le chart Helm, ou dans un `docker-compose.override.yml` pour Docker Compose. `TRUSTED_PROXY_HOPS` décide quelle adresse comptent les limites par réseau.
+Sur Docker Compose, définissez-les dans `config.env` et exécutez de nouveau `npm start`. Les valeurs du chart Helm ne les transmettent pas : ajoutez-les vous-même à l'environnement du conteneur `app`, avec `app.extraEnv`, ou le `extraEnv` global du chart. `TRUSTED_PROXY_HOPS` décide quelle adresse comptent les limites par réseau.
 
 ## Laisser les abonnés choisir ressources et types d'événements
 
@@ -467,7 +467,7 @@ Quatre autres sections, sous **Plus de paramètres** en bas de **Paramètres des
 - **SMTP personnalisé** — **Configuration SMTP personnalisée** envoie les e-mails aux abonnés par votre propre serveur de messagerie au lieu de celui par défaut.
 - **Configuration Twilio** — **Configuration Twilio** est le compte Twilio utilisé pour les abonnés SMS.
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Statut** column of its table, under **Plus de paramètres** in **Paramètres du projet > Notifications > Canaux de notification**, then says **En échec** and since when, with what the mail server or Twilio said under **Détails**; **Santé de la configuration** lists it under **Les alertes n'arriveront pas**; and the Propriétaire du projet get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+Quand la configuration SMTP personnalisée ou la configuration Twilio d'une page cesse d'envoyer, par exemple parce que son mot de passe ou son Auth Token a changé, les messages de ses abonnés n'arrivent pas. La colonne **Statut** de son tableau, sous **Plus de paramètres** dans **Paramètres du projet > Notifications > Canaux de notification**, indique alors **En échec** et depuis quand, avec ce qu'a dit le serveur de messagerie ou Twilio sous **Détails** ; **Santé de la configuration** la liste sous **Les alertes n'arriveront pas** ; et les Propriétaires du projet reçoivent un e-mail chaque fois qu'elle commence à échouer. Le refus d'une seule adresse ou d'un seul numéro laisse la configuration telle quelle. Le prochain message qui part par elle, ou l'enregistrement de ses paramètres, efface cela.
 
 Le SMTP personnalisé vaut la peine d'être configuré tôt si vous avez des abonnés par e-mail : le courrier qui vient de votre propre domaine est bien moins susceptible d'être filtré, et bien plus susceptible d'inspirer confiance au client qui le lit à 2 h du matin.
 

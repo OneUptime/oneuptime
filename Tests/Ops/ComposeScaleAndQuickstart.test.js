@@ -18,6 +18,9 @@ const {
   renderCompose,
 } = require("./Utils/ComposePorts");
 const { parseXml } = require("./Utils/Xml");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REQUIRE_DOCKER = process.env.RUN_COMPOSE_DATABASE_RUNTIME_TESTS === "1";
 const describeWithCompose =
@@ -502,7 +505,7 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(pgb.profiles).toEqual(["pgbouncer"]);
     expect(pgb.stop_grace_period).toBe("30s");
     expect(pgb.ports).toBeUndefined();
-    expect(pgb.image).toBe(
+    expect(withoutRegistryPrefix(pgb.image)).toBe(
       `${helmValues.pgbouncer.image.repository}:${helmValues.pgbouncer.image.tag}`,
     );
     expect(pgb.command.join(" ")).toContain(

@@ -10,8 +10,10 @@
 # restores it as restore.sh would, but into a scratch PostgreSQL of its own,
 # so nothing OneUptime uses is touched:
 #
-#   1. it starts a PostgreSQL 15 container (postgres:15, the image backup.sh
-#      dumps with), with no network and its data in a volume of its own;
+#   1. it starts a PostgreSQL container of the version backup.sh dumps with
+#      (POSTGRES_VERSION, 15 on an install made before it: pg_restore reads
+#      no dump of a newer major version than its own), with no network and
+#      its data in a volume of its own;
 #   2. it checks that the disk that volume is on has room for the restored
 #      database - the live database's size and a fifth more - with 2 GB to
 #      spare (a tenth of a disk smaller than 20 GB): that disk may be the
@@ -36,7 +38,9 @@
 # It reads backup.sh's DATABASE_BACKUP_* settings for the live database's
 # size. Bash 3.2 or later, POSIX awk and date, and Docker.
 
-BACKUP_VERIFY_IMAGE="postgres:15"
+# The PostgreSQL backup.sh dumps with (#12893), pulled from IMAGE_REGISTRY
+# when config.env names one, as the compose files' images are (#12978).
+BACKUP_VERIFY_IMAGE="postgres:${POSTGRES_VERSION:-15}"
 # A check is due once none passed in this long: six and a half days.
 BACKUP_VERIFY_DUE_SECONDS=561600
 # Where the time of the last check that passed is kept, in the backup folder.
@@ -71,7 +75,7 @@ backup_verify_mark_passed() {
 backup_verify_database_size() {
     PGPASSWORD="$DATABASE_BACKUP_PASSWORD" docker run --net=host --rm \
         -e PGPASSWORD \
-        "$BACKUP_VERIFY_IMAGE" /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
+        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_VERIFY_IMAGE" /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
         --no-psqlrc --no-align --tuples-only --command="SELECT pg_database_size(current_database())" 2>/dev/null |
         tr -cd '0-9' || true
 }
@@ -133,14 +137,14 @@ backup_verify_dump() {
         --label="oneuptime.restore-check=$folder" \
         -e POSTGRES_HOST_AUTH_METHOD=trust \
         --volume="$folder:/backups:ro" \
-        "$BACKUP_VERIFY_IMAGE" > /dev/null; then
-        echo "Restore check not run: Docker did not start a scratch PostgreSQL ($BACKUP_VERIFY_IMAGE). The backup is kept; what Docker said is above."
+        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_VERIFY_IMAGE" > /dev/null; then
+        echo "Restore check not run: Docker did not start a scratch PostgreSQL (${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_VERIFY_IMAGE). The backup is kept; what Docker said is above."
         backup_verify_done "$name"
         return 0
     fi
 
     # Ready once it listens on TCP: the image's first start listens on its socket alone.
-    until docker exec "$name" pg_isready --quiet --host=127.0.0.1 --username=postgres > /dev/null 2>&1; do
+    until docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres > /dev/null 2>&1; do
         if [ "$waited" -ge "$BACKUP_VERIFY_READY_SECONDS" ]; then
             echo "Restore check not run: the scratch PostgreSQL did not start within $BACKUP_VERIFY_READY_SECONDS seconds. The backup is kept."
             backup_verify_done "$name"

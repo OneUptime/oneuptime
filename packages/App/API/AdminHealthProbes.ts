@@ -13,6 +13,7 @@ import QueueJobFailures from "Common/Server/Utils/InstanceHealth/QueueJobFailure
 import { InstallationHealthQueueFailures } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
+import { getSecretTextPattern } from "Common/Server/Utils/SecretPatterns";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { getClickhouseClusterName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import {
@@ -27,6 +28,16 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import { getTelemetryIngestionBySignal } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
+import FleetLogStream, {
+  FleetLogReadOptions,
+} from "Common/Server/Utils/Fleet/FleetLogStream";
+import {
+  DEFAULT_FLEET_LOG_QUERY,
+  FleetLogAnswer,
+  FleetLogQuery,
+  FleetLogRecord,
+  FleetLogSource,
+} from "Common/Types/Fleet/FleetLog";
 import {
   PostgresConnectionCounts,
   PostgresQuery,
@@ -141,8 +152,9 @@ export function toIsoOrNull(value: unknown): string | null {
  * engines can embed credentials, so we redact defensively to keep the bundle's
  * "no secrets" guarantee.
  */
-const DDL_SECRET_PATTERN: RegExp =
-  /(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)(\s*=\s*|\s+)('(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^\s,)]+)/gi;
+const DDL_SECRET_PATTERN: RegExp = getSecretTextPattern("credentialSetting");
+// AWS-style access keys (AKIA and 16 more): masked after the settings.
+const AWS_ACCESS_KEY_PATTERN: RegExp = getSecretTextPattern("awsAccessKey");
 
 export function redactDdlSecrets(ddl: string): string {
   if (!ddl) {
@@ -157,7 +169,7 @@ export function redactDdlSecrets(ddl: string): string {
         return `${keyword}${joiner}'***REDACTED***'`;
       },
     )
-    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "***REDACTED***");
+    .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***");
 }
 
 export async function getPostgresStats(): Promise<JSONObject> {
@@ -592,7 +604,7 @@ const MAX_JOB_VALUE_BYTES: number = 32768;
  * text reads exactly as it did.
  */
 const CONNECTION_STRING_SECRET_PATTERN: RegExp =
-  /([a-z][a-z0-9+.-]{0,63}:\/\/[^:@\s/]+):[^\s/]+@/gi;
+  getSecretTextPattern("connectionString");
 
 /*
  * Auth material that the keyword='value' DDL scrubber misses: HTTP auth headers
@@ -600,9 +612,8 @@ const CONNECTION_STRING_SECRET_PATTERN: RegExp =
  * raw JWTs (three base64url segments starting `eyJ`). These commonly show up in
  * job stack traces and log lines from failed outbound HTTP calls.
  */
-const AUTH_HEADER_SECRET_PATTERN: RegExp =
-  /\b(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token)\b(\s*[:=]\s*)(bearer\s+|basic\s+|token\s+)?([^\s,;"']+)/gi;
-const BEARER_TOKEN_PATTERN: RegExp = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
+const AUTH_HEADER_SECRET_PATTERN: RegExp = getSecretTextPattern("authHeader");
+const BEARER_TOKEN_PATTERN: RegExp = getSecretTextPattern("bearerToken");
 /*
  * A JWT, looked for once per run of the characters it is made of, at the
  * first place in the run one may begin (the run's start, or just after a "-"
@@ -611,8 +622,7 @@ const BEARER_TOKEN_PATTERN: RegExp = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
  * from every word boundary, while each run is read a bounded number of
  * times: in time in line with the text's length.
  */
-const JWT_PATTERN: RegExp =
-  /(?<![A-Za-z0-9_-])(?=((?:[A-Za-z0-9_-]*?-)??)eyJ)\1eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+const JWT_PATTERN: RegExp = getSecretTextPattern("jwt");
 
 export function scrubSecretsFromText(text: string): string {
   if (!text) {
@@ -749,6 +759,21 @@ function capSerializedSize(
   }
 
   return value;
+}
+
+/*
+ * Any value for the support bundle, redacted as a failed job's body is and
+ * capped at its size: an instance health log entry's metadata (#12796).
+ */
+export function redactValueForSupportBundle(
+  value: unknown,
+  label: string,
+): JSONValue {
+  return capSerializedSize(
+    deepRedactValue(value, 0),
+    MAX_JOB_VALUE_BYTES,
+    label,
+  );
 }
 
 // Redacted, size-capped representation of one BullMQ failed job (with body).
@@ -2626,49 +2651,87 @@ async function getRedisLogs(): Promise<JSONObject> {
 }
 
 /*
- * This app process's OWN recent log lines, from the in-memory ring buffer in
- * Logger. This is the only in-app view of the app's logs (it writes to stdout
- * only); it is NOT the container log and does not include other containers.
+ * The warnings and errors of every OneUptime process (#12827) - the app,
+ * the workers, ingest, the telemetry writers, the status pages, the global
+ * probes and the global Runner - kept in Valkey for a day
+ * (Fleet/FleetLogStream), newest first, as `query` asks, each with its
+ * role, replica, request reference and stack, credentials scrubbed once
+ * more. When Valkey cannot be read, this app process's own recent lines,
+ * from the logger's ring buffer, and `source` says so.
  */
-function getApplicationLogs(): JSONObject {
-  const entries: JSONArray = logger
-    .getRecentLogs(500)
-    .map(
-      (entry: { time: string; level: string; message: string }): JSONObject => {
-        return {
-          time: entry.time,
-          level: entry.level,
-          message: scrubSecretsFromText(entry.message),
-        };
-      },
-    );
+export async function getApplicationLogs(
+  query: FleetLogQuery = DEFAULT_FLEET_LOG_QUERY,
+  options?: FleetLogReadOptions | undefined,
+): Promise<JSONObject> {
+  const answer: FleetLogAnswer = await FleetLogStream.read(query, options);
+  const entries: JSONArray = answer.records.map(
+    (record: FleetLogRecord): JSONObject => {
+      return {
+        id: record.id,
+        time: record.time,
+        level: record.level,
+        role: record.role,
+        replica: record.replica,
+        reference: record.reference,
+        message: scrubSecretsFromText(record.message),
+        stack: record.stack ? scrubSecretsFromText(record.stack) : null,
+      };
+    },
+  );
+  // Valkey's own error, scrubbed as a line is: a client error can quote its URL.
+  const unavailableReason: string | null = answer.unavailableReason
+    ? scrubSecretsFromText(answer.unavailableReason)
+    : null;
 
   return {
-    source: "In-process ring buffer (this app instance only).",
-    note: "This OneUptime app process's own recent log lines, captured in memory. The app cannot read its container's stdout or other containers' logs from inside the process — use `kubectl logs` / `docker logs` for the full container logs.",
+    source: answer.source,
+    note:
+      answer.source === FleetLogSource.Fleet
+        ? `The warnings and errors of every OneUptime process - the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner - kept in Valkey for ${answer.keptForHours} hours, newest first. Lines below WARN are kept only while a service's log level is raised. Every line a process printed is in its container's log: kubectl logs or docker compose logs.`
+        : `${unavailableReason || ""} These are only the recent lines of the app process that answered (${answer.answeredBy.replica}), from its memory: use kubectl logs or docker compose logs for the others.`.trim(),
     count: entries.length,
+    isTruncated: answer.isTruncated,
+    keptForHours: answer.keptForHours,
+    answeredBy: answer.answeredBy as unknown as JSONObject,
+    unavailableReason: unavailableReason,
+    replicas: answer.replicas as unknown as JSONArray,
+    query: {
+      level: query.levelFilter,
+      roles: query.roles,
+      replica: query.replica,
+      minutes: query.windowInMinutes,
+      search: query.search,
+      limit: options?.limitPerRole ? null : query.limit,
+      limitPerRole: options?.limitPerRole || null,
+    },
     entries: entries,
   };
 }
 
 /*
- * Aggregate all log surfaces for the dashboard / support bundle. Container
- * stdout/stderr (for any container) is not reachable from the app process, so
- * we say so explicitly and provide the closest in-app equivalents.
+ * Aggregate all log surfaces for the dashboard / support bundle: every
+ * OneUptime process's warnings and errors, as `query` asks (#12827), and
+ * the closest in-app equivalents of the datastores' logs. Every line a
+ * container printed is not reachable from the app process, so we say so
+ * explicitly.
  */
-export async function getDiagnosticLogs(): Promise<JSONObject> {
-  const [postgres, clickhouse, redis] = await Promise.all([
+export async function getDiagnosticLogs(
+  query: FleetLogQuery = DEFAULT_FLEET_LOG_QUERY,
+  options?: FleetLogReadOptions | undefined,
+): Promise<JSONObject> {
+  const [application, postgres, clickhouse, redis] = await Promise.all([
+    getApplicationLogs(query, options),
     getPostgresLogs(),
     getClickhouseLogs(),
     getRedisLogs(),
   ]);
 
   return {
-    application: getApplicationLogs(),
+    application,
     postgres,
     clickhouse,
     redis,
     containerLogsNote:
-      "Container stdout/stderr logs — for this app and for the Postgres / ClickHouse / Valkey containers — cannot be read from inside the app process (it has no Docker socket or Kubernetes API access). Use `kubectl logs <pod>` (Kubernetes) or `docker logs <container>` (Docker Compose). The sections above are the closest in-app equivalents.",
+      "Every line a container printed — each OneUptime process's below WARN, and the Postgres / ClickHouse / Valkey containers' — cannot be read from inside the app process (it has no Docker socket or Kubernetes API access). Use `kubectl logs <pod>` (Kubernetes) or `docker compose logs <service>` (Docker Compose). The sections above are the closest in-app equivalents.",
   };
 }

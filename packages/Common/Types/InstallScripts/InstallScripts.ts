@@ -85,9 +85,12 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
    * route to the internet (docs: installation/air-gapped). It saves every
    * image the release's Helm chart runs, and the signed chart, on a machine
    * that reaches the internet, and pushes them into the reader's own
-   * registry inside the gap. It downloads nothing from here: the chart comes
-   * from the Helm repository and the images from their registries, so a
-   * reader with no OneUptime yet fetches it from OneUptime Cloud.
+   * registry inside the gap. With --compose it saves what a Docker Compose
+   * install runs - the images and the release's files - and loads them on
+   * the server instead (#12978). It downloads nothing from here: the chart
+   * comes from the Helm repository, the files from GitHub and the images
+   * from their registries, so a reader with no OneUptime yet fetches it from
+   * OneUptime Cloud.
    */
   {
     name: InstallScriptName.AirGapped,

@@ -91,6 +91,8 @@ Les exécutions de runbook passent par la file BullMQ `Runbook`. Chaque processu
 
 Quand une étape manuelle est cochée via l'API, l'exécution est remise en file pour continuer à l'étape suivante. Elle attend en `Scheduled` qu'un Worker la reprenne, et une exécution en file n'échoue jamais pour cause d'attente.
 
+La tâche d'une exécution en file peut être perdue avant qu'un Worker ne la prenne : Valkey a redémarré sans conserver ses données, ou la tâche a échoué avant que l'exécution ne soit marquée Running. Toutes les cinq minutes, OneUptime cherche la tâche de chaque exécution qui attend depuis cinq minutes ou plus. Quand la tâche a disparu, l'exécution est remise en file : elle démarre donc dans les dix minutes, et sa page indique quand. Une exécution dont la tâche est de nouveau perdue après avoir été remise en file trois fois, ou qui attendait alors depuis un jour, est mise en échec avec la raison : elle ne retient donc plus la planification de son runbook. Une exécution dont la tâche est encore dans la file est laissée telle quelle, aussi longtemps qu'elle attende.
+
 ## Notes de durcissement
 
 - **JavaScript, Bash, SSH et kubectl** s'exécutent sur un hôte d'agent Runbook que vous contrôlez, pas sur le Worker OneUptime. JavaScript tourne dans un isolat `isolated-vm` distinct avec 128 Mo de mémoire et sans accès au système de fichiers ni aux processus de l'agent ; il peut faire des requêtes HTTP avec `axios`, mais les requêtes vers les réseaux privés et les adresses de bouclage et de lien local sont refusées. Bash s'exécute via `bash -c`, avec un délai appliqué sur l'agent. Une étape JavaScript qui n'en choisit aucun s'exécute sur l'agent Runbook par défaut du projet ou, s'il n'y en a pas, sur un agent Runbook global.

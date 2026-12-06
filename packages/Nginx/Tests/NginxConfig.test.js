@@ -26,10 +26,12 @@ const {
   hasDirective,
   locationRegexSource,
   resolveLocation,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
 
-const template = readTemplate();
+// OneUptime's own server blocks: the OTLP over gRPC port's is not one (#12977).
+const template = withoutOtlpGrpcPort(readTemplate());
 const nginxConf = readNginxConf();
 
 const serverBlocks = getServerBlocks(template);

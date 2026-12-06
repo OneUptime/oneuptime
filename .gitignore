@@ -142,6 +142,8 @@ config.env.tmp-*
 # What npm run export-helm-values writes: the chart's values, config.env's keys in them (Scripts/Install/ExportHelmValues.js).
 oneuptime-values.yaml
 logs.txt
+# What npm run doctor -- --bundle and diagnose.sh --bundle write: logs and settings, never to commit (#12797).
+oneuptime-support-*.tar.gz
 # The release npm start last started (Scripts/Install/RunningVersion.js).
 /.oneuptime/
 

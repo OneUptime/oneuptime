@@ -255,6 +255,12 @@ export default class AgentClient {
      * ignores it.
      */
     takesCodeFixes?: boolean | undefined;
+    /*
+     * A global Runner's warnings and errors since its last heartbeat the
+     * server answered, as CheckInLogLineSender.read gives them (#12827).
+     * A server that predates them ignores them.
+     */
+    logLines?: JSONObject | undefined;
   }): Promise<HeartbeatResult> {
     const res: AxiosResponse = await http.post(
       "/heartbeat",
@@ -264,6 +270,7 @@ export default class AgentClient {
         ...(typeof data.takesCodeFixes === "boolean"
           ? { takesCodeFixes: data.takesCodeFixes }
           : {}),
+        ...(data.logLines || {}),
       }),
     );
     if (res.status >= 200 && res.status < 300) {

@@ -21,6 +21,9 @@ import {
   WatchedTablePricing,
 } from "../Types/Billing/PayAsYouGoPricing";
 import SubscriptionPlan from "../Types/Billing/SubscriptionPlan";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "../Types/UpdateCheck/ReleaseChannel";
 import Email from "../Types/Email";
 import { JSONObject } from "../Types/JSON";
 import LIMIT_MAX from "../Types/Database/LimitMax";
@@ -3083,6 +3086,17 @@ export const LatestReleaseCheckUrl: URL = URL.fromString(
 export const SecurityAdvisoriesCheckUrl: URL = URL.fromString(
   process.env["SECURITY_ADVISORIES_CHECK_URL"] ||
     "https://api.github.com/repos/OneUptime/oneuptime/security-advisories",
+);
+
+/*
+ * The release channel the update check offers releases of (#12895):
+ * release, every release, or stable, the newest release that has been out
+ * a week with no fix release. Docker Compose sets UPDATE_CHANNEL to APP_TAG
+ * - stable and enterprise-stable are the stable channel's - and the chart
+ * to updateCheck.channel. Anything else is the release channel.
+ */
+export const UpdateChannel: ReleaseChannel = ReleaseChannelUtil.fromSetting(
+  process.env["UPDATE_CHANNEL"],
 );
 
 // Inbound Email Configuration for Incoming Email Monitor

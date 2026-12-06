@@ -14,6 +14,7 @@ import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
 import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
 import { AuditLogEntriesActions } from "../../Components/FailedJobs/FailedJobActions";
+import InstallationHealthActionButton from "../../Components/HealthActions/InstallationHealthActionButton";
 import {
   getAddressFindings,
   getOpenedAt,
@@ -349,7 +350,7 @@ export const FindingRow: FunctionComponent<{
   history?: FindingRowHistory | null | undefined;
   /*
    * Once what the finding offers is done - its audit log entries retried
-   * or discarded (#12933) - so the card checks again.
+   * or discarded (#12933), its fix run (#12802) - so the card checks again.
    */
   onActed?: (() => void) | undefined;
 }> = (props: {
@@ -360,6 +361,8 @@ export const FindingRow: FunctionComponent<{
   const translator: Translator = useTranslator();
   const finding: InstallationHealthFinding = props.finding;
   const isFix: boolean = finding.level === InstallationHealthLevel.Fix;
+  // Worth knowing, nothing to fix (#12885): calm, as the all-right line is.
+  const isInfo: boolean = finding.level === InstallationHealthLevel.Info;
   const title: string = translator.translateTemplate(finding.title);
   const values: TemplateValues = getReaderValues(finding);
   const fix: string | null = finding.fix
@@ -393,9 +396,17 @@ export const FindingRow: FunctionComponent<{
       data-level={finding.level}
     >
       <Icon
-        icon={isFix ? IconProp.CircleClose : IconProp.ExclaimationCircle}
+        icon={
+          isFix
+            ? IconProp.CircleClose
+            : isInfo
+              ? IconProp.InformationCircle
+              : IconProp.ExclaimationCircle
+        }
         size={SizeProp.Regular}
-        className={`mt-0.5 h-5 w-5 flex-shrink-0 ${isFix ? "text-red-500" : "text-amber-500"}`}
+        className={`mt-0.5 h-5 w-5 flex-shrink-0 ${
+          isFix ? "text-red-500" : isInfo ? "text-blue-500" : "text-amber-500"
+        }`}
       />
       <div className="min-w-0 flex-1 space-y-1 break-words text-sm">
         <p
@@ -443,6 +454,24 @@ export const FindingRow: FunctionComponent<{
         >
           {translator.translateTemplate(finding.words, values)}
         </p>
+        {finding.details && finding.details.length > 0 ? (
+          /*
+           * Release notes' own lines (#12885), as written: data, never
+           * translated, each its own item.
+           */
+          <ul
+            className="list-disc space-y-0.5 pl-5 text-gray-700"
+            data-testid="installation-health-finding-details"
+          >
+            {finding.details.map(
+              (detail: string, index: number): ReactElement => {
+                return <li key={`${index}-${detail}`}>{detail}</li>;
+              },
+            )}
+          </ul>
+        ) : (
+          <></>
+        )}
         {fix && isServerSetupFinding(finding) ? (
           <Link
             to={RouteUtil.populateRouteParams(
@@ -476,6 +505,23 @@ export const FindingRow: FunctionComponent<{
             count={finding.plurals?.["entries"]?.count || 0}
             onDone={props.onActed}
           />
+        ) : (
+          <></>
+        )}
+        {finding.action ? (
+          /*
+           * The fix OneUptime applies itself, where this server can (#12802):
+           * it asks first, and the card checks again once it ran.
+           */
+          <div
+            className="pt-1"
+            data-testid="installation-health-finding-action"
+          >
+            <InstallationHealthActionButton
+              action={finding.action}
+              onActed={props.onActed}
+            />
+          </div>
         ) : (
           <></>
         )}
@@ -775,6 +821,20 @@ const InstallationHealthSummary: FunctionComponent<
           null,
         )
       : null;
+  /*
+   * Info (#12885) is worth knowing, and nothing to do: listed under the
+   * all-right line, never counted, and never a reason not to say it. A check
+   * that could not run is (#12759).
+   */
+  const infoFindings: Array<InstallationHealthFinding> = findings.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return !InstallationHealthUtil.needsAttention(finding);
+    },
+  );
+  const isAllRight: boolean =
+    findings.length === infoFindings.length &&
+    state.kind === "answer" &&
+    (state.answer.unchecked || []).length === 0;
   const checkedAtText: string | null =
     state.kind === "answer" &&
     state.answer.checkedAt &&
@@ -837,32 +897,40 @@ const InstallationHealthSummary: FunctionComponent<
               <></>
             )}
           </div>
-        ) : findings.length === 0 &&
-          (state.answer.unchecked || []).length === 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div
-              className="flex items-center gap-2 text-sm text-gray-700"
-              data-testid="installation-health-all-right"
-            >
-              <Icon
-                icon={IconProp.CheckCircle}
-                size={SizeProp.Regular}
-                className="h-5 w-5 flex-shrink-0 text-green-500"
-              />
-              {translator.translateTemplate(INSTALLATION_HEALTH_COPY.allRight)}
-            </div>
-            {checkedAtText ? (
-              <span
-                className="text-xs text-gray-500"
-                data-testid="installation-health-checked-at"
+        ) : isAllRight ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="flex items-center gap-2 text-sm text-gray-700"
+                data-testid="installation-health-all-right"
               >
+                <Icon
+                  icon={IconProp.CheckCircle}
+                  size={SizeProp.Regular}
+                  className="h-5 w-5 flex-shrink-0 text-green-500"
+                />
                 {translator.translateTemplate(
-                  INSTALLATION_HEALTH_COPY.checkedAt,
-                  {
-                    time: checkedAtText,
-                  },
+                  INSTALLATION_HEALTH_COPY.allRight,
                 )}
-              </span>
+              </div>
+              {checkedAtText ? (
+                <span
+                  className="text-xs text-gray-500"
+                  data-testid="installation-health-checked-at"
+                >
+                  {translator.translateTemplate(
+                    INSTALLATION_HEALTH_COPY.checkedAt,
+                    {
+                      time: checkedAtText,
+                    },
+                  )}
+                </span>
+              ) : (
+                <></>
+              )}
+            </div>
+            {infoFindings.length > 0 ? (
+              <FindingList findings={infoFindings} />
             ) : (
               <></>
             )}
