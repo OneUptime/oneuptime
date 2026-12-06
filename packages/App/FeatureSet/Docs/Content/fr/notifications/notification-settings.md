@@ -63,7 +63,7 @@ Quand vous rejoignez un projet, ces événements sont activés, par e-mail. Tout
 
 **Ajouté comme propriétaire du groupe de moniteurs**, dans la carte **Moniteurs**, et **Ajouté comme propriétaire de l'agent Runbook**, dans la carte **Tableaux de bord et automatisation**, vous préviennent quand quelqu'un vous ajoute comme propriétaire d'un groupe de moniteurs ou d'un agent Runbook.
 
-**Runner status changed**, on the **Dashboards & Automation** card, tells you once when a Runner you own goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner that keeps dropping out and coming back tells you once, not every time. A Runner with no owners tells the Project Owners. After OneUptime itself was down, Runners get 5 minutes to reconnect before any is reported offline.
+**Statut de l'agent Runbook modifié**, dans la carte **Tableaux de bord et automatisation**, vous prévient une fois quand un agent Runbook dont vous êtes propriétaire passe hors ligne, après 5 minutes sans heartbeat, et une fois quand il revient. Un agent Runbook qui ne cesse de décrocher puis de revenir vous prévient une fois, pas à chaque fois. Un agent Runbook sans propriétaire prévient les Propriétaires du projet. Après une panne de OneUptime lui-même, les agents Runbook disposent de 5 minutes pour se reconnecter avant qu'aucun ne soit signalé hors ligne.
 
 **Sonde en retard d'une version majeure**, dans la carte **Sondes**, vous prévient une fois quand une sonde personnalisée dont vous êtes propriétaire prend une version majeure de retard ou plus sur OneUptime, avec ce qui lui manque jusqu'à sa mise à jour. Une sonde sans propriétaire prévient les Propriétaires du projet.
 
