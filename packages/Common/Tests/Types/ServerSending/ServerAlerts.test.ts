@@ -10,6 +10,7 @@ import ServerAlertsUtil, {
   ServerAlertSettings,
   ServerAlertState,
   ServerAlertSubject,
+  ServerAlertValkeySnapshot,
   getServerAlertSettings,
   isServerAlertPushOnByDefault,
 } from "../../../Types/ServerSending/ServerAlerts";
@@ -1024,7 +1025,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     ),
   };
 
-  test("evaluateValkeyPressure catches wrong policy, >=90% memory, and evicted keys across primary and Queue Valkey", () => {
+  test("evaluateValkeyPressure catches wrong policy, >=85% memory, and evicted keys across primary and Queue Valkey", () => {
     expect(ServerAlertsUtil.evaluateValkeyPressure({})).toBe(null);
 
     expect(
@@ -1085,6 +1086,135 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     });
   });
 
+  /*
+   * OneUptime Health's one rule (HealthThresholds, #12768): failing where
+   * the doctor calls Valkey's memory something to fix - 85%, or the line
+   * ingest refuses telemetry at on the Valkey holding the queue, when
+   * lower - and working again only below the near line, 70%.
+   */
+  test("evaluateValkeyPressure fails from 85%, or the refusal line, and stands between the lines", () => {
+    const valkeyAt: (percent: number) => ServerAlertValkeySnapshot = (
+      percent: number,
+    ): ServerAlertValkeySnapshot => {
+      return {
+        maxMemoryPolicy: "noeviction",
+        usedMemoryInBytes: percent,
+        maxMemoryInBytes: 100,
+        evictedKeys: 0,
+      };
+    };
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({ primary: valkeyAt(85) }),
+    ).toMatchObject({ isFailing: true, instance: "Valkey" });
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({ primary: valkeyAt(84) }),
+    ).toBe(null);
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({ primary: valkeyAt(70) }),
+    ).toBe(null);
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({ primary: valkeyAt(69) }),
+    ).toEqual({ isFailing: false });
+
+    // Refusing telemetry from 75%: on the Valkey that holds the queue only.
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: valkeyAt(76),
+        telemetryRefusePercent: 75,
+      }),
+    ).toMatchObject({ isFailing: true, instance: "Valkey" });
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: valkeyAt(76),
+        queue: valkeyAt(10),
+        telemetryRefusePercent: 75,
+      }),
+    ).toBe(null);
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: valkeyAt(10),
+        queue: valkeyAt(76),
+        telemetryRefusePercent: 75,
+      }),
+    ).toMatchObject({ isFailing: true, instance: "Queue Valkey" });
+
+    // A cause other than memory fails between the lines too.
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: valkeyAt(75),
+        queue: { ...valkeyAt(10), evictedKeys: 3 },
+      }),
+    ).toMatchObject({ isFailing: true, instance: "Queue Valkey" });
+  });
+
+  /*
+   * Keys evicted lately, not since Valkey started (ValkeyCounters,
+   * #12769): one burst a month ago no longer keeps the alert failing, and
+   * it recovers by itself half an hour after the last eviction.
+   */
+  test("evaluateValkeyPressure fails on keys evicted in the last half hour, and recovers once none are", () => {
+    const DAY: number = 24 * 60 * 60;
+    const valkeyEvicting: (
+      inWindow: number | null,
+    ) => ServerAlertValkeySnapshot = (
+      inWindow: number | null,
+    ): ServerAlertValkeySnapshot => {
+      return {
+        maxMemoryPolicy: "noeviction",
+        usedMemoryInBytes: 40,
+        maxMemoryInBytes: 100,
+        evictedKeys: 8410,
+        uptimeInSeconds: 40 * DAY,
+        runId: "run-1",
+        counterWindow:
+          inWindow === null
+            ? null
+            : {
+                seconds: 30 * 60,
+                evictedKeys: inWindow,
+                rejectedConnections: 0,
+              },
+      };
+    };
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: valkeyEvicting(1240),
+      }),
+    ).toEqual({
+      isFailing: true,
+      instance: "Valkey",
+      reason: "1240 keys were evicted in the last 30 minutes",
+    });
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({ primary: valkeyEvicting(0) }),
+    ).toEqual({ isFailing: false });
+
+    // No earlier reading, on a Valkey up for days: they cannot be placed.
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: valkeyEvicting(null),
+      }),
+    ).toEqual({ isFailing: false });
+
+    // On a Valkey up for less than an hour, they are recent.
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        queue: {
+          ...valkeyEvicting(null),
+          evictedKeys: 42,
+          uptimeInSeconds: 20 * 60,
+        },
+      }),
+    ).toEqual({
+      isFailing: true,
+      instance: "Queue Valkey",
+      reason: "42 keys were evicted in the last 20 minutes",
+    });
+  });
+
   test("evaluatePostgresConnections flags >=90% of max_connections and returns null when unreadable", () => {
     expect(ServerAlertsUtil.evaluatePostgresConnections(null)).toBe(null);
     expect(
@@ -1094,17 +1224,34 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
       }),
     ).toBe(null);
 
+    /*
+     * Working again only below the near line, 80% (HealthThresholds,
+     * #12768): between the lines what was last told stands.
+     */
     expect(
       ServerAlertsUtil.evaluatePostgresConnections({
         activeConnections: 89,
         maxConnections: 100,
       }),
+    ).toBe(null);
+    expect(
+      ServerAlertsUtil.evaluatePostgresConnections({
+        activeConnections: 79,
+        maxConnections: 100,
+      }),
     ).toEqual({
       isFailing: false,
-      activeConnections: 89,
+      activeConnections: 79,
       maxConnections: 100,
-      utilizationPercent: 89,
+      utilizationPercent: 79,
     });
+    // Judged unrounded, as the doctor and Capacity judge it: 89.6% is not 90%.
+    expect(
+      ServerAlertsUtil.evaluatePostgresConnections({
+        activeConnections: 896,
+        maxConnections: 1000,
+      }),
+    ).toBe(null);
 
     expect(
       ServerAlertsUtil.evaluatePostgresConnections({

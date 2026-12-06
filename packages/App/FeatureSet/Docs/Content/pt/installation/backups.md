@@ -22,10 +22,10 @@ flowchart TB
 
 - **Consistente.** O PostgreSQL é exportado em uma única transação, então o dump é o banco de dados como estava em um momento, enquanto o OneUptime continua funcionando. O ClickHouse faz backup de cada tabela como ela estava quando leu suas partes.
 - **Direto para o destino.** A saída do `pg_dump` é enviada ao armazenamento à medida que é escrita, e o ClickHouse grava o próprio backup no armazenamento. Nada é gravado no disco do servidor, qualquer que seja o tamanho dos dados.
-- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
+- **Verificado.** Antes de um backup contar, o dump no destino precisa ter o tamanho que foi gravado, o `pg_restore` precisa ler de volta, a partir do destino, o índice do dump, e o registro que o ClickHouse faz do backup dele precisa estar lá. Isso mostra que o dump é um arquivo `pg_dump` completo, não que os dados dele se restauram: um [teste de restauração](#testes-de-restauração) mostra isso. O SHA-256 do dump é guardado com o backup, e uma restauração o verifica antes de substituir qualquer coisa. Um backup que falha ou é cancelado exclui o que gravou, então o destino só guarda backups completos.
 - **Criptografado.** Os backups chegam ao armazenamento por HTTPS, a menos que você informe um endpoint `http://`. Amazon S3, Google Cloud Storage, Azure Blob Storage e Cloudflare R2 criptografam tudo o que armazenam; em outro armazenamento, ative a criptografia em repouso do bucket. As credenciais do destino são armazenadas criptografadas e nunca mais são exibidas.
-- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
-- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
+- **Um de cada vez.** Um backup, uma restauração ou um teste de restauração roda na instalação inteira de cada vez. Os outros esperam a vez deles: um backup agendado que vence enquanto outro roda começa assim que aquele termina.
+- **Executado de novo depois de um reinício.** Quando o OneUptime reinicia durante um backup agendado, como acontece em uma atualização, o que o backup tinha gravado é excluído e o backup roda de novo 10 minutos depois. Ele roda de novo uma vez: se essa execução também for interrompida, o próximo backup roda no horário agendado.
 
 Cada backup é uma pasta própria dentro da pasta do destino (`oneuptime/backups/`, a menos que você escolha outra), com o nome da hora em que começou, em UTC:
 
@@ -162,7 +162,7 @@ Para Ceph, DigitalOcean Spaces, Hetzner Object Storage e qualquer armazenamento 
 | **Dia da semana** | O dia em que os backups semanais são executados. |
 | **Manter backups por (dias)** | De 1 a 3650 dias. 30, a menos que você mude. |
 | **Fazer backup do ClickHouse também** | Ativado, a menos que você o desative. O backup do PostgreSQL é sempre feito. |
-| **Weekly restore drill** | Under **Mais campos**. Off unless you turn it on. See [Restore drills](#restore-drills). |
+| **Teste semanal de restauração** | Em **Mais campos**. Desativado, a menos que você o ative. Veja [Testes de restauração](#testes-de-restauração). |
 
 Depois de cada backup, os backups iniciados há mais de **Manter backups por (dias)** são excluídos, no destino e da lista, exceto o backup bem-sucedido mais recente, que é mantido por mais antigo que seja. Desativar os backups, ou uma licença que expira, nunca deixa você sem um backup para restaurar.
 
@@ -207,34 +207,34 @@ Uma restauração é executada etapa por etapa, e a página mostra cada uma:
 O OneUptime continua funcionando com os dados atuais até a troca, e nada do que ele usa muda antes disso. Uma restauração que falha ou é cancelada antes da troca deixa tudo como estava, e uma que falha durante a troca recoloca o que tinha deixado de lado. A telemetria que chega enquanto o ClickHouse é restaurado não é armazenada. Depois que o PostgreSQL é restaurado, você pode ser desconectado: entre com uma conta que esteja no backup.
 
 :::details A restauração diz que o backup foi feito com outro ENCRYPTION_SECRET
-As credenciais que o OneUptime armazena, como a chave de um destino, são criptografadas com `ENCRYPTION_SECRET`. Defina o `ENCRYPTION_SECRET` com que o backup foi feito antes de restaurar, ou essas credenciais não poderão ser lidas depois.
+As credenciais que o OneUptime armazena, como a chave de um destino, são criptografadas com `ENCRYPTION_SECRET`. Defina o `ENCRYPTION_SECRET` com que o backup foi feito antes de restaurar, ou essas credenciais não poderão ser lidas depois, os logins com senha falharão, e o OneUptime pode não iniciar de novo até que você o defina. Para restaurá-lo mesmo assim, marque a caixa que diz isso na caixa de diálogo de restauração.
 :::
 
-## Restore drills
+## Testes de restauração
 
-A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **Mais campos** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+Um backup que foi gravado ainda não é um backup que se restaura. Ative o **Teste semanal de restauração**, em **Mais campos**, onde você escolhe quando os backups rodam, e uma vez por semana o OneUptime restaura o backup mais recente que deu certo, como uma restauração faria, mas em bancos de dados temporários ao lado dos que estão em uso. Nada do que o OneUptime usa muda, e os bancos de dados temporários são descartados quer o teste passe ou falhe.
 
-| Step | What happens |
+| Etapa | O que acontece |
 | --- | --- |
-| **Verificar o backup** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
-| **Restaurar o PostgreSQL** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
-| **Restaurar o ClickHouse** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
-| **Limpar** | The scratch databases are dropped. |
+| **Verificar o backup** | O backup mais recente que deu certo está no destino, sem alterações, e esta instalação consegue restaurá-lo. |
+| **Restaurar o PostgreSQL** | O dump é restaurado em um banco de dados temporário, o SHA-256 dele é verificado, e os projetos, usuários, monitores e páginas de status dele são contados e comparados com os do backup. |
+| **Restaurar o ClickHouse** | A telemetria é restaurada em um banco de dados temporário, e as tabelas e linhas dela são contadas. |
+| **Limpar** | Os bancos de dados temporários são descartados. |
 
-The drill runs at the backups' time on their **Dia da semana**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+O teste roda no horário dos backups, no **Dia da semana** deles, domingo, a menos que você tenha definido os backups semanais para outro dia. Ele espera o backup que roda nesse momento, para restaurar esse backup. A página Backups mostra quando o teste roda, ao lado do agendamento.
 
-A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+Um teste precisa de espaço para uma segunda cópia dos dados. O banco de dados temporário do PostgreSQL ocupa no servidor do PostgreSQL tanto disco quanto o banco de dados. O ClickHouse só é restaurado quando o disco dele tem livre cerca de 1.25 vez o tamanho do backup. Caso contrário, a etapa diz por quê, e o teste restaura e verifica só o PostgreSQL.
 
-The status card shows how the last drill went, **Restore Drills** lists every drill, and **Ver etapas** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+O cartão de status mostra como foi o último teste, **Testes de restauração** lista todos os testes, e **Ver etapas** mostra o que cada etapa encontrou. Um teste que falha é enviado por e-mail a todos os administradores mestres. A Configuração do servidor, no Admin Dashboard, mostra quando um teste passou pela última vez e quanto tempo a restauração levou. Com os testes ativados e nenhum aprovado em 30 dias, ela diz que não está comprovado que os backups se restauram, e a Integridade do OneUptime avisa.
 
-A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+Um teste precisa de uma licença que inclua backups, como um backup novo. Quando o OneUptime reinicia durante um teste, os bancos de dados temporários dele são descartados, e o próximo teste roda uma semana depois. Um teste assim diz que não pôde rodar, como diz um que não encontrou nenhum backup para restaurar ou não conseguiu criar o banco de dados temporário dele: ele não diz nada sobre o backup, e a Configuração do servidor não o conta como uma restauração que falhou.
 
 ## Mudar para um novo servidor
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### Definir o ENCRYPTION_SECRET primeiro
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+Antes que o novo servidor inicie pela primeira vez, dê a ele o `ENCRYPTION_SECRET` da instalação antiga e as outras chaves dela: no `config.env` no Docker Compose, nos valores do chart no Kubernetes, como diz [Mover o OneUptime](/docs/installation/move). Um backup se restaura em qualquer um dos dois, então isso também move uma instalação do Docker Compose para o chart do Helm. Sem o `ENCRYPTION_SECRET` antigo, as credenciais que o backup contém não podem ser lidas, os logins com senha falham, e o OneUptime pode não iniciar com os dados restaurados.
 
 ### Instalar o OneUptime no novo servidor
 
@@ -251,7 +251,7 @@ Restaure-o como acima. Um backup feito por uma versão mais antiga do OneUptime 
 
 ## Quando um backup falha
 
-The status card says **O último backup falhou**, with the error, and **Ver etapas** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
+O cartão de status diz **O último backup falhou**, com o erro, e **Ver etapas** mostra a etapa em que ele parou e por quê. Todo administrador mestre também recebe um e-mail, no máximo uma vez a cada 12 horas enquanto os backups continuarem falhando. Uma restauração ou um teste de restauração que falha é sempre enviado por e-mail.
 
 ## Solução de problemas
 
@@ -264,7 +264,7 @@ A imagem Enterprise traz `pg_dump` e `pg_restore` 16, 17 e 18, que fazem backup 
 :::
 
 :::details Restaurar o PostgreSQL requer uma alteração
-A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
+Uma restauração, e um teste de restauração, cria um banco de dados, o que o usuário de banco de dados do OneUptime precisa ter permissão para fazer. Execute isto no PostgreSQL como superusuário, com o seu `DATABASE_USERNAME` no lugar de `oneuptime`, e depois restaure de novo:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -281,5 +281,5 @@ Depois que você muda o destino, os backups feitos no antigo continuam na lista,
 - [Edição Enterprise](/docs/self-hosted/enterprise): Licenças e o que a Edição Enterprise acrescenta.
 - [Atualização](/docs/installation/upgrading): Faça backup antes de cada atualização.
 - [Docker Compose](/docs/installation/docker-compose): Execute o OneUptime em um único servidor.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [Recuperação de desastres](/docs/installation/disaster-recovery): O que cada backup pode perder, e como ensaiar uma restauração.
 :::

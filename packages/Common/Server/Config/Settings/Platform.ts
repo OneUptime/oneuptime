@@ -228,11 +228,11 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
-      // What the Helm chart tells OneUptime Health > Capacity > Plan of ClickHouse (#12915).
+      // What the Helm chart tells the capacity plan on OneUptime Health > Capacity of ClickHouse (#12915).
       name: "ONEUPTIME_CLICKHOUSE_SHARDS",
       type: SettingType.Integer,
       description:
-        "The shards ClickHouse spreads its data over, as the Helm chart tells OneUptime Health > Capacity > Plan.",
+        "The shards ClickHouse spreads its data over, as the Helm chart tells the capacity plan on OneUptime Health > Capacity.",
       defaultValue: "1",
       min: 1,
       isAnyNumberForm: true,
@@ -242,7 +242,7 @@ const PlatformSettings: SettingGroupDefinition = {
       name: "ONEUPTIME_CLICKHOUSE_VOLUME_SETTING",
       type: SettingType.Enum,
       description:
-        "The Helm chart's value that sizes ClickHouse's volume, for the helm upgrade OneUptime Health > Capacity > Plan prints.",
+        "The Helm chart's value that sizes ClickHouse's volume, for the helm upgrade the capacity plan on OneUptime Health > Capacity prints.",
       defaultValue: "",
       values: [
         "clickhouse.persistence.size",
@@ -255,7 +255,7 @@ const PlatformSettings: SettingGroupDefinition = {
       name: "ONEUPTIME_CLICKHOUSE_VOLUME_SIZE",
       type: SettingType.String,
       description:
-        "The size the Helm chart's values give ClickHouse's volume, for OneUptime Health > Capacity > Plan.",
+        "The size the Helm chart's values give ClickHouse's volume, for the capacity plan on OneUptime Health > Capacity.",
       owner: SettingOwner.Platform,
     },
     {
@@ -269,11 +269,11 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
-      // The Helm chart's version and scale profile, for OneUptime Health > Capacity > Plan (#12915).
+      // The Helm chart's version and scale profile, for the capacity plan on OneUptime Health > Capacity (#12915).
       name: "ONEUPTIME_HELM_CHART_VERSION",
       type: SettingType.String,
       description:
-        "The Helm chart's version, for the helm upgrade OneUptime Health > Capacity > Plan prints.",
+        "The Helm chart's version, for the helm upgrade the capacity plan on OneUptime Health > Capacity prints.",
       owner: SettingOwner.Platform,
     },
     {

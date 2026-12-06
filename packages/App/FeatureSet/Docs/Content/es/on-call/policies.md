@@ -210,7 +210,7 @@ OneUptime hace avanzar las políticas en curso una vez por minuto, así que un n
 :::details El siguiente nivel recibió el aviso de inmediato, sin esperar
 El nivel anterior no tenía a nadie a quien avisar: ningún destinatario, nadie de guardia en sus programaciones o nadie a quien se pudiera localizar. Un nivel que no avisa a nadie no tiene espera, así que se avisa al siguiente nivel en cuanto la política llega a él. **Ver cronología** muestra por qué ese nivel no avisó a nadie.
 
-O todos los avisos que envió el nivel anterior se notificaron como no entregados, como un SMS que el operador no pudo entregar, y a sus personas no les quedaba nada por enviar: nadie pudo ver el aviso para reconocerlo. El feed del incidente o de la alerta lo indica, después de una línea por cada aviso que falló, y **A quién se avisó**, en el incidente o la alerta, dice por qué falló cada uno. Consulta [Cómo avisan los niveles a las personas](/docs/on-call/escalation-rules#how-the-levels-page-people).
+O todos los avisos que envió el nivel anterior se notificaron como no entregados, como un SMS que el operador no pudo entregar, y a sus personas no les quedaba nada por enviar: nadie pudo ver el aviso para reconocerlo. El feed del incidente o de la alerta lo indica, después de una línea por cada aviso que falló, y **A quién se avisó**, en el incidente o la alerta, dice por qué falló cada uno. Consulta [Cómo avisan los niveles a las personas](/docs/on-call/escalation-rules#cómo-avisan-los-niveles-a-las-personas).
 :::
 
 :::details Un incidente muestra una política que no avisó a nadie

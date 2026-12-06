@@ -346,7 +346,7 @@ OneUptime AI 提出待核准的修正時，會將其變更連同三個按鈕發�
 
 - **中斷連線** 只解除您自己的 Slack 帳戶的連結，並同時移除您的 Slack 通知方式。
 - **專案設定** > **工作區** > **Slack** 上的 **從 Slack 解除安裝 OneUptime** 會中斷專案的連接。OneUptime 停止向 Slack 發布，並且 **工作區** 選單不再列出它。通知規則和摘要會被保留，以便您再次連接時使用。
-- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **異常** at once, and the 專案擁有者 and 專案管理員 are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
+- 當 Slack 管理員從工作區解除安裝 OneUptime 或撤銷其存取權時，OneUptime 中不會中斷任何連線。專案的 Slack 卡片會立即顯示 **異常**，並以電子郵件通知專案擁有者和專案管理員。按下卡片上的 **重新連線** 即可再次安裝：通知規則和摘要都會保留。
 
 > [!WARNING]
 > 解除安裝也會解除專案中每位成員自己的 Slack 帳戶的連結，並移除 Slack 通知方式以及使用它們的待命規則。原本透過 Slack 接收呼叫的人，在重新新增 Slack 之前，會透過其他通知方式接收呼叫。
@@ -369,10 +369,10 @@ OneUptime 保留的內容（工作區名稱、其頻道、人員連接的 Slack 
 用 **測試規則** 檢查規則的條件：如果測試訊息送達，表示規則的條件與該事件不相符。如果沒有送達， **測試失敗** 會說明原因。對於私人頻道，請先在 Slack 中邀請 OneUptime 應用程式加入該頻道。OneUptime 發布的每則訊息，以及 Slack 拒絕的每則訊息，都列在 **專案設定** > **通知** > **通知日誌** 的 **工作區** 分頁中。對於 Slack 拒絕的訊息， **原因** 會說明原因和處理方式。
 :::
 
-:::details The Slack card or a rule says Not working
-The project's Slack card says **異常**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The 專案擁有者 and 專案管理員 are emailed once each time it happens, and **設定健康狀況** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+:::details Slack 卡片或規則顯示異常
+當 Slack 拒絕 OneUptime 為該專案發佈的每則訊息時，專案的 Slack 卡片會顯示 **異常**、從何時開始，以及 Slack 的回應：應用程式已被解除安裝（`app_uninstalled`）、其權杖已被撤銷（`token_revoked`），或工作區已停用（`account_inactive`）。每次發生時，專案擁有者和專案管理員都會收到一封電子郵件，**設定健康狀況** 也會列出它。按下卡片上的 **重新連線**：通知規則會保留，Slack 連接後就會再次發佈。
 
-A rule whose channel refuses its posts says **異常** on its card and in **通知規則**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
+如果規則的頻道拒絕其發佈，規則的卡片上和 **通知規則** 中會顯示 **異常**，並附上頻道以及 Slack 的回應：`is_archived`、`channel_not_found` 或 `not_in_channel`，或者對於 OneUptime 已從中移除的、您組織中的工作區，則為 `team_access_not_granted`。請取消封存該頻道、再次邀請 OneUptime 應用程式加入，或為規則選擇另一個頻道。下一則成功發佈到那裡的訊息會清除此狀態，編輯規則也會。Slack 忙碌（`ratelimited`、`service_unavailable`）時不會標記任何狀態。
 :::
 
 :::details 規則的頻道裡少了某人

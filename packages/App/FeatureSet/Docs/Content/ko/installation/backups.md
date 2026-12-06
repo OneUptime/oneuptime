@@ -22,10 +22,10 @@ flowchart TB
 
 - **일관성.** PostgreSQL은 하나의 트랜잭션으로 덤프되므로, OneUptime이 계속 실행되는 동안 덤프는 한 시점의 데이터베이스 그대로입니다. ClickHouse는 각 테이블을 그 파트를 읽은 시점의 상태로 백업합니다.
 - **대상으로 바로.** `pg_dump`의 출력은 쓰이는 대로 스토리지로 스트리밍되고, ClickHouse는 자체 백업을 스토리지에 직접 씁니다. 데이터 크기와 관계없이 서버 디스크에는 아무것도 쓰지 않습니다.
-- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
+- **검증.** 백업으로 인정되려면 먼저 대상에 있는 덤프의 크기가 쓴 크기와 같아야 하고, `pg_restore`가 대상에서 덤프의 목차를 다시 읽을 수 있어야 하며, ClickHouse의 백업 기록이 그곳에 있어야 합니다. 이는 덤프가 온전한 `pg_dump` 아카이브라는 것을 보여 줄 뿐, 데이터가 복원된다는 것까지 보여 주지는 않습니다. 그것은 [복원 훈련](#복원-훈련)이 보여 줍니다. 덤프의 SHA-256은 백업과 함께 보관되며, 복원은 무엇이든 교체하기 전에 이를 확인합니다. 실패하거나 취소된 백업은 자신이 쓴 것을 삭제하므로, 대상에는 온전한 백업만 남습니다.
 - **암호화.** 백업은 HTTPS로 스토리지에 전송됩니다(`http://` 엔드포인트를 입력한 경우는 제외). Amazon S3, Google Cloud Storage, Azure Blob Storage, Cloudflare R2는 저장하는 모든 것을 암호화합니다. 다른 스토리지에서는 버킷의 저장 데이터 암호화를 켜세요. 대상의 자격 증명은 암호화되어 저장되며 다시 표시되지 않습니다.
-- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
-- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
+- **한 번에 하나씩.** 설치 전체에서 백업, 복원, 복원 훈련은 한 번에 하나만 실행됩니다. 나머지는 차례를 기다리며, 다른 작업이 실행되는 동안 시각이 된 예약 백업은 그 작업이 끝난 뒤 시작합니다.
+- **재시작 후 다시 실행.** 업그레이드할 때처럼 예약 백업 도중에 OneUptime이 다시 시작되면, 백업이 쓴 것은 삭제되고 10분 뒤에 백업이 다시 실행됩니다. 다시 실행은 한 번뿐이며, 그 실행도 중간에 끊기면 다음 백업은 일정대로 실행됩니다.
 
 각 백업은 대상 폴더(다른 폴더를 선택하지 않으면 `oneuptime/backups/`) 안의 별도 폴더이며, 시작한 시각(UTC)으로 이름이 붙습니다.
 
@@ -162,7 +162,7 @@ Ceph, DigitalOcean Spaces, Hetzner Object Storage 등 S3 API가 있는 스토리
 | **요일** | 매주 백업이 실행되는 요일입니다. |
 | **백업 보관 기간(일)** | 1일부터 3650일까지입니다. 변경하지 않으면 30일입니다. |
 | **ClickHouse도 백업** | 끄지 않으면 켜져 있습니다. PostgreSQL은 항상 백업됩니다. |
-| **Weekly restore drill** | Under **추가 필드**. Off unless you turn it on. See [Restore drills](#restore-drills). |
+| **주간 복원 훈련** | **추가 필드** 아래에 있습니다. 켜지 않으면 꺼져 있습니다. [복원 훈련](#복원-훈련)을 참고하세요. |
 
 각 백업이 끝나면 **백업 보관 기간(일)** 값보다 오래전에 시작된 백업이 대상과 목록에서 삭제됩니다. 단, 성공한 최신 백업은 아무리 오래되어도 남습니다. 따라서 백업을 끄거나 라이선스가 만료되어도 복원할 백업이 없어지는 일은 없습니다.
 
@@ -207,34 +207,34 @@ Ceph, DigitalOcean Spaces, Hetzner Object Storage 등 S3 API가 있는 스토리
 전환될 때까지 OneUptime은 현재 데이터로 계속 실행되며, 그전에는 OneUptime이 사용하는 것이 아무것도 바뀌지 않습니다. 전환 전에 실패하거나 취소된 복원은 모든 것을 그대로 두고, 전환 중에 실패한 복원은 따로 옮겨 둔 것을 되돌려 놓습니다. ClickHouse를 복원하는 동안 들어온 텔레메트리는 저장되지 않습니다. PostgreSQL을 복원한 후에는 로그아웃될 수 있습니다. 백업에 있는 계정으로 로그인하세요.
 
 :::details 다른 ENCRYPTION_SECRET으로 만든 백업이라고 표시됩니다
-OneUptime이 저장하는 자격 증명(예: 대상의 키)은 `ENCRYPTION_SECRET`으로 암호화됩니다. 복원하기 전에 백업을 만들 때 사용한 `ENCRYPTION_SECRET`을 설정하세요. 그렇지 않으면 복원 후 해당 자격 증명을 읽을 수 없습니다.
+OneUptime이 저장하는 자격 증명(예: 대상의 키)은 `ENCRYPTION_SECRET`으로 암호화됩니다. 복원하기 전에 백업을 만들 때 사용한 `ENCRYPTION_SECRET`을 설정하세요. 그렇지 않으면 복원 후 해당 자격 증명을 읽을 수 없고, 비밀번호 로그인이 실패하며, 설정할 때까지 OneUptime이 다시 시작되지 않을 수 있습니다. 그래도 복원하려면 복원 대화 상자에서 그렇게 하겠다는 확인란을 선택하세요.
 :::
 
-## Restore drills
+## 복원 훈련
 
-A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **추가 필드** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+백업이 쓰였다고 해서 복원되는 백업인 것은 아닙니다. 백업 실행 시각을 고르는 곳의 **추가 필드** 아래에서 **주간 복원 훈련**을 켜면, OneUptime이 일주일에 한 번 성공한 최신 백업을 복원할 때와 같은 방식으로, 다만 운영 중인 데이터베이스 옆의 임시 데이터베이스에 복원합니다. OneUptime이 사용하는 것은 아무것도 바뀌지 않으며, 훈련이 통과하든 실패하든 임시 데이터베이스는 삭제됩니다.
 
-| Step | What happens |
+| 단계 | 일어나는 일 |
 | --- | --- |
-| **백업 확인** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
-| **PostgreSQL 복원** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
-| **ClickHouse 복원** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
-| **정리** | The scratch databases are dropped. |
+| **백업 확인** | 성공한 최신 백업이 바뀌지 않은 채 대상에 있고, 이 설치에서 복원할 수 있습니다. |
+| **PostgreSQL 복원** | 덤프를 임시 데이터베이스에 복원하고, SHA-256을 확인하며, 프로젝트, 사용자, 모니터, 상태 페이지 수를 백업의 수와 비교합니다. |
+| **ClickHouse 복원** | 텔레메트리를 임시 데이터베이스에 복원하고, 테이블과 행 수를 셉니다. |
+| **정리** | 임시 데이터베이스를 삭제합니다. |
 
-The drill runs at the backups' time on their **요일**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+훈련은 백업의 **요일**에 백업 시각에 맞춰 실행되며, 매주 백업을 다른 요일로 설정하지 않았다면 일요일입니다. 훈련은 그때 실행되는 백업을 기다렸다가 그 백업을 복원합니다. 백업 페이지의 일정 옆에 훈련이 실행되는 시각이 표시됩니다.
 
-A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+훈련에는 데이터의 두 번째 사본을 둘 공간이 필요합니다. PostgreSQL의 임시 데이터베이스는 PostgreSQL 서버에서 데이터베이스만큼의 디스크를 차지합니다. ClickHouse는 디스크에 백업 크기의 약 1.25배가 비어 있을 때만 복원됩니다. 그렇지 않으면 단계에 그 이유가 표시되며, 훈련은 PostgreSQL만 복원하고 확인합니다.
 
-The status card shows how the last drill went, **Restore Drills** lists every drill, and **단계 보기** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+상태 카드에는 마지막 훈련의 결과가 표시되고, **복원 훈련**에는 모든 훈련이 나열되며, **단계 보기**는 각 단계에서 찾은 내용을 보여 줍니다. 실패한 훈련은 모든 마스터 관리자에게 이메일로 알립니다. Admin Dashboard의 서버 설정에는 훈련이 마지막으로 통과한 시각과 복원에 걸린 시간이 표시됩니다. 훈련이 켜져 있는데 30일 동안 통과한 훈련이 없으면 백업이 복원 가능하다는 것이 입증되지 않았다고 표시되며, OneUptime 상태가 경고합니다.
 
-A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+훈련에는 새 백업과 마찬가지로 백업이 포함된 라이선스가 필요합니다. 훈련 도중에 OneUptime이 다시 시작되면 임시 데이터베이스가 삭제되고, 다음 훈련은 일주일 뒤에 실행됩니다. 이런 훈련은 복원할 백업을 찾지 못했거나 임시 데이터베이스를 만들지 못한 훈련처럼 실행할 수 없었다고 표시됩니다. 이는 백업에 대해 아무것도 알려 주지 않으며, 서버 설정은 이를 실패한 복원으로 세지 않습니다.
 
 ## 새 서버로 이전
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### 먼저 ENCRYPTION_SECRET 설정
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+새 서버가 처음 시작되기 전에 이전 설치의 `ENCRYPTION_SECRET`과 다른 키들을 넣어 두세요. [OneUptime 이전](/docs/installation/move)에 나온 대로 Docker Compose에서는 `config.env`에, Kubernetes에서는 차트의 값에 넣습니다. 백업은 어느 쪽에서든 복원되므로, 이렇게 하면 설치를 Docker Compose에서 Helm 차트로 옮길 수도 있습니다. 이전 `ENCRYPTION_SECRET`이 없으면 백업에 든 자격 증명을 읽을 수 없고, 비밀번호 로그인이 실패하며, 복원된 데이터로 OneUptime이 시작되지 않을 수 있습니다.
 
 ### 새 서버에 OneUptime 설치
 
@@ -251,7 +251,7 @@ Before the new server starts for the first time, give it the old installation's 
 
 ## 백업이 실패하면
 
-The status card says **마지막 백업이 실패했습니다**, with the error, and **단계 보기** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
+상태 카드에 오류와 함께 **마지막 백업이 실패했습니다**라고 표시되고, **단계 보기**는 멈춘 단계와 그 이유를 보여 줍니다. 백업이 계속 실패하는 동안 모든 마스터 관리자는 최대 12시간에 한 번 이메일도 받습니다. 실패한 복원이나 복원 훈련은 항상 이메일로 알립니다.
 
 ## 문제 해결
 
@@ -264,7 +264,7 @@ ClickHouse는 스토리지에 직접 연결합니다. OneUptime의 네트워크�
 :::
 
 :::details PostgreSQL을 복원하려면 한 가지를 변경해야 합니다
-A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
+복원과 복원 훈련은 데이터베이스를 만들며, OneUptime의 데이터베이스 사용자에게 그 권한이 있어야 합니다. PostgreSQL에서 슈퍼유저로 다음을 실행하되 `oneuptime` 대신 자신의 `DATABASE_USERNAME`을 쓰고, 다시 복원하세요:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -281,5 +281,5 @@ ALTER USER oneuptime CREATEDB;
 - [엔터프라이즈 에디션](/docs/self-hosted/enterprise): 라이선스와 엔터프라이즈 에디션이 추가하는 기능.
 - [업그레이드](/docs/installation/upgrading): 업그레이드할 때마다 먼저 백업하세요.
 - [Docker Compose](/docs/installation/docker-compose): 한 대의 서버에서 OneUptime을 운영합니다.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [재해 복구](/docs/installation/disaster-recovery): 각 백업이 잃을 수 있는 것과 복원을 미리 연습하는 방법.
 :::

@@ -66,7 +66,7 @@ npm run dev
 
 ### OneUptime खोलें
 
-Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. पहला खाता मास्टर एडमिन बन जाता है, जो `http://localhost/admin` पर Admin Dashboard खोल सकता है।
+App शुरू होते समय अपने लॉग में जो साइन-अप लिंक लिखता है, उसे उस पंक्ति पर खोजें जो `Create the admin account at` से शुरू होती है, उसे खोलें और साइन अप करें। पहला खाता केवल वही लिंक बना सकता है जिसमें `config.env` का सेटअप टोकन हो। पहला खाता मास्टर एडमिन बन जाता है, जो `http://localhost/admin` पर Admin Dashboard खोल सकता है।
 :::
 
 ## कोड पर काम करें

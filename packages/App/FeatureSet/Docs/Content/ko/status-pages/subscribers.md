@@ -118,7 +118,7 @@ OneUptime Cloud에서는 요금제에 포함되지 않은 스위치 옆에 요�
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | 시간 창마다 한 프로젝트에서 한 주소로 가는 초대 수. 그 프로젝트의 비공개 상태 페이지와 팀의 합계입니다. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | 시간 창마다 한 주소로 가는 초대 수. 모든 프로젝트의 합계입니다. |
 
-`config.env` 도 Helm 차트의 값도 이 변수를 전달하지 않으므로, `app` 컨테이너의 환경에 직접 추가하세요. Helm 차트에서는 `app.extraEnv` 또는 차트 전체의 `extraEnv` 를, Docker Compose 에서는 `docker-compose.override.yml` 을 사용합니다. 네트워크별 제한이 어떤 주소를 집계할지는 `TRUSTED_PROXY_HOPS` 가 정합니다.
+Docker Compose에서는 `config.env`에 설정하고 `npm start`를 다시 실행하세요. Helm 차트의 값은 이 변수들을 전달하지 않으므로, `app.extraEnv` 또는 차트 전체의 `extraEnv`로 `app` 컨테이너의 환경에 직접 추가하세요. 네트워크별 제한이 어떤 주소를 집계할지는 `TRUSTED_PROXY_HOPS`가 정합니다.
 
 ## 구독자가 리소스와 이벤트 유형을 고르게 하기
 
@@ -467,7 +467,7 @@ Markdown이 이메일에 닿을 때(설명, 노트, 공지) 그 안의 링크와
 - **사용자 지정 SMTP**: **사용자 지정 SMTP 구성**으로 구독자 이메일을 기본 서버 대신 자체 메일 서버를 통해 보냅니다.
 - **Twilio 구성**: **Twilio 구성**은 SMS 구독자에게 쓰는 Twilio 계정입니다.
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **상태** column of its table, under **추가 설정** in **프로젝트 설정 > 알림 > 알림 채널**, then says **실패 중** and since when, with what the mail server or Twilio said under **세부 정보**; **설정 상태** lists it under **호출이 도착하지 않습니다**; and the 프로젝트 소유자 get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+상태 페이지의 사용자 지정 SMTP 구성이나 Twilio 구성이 비밀번호나 Auth Token이 바뀌는 등의 이유로 전송을 멈추면 구독자의 메시지가 도착하지 않습니다. 그러면 **프로젝트 설정 > 알림 > 알림 채널**의 **추가 설정** 아래에 있는 해당 표의 **상태** 열에 **실패 중**과 언제부터인지가 표시되고, **세부 정보** 아래에 메일 서버나 Twilio의 응답이 나옵니다. **설정 상태**는 이를 **호출이 도착하지 않습니다** 아래에 나열하며, 실패가 시작될 때마다 프로젝트 소유자에게 이메일이 한 번 갑니다. 주소나 번호 하나가 거부되어도 구성은 그대로입니다. 이 구성을 통해 다음 메시지가 나가거나 설정을 저장하면 이 표시가 사라집니다.
 
 이메일 구독자가 있다면 사용자 지정 SMTP는 일찍 설정할 가치가 있습니다. 자신의 도메인에서 오는 메일은 필터링될 가능성이 훨씬 낮고, 새벽 2시에 그것을 읽는 고객이 신뢰할 가능성이 훨씬 높습니다.
 

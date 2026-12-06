@@ -1,12 +1,13 @@
 # Air-Gapped Installation
 
-Install OneUptime on a Kubernetes cluster that has no route to the internet. You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
+Install OneUptime on a Kubernetes cluster that has no route to the internet, or on a server of its own with [Docker Compose](#docker-compose). You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
 
 :::cards
 - [Bring the release across](#bring-the-release-across): One script saves every image and the chart, and loads them into your registry.
 - [Install from your registry](#install-from-your-registry): The values that point the chart inward.
 - [License the Enterprise Edition offline](#license-the-enterprise-edition-offline): A signed token, verified inside the install.
 - [What still reaches out](#what-still-reaches-out): Every connection left, and what to use instead.
+- [Docker Compose](#docker-compose): Install and update a single server from a bundle, or from your own registry.
 :::
 
 ## Before you begin
@@ -44,7 +45,7 @@ While Sigstore can still be reached, check that each image and the chart are the
 bash air-gap.sh save --version 14.0.102 --values values.yaml
 ```
 
-It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the chart with its signature, `diagnose.sh`, which checks the install once it runs, and `SHA256SUMS`, a checksum for every file. It saves `linux/amd64` images; add `--platform linux/arm64` for an Arm cluster.
+Elle écrit le dossier `oneuptime-air-gap-14.0.102` : chaque image sous forme de fichier, le chart avec sa signature, `diagnose.sh`, qui vérifie l'installation une fois qu'elle tourne, et `SHA256SUMS`, une somme de contrôle pour chaque fichier. Elle enregistre des images `linux/amd64` ; ajoutez `--platform linux/arm64` pour un cluster Arm.
 
 ### Carry the folder across
 
@@ -87,7 +88,7 @@ webhooks:
 
 | Setting | What it does |
 | --- | --- |
-| `global.imageRegistry` | Takes OneUptime's images (the Runner's among them, which the chart's kubectl Jobs also run), and the PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images, from your registry under the names `air-gap.sh push` used. |
+| `global.imageRegistry` | Prend les images de OneUptime (dont celle du Runner, qu'exécutent aussi les Jobs kubectl du chart), ainsi que les images PostgreSQL, ClickHouse, Valkey, PgBouncer et vLLM, dans votre registre, sous les noms utilisés par `air-gap.sh push`. |
 | `image.tag` | Pins the release you carried across. |
 | `imagePullSecrets` | Gives every pod the chart runs the pull secret for your registry. |
 | `updateCheck.disabled` | Stops the daily check for new releases and security advisories against GitHub's API. See [Update and Security Checks](/docs/self-hosted/update-checks). |
@@ -203,15 +204,15 @@ With the values above, OneUptime makes no connection out of your network on its 
 ## Troubleshooting
 
 :::details push stops with "does not match SHA256SUMS"
-A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches.
+A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches. `load` and `npm run update` stop the same way, before they load an image or change a file.
 :::
 
 :::details Pods stay in ImagePullBackOff
 Check that `imagePullSecrets` names a secret that exists in the release's namespace, and that `kubectl describe pod` shows an image under your registry. An image that still names another registry is one `global.imageRegistry` leaves as written: see the note under [Install from your registry](#install-from-your-registry).
 :::
 
-:::details Something else does not work
-Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#check-your-installation).
+:::details Autre chose ne fonctionne pas
+Exécutez le `diagnose.sh` du paquet sur un ordinateur dont le `kubectl` atteint le cluster : `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. Il vérifie les pods, les bases de données et l'adresse que les gens ouvrent, et indique ce qu'il faut corriger. Voir [Vérifier votre installation](/docs/installation/kubernetes#vérifier-votre-installation).
 :::
 
 ## Next steps

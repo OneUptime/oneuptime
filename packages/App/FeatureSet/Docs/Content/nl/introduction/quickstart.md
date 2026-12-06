@@ -16,7 +16,7 @@ flowchart TB
 
 ## Voordat u begint
 
-- **Een account.** Registreer u bij OneUptime Cloud op [oneuptime.com](https://oneuptime.com/accounts/register) en open de link in de e-mail die u ontvangt. On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. Hoe u er een installeert, leest u in [Docker Compose](/docs/installation/docker-compose).
+- **Een account.** Registreer u bij OneUptime Cloud op [oneuptime.com](https://oneuptime.com/accounts/register) en open de link in de e-mail die u ontvangt. Op uw eigen installatie wordt het eerste account de hoofdbeheerder, en alleen de registratielink met het installatietoken van de installatie kan het aanmaken: `npm start` toont die link. Hoe u er een installeert, leest u in [Docker Compose](/docs/installation/docker-compose).
 - **Een website om te bewaken.** Elk adres dat via HTTP of HTTPS antwoordt, zoals de homepage van uw bedrijf.
 
 ## Een project aanmaken

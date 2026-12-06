@@ -149,7 +149,7 @@ OneUptime 恢復執行後，**專案設定 > 工作區 > Slack** 會顯示 **透
 | 事件 | 提及、訊息、表情回應和釘選，例如把一則訊息儲存為備註 | `POST /api/slack/events` |
 | 應用程式的 **Home** 分頁 | 您的待命班次以及未解決的事件和警示，並附有用於宣告事件、排定維護、呼叫某人和查看誰在待命的按鈕 | `POST /api/slack/events` 和 `POST /api/slack/interactive` |
 | 在應用程式被新增到的每個頻道中的問候 | 如何向 OneUptime AI 提問，以及在哪裡新增通知規則 | `POST /api/slack/events` |
-| Hearing that the app was uninstalled | The project's Slack card says **異常** at once, and the 專案擁有者 and 專案管理員 are emailed | `POST /api/slack/events` |
+| 得知應用程式已被解除安裝 | 專案的 Slack 卡片會立即顯示 **異常**，並以電子郵件通知專案擁有者和專案管理員 | `POST /api/slack/events` |
 
 ### 訊息中的圖片
 
@@ -173,7 +173,7 @@ OneUptime 恢復執行後，**專案設定 > 工作區 > Slack** 會顯示 **透
 
 在 Slack Enterprise Grid 上為整個組織安裝的應用程式，也需要同樣的更新，才能得知管理員何時將 OneUptime 新增至組織的某個工作區或從中移除。更新會讓應用程式訂閱 `team_access_granted` 和 `team_access_revoked` 事件，之後 OneUptime 會立即重新讀取工作區。在此之前，它會在需要工作區且上次讀取已超過 10 分鐘時重新讀取，也會在有人點選 **Slack 工作區清單** 卡片上的 **重新整理** 時重新讀取。它不會新增任何 scope，因此無需重新連接。
 
-An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **異常**, and the 專案擁有者 and 專案管理員 are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
+在 OneUptime 能得知自己被解除安裝之前建立的應用程式，也需要同樣的更新，才能立即顯示這一點。更新會讓應用程式訂閱 `app_uninstalled` 和 `tokens_revoked` 事件：當應用程式從某個工作區解除安裝，或其 bot 的權杖被撤銷時，連接到它的每個專案的 Slack 卡片都會顯示 **異常**，並以電子郵件通知專案擁有者和專案管理員。在那之前，OneUptime 要到 Slack 第一次拒絕發佈時才會得知。更新不會新增任何範圍，因此不需要重新連接任何東西。
 
 ## 自行託管部署的網路存取
 
@@ -253,17 +253,17 @@ Slack 期望快速確認，包括 [在三秒內回應互動](https://docs.slack.
 | **"此 OneUptime 伺服器未設定 Slack。"** | 設定 `SLACK_APP_CLIENT_ID` 和 `SLACK_APP_CLIENT_SECRET`（請參閱 [環境變數](#環境變數)），然後重新啟動 OneUptime。 |
 | **"OneUptime 無法完成連接。請再試一次。"** | Slack 回傳了錯誤，或在完成過程中某個請求或寫入失敗。OneUptime 伺服器日誌會說明是哪一種。請再試一次；如果問題持續，請檢查日誌和 Slack 應用程式的設定。 |
 
-### When OneUptime Health says the Slack app does not work
+### 當 OneUptime 健康狀態顯示 Slack 應用程式無法運作時
 
-The Slack app's settings are the server's, so when they stop working, Slack stops working in every project at once. OneUptime checks them as Slack is used, and **OneUptime 健康狀態** and **伺服器設定** in the Admin Dashboard say what is wrong, with the fix. `npm run doctor` prints the same finding.
+Slack 應用程式的設定屬於伺服器，因此當它們停止運作時，Slack 會在所有專案中同時停止運作。OneUptime 會在 Slack 被使用時檢查這些設定，Admin Dashboard 中的 **OneUptime 健康狀態** 和 **伺服器設定** 會說明哪裡出了問題，以及修正方式。`npm run doctor` 會輸出相同的問題。
 
-| OneUptime Health says | What to do |
+| OneUptime 健康狀態顯示 | 該怎麼做 |
 | --- | --- |
-| OneUptime has refused Slack's requests: their signature does not match `SLACK_APP_SIGNING_SECRET` | Slack's requests have been refused for 10 minutes or more, and none was accepted since, so buttons, slash commands and events do nothing. Copy the **Signing Secret** from the app's **Basic Information** page again, set `SLACK_APP_SIGNING_SECRET`, and [apply the configuration](#套用設定). The finding clears at the next request from Slack that matches. |
-| Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
-| The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#環境變數). |
+| OneUptime 一直拒絕 Slack 的要求：它們的簽章與 `SLACK_APP_SIGNING_SECRET` 不符 | Slack 的要求已被拒絕 10 分鐘以上，且之後沒有任何要求被接受，因此按鈕、斜線命令和事件都沒有作用。請從應用程式的 **Basic Information** 頁面再次複製 **Signing Secret**，設定 `SLACK_APP_SIGNING_SECRET`，然後 [套用設定](#套用設定)。下一個簽章相符的 Slack 要求會清除此問題。 |
+| Slack 一直拒絕 Slack 應用程式的用戶端 ID 或密碼 | Slack 對某次連接回應了 `invalid_client_id` 或 `bad_client_secret`，因此沒有專案能連接 Slack，也沒有人能用它登入。請再次複製 **Client ID** 和 **Client Secret**（如果你重新產生過，請複製新的），設定 `SLACK_APP_CLIENT_ID` 和 `SLACK_APP_CLIENT_SECRET`，然後套用設定。下一次完成的連接會清除此問題。 |
+| Slack 應用程式只設定了一部分 | 三項設定中有些已設定，有些沒有。請依照 [環境變數](#環境變數) 設定全部三項。 |
 
-Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
+在 Slack 向伺服器傳送要求（例如按下按鈕）之前，伺服器設定會顯示尚未檢查該應用程式，而變更其設定會重新開始檢查。缺少簽章、簽章格式錯誤或過時的要求，會像以前一樣遭到拒絕，且絕不計入。
 
 ### 其他問題
 

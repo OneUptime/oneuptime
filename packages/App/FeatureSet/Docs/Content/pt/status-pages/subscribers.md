@@ -118,7 +118,7 @@ Em uma instalação auto-hospedada, estas variáveis de ambiente do app do OneUp
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Convites de um projeto para um endereço por janela, para as páginas de status privadas e as equipes dele juntas. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Convites para um endereço por janela, de todos os projetos juntos. |
 
-Nem o `config.env` nem os valores do chart do Helm os repassam: adicione-os você mesmo ao ambiente do contêiner `app`, com `app.extraEnv`, ou o `extraEnv` do chart inteiro, no chart do Helm, ou em um `docker-compose.override.yml` para o Docker Compose. `TRUSTED_PROXY_HOPS` decide qual endereço os limites por rede contam.
+No Docker Compose, defina-os no `config.env` e execute `npm start` de novo. Os valores do chart do Helm não os repassam: adicione-os você mesmo ao ambiente do contêiner `app`, com `app.extraEnv`, ou o `extraEnv` do chart inteiro. `TRUSTED_PROXY_HOPS` decide qual endereço os limites por rede contam.
 
 ## Deixar o assinante escolher recursos e tipos de evento
 
@@ -467,7 +467,7 @@ Mais quatro seções, em **Mais configurações** no fim de **Configurações de
 - **SMTP Personalizado** — **Configuração SMTP Personalizada** envia os e-mails aos assinantes pelo seu próprio servidor de e-mail em vez do padrão.
 - **Configuração do Twilio** — **Configuração do Twilio** é a conta do Twilio usada para os assinantes de SMS.
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Status** column of its table, under **Mais configurações** in **Configurações do projeto > Notificações > Canais de notificação**, then says **Com falha** and since when, with what the mail server or Twilio said under **Detalhes**; **Saúde da configuração** lists it under **Os acionamentos não chegarão**; and the Proprietário do projeto get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+Quando a Custom SMTP Config ou a Twilio Config de uma página para de enviar, por exemplo porque a senha ou o Auth Token dela mudou, as mensagens dos assinantes dela não chegam. A coluna **Status** da tabela dela, em **Mais configurações** em **Configurações do projeto > Notificações > Canais de notificação**, passa então a dizer **Com falha** e desde quando, com o que o servidor de e-mail ou o Twilio disse em **Detalhes**; **Saúde da configuração** a lista em **Os acionamentos não chegarão**; e os Proprietários do projeto recebem um e-mail cada vez que ela começa a falhar. A recusa de um endereço ou número deixa a configuração como está. A próxima mensagem que sair por ela, ou salvar as configurações dela, limpa isso.
 
 Vale configurar o SMTP personalizado cedo se você tem assinantes de e-mail: e-mails que saem do seu próprio domínio têm muito menos chance de ser filtrados, e muito mais chance de ganhar a confiança do cliente que os lê às 2 da manhã.
 

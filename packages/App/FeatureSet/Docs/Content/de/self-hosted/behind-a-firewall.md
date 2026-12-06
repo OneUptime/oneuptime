@@ -21,6 +21,7 @@ Das Senden braucht nie eingehenden Zugriff: OneUptime verbindet sich von sich au
 | Jemand verknüpft sein Telegram-Konto | Telegram | Ja, oder Telegram abfragen und nichts freigeben |
 | Jemand klickt auf eine Schaltfläche in einer Slack- oder Microsoft-Teams-Nachricht | Slack oder Microsoft | Nein: Keiner von beiden veröffentlicht feste Adressen |
 | WhatsApp meldet, dass eine Nachricht zugestellt oder gelesen wurde | Meta | Nein: Meta veröffentlicht keine festen Adressen |
+| The server's mail service reports that an email bounced, was marked as spam or was delivered | Amazon SNS, SendGrid, Mailgun, Postmark or Resend | Only where the mail service publishes the addresses it posts from |
 
 Ein selbst gehosteter Server spricht direkt mit diesen Anbietern, nie über die Server von OneUptime selbst, daher gibt es keine Liste von OneUptime-Adressen, die Sie freigeben müssten.
 

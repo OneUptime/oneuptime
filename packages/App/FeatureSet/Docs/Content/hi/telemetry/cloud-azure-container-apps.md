@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **सेल्फ़-होस्टेड:** `YOUR-ONEUPTIME-HOST:443` इस्तेमाल करें। सेल्फ़-होस्टेड OneUptime OTLP/gRPC सिर्फ़ TLS पर लेता है: देखें [gRPC पर OTLP](/docs/telemetry/open-telemetry#grpc-पर-otlp)।
+- **Self-hosted:** use `YOUR-ONEUPTIME-HOST:443` when your OneUptime serves HTTPS itself, or `YOUR-ONEUPTIME-HOST:4317` with `--insecure true`, where it takes OTLP/gRPC without TLS: see [OTLP over gRPC](/docs/telemetry/open-telemetry#grpc-पर-otlp).
 - **एट्रिब्यूट अब भी ऐप ही सेट करते हैं।** एजेंट हर ऐप में अपना `OTEL_EXPORTER_OTLP_ENDPOINT` और `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` डालता है, इसलिए ये दोनों ऐप से हटा दें और `OTEL_SERVICE_NAME` व `OTEL_RESOURCE_ATTRIBUTES` रखें। एजेंट वही आगे भेजता है जो ऐप भेजते हैं, इसलिए `cloud.*` और रेप्लिका ID अब भी हर ऐप से आते हैं।
 - **आपका `OTEL_RESOURCE_ATTRIBUTES` जीतता है।** एजेंट भी `OTEL_RESOURCE_ATTRIBUTES` सेट करता है, और ऐप पर सेट मान उसकी जगह ले लेता है: अपने मान में Container App का नाम और रेप्लिका ID शामिल करें, या उन्हें कोड में सेट करें।
 

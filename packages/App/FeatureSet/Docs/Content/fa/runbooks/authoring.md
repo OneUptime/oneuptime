@@ -121,7 +121,7 @@ return { durationMs: Date.now() - start };
 وقتی گام‌های زیادی سرویس‌هایی را صدا می‌زنند که CA خود شما امضا کرده است، گواهی آن را در یک [متغیر رانبوک](/docs/runbooks/variables) نگه دارید و در **گواهی CA** فقط `{{global.variables.INTERNAL_CA}}` را بنویسید. گام هر بار که اجرا می‌شود متغیر را می‌خواند، پس وقتی CA عوض می‌شود، فقط یک بار متغیر را تغییر می‌دهید. یک متغیر ساده کافی است، چون گواهی راز نیست؛ یک متغیر راز هم کار می‌کند و در آنچه گام ثبت می‌کند پنهان می‌ماند. متغیری که وجود ندارد، یا گواهی‌ای در خود ندارد، گام را پیش از ارسال هر چیزی ناموفق می‌کند و خطا نام متغیر را می‌آورد. تا وقتی **اجازه گواهی‌های خودامضا** روشن است، گام متغیر را نمی‌خواند.
 
 > [!TIP]
-> برای اینکه به‌جای آن به CA خود برای همه درخواست‌ها یک‌جا اعتماد شود، مانیتورها هم، یک نصب خودمیزبان `NODE_EXTRA_CA_CERTS` را روی کانتینرهایش تنظیم می‌کند.
+> To trust your own CA for every request at once instead, monitors included, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
 
 از راه API و Terraform، کلید همان `allowSelfSignedCertificates` در پیکربندی گام است، `true` یا `false`، و گواهی CA همان `caCertificate` آن است: PEM به‌صورت متن، یا فقط یک ارجاع به متغیر. ذخیره رد می‌شود وقتی `caCertificate` هیچ‌کدام از این دو نباشد یا کلید خصوصی داشته باشد.
 

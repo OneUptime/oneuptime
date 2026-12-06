@@ -44,6 +44,40 @@ answer a request from inside their own cluster. To have it ask anyway, set
 `testHook.external: true`; that result is labelled as an external check. Argo
 CD does not run `helm test`.
 
+## The scheduled doctor
+
+OneUptime checks itself, but it cannot see one of its own pods that keeps
+crashing, waits for a node, cannot pull its image or never gets ready, nor an
+upgrade whose rollout or migrate Job stalled while the old pods keep serving.
+The chart's doctor CronJob (`<release>-doctor`) looks every 15 minutes: it
+runs the diagnostic script below with `--scheduled`, and tells OneUptime what
+it found. **Admin > OneUptime Health** lists it under "Seen from the cluster",
+with when the last report came, and master admins are told of a new finding
+to fix once, not at every report. When no report has come for twice the
+schedule, OneUptime Health says so.
+
+Its Role reads the pods, events, Jobs, Deployments, ReplicaSets,
+PersistentVolumeClaims and HorizontalPodAutoscalers of the release's
+namespace, and nothing else: no Secret, no `exec`, no pod log, and nothing it
+may change. So it leaves out what needs those (the databases, how full their
+volumes are, the logs), which OneUptime checks itself, and no finding it
+reports quotes what a container wrote.
+
+```yaml
+doctor:
+  schedule:
+    enabled: true      # false: no CronJob, Role or ServiceAccount
+    everyMinutes: 15   # 5, 10, 15, 30 or 60
+```
+
+Turned off, OneUptime Health says its reports stopped, and stops waiting for
+them 7 days after the last one. To see its last run, and what it said:
+
+```console
+kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor --namespace <namespace>
+kubectl logs job/<job> --namespace <namespace>
+```
+
 ## Read every pod's warnings and errors
 
 In the Admin Dashboard, **OneUptime Health > Diagnostic Logs** lists the
@@ -689,4 +723,5 @@ print: run `./diagnose.sh --bundle` on its own.
 ./diagnose.sh --exit-zero         # exit 0 whatever it finds
 ./diagnose.sh --json              # the run as one JSON document
 ./diagnose.sh --quiet             # nothing when all is well
+./diagnose.sh --scheduled --json  # only the checks the chart's doctor CronJob makes
 ```

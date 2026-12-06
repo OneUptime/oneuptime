@@ -15,7 +15,7 @@
 
 - **메이저 버전은 한 번에 하나씩 업그레이드하십시오** (예: 6 → 7 → 8). 메이저 버전을 건너뛰지 마십시오.
 - **마이너 릴리스와 패치 릴리스는 자유롭게 건너뛰어도 됩니다** (예: 8.1 → 8.4). 단, 해당 릴리스 노트를 따르십시오.
-- **업그레이드할 때마다 먼저 백업하고**, [그 백업을 복원할 수 있는지 확인하십시오](/docs/installation/disaster-recovery#rehearse-a-restore).
+- **업그레이드할 때마다 먼저 백업하고**, [그 백업을 복원할 수 있는지 확인하십시오](/docs/installation/disaster-recovery#복원-미리-연습하기).
 
 ```mermaid title="메이저 버전을 한 번에 하나씩"
 flowchart TB
@@ -47,7 +47,7 @@ PostgreSQL을 백업하고, ClickHouse의 텔레메트리가 필요하면 ClickH
 
 노트는 [아래 표](#버전별-노트-찾기) 에 있습니다. 업그레이드하기 전에 노트에서 요구하는 작업을 하십시오. Helm 값 이름 변경처럼 먼저 해야 하는 단계도 있습니다.
 
-Minor releases carry breaking changes too: [Breaking changes between releases](#breaking-changes-between-releases) says where OneUptime lists the ones between the release you run and the one you are moving to.
+마이너 릴리스에도 호환되지 않는 변경 사항이 있을 수 있습니다. 실행 중인 릴리스와 옮겨 갈 릴리스 사이의 변경 사항을 OneUptime이 어디에 나열하는지는 [릴리스 사이의 호환되지 않는 변경 사항](#릴리스-사이의-호환되지-않는-변경-사항) 에 나와 있습니다.
 
 ### 업그레이드 실행하기
 
@@ -57,7 +57,7 @@ Minor releases carry breaking changes too: [Breaking changes between releases](#
 git checkout release
 npm run update
 ```
-`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가하고, 새 이미지를 가져온 뒤 OneUptime을 다시 시작합니다.
+`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 OneUptime을 다시 시작합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -79,26 +79,26 @@ kubectl get pods -n <namespace>
 나중에 이전 버전이 다시 실행되면(롤백이나 `config.env`에 남은 오래된 `APP_TAG` 등) **관리자 대시보드 → OneUptime 상태**에 새 버전이 데이터베이스를 마이그레이션했다고 표시됩니다. 이전 버전이 모르는 마이그레이션 수와, 새 버전이 기록해 두었다면 어떤 버전이 언제부터 실행되었는지가 나옵니다. 릴리스 노트에서 그 롤백이 안전하다고 하면 할 일은 없습니다. 그렇지 않으면 새 버전을 다시 실행하거나 업그레이드 전에 만든 백업을 복원하십시오.
 :::
 
-### Run the migrations again
+### 마이그레이션 다시 실행하기
 
-A new version brings your database up to date with migrations. When one fails, or they do not finish, **Admin Dashboard → OneUptime Health** says so, with the error. Fix what the error names, then run the migrations again:
+새 버전은 마이그레이션으로 데이터베이스를 최신 상태로 만듭니다. 마이그레이션이 실패하거나 끝나지 않으면 **관리자 대시보드 → OneUptime 상태**에 오류와 함께 표시됩니다. 오류가 가리키는 것을 고친 다음 마이그레이션을 다시 실행하십시오:
 
 :::tabs
 @tab Docker Compose
-The app runs the migrations as it starts. Read its log, then restart OneUptime:
+앱은 시작할 때 마이그레이션을 실행합니다. 로그를 읽은 다음 OneUptime을 다시 시작하십시오:
 ```bash
 npm run logs --services=app
 npm stop
 npm start
 ```
 @tab Kubernetes
-A Job of the chart's runs the migrations, once for each `helm upgrade`, so restarting the pods does not run them again. Read the Job's log, delete the Job, and upgrade the release again with the values and the chart version it runs:
+차트의 Job이 `helm upgrade`마다 한 번씩 마이그레이션을 실행하므로, 파드를 다시 시작해도 마이그레이션은 다시 실행되지 않습니다. Job의 로그를 읽고, Job을 삭제한 다음, 릴리스가 실행 중인 값과 차트 버전으로 릴리스를 다시 업그레이드하십시오:
 ```bash
 kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
 kubectl delete job -n <namespace> -l app=<release>-migrate
 helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
 ```
-`helm list -n <namespace>` shows the release and its chart, such as `oneuptime-18.4.0` for version `18.4.0`. Under Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run the migrations as they start: restart them instead.
+`helm list -n <namespace>`는 릴리스와 그 차트를 보여 줍니다. 예를 들어 버전 `18.4.0`이면 `oneuptime-18.4.0`입니다. Argo CD에서는 Job을 삭제하고 동기화하십시오. `migrate.enabled: false`이면 파드가 시작할 때 마이그레이션을 실행하므로, 대신 파드를 다시 시작하십시오.
 :::
 
 ### 버전별 노트 찾기
@@ -117,77 +117,77 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 | [8 → 9](#oneuptime-8-9-업그레이드) | Helm에서는 값에서 `oneuptimeIngress` 재정의를 제거합니다. |
 | [7 → 8](#oneuptime-7-8-업그레이드) | Helm에서는 Postgres, Redis, ClickHouse의 새 값 구조로 옮겨 갑니다. 먼저 백업하십시오. |
 
-### Breaking changes between releases
+### 릴리스 사이의 호환되지 않는 변경 사항
 
-A minor release can carry breaking changes too, not only a major version. Each release's notes list them under Breaking changes, and each title says what to do. Before you upgrade, read the ones between the release you run and the one you are moving to. OneUptime lists them, newest release first:
+메이저 버전만이 아니라 마이너 릴리스에도 호환되지 않는 변경 사항이 있을 수 있습니다. 각 릴리스의 노트는 이를 Breaking changes 아래에 나열하며, 각 제목이 해야 할 일을 알려 줍니다. 업그레이드하기 전에 실행 중인 릴리스와 옮겨 갈 릴리스 사이의 변경 사항을 읽으십시오. OneUptime은 이를 최신 릴리스부터 나열합니다:
 
-| Where | When | Read from |
+| 위치 | 시점 | 읽어 오는 곳 |
 | --- | --- | --- |
-| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |
-| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |
-| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |
+| `npm run update` | 무엇이든 백업하거나, 이미지를 가져오거나, 이 폴더의 파일을 옮기기 전입니다. 터미널에서는 계속할지 묻고, `n` 을 입력하면 아무것도 바꾸지 않고 멈춥니다. 터미널에 아무도 없으면 계속합니다. | 업데이트할 릴리스에 들어 있는 목록 |
+| `helm upgrade` | 업그레이드가 끝날 때 Helm이 출력하는 노트에 나옵니다. 같은 값으로 `helm upgrade --dry-run=server` 를 실행하면 아무것도 바뀌기 전에 출력됩니다. | 앱이 실행하던 릴리스부터, 차트에 들어 있는 목록 |
+| 관리자 대시보드의 에디션 라벨과 OneUptime 상태 | 더 새로운 릴리스가 나와 있는 동안 | 매일 실행되는 [업데이트 확인](/docs/self-hosted/update-checks)이 읽는 GitHub의 각 릴리스 노트 |
 
-`npm run update` and `helm upgrade` need no route to GitHub. These lists are new: when you update from a release that does not print them, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` 와 `helm upgrade` 는 GitHub로 가는 경로가 필요 없습니다. 이 목록은 새로 생겼으므로, 목록을 출력하지 않는 릴리스에서 업데이트할 때는 그 사이의 각 릴리스 노트를 [GitHub](https://github.com/OneUptime/oneuptime/releases)에서 읽으십시오.
 
-### Settings whose default changed
+### 기본값이 바뀐 설정
 
-Your `config.env` began as a copy of `config.example.env`, so it holds the defaults of the release you installed. When a later release changes a default on purpose, `npm run update` keeps the values you set, and does what this table says with a setting still at the old default: it sets the new default or, where the new default changes what OneUptime does, says so and leaves the setting. Either way it prints the setting, its old and new values and why. Above a setting it changes, it writes a comment that says so, and it changes that setting only once. It never changes a value no release shipped. `npm run doctor` lists every setting still at an old default.
+`config.env`는 `config.example.env`의 사본에서 시작했으므로 설치한 릴리스의 기본값을 담고 있습니다. 이후 릴리스가 의도적으로 기본값을 바꾸면, `npm run update`는 직접 설정한 값은 그대로 두고, 여전히 이전 기본값인 설정에는 이 표에 적힌 대로 합니다. 새 기본값을 설정하거나, 새 기본값이 OneUptime의 동작을 바꾸는 경우에는 그렇다고 알리고 설정을 그대로 둡니다. 어느 쪽이든 설정, 이전 값과 새 값, 그리고 이유를 출력합니다. 바꾸는 설정 위에는 그렇다는 주석을 쓰며, 그 설정은 한 번만 바꿉니다. 어떤 릴리스도 제공하지 않은 값은 절대 바꾸지 않습니다. `npm run doctor`는 여전히 이전 기본값인 모든 설정을 나열합니다.
 
-| Setting | Old default | New default | Why | What `npm run update` does |
+| 설정 | 이전 기본값 | 새 기본값 | 이유 | `npm run update`가 하는 일 |
 | --- | --- | --- | --- | --- |
-| `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`, up to 18.0.0 | `true` | ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. | Sets the new default |
-| `LOG_LEVEL` | `ERROR`, up to 18.4.0 | `INFO` | OneUptime's warnings reach its log too, such as telemetry it could not store. | Sets the new default |
-| `VAPID_SUBJECT` | `mailto:support@oneuptime.com`, up to 18.4.0 | empty | Empty, the push services that deliver browser notifications are given your server's own address, `https://` and `HOST`, to reach you on. | Sets the new default |
-| `DATABASE_BACKUP_PASSWORD`, `DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`, up to 18.0.0 | empty | Empty, `backup.sh` and `restore.sh` use `DATABASE_PASSWORD`. | Sets the new default |
-| `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`, up to 18.0.0 | `false` | Session replay is off for every project until you turn it on, so recordings cannot fill ClickHouse's disk first. | Says so, and leaves it |
-| `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, up to 18.0.0 | `./Backups` | `./Backups` is the `Backups` folder beside `config.env`, which `/Backups` also means unless a folder `/Backups` exists at the server's root. | Says so, and leaves them |
-| `DATABASE_RESTORE_FILENAME` | `db-31.backup`, up to 18.4.0 | empty | Empty, `npm run restore` restores the newest backup, and shows when it was made before it asks. | Sets the new default |
-| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
+| `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`, 18.0.0까지 | `true` | ClickHouse가 텔레메트리, 감사 로그 항목, 메트릭을 저장한 뒤에 확인 응답을 보내므로, 거부된 쓰기는 잃어버리지 않고 다시 시도됩니다. | 새 기본값을 설정합니다 |
+| `LOG_LEVEL` | `ERROR`, 18.4.0까지 | `INFO` | 저장하지 못한 텔레메트리 같은 OneUptime의 경고도 로그에 남습니다. | 새 기본값을 설정합니다 |
+| `VAPID_SUBJECT` | `mailto:support@oneuptime.com`, 18.4.0까지 | 비어 있음 | 비어 있으면 브라우저 알림을 전달하는 푸시 서비스가 연락할 주소로 서버 자체의 주소(`https://`와 `HOST`)를 받습니다. | 새 기본값을 설정합니다 |
+| `DATABASE_BACKUP_PASSWORD`, `DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`, 18.0.0까지 | 비어 있음 | 비어 있으면 `backup.sh`와 `restore.sh`가 `DATABASE_PASSWORD`를 사용합니다. | 새 기본값을 설정합니다 |
+| `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`, 18.0.0까지 | `false` | 켜기 전까지 모든 프로젝트에서 세션 리플레이가 꺼져 있으므로, 녹화가 먼저 ClickHouse의 디스크를 채울 수 없습니다. | 그렇다고 알리고 그대로 둡니다 |
+| `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, 18.0.0까지 | `./Backups` | `./Backups`는 `config.env` 옆의 `Backups` 폴더이며, 서버 루트에 `/Backups` 폴더가 있지 않는 한 `/Backups`도 같은 곳을 뜻합니다. | 그렇다고 알리고 그대로 둡니다 |
+| `DATABASE_RESTORE_FILENAME` | `db-31.backup`, 18.4.0까지 | 비어 있음 | 비어 있으면 `npm run restore`가 가장 새로운 백업을 복원하며, 묻기 전에 그 백업이 언제 만들어졌는지 보여 줍니다. | 새 기본값을 설정합니다 |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4`와 `1610612736`, 18.4.0까지 | 비어 있음 | 둘 다 비어 있는 동안 `probe-1`은 합성 검사를 메모리 한도에 맞추며, 메모리가 16 GB보다 적은 서버에서는 `npm start`가 그 한도를 줍니다. | 그렇다고 알리고 그대로 둡니다 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4`와 `1610612736`, 18.4.0까지 | 비어 있음 | `probe-2`는 합성 검사를 직접 준 메모리 한도에 맞추며, 한도가 없으면 이전처럼 실행됩니다. | 새 기본값을 설정합니다 |
 
-To keep an old default, name its setting in `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env`, with a comma between two, as in `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`, or set it to `true` to keep every one. `npm run update` then leaves those settings, and `npm run doctor` no longer lists them. To keep every one for a single update, run `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`.
+이전 기본값을 유지하려면 `config.env`의 `ONEUPTIME_KEEP_OLD_DEFAULTS`에 그 설정 이름을 적으십시오. 둘 이상이면 `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`처럼 쉼표로 구분하고, 모두 유지하려면 `true`로 설정하십시오. 그러면 `npm run update`가 그 설정을 그대로 두고, `npm run doctor`도 더 이상 나열하지 않습니다. 한 번의 업데이트에서만 모두 유지하려면 `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`를 실행하십시오.
 
-OneUptime Health warns while OneUptime runs with `TELEMETRY_WAIT_FOR_ASYNC_INSERT` set to `false`, kept or not. On Kubernetes, the chart's defaults apply to what your values file leaves out, but a values file copied from the chart before 18.1.0 holds `telemetryWaitForAsyncInsert: false`: set it to `true`, or remove it, and run `helm upgrade`.
+OneUptime이 `TELEMETRY_WAIT_FOR_ASYNC_INSERT`를 `false`로 설정한 채 실행되는 동안에는, 유지한 것이든 아니든 OneUptime 상태가 경고합니다. Kubernetes에서는 values 파일이 생략한 부분에 차트의 기본값이 적용되지만, 18.1.0 이전에 차트에서 복사한 values 파일에는 `telemetryWaitForAsyncInsert: false`가 들어 있습니다. 이를 `true`로 설정하거나 제거한 다음 `helm upgrade`를 실행하십시오.
 
-### Datastore versions
+### 데이터 저장소 버전
 
-OneUptime runs a PostgreSQL, a ClickHouse and a Valkey of its own, unless you point it at yours. When a release moves one of them to another version, the top of its release notes says so, with the old version and the new one. The images are `postgres`, or `ghcr.io/cloudnative-pg/postgresql` with CloudNativePG, `clickhouse/clickhouse-server`, and `valkey/valkey`, which took the place of `redis` in 13.0.0. These releases moved one:
+OneUptime은 직접 운영하는 것을 가리키지 않는 한 자체 PostgreSQL, ClickHouse, Valkey를 실행합니다. 릴리스가 그중 하나를 다른 버전으로 옮기면, 릴리스 노트 맨 위에 이전 버전과 새 버전과 함께 그렇게 적힙니다. 이미지는 `postgres`(CloudNativePG에서는 `ghcr.io/cloudnative-pg/postgresql`), `clickhouse/clickhouse-server`, 그리고 13.0.0에서 `redis`를 대신한 `valkey/valkey`입니다. 다음 릴리스가 데이터 저장소를 옮겼습니다:
 
-| Release | Datastore | Install | From | To |
+| 릴리스 | 데이터 저장소 | 설치 | 이전 | 이후 |
 | --- | --- | --- | --- | --- |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
-| 18.1.0 | PostgreSQL | Helm with CloudNativePG | `latest` | `17` |
-| 17.1.0 | ClickHouse | Docker Compose and Helm | `26.7` | `26.7.38.18` |
+| 18.1.0 | PostgreSQL | CloudNativePG를 쓰는 Helm | `latest` | `17` |
+| 17.1.0 | ClickHouse | Docker Compose와 Helm | `26.7` | `26.7.38.18` |
 | 13.0.0 | Valkey | Docker Compose | `redis:7.0.12` | `valkey/valkey:9.1-alpine` |
 | 13.0.0 | Valkey | Helm | `redis:alpine` | `valkey/valkey:9.1-alpine` |
 | 11.6.1 | ClickHouse | Docker Compose | `25.7` | `26.7` |
 | 11.6.1 | ClickHouse | Helm | `latest` | `26.7` |
 | 11.0.2 | Redis | Helm | `redis:latest` | `redis:alpine` |
 | 8.0.5438 | ClickHouse | Docker Compose | `23.7` | `25.7` |
-| 8.0.5124 | PostgreSQL, ClickHouse and Redis | Helm | Bitnami's charts | `latest` |
+| 8.0.5124 | PostgreSQL, ClickHouse, Redis | Helm | Bitnami 차트 | `latest` |
 | 7.0.738 | PostgreSQL | Docker Compose | `latest` | `15` |
 | 7.0.452 | ClickHouse | Docker Compose | `23.2` | `23.7` |
 | 7.0.452 | Redis | Docker Compose | `redis:7.0.3` | `redis:7.0.12` |
 
-On Helm, the Altinity operator's ClickHouse moves with the chart's own: it ran `latest` from 10.5.36, which brought it, until 11.6.1. CloudNativePG came in 10.5.36 too, at `latest`.
+Helm에서 Altinity 오퍼레이터의 ClickHouse는 차트 자체의 ClickHouse와 함께 옮겨집니다. 이 오퍼레이터를 들여온 10.5.36부터 11.6.1까지는 `latest`를 실행했습니다. CloudNativePG도 10.5.36에 `latest`로 들어왔습니다.
 
-What a move means for an upgrade, and for going back:
+데이터 저장소가 옮겨지는 것이 업그레이드와 되돌리기에 갖는 의미는 다음과 같습니다:
 
-- PostgreSQL does not start on data that another major version made, older or newer. Moving its major version takes a dump and a restore, which no release does for you, so going back across such a move takes the backup from before it. Docker Compose has run 15 since 7.0.738.
-- ClickHouse reads what an older ClickHouse wrote, but an older one may not read what a newer one wrote. Going back across a move to a newer version, as from 11.6.1 to a release before it, can take the ClickHouse backup from before the upgrade. Going back from `26.7.38.18` to `26.7` stays within one version.
-- Valkey holds queues and cached values, not records, and starts empty when its engine changes, as [Upgrading from OneUptime 12 → 13](#oneuptime-12-13-업그레이드) describes. Going back to an older engine costs the jobs it held, nothing more.
+- PostgreSQL은 다른 메이저 버전이 만든 데이터로는 그 버전이 이전이든 이후이든 시작하지 않습니다. 메이저 버전을 옮기려면 덤프와 복원이 필요한데 어떤 릴리스도 이를 대신 해 주지 않으므로, 그런 이동을 거슬러 되돌아가려면 이동 전의 백업이 필요합니다. Docker Compose는 7.0.738부터 15를 실행해 왔습니다.
+- ClickHouse는 이전 ClickHouse가 쓴 것을 읽지만, 이전 ClickHouse는 새 ClickHouse가 쓴 것을 읽지 못할 수 있습니다. 11.6.1에서 그 이전 릴리스로 가는 것처럼 새 버전으로의 이동을 거슬러 되돌아가려면 업그레이드 전의 ClickHouse 백업이 필요할 수 있습니다. `26.7.38.18`에서 `26.7`로 되돌아가는 것은 한 버전 안에 머뭅니다.
+- Valkey는 레코드가 아니라 큐와 캐시된 값을 보관하며, [OneUptime 12 → 13 업그레이드](#oneuptime-12-13-업그레이드)에서 설명하듯 엔진이 바뀌면 비어 있는 상태로 시작합니다. 이전 엔진으로 되돌아가면 보관하던 작업을 잃을 뿐 그 이상은 없습니다.
 
-`npm run rollback` and `helm rollback` take the datastore images back with the rest, so going back across a row of the table starts the older image on the data the newer one left.
+`npm run rollback`과 `helm rollback`은 데이터 저장소 이미지도 나머지와 함께 되돌리므로, 표의 한 행을 거슬러 되돌아가면 새 이미지가 남긴 데이터로 이전 이미지가 시작됩니다.
 
-#### PostgreSQL on Helm before 18.1.0
+#### 18.1.0 이전 Helm의 PostgreSQL
 
-Until 18.1.0, the chart ran `postgres:latest`, and `ghcr.io/cloudnative-pg/postgresql:latest` with CloudNativePG, so the data of an install is in the format of the PostgreSQL that was newest when the install began: 17 or newer for one that began with 8.0.5124 or later. 18.1.0 names 15, and 17 with CloudNativePG, and PostgreSQL does not start on data a newer major version made. Before you upgrade an install that ran `latest` to 18.1.0 or later, read the major version of its data:
+18.1.0까지 차트는 `postgres:latest`를, CloudNativePG에서는 `ghcr.io/cloudnative-pg/postgresql:latest`를 실행했으므로, 설치의 데이터는 설치를 시작했을 때 가장 새로웠던 PostgreSQL의 형식입니다. 8.0.5124 이후에 시작한 설치라면 17 이상입니다. 18.1.0은 15를, CloudNativePG에서는 17을 지정하며, PostgreSQL은 더 새로운 메이저 버전이 만든 데이터로는 시작하지 않습니다. `latest`를 실행한 설치를 18.1.0 이상으로 업그레이드하기 전에 데이터의 메이저 버전을 확인하십시오:
 
 ```bash
 kubectl exec -n <namespace> my-oneuptime-postgresql-0 -c postgresql -- cat /var/lib/postgresql/data/data/PG_VERSION
 ```
 
-If it is not `15`, keep that version in your values file, as in:
+`15`가 아니라면 다음처럼 values 파일에 그 버전을 지정해 두십시오:
 
 ```yaml
 postgresql:
@@ -195,79 +195,79 @@ postgresql:
     tag: "17"
 ```
 
-With CloudNativePG, `SHOW server_version;` in `psql` on the cluster's primary names the version, and `postgresOperator.cnpg.imageName` keeps it, as in `ghcr.io/cloudnative-pg/postgresql:18`. If you upgraded first and PostgreSQL does not start, its log names the version that made the data: set the tag to it and run `helm upgrade` again. PostgreSQL changes nothing in data it does not start on.
+CloudNativePG에서는 클러스터의 프라이머리에서 `psql`로 `SHOW server_version;`을 실행하면 버전이 나오며, `ghcr.io/cloudnative-pg/postgresql:18`처럼 `postgresOperator.cnpg.imageName`으로 그 버전을 유지합니다. 먼저 업그레이드했는데 PostgreSQL이 시작하지 않으면, 로그에 데이터를 만든 버전이 나옵니다. 태그를 그 버전으로 설정하고 `helm upgrade`를 다시 실행하십시오. PostgreSQL은 시작하지 않은 데이터는 아무것도 바꾸지 않습니다.
 
-#### Your own datastores
+#### 직접 운영하는 데이터 저장소
 
-An external PostgreSQL, ClickHouse or Valkey, one OneUptime connects to instead of its own (`externalPostgres`, `externalClickhouse` and `externalValkey` on Helm), does not move with OneUptime. Run the versions the newest rows of the table name: PostgreSQL 15 or newer, ClickHouse `26.7.38.18` or a later 26.7, and Valkey 9.1, or a Redis or a managed cache as [If you run your own cache](#직접-운영하는-캐시를-쓰는-경우) describes. When an upgrade moves a bundled datastore, move yours before you upgrade.
+OneUptime이 자체 데이터 저장소 대신 연결하는 외부 PostgreSQL, ClickHouse, Valkey(Helm에서는 `externalPostgres`, `externalClickhouse`, `externalValkey`)는 OneUptime과 함께 옮겨지지 않습니다. 표의 가장 최근 행이 지정하는 버전을 실행하십시오. PostgreSQL 15 이상, ClickHouse `26.7.38.18` 또는 그 이후의 26.7, 그리고 Valkey 9.1, 또는 [직접 운영하는 캐시를 쓰는 경우](#직접-운영하는-캐시를-쓰는-경우)에서 설명하는 Redis나 관리형 캐시입니다. 업그레이드가 내장 데이터 저장소를 옮기면, 업그레이드하기 전에 직접 운영하는 것도 옮기십시오.
 
-#### Supported versions
+#### 지원되는 버전
 
-OneUptime Health compares the version each datastore says it runs with the versions OneUptime runs on, for OneUptime's own datastores and yours alike:
+OneUptime 상태는 OneUptime 자체의 데이터 저장소와 직접 운영하는 데이터 저장소 모두에 대해, 각 데이터 저장소가 실행 중이라고 알리는 버전을 OneUptime이 실행되는 버전과 비교합니다:
 
-| Datastore | Oldest OneUptime runs on | Newest tested | A new install runs |
+| 데이터 저장소 | OneUptime이 실행되는 가장 오래된 버전 | 테스트된 최신 버전 | 새 설치가 실행하는 버전 |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
 | ClickHouse | 26.7 | 26.7 | 26.7 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
-- A version older than the oldest is something to fix: OneUptime Health names it and the oldest one OneUptime runs on.
-- From six months before a version's end of life, the day its project stops fixing it, OneUptime Health warns, with that day and the version to move to, and it warns after that day too. PostgreSQL 15 reaches its end of life on 11 November 2027, 16 on 9 November 2028 and 17 on 8 November 2029, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) says.
-- A version newer than the newest tested is worth knowing, nothing to fix: OneUptime works on it as far as anyone knows.
+- 가장 오래된 버전보다 오래된 버전은 고쳐야 할 것입니다. OneUptime 상태가 그 버전과 OneUptime이 실행되는 가장 오래된 버전을 알려 줍니다.
+- 버전의 지원 종료일, 곧 그 프로젝트가 버전을 더 이상 고치지 않는 날의 6개월 전부터 OneUptime 상태가 그날과 옮겨 갈 버전을 알려 주며 경고하고, 그날이 지난 뒤에도 경고합니다. [PostgreSQL의 버전 정책](https://www.postgresql.org/support/versioning/)에 따르면 PostgreSQL 15는 2027년 11월 11일, 16은 2028년 11월 9일, 17은 2029년 11월 8일에 지원이 종료됩니다.
+- 테스트된 최신 버전보다 새로운 버전은 알아 둘 만한 것일 뿐 고쳐야 할 것은 아닙니다. 알려진 바로는 OneUptime이 그 버전에서도 동작합니다.
 
-A Redis or a managed cache in Valkey's place says no Valkey version, and OneUptime Health says nothing of it.
+Valkey 대신 쓰는 Redis나 관리형 캐시는 Valkey 버전을 알리지 않으므로, OneUptime 상태도 그에 대해 아무것도 알리지 않습니다.
 
-To move PostgreSQL to a newer major version, which takes a dump and a restore:
+PostgreSQL을 더 새로운 메이저 버전으로 옮기려면 덤프와 복원이 필요합니다:
 
-- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
-- On Kubernetes, the chart's own PostgreSQL stays on 15 for an install that has data, as PostgreSQL 17 does not start on it. Moving it to CloudNativePG, which runs 17, with `postgresOperator.cnpg.migrateFrom: standalone` copies it with a dump and a restore, so across major versions too, as [the chart's guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) describes. A new install can set `postgresql.image.tag: "17"` before its first start.
-- A PostgreSQL of your own moves as its provider describes. Back up first.
+- Docker Compose에서는 [PostgreSQL을 더 새로운 메이저 버전으로 옮기기](/docs/installation/docker-compose#postgresql을-더-새로운-메이저-버전으로-옮기기) 에 나온 대로 `npm run upgrade-postgres` 가 OneUptime 자체의 PostgreSQL을 15에서 17로 옮기고 기존 데이터를 보관합니다. 새 설치는 처음부터 17을 실행합니다. PostgreSQL이 처음 시작되기 전에 `npm start` 가 `config.env` 에 `POSTGRES_VERSION=17` 을 설정합니다.
+- Kubernetes에서는 데이터가 있는 설치의 경우 차트 자체의 PostgreSQL이 15에 머뭅니다. PostgreSQL 17은 그 데이터로 시작되지 않기 때문입니다. `postgresOperator.cnpg.migrateFrom: standalone` 으로 17을 실행하는 CloudNativePG로 옮기면 덤프와 복원으로 복사하므로, 메이저 버전을 넘어서도 옮겨집니다. [차트의 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 를 참고하십시오. 새 설치는 처음 시작하기 전에 `postgresql.image.tag: "17"` 을 설정할 수 있습니다.
+- 직접 운영하는 PostgreSQL은 제공업체가 설명하는 대로 옮기십시오. 먼저 백업하십시오.
 
-### Release channels
+### 릴리스 채널
 
-OneUptime releases often, and a minor release can carry breaking changes. Pick the channel your install follows:
+OneUptime은 자주 릴리스되며, 마이너 릴리스에도 호환되지 않는 변경 사항이 있을 수 있습니다. 설치가 따를 채널을 고르십시오:
 
-| Channel | What it runs | Docker Compose | Kubernetes |
+| 채널 | 실행하는 것 | Docker Compose | Kubernetes |
 | --- | --- | --- | --- |
-| `release` | Every release, as soon as it is out. The default. | `APP_TAG=release`, or `enterprise-release` | The newest chart |
-| `stable` | The newest release that has been out for a week with no fix release. Fewer updates, each one proven. | `APP_TAG=stable`, or `enterprise-stable` | The chart of the newest stable release, with `updateCheck.channel: stable` |
+| `release` | 나오는 즉시 모든 릴리스. 기본값입니다. | `APP_TAG=release` 또는 `enterprise-release` | 최신 차트 |
+| `stable` | 나온 지 일주일이 지나도록 수정 릴리스가 없었던 최신 릴리스. 업데이트는 적고, 각각 검증되었습니다. | `APP_TAG=stable` 또는 `enterprise-stable` | `updateCheck.channel: stable` 을 설정한 최신 안정 릴리스의 차트 |
 
-Once a day, the stable channel moves to the newest release that has been out for 7 days with no fix release of its major and minor version. It never skips a major version, and it moves to a new major version only once that version's notes on this page say what you need to do for it. That release's notes on [GitHub](https://github.com/OneUptime/oneuptime/releases) then begin with "Stable channel", and the `stable` branch and the images' `stable` and `enterprise-stable` tags point at it. `release` stays the newest release, and a pinned version, such as `APP_TAG=18.3.0`, stays where it is.
+하루에 한 번, 안정 채널은 나온 지 7일이 지나도록 같은 메이저·마이너 버전의 수정 릴리스가 없었던 최신 릴리스로 옮겨 갑니다. 메이저 버전을 건너뛰지 않으며, 새 메이저 버전으로는 이 페이지의 그 버전 노트가 해야 할 일을 알려 준 뒤에만 옮겨 갑니다. 그러면 그 릴리스의 [GitHub](https://github.com/OneUptime/oneuptime/releases) 노트는 "Stable channel"로 시작하고, `stable` 브랜치와 이미지의 `stable` 및 `enterprise-stable` 태그가 그 릴리스를 가리킵니다. `release` 는 계속 최신 릴리스이며, `APP_TAG=18.3.0` 처럼 고정한 버전은 그대로 유지됩니다.
 
-- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`. When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.
-- On Kubernetes, upgrade to the chart of the newest stable release, whose version is the release's, with `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, and set `updateCheck.channel: stable` in your values file.
+- Docker Compose에서는 `config.env` 에 `APP_TAG=stable` 을 설정한 다음 `npm run update` 를 실행하십시오. 이 폴더를 `stable` 브랜치로 옮기고, `APP_TAG=release` 일 때 `release` 를 따르듯이 그때부터 그 브랜치를 따릅니다. 실행 중인 릴리스가 최신 안정 릴리스보다 새로우면 아무것도 바꾸기 전에 멈춥니다. 안정 채널이 그 릴리스를 따라잡을 때까지 `APP_TAG` 를 실행 중인 릴리스로 설정해 두십시오.
+- Kubernetes에서는 `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml` 로 최신 안정 릴리스의 차트(버전은 릴리스의 버전과 같습니다)로 업그레이드하고, 값 파일에 `updateCheck.channel: stable` 을 설정하십시오.
 
-On the stable channel, the [update check](/docs/self-hosted/update-checks) offers stable releases only, and the edition label and the footer's pill say the installation follows the stable channel.
+안정 채널에서는 [업데이트 확인](/docs/self-hosted/update-checks)이 안정 릴리스만 제안하며, 에디션 라벨과 바닥글의 배지가 설치가 안정 채널을 따른다고 알려 줍니다.
 
-### Rolling back
+### 롤백하기
 
-Going back to the release you ran before an upgrade takes OneUptime's code back, not its data. No database migration runs backwards: the older release runs on the database as the newer one left it, with the newer schema and everything written since the upgrade. Schema migrations are written so that the releases of the major version before keep working on the schema they make, and `npm run rollback` reads the ones since the release it goes back to before it changes anything. Where the older release cannot run on the newer database, restore the backup you took before the upgrade instead: what was written since that backup is lost. Some major versions' notes say what else going back across them takes, as [Going back across a major version](#going-back-across-a-major-version) lists. Going back also takes PostgreSQL, ClickHouse and Valkey back to the older release's images: [Datastore versions](#datastore-versions) says which of those moves can go back on the same data.
+업그레이드 전에 실행하던 릴리스로 되돌아가면 OneUptime의 코드는 되돌아가지만 데이터는 되돌아가지 않습니다. 어떤 데이터베이스 마이그레이션도 거꾸로 실행되지 않습니다. 이전 릴리스는 새 릴리스가 남긴 데이터베이스, 즉 새 스키마와 업그레이드 이후 쓰인 모든 것 위에서 실행됩니다. 스키마 마이그레이션은 이전 메이저 버전의 릴리스가 그 마이그레이션이 만든 스키마에서 계속 동작하도록 작성되며, `npm run rollback`은 무엇이든 바꾸기 전에 되돌아갈 릴리스 이후의 마이그레이션을 읽습니다. 이전 릴리스가 새 데이터베이스에서 실행될 수 없는 경우에는 대신 업그레이드 전에 만든 백업을 복원하십시오. 그 백업 이후 쓰인 것은 잃게 됩니다. 일부 메이저 버전의 노트에는 그 버전을 거슬러 되돌아갈 때 그 밖에 필요한 것이 적혀 있으며, [메이저 버전을 거슬러 되돌아가기](#메이저-버전을-거슬러-되돌아가기)에 나열되어 있습니다. 되돌아가면 PostgreSQL, ClickHouse, Valkey도 이전 릴리스의 이미지로 돌아갑니다. 그중 어떤 이동을 같은 데이터로 되돌릴 수 있는지는 [데이터 저장소 버전](#데이터-저장소-버전)에 나와 있습니다.
 
-| Install | What to run | What stays | When to restore instead |
+| 설치 | 실행할 것 | 남는 것 | 대신 복원해야 할 때 |
 | --- | --- | --- | --- |
-| Docker Compose | `npm run rollback` | The database, with the newer schema and what was written since the upgrade. `config.env` with your values, and the telemetry in ClickHouse. | When `npm run rollback` stops and names a backup the older release made, or a major version's notes say so: `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
-| Kubernetes with Helm | `helm rollback my-oneuptime` | The database, as the newer release's migration Job left it, and every persistent volume. | When a major version's notes say so: restore the volume snapshot or the PostgreSQL backup you took before the upgrade. |
-| Kubernetes with Helm and CloudNativePG | `helm rollback my-oneuptime` | The CloudNativePG cluster and its data: the chart never deletes its `Cluster`. | When a major version's notes say so: CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`). |
+| Docker Compose | `npm run rollback` | 새 스키마와 업그레이드 이후 쓰인 것이 담긴 데이터베이스. 값이 담긴 `config.env`와 ClickHouse의 텔레메트리. | `npm run rollback`이 멈추고 이전 릴리스가 만든 백업을 알려 줄 때, 또는 메이저 버전의 노트가 그렇게 말할 때: `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
+| Kubernetes(Helm) | `helm rollback my-oneuptime` | 새 릴리스의 마이그레이션 Job이 남긴 그대로의 데이터베이스와 모든 영구 볼륨. | 메이저 버전의 노트가 그렇게 말할 때: 업그레이드 전에 만든 볼륨 스냅샷이나 PostgreSQL 백업을 복원하십시오. |
+| Kubernetes(Helm과 CloudNativePG) | `helm rollback my-oneuptime` | CloudNativePG 클러스터와 그 데이터. 차트는 `Cluster`를 절대 삭제하지 않습니다. | 메이저 버전의 노트가 그렇게 말할 때: CloudNativePG는 볼륨 스냅샷을 그 스냅샷에서 시작하는 새 클러스터로 복원합니다(`bootstrap.recovery`). |
 
-#### Going back on Docker Compose
+#### Docker Compose에서 되돌리기
 
 ```bash
 npm run rollback
 ```
 
-`npm run rollback` goes back to the release that ran before this one, which `npm start` and `npm run update` record. To go back to another release, name it, as in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. It checks out the release's tag and sets `APP_TAG` in `config.env` to it, with the `enterprise-` prefix on the Enterprise Edition, then pulls the release's images and starts them with the release's own compose files. Before it changes anything, it reads the schema migrations since that release: when one of them drops or changes what the release uses, it changes nothing, and names the newest backup the release made.
+`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다.
 
-To go back on a backup the older release made, name the backup:
+이전 릴리스가 만든 백업으로 되돌아가려면 백업을 지정하십시오:
 
 ```bash
 ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
 ```
 
-A backup's name ends with the release that made it, and `npm run restore` shows that release before it restores. `npm run rollback` puts the backup in the database's place with `restore.sh --rollback`, which saves the database it replaces first and keeps the backup's schema as it is, then starts the release that made the backup on it. What was written since the backup is lost.
+백업 이름은 그 백업을 만든 릴리스로 끝나며, `npm run restore`는 복원하기 전에 그 릴리스를 보여 줍니다. `npm run rollback`은 `restore.sh --rollback`으로 백업을 데이터베이스 자리에 넣는데, 이 명령은 대체하는 데이터베이스를 먼저 저장하고 백업의 스키마를 그대로 유지합니다. 그런 다음 백업을 만든 릴리스를 그 위에서 시작합니다. 백업 이후 쓰인 것은 잃게 됩니다.
 
-`npm run rollback` goes back as far as 14.0.94. To go back to an older release, check out its tag, set `APP_TAG` to it, and run `npm run pull` and `npm start`.
+`npm run rollback`은 14.0.94까지 되돌아갈 수 있습니다. 그보다 이전 릴리스로 되돌아가려면 그 태그를 체크아웃하고 `APP_TAG`를 그 릴리스로 설정한 다음 `npm run pull`과 `npm start`를 실행하십시오.
 
-`APP_TAG` stays at the release you went back to, so `npm run update` leaves OneUptime there, and `ONEUPTIME_UPDATE_TO=<version> npm run update` moves it to another release. To follow the newest release again, set `APP_TAG` back to `release`, or `enterprise-release` on the Enterprise Edition, and update:
+`APP_TAG`는 되돌아간 릴리스에 머물므로 `npm run update`는 OneUptime을 그 릴리스에 그대로 두며, `ONEUPTIME_UPDATE_TO=<version> npm run update`는 다른 릴리스로 옮깁니다. 다시 가장 새로운 릴리스를 따라가려면 `APP_TAG`를 `release`로(Enterprise Edition에서는 `enterprise-release`로) 되돌리고 업데이트하십시오:
 
 ```bash
 git checkout release
@@ -275,27 +275,27 @@ node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release
 npm run update
 ```
 
-#### Going back on Kubernetes
+#### Kubernetes에서 되돌리기
 
 ```bash
 helm rollback my-oneuptime
 ```
 
-`helm rollback` takes the chart, your values and the images back to the revision before. `helm history my-oneuptime` lists the revisions, and `helm rollback my-oneuptime <revision>` goes back to one of them. The images go back while `image.tag` names a version, as the published chart sets it: `release` follows every release, so the pods would pull the newest one again. The database stays as the newer release's migration Job left it, and the older release's pods run on it.
+`helm rollback`은 차트, 값, 이미지를 이전 리비전으로 되돌립니다. `helm history my-oneuptime`은 리비전을 나열하며, `helm rollback my-oneuptime <revision>`은 그중 하나로 되돌아갑니다. 게시된 차트처럼 `image.tag`가 버전을 지정하는 동안에는 이미지도 되돌아갑니다. `release`는 모든 릴리스를 따라가므로, 파드가 다시 가장 새로운 이미지를 받게 됩니다. 데이터베이스는 새 릴리스의 마이그레이션 Job이 남긴 그대로이며, 이전 릴리스의 파드가 그 위에서 실행됩니다.
 
-With CloudNativePG, `helm.sh/resource-policy: keep` leaves the chart's `Cluster`, with its volumes, in place through `helm rollback` and `helm uninstall`. CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`), as the chart's [PostgreSQL notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) describe.
+CloudNativePG에서는 `helm.sh/resource-policy: keep`이 차트의 `Cluster`와 그 볼륨을 `helm rollback`과 `helm uninstall`을 거쳐도 그대로 남겨 둡니다. CloudNativePG는 차트의 [PostgreSQL 노트](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)에서 설명하듯 볼륨 스냅샷을 그 스냅샷에서 시작하는 새 클러스터로 복원합니다(`bootstrap.recovery`).
 
-#### Going back across a major version
+#### 메이저 버전을 거슬러 되돌아가기
 
-These major versions' notes say what going back across them takes, besides the above:
+다음 메이저 버전의 노트에는 위의 내용 외에 그 버전을 거슬러 되돌아갈 때 필요한 것이 적혀 있습니다:
 
-| Going back | What it takes |
+| 되돌아가기 | 필요한 것 |
 | --- | --- |
-| From 16 to 15 | Going back within a day of the upgrade: after that, 15 cannot read the keys and credentials 16 encrypted. See [What you need to do for 16](#16에서-해야-할-일). |
-| From 14 to 13 | See [Rolling back to 13](#13으로-롤백하기). The Kubernetes agent chart goes back with `helm rollback`, and within a week of the upgrade its in-cluster Runner comes back with it: see [Kubernetes agent chart: the Kubernetes AI agent](#kubernetes-에이전트-차트-kubernetes-ai-에이전트). |
-| From 13 to 12 | Keeping the old cache Secrets and the `REDIS_*` settings until you know you are staying on 13. See [Rolling back to 12](#12로-롤백하기). |
-| From 12 to 11 | Restoring the backup you took before the upgrade. See [Upgrading from OneUptime 11 → 12](#oneuptime-11-12-업그레이드). |
-| From 11 to 10 | Renaming the old ClickHouse tables back first, if you renamed them. See [Before upgrading, rename the old tables](#업그레이드-전에-기존-테이블-이름-바꾸기). |
+| 16에서 15로 | 업그레이드 후 하루 안에 되돌아가십시오. 그 뒤에는 16이 암호화한 키와 자격 증명을 15가 읽을 수 없습니다. [16에서 해야 할 일](#16에서-해야-할-일)을 참고하십시오. |
+| 14에서 13으로 | [13으로 롤백하기](#13으로-롤백하기)를 참고하십시오. Kubernetes 에이전트 차트는 `helm rollback`으로 되돌아가며, 업그레이드 후 일주일 안이라면 클러스터 안의 Runner도 함께 돌아옵니다. [Kubernetes 에이전트 차트: Kubernetes AI 에이전트](#kubernetes-에이전트-차트-kubernetes-ai-에이전트)를 참고하십시오. |
+| 13에서 12로 | 13에 머물 것이 확실해질 때까지 이전 캐시 Secret과 `REDIS_*` 설정을 유지하십시오. [12로 롤백하기](#12로-롤백하기)를 참고하십시오. |
+| 12에서 11로 | 업그레이드 전에 만든 백업을 복원하십시오. [OneUptime 11 → 12 업그레이드](#oneuptime-11-12-업그레이드)를 참고하십시오. |
+| 11에서 10으로 | 기존 ClickHouse 테이블의 이름을 바꿨다면 먼저 원래대로 되돌리십시오. [업그레이드 전에 기존 테이블 이름 바꾸기](#업그레이드-전에-기존-테이블-이름-바꾸기)를 참고하십시오. |
 
 ## Community Edition과 Enterprise Edition 이미지
 
@@ -344,10 +344,10 @@ OneUptime 18은 XCP-ng를 모니터링합니다. Xen Orchestra 옆에서 실행�
 
 ### 18의 다른 변경 사항
 
-이 변경 사항들은 업그레이드 후 OneUptime의 동작을 바꿉니다. 셀프 호스팅 서버가 알림 로그나 실행 로그를 30일이나 90일보다 오래, 또는 인시던트와 경고의 원인이 된 검사 전체를 90일보다 오래 보관해야 하거나, 합성 모니터가 프라이빗 주소를 검사하거나, OpenID Connect로 로그인하거나 레코드에 이미지를 붙여 넣는 사람이 있거나, API 키, Terraform 또는 워크플로가 런북, 코드 저장소, Runner 또는 프로젝트의 시크릿에 쓴다면 읽으십시오.
+이 변경 사항들은 업그레이드 후 OneUptime의 동작을 바꿉니다. 셀프 호스팅 서버가 알림 로그나 실행 로그를 30일이나 90일보다 오래, 또는 인시던트와 경고의 원인이 된 검사 전체를 90일보다 오래 보관해야 하거나, 합성 모니터가 프라이빗 주소를 검사하거나, OpenID Connect로 로그인하거나 레코드에 이미지를 붙여 넣는 사람이 있거나, API 키, Terraform 또는 워크플로가 런북, 코드 저장소, Runner 또는 프로젝트의 시크릿에 쓰거나, 마스터 관리자가 ClickHouse의 디스크 알림을 꺼 두었다면 읽으십시오.
 
 :::details 18의 다른 변경 사항 읽기
-- **From the release after 18.3.0, ClickHouse's disk tells the master admins when it is filling, on every self-hosted server, existing ones too.** Its notification, **용량이 높을 때 알림** on the ClickHouse page of OneUptime Health, was off unless a master admin turned it on. It is on now by default, and **the upgrade turns it on where it was off**: OneUptime cannot tell a server whose admin turned it off from one whose admin never opened the page. Master admins get an email when a ClickHouse disk reaches the page's threshold (80% unless changed), another at 90%, and an outage notification by push and SMS at 90%, through the channels chosen under **관리자 대시보드 → 설정 → 알림 → 이메일**. ClickHouse's disk is listed with the other limits under **관리자 대시보드 → OneUptime 상태 → 용량**, with its last 30 days and when it fills. They also get the email when a disk is forecast to fill within 14 days, however full it is, and the second one within 3 days. To stay unnotified, turn **용량이 높을 때 알림** off again after the upgrade: it turns off the emails and the outage notification, and the disk still shows on the Capacity page. Automatic pruning stays off unless you turn it on. A new server can start with these set: see [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+- **18.3.0 다음 릴리스부터는 기존 서버를 포함한 모든 자체 호스팅 서버에서 ClickHouse의 디스크가 차 갈 때 마스터 관리자에게 알립니다.** 그 알림인 OneUptime 상태의 ClickHouse 페이지에 있는 **용량이 높을 때 알림**은 마스터 관리자가 켜지 않는 한 꺼져 있었습니다. 이제 기본으로 켜져 있으며, **업그레이드는 꺼져 있던 곳에서도 이 알림을 켭니다**. OneUptime은 관리자가 끈 서버와 관리자가 페이지를 한 번도 열지 않은 서버를 구별할 수 없기 때문입니다. 마스터 관리자는 ClickHouse 디스크가 페이지의 임계값(바꾸지 않았다면 80%)에 이르면 이메일을, 90%에서 또 한 통을 받고, 90%에서는 **관리자 대시보드 → 설정 → 알림 → 이메일**에서 고른 채널을 통해 푸시와 SMS로 장애 알림도 받습니다. ClickHouse의 디스크는 **관리자 대시보드 → OneUptime 상태 → 용량**에 다른 한도와 함께 지난 30일의 추이, 언제 가득 찰지와 함께 나열됩니다. 디스크가 얼마나 찼든 14일 안에 가득 찰 것으로 예측되면 이메일을 받고, 3일 안이면 두 번째 이메일을 받습니다. 알림을 받지 않으려면 업그레이드 후 **용량이 높을 때 알림**을 다시 끄십시오. 이메일과 장애 알림이 꺼지며, 디스크는 계속 용량 페이지에 표시됩니다. 자동 정리는 켜지 않는 한 꺼진 상태로 유지됩니다. 새 서버는 이 설정을 갖춘 채 시작할 수 있습니다. [ClickHouse 디스크](/docs/self-hosted/clickhouse-disk)를 참고하십시오.
 - **셀프 호스팅 서버는 관리자가 더 오래 보관하지 않는 한 알림 로그는 30일 후에, 실행 로그는 90일 후에 삭제합니다.** 18 이전에는 셀프 호스팅 서버가 프로젝트가 보내고 실행한 모든 것의 로그를 영구히 보관했고, PostgreSQL은 그때마다 커졌습니다. 알림 로그는 이메일, SMS, 전화, 푸시 알림, 웹훅, WhatsApp·Telegram·워크스페이스 메시지이고, 실행 로그는 워크플로 실행, 온콜 정책 실행과 그 실행이 보낸 호출, 데이터 파이프라인 실행, AI 로그입니다. 이제 매일 실행되는 정리 작업이 30일보다 오래된 알림 로그와 90일보다 오래된 실행 로그를 삭제하며, 많이 쌓인 로그는 이후 며칠에 걸쳐 삭제합니다. 아직 진행 중인 워크플로 실행이나 온콜 정책 실행은 아무리 오래되어도 보관합니다. 더 오래, 또는 영구히 보관하려면 업그레이드 직후 **관리자 대시보드 > 설정 > 데이터 보존**에서 더 긴 기간이나 영구 보관을 고르십시오. OneUptime Cloud는 이전처럼 자체 기간을 유지합니다. [데이터 보존](/docs/telemetry/data-retention)을 참고하십시오.
 - **인시던트, 경고, 모니터 상태 변경은 셀프 호스팅 서버의 관리자가 더 오래 보관하지 않는 한, 원인이 된 검사 전체를 90일 동안 보관하고 그 후에는 요약을 보관합니다.** 18 이전에는 각각이 응답 본문을 포함한 검사 전체를 레코드가 보관되는 동안 계속 보관했고, 웹사이트 모니터의 검사마다 PostgreSQL에서 수십 킬로바이트를 차지했습니다. 이제 매시간 실행되는 작업이 90일보다 오래된 검사를 요약(상태 코드, 응답 시간, 일치한 조건)으로 줄입니다. 대부분의 API 검사처럼 이미 작은 검사는 그대로 두며, 많이 쌓인 검사는 처음 며칠에 걸쳐 처리합니다. 그 후 **로그 보기**는 요약과 그 이유를 알려 주는 메모를 표시합니다. **원인 보기**는 이전과 같습니다. 검사 전체를 더 오래, 또는 영구히 보관하려면 업그레이드 직후 **관리자 대시보드 > 설정 > 데이터 보존**에서 더 긴 기간이나 영구 보관을 고르십시오. PostgreSQL은 줄어든 검사가 비운 공간을 다시 사용하지만 디스크에 돌려주지는 않습니다. 돌려주려면 pg_repack, 또는 실행되는 동안 각 테이블을 잠그는 `VACUUM FULL`을 `MonitorStatusTimeline`, `IncidentStateTimeline`, `AlertStateTimeline`, `Incident`, `Alert`에 실행하십시오. OneUptime Cloud는 검사 전체를 90일 동안 보관합니다. [데이터 보존](/docs/telemetry/data-retention)을 참고하십시오.
 - **합성 모니터의 브라우저는 그것을 허용하는 프로브에서만 프라이빗 주소에 접근하며, 루프백, 링크 로컬, 클라우드 메타데이터 주소에는 절대 접근하지 않습니다.** 18 이전에는 합성 모니터의 브라우저가 프로브가 접근할 수 있는 주소라면 어디든 불러왔으며, 클라우드 VM의 자격 증명을 내주는 클라우드 메타데이터 엔드포인트도 그중 하나였습니다. 이제 브라우저가 불러오는 모든 것과 스크립트의 모든 HTTP 요청은 프로브를 거치며, 프로브는 여기에 API 및 Website 모니터에 적용되는 것과 같은 프라이빗 네트워크 정책을 적용합니다. 프라이빗 주소는 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`가 `true`인 곳에서만 허용되고, 루프백, 링크 로컬, 클라우드 메타데이터 주소는 어디에서도 허용되지 않습니다. 프로브가 거부한 탐색은 실패하며, 그 이유가 스크립트의 오류가 되고 실행 로그에 그 거부가 기록됩니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요.

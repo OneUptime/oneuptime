@@ -165,7 +165,7 @@ const LOGS_ROUTE: string = "/admin/health/logs";
  *   - ClickHouse: system.errors / text_log / query_log / crash_log.
  *   - Postgres: server log tail (only when logging_collector is on).
  *   - Redis: SLOWLOG + INFO counters (server log files aren't reachable).
- * Every line a container printed is not reachable from the app process — see
+ * Not every line a container printed is reachable from the app process — see
  * the note at the foot of the card.
  */
 const DiagnosticLogs: FunctionComponent = (): ReactElement => {

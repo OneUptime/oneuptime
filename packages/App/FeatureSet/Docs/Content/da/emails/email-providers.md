@@ -232,28 +232,28 @@ På en selvhostet server slutter **Indstillinger > Notifikationer > E-mails** i 
 - Loggen gemmer aldrig selve beskeden, for en nulstilling af adgangskode eller et login-link lukker den ind, der har det. Et link i en emnelinje gemmes som `[link]`.
 - Kun masteradministratorer kan læse den. Hver e-mail gemmes i 30 dage.
 
-## Read bounces and spam complaints
+## Læs afvisninger og spamklager
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+At en mailtjeneste tager imod en e-mail, er ikke det samme som, at e-mailen når frem: en postkasse, der blev slettet, efter at dens ejer stoppede, afviser den senere, og en abonnent, der ikke længere vil have e-mails fra statussiden, markerer en som spam. Peg serverens mailtjeneste mod OneUptime, så læser den begge dele:
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- E-mailens række i projektets **E-mail-log** skifter fra **Succes** til **Leveret**, **Afvist**, med det, modtagerens mailserver svarede, eller **Markeret som spam**.
+- En afvist adresse kommer på **Adresser, som mailserveren afviste** under **Indstillinger > Notifikationer > E-mails** og forsvinder igen, så snart en e-mail til den bliver leveret.
+- **OneUptime-tilstand > Levering** tæller hver afvisning som en e-mail, der ikke blev leveret, med dens SMTP-svarkode.
+- Kortet **Afviste e-mails og spamklager** under **Indstillinger > Notifikationer > E-mails** viser de seneste 24 timers andel af afvisninger og klager. OneUptime-tilstand advarer, når andelen af klager kommer over 0,1 %, eller andelen af afvisninger når 5 % (mindst fem afvisninger), de andele, Amazon SES gennemgår en konto ved, og siger, at det skal rettes ved 0,5 % og 10 %, hvor SES kan sætte kontoen på pause, så alle e-mails fejler.
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+Kun serverens egen mailtjeneste læses. En e-mail, der er sendt gennem et projekts egen mailserver, gennem Microsoft Graph eller før dette blev sat op, beholder **Succes**. En midlertidig afvisning, f.eks. en fuld postkasse, læses ikke: mailtjenesten prøver igen.
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+For at sætte det op skal du kopiere mailtjenestens adresse fra **Begivenheds-URL'er** på kortet, f.eks. `https://oneuptime.example.com/api/notification/email/events/sendgrid`, og derefter:
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| Mailtjeneste | I mailtjenesten | Gem under **Rediger e-mail-begivenheder** |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | Opret et SNS-emne, og send identitetens eller konfigurationssættets notifikationer om afvisninger, klager og leveringer til det. Gem først dets ARN her, og abonner derefter adressen på emnet over HTTPS: OneUptime bekræfter abonnementet. | Emnets ARN under **ARN'er for Amazon SNS-emner**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced og Spam Reports, og **Signed Event Webhook Requests** slået til. | Den **Verification Key**, SendGrid viser. |
+| Mailgun | **Sending > Webhooks**: adressen til Delivered Messages, Permanent Failure og Spam Complaints. | **HTTP webhook signing key**. |
+| Postmark | Serverens **Webhooks**: adressen med et brugernavn og en adgangskode, du selv vælger, i den, f.eks. `https://name:password@oneuptime.example.com/...`, til Delivery, Bounce og Spam Complaint. | Det samme brugernavn og den samme adgangskode. |
+| Resend | **Webhooks**: adressen til `email.delivered`, `email.bounced` og `email.complained`. | Webhookens **Signing Secret**, der starter med `whsec_`. |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+En hændelse, der ikke er signeret med det, du har gemt, afvises, og det samme gør alle hændelser fra en mailtjeneste, som der intet er gemt for: serverens log siger hvorfor, én gang i minuttet. Mailguns signeringsnøgle, Resends signeringshemmelighed og Postmark-adgangskoden gemmes krypteret. SendGrids verifikationsnøgle er en offentlig nøgle, og et emnes ARN er ikke en hemmelighed.
 
 ## Få besked, når e-mail eller sonderne stopper
 
@@ -261,24 +261,24 @@ Når serverens e-mail holder op med at virke, alle globale sonder holder op med 
 
 - **Push til hovedadministratorernes enheder** sender en push-notifikation til alle enheder, hvor en masteradministrator er logget ind i OneUptime-appen. Den er slået til, indtil du slår den fra.
 - **Send sms til dette nummer** sender en sms gennem serverens egne sms-indstillinger.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- **Admin-notifikations-e-mail** hører om alt undtagen e-mail selv.
+- Når ingen af disse tager imod en besked, f.eks. på en ny server, hvis push endnu ikke når nogen enhed, får hver masteradministrators egen e-mailadresse den, medmindre den handler om e-mail.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+En besked går aldrig gennem den kanal, der er stoppet, så en besked om e-mail sendes aldrig som e-mail og aldrig gennem en kanal, serveren ikke kan sende gennem lige nu. En ændring meldes højst én gang i timen for hver, og noget, der bliver ved med at være i stykker, én gang om dagen med, hvor længe det har varet. Projektmedlemmer får aldrig besked.
 
 En besked om App-replikaerne nævner dem, siger, hvor længe de har afvist sondernes arbejde, og hvor mange sonder. At de deler arbejdet ud igen, meldes først, når ingen har afvist i en halv time, så en replika, der bliver ved med at stoppe og starte, kun meldes én gang. OneUptime-tilstand i Admin-dashboardet viser dem under **Arbejdsfordeling til sonder**, med hvornår det begyndte, i din tidszone og i dit tidsformat.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Admin-notifikations-e-mail** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+En [brugerdefineret notifikationskanal](/docs/self-hosted/custom-notification-channels#når-en-kanal-holder-op-med-at-levere), der er slået til og holder op med at levere tilkald, meldes også, **Admin-notifikations-e-mail** medregnet, og én gang til, når kanalerne leverer igen. Beskeden nævner kanalen og hvorfor, f.eks. HTTP 503, aldrig dens URL.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+OneUptime giver dem også besked på samme måde, når en global Runner holder op med at sende heartbeats. Beskeden nævner den, der gik offline, eller siger, hvor mange der gjorde, og om runbook-trin stadig kører på en anden global Runner. En global Runner tæller som offline, når den ikke har sendt et heartbeat i 5 minutter, aldrig for de minutter, OneUptime selv var nede, og som tilbage, så snart den sender heartbeats igen, tidligst 6 minutter efter at den gik offline, så en, der bliver ved med at stoppe og starte, kun meldes én gang. Se [Når en global Runner holder op med at sende heartbeats](/docs/runbooks/agents#når-en-global-runner-holder-op-med-at-sende-heartbeats).
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#undersøg-en-afbrudt-sonde).
+OneUptime giver dem også besked på samme måde, når en global sonde holder op med at rapportere, mens en anden stadig rapporterer, og én gang til, når de alle rapporterer igen. Beskeden nævner sonden, siger, hvor længe den ikke har rapporteret, og hvor mange af dens monitorer ingen anden sonde tjekker. En global sonde tæller som stoppet, når den ikke har rapporteret i 3 minutter, aldrig for de minutter, OneUptime selv var nede, og hver enkelt nævnes én gang, når den stopper, og derefter én gang om dagen, så længe den forbliver stoppet. En, som ingen monitor bruger, og som stoppede for mere end 30 dage siden, meldes slet ikke. OneUptime-tilstand i Admin-dashboardet nævner hver enkelt med, hvornår den sidst rapporterede, i din tidszone og efter dit ur. Se [Undersøg en afbrudt sonde](/docs/probe/custom-probe#undersøg-en-afbrudt-sonde).
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+Serverens egne SMS, telefonopkald, push-notifikationer, WhatsApp og Telegram meldes også, når de holder op med at blive sendt, aldrig gennem den, der er stoppet. En besked om SMS eller opkald giver Twilios fejlkode, og hvad den betyder.
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+En sikkerhedskopiering, der mislykkes, eller ingen sikkerhedskopi i en uge, meldes også, som **Serveropsætning** i Admin-dashboardet siger det, og det gør alt andet, OneUptime-tilstand finder, der skal rettes: når to tjek har set det, én gang om dagen, så længe det varer, og når det er rettet, med hvor længe det varede. Det, en kapacitets-e-mail allerede har fortalt hver masteradministrator, sendes ikke til dem igen.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+Under sine valg viser kortet alt, hvad det melder, hvornår det sidst gjorde det, og hvor dets næste besked sendes hen. Det siger, hvor mange enheder push når, og advarer, når ingen ville få besked om, at e-mail er stoppet. **Send test** sender en test ad alle valgte veje og siger, hvad hver gjorde.
 
 ## Fejlfinding
 

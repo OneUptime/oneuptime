@@ -107,7 +107,7 @@ Workflow **बिल्डर** में दो steps के साथ खु�
 - **15 lines की सीमा का ध्यान रखें।** **संदेश टेक्स्ट** की हर line अपना अलग IRC message है, लंबी line फ़िट होने के लिए बाँट दी जाती है, और ख़ाली lines छोड़ दी जाती हैं। एक message ज़्यादा से ज़्यादा 15 IRC lines में भेजा जाता है: इससे लंबा message काट दिया जाता है, और उसकी आख़िरी line यह बताती है। पहली चार lines तुरंत जाती हैं और बाक़ी एक सेकंड में एक, IRC clients की रफ़्तार से, इसलिए 15 lines में लगभग 11 सेकंड लगते हैं।
 - **एक साथ आए runs को एक message में समेटें।** हर run अपना अलग connection है, और IRC networks तय करते हैं कि एक address कितनी बार connect कर सकता है। एक साथ बहुत सारे runs `Reconnecting too fast` जैसे कारण से ठुकराए जा सकते हैं, और किसी भी दूसरे इनकार की तरह **त्रुटि** पर जाते हैं। जो workflow एक मिनट में कई बार चल सकता है, उसकी बातें एक message में समेटिए, या उसे अपने server से भेजिए।
 - **IRC के अपने codes से formatting करें।** IRC में Markdown नहीं है, इसलिए text जैसा लिखा है वैसा ही जाता है। IRC के formatting codes, जैसे bold और रंग, काम करते हैं।
-- **बिना TLS वाला server.** **TLS बंद करें** सिर्फ़ उस server के लिए चालू कीजिए जो TLS नहीं देता: तब step port `6667` से connect होता है, और कोई भी password बिना encryption के जाता है। अपनी certificate authority के जारी किए server certificate पर भरोसा करने के लिए, self-hosted installation इसके बजाय `NODE_EXTRA_CA_CERTS` सेट करता है।
+- **A server without TLS.** Turn on **Disable TLS** only for a server that doesn't offer TLS: the step then connects on port `6667`, and any password is sent unencrypted. To trust a server's certificate from your own certificate authority, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes, instead. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime.
 - **दूसरा nickname.** जब तक आप **उपनाम** सेट न करें, messages `OneUptime` से आते हैं। Nickname पहले से लिया हुआ हो, तो step उसमें underscore या कोई number जोड़ देता है।
 
 ## समस्या निवारण
@@ -131,7 +131,7 @@ Server ने message ठुकरा दिया, उस कारण से �
 :::
 
 :::details "The TLS certificate of the IRC server … is not trusted"
-Server का certificate ऐसा नहीं है जिस पर OneUptime भरोसा करता हो। Self-hosted installation `NODE_EXTRA_CA_CERTS` से अपनी certificate authority पर भरोसा कर सकता है। **TLS बंद करें** सिर्फ़ उस server के लिए चालू कीजिए जो TLS नहीं देता।
+The server's certificate is not one OneUptime trusts. A self-hosted installation can trust its own certificate authority with `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime. Turn on **Disable TLS** only for a server that doesn't offer TLS.
 :::
 
 ## आगे क्या

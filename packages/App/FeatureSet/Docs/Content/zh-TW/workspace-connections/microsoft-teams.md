@@ -314,10 +314,10 @@ OneUptime AI 提出待核准的修正時，會以一張包含其變更和三個�
 Microsoft 拒絕了發布，因為機器人不在該團隊中。將應用程式新增到該團隊（請參閱 [連接 Microsoft Teams](#連接-microsoft-teams) ），如果是私人頻道，則新增到頻道本身。新增到一個團隊對其他團隊沒有任何作用。
 :::
 
-:::details The Microsoft Teams card or a rule says Not working
-The project's Microsoft Teams card says **異常**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The 專案擁有者 and 專案管理員 are emailed once each time it happens, and **設定健康狀況** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+:::details Microsoft Teams 卡片或規則顯示異常
+當 Microsoft Teams 拒絕 OneUptime 為該專案發佈的每則訊息時，專案的 Microsoft Teams 卡片會顯示 **異常**、從何時開始，以及 Microsoft Teams 的回應：Teams 管理員封鎖了應用程式（`403 BotDisabledByAdmin`），或連線失去了存取權（`401`、`403`）。OneUptime 會在 Microsoft 第一次拒絕發佈時得知。每次發生時，專案擁有者和專案管理員都會收到一封電子郵件，**設定健康狀況** 也會列出它。如果應用程式遭到封鎖，請在 Teams 系統管理中心解除封鎖，然後按下卡片上的 **重新連線**，這會再次向 Microsoft 365 管理員要求同意：通知規則會保留。
 
-A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **異常** on its card and in **通知規則**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+如果規則的團隊或頻道拒絕其發佈（因為應用程式不在該團隊中，或頻道已被刪除），規則的卡片上和 **通知規則** 中會顯示 **異常**，並附上 Microsoft 的回應。請將應用程式新增到該團隊，或為規則選擇另一個頻道。下一則成功發佈到那裡的訊息會清除此狀態，編輯規則也會。Microsoft 忙碌（`429`、`503`）時不會標記任何狀態。
 :::
 
 :::details Microsoft Teams 未連接

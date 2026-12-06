@@ -182,8 +182,8 @@ OneUptimeReplay.captureSession("installation test");
 | `not-enabled-for-application` | 這個 RUM 應用程式關閉了工作階段重播、識別碼與任何應用程式都不相符，或者專案不允許使用重播。 `disabledDetail` 會說明是哪一種： `application-not-enabled` （該應用程式的開關）、 `project-not-allowed` （位於 **真實使用者監測 → 設定 → 工作階段重播** 下的專案層級開關）、 `application-unknown` （沒有應用程式使用這個 `appIdentifier` — 請在應用程式的 **重播政策** 頁面上核對拼字），或 `project-killed` （此部署上維運人員的緊急開關）。 |
 | `budget-exhausted` | 專案的每日位元組預算或應用程式的每月預算已經用完，因此錄製器被告知不要錄製，而不是上傳會被拒絕的區塊。 `disabledDetail` 為 `project-daily-budget-exhausted` 或 `app-monthly-budget-exhausted` ， `budgetResetsAt` 會說明何時解除。請在 **重播政策** 頁面上提高預算，或等待重設。 |
 | `recorder-not-built` | **該部署沒有錄製器成品。** 用戶端無法修正這個問題。產生 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` 的建置沒有執行，或者其輸出從未進入正在執行的映像。請重新建置並重新部署 OneUptime 應用程式。對於重播從未正常運作過的自行託管安裝，這就是典型的答案。 |
-| `disabled-by-default` | 此部署上設定了 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` 。請將其設為 `true` — 如果是自行託管，請先設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` ，因為重播是你最重的資料表。 |
-| `ingest-disabled` | 此部署上設定了 `SESSION_REPLAY_INGEST_ENABLED=false` 。 |
+| `disabled-by-default` | 此部署關閉了工作階段重播，自行託管的伺服器出廠時即是如此（`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`）。在 Docker Compose 上，請在 `config.env` 中將其設為 `true`，或在 Helm 值中設定 `sessionReplay.enabledByDefault: true` — 並先設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`，因為重播是你最重的資料表。請參閱 [自行託管說明](/docs/telemetry/session-replay#自行託管說明)。 |
+| `ingest-disabled` | 此部署上設定了 `SESSION_REPLAY_INGEST_ENABLED=false` （Helm 值中為 `sessionReplay.ingestEnabled: false`）。 |
 | `policy-unavailable` | 伺服器無法決定策略 — 通常是 Redis 或 Postgres 的問題。這是刻意的失敗即關閉。請檢查 OneUptime 應用程式的日誌。 |
 | `not-reported` | 伺服器比這個欄位舊。請改用儀表板中 **重播政策** 頁面上的 **測試你的安裝** 面板。 |
 

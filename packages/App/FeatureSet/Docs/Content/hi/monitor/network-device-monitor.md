@@ -978,13 +978,15 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | बाक़ी को गिराने से पहले यह हर मिनट कितने ट्रैप आगे भेजता है। | `300` |
 | `PROBE_SNMP_ENGINE_ID` | प्रोब का SNMPv3 इंजन ID, हेक्स में (5 से 32 ऑक्टेट)। इसे केवल तब सेट करें जब इस प्रोब से बदले जा रहे रिसीवर का इंजन ID बनाए रखना हो। | प्रोब के ID से बनाया गया |
 
-With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
+होस्ट नेटवर्किंग के साथ, जिसका उपयोग [कस्टम प्रोब](/docs/probe/custom-probe) पेज का हर सेटअप करता है, प्रोब होस्ट के अपने पते पर ट्रैप लेता है। इसके बिना, UDP पोर्ट पब्लिश करें ताकि ट्रैप उस तक पहुँच सकें:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Docker के बाहर, 1024 से नीचे के पोर्ट के लिए ऊँचे विशेषाधिकार चाहिए: प्रोब को उनके साथ चलाएँ, या `PROBE_SNMP_TRAP_RECEIVER_PORT` को 1024 से ऊपर के पोर्ट पर सेट करें और अपने डिवाइसों के ट्रैप वहाँ भेजें। विफल बाइंड लॉग होता है और पोलिंग पर कभी असर नहीं डालता।
+
+`probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, uses the server's own network and has no privilege for port 162. Set `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, run `npm start`, and send your devices' traps to port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` turns its trap receiver off.
 
 फिर अपने डिवाइसों का ट्रैप गंतव्य प्रोब पर सेट करें; उदाहरण के लिए Cisco IOS पर:
 

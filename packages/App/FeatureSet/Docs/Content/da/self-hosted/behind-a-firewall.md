@@ -21,6 +21,7 @@ Afsendelse kræver aldrig indgående adgang: OneUptime forbinder selv ud til din
 | Nogen forbinder sin Telegram-konto | Telegram | Ja, eller hent beskederne fra Telegram med polling, og tillad intet |
 | Nogen klikker på en knap i en besked i Slack eller Microsoft Teams | Slack eller Microsoft | Nej: Ingen af dem offentliggør faste adresser |
 | WhatsApp melder, at en besked er leveret eller læst | Meta | Nej: Meta offentliggør ingen faste adresser |
+| Serverens mailtjeneste melder, at en e-mail blev afvist, markeret som spam eller leveret | Amazon SNS, SendGrid, Mailgun, Postmark eller Resend | Kun hvor mailtjenesten offentliggør de adresser, den sender fra |
 
 En selvhostet server taler direkte med disse udbydere, aldrig gennem OneUptimes egne servere, så der findes ingen liste over OneUptime-adresser, du skal tillade.
 
@@ -79,9 +80,9 @@ Når en vagthavende trykker 1 for at kvittere under et opkald, sender Twilio tas
 
 At sende alarmer og kvittere for tilkald kræver intet indgående. Meta sender leverings- og læsekvitteringer til `/api/notification/whatsapp/webhook`; uden dem kan OneUptimes WhatsApp-log ikke vise, om en besked blev leveret, læst eller mislykkedes, efter at Meta havde taget imod den. Meta signerer hver forespørgsel og offentliggør ingen faste adresser.
 
-### Email
+### E-mail
 
-Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Det kræver intet indgående at sende e-mail. For at læse afvisninger og spamklager sender serverens mailtjeneste dem til `POST /api/notification/email/events/<mail service>`, f.eks. `/api/notification/email/events/sendgrid`; uden dem står en e-mail, der blev afvist, efter at mailtjenesten tog imod den, som **Succes** i E-maillog. Hver mailtjeneste signerer sine hændelser, og OneUptime afviser enhver hændelse, der ikke er signeret med det, du har gemt: se [Læs afvisninger og spamklager](/docs/emails/email-providers#læs-afvisninger-og-spamklager).
 
 ### Slack og Microsoft Teams
 

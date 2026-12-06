@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-CLI 자격 증명, 서버 연결성, CLI 및 서버 버전 일치, 인증, 그리고 관리자 키 사용 시 `/api/admin/health/doctor`를 점검합니다.
+CLI 자격 증명, 서버 연결성, CLI 및 서버 버전 일치, 인증을 점검하고, 마스터 API 키를 사용하면 서버 자체 검사가 찾은 것, 즉 Admin Dashboard의 OneUptime 상태가 나열하는 발견 사항을 `/api/admin/health/doctor`에서 가져와 점검합니다.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+`server-health` 검사는 PostgreSQL이 응답하지 않는 것처럼 서버가 고쳐야 할 발견 사항을 나열하면 실패하며, 이때 명령은 코드 1로 종료됩니다. 발견 사항이 살펴볼 만한 것일 뿐이거나 서버의 검사 중 하나를 실행할 수 없었으면 경고하고, 서버가 아무 문제도 찾지 못했을 때만 통과합니다. 각 발견 사항은 해결 방법과 함께 그 검사 아래에 출력됩니다. 다른 API 키를 사용하면 이 검사를 건너뜁니다.
+
+`--json`을 사용하면 `server-health` 검사에 `findings` 목록이 들어가며, 각 항목에는 서버의 고정된 `id`(`postgres`나 `setup-email` 등), `level`(`fix` 또는 `warn`), `title`, `sentence`, `fix`, `link`(고치는 곳인 Admin Dashboard 페이지나 가이드)가 있습니다. 실행할 수 없었던 검사의 `unchecked` 목록도 들어가며, 각 항목에는 `check`, `title`, `sentence`가 있습니다.
 
 ### `oneuptime logs`
 

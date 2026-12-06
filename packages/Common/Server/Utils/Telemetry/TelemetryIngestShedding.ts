@@ -11,6 +11,7 @@ import { isTelemetryIngestRefusalSignal } from "../../../Types/Telemetry/Telemet
 import ObjectID from "../../../Types/ObjectID";
 import ProductType from "../../../Types/MeteredPlan/ProductType";
 import TooManyRequestsException from "../../../Types/Exception/TooManyRequestsException";
+import { VALKEY_MEMORY_FIX_PERCENT } from "../../../Types/InstanceHealth/HealthThresholds";
 import {
   getTelemetryIngestionBudgetSignalSlug,
   getTelemetryIngestionBudgetSignalWords,
@@ -85,7 +86,12 @@ export interface TelemetryIngestSheddingSettings {
 }
 
 export const DEFAULT_PROJECT_QUEUE_LIMIT: number = 10_000;
-export const DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT: number = 85;
+/*
+ * Where OneUptime Health calls Valkey's memory something to fix, on its
+ * card, its Capacity email and its alerts (HealthThresholds, #12768).
+ */
+export const DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT: number =
+  VALKEY_MEMORY_FIX_PERCENT;
 
 const DEFAULT_SAMPLE_SIZE: number = 1000;
 const DEFAULT_REFRESH_INTERVAL_MS: number = 10_000;

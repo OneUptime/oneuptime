@@ -220,7 +220,7 @@ In **Dominio** (segnaposto `status.example.com`), digitate l'indirizzo completo 
 
 #### Tenere il certificato gratuito o caricare il vostro
 
-**Altri campi** è chiuso, e la sua intestazione dice quale certificato userà il dominio: «Emettiamo un certificato SSL gratuito per questo dominio e lo rinnoviamo automaticamente.» Apritelo solo per usare un certificato vostro: attivate **Carica certificato personalizzato**, poi incollate il **Certificato** e la **Chiave privata del certificato** in formato PEM. Entrambi diventano allora obbligatori. La chiave viene salvata cifrata e non viene più mostrata. Un certificato e una chiave che non vanno insieme vengono rifiutati, con il motivo sotto il campo sbagliato.
+**Altri campi** è chiuso, e la sua intestazione dice quale certificato userà il dominio: «Emettiamo un certificato SSL gratuito per questo dominio e lo rinnoviamo automaticamente.» Apritelo solo per usare un certificato vostro: attivate **Carica certificato personalizzato**, poi incollate il **Certificato** e la **Chiave privata del certificato** in formato PEM. Entrambi diventano allora obbligatori. La chiave viene salvata cifrata e non viene più mostrata. Un certificato e una chiave che non vanno insieme vengono rifiutati, con il motivo sotto il campo sbagliato. Lo stesso vale per un certificato scaduto o non ancora valido, e per uno i cui nomi non coprono il dominio: un certificato wildcard copre i nomi di un livello sotto il proprio.
 
 #### Continuare
 
@@ -273,7 +273,9 @@ Se un ordine fallisce, la colonna Stato lo dice, con il motivo nella riga sotto,
 
 Se avete caricato un certificato vostro in **Altri campi**, OneUptime serve quello, entro 15 minuti dal salvataggio. Caricate il suo sostituto prima che scada modificando il dominio.
 
-Un'installazione self-hosted senza una chiave dell'account Let's Encrypt, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` nel chart Helm), non emette certificati gratuiti. Lì un dominio è attivo non appena il suo record CNAME è verificato, e la sua colonna Stato lo dice: servite il suo HTTPS dal vostro proxy o load balancer, oppure caricate un certificato in **Altri campi**.
+Quando un dominio sta per smettere di aprirsi in HTTPS per una causa che solo il vostro progetto può risolvere, i Proprietari del progetto ricevono un'email che indica il dominio, il motivo, la data in cui smette di funzionare e la sua pagina **Domini personalizzati**, e lo Stato della configurazione del progetto lo dice in cima. Succede con un certificato gratuito che non si rinnova da un giorno quando mancano meno di tre settimane alla scadenza, con un record CNAME che non punta più a OneUptime mentre il certificato è ancora servito, o con un certificato che avete caricato e che scade entro 30 giorni, e di nuovo entro 7. Ciascuna causa viene comunicata una volta, in al massimo un'email al giorno. Una causa lato server, come la porta 80 chiusa per tutti i domini, viene comunicata invece agli amministratori del server. Un server self-hosted non invia nessuna di queste email con `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` nel chart Helm).
+
+Un'installazione self-hosted emette certificati gratuiti quando ha una chiave dell'account Let's Encrypt. Con `PROVISION_SSL=true` (`ssl.provision` nel chart Helm), OneUptime ne crea una e la conserva. Dietro un vostro proxy, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` nel chart Helm) fa lo stesso: i domini personalizzati devono allora raggiungere il server stesso sulle porte 80 e 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` nel chart Helm) imposta invece una chiave vostra. Senza nessuno di questi, non emette certificati gratuiti. Lì un dominio è attivo non appena il suo record CNAME è verificato, e la sua colonna Stato lo dice: servite il suo HTTPS dal vostro proxy o load balancer, oppure caricate un certificato in **Altri campi**.
 
 ### Riemettere un certificato
 
@@ -290,7 +292,7 @@ Lo stesso pulsante, con lo stesso limite di 24 ore, si trova sui domini personal
 
 ### Leggere la colonna Stato del dominio
 
-La colonna **Stato** dice a che punto è ogni dominio sulla strada verso HTTPS, in uno di otto stati. Quando un ordine è fallito, il motivo è nella riga sotto.
+La colonna **Stato** dice a che punto è ogni dominio sulla strada verso HTTPS, in uno di dieci stati. Quando un ordine è fallito, il motivo è nella riga sotto.
 
 | Cosa dice la colonna Stato | Cosa significa |
 | --------------------------- | ------------- |
@@ -301,8 +303,8 @@ La colonna **Stato** dice a che punto è ogni dominio sulla strada verso HTTPS, 
 | Certificato emesso, si rinnova automaticamente. | Fatto. Il dominio serve il suo certificato in HTTPS, e OneUptime lo rinnova. |
 | Certificato emesso, ma il rinnovo non è riuscito. Continuiamo a provare. | Il dominio serve ancora un certificato valido, ma il suo ultimo rinnovo è fallito, per il motivo indicato nella riga sotto. OneUptime riprova ben prima della scadenza del certificato. |
 | Usa il tuo certificato caricato. | Il record è verificato, e il dominio viene servito con il certificato che avete caricato. |
-| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
-| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
+| Il certificato caricato scade a breve. Caricane uno rinnovato. | Il certificato che avete caricato scade entro 30 giorni, nella data indicata nella riga sotto. Modificate il dominio e incollate il suo certificato rinnovato prima di allora. Lo dice anche lo Stato della configurazione del progetto. |
+| Il certificato caricato è scaduto. Caricane uno rinnovato. | Il certificato che avete caricato è scaduto nella data indicata nella riga sotto, quindi i browser rifiutano il dominio. Modificate il dominio e incollate il suo certificato rinnovato. |
 | Verificato. Usa l'HTTPS del tuo proxy. | Su un'installazione self-hosted senza chiave dell'account Let's Encrypt, il record è verificato e il dominio è attivo. Il suo HTTPS spetta al vostro proxy, a meno che non carichiate un certificato. |
 
 :::details Un dominio resta su «In attesa del DNS» molto dopo l'aggiunta del record
@@ -310,7 +312,7 @@ Aprite **Configurazione DNS** e fate clic su **Verifica ora**: sotto il record, 
 :::
 
 :::details La colonna Stato dice che non è stato possibile emettere un certificato gratuito
-Cercate sul vostro dominio un record CAA che escluda `letsencrypt.org` e, in un'installazione self-hosted, controllate che il vostro server risponda sulla porta 80. Risolvete la causa, poi fate clic su **Verifica ora** in **Configurazione DNS** per ordinare di nuovo.
+La colonna Stato riporta il motivo dato da Let's Encrypt e cosa fare: spesso un record CAA sul vostro dominio che esclude `letsencrypt.org` o, in un'installazione self-hosted, un server che non risponde sulla porta 80. Risolvete la causa, poi fate clic su **Verifica ora** in **Configurazione DNS** per ordinare di nuovo.
 :::
 
 ### Chi può verificare e riemettere

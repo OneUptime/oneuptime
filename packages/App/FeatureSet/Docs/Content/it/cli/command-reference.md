@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Controlla credenziali CLI, raggiungibilità del server, allineamento tra versione CLI e server, autenticazione e `/api/admin/health/doctor` quando si usa una chiave amministratore.
+Controlla credenziali CLI, raggiungibilità del server, allineamento tra versione CLI e server, autenticazione e, con una chiave API master, ciò che hanno trovato i controlli del server stesso: le rilevazioni che Integrità di OneUptime elenca nell'Admin Dashboard, da `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+Il controllo `server-health` fallisce quando il server elenca una rilevazione da correggere, come PostgreSQL che non risponde, e il comando esce allora con il codice 1. Avvisa quando una rilevazione merita solo un'occhiata, o quando uno dei controlli del server non è stato eseguito, e passa solo quando il server non ha trovato nulla che non va. Ogni rilevazione viene stampata sotto il controllo con la sua correzione. Con qualsiasi altra chiave API il controllo viene saltato.
+
+Con `--json`, il controllo `server-health` ha un elenco `findings`, ciascuna con l'`id` stabile del server (come `postgres` o `setup-email`), `level` (`fix` o `warn`), `title`, `sentence`, `fix` e `link` (la pagina dell'Admin Dashboard o la guida in cui si corregge), e un elenco `unchecked` dei controlli che non è stato possibile eseguire, ciascuno con `check`, `title` e `sentence`.
 
 ### `oneuptime logs`
 

@@ -665,8 +665,15 @@ describe("the Docker Compose guide", () => {
           return [
             `\`${budget.setting}\``,
             expect.any(String),
-            // ClickHouse takes what the others leave of 85%.
-            budget.remainder ? "The rest of 85%" : `1/${budget.divisor}`,
+            /*
+             * ClickHouse takes what the others leave of 85%: in English's
+             * words, and in a translation's own, with the share kept.
+             */
+            budget.remainder
+              ? language === "en"
+                ? "The rest of 85%"
+                : expect.stringMatching(/(^|\D)85\s?[%\u066A]/)
+              : `1/${budget.divisor}`,
             expect.stringMatching(new RegExp(`^${budget.minimumMb}\\s?\\S+$`)),
           ];
         }),

@@ -1,40 +1,40 @@
-# Move OneUptime
+# OneUptime 이전
 
-Move a self-hosted OneUptime, with its users, monitors, incidents, stored credentials and probes, to a new Docker Compose server, from Docker Compose to Kubernetes, to a new Kubernetes cluster, or from the bundled PostgreSQL to one your cloud provider runs. The commands are those of OneUptime 18.4, its scripts and its Helm chart.
+자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. 명령은 OneUptime 18.4와 그 스크립트, Helm 차트를 기준으로 합니다.
 
 :::cards
-- [Before you move](#before-you-move): The order every move keeps, and why.
-- [Docker Compose to Docker Compose](#docker-compose-to-docker-compose): The same installation on a new server.
-- [Docker Compose to Kubernetes](#docker-compose-to-kubernetes): From `config.env` to the Helm chart.
-- [Kubernetes to Kubernetes](#kubernetes-to-kubernetes): A release on a new cluster.
-- [Onto a managed PostgreSQL](#onto-a-managed-postgresql): Amazon RDS, Cloud SQL or Azure Database for PostgreSQL in place of the bundled one.
-- [Settings and chart values](#settings-and-chart-values): Which value of the chart each `config.env` setting becomes.
+- [이전하기 전에](#이전하기-전에): 모든 이전이 지키는 순서와 그 이유.
+- [Docker Compose에서 Docker Compose로](#docker-compose에서-docker-compose로): 같은 설치를 새 서버로.
+- [Docker Compose에서 Kubernetes로](#docker-compose에서-kubernetes로): `config.env`에서 Helm 차트로.
+- [Kubernetes에서 Kubernetes로](#kubernetes에서-kubernetes로): 릴리스를 새 클러스터로.
+- [관리형 PostgreSQL로 옮기기](#관리형-postgresql로-옮기기): 번들 PostgreSQL 대신 Amazon RDS, Cloud SQL 또는 Azure Database for PostgreSQL.
+- [설정과 차트 값](#설정과-차트-값): 각 `config.env` 설정이 차트의 어떤 값이 되는지.
 :::
 
-## Before you move
+## 이전하기 전에
 
-Every move takes the same steps, in this order:
+모든 이전은 같은 단계를 이 순서대로 밟습니다:
 
-1. **Keys first.** Give the new installation the old one's `ENCRYPTION_SECRET` and its other keys before it starts for the first time. OneUptime encrypts the credentials it stores with `ENCRYPTION_SECRET`, and does not start on a database encrypted with another key. PostgreSQL takes its password only when it creates its database, and a probe keeps its monitors only with its own key.
-2. **The same version on both.** Update the old installation first, then install that version on the new one. A backup restores onto a newer version too, but a move and an upgrade at once leave two causes for one problem.
-3. **Back up with OneUptime stopped.** Stop OneUptime, keep its databases running, and back them up: nothing is written after the backup.
-4. **Restore into an empty database.** The new installation's database has never had OneUptime start on it.
-5. **Move ClickHouse, or start without your telemetry.** ClickHouse holds your logs, traces and metrics. Its own `BACKUP` and `RESTORE` move them. Skip both, and the new installation starts with none.
-6. **Start, and check.** OneUptime starts only when `ENCRYPTION_SECRET` is the key its data was encrypted with. Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboard: it lists nothing to fix.
-7. **Switch DNS, and point your probes at the new installation.** Keep the old one stopped: two installations of the same data both page your team.
+1. **키가 먼저입니다.** 새 설치가 처음 시작되기 전에 기존 설치의 `ENCRYPTION_SECRET`과 다른 키들을 넣어 두세요. OneUptime은 저장하는 자격 증명을 `ENCRYPTION_SECRET`으로 암호화하며, 다른 키로 암호화된 데이터베이스에서는 시작되지 않습니다. PostgreSQL은 데이터베이스를 만들 때만 비밀번호를 받고, 프로브는 자신의 키가 있어야만 모니터를 유지합니다.
+2. **양쪽이 같은 버전이어야 합니다.** 기존 설치를 먼저 업데이트한 다음 새 설치에 그 버전을 설치하세요. 백업은 더 새로운 버전에도 복원되지만, 이전과 업그레이드를 한꺼번에 하면 문제 하나에 원인이 둘이 됩니다.
+3. **OneUptime을 멈춘 채로 백업하세요.** OneUptime을 멈추고 데이터베이스는 실행 상태로 둔 채 백업하세요. 그러면 백업 뒤에는 아무것도 기록되지 않습니다.
+4. **빈 데이터베이스에 복원하세요.** 새 설치의 데이터베이스에서는 OneUptime이 한 번도 시작된 적이 없어야 합니다.
+5. **ClickHouse를 옮기거나, 텔레메트리 없이 시작하세요.** ClickHouse에는 로그, 트레이스, 메트릭이 들어 있습니다. ClickHouse 자체의 `BACKUP`과 `RESTORE`로 이것들을 옮깁니다. 둘 다 건너뛰면 새 설치는 텔레메트리 없이 시작합니다.
+6. **시작하고 확인하세요.** OneUptime은 `ENCRYPTION_SECRET`이 데이터를 암호화한 키일 때만 시작됩니다. 로그인해 모니터를 찾고, Admin Dashboard에서 **OneUptime 상태**를 여세요. 고쳐야 할 것이 하나도 나오지 않아야 합니다.
+7. **DNS를 바꾸고, 프로브가 새 설치를 가리키게 하세요.** 기존 설치는 멈춘 채로 두세요. 같은 데이터를 가진 두 설치가 모두 팀을 호출하게 됩니다.
 
-Valkey holds caches and queues only: nothing in it moves. Keep the old installation, its volumes and its backups until the new one has run as you expect for a few days.
+Valkey에는 캐시와 큐만 들어 있으므로, 그 안의 어떤 것도 옮기지 않습니다. 새 설치가 며칠 동안 예상대로 실행될 때까지 기존 설치와 그 볼륨, 백업을 남겨 두세요.
 
-On the Enterprise Edition, the backups the Admin Dashboard makes restore on the new installation, on Docker Compose or on Kubernetes, so they move an installation from Docker Compose to the Helm chart too: see [Move to a new server](/docs/installation/backups#새-서버로-이전). Its first step is this page's first step: the keys.
+엔터프라이즈 에디션에서는 Admin Dashboard가 만드는 백업이 Docker Compose든 Kubernetes든 새 설치에 복원되므로, 이 백업으로 설치를 Docker Compose에서 Helm 차트로 옮길 수도 있습니다. [새 서버로 이전](/docs/installation/backups#새-서버로-이전)을 참고하세요. 그곳의 첫 단계도 이 페이지의 첫 단계, 곧 키입니다.
 
-## Docker Compose to Docker Compose
+## Docker Compose에서 Docker Compose로
 
-Run each command in the `oneuptime` folder of the server it names.
+각 명령은 해당 단계가 가리키는 서버의 `oneuptime` 폴더에서 실행하세요.
 
 :::steps
-### Copy config.env to the new server
+### 새 서버로 config.env 복사하기
 
-On the new server, clone the release branch, as [Install OneUptime](/docs/installation/docker-compose) does, and copy the old server's `config.env` into the new folder. Put your old server's address and folder in place of `you@old-server:oneuptime`:
+새 서버에서 [OneUptime 설치](/docs/installation/docker-compose#oneuptime-설치)처럼 release 브랜치를 클론하고, 기존 서버의 `config.env`를 새 폴더에 복사하세요. `you@old-server:oneuptime` 자리에 기존 서버의 주소와 폴더를 넣으세요:
 
 ```bash
 git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
@@ -42,29 +42,29 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-Do not run `npm start` yet: the first start creates the databases, with the passwords in `config.env`. Keep `HOST` as it is: links in emails, status pages, probes and agents all use it. A key OneUptime reads from a file (see [Read secrets from files](/docs/self-hosted/hardening)) is not in `config.env`: copy that file and your `docker-compose.override.yml` too, to the same paths.
+아직 `npm start`를 실행하지 마세요. 처음 시작할 때 `config.env`의 비밀번호로 데이터베이스가 만들어집니다. `HOST`는 그대로 두세요. 이메일의 링크, 상태 페이지, 프로브, 에이전트가 모두 이 주소를 씁니다. OneUptime이 파일에서 읽는 키([파일에서 시크릿 읽기](/docs/self-hosted/hardening#read-secrets-from-files) 참고)는 `config.env`에 없으므로, 그 파일과 `docker-compose.override.yml`도 같은 경로로 복사하세요.
 
-### Update the old server
+### 기존 서버 업데이트하기
 
-Update the old server to the latest release, as [Update OneUptime](/docs/installation/docker-compose) says, so both run the same version:
+[OneUptime 업데이트](/docs/installation/docker-compose#oneuptime-업데이트)에 나온 대로 기존 서버를 최신 릴리스로 업데이트해, 두 서버가 같은 버전을 실행하게 하세요:
 
 ```bash
 git checkout release
 npm run update
 ```
 
-Then check that the version the old server runs is the one the new folder holds:
+그런 다음 기존 서버가 실행하는 버전이 새 폴더에 있는 버전과 같은지 확인하세요:
 
 ```bash
 curl -s https://oneuptime.example.com/version
 grep '"version"' package.json
 ```
 
-Run the first line anywhere, with your address, and the second in the new server's `oneuptime` folder.
+첫 줄은 주소를 바꿔 어디서든 실행하고, 둘째 줄은 새 서버의 `oneuptime` 폴더에서 실행하세요.
 
-### Stop the old server and back it up
+### 기존 서버를 멈추고 백업하기
 
-On the old server, stop OneUptime, start PostgreSQL and ClickHouse alone, and back them up:
+기존 서버에서 OneUptime을 멈추고, PostgreSQL과 ClickHouse만 시작한 뒤 백업하세요:
 
 ```bash
 npm stop
@@ -73,33 +73,33 @@ npm run backup -- --clickhouse-native-backup="File('move')"
 sh Scripts/Install/WithConfig.sh docker compose cp clickhouse:/var/lib/clickhouse/backups/move ./move-clickhouse
 ```
 
-`npm run backup` writes PostgreSQL's backup to `Backups/db-<date>T<time>Z-v<version>.backup`, and has ClickHouse write its own, `move`, into its volume. The last line copies that to the `move-clickhouse` folder. ClickHouse's backup needs room for its data twice: in its volume, and in `move-clickhouse`. To leave your telemetry behind, run `npm run backup` alone, and skip [Restore ClickHouse on the new server](#restore-clickhouse-on-the-new-server).
+`npm run backup`은 PostgreSQL의 백업을 `Backups/db-<date>T<time>Z-v<version>.backup`에 쓰고, ClickHouse가 자체 백업인 `move`를 볼륨에 쓰게 합니다. 마지막 줄은 그것을 `move-clickhouse` 폴더로 복사합니다. ClickHouse의 백업에는 데이터 두 배만큼의 공간이 필요합니다. 볼륨에 한 번, `move-clickhouse`에 한 번입니다. 텔레메트리를 두고 오려면 `npm run backup`만 실행하고 [새 서버에서 ClickHouse 복원하기](#새-서버에서-clickhouse-복원하기)는 건너뛰세요.
 
-Then stop the old server's databases too:
+그런 다음 기존 서버의 데이터베이스도 멈추세요:
 
 ```bash
 npm stop
 ```
 
-### Copy the backups to the new server
+### 새 서버로 백업 복사하기
 
-From the old server:
+기존 서버에서:
 
 ```bash
 scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-server:oneuptime/
 ```
 
-### Start the new server's databases
+### 새 서버의 데이터베이스 시작하기
 
-On the new server, start PostgreSQL, ClickHouse and Valkey alone. PostgreSQL creates its database with the password in `config.env`, and the database is empty:
+새 서버에서 PostgreSQL, ClickHouse, Valkey만 시작하세요. PostgreSQL은 `config.env`의 비밀번호로 데이터베이스를 만들며, 이 데이터베이스는 비어 있습니다:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
 ```
 
-### Restore ClickHouse on the new server
+### 새 서버에서 ClickHouse 복원하기
 
-Copy ClickHouse's backup into its volume, make it ClickHouse's, and restore it:
+ClickHouse의 백업을 볼륨에 복사하고, 소유자를 ClickHouse로 바꾼 뒤 복원하세요:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
@@ -108,36 +108,36 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because the PostgreSQL restore starts OneUptime when it ends.
+The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because OneUptime starts once PostgreSQL is restored, with the `npm start` below.
 
-### Restore PostgreSQL on the new server
+### 새 서버에서 PostgreSQL 복원하기
 
 ```bash
 npm run restore -- --no-safety-backup ./db-<date>T<time>Z-v<version>.backup
 npm start
 ```
 
-`npm run restore` checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops if it is not. It restores the backup into a new database, brings it up to this version, and puts it in place of the empty one. `--no-safety-backup` leaves out a backup of the empty database. OneUptime was not running, so the restore leaves starting it to `npm start`, which ends with **OneUptime is up!** See [Back up and restore](/docs/installation/docker-compose) for what the restore does at each step.
+`npm run restore`는 `ENCRYPTION_SECRET`이 백업을 암호화한 키인지 확인하고, 아니면 멈춥니다. 백업을 새 데이터베이스에 복원하고, 이 버전으로 올린 뒤, 빈 데이터베이스 자리에 넣습니다. `--no-safety-backup`은 빈 데이터베이스의 백업을 건너뜁니다. OneUptime이 실행 중이 아니었으므로 복원은 시작을 `npm start`에 맡기며, 이 명령은 **OneUptime is up!** 메시지로 끝납니다. 복원이 단계마다 하는 일은 [백업과 복원](/docs/installation/docker-compose#백업과-복원)을 참고하세요.
 
-### Check the new server
+### 새 서버 확인하기
 
-OneUptime started, so `ENCRYPTION_SECRET` is the key your data was encrypted with: OneUptime does not start on a database encrypted with another one. Sign in with an account of the old server, and find your projects, monitors and incidents. In the Admin Dashboard, **OneUptime Health** lists nothing to fix. Then delete the copies of ClickHouse's backup, on both servers:
+OneUptime이 시작됐다면 `ENCRYPTION_SECRET`은 데이터를 암호화한 키입니다. OneUptime은 다른 키로 암호화된 데이터베이스에서는 시작되지 않습니다. 기존 서버의 계정으로 로그인해 프로젝트, 모니터, 인시던트를 찾으세요. Admin Dashboard의 **OneUptime 상태**에는 고쳐야 할 것이 하나도 나오지 않습니다. 그런 다음 두 서버 모두에서 ClickHouse 백업의 사본을 지우세요:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse rm -rf /var/lib/clickhouse/backups/move
 rm -rf move-clickhouse
 ```
 
-On the old server, `move` is in the `clickhouse` volume, which stays as it is until you delete the volume.
+기존 서버에서 `move`는 `clickhouse` 볼륨 안에 있으며, 볼륨을 지울 때까지 그대로 남습니다.
 
-### Point DNS at the new server
+### DNS가 새 서버를 가리키게 하기
 
-Point `HOST`'s DNS record at the new server. Its probe and its runner run with the old keys, so they are the old server's, monitors and all. Probes, agents and collectors you run elsewhere connect to `HOST`, and follow the DNS record. Keep the old server stopped, with its volumes, until the new one has run as you expect for a few days.
+`HOST`의 DNS 레코드가 새 서버를 가리키게 하세요. 새 서버의 프로브와 Runner는 기존 키로 실행되므로, 모니터까지 모두 기존 서버의 것 그대로입니다. 다른 곳에서 실행하는 프로브, 에이전트, 수집기는 `HOST`에 연결하므로 DNS 레코드를 따라옵니다. 새 서버가 며칠 동안 예상대로 실행될 때까지 기존 서버는 볼륨과 함께 멈춘 채로 두세요.
 :::
 
-## Docker Compose to Kubernetes
+## Docker Compose에서 Kubernetes로
 
-`npm run export-helm-values` turns `config.env` into the Helm chart's values, and the data moves as backups. Set these first, on the computer you run `helm` and `kubectl` on:
+`npm run export-helm-values`는 `config.env`를 Helm 차트의 값으로 바꾸고, 데이터는 백업으로 옮깁니다. `helm`과 `kubectl`을 실행하는 컴퓨터에서 먼저 다음을 설정하세요:
 
 ```bash
 RELEASE=my-oneuptime     # the release to install
@@ -145,21 +145,21 @@ NAMESPACE=oneuptime      # and its namespace
 ```
 
 :::steps
-### Export config.env to Helm values
+### config.env를 Helm 값으로 내보내기
 
-On the Docker Compose server, in the `oneuptime` folder:
+Docker Compose 서버의 `oneuptime` 폴더에서:
 
 ```bash
 npm run export-helm-values
 ```
 
-It writes `oneuptime-values.yaml`: the chart's values for every setting `config.env` changed from `config.example.env`, and always for the address, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, the probe's and the runner's keys and the database passwords. A setting OneUptime reads that the chart has no value of its own for goes into `extraEnv`. It prints the value each setting became, and names each setting it did not carry, with why: read that list. The file holds your keys, so keep it as safe as `config.env`. Copy it to the computer you run `helm` on.
+이 명령은 `oneuptime-values.yaml`을 씁니다. `config.env`가 `config.example.env`와 다르게 바꾼 모든 설정의 차트 값이 들어 있고, 주소, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, 프로브와 Runner의 키, 데이터베이스 비밀번호는 항상 들어 있습니다. OneUptime이 읽지만 차트에 자체 값이 없는 설정은 `extraEnv`에 들어갑니다. 각 설정이 어떤 값이 되었는지 출력하고, 옮기지 않은 설정은 이유와 함께 이름을 알려 주니 그 목록을 읽으세요. 이 파일에는 키가 들어 있으므로 `config.env`만큼 안전하게 보관하세요. `helm`을 실행하는 컴퓨터로 복사하세요.
 
-A PostgreSQL, ClickHouse or Valkey of your own, named by `DATABASE_HOST`, `CLICKHOUSE_HOST` or `VALKEY_HOST`, goes to `externalPostgres`, `externalClickhouse` or `externalValkey`, and the chart's own is turned off. Your data is already there: skip its backup and its restore below.
+`DATABASE_HOST`, `CLICKHOUSE_HOST` 또는 `VALKEY_HOST`로 지정한 직접 운영하는 PostgreSQL, ClickHouse 또는 Valkey는 `externalPostgres`, `externalClickhouse` 또는 `externalValkey`로 들어가고, 차트 자체의 것은 꺼집니다. 데이터는 이미 그곳에 있으니 아래에서 그 백업과 복원은 건너뛰세요.
 
-### Install the chart at the same version
+### 같은 버전의 차트 설치하기
 
-Find the version the Docker Compose server runs, then install the chart of that version, with OneUptime's own pods off for now: `deployment.disableDeployments` starts PostgreSQL, ClickHouse and Valkey alone.
+Docker Compose 서버가 실행하는 버전을 찾은 다음, 그 버전의 차트를 OneUptime 자체 파드는 일단 끈 채로 설치하세요. `deployment.disableDeployments`는 PostgreSQL, ClickHouse, Valkey만 시작합니다.
 
 ```bash
 curl -s https://oneuptime.example.com/version
@@ -169,11 +169,11 @@ helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --ver
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
 ```
 
-Add `-f values.yaml` with what the cluster needs that Docker Compose did not, such as its ingress: see [Install the chart](/docs/installation/kubernetes). Wait until `kubectl get pods -n $NAMESPACE` shows the PostgreSQL, ClickHouse and Valkey pods `Running`.
+인그레스처럼 Docker Compose에는 필요 없었지만 클러스터에는 필요한 것은 `-f values.yaml`로 더하세요. [차트 설치하기](/docs/installation/kubernetes#차트-설치하기)를 참고하세요. `kubectl get pods -n $NAMESPACE`에 PostgreSQL, ClickHouse, Valkey 파드가 `Running`으로 나올 때까지 기다리세요.
 
-### Stop Docker Compose and back it up
+### Docker Compose를 멈추고 백업하기
 
-On the Docker Compose server, stop OneUptime, start PostgreSQL and ClickHouse alone, and back them up:
+Docker Compose 서버에서 OneUptime을 멈추고, PostgreSQL과 ClickHouse만 시작한 뒤 백업하세요:
 
 ```bash
 npm stop
@@ -183,11 +183,11 @@ sh Scripts/Install/WithConfig.sh docker compose cp clickhouse:/var/lib/clickhous
 npm stop
 ```
 
-Copy `Backups/db-<date>T<time>Z-v<version>.backup` and the `move-clickhouse` folder to the computer you run `kubectl` on. To leave your telemetry behind, run `npm run backup` alone, and skip [Restore ClickHouse on Kubernetes](#restore-clickhouse-on-kubernetes).
+`Backups/db-<date>T<time>Z-v<version>.backup`과 `move-clickhouse` 폴더를 `kubectl`을 실행하는 컴퓨터로 복사하세요. 텔레메트리를 두고 오려면 `npm run backup`만 실행하고 [Kubernetes에서 ClickHouse 복원하기](#kubernetes에서-clickhouse-복원하기)는 건너뛰세요.
 
-### Restore PostgreSQL on Kubernetes
+### Kubernetes에서 PostgreSQL 복원하기
 
-Copy the backup into the PostgreSQL pod, and check that the database is empty:
+백업을 PostgreSQL 파드에 복사하고, 데이터베이스가 비어 있는지 확인하세요:
 
 ```bash
 DUMP=db-<date>T<time>Z-v<version>.backup
@@ -197,7 +197,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
   psql -U postgres -d oneuptimedb -Atc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
 ```
 
-It prints `0`: OneUptime has not started on it. Restore the backup into it, with the flags `npm run restore` uses, then delete the copy:
+`0`이 출력되면 그 데이터베이스에서 OneUptime이 시작된 적이 없는 것입니다. `npm run restore`가 쓰는 플래그로 백업을 복원한 뒤 사본을 지우세요:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- \
@@ -207,11 +207,11 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` is the chart's database, `postgresql.auth.database`, which a `DATABASE_NAME` of your own was exported to. These steps are for the chart's own PostgreSQL. For CloudNativePG, move onto it first, then follow [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+`oneuptimedb`는 차트의 데이터베이스(`postgresql.auth.database`)로, 직접 정한 `DATABASE_NAME`도 이 값으로 내보내졌습니다. 이 단계는 차트 자체의 PostgreSQL을 위한 것입니다. CloudNativePG를 쓰려면 먼저 차트의 PostgreSQL로 옮긴 다음 [CloudNativePG로 마이그레이션](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)을 따르세요.
 
-### Restore ClickHouse on Kubernetes
+### Kubernetes에서 ClickHouse 복원하기
 
-Copy ClickHouse's backup into its pod, make it ClickHouse's, restore it, then delete the copy:
+ClickHouse의 백업을 파드에 복사하고, 소유자를 ClickHouse로 바꾸고, 복원한 뒤 사본을 지우세요:
 
 ```bash
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
@@ -223,26 +223,26 @@ echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESP
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
 ```
 
-The restore prints its id and `RESTORED`. These steps are for the chart's own ClickHouse, which keeps its data on the pod's volume: it needs room for the backup beside the data.
+복원은 ID와 `RESTORED`를 출력합니다. 이 단계는 파드의 볼륨에 데이터를 두는 차트 자체의 ClickHouse를 위한 것으로, 데이터 옆에 백업을 둘 공간이 필요합니다.
 
-### Start OneUptime on Kubernetes
+### Kubernetes에서 OneUptime 시작하기
 
-Upgrade the release without `deployment.disableDeployments`, with the same version and values files:
+`deployment.disableDeployments` 없이 같은 버전과 값 파일로 릴리스를 업그레이드하세요:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f oneuptime-values.yaml
 ```
 
-The migration Job runs first, with nothing to do on data of this version, then OneUptime's pods start. Once `kubectl get pods -n $NAMESPACE` shows every pod `Running` and ready, `helm test $RELEASE -n $NAMESPACE --logs` asks OneUptime what is wrong with itself. Sign in with an account of the Docker Compose server, find your monitors, and open **OneUptime Health** in the Admin Dashboard.
+migrate Job이 먼저 실행되는데, 이 버전의 데이터에서는 할 일이 없습니다. 그다음 OneUptime의 파드가 시작됩니다. `kubectl get pods -n $NAMESPACE`에 모든 파드가 `Running`이고 준비된 것으로 나오면, `helm test $RELEASE -n $NAMESPACE --logs`가 OneUptime에 무엇이 잘못됐는지 묻습니다. Docker Compose 서버의 계정으로 로그인해 모니터를 찾고, Admin Dashboard에서 **OneUptime 상태**를 여세요.
 
-### Point DNS at the cluster
+### DNS가 클러스터를 가리키게 하기
 
-Point `HOST`'s DNS record at the cluster's ingress. The chart's probe, `probes.one`, has `GLOBAL_PROBE_1_KEY` as its key: it is the Docker Compose server's `probe-1`, monitors and all. Keep the Docker Compose server stopped, with its volumes, until the cluster has run as you expect for a few days.
+`HOST`의 DNS 레코드가 클러스터의 인그레스를 가리키게 하세요. 차트의 프로브 `probes.one`은 `GLOBAL_PROBE_1_KEY`를 키로 쓰므로, 모니터까지 모두 Docker Compose 서버의 `probe-1` 그대로입니다. 클러스터가 며칠 동안 예상대로 실행될 때까지 Docker Compose 서버는 볼륨과 함께 멈춘 채로 두세요.
 :::
 
-## Kubernetes to Kubernetes
+## Kubernetes에서 Kubernetes로
 
-Run each command with `kubectl` and `helm` on the cluster its step names: `kubectl config use-context` switches both. Set these first:
+각 명령은 해당 단계가 가리키는 클러스터에서 `kubectl`과 `helm`으로 실행하세요. `kubectl config use-context`가 둘 다 전환합니다. 먼저 다음을 설정하세요:
 
 ```bash
 RELEASE=my-oneuptime     # the release, the same on both clusters
@@ -250,9 +250,9 @@ NAMESPACE=oneuptime      # and its namespace
 ```
 
 :::steps
-### Copy the values and keys
+### 값과 키 복사하기
 
-On the old cluster, save the release's values, and print the keys and passwords the chart made:
+기존 클러스터에서 릴리스의 값을 저장하고, 차트가 만든 키와 비밀번호를 출력하세요:
 
 ```bash
 helm get values $RELEASE -n $NAMESPACE -o yaml > values.yaml
@@ -262,9 +262,9 @@ for name in secrets postgresql clickhouse valkey; do
 done
 ```
 
-Set each key it prints in `values.yaml`, under its name in the chart:
+출력된 각 키를 차트에서의 이름으로 `values.yaml`에 설정하세요:
 
-| Printed as | Set it as |
+| 출력되는 이름 | 설정할 이름 |
 | --- | --- |
 | `oneuptime-secret` | `oneuptimeSecret` |
 | `encryption-secret` | `encryptionSecret` |
@@ -275,11 +275,11 @@ Set each key it prints in `values.yaml`, under its name in the chart:
 | `admin-password` | `clickhouse.auth.password` |
 | `valkey-password` | `valkey.auth.password` |
 
-Keys you keep in Secrets of your own, named by `existingSecret` or `externalSecrets` values, stay there: create those Secrets on the new cluster too. `values.yaml` now holds your keys: keep it as safe as they are.
+`existingSecret` 또는 `externalSecrets` 값으로 지정한 직접 만든 Secret에 보관하는 키는 그곳에 그대로 둡니다. 새 클러스터에도 그 Secret을 만드세요. 이제 `values.yaml`에 키가 들어 있으므로, 키만큼 안전하게 보관하세요.
 
-### Install the same version on the new cluster
+### 새 클러스터에 같은 버전 설치하기
 
-`helm list -n $NAMESPACE` on the old cluster shows the chart the release runs, such as `oneuptime-18.4.0`. Install that version on the new cluster, with OneUptime's own pods off for now:
+기존 클러스터에서 `helm list -n $NAMESPACE`를 실행하면 릴리스가 실행하는 차트가 `oneuptime-18.4.0`처럼 나옵니다. 새 클러스터에 그 버전을 OneUptime 자체 파드는 일단 끈 채로 설치하세요:
 
 ```bash
 VERSION=18.4.0
@@ -288,16 +288,16 @@ helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --ver
   -f values.yaml --set deployment.disableDeployments=true
 ```
 
-### Stop the old cluster and back it up
+### 기존 클러스터를 멈추고 백업하기
 
-On the old cluster, stop OneUptime's pods, keeping its databases running:
+기존 클러스터에서 데이터베이스는 실행 상태로 둔 채 OneUptime의 파드를 멈추세요:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION \
   --reset-then-reuse-values --set deployment.disableDeployments=true
 ```
 
-Dump PostgreSQL in its pod, copy the dump out, and check that the copy is the same:
+파드 안에서 PostgreSQL을 덤프하고, 덤프를 밖으로 복사한 뒤 사본이 같은지 확인하세요:
 
 ```bash
 DUMP=oneuptime-move.dump
@@ -309,7 +309,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- sha256sum /var/lib/postgresql/d
 sha256sum ./$DUMP
 ```
 
-Then have ClickHouse back itself up, and copy that out:
+그런 다음 ClickHouse가 스스로 백업하게 하고, 그 백업을 밖으로 복사하세요:
 
 ```bash
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
@@ -318,42 +318,42 @@ echo "BACKUP DATABASE oneuptime TO File('move')" | kubectl exec -i -n $NAMESPACE
 kubectl cp --retries=5 -c clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move ./move-clickhouse
 ```
 
-The `BACKUP` prints its id and `BACKUP_CREATED`. To leave your telemetry behind, skip it.
+`BACKUP`은 ID와 `BACKUP_CREATED`를 출력합니다. 텔레메트리를 두고 오려면 이 단계를 건너뛰세요.
 
-### Restore on the new cluster
+### 새 클러스터에서 복원하기
 
-On the new cluster, restore PostgreSQL and ClickHouse with the commands of [Restore PostgreSQL on Kubernetes](#restore-postgresql-on-kubernetes) and [Restore ClickHouse on Kubernetes](#restore-clickhouse-on-kubernetes), with `DUMP=oneuptime-move.dump`.
+새 클러스터에서 `DUMP=oneuptime-move.dump`로 두고 [Kubernetes에서 PostgreSQL 복원하기](#kubernetes에서-postgresql-복원하기)와 [Kubernetes에서 ClickHouse 복원하기](#kubernetes에서-clickhouse-복원하기)의 명령으로 PostgreSQL과 ClickHouse를 복원하세요.
 
-### Start OneUptime on the new cluster
+### 새 클러스터에서 OneUptime 시작하기
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f values.yaml
 ```
 
-Check it as in [Start OneUptime on Kubernetes](#start-oneuptime-on-kubernetes).
+[Kubernetes에서 OneUptime 시작하기](#kubernetes에서-oneuptime-시작하기)에서처럼 확인하세요.
 
-### Point DNS at the new cluster
+### DNS가 새 클러스터를 가리키게 하기
 
-Point `HOST`'s DNS record at the new cluster's ingress. The probes have their old keys, so they are the old cluster's, monitors and all. Keep the old release stopped, with its volumes, until the new cluster has run as you expect for a few days.
+`HOST`의 DNS 레코드가 새 클러스터의 인그레스를 가리키게 하세요. 프로브는 기존 키를 그대로 가지므로, 모니터까지 모두 기존 클러스터의 것 그대로입니다. 새 클러스터가 며칠 동안 예상대로 실행될 때까지 기존 릴리스는 볼륨과 함께 멈춘 채로 두세요.
 :::
 
-## Onto a managed PostgreSQL
+## 관리형 PostgreSQL로 옮기기
 
-Move OneUptime's PostgreSQL to one your cloud provider runs, such as Amazon RDS, Google Cloud SQL or Azure Database for PostgreSQL. OneUptime, ClickHouse and the keys stay where they are.
+OneUptime의 PostgreSQL을 Amazon RDS, Google Cloud SQL, Azure Database for PostgreSQL처럼 클라우드 제공업체가 운영하는 PostgreSQL로 옮기세요. OneUptime, ClickHouse, 키는 그대로 둡니다.
 
 :::steps
-### Create the database
+### 데이터베이스 만들기
 
-Create a user for OneUptime on the managed PostgreSQL, and a database it owns. The user may also create databases: `npm run restore` restores into a new database, then renames it.
+관리형 PostgreSQL에 OneUptime용 사용자와 그 사용자가 소유한 데이터베이스를 만드세요. 이 사용자는 데이터베이스도 만들 수 있어야 합니다. `npm run restore`는 새 데이터베이스에 복원한 다음 이름을 바꾸기 때문입니다.
 
 ```sql
 CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-On Docker Compose, use PostgreSQL 15: `npm run backup` dumps with PostgreSQL 15's `pg_dump`, which cannot dump a newer server.
+Docker Compose에서는 PostgreSQL 15를 쓰세요. `npm run backup`은 PostgreSQL 15의 `pg_dump`로 덤프하는데, 이것은 더 새로운 서버를 덤프할 수 없습니다.
 
-### Stop OneUptime and back up PostgreSQL
+### OneUptime을 멈추고 PostgreSQL 백업하기
 
 :::tabs
 @tab Docker Compose
@@ -363,14 +363,14 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
 npm run backup
 ```
 @tab Kubernetes
-Stop OneUptime's pods and dump PostgreSQL in its pod, as [Stop the old cluster and back it up](#stop-the-old-cluster-and-back-it-up) does, without copying the dump out. `VERSION` is the chart version the release runs, which `helm list -n $NAMESPACE` shows.
+[기존 클러스터를 멈추고 백업하기](#기존-클러스터를-멈추고-백업하기)에서처럼 OneUptime의 파드를 멈추고 파드 안에서 PostgreSQL을 덤프하되, 덤프를 밖으로 복사하지는 마세요. `VERSION`은 릴리스가 실행하는 차트 버전으로, `helm list -n $NAMESPACE`에 나옵니다.
 :::
 
-### Point OneUptime at the managed PostgreSQL
+### OneUptime이 관리형 PostgreSQL을 가리키게 하기
 
 :::tabs
 @tab Docker Compose
-Set these in `config.env`, with your database's address. The `DATABASE_BACKUP_*` settings keep the nightly backup on it, and the `DATABASE_RESTORE_*` settings are where the next step restores to:
+데이터베이스의 주소로 `config.env`에 다음을 설정하세요. `DATABASE_BACKUP_*` 설정은 야간 백업이 계속 이 데이터베이스를 백업하게 하고, `DATABASE_RESTORE_*` 설정은 다음 단계가 복원할 곳입니다:
 
 ```ini title="config.env"
 DATABASE_HOST=oneuptime.abc123.eu-west-1.rds.amazonaws.com
@@ -388,9 +388,9 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-When your provider asks for TLS settings, set `DATABASE_SSL_CA`, `DATABASE_SSL_CERT` and `DATABASE_SSL_KEY`: fill only what it needs.
+제공업체가 TLS 설정을 요구하면 `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY`를 설정하세요. 필요한 것만 채우면 됩니다.
 @tab Kubernetes
-Turn the chart's PostgreSQL off, and name yours, in the `values.yaml` the release runs with:
+릴리스가 사용하는 `values.yaml`에서 차트의 PostgreSQL을 끄고 관리형 PostgreSQL을 지정하세요:
 
 ```yaml title="values.yaml"
 postgresql:
@@ -403,10 +403,10 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-When your provider asks for TLS, set `externalPostgres.ssl.enabled: true`, with its certificate authority in `externalPostgres.ssl.ca`.
+제공업체가 TLS를 요구하면 `externalPostgres.ssl.enabled: true`를 설정하고, 인증 기관을 `externalPostgres.ssl.ca`에 넣으세요.
 :::
 
-### Restore into the managed PostgreSQL
+### 관리형 PostgreSQL로 복원하기
 
 :::tabs
 @tab Docker Compose
@@ -414,9 +414,9 @@ When your provider asks for TLS, set `externalPostgres.ssl.enabled: true`, with 
 npm run restore -- --no-safety-backup
 npm start
 ```
-The restore takes the newest backup, the one you just made, into a new database on the managed PostgreSQL, and puts it in place of the empty one. `npm start` then starts OneUptime on it.
+복원은 가장 최근의 백업, 곧 방금 만든 백업을 관리형 PostgreSQL의 새 데이터베이스에 복원하고, 빈 데이터베이스 자리에 넣습니다. 그런 다음 `npm start`가 그 위에서 OneUptime을 시작합니다.
 @tab Kubernetes
-Restore the dump from the PostgreSQL pod into the managed PostgreSQL, which the pod has to reach:
+PostgreSQL 파드에서 관리형 PostgreSQL로 덤프를 복원하세요. 파드가 관리형 PostgreSQL에 닿을 수 있어야 합니다:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- env PGPASSWORD='<password>' \
@@ -425,23 +425,23 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- env PGPASSWORD='<password>' \
     --no-security-labels --exit-on-error /var/lib/postgresql/data/$DUMP
 ```
 
-Then start OneUptime with the new values:
+그런 다음 새 값으로 OneUptime을 시작하세요:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f values.yaml
 ```
 :::
 
-### Check OneUptime on the managed PostgreSQL
+### 관리형 PostgreSQL에서 OneUptime 확인하기
 
-Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboard. The bundled PostgreSQL's data stays where it was: on Docker Compose in the `postgres` volume, which the `postgres` container keeps running on, and on Kubernetes in the `PersistentVolumeClaim` of `$RELEASE-postgresql`. Delete it once OneUptime has run on the managed one as you expect for a few days.
+로그인해 모니터를 찾고, Admin Dashboard에서 **OneUptime 상태**를 여세요. 번들 PostgreSQL의 데이터는 그대로 남습니다. Docker Compose에서는 `postgres` 컨테이너가 계속 실행되는 `postgres` 볼륨에, Kubernetes에서는 `$RELEASE-postgresql`의 `PersistentVolumeClaim`에 있습니다. OneUptime이 관리형 PostgreSQL에서 며칠 동안 예상대로 실행되면 지우세요.
 :::
 
-## Settings and chart values
+## 설정과 차트 값
 
-`npm run export-helm-values` gives the chart a value for every `config.env` setting that has one, and names the others. The ones a move needs most:
+`npm run export-helm-values`는 차트에 대응하는 값이 있는 모든 `config.env` 설정에 차트 값을 주고, 나머지는 이름을 알려 줍니다. 이전에 가장 필요한 것들은 다음과 같습니다:
 
-| `config.env` | The chart's value |
+| `config.env` | 차트의 값 |
 | --- | --- |
 | `HOST`, `HTTP_PROTOCOL` | `host`, `httpProtocol` |
 | `ENCRYPTION_SECRET` | `encryptionSecret` |
@@ -456,42 +456,42 @@ Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboar
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
 | `VALKEY_PASSWORD` | `valkey.auth.password`, or `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
-| `APP_TAG` of the Enterprise Edition, or `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
+| 엔터프라이즈 에디션의 `APP_TAG` 또는 `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
 | `PROVISION_SSL`, `LETS_ENCRYPT_NOTIFICATION_EMAIL`, `LETS_ENCRYPT_ACCOUNT_KEY` | `ssl.provision`, `letsEncrypt.email`, `letsEncrypt.accountKey` |
 | `GLOBAL_EMAIL_*` | `email.*` |
 | `GLOBAL_TWILIO_*` | `twilio.*` |
-| A setting OneUptime reads that the chart has no value for, such as `HSTS_MAX_AGE_SECONDS` | `extraEnv` |
+| `HSTS_MAX_AGE_SECONDS`처럼 OneUptime이 읽지만 차트에 값이 없는 설정 | `extraEnv` |
 
-With `DATABASE_HOST`, `CLICKHOUSE_HOST` or `VALKEY_HOST` naming a server of your own, the chart's own one is turned off: `postgresql.enabled`, `clickhouse.enabled` or `valkey.enabled` is `false`. The chart's version picks the images, so `APP_TAG`'s version is the `--version` you install.
+`DATABASE_HOST`, `CLICKHOUSE_HOST` 또는 `VALKEY_HOST`가 직접 운영하는 서버를 가리키면 차트 자체의 것은 꺼집니다. 곧 `postgresql.enabled`, `clickhouse.enabled` 또는 `valkey.enabled`가 `false`가 됩니다. 이미지는 차트의 버전이 정하므로, `APP_TAG`의 버전은 설치할 때의 `--version`이 됩니다.
 
-## Troubleshooting
+## 문제 해결
 
-:::details RESTORE says a table already contains some data
-OneUptime started on the new ClickHouse before the restore, and wrote to it. Stop OneUptime again, keeping the databases running, then delete the new installation's ClickHouse database, which holds nothing of yours yet, and restore again. On Docker Compose:
+:::details RESTORE가 테이블에 이미 데이터가 있다고 함
+복원 전에 OneUptime이 새 ClickHouse에서 시작되어 그곳에 데이터를 썼습니다. 데이터베이스는 실행 상태로 둔 채 OneUptime을 다시 멈추고, 아직 아무 데이터도 없는 새 설치의 ClickHouse 데이터베이스를 지운 뒤 다시 복원하세요. Docker Compose에서는:
 
 ```bash
 echo "DROP DATABASE oneuptime ON CLUSTER 'oneuptime' SYNC" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-On Kubernetes, send the same line to `clickhouse-client` in the ClickHouse pod, as the restore does.
+Kubernetes에서는 복원할 때처럼 같은 줄을 ClickHouse 파드의 `clickhouse-client`로 보내세요.
 :::
 
-:::details RESTORE says Permission denied
-The copy of the backup belongs to the user who copied it, and ClickHouse cannot read it. Run the `chown` line of the restore again, then the restore.
+:::details RESTORE가 Permission denied라고 함
+백업 사본의 소유자가 그것을 복사한 사용자여서 ClickHouse가 읽을 수 없습니다. 복원 명령의 `chown` 줄을 다시 실행한 다음 복원을 실행하세요.
 :::
 
-:::details The backup says the File backup already exists
-An earlier try left its backup in ClickHouse's volume. Delete it, then back up again. On Docker Compose:
+:::details 백업이 File 백업이 이미 있다고 함
+이전 시도가 ClickHouse의 볼륨에 백업을 남겼습니다. 그것을 지운 다음 다시 백업하세요. Docker Compose에서는:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse rm -rf /var/lib/clickhouse/backups/move
 ```
 
-On Kubernetes, run `rm -rf /var/lib/clickhouse/backups/move` in the ClickHouse pod.
+Kubernetes에서는 ClickHouse 파드에서 `rm -rf /var/lib/clickhouse/backups/move`를 실행하세요.
 :::
 
-:::details pg_restore stops because something already exists
-OneUptime started on the chart's database before the restore, and created its tables. On the new installation, where the database holds nothing of yours yet, delete it, create it again, and restore again:
+:::details 무언가가 이미 있어서 pg_restore가 멈춤
+복원 전에 OneUptime이 차트의 데이터베이스에서 시작되어 테이블을 만들었습니다. 데이터베이스에 아직 아무 데이터도 없는 새 설치에서 데이터베이스를 지우고, 다시 만든 뒤, 다시 복원하세요:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- \
@@ -499,14 +499,14 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 ```
 :::
 
-:::details OneUptime does not start: ENCRYPTION_SECRET is not the key
-The new installation has another `ENCRYPTION_SECRET` than the one your data was encrypted with. Set the old one, as [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database) says, and start OneUptime again.
+:::details OneUptime이 시작되지 않음: ENCRYPTION_SECRET이 맞는 키가 아님
+새 설치의 `ENCRYPTION_SECRET`이 데이터를 암호화한 키와 다릅니다. [ENCRYPTION_SECRET이 데이터베이스와 맞지 않을 때](/docs/self-hosted/secrets#encryption_secret이-데이터베이스와-맞지-않을-때)에 나온 대로 기존 키를 설정하고 OneUptime을 다시 시작하세요.
 :::
 
-## Next steps
+## 다음 단계
 
 :::cards
-- [Backups](/docs/installation/backups): The Enterprise Edition's scheduled backups, which move an installation too.
-- [Kubernetes and Helm](/docs/installation/kubernetes): Run OneUptime on your own cluster.
-- [Secrets](/docs/self-hosted/secrets): Every key an installation has, and what changing it breaks.
+- [백업](/docs/installation/backups): 설치를 옮기는 데에도 쓰이는 엔터프라이즈 에디션의 예약 백업.
+- [Kubernetes 및 Helm](/docs/installation/kubernetes): 직접 운영하는 클러스터에서 OneUptime을 실행합니다.
+- [시크릿](/docs/self-hosted/secrets): 설치가 가진 모든 키와, 키를 바꾸면 무엇이 깨지는지.
 :::

@@ -269,13 +269,17 @@ describe("every project's telemetry refused", () => {
       "Queue Valkey is using 87% of its memory limit (3.5 GB of 4 GB), and OneUptime refuses telemetry from 85%, so every project's telemetry is being refused. When memory fills, writes fail and jobs stop.",
     );
 
-    // The cache Valkey holds no telemetry: from 80% it is worth a look, as before.
+    /*
+     * The cache Valkey holds no telemetry: in its own words, though from
+     * 85% it is something to fix too, by OneUptime Health's one rule
+     * (HealthThresholds, #12768).
+     */
     const cacheMemory: InstallationHealthFinding = find(
       findings,
       InstallationHealthFindingId.ValkeyMemory,
     );
 
-    expect(cacheMemory.level).toBe(InstallationHealthLevel.Warn);
+    expect(cacheMemory.level).toBe(InstallationHealthLevel.Fix);
     expect(cacheMemory.words).toBe(
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory].words,
     );

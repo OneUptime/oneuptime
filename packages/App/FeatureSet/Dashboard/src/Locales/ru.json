@@ -69274,5 +69274,9 @@
   "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.": "последние вызовы, отправленные вам на {{methods}}, не доставлены. Вызовы по-прежнему доходят до вас через {{others}}.",
   "Instance VAPID Key": "Ключ VAPID экземпляра",
   "Instance VAPID Keys": "Ключи VAPID экземпляра",
-  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Внутреннее: пара ключей, с которой эта установка отправляет push-уведомления в браузеры, когда VAPID_PUBLIC_KEY и VAPID_PRIVATE_KEY не заданы."
+  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Внутреннее: пара ключей, с которой эта установка отправляет push-уведомления в браузеры, когда VAPID_PUBLIC_KEY и VAPID_PRIVATE_KEY не заданы.",
+  "Message Template": "Message Template",
+  "Message Values": "Message Values",
+  "Host Checks": "Host Checks",
+  "Lost Queues": "Lost Queues"
 }

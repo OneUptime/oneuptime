@@ -342,6 +342,65 @@ describe("TelemetryIngestLoss", () => {
     ]);
   });
 
+  /*
+   * #12773: a queue that lost what it held names the queues that held jobs
+   * then. Each process that saw it names the same jobs, so a flush keeps
+   * the most each queue held, never their sum, and a write that fails keeps
+   * them for the next.
+   */
+  test("a queue loss carries the queues that held jobs to the ledger, the most each held", async () => {
+    const error: SpyInstance<typeof logger.error> = jest.spyOn(logger, "error");
+    error.mockClear();
+    writeLoss.mockRejectedValueOnce(new Error("Postgres unreachable"));
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(Date.now() - 60_000),
+      reason: TelemetryIngestLossReason.QueueLost,
+      lostQueues: { WorkerNotifications: 40, Workflow: 3 },
+    });
+    await TelemetryIngestLoss.flush();
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(Date.now() - 60_000),
+      reason: TelemetryIngestLossReason.QueueLost,
+      lostQueues: { WorkerNotifications: 42 },
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(Date.now() - 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    await TelemetryIngestLoss.flush();
+
+    expect(writtenCounts).toEqual([
+      {
+        lostBatches: 1,
+        reasons: {
+          [TelemetryIngestLossReason.QueueLost]: 2,
+          [TelemetryIngestLossReason.StorageRefused]: 1,
+        },
+        lostQueues: { WorkerNotifications: 42, Workflow: 3 },
+      },
+    ]);
+    expect(
+      error.mock.calls.some((call: Array<unknown>): boolean => {
+        return String(call[0]).includes(
+          "the jobs that waited in it, by queue: WorkerNotifications (42), Workflow (3)",
+        );
+      }),
+    ).toBe(true);
+  });
+
+  test("a loss that names no queue is written without them", async () => {
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(Date.now() - 60_000),
+      reason: TelemetryIngestLossReason.QueueLost,
+      lostQueues: {},
+    });
+    await TelemetryIngestLoss.flush();
+
+    expect(writtenCounts[0]).not.toHaveProperty("lostQueues");
+  });
+
   test("what a stretch lost is logged as an error, which Docker Compose's LOG_LEVEL=ERROR keeps", async () => {
     const error: SpyInstance<typeof logger.error> = jest.spyOn(logger, "error");
     const warn: SpyInstance<typeof logger.warn> = jest.spyOn(logger, "warn");

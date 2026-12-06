@@ -1,12 +1,13 @@
 # Air-Gapped Installation
 
-Install OneUptime on a Kubernetes cluster that has no route to the internet. You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
+Install OneUptime on a Kubernetes cluster that has no route to the internet, or on a server of its own with [Docker Compose](#docker-compose). You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
 
 :::cards
 - [Bring the release across](#bring-the-release-across): One script saves every image and the chart, and loads them into your registry.
 - [Install from your registry](#install-from-your-registry): The values that point the chart inward.
 - [License the Enterprise Edition offline](#license-the-enterprise-edition-offline): A signed token, verified inside the install.
 - [What still reaches out](#what-still-reaches-out): Every connection left, and what to use instead.
+- [Docker Compose](#docker-compose): Install and update a single server from a bundle, or from your own registry.
 :::
 
 ## Before you begin
@@ -203,7 +204,7 @@ With the values above, OneUptime makes no connection out of your network on its 
 ## Troubleshooting
 
 :::details push stops with "does not match SHA256SUMS"
-A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches.
+A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches. `load` and `npm run update` stop the same way, before they load an image or change a file.
 :::
 
 :::details Pods stay in ImagePullBackOff

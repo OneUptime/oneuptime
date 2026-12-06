@@ -87,19 +87,19 @@ Un amministratore principale può aggiungerne altri, per eseguire passaggi e cor
 
 Per disattivare quello incluso, imposta `GLOBAL_RUNNER_REPLICAS=0` nel `config.env` di Docker Compose, oppure `globalRunner.enabled` a `false` nel chart Helm. Senza alcun Runner globale, **Runbook → Agenti di runbook** elenca solo i tuoi Runner, e ogni passaggio JavaScript e ogni repository di codice ne sceglie uno.
 
-### When a global Runner stops heartbeating
+### Quando un Runner globale smette di inviare heartbeat
 
-A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+Un Runner globale non ha proprietari da avvisare, quindi OneUptime avvisa gli amministratori principali quando uno smette di inviare heartbeat:
 
-- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
-- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#essere-avvisati-quando-lemail-o-le-sonde-si-fermano).
-- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+- **Integrità di OneUptime**, nella Dashboard di amministrazione, nomina ogni Runner globale che non invia heartbeat da 5 minuti, e da quando. Finché nessun altro Runner globale invia heartbeat, è qualcosa da correggere, perché i passaggi dei runbook che usano i Runner globali attendono e poi falliscono. Scompare appena il Runner invia di nuovo un heartbeat.
+- Le **Notifiche di interruzione** dicono quando un Runner globale va offline, e ancora una volta quando non ne resta nessuno, come fanno quando l'email o le sonde globali si fermano. Vedi [Essere avvisati quando l'email o le sonde si fermano](/docs/emails/email-providers#essere-avvisati-quando-lemail-o-le-sonde-si-fermano).
+- La checklist su `/admin/setup` dice se un Runner globale invia heartbeat, finché ce n'è uno.
 
-A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+Un Runner globale che non ha mai inviato un heartbeat non viene segnalato offline, perché nessuno lo ha ancora avviato, e i minuti in cui OneUptime stesso era inattivo non vengono contati. Finché Runbook e Codice sono entrambi disattivati sul server, dei Runner globali non viene detto nulla.
 
-To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+Per riportarne uno online, avvia di nuovo il suo container sul suo host, e leggi nel suo log il motivo. Per quello dell'installazione, controlla il servizio `global-runner` in Docker Compose, o il deployment `globalRunner` nel chart Helm. Elimina nella pagina **Runner globali** un Runner globale che hai aggiunto e che non tornerà più.
 
-The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+La pagina **Runner globali** indica anche la release di ciascuno sotto il suo stato, e quando è più vecchia di quella del server: scarica di nuovo la sua immagine e riavvialo.
 
 ## Prima di iniziare
 
@@ -258,7 +258,7 @@ L'unica cosa che questo non può dirti è fin dove è arrivato uno script prima 
 
 Se il Runner scelto è offline quando il passaggio viene eseguito, il lavoro attende come `Pending` finché non scade il claim timeout, e poi il passaggio fallisce con "No runbook agent picked up this step before the wait window expired." La pagina **Agenti di runbook** è il posto dove verificare la copertura prima di eseguire un runbook in una situazione reale. Un passaggio su un Runner globale fallisce invece con "No global Runner picked up this step before the wait window expired."
 
-So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+Perché tu lo sappia prima di un runbook, i proprietari di un Runner, indicati nella sua pagina, vengono avvisati una volta quando va offline, dopo 5 minuti senza heartbeat, e una volta quando torna. Un Runner senza proprietari avvisa i Proprietari del progetto. Ognuno sceglie come esserne avvisato con **Stato del Runner modificato**, in **Impostazioni utente → Impostazioni notifiche**: all'inizio è attivo via email.
 
 ### Limite di output
 

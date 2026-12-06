@@ -47,7 +47,7 @@ Two containers start as root, on purpose:
 ## Encrypt traffic in transit
 
 - Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead.
+- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
 - Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#ssl-प्रमाणपत्र).
 
 ## Hold up under a crowd
@@ -77,40 +77,40 @@ A status page draws its biggest crowd while something is down, when the app is b
 
 ## Keep secrets in your secret store
 
-Give the chart the passwords and keys it needs as Kubernetes secrets you create, through the chart's `existingSecret` values and `externalSecrets`, rather than in `values.yaml`. [Secrets](/docs/self-hosted/secrets) lists each of them, what changing it breaks, and how to rotate it. Rotate `encryptionSecret` only with the rotation Job it describes: a new value alone makes every stored credential unreadable. Keep a copy of `ENCRYPTION_SECRET` with your backups: a backup restored without it reads every credential it holds as empty.
+चार्ट को जो पासवर्ड और कुंजियाँ चाहिए, वे `values.yaml` में देने के बजाय, अपने बनाए Kubernetes सीक्रेट के रूप में, चार्ट की `existingSecret` वैल्यू और `externalSecrets` के ज़रिए दें। [सीक्रेट](/docs/self-hosted/secrets) उनमें से हर एक को सूचीबद्ध करता है, बताता है कि उसे बदलने से क्या टूटता है, और उसे कैसे रोटेट करें। `encryptionSecret` को केवल उस रोटेशन Job से रोटेट करें जिसका वह वर्णन करता है: अकेला नया मान हर सहेजे गए क्रेडेंशियल को अपठनीय बना देता है। `ENCRYPTION_SECRET` की एक कॉपी अपने बैकअप के साथ रखें: उसके बिना रीस्टोर किया गया बैकअप अपने हर क्रेडेंशियल को खाली पढ़ता है।
 
-### Read secrets from files
+### फ़ाइलों से सीक्रेट पढ़ें
 
-Each of these settings can come from a file instead. Set `NAME_FILE` to the file's path, such as `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, and OneUptime reads `NAME` from the file, without the spaces and line breaks around it:
+इनमें से हर सेटिंग इसके बजाय किसी फ़ाइल से भी आ सकती है। `NAME_FILE` को फ़ाइल के पाथ पर सेट करें, जैसे `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, और OneUptime `NAME` को फ़ाइल से पढ़ता है, उसके आसपास की स्पेस और लाइन ब्रेक के बिना:
 
-- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` and `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` and `VALKEY_QUEUE_SENTINEL_PASSWORD`
-- The server's email secrets: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` and `GLOBAL_EMAIL_RESEND_API_KEY`
-- `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` and `LETS_ENCRYPT_ACCOUNT_KEY`
-- `DATABASE_PASSWORD`, as before
+- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` और `REGISTER_PROBE_KEY`
+- `CLICKHOUSE_PASSWORD`, और Valkey के पासवर्ड: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` और `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- सर्वर के ईमेल सीक्रेट: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` और `GLOBAL_EMAIL_RESEND_API_KEY`
+- `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` और `LETS_ENCRYPT_ACCOUNT_KEY`
+- `DATABASE_PASSWORD`, पहले की तरह
 
-When both `NAME` and `NAME_FILE` are set, the file wins. As it starts, OneUptime's log names each setting it read from a file, and says when `NAME` held another value. It never logs what a file holds. A file it cannot read, or an empty one, stops it, and the log names the setting and the file.
+जब `NAME` और `NAME_FILE` दोनों सेट हों, तो फ़ाइल का मान लागू होता है। शुरू होते समय OneUptime का लॉग हर उस सेटिंग का नाम बताता है जो उसने किसी फ़ाइल से पढ़ी, और जब `NAME` में कोई दूसरा मान था, तो यह भी बताता है। फ़ाइल में क्या है, यह वह कभी लॉग नहीं करता। जिस फ़ाइल को वह पढ़ नहीं पाता, या जो खाली है, वह उसे रोक देती है, और लॉग सेटिंग और फ़ाइल का नाम बताता है।
 
 ### Docker Compose
 
-`config.env` holds every password and key of a Docker Compose install, so only its owner should read it:
+`config.env` में Docker Compose इंस्टॉलेशन का हर पासवर्ड और कुंजी होती है, इसलिए उसे केवल उसका मालिक पढ़ सके:
 
-- `npm start` and the installer create `config.env` readable and writable by its owner alone (mode `600`). So does `npm start` with a `config.env` you copied from `config.example.env` yourself, before it writes the secrets into it.
-- `npm start` and `npm run doctor` warn about an older `config.env` that other users of the server can read or change. Make it private with `npm run doctor -- --fix`, or with:
+- `npm start` और इंस्टॉलर `config.env` को ऐसा बनाते हैं कि केवल उसका मालिक उसे पढ़ और लिख सके (मोड `600`)। आपके द्वारा `config.example.env` से खुद कॉपी किए गए `config.env` के साथ भी `npm start` यही करता है, उसमें सीक्रेट लिखने से पहले।
+- `npm start` और `npm run doctor` ऐसे पुराने `config.env` के बारे में चेतावनी देते हैं जिसे सर्वर के दूसरे उपयोगकर्ता पढ़ या बदल सकते हैं। उसे `npm run doctor -- --fix` से निजी बनाएँ, या इससे:
 
 ```bash
 chmod 600 config.env
 ```
 
-- Run `npm start`, `npm run update`, `npm run doctor` and `npm run backup` as the user who owns `config.env`, or as root. Another user cannot read a private `config.env`: `npm start` and `npm run doctor` stop, and say whose it is and what to run. To hand the install to another user, give them the file with `sudo chown <user> config.env`.
-- No container reads `config.env`: `npm start` hands its settings to Docker Compose. A private `config.env` changes nothing for OneUptime itself.
+- `npm start`, `npm run update`, `npm run doctor` और `npm run backup` उस उपयोगकर्ता के रूप में चलाएँ जो `config.env` का मालिक है, या root के रूप में। कोई दूसरा उपयोगकर्ता निजी `config.env` नहीं पढ़ सकता: `npm start` और `npm run doctor` रुक जाते हैं, और बताते हैं कि वह किसका है और क्या चलाना है। इंस्टॉलेशन किसी दूसरे उपयोगकर्ता को सौंपने के लिए, उसे `sudo chown <user> config.env` से फ़ाइल दें।
+- कोई कंटेनर `config.env` नहीं पढ़ता: `npm start` उसकी सेटिंग्स Docker Compose को सौंपता है। निजी `config.env` से खुद OneUptime के लिए कुछ नहीं बदलता।
 
-To keep a secret out of `config.env` altogether, give it to the app as a Docker secret. For `ENCRYPTION_SECRET`:
+किसी सीक्रेट को `config.env` से पूरी तरह बाहर रखने के लिए, उसे ऐप को Docker सीक्रेट के रूप में दें। `ENCRYPTION_SECRET` के लिए:
 
 :::steps
-### Put the key in a file
+### कुंजी एक फ़ाइल में रखें
 
-Write the key OneUptime runs with into a file that only the app can read. The app runs as UID 1000. Keep the same key: a new one cannot read what OneUptime has encrypted.
+OneUptime जिस कुंजी के साथ चलता है, उसे ऐसी फ़ाइल में लिखें जिसे केवल ऐप पढ़ सके। ऐप UID 1000 के रूप में चलता है। वही कुंजी रखें: नई कुंजी वह नहीं पढ़ सकती जो OneUptime ने एन्क्रिप्ट किया है।
 
 ```bash
 sudo install -d -m 700 /etc/oneuptime
@@ -119,9 +119,9 @@ sudo chown 1000 /etc/oneuptime/encryption_secret
 sudo chmod 400 /etc/oneuptime/encryption_secret
 ```
 
-### Give the file to the app
+### फ़ाइल ऐप को दें
 
-Create `docker-compose.override.yml` next to `docker-compose.yml`, or add this to yours:
+`docker-compose.yml` के बगल में `docker-compose.override.yml` बनाएँ, या इसे अपनी फ़ाइल में जोड़ें:
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -138,41 +138,41 @@ secrets:
     file: /etc/oneuptime/encryption_secret
 ```
 
-The ingress reads the key only when it cannot ask the app for its certificates.
+इनग्रेस कुंजी केवल तब पढ़ता है जब वह अपने प्रमाणपत्र ऐप से नहीं माँग पाता।
 
-### Point OneUptime at the file
+### OneUptime को फ़ाइल बताएँ
 
-In `config.env`, empty `ENCRYPTION_SECRET` and name the file:
+`config.env` में, `ENCRYPTION_SECRET` खाली करें और फ़ाइल का नाम दें:
 
 ```ini title="config.env"
 ENCRYPTION_SECRET=
 ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret
 ```
 
-### Start OneUptime again
+### OneUptime फिर से शुरू करें
 
 ```bash
 npm start
 ```
 
-The app says where it read the key:
+ऐप बताता है कि उसने कुंजी कहाँ से पढ़ी:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRET_FILE
 ```
 
-It prints `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.`
+यह `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.` प्रिंट करता है।
 :::
 
-Keep a copy of the key with your backups: `npm run backup` saves the database, and a restored database needs the same `ENCRYPTION_SECRET`.
+कुंजी की एक कॉपी अपने बैकअप के साथ रखें: `npm run backup` डेटाबेस सहेजता है, और रीस्टोर किए गए डेटाबेस को वही `ENCRYPTION_SECRET` चाहिए।
 
-`VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` and the `GLOBAL_EMAIL_` secrets move the same way, without the ingress: only the app reads them. Keep `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` and `VALKEY_PASSWORD` in `config.env`: the ingress, the probes, and the ClickHouse and Valkey that Docker Compose runs read them from there too.
+`VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` और `GLOBAL_EMAIL_` सीक्रेट भी इसी तरह ले जाए जाते हैं, इनग्रेस के बिना: उन्हें केवल ऐप पढ़ता है। `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` और `VALKEY_PASSWORD` को `config.env` में ही रखें: इनग्रेस, प्रोब, और Docker Compose द्वारा चलाए जाने वाले ClickHouse और Valkey भी उन्हें वहीं से पढ़ते हैं।
 
 ### Kubernetes
 
-The chart gives each pod its secrets from Kubernetes Secrets. To read them from your secret store instead, mount them as files with the [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) and its provider for your store: HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or Google Secret Manager. Then point `NAME_FILE` at each file.
+चार्ट हर पॉड को उसके सीक्रेट Kubernetes Secrets से देता है। इसके बजाय उन्हें अपने सीक्रेट स्टोर से पढ़ने के लिए, उन्हें [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) और आपके स्टोर के लिए उसके प्रोवाइडर के साथ फ़ाइलों के रूप में माउंट करें: HashiCorp Vault, AWS Secrets Manager, Azure Key Vault या Google Secret Manager। फिर हर `NAME_FILE` को उसकी फ़ाइल पर सेट करें।
 
-Create a `SecretProviderClass` named `oneuptime-secrets` in the release's namespace that puts the key in a file named `encryption-secret`. Then add to `values.yaml`:
+रिलीज़ के नेमस्पेस में `oneuptime-secrets` नाम की एक `SecretProviderClass` बनाएँ जो कुंजी को `encryption-secret` नाम की फ़ाइल में रखे। फिर `values.yaml` में जोड़ें:
 
 ```yaml title="values.yaml"
 extraVolumes:
@@ -191,15 +191,15 @@ extraEnv:
     value: /mnt/secrets/encryption-secret
 ```
 
-The top-level `extraVolumes`, `extraVolumeMounts` and `extraEnv` reach every service that reads these secrets, so each one reads the same key. The chart still sets `ENCRYPTION_SECRET` from its Secret: the file wins, and each pod's log names the file as it starts.
+टॉप-लेवल `extraVolumes`, `extraVolumeMounts` और `extraEnv` हर उस सेवा तक पहुँचते हैं जो ये सीक्रेट पढ़ती है, इसलिए हर सेवा वही कुंजी पढ़ती है। चार्ट अब भी अपने Secret से `ENCRYPTION_SECRET` सेट करता है: फ़ाइल का मान लागू होता है, और हर पॉड का लॉग शुरू होते समय फ़ाइल का नाम बताता है।
 
-Put the key the install runs with in your store. A new key cannot read what OneUptime has encrypted. This prints the key the chart made:
+इंस्टॉलेशन जिस कुंजी के साथ चलता है, वही अपने स्टोर में रखें। नई कुंजी वह नहीं पढ़ सकती जो OneUptime ने एन्क्रिप्ट किया है। यह चार्ट की बनाई कुंजी प्रिंट करता है:
 
 ```bash
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
-With HashiCorp Vault, use its CSI provider. The Vault Agent Injector needs annotations on each pod, which the chart does not let you add. The passwords of the databases the chart runs stay in the chart's Secrets: the databases read them from there.
+HashiCorp Vault के साथ, उसका CSI प्रोवाइडर इस्तेमाल करें। Vault Agent Injector को हर पॉड पर एनोटेशन चाहिए, जिन्हें चार्ट आपको जोड़ने नहीं देता। चार्ट जिन डेटाबेस को चलाता है, उनके पासवर्ड चार्ट के Secrets में ही रहते हैं: डेटाबेस उन्हें वहीं से पढ़ते हैं।
 
 ## Protect data at rest
 
@@ -286,6 +286,7 @@ Where FIPS 140-validated cryptography is required:
 | Session limits | Session Length |
 | Tamper-proof audit trail, kept centrally | Audit Logs and Audit Log Export |
 | Software from a known source | Image and chart signatures, SBOMs, vulnerability reports |
+| पढ़ी जा सकने वाली फ़ाइलों से बाहर रखे गए सीक्रेट | केवल मालिक द्वारा पढ़ा जा सकने वाला `config.env`; Docker सीक्रेट या CSI सीक्रेट वॉल्यूम के साथ `NAME_FILE` सेटिंग्स |
 | FIPS 140-validated cryptography | Your load balancer, ingress and storage, as above |
 
 ## Next steps

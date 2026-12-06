@@ -36,6 +36,16 @@ import {
   readQueueJobsRunByValue,
 } from "./QueueWait";
 import {
+  POSTGRES_CONNECTIONS_FIX_PERCENT,
+  POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT,
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+  QUEUE_WAIT_FIX_AFTER_MS,
+  VALKEY_MEMORY_FIX_PERCENT,
+  VALKEY_MEMORY_HEALTHY_BELOW_PERCENT,
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+  isValkeyMemoryAtFixLine,
+} from "../InstanceHealth/HealthThresholds";
+import {
   POSTGRES_DISK_FIX_PERCENT,
   POSTGRES_DISK_WARN_PERCENT,
   POSTGRES_VOLUME_SETTINGS,
@@ -169,9 +179,13 @@ export enum InstanceCapacityValkey {
  * Valkey memory: near the limit at 70% of maxmemory, healthy again below
  * 60%. Ingest refuses bulk telemetry at 85% (TelemetryIngestShedding's
  * DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT), so 70% leaves room to act.
+ * OneUptime Health's one rule (HealthThresholds, #12768): its card and its
+ * alerts read the same lines.
  */
-export const VALKEY_MEMORY_NEAR_LIMIT_PERCENT: number = 70;
-export const VALKEY_MEMORY_HEALTHY_BELOW_PERCENT: number = 60;
+export {
+  VALKEY_MEMORY_HEALTHY_BELOW_PERCENT,
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+};
 
 /*
  * The Helm chart derives Valkey's maxmemory from its memory limit
@@ -215,10 +229,12 @@ export const INSTANCE_CAPACITY_QUEUES: ReadonlyArray<string> = [
 /*
  * PostgreSQL connections: near the limit at 80% of what OneUptime's role
  * can open (max_connections less the reserved slots), healthy again below
- * 70%.
+ * 70%. OneUptime Health's one rule (HealthThresholds, #12768).
  */
-export const POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT: number = 80;
-export const POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT: number = 70;
+export {
+  POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT,
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+};
 
 /*
  * PostgreSQL's disk (#12766): near the limit at 80% of its volume, where
@@ -257,10 +273,16 @@ export const PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS: number = 10;
 export const PROBE_BACKLOG_HEALTHY_BELOW_PERCENT: number = 2;
 
 /*
- * Critical, in the email's badge: Valkey already refusing telemetry, and
- * PostgreSQL at the share the server alerts call a fix.
+ * Critical, in the email's badge, where OneUptime Health calls each
+ * something to fix (HealthThresholds, #12768): Valkey from 85% of its
+ * maxmemory, where ingest refuses telemetry - or from that line, when it
+ * is set lower; PostgreSQL at the share the server alerts call a fix; a
+ * queue whose oldest job has waited an hour.
  */
-export const POSTGRES_CONNECTIONS_CRITICAL_PERCENT: number = 90;
+export const POSTGRES_CONNECTIONS_CRITICAL_PERCENT: number =
+  POSTGRES_CONNECTIONS_FIX_PERCENT;
+export const VALKEY_MEMORY_CRITICAL_PERCENT: number = VALKEY_MEMORY_FIX_PERCENT;
+export const QUEUE_BACKLOG_CRITICAL_MS: number = QUEUE_WAIT_FIX_AFTER_MS;
 
 // What one Valkey said of its memory.
 export interface InstanceCapacityValkeyReading {
@@ -631,6 +653,9 @@ export const INSTANCE_CAPACITY_LIMITS: {
   nearLimit: string;
   probeNearLimit: string;
   valkeyRefuses: string;
+  valkeyCritical: string;
+  queueCritical: string;
+  postgresConnectionsCritical: string;
   pgbouncerNearLimit: string;
   pgbouncerCritical: string;
   postgresDiskCritical: string;
@@ -645,6 +670,20 @@ export const INSTANCE_CAPACITY_LIMITS: {
   ),
   valkeyRefuses: translationKey(
     "Bulk telemetry is refused from {{refusePercent}}.",
+  ),
+  /*
+   * Where OneUptime Health calls each something to fix (#12768): the email
+   * turns critical, and Valkey's memory and PostgreSQL's connections are a
+   * Master Admin Alert there too (ServerAlerts).
+   */
+  valkeyCritical: translationKey(
+    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+  ),
+  queueCritical: translationKey(
+    "Critical once its oldest job has waited {{critical}}: master admins are emailed again.",
+  ),
+  postgresConnectionsCritical: translationKey(
+    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
   ),
   // Behind PgBouncer (#12913): how long a client waits in its pool.
   pgbouncerNearLimit: translationKey(
@@ -1365,7 +1404,9 @@ export default class InstanceCapacityUtil {
   /*
    * Background jobs: near the limit while a queue's oldest job has waited
    * past that queue's own limit (QueueWait, #12931), naming the queue
-   * furthest past it; otherwise the queue whose oldest job has waited
+   * furthest past it - one whose oldest job has waited
+   * QUEUE_BACKLOG_CRITICAL_MS first, so the email is critical whenever a
+   * queue is (#12768); otherwise the queue whose oldest job has waited
    * longest. One that could not be read leaves the check Unknown unless
    * another is behind. While a telemetry writer turns inserts away, a
    * Telemetry queue that waits is theirs to fix, not the workers'.
@@ -1384,6 +1425,11 @@ export default class InstanceCapacityUtil {
     let oldest: InstanceCapacityQueueDetail | null = null;
     let furthestPastLimit: InstanceCapacityQueueDetail | null = null;
     let isAnyUnread: boolean = data.readings.length === 0;
+    const isCriticalWait: (detail: InstanceCapacityQueueDetail) => boolean = (
+      detail: InstanceCapacityQueueDetail,
+    ): boolean => {
+      return detail.oldestWaitingMs >= QUEUE_BACKLOG_CRITICAL_MS;
+    };
 
     for (const reading of data.readings) {
       if (
@@ -1410,8 +1456,10 @@ export default class InstanceCapacityUtil {
           wasNearLimit: data.wasNearLimit,
         }) &&
         (!furthestPastLimit ||
-          getQueueWaitShareOfLimit(detail) >
-            getQueueWaitShareOfLimit(furthestPastLimit))
+          (isCriticalWait(detail) !== isCriticalWait(furthestPastLimit)
+            ? isCriticalWait(detail)
+            : getQueueWaitShareOfLimit(detail) >
+              getQueueWaitShareOfLimit(furthestPastLimit)))
       ) {
         furthestPastLimit = detail;
       }
@@ -1974,10 +2022,12 @@ export default class InstanceCapacityUtil {
 
   /*
    * Whether a result near its limit is critical in its email's badge:
-   * Valkey already refusing bulk telemetry, PostgreSQL at
-   * POSTGRES_CONNECTIONS_CRITICAL_PERCENT (behind PgBouncer, a client
-   * waiting PGBOUNCER_WAIT_CRITICAL_MS), and ClickHouse's disk from
-   * CLICKHOUSE_DISK_CRITICAL_PERCENT (getCriticalPercent).
+   * Valkey from VALKEY_MEMORY_CRITICAL_PERCENT, or already refusing bulk
+   * telemetry, a queue whose oldest job waited QUEUE_BACKLOG_CRITICAL_MS
+   * (#12768), PostgreSQL at POSTGRES_CONNECTIONS_CRITICAL_PERCENT (behind
+   * PgBouncer, a client waiting PGBOUNCER_WAIT_CRITICAL_MS), and
+   * ClickHouse's disk from CLICKHOUSE_DISK_CRITICAL_PERCENT
+   * (getCriticalPercent).
    */
   public static isCritical(result: InstanceCapacityResult): boolean {
     if (result.state !== InstanceCapacityState.NearLimit) {
@@ -2000,14 +2050,18 @@ export default class InstanceCapacityUtil {
       );
     }
 
+    // Where OneUptime Health calls it something to fix (#12768).
     if (result.valkey) {
-      const refusePercent: number = result.refusePercent || 0;
+      return isValkeyMemoryAtFixLine({
+        usedBytes: result.valkey.usedBytes,
+        maxBytes: result.valkey.maxBytes,
+        telemetryRefusePercent: result.refusePercent || 0,
+      });
+    }
 
-      return (
-        result.valkey.percent !== null &&
-        refusePercent > 0 &&
-        result.valkey.percent >= refusePercent
-      );
+    // Waited as long as the QueueBacklog finding calls something to fix (#12768).
+    if (result.queue) {
+      return result.queue.oldestWaitingMs >= QUEUE_BACKLOG_CRITICAL_MS;
     }
 
     if (result.postgres) {
@@ -2594,6 +2648,23 @@ export default class InstanceCapacityUtil {
           );
         }
 
+        // From the refusal, where that is lower (isCritical, #12768).
+        limits.push(
+          translator.translateTemplate(
+            INSTANCE_CAPACITY_LIMITS.valkeyCritical,
+            {
+              critical: percent(
+                result.refusePercent && result.refusePercent > 0
+                  ? Math.min(
+                      VALKEY_MEMORY_CRITICAL_PERCENT,
+                      result.refusePercent,
+                    )
+                  : VALKEY_MEMORY_CRITICAL_PERCENT,
+              ),
+            },
+          ),
+        );
+
         return limits;
       }
       case InstanceCapacityCheck.QueueBacklog: {
@@ -2610,6 +2681,13 @@ export default class InstanceCapacityUtil {
             ),
             healthyBelow: InstanceCapacityUtil.formatDuration(
               limit.healthyBelowMs,
+              translator,
+            ),
+          }),
+          // Every queue's: where its finding is something to fix (#12768).
+          translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.queueCritical, {
+            critical: InstanceCapacityUtil.formatDuration(
+              QUEUE_BACKLOG_CRITICAL_MS,
               translator,
             ),
           }),
@@ -2645,6 +2723,11 @@ export default class InstanceCapacityUtil {
             nearLimit: percent(POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT),
             healthyBelow: percent(POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT),
           }),
+          // Where the doctor and the alerts call it something to fix (#12768).
+          translator.translateTemplate(
+            INSTANCE_CAPACITY_LIMITS.postgresConnectionsCritical,
+            { critical: percent(POSTGRES_CONNECTIONS_CRITICAL_PERCENT) },
+          ),
         ];
       case InstanceCapacityCheck.PostgresDisk:
         return [

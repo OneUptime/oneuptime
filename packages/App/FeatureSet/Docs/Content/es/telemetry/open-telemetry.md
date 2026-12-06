@@ -373,7 +373,7 @@ Para el perfilado continuo, la mayoría de los perfiladores envían en su lugar 
 
 OneUptime sirve OTLP/gRPC en el mismo host que la aplicación web, en el puerto 443 con TLS. Define `OTEL_EXPORTER_OTLP_PROTOCOL` como `grpc` y `OTEL_EXPORTER_OTLP_ENDPOINT` como `https://oneuptime.com:443`, y envía la misma cabecera `x-oneuptime-token`. En un collector, usa el exportador `otlp` con `endpoint: oneuptime.com:443` y los mismos `headers`.
 
-En una instalación autoalojada, gRPC solo llega a OneUptime por HTTPS: una conexión HTTP sin cifrar (h2c) se rechaza. Si tu instancia se sirve por HTTP simple, usa OTLP/HTTP.
+A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself, and without TLS on port 4317, the OpenTelemetry default: set `OTEL_EXPORTER_OTLP_ENDPOINT` to `http://your-oneuptime-host:4317`, whose `http://` turns TLS off, or in a collector's `otlp` exporter set `tls.insecure: true`. On port 443 a plain-HTTP (h2c) connection is refused. On Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` publishes port 4317 (see [Send OTLP over gRPC](/docs/installation/docker-compose#send-otlp-over-grpc)), and on Kubernetes, the Helm chart's `nginx.ports.otlpGrpc`.
 
 Dos ajustes de una clave solo se aplican a OTLP/HTTP: su **Límite de solicitudes por minuto** y su **Nombre de servicio fijado**. Los datos enviados por gRPC conservan el `service.name` con el que se enviaron y no cuentan para el límite.
 
