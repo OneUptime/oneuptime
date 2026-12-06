@@ -232,28 +232,28 @@ OneUptime 在啟動時讀取這些變數。如果其中有錯誤，例如不是�
 - 日誌從不保存郵件內容本身，因為密碼重設或登入連結會讓持有者直接進入。主旨中的連結會保存為 `[link]`。
 - 只有主管理員可以查看。每封郵件保留 30 天。
 
-## Read bounces and spam complaints
+## 讀取退信與垃圾郵件投訴
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+郵件服務接受了一封郵件，不代表郵件已經送達：擁有者離職後被刪除的信箱會在稍後將它退回，不想再收到狀態頁面電子郵件的訂閱者則會把它標記為垃圾郵件。將伺服器的郵件服務指向 OneUptime，它就會讀取這兩者：
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- 該郵件在其專案 **電子郵件日誌** 中的那一列，會從 **成功** 變為 **已傳遞**、**已退信**（附上收件者郵件伺服器的回覆）或 **已標記為垃圾郵件**。
+- 退信的地址會加入 **設定 > 通知 > 電子郵件** 上的 **郵件伺服器拒收的地址**，寄給它的郵件送達後就會從中移除。
+- **OneUptime 健康狀態 > 傳遞** 會將每封退信算作未送達的郵件，並附上其 SMTP 回覆代碼。
+- **設定 > 通知 > 電子郵件** 上的 **退信與垃圾郵件投訴** 卡片會顯示過去 24 小時的退信率和投訴率。投訴率超過 0.1% 或退信率達到 5%（至少五封退信）時，OneUptime 健康狀態會發出警告，這是 Amazon SES 審查帳戶的比率；達到 0.5% 和 10% 時則會要求修正，因為在這兩個比率下 SES 可能會暫停該帳戶，屆時每封郵件都會失敗。
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+只會讀取伺服器自己的郵件服務。透過專案自己的郵件伺服器、透過 Microsoft Graph，或在完成此設定之前傳送的郵件，會維持 **成功**。軟退信（例如信箱已滿）不會被讀取：郵件服務會再試一次。
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+設定時，請從卡片上的 **事件 URL** 複製該郵件服務的地址，例如 `https://oneuptime.example.com/api/notification/email/events/sendgrid`，然後：
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| 郵件服務 | 在郵件服務中 | 在 **編輯電子郵件事件** 下儲存 |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | 建立一個 SNS 主題，並將身分或組態集的退信、投訴和傳遞通知傳送到該主題。先在這裡儲存它的 ARN，然後透過 HTTPS 將該地址訂閱到主題：OneUptime 會確認訂閱。 | 主題的 ARN，填入 **Amazon SNS 主題 ARN**。 |
+| SendGrid | **Settings > Mail Settings > Event Webhook**：以該地址作為 Post URL，勾選 Delivered、Bounced 和 Spam Reports，並開啟 **Signed Event Webhook Requests**。 | SendGrid 顯示的 **Verification Key**。 |
+| Mailgun | **Sending > Webhooks**：將該地址用於 Delivered Messages、Permanent Failure 和 Spam Complaints。 | **HTTP webhook signing key**。 |
+| Postmark | 該 Postmark 伺服器的 **Webhooks**：在地址中放入你自己的使用者名稱和密碼，例如 `https://name:password@oneuptime.example.com/...`，用於 Delivery、Bounce 和 Spam Complaint。 | 相同的使用者名稱和密碼。 |
+| Resend | **Webhooks**：該地址，用於 `email.delivered`、`email.bounced` 和 `email.complained`。 | 該 webhook 的 **Signing Secret**，以 `whsec_` 開頭。 |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+未以你儲存的內容簽署的事件會被拒絕，未儲存任何內容的郵件服務所傳來的每個事件也會被拒絕：伺服器記錄會說明原因，每分鐘一次。Mailgun 的簽署金鑰、Resend 的簽署密鑰和 Postmark 密碼會加密儲存。SendGrid 的驗證金鑰是公開金鑰，主題的 ARN 也不是機密。
 
 ## 在電子郵件或探測器停止時收到通知
 
