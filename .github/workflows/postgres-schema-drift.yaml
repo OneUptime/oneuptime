@@ -123,6 +123,23 @@ jobs:
         with:
           working-directory: packages/Common
 
+      # Many suites after the drift check measure what a write does to its
+      # table's pages: how many updates are HOT, what room a page keeps. A
+      # page is pruned only of the old versions no snapshot of the database
+      # may still need, and autovacuum's analyze of any table holds one
+      # while it runs, so a round it met moved its rows: on 0bc4a71f814,
+      # NetworkEndpoint's two hours (drift 6/9, 0.945 HOT of the 0.98 the
+      # second holds) and the inventory's report within the day (9/9, 130
+      # of 180 items). Each suite turns autovacuum off for its own tables;
+      # this turns it off for the database's others, for the whole job.
+      # Vacuum and analyze, where a suite needs them, it runs itself.
+      - name: Turn autovacuum off for the Postgres suites
+        run: >-
+          docker exec ${{ job.services.postgres.id }}
+          psql -U postgres -d oneuptimedb -v ON_ERROR_STOP=1
+          -c "ALTER SYSTEM SET autovacuum = off"
+          -c "SELECT pg_reload_conf()"
+
       - name: Check for Postgres schema drift
         run: npm run check-postgres-schema-drift
 
