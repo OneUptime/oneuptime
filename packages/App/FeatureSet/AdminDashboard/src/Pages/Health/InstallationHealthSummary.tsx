@@ -13,6 +13,7 @@ import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
 import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
 import { AuditLogEntriesActions } from "../../Components/FailedJobs/FailedJobActions";
+import InstallationHealthActionButton from "../../Components/HealthActions/InstallationHealthActionButton";
 import {
   getAddressFindings,
   getOpenedAt,
@@ -348,7 +349,7 @@ export const FindingRow: FunctionComponent<{
   history?: FindingRowHistory | null | undefined;
   /*
    * Once what the finding offers is done - its audit log entries retried
-   * or discarded (#12933) - so the card checks again.
+   * or discarded (#12933), its fix run (#12802) - so the card checks again.
    */
   onActed?: (() => void) | undefined;
 }> = (props: {
@@ -475,6 +476,23 @@ export const FindingRow: FunctionComponent<{
             count={finding.plurals?.["entries"]?.count || 0}
             onDone={props.onActed}
           />
+        ) : (
+          <></>
+        )}
+        {finding.action ? (
+          /*
+           * The fix OneUptime applies itself, where this server can (#12802):
+           * it asks first, and the card checks again once it ran.
+           */
+          <div
+            className="pt-1"
+            data-testid="installation-health-finding-action"
+          >
+            <InstallationHealthActionButton
+              action={finding.action}
+              onActed={props.onActed}
+            />
+          </div>
         ) : (
           <></>
         )}

@@ -147,6 +147,12 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   // A queue's failed jobs retried or discarded on OneUptime Health (#12933).
   FailedJobsRetried: translationKey("Failed Jobs Retried"),
   FailedJobsDiscarded: translationKey("Failed Jobs Discarded"),
+  // A fix a master admin ran from a finding of OneUptime Health (#12802).
+  ClickHousePruningTurnedOn: translationKey("ClickHouse Pruning Turned On"),
+  TestEmailSent: translationKey("Test Email Sent"),
+  PendingMigrationsRun: translationKey("Pending Migrations Run"),
+  ClickHouseMutationKilled: translationKey("ClickHouse Mutation Killed"),
+  PostgresProcessEnded: translationKey("PostgreSQL Process Ended"),
 };
 
 const STATUS_NAMES: Record<string, string> = {

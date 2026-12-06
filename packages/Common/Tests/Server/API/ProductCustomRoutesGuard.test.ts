@@ -1478,9 +1478,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         /*
          * #12778: a master admin running the Network check from the Health
          * page. #12933: a master admin retrying or discarding a queue's
-         * failed jobs from it.
+         * failed jobs from it. #12802: a master admin running a finding's
+         * fix (turning on ClickHouse pruning, a test email, retrying failed
+         * jobs, the pending migrations, killing a mutation, ending a
+         * blocking process).
          */
-        "packages/App/API/AdminHealth.ts": 6,
+        "packages/App/API/AdminHealth.ts": 7,
         /*
          * #12835: a master admin raising one kind of service's log level
          * for a while, and ending the raise early (OneUptime Health >

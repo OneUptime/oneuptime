@@ -57,6 +57,16 @@ export enum InstanceHealthLogEventType {
    */
   FailedJobsRetried = "FailedJobsRetried",
   FailedJobsDiscarded = "FailedJobsDiscarded",
+  /*
+   * A fix a master admin ran from a finding of OneUptime Health (#12802,
+   * Server/Utils/InstallationHealthActionAudit). Retrying a queue's failed
+   * jobs from one is recorded as FailedJobsRetried.
+   */
+  ClickHousePruningTurnedOn = "ClickHousePruningTurnedOn",
+  TestEmailSent = "TestEmailSent",
+  PendingMigrationsRun = "PendingMigrationsRun",
+  ClickHouseMutationKilled = "ClickHouseMutationKilled",
+  PostgresProcessEnded = "PostgresProcessEnded",
 }
 
 export enum InstanceHealthLogStatus {

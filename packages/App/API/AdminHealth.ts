@@ -59,6 +59,10 @@ import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth
 import { getJobFailuresAnswer } from "./AdminHealthJobFailures";
 import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { answerFailedJobsAction } from "./AdminHealthFailedJobs";
+import {
+  answerInstallationHealthAction,
+  withInstallationHealthActions,
+} from "./AdminHealthActions";
 import { QueueFailedJobsAction } from "Common/Types/InstallationHealth/QueueFailedJobsHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
@@ -1600,6 +1604,35 @@ router.post(
           action: QueueFailedJobsAction.Discard,
           req: req,
         })) as unknown as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Run a fix OneUptime applies itself, from a finding of OneUptime Health
+ * (#12802, AdminHealthActions): pruning turned on, a test email, a queue's
+ * failed jobs retried, the pending migrations run, and on the Enterprise
+ * Edition a failed ClickHouse mutation killed or a blocking PostgreSQL
+ * process ended. A master admin's session only, never the master API key,
+ * and only once it has confirmed it's its person's (re-authentication).
+ * Each run is recorded in OneUptime Health > Instance Logs.
+ */
+router.post(
+  "/actions/:kind",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        (await answerInstallationHealthAction(req)) as unknown as JSONObject,
       );
     } catch (err) {
       return next(err);
@@ -3851,10 +3884,18 @@ const answerInstallationHealth: (options: {
           })
         : kept;
 
+      /*
+       * The fixes this server runs itself, on the findings the Admin
+       * Dashboard shows (#12802): read now, by the server that runs them.
+       */
+      const served: InstallationHealthAnswer = options.withOpenedAddress
+        ? await withInstallationHealthActions(answer)
+        : answer;
+
       return Response.sendJsonObjectResponse(
         req,
         res,
-        JSON.parse(JSON.stringify(answer)) as JSONObject,
+        JSON.parse(JSON.stringify(served)) as JSONObject,
       );
     } catch (err) {
       return next(err);
