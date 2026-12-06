@@ -3,9 +3,9 @@
 ClickHouse lagrer all telemetrien til en server: loggene, målingene, tracene, unntakene og profilene. Når en av diskene blir full, slutter ClickHouse å lagre telemetri. OneUptime sjekker hver ClickHouse-disk hvert femte minutt, og sier fra til hovedadministratorene før en av dem blir full.
 
 :::cards
-- [Hva du får beskjed om](#hva-du-får-beskjed-om): En e-post, deretter et varsel om brudd.
+- [Hva du får beskjed om](#hva-du-får-beskjed-om): En e-post, deretter en varsling om brudd.
 - [Når den blir full](#når-den-blir-full): Prognosen, og de siste 30 dagene for hver disk.
-- [Endre eller slå av varselet](#endre-eller-slå-av-varselet): Én bryter på ClickHouse-siden.
+- [Endre eller slå av varslingen](#endre-eller-slå-av-varslingen): Én bryter på ClickHouse-siden.
 - [Gi ClickHouse mer plass](#gi-clickhouse-mer-plass): En større disk, eller mindre telemetri.
 - [Automatisk opprydding](#automatisk-opprydding): Slett den eldste telemetrien for å få plass.
 - [Sett dem fra konfigurasjonen din](#sett-dem-fra-konfigurasjonen-din): Helm-verdier eller `config.env`, for en ny server.
@@ -22,11 +22,11 @@ Den fulleste disken teller: I en klynge er det den fulleste disken i noen shard 
 | 80 %, varslingsterskelen | **OneUptime-tilstand > Kapasitet** viser **ClickHouse-disk** som nær grensen sin, med innstillingen som gir den mer plass. Hver hovedadministrator får en e-post. |
 | Blir full innen 14 dager etter prognosen | Det samme som ved terskelen. E-posten sier når disken blir full. |
 | Blir full innen 3 dager etter prognosen | Hver hovedadministrator får den andre e-posten, merket som kritisk. |
-| 90 % | Hver hovedadministrator får en andre e-post, merket som kritisk, og et varsel om brudd via push og SMS, gjennom kanalene som er valgt under **Innstillinger > Varslinger > E-poster** i Admin Dashboard. |
+| 90 % | Hver hovedadministrator får en andre e-post, merket som kritisk, og en varsling om brudd via push og SMS, gjennom kanalene som er valgt under **Innstillinger > Varslinger > E-poster** i Admin Dashboard. |
 | 5 prosentpoeng under terskelen (75 %) | Frisk igjen. Neste gang disken fylles opp, får du beskjed igjen. |
-| Under 85 % etter et varsel om brudd | Et varsel om brudd sier at disken har plass igjen. |
+| Under 85 % etter en varsling om brudd | En varsling om brudd sier at disken har plass igjen. |
 
-Hver e-post sendes én gang. Et varsel om brudd sendes høyst én gang i timen.
+Hver e-post sendes én gang. En varsling om brudd sendes høyst én gang i timen.
 
 Dette er på for alle servere, nye eller oppgraderte. En server som oppgraderes fra en utgivelse der det var av, slår det på: se [Oppgradering](/docs/installation/upgrading#andre-endringer-i-18).
 
@@ -36,7 +36,7 @@ OneUptime beregner når hver ClickHouse-disk blir full ut fra det ClickHouse all
 
 - **OneUptime-tilstand > Kapasitet** og **OneUptime-tilstand > ClickHouse** viser de siste 30 dagene for hver disk, og sier når den blir full, som «Med 40 GB per dag blir den full om omtrent 5 dager», eller hva oppbevaringen holder den på, som «Med oppbevaringen sin stabiliserer den seg på omtrent 480 GB av 500 GB».
 - **OneUptime-tilstand > Kapasitet** sier, under **Kapasitetsplan**, om disken har plass til halvparten så mye til som dataene stabiliserer seg på, og hvilken størrelse som har det: med `helm upgrade` som setter den på Kubernetes, eller som størrelsen serverens disk skal utvides til på Docker Compose.
-- En disk som etter prognosen blir full innen 14 dager, er nær grensen sin, uansett hvor full den er: Hver hovedadministrator får e-posten, som sier når den blir full, og OneUptime-tilstand viser et funn **ClickHouse-disk** med dagen. Innen 3 dager får de den andre e-posten, merket som kritisk, og funnet er et som må rettes. Varselet om brudd via push og SMS sendes fortsatt ved 90 % brukt.
+- En disk som etter prognosen blir full innen 14 dager, er nær grensen sin, uansett hvor full den er: Hver hovedadministrator får e-posten, som sier når den blir full, og OneUptime-tilstand viser et funn **ClickHouse-disk** med dagen. Innen 3 dager får de den andre e-posten, merket som kritisk, og funnet er et som må rettes. Varslingen om brudd via push og SMS sendes fortsatt ved 90 % brukt.
 - En ny server sier at det ikke finnes nok historikk ennå: Prognosen trenger tre dager med telemetri på disken.
 - Der ClickHouse-delene ikke kan leses, som på en node som ikke svarer, leser prognosen i stedet diskens egne målinger: medianen av endringene fra én dag til den neste de siste to ukene.
 - En tabell som inneholder telemetri ClickHouse burde ha slettet, får en prognose om å beholde alt, siden oppbevaringen dens ikke blir brukt: se [Telemetri forbi oppbevaringstiden](#telemetri-forbi-oppbevaringstiden).
@@ -45,7 +45,7 @@ OneUptime tar en måling av hver disk, og av hver av de andre grensene på siden
 
 For å gi en disk som fylles opp, mer plass øker du `clickhouse.persistence.size` på Kubernetes (`clickhouseOperator.altinity.persistence.size` med Altinity-operatoren) og kjører `helm upgrade`. På Docker Compose utvider du disken på serveren den kjører på. Eller behold mindre telemetri: se [Gi ClickHouse mer plass](#gi-clickhouse-mer-plass).
 
-## Endre eller slå av varselet
+## Endre eller slå av varslingen
 
 :::steps
 ### Åpne ClickHouse-siden
@@ -55,8 +55,8 @@ For å gi en disk som fylles opp, mer plass øker du `clickhouse.persistence.siz
 Velg **Rediger kapasitetspolicy**. Slå av **Varsle ved høy kapasitet**, eller endre **Varslingsterskel (%)**, og lagre.
 :::
 
-- Når det er slått av, sendes ingen e-post og ikke noe varsel om brudd om disken til ClickHouse. **OneUptime-tilstand > Kapasitet** viser fortsatt hvor full den er.
-- Med en terskel over 90 % sendes den andre e-posten og varselet om brudd i stedet ved terskelen.
+- Når det er slått av, sendes ingen e-post og ingen varsling om brudd om disken til ClickHouse. **OneUptime-tilstand > Kapasitet** viser fortsatt hvor full den er.
+- Med en terskel over 90 % sendes den andre e-posten og varslingen om brudd i stedet ved terskelen.
 
 ## Gi ClickHouse mer plass
 

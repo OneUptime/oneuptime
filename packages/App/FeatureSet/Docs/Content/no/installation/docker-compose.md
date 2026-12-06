@@ -812,7 +812,7 @@ ClickHouse holder telemetrien din i Docker-volumet `oneuptime_clickhouse`. Slik 
 - **Små instanser**: send inn `--with-clickhouse` (`npm run backup -- --with-clickhouse`, eller sett `BACKUP_CLICKHOUSE=true` i `config.env`) for å eksportere hver ClickHouse-tabell til `Backups/clickhouse-<date>T<time>Z-v<version>/`.
 - **Store telemetrimengder (innebygd `BACKUP DATABASE`)**: sett `CLICKHOUSE_BACKUP_DESTINATION` i `config.env` til stedet der ClickHouse skriver sikkerhetskopien, og kjør `npm run backup -- --clickhouse-native-backup` (eller sett `CLICKHOUSE_NATIVE_BACKUP=true`). `File('clickhouse-{BACKUP}/')` holder den i volumet `oneuptime_clickhouse`, uten noe å sette opp; `S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` holder den utenfor serveren. ClickHouse skriver den komprimert, uten å sende rader gjennom skriptet.
 
-`--with-clickhouse` lagrer hver tabell som inneholder rader, én gang, ikke tabellene og visningene oppå dem, som OneUptime lager på nytt selv. Radene skrives ukomprimert, og en kjøring avvises når mappen ikke har plass til dem. Ingen av måtene lagrer adresse- og brukerhvelvene til Security Events, som bare husker i 30 dager hvem en adresse eller en bruker var.
+`--with-clickhouse` lagrer hver tabell som inneholder rader, én gang, ikke tabellene og visningene oppå dem, som OneUptime lager på nytt selv. Radene skrives ukomprimert, og en kjøring avvises når mappen ikke har plass til dem. Ingen av måtene lagrer adresse- og brukerhvelvene til Sikkerhetshendelser, som bare husker i 30 dager hvem en adresse eller en bruker var.
 
 I målet for en innebygd sikkerhetskopi blir `{BACKUP}` navnet på dumpen, så hver sikkerhetskopi får sin egen plass: ClickHouse overskriver ingen sikkerhetskopi, og et mål med `{DAY}` feiler en måned senere, når sikkerhetskopien for den dagen allerede ligger der. En `File(...)`-sikkerhetskopi trenger plass på ClickHouse-disken, og en kjøring avvises når det er for lite; den slettes sammen med dumpen sin. En i S3 blir liggende til bøttens egne livssyklusregler sletter den. Nøklene står aldri på en kommandolinje eller i det sikkerhetskopieringen skriver ut.
 
@@ -979,7 +979,7 @@ Med profilen `pgbouncer` ser PostgreSQL bare tilkoblingene PgBouncers pool åpne
 
 For å beholde overlegget og profilene gjennom `npm start` og `npm run update` setter du dem i `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, og `COMPOSE_PROFILES` med profilene du kjører, som `worker,pgbouncer`. `config.example.env` viser alle innstillingene overlegget leser.
 
-For å vite om en server trenger overlegget, åpner du **Admin-dashbord → OneUptime-tilstand → Kapasitet**. Under **Kapasitetsplan** holder den telemetrien serveren tok imot de siste 30 dagene, opp mot [startnivåene](/docs/installation/sizing#startnivåer), og skriver ut linjene i `config.env` som kjører nivåene til `medium`-profilen, slått sammen med filene og profilene `config.env` allerede nevner, og deretter `npm start`.
+For å vite om en server trenger overlegget, åpner du **Admin Dashboard → OneUptime-tilstand → Kapasitet**. Under **Kapasitetsplan** holder den telemetrien serveren tok imot de siste 30 dagene, opp mot [startnivåene](/docs/installation/sizing#startnivåer), og skriver ut linjene i `config.env` som kjører nivåene til `medium`-profilen, slått sammen med filene og profilene `config.env` allerede nevner, og deretter `npm start`.
 
 ## Legg OneUptimes data på en egen disk
 
