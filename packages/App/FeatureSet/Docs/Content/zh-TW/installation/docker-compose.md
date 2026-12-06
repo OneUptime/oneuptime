@@ -463,7 +463,7 @@ Docker Compose 在一台伺服器上為每個服務只執行一份，適合小�
 | **防火牆** | 只有連接埠 80 和 443（以及 SSH）對網際網路開放。OneUptime 只在 `127.0.0.1` 上發布 PostgreSQL 的連接埠 5400。你自己發布的其他連接埠，請用雲端供應商的防火牆關閉：`ufw` 規則不適用於 Docker 發布的連接埠。 |
 | **開機時啟動** | Docker 在每次開機時啟動，因此 OneUptime 會在重新開機後恢復運作。在使用 systemd 的伺服器上，`systemctl is-enabled docker` 會輸出 `enabled`；如果沒有，請執行 `sudo systemctl enable docker`。安裝程式會開啟這項設定，而 `npm start` 和 `npm run doctor` 會在它關閉時提示。 |
 | **訪客位址** | Admin Dashboard 的 **OneUptime 健康狀態** 頁面沒有提示多人從同一個位址登入。請參閱[訪客位址](#訪客位址)。 |
-| **備份** | 每天備份 PostgreSQL，並把副本移出伺服器。請參閱 [備份與還原](#備份與還原)。已經演練過還原：請參閱 [災難復原](/docs/installation/disaster-recovery#rehearse-a-restore)。 |
+| **備份** | 每天備份 PostgreSQL，並把副本移出伺服器。請參閱 [備份與還原](#備份與還原)。已經演練過還原：請參閱 [災難復原](/docs/installation/disaster-recovery#演練還原)。 |
 | **電子郵件** | 已在 Admin Dashboard 的 **設定 > 通知 > 電子郵件** 下設定郵件伺服器，讓 OneUptime 能傳送邀請與通知。請參閱 [SMTP](/docs/emails/smtp)。 |
 | **磁碟** | 持續留意剩餘空間。ClickHouse 會隨保留的遙測資料成長（請參閱 [規模與容量規劃](/docs/installation/sizing)）；每個容器的日誌上限為 50 MB（3 個輪替檔案）。Docker 的資料根目錄位於有成長空間的磁碟上：請參閱 [將 OneUptime 的資料放在專屬磁碟上](#將-oneuptime-的資料放在專屬磁碟上)。 |
 | **更新** | 至少每週更新一次 OneUptime。新版本發布頻繁。請參閱 [更新 OneUptime](#更新-oneuptime)。 |
