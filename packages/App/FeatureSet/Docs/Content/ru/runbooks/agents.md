@@ -87,19 +87,19 @@ Runner хранит только свой ID и ключ. Всё остальн�
 
 Чтобы выключить встроенный, задайте `GLOBAL_RUNNER_REPLICAS=0` в `config.env` Docker Compose или `globalRunner.enabled` равным `false` в Helm-чарте. Совсем без глобального Runner-а **Сборники инструкций → Runner-ы** показывает только ваши собственные Runner-ы, и каждый шаг JavaScript и каждый репозиторий кода выбирает один из них.
 
-### When a global Runner stops heartbeating
+### Когда глобальный Runner перестаёт отправлять heartbeat
 
-A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+У глобального Runner-а нет владельцев, которым можно сообщить, поэтому OneUptime сообщает главным администраторам, когда он перестаёт отправлять heartbeat:
 
-- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
-- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#узнавать-когда-почта-или-зонды-перестают-работать).
-- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+- **Состояние OneUptime** в Admin Dashboard называет каждый глобальный Runner, который не отправлял heartbeat 5 минут, и с какого времени. Пока ни один другой глобальный Runner не отправляет heartbeat, это нужно исправить, так как шаги runbook-ов, которые используют глобальные Runner-ы, ждут, а затем завершаются сбоем. Находка исчезает, как только Runner снова отправит heartbeat.
+- **Уведомления о сбоях** сообщают, когда глобальный Runner уходит в офлайн, и ещё раз, когда в сети не остаётся ни одного, так же как когда перестают работать почта или глобальные зонды. См. [Узнавать, когда почта или зонды перестают работать](/docs/emails/email-providers#узнавать-когда-почта-или-зонды-перестают-работать).
+- Контрольный список по адресу `/admin/setup` показывает, отправляет ли глобальный Runner heartbeat, пока такой Runner есть.
 
-A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+О глобальном Runner-е, который ни разу не отправлял heartbeat, не сообщается, что он офлайн, так как его ещё никто не запускал, а минуты, когда не работал сам OneUptime, не учитываются. Пока на сервере выключены и сборники инструкций, и код, о глобальных Runner-ах ничего не сообщается.
 
-To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+Чтобы вернуть его, снова запустите его контейнер на его хосте и прочитайте его журнал, чтобы узнать причину. Для встроенного проверьте сервис `global-runner` в Docker Compose или развёртывание `globalRunner` в Helm-чарте. Добавленный вами глобальный Runner, который пропал навсегда, удалите на странице **Глобальные Runner-ы**.
 
-The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+Страница **Глобальные Runner-ы** также показывает выпуск каждого из них под его статусом и сообщает, когда он старше выпуска сервера: снова скачайте его образ и перезапустите его.
 
 ## Прежде чем начать
 
@@ -258,7 +258,7 @@ sequenceDiagram
 
 Если выбранный Runner не в сети, когда выполняется шаг, задание ждёт в `Pending`, пока не пройдёт claim timeout, а затем шаг завершается сбоем с «No runbook agent picked up this step before the wait window expired.» Страница **Runner-ы** — место, где проверяют покрытие перед тем, как запускать runbook по-настоящему. Шаг на глобальном Runner-е вместо этого завершается сбоем с «No global Runner picked up this step before the wait window expired.»
 
-So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+Чтобы вы узнали об этом раньше, чем runbook, владельцам Runner-а, указанным на его странице, сообщается один раз, когда он уходит в офлайн после 5 минут без heartbeat, и один раз, когда он возвращается. Runner без владельцев сообщает об этом Владельцам проекта. Каждый сам выбирает, как узнавать об этом, с помощью **Статус Runner изменился** в разделе **Настройки пользователя → Настройки уведомлений**: по умолчанию это включено для почты.
 
 ### Ограничение вывода
 
