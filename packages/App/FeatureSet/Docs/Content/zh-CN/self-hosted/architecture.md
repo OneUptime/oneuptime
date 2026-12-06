@@ -142,7 +142,7 @@ OneUptime 在这些队列上运行约 280 个计划任务：值班升级、心�
 
 未正常关闭就结束的运行是被终止的：最常见的原因是内存耗尽，有时是健康检查失败或节点丢失。当它最后一次使用了 90% 或更多的内存时，OneUptime 会说明它可能耗尽了内存。要给进程更多内存：
 
-- **Docker Compose：** 在 `config.env` 中调高 `APP_NODE_MAX_HEAP_MB`（对于那些容器，则是 `WORKER_NODE_MAX_HEAP_MB` 或 `TELEMETRY_WRITER_NODE_MAX_HEAP_MB`），然后运行 `npm start`。在小型服务器上，请改为运行低内存覆盖文件：`COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`。用 `docker compose logs app` 读取容器停止前记录的内容。
+- **Docker Compose：** 在 `config.env` 中调高 `APP_NODE_MAX_HEAP_MB`（对于那些容器，则是 `WORKER_NODE_MAX_HEAP_MB` 或 `TELEMETRY_WRITER_NODE_MAX_HEAP_MB`），然后运行 `npm start`。在小型服务器上，请改为开启低内存配置档：在 `config.env` 中设置 `ONEUPTIME_COMPOSE_OVERLAY=low-ram` 和 `SERVER_PRODUCTS=monitoring-and-status-pages`，然后运行 `npm start`。用 `docker compose logs app` 读取容器停止前记录的内容。
 - **Kubernetes：** 在你的 values 中调高 `app.nodeMaxHeapMb` 和 `app.resources.limits.memory`（对于那些 Pod，则是 `worker`、`telemetryWriter` 或 `ingest` 下的同名设置），然后运行 `helm upgrade`。用 `kubectl logs --previous <pod>` 读取 Pod 上次重启前记录的内容。
 
 Valkey 宕机时，该页面无法列出进程，OneUptime 健康状况会把它们列入无法运行的检查。
