@@ -465,6 +465,26 @@ It needs `kubectl`, with access to the cluster, and bash 3.2 or later: the
 `/bin/bash` that comes with macOS runs it, and so does the bash of CentOS 7
 or Amazon Linux 2. The report's first lines name the bash that ran it.
 
+On a computer without bash, Windows included, the OneUptime CLI checks the
+release with `kubectl` alone, and needs no bash, jq or curl:
+
+```console
+oneuptime doctor --kubernetes
+oneuptime doctor --kubernetes --namespace my-namespace --release my-oneuptime --logs
+```
+
+It finds the namespace and the release as `diagnose.sh` does, takes
+`--context`, `--logs`, `--since`, `--component`, `--json` and `--quiet` as it
+does, and exits with the same codes. It checks what goes wrong first: each
+pod and why one does not start or keeps restarting, the nodes they run on,
+the migrate Job of an upgrade, the PersistentVolumeClaims, autoscaling, what
+the chart found in your values, what OneUptime says is wrong with itself,
+asked inside the app pod, and the address people open, from your computer.
+Its findings have the ids and levels `diagnose.sh` gives them, and its
+`--json` the same shape, with `tool` `oneuptime-doctor`. `diagnose.sh` also
+checks the databases from inside their pods, resource use and the ingress,
+and writes the support bundle.
+
 It runs against kubectl's current context. To check another cluster
 without switching to it, name its context:
 
