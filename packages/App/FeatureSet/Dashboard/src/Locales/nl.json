@@ -69013,7 +69013,7 @@
   "Counting only what matches the owner filter.": "Alleen wat overeenkomt met het eigenaarsfilter wordt geteld.",
   "Email through SMTP config {{config}} has failed since {{time}}, so the status page emails sent through it don't arrive.": "E-mail via SMTP-configuratie {{config}} mislukt sinds {{time}}, dus de e-mails van statuspagina's die via deze configuratie worden verstuurd, komen niet aan.",
   "Email through it has failed since {{time}}, so it doesn't arrive.": "E-mail via deze configuratie mislukt sinds {{time}}, dus die komt niet aan.",
-  "Failing Notice Sent to Owners": "Storingsmelding naar eigenaren verstuurd",
+  "Failing Notice Sent to Owners": "Melding over mislukken naar eigenaren verstuurd",
   "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container so ping monitors use native ICMP.": "Ken CAP_NET_RAW toe of stel net.ipv4.ping_group_range in op de sondecontainer zodat ping-monitors native ICMP gebruiken.",
   "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container, or allow outbound ICMP from its network, so ping monitors use native ICMP.": "Ken CAP_NET_RAW toe of stel net.ipv4.ping_group_range in op de sondecontainer, of sta uitgaand ICMP toe vanuit het netwerk ervan, zodat ping-monitors native ICMP gebruiken.",
   "ICMP Ping": "ICMP-ping",
