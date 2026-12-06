@@ -867,7 +867,8 @@ export default class CapacityPlanUtil {
 
   /*
    * Whether a capacity check is tight or over: one more profile gives it
-   * room. ClickHouse's disk is not among them: its volume grows instead.
+   * room. Neither disk is among them, ClickHouse's or PostgreSQL's (#12766):
+   * a profile sizes a new volume only, so the volume grows instead.
    */
   public static isLimitShort(plan: {
     fits: Array<CapacityPlanFitRow>;
@@ -876,6 +877,7 @@ export default class CapacityPlanUtil {
       return (
         row.resource !== CAPACITY_PLAN_TELEMETRY &&
         row.resource !== InstanceCapacityCheck.ClickhouseDisk &&
+        row.resource !== InstanceCapacityCheck.PostgresDisk &&
         (row.fit === CapacityPlanFit.Tight || row.fit === CapacityPlanFit.Over)
       );
     });

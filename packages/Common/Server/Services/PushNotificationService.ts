@@ -13,13 +13,12 @@ import UserPushService from "./UserPushService";
 import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
 import { recordSendResult } from "../Utils/OnCall/OnCallNotificationStatus";
 import {
-  VapidPublicKey,
-  VapidPrivateKey,
   VapidSubject,
   ExpoAccessToken,
   PushNotificationRelayUrl,
   PushNotificationRelayServerEnabled,
 } from "../EnvironmentConfig";
+import VapidKeys, { VapidKeyPair } from "../Utils/VapidKeys";
 import webpush from "web-push";
 import http from "http";
 import https from "https";
@@ -695,18 +694,26 @@ export default class PushNotificationService {
       return;
     }
 
-    if (!VapidPublicKey || !VapidPrivateKey) {
+    /*
+     * VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or the installation's own pair
+     * when neither is set (VapidKeys, #12843).
+     */
+    const keyPair: VapidKeyPair | null = VapidKeys.get();
+
+    if (!keyPair) {
       logger.warn(
         "VAPID keys not configured. Web push notifications will not work.",
       );
-      logger.warn(`VapidPublicKey present: ${Boolean(VapidPublicKey)}`);
-      logger.warn(`VapidPrivateKey present: ${Boolean(VapidPrivateKey)}`);
       logger.warn(`VapidSubject: ${VapidSubject}`);
       return;
     }
 
     logger.info(`Initializing web push with VAPID subject: ${VapidSubject}`);
-    webpush.setVapidDetails(VapidSubject, VapidPublicKey, VapidPrivateKey);
+    webpush.setVapidDetails(
+      VapidSubject,
+      keyPair.publicKey,
+      keyPair.privateKey,
+    );
     this.isWebPushInitialized = true;
     logger.info("Web push notifications initialized successfully");
   }

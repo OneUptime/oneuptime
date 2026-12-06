@@ -3,16 +3,37 @@ import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
   BackupScriptRun,
+  BackupScriptRunSource,
+  getBackupScriptRunSource,
   isBackupScriptClickhouseFailed,
   isBackupScriptOffsiteFailed,
 } from "../Backup/BackupScriptRun";
+import {
+  getBackupScheduleStop,
+  getBackupScheduleStopWords,
+  ServerSetupBackupSchedule,
+  ServerSetupBackupScheduleStop,
+} from "./ServerSetupBackupSchedule";
+import {
+  BackupRestoreChecks,
+  isBackupRestoreUnproven,
+} from "../Backup/BackupRestoreChecks";
+import {
+  readServerSetupRestoreChecks,
+  SERVER_SETUP_RESTORE_CHECK_WORDS,
+  ServerSetupRestoreChecks,
+  toServerSetupRestoreChecks,
+} from "./ServerSetupRestoreChecks";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "./ServerSetupKubernetesBackups";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerGlobalProbesStatus,
   ServerSendingChannel,
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
+import { ServerAlertReach } from "../ServerSending/ServerAlertReach";
 import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "./ServerSetupBrowserPushWords";
 import { SERVER_SETUP_CREDENTIALS_WORDS } from "./ServerSetupCredentialsWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
@@ -40,7 +61,7 @@ import GlobalRunnerHeartbeatsUtil, {
  *
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
- *                  checks;
+ *                  checks, outage notifications that reach someone;
  *   - optional:    a global Runner that heartbeats, while there is one
  *                  (#12963), browser push, the Slack and Microsoft Teams
  *                  apps, an LLM provider, single sign-on.
@@ -75,6 +96,8 @@ export enum ServerSetupCheckId {
   GlobalRunners = "global-runners",
   Backups = "backups",
   UpdateChecks = "update-checks",
+  // Whether a master admin is told when the server's email stops (#12787).
+  OutageNotifications = "outage-notifications",
   BrowserPush = "browser-push",
   SlackAndMicrosoftTeams = "slack-and-microsoft-teams",
   AiProvider = "ai-provider",
@@ -263,6 +286,8 @@ export enum ServerSetupBackupMadeBy {
   Schedule = "schedule",
   // `npm run backup`, which told the server it ran (#7026).
   Script = "script",
+  // A Kubernetes install's own backups, which told the server they ran (#12904).
+  Kubernetes = "kubernetes",
 }
 
 // The Admin Dashboard's pages each check is fixed on.
@@ -355,6 +380,18 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     tier: ServerSetupCheckTier.Recommended,
     title: translationKey("Update checks"),
     guidePath: SERVER_SETUP_GUIDES.updateChecks,
+    choice: ServerSetupChoiceKind.Skipped,
+    tests: [],
+  },
+  {
+    /*
+     * Who is told when the server's email stops working (#12787): set on
+     * the Emails page's Outage Notifications card, which sends a test.
+     */
+    id: ServerSetupCheckId.OutageNotifications,
+    tier: ServerSetupCheckTier.Recommended,
+    title: translationKey("Outage notifications"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.email,
     choice: ServerSetupChoiceKind.Skipped,
     tests: [],
   },
@@ -530,9 +567,26 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
   },
-  [ServerSetupCheckId.BrowserPush]: {
+  [ServerSetupCheckId.OutageNotifications]: {
     [ServerSetupStatus.NotSetUp]: translationKey(
-      "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.",
+      "Nobody is told when this server's email stops working: no master admin has a device push reaches, and no number is texted.",
+    ),
+    // Who they reach could not be read: that says nothing either way.
+    [ServerSetupStatus.Untested]: translationKey(
+      "Not checked: OneUptime could not read who outage notifications reach.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Master admins are told by push or SMS, even when this server's email stops working.",
+    ),
+    [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
+  },
+  [ServerSetupCheckId.BrowserPush]: {
+    /*
+     * Both installs, each named, while the server cannot tell how it was
+     * installed; each install's own: SERVER_SETUP_BROWSER_PUSH_WORDS (#12793).
+     */
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
     ),
     // The server's own pushes fail: the push relay unreachable, its keys refused (#6881).
     [ServerSetupStatus.Failing]: translationKey(
@@ -729,6 +783,20 @@ export interface ServerSetupFacts {
     error: string | null;
   } | null;
   /*
+   * The Enterprise Edition's backup schedule (#12900): whether it is on,
+   * how often, when it runs next and whether the license lets it. Null
+   * where backups are not set up, or the schedule could not be read; left
+   * out by an older server. The last backup is not judged by it then.
+   */
+  backupSchedule?: ServerSetupBackupSchedule | null | undefined;
+  /*
+   * The Enterprise Edition's restore drills (#12907): whether they run
+   * weekly, and the newest that passed and failed. Null where none ran and
+   * none is scheduled; left out by an older server. `npm run backup`'s
+   * checks are its last run's (lastScriptBackup.restoreChecks).
+   */
+  restoreDrills?: BackupRestoreChecks | null | undefined;
+  /*
    * The last run of `npm run backup` that told the server it ran (#7026):
    * none on a server it never told, or whose script is older than that.
    */
@@ -737,6 +805,12 @@ export interface ServerSetupFacts {
   hasScheduledBackups: boolean;
   // How the server was installed, for the guides that differ: unknown when left out.
   installKind?: ServerInstallKind | undefined;
+  /*
+   * Whom outage notifications reach (#12787, ServerAlertReach): null when
+   * it could not be read, which the check says it could not check. Left
+   * out by an older server.
+   */
+  outageNotifications?: ServerAlertReach | null | undefined;
   isBrowserPushSetUp: boolean;
   /*
    * Where push stands (ServerSendingStatus): not set up while a master
@@ -808,7 +882,11 @@ export interface ServerSetupCheckResult {
   tests: Array<ServerSendingChannel>;
   // Scheduled backups can be set up on this server (Backups only).
   hasScheduledBackups?: boolean | undefined;
-  // How the server was installed, so "How to back up" opens steps it can run (Backups only).
+  /*
+   * How the server was installed, so "How to back up" opens steps it can
+   * run, and the push row says where its VAPID keys go (#12793): Backups
+   * and browser push only.
+   */
   installKind?: ServerInstallKind | undefined;
   // What made the last backup the check read, when it read one (Backups only).
   backupMadeBy?: ServerSetupBackupMadeBy | undefined;
@@ -819,6 +897,24 @@ export interface ServerSetupCheckResult {
    * when it backed up and said (Backups only, #12899).
    */
   backupOffsite?: BackupScriptOffsiteOutcome | undefined;
+  /*
+   * Why the Enterprise Edition's scheduled backups made no backup lately,
+   * when the check is out of date for it (Backups only, #12900).
+   */
+  backupScheduleStop?: ServerSetupBackupScheduleStop | undefined;
+  // When the schedule runs the next backup, as an ISO date, while it backs up on time (Backups only, #12900).
+  nextBackupAt?: string | undefined;
+  /*
+   * What restoring the backups proved (Backups only, #12907): when a
+   * restore drill or `npm run backup -- --verify` last passed and how long
+   * its restore took, and a check since that did not pass.
+   */
+  restoreChecks?: ServerSetupRestoreChecks | undefined;
+  /*
+   * Out of date because checks run on a schedule and none passed in 30
+   * days (Backups only, #12907).
+   */
+  isRestoreUnproven?: boolean | undefined;
   /*
    * Each app, where it stands and why it fails (Slack and Microsoft Teams
    * only, #12944): what the row says under it, and OneUptime Health's
@@ -1141,6 +1237,10 @@ export default class ServerSetupChecklistUtil {
           : null,
       tests: data.tests || [],
       ...(data.notes && data.notes.length > 0 ? { notes: data.notes } : {}),
+      // Where the push row's VAPID keys go depends on the install (#12793).
+      ...(data.id === ServerSetupCheckId.BrowserPush
+        ? { installKind: data.facts.installKind || ServerInstallKind.Unknown }
+        : {}),
     };
   }
 
@@ -1296,6 +1396,12 @@ export default class ServerSetupChecklistUtil {
    *
    *   - A scheduled backup: done or failing, as #6824 had it. A failed one
    *     is the server's own job failing, and no confirmation undoes it.
+   *     One that succeeded is out of date (stale) when the schedule stopped
+   *     making backups (#12900): turned off, no longer licensed, or late
+   *     (ServerSetupBackupSchedule). An admin may then say the server is
+   *     backed up some other way, and a confirmation made after that backup
+   *     says more than it; the schedule's next backup says more again. On
+   *     time, it says when the next one runs.
    *   - A script's run: done while it is less than a week old, then out of
    *     date (stale); failing when pg_dump did not finish - or was refused
    *     for lack of disk space (#12897), which it says - or when it did
@@ -1306,8 +1412,12 @@ export default class ServerSetupChecklistUtil {
    *     says more than it, and the next run says more than the confirmation.
    *     Its copy off the server (#12899): failing when the copy failed, said
    *     apart from the backup, which is there; and a backup copied off the
-   *     server is told from one on the server only.
+   *     server is told from one on the server only. A Kubernetes install's
+   *     own backups report the same way (#12904), dated when the backup
+   *     finished, and are judged as the script's runs are, in their words.
    *   - Neither: the admin's confirmation, or not set up.
+   *
+   * What restoring them proved is said over this (withRestoreChecks, #12907).
    */
   private static evaluateBackups(
     facts: ServerSetupFacts,
@@ -1381,25 +1491,34 @@ export default class ServerSetupChecklistUtil {
 
       const isRefusedForRoom: boolean =
         !script.succeeded && script.refused === BackupScriptRefusal.NoRoom;
+      // A Kubernetes install's own backups, which reported it (#12904): where to look is the cluster.
+      const isKubernetes: boolean =
+        getBackupScriptRunSource(script) === BackupScriptRunSource.Kubernetes;
       const answer: ServerSetupCheckResult = withBackupFacts(
         ServerSetupChecklistUtil.result({
           id: ServerSetupCheckId.Backups,
           status: status,
           facts: facts,
           time: script.at,
-          reason: isRefusedForRoom
-            ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.noRoom
-            : !script.succeeded
-              ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed
-              : isClickhouseFailed
-                ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed
-                : isCopyFailed
-                  ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed
-                  : null,
+          reason: isKubernetes
+            ? !script.succeeded
+              ? SERVER_SETUP_KUBERNETES_BACKUP_WORDS.failed
+              : null
+            : isRefusedForRoom
+              ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.noRoom
+              : !script.succeeded
+                ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed
+                : isClickhouseFailed
+                  ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed
+                  : isCopyFailed
+                    ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed
+                    : null,
           // Offered while it fails or is out of date: the operator's word then.
           isChoiceApplicable: true,
         }),
-        ServerSetupBackupMadeBy.Script,
+        isKubernetes
+          ? ServerSetupBackupMadeBy.Kubernetes
+          : ServerSetupBackupMadeBy.Script,
       );
 
       if (isRefusedForRoom) {
@@ -1415,6 +1534,18 @@ export default class ServerSetupChecklistUtil {
       }
 
       return answer;
+    }
+
+    // A backup the server made that succeeded, judged by the schedule that made it (#12900).
+    if (scheduled && scheduled.succeeded && facts.backupSchedule) {
+      return ServerSetupChecklistUtil.evaluateScheduledBackup({
+        facts: facts,
+        scheduled: scheduled,
+        schedule: facts.backupSchedule,
+        choice: choice || null,
+        now: now,
+        withBackupFacts: withBackupFacts,
+      });
     }
 
     let status: ServerSetupStatus = choice
@@ -1439,6 +1570,157 @@ export default class ServerSetupChecklistUtil {
         isChoiceApplicable: !scheduled,
       }),
       scheduled ? ServerSetupBackupMadeBy.Schedule : null,
+    );
+  }
+
+  /*
+   * A scheduled backup that succeeded (#12900): done while the schedule
+   * makes backups on time, with when the next one runs; out of date when
+   * it stopped, and why. A confirmation made after that backup says the
+   * server is backed up some other way.
+   */
+  private static evaluateScheduledBackup(data: {
+    facts: ServerSetupFacts;
+    scheduled: NonNullable<ServerSetupFacts["lastBackup"]>;
+    schedule: ServerSetupBackupSchedule;
+    choice: ServerSetupChoice | null;
+    now: Date;
+    withBackupFacts: (
+      answer: ServerSetupCheckResult,
+      madeBy: ServerSetupBackupMadeBy | null,
+    ) => ServerSetupCheckResult;
+  }): ServerSetupCheckResult {
+    const stop: ServerSetupBackupScheduleStop | null = getBackupScheduleStop({
+      schedule: data.schedule,
+      lastFinishedAt: data.scheduled.finishedAt,
+      now: data.now,
+    });
+
+    if (!stop) {
+      const answer: ServerSetupCheckResult = data.withBackupFacts(
+        ServerSetupChecklistUtil.result({
+          id: ServerSetupCheckId.Backups,
+          status: ServerSetupStatus.Done,
+          facts: data.facts,
+          time: data.scheduled.finishedAt,
+          isChoiceApplicable: false,
+        }),
+        ServerSetupBackupMadeBy.Schedule,
+      );
+
+      if (data.schedule.nextBackupAt) {
+        answer.nextBackupAt = data.schedule.nextBackupAt;
+      }
+
+      return answer;
+    }
+
+    const finishedAt: number | null = ServerSetupChecklistUtil.timeOf(
+      data.scheduled.finishedAt,
+    );
+    const choiceAt: number | null = data.choice
+      ? ServerSetupChecklistUtil.timeOf(data.choice.at)
+      : null;
+
+    if (choiceAt !== null && (finishedAt === null || choiceAt > finishedAt)) {
+      return data.withBackupFacts(
+        ServerSetupChecklistUtil.result({
+          id: ServerSetupCheckId.Backups,
+          status: ServerSetupStatus.Confirmed,
+          facts: data.facts,
+        }),
+        null,
+      );
+    }
+
+    const answer: ServerSetupCheckResult = data.withBackupFacts(
+      ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.Backups,
+        status: ServerSetupStatus.Stale,
+        facts: data.facts,
+        time: data.scheduled.finishedAt,
+        // Offered while it is out of date: an admin who backs the server up some other way says so.
+        isChoiceApplicable: true,
+      }),
+      ServerSetupBackupMadeBy.Schedule,
+    );
+
+    answer.backupScheduleStop = stop;
+
+    return answer;
+  }
+
+  /*
+   * The Backups item with what restoring its backups proved (#12907): the
+   * restore drills of the schedule that made them, or the checks of the
+   * script that did. It says when one last passed, and a check since that
+   * did not. A backup done on time is out of date when checks run on a
+   * schedule and none passed in 30 days - never before the first check, nor
+   * in its first 30 days. Nothing else changes: a failing or out-of-date
+   * backup says that first, and no choice is offered for it, as "This
+   * server is backed up" proves no restore.
+   */
+  private static withRestoreChecks(data: {
+    answer: ServerSetupCheckResult;
+    facts: ServerSetupFacts;
+    now: Date;
+  }): ServerSetupCheckResult {
+    const checks: BackupRestoreChecks | null | undefined =
+      data.answer.backupMadeBy === ServerSetupBackupMadeBy.Script
+        ? data.facts.lastScriptBackup?.restoreChecks
+        : data.answer.backupMadeBy === ServerSetupBackupMadeBy.Schedule
+          ? data.facts.restoreDrills
+          : null;
+
+    if (!checks) {
+      return data.answer;
+    }
+
+    const said: ServerSetupRestoreChecks | null =
+      toServerSetupRestoreChecks(checks);
+    const answer: ServerSetupCheckResult = said
+      ? { ...data.answer, restoreChecks: said }
+      : data.answer;
+
+    if (
+      answer.status !== ServerSetupStatus.Done ||
+      !isBackupRestoreUnproven({ checks: checks, now: data.now })
+    ) {
+      return answer;
+    }
+
+    return {
+      ...answer,
+      status: ServerSetupStatus.Stale,
+      isFinished: ServerSetupChecklistUtil.isFinished(ServerSetupStatus.Stale),
+      isRestoreUnproven: true,
+    };
+  }
+
+  /*
+   * The Backups step alone, from the facts it reads, as the whole
+   * checklist answers it: for outage notifications (BackupAlerts, #12788),
+   * which read only those, so the step and the notification never disagree
+   * on them. The whole checklist reads two more, which BackupAlerts' words
+   * do not say: the schedule that made the backups (#12900) and what
+   * restoring them proved (#12907). A schedule that stopped, or a restore
+   * not proven, is said by the step and OneUptime Health alone.
+   */
+  public static getBackupsCheck(
+    facts: Pick<
+      ServerSetupFacts,
+      | "lastBackup"
+      | "lastScriptBackup"
+      | "hasScheduledBackups"
+      | "installKind"
+      | "choices"
+    >,
+    now: Date,
+  ): ServerSetupCheckResult {
+    // evaluateBackups, and the result it builds, read no other fact.
+    return ServerSetupChecklistUtil.evaluateBackups(
+      facts as ServerSetupFacts,
+      now,
     );
   }
 
@@ -1468,6 +1750,33 @@ export default class ServerSetupChecklistUtil {
       facts: facts,
       time: updates.isDisabled ? null : updates.lastCheckedAt,
       reason: status === ServerSetupStatus.Failing ? updates.lastFailure : null,
+    });
+  }
+
+  /*
+   * Outage notifications (#12787): done while a master admin is told when
+   * the server's email stops working - push reaches a device of theirs,
+   * or an SMS goes to the number given (ServerAlertReach) - and not set up
+   * while nobody would be, unless an admin chose to do without. While who
+   * they reach could not be read it is not checked (untested), which says
+   * nothing either way: never done, and never "nobody".
+   */
+  private static evaluateOutageNotifications(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    if (!facts.outageNotifications) {
+      return ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.OutageNotifications,
+        status: ServerSetupStatus.Untested,
+        facts: facts,
+        isChoiceApplicable: false,
+      });
+    }
+
+    return ServerSetupChecklistUtil.evaluateYesNo({
+      id: ServerSetupCheckId.OutageNotifications,
+      isDone: facts.outageNotifications.reachesWhenEmailFails,
+      facts: facts,
     });
   }
 
@@ -1694,8 +2003,14 @@ export default class ServerSetupChecklistUtil {
         isDone: Boolean(facts.globalProbes && facts.globalProbes.reporting > 0),
         facts: facts,
       }),
-      ServerSetupChecklistUtil.evaluateBackups(facts, now),
+      // What restoring the backups proved (#12907), over how they are made.
+      ServerSetupChecklistUtil.withRestoreChecks({
+        answer: ServerSetupChecklistUtil.evaluateBackups(facts, now),
+        facts: facts,
+        now: now,
+      }),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
+      ServerSetupChecklistUtil.evaluateOutageNotifications(facts),
       ...ServerSetupChecklistUtil.evaluateGlobalRunners(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
       ServerSetupChecklistUtil.evaluateWorkspaceApps(facts),
@@ -1754,6 +2069,8 @@ export default class ServerSetupChecklistUtil {
    * where the Enterprise Edition's say "Backed up on a schedule.", and a
    * run refused for lack of disk space says that (#12897). Whether it was
    * copied off the server is said too, and a copy that failed (#12899).
+   * Scheduled backups that stopped say why (#12900), and backups no
+   * restore check proved for 30 days say that (#12907).
    */
   public static getStatusWords(check: {
     id: ServerSetupCheckId;
@@ -1761,7 +2078,10 @@ export default class ServerSetupChecklistUtil {
     backupMadeBy?: ServerSetupBackupMadeBy | undefined;
     backupRefused?: BackupScriptRefusal | undefined;
     backupOffsite?: BackupScriptOffsiteOutcome | undefined;
+    backupScheduleStop?: ServerSetupBackupScheduleStop | undefined;
+    isRestoreUnproven?: boolean | undefined;
     isUndelivered?: boolean | undefined;
+    installKind?: ServerInstallKind | undefined;
     isCredentialsRefused?: boolean | undefined;
   }): string {
     /*
@@ -1804,6 +2124,15 @@ export default class ServerSetupChecklistUtil {
       return SERVER_SETUP_BACKUP_SCRIPT_WORDS.done;
     }
 
+    // Backed up by a Kubernetes install's own backups, which reported it (#12904).
+    if (
+      check.id === ServerSetupCheckId.Backups &&
+      check.status === ServerSetupStatus.Done &&
+      check.backupMadeBy === ServerSetupBackupMadeBy.Kubernetes
+    ) {
+      return SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done;
+    }
+
     if (
       check.id === ServerSetupCheckId.Backups &&
       check.status === ServerSetupStatus.Failing &&
@@ -1820,6 +2149,38 @@ export default class ServerSetupChecklistUtil {
       check.backupRefused === BackupScriptRefusal.NoRoom
     ) {
       return SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedForRoom;
+    }
+
+    // Scheduled backups that stopped making backups, and why (#12900).
+    if (
+      check.id === ServerSetupCheckId.Backups &&
+      check.status === ServerSetupStatus.Stale &&
+      check.backupScheduleStop
+    ) {
+      return getBackupScheduleStopWords(check.backupScheduleStop);
+    }
+
+    // Backups made on time that no restore check proved in 30 days (#12907).
+    if (
+      check.id === ServerSetupCheckId.Backups &&
+      check.status === ServerSetupStatus.Stale &&
+      check.isRestoreUnproven
+    ) {
+      return SERVER_SETUP_RESTORE_CHECK_WORDS.unproven;
+    }
+
+    // Where this install's VAPID keys go (#12793); both, each named, while unknown.
+    if (
+      check.id === ServerSetupCheckId.BrowserPush &&
+      check.status === ServerSetupStatus.NotSetUp
+    ) {
+      if (check.installKind === ServerInstallKind.DockerCompose) {
+        return SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose;
+      }
+
+      if (check.installKind === ServerInstallKind.Kubernetes) {
+        return SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes;
+      }
     }
 
     return SERVER_SETUP_STATUS_WORDS[check.id][check.status] || "";
@@ -1957,6 +2318,39 @@ export default class ServerSetupChecklistUtil {
                     ] as BackupScriptOffsiteOutcome,
                   }
                 : {}),
+              ...(Object.values(ServerSetupBackupScheduleStop).includes(
+                row["backupScheduleStop"] as ServerSetupBackupScheduleStop,
+              )
+                ? {
+                    backupScheduleStop: row[
+                      "backupScheduleStop"
+                    ] as ServerSetupBackupScheduleStop,
+                  }
+                : {}),
+              ...(typeof row["nextBackupAt"] === "string" &&
+              !Number.isNaN(new Date(row["nextBackupAt"]).getTime())
+                ? { nextBackupAt: row["nextBackupAt"] }
+                : {}),
+              ...(readServerSetupRestoreChecks(row["restoreChecks"])
+                ? {
+                    restoreChecks: readServerSetupRestoreChecks(
+                      row["restoreChecks"],
+                    ),
+                  }
+                : {}),
+              ...(row["isRestoreUnproven"] === true
+                ? { isRestoreUnproven: true }
+                : {}),
+            }
+          : {}),
+        // Where its VAPID keys go (#12793); an older server says nothing: both.
+        ...(id === ServerSetupCheckId.BrowserPush
+          ? {
+              installKind: Object.values(ServerInstallKind).includes(
+                row["installKind"] as ServerInstallKind,
+              )
+                ? (row["installKind"] as ServerInstallKind)
+                : ServerInstallKind.Unknown,
             }
           : {}),
         ...(id === ServerSetupCheckId.SlackAndMicrosoftTeams

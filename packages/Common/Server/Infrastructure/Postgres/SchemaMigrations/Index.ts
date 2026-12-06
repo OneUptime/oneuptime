@@ -1338,11 +1338,14 @@ import { AddInstanceIngestLossCounts1809205000000 } from "./1809205000000-AddIns
 import { AddInstanceHealthFindingHistory1809210000000 } from "./1809210000000-AddInstanceHealthFindingHistory";
 import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstanceChangeEvent";
 import { AddSelfMonitoringToGlobalConfig1809233000000 } from "./1809233000000-AddSelfMonitoringToGlobalConfig";
+import { AddInstanceVapidKey1809244000000 } from "./1809244000000-AddInstanceVapidKey";
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
 import { AddMigrationRun1809270000000 } from "./1809270000000-AddMigrationRun";
 import { AddClickhouseSchemaSync1809270010000 } from "./1809270010000-AddClickhouseSchemaSync";
+import { AddBackupSettingRetryBackupAt1809283000000 } from "./1809283000000-AddBackupSettingRetryBackupAt";
+import { AddBackupSettingRestoreDrill1809283010000 } from "./1809283010000-AddBackupSettingRestoreDrill";
 import { AddRunbookExecutionRequeues1809301000000 } from "./1809301000000-AddRunbookExecutionRequeues";
 import { AddRunbookExecutionScheduledIndex1809301010000 } from "./1809301010000-AddRunbookExecutionScheduledIndex";
 import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddProjectSenderSendingHealth";
@@ -2695,11 +2698,14 @@ export default [
   AddInstanceHealthFindingHistory1809210000000,
   AddInstanceChangeEvent1809210010000,
   AddSelfMonitoringToGlobalConfig1809233000000,
+  AddInstanceVapidKey1809244000000,
   AddLastMigratedVersionToGlobalConfig1809254000000,
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
   AddMigrationRun1809270000000,
   AddClickhouseSchemaSync1809270010000,
+  AddBackupSettingRetryBackupAt1809283000000,
+  AddBackupSettingRestoreDrill1809283010000,
   AddRunbookExecutionRequeues1809301000000,
   AddRunbookExecutionScheduledIndex1809301010000,
   AddProjectSenderSendingHealth1809311000000,

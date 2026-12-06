@@ -59,6 +59,8 @@ enum PageMap {
   SETTINGS_PUSH_NOTIFICATIONS = "SETTINGS_PUSH_NOTIFICATIONS",
   // The products every project on this server offers (#6815).
   SETTINGS_PRODUCTS = "SETTINGS_PRODUCTS",
+  // Every setting and the value it runs with (#12880).
+  SETTINGS_CONFIGURATION = "SETTINGS_CONFIGURATION",
   // Where the server sends its people for help (#10864-#10866).
   SETTINGS_HELP_AND_SUPPORT = "SETTINGS_HELP_AND_SUPPORT",
   SETTINGS_PROBES = "SETTINGS_PROBES",

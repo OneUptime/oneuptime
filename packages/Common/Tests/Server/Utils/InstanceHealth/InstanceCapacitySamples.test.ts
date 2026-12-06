@@ -11,6 +11,7 @@ import {
   withInstanceCapacityOutlook,
 } from "../../../../Server/Utils/InstanceHealth/InstanceCapacitySamples";
 import logger from "../../../../Server/Utils/Logger";
+import { PostgresVolumeSource } from "../../../../Types/InstallationHealth/PostgresDisk";
 import InstanceCapacityUtil, {
   InstanceCapacityCheck,
   InstanceCapacityFacts,
@@ -64,6 +65,12 @@ const FACTS: InstanceCapacityFacts = {
     { queue: "Workflow", oldestWaitingMs: null },
   ],
   postgres: { inUse: 41, max: 100 },
+  // PostgreSQL's volume, where the install tells its size (#12766).
+  postgresDisk: {
+    totalBytes: 50 * GB,
+    usedBytes: 20 * GB,
+    source: PostgresVolumeSource.Chart,
+  },
   clickhouseDisks: [
     {
       host: "chi-0-0",
@@ -130,6 +137,12 @@ describe("what a sample keeps of each limit", () => {
         value: 41,
         limit: 100,
       },
+      {
+        check: InstanceCapacityCheck.PostgresDisk,
+        scope: "postgres-volume",
+        value: 20 * GB,
+        limit: 50 * GB,
+      },
       // Never more than the disk holds.
       {
         check: InstanceCapacityCheck.ClickhouseDisk,
@@ -159,6 +172,8 @@ describe("what a sample keeps of each limit", () => {
         ],
         queues: [],
         postgres: null,
+        // A size the install does not tell: nothing to keep (#12766).
+        postgresDisk: { totalBytes: null, usedBytes: null },
         clickhouseDisks: null,
         probes: null,
       }),
@@ -192,7 +207,7 @@ describe("keeping a sample an hour", () => {
 
     expect(
       await recordInstanceCapacitySamples({ facts: FACTS, now: NOW }),
-    ).toBe(5);
+    ).toBe(6);
 
     // The samples of the last 55 minutes.
     const findQuery: Record<string, unknown> = findBy.mock.calls[0]![0]
@@ -219,6 +234,13 @@ describe("keeping a sample an hour", () => {
         NOW,
       ],
       [InstanceCapacityCheck.PostgresConnections, "postgres", 41, 100, NOW],
+      [
+        InstanceCapacityCheck.PostgresDisk,
+        "postgres-volume",
+        20 * GB,
+        50 * GB,
+        NOW,
+      ],
       [
         InstanceCapacityCheck.ClickhouseDisk,
         "chi-0-0 default",

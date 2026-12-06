@@ -39,7 +39,7 @@ Web-Push-Benachrichtigungen nutzen weiterhin VAPID-Schlüssel und das Web-Push-P
 
 ## Einrichtung bei Selbsthosting
 
-Mit der offiziellen mobilen App und dem Standard-Relay braucht der Server keine Expo-Zugangsdaten. Für die direkte Zustellung über Expo konfigurieren Sie `EXPO_ACCESS_TOKEN` mit Zugangsdaten, die zum Expo-Projekt Ihrer App passen. Web Push braucht `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` und `VAPID_SUBJECT`.
+Mit der offiziellen mobilen App und dem Standard-Relay braucht der Server keine Expo-Zugangsdaten. Für die direkte Zustellung über Expo konfigurieren Sie `EXPO_ACCESS_TOKEN` mit Zugangsdaten, die zum Expo-Projekt Ihrer App passen. Web Push braucht ein VAPID-Schlüsselpaar, und OneUptime erzeugt sich ein eigenes.
 
 | Variable | Helm-Wert | Standard | Was sie bewirkt |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Mit der offiziellen mobilen App und dem Standard-Relay braucht der Server keine 
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Leer | Leitet mobile Pushes für andere OneUptime-Server weiter, mit dem `EXPO_ACCESS_TOKEN` dieses Servers. Leer bedeutet aus, außer `BILLING_ENABLED` ist `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Leer | Die öffentliche Hälfte des Schlüsselpaars, mit dem Browser sich anmelden. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Leer | Die private Hälfte, die jeden Web Push signiert. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Eine Kontaktadresse, unter der die Push-Dienste der Browser Sie erreichen. |
+| `VAPID_SUBJECT` | `vapid.subject` | Leer | Eine Kontaktadresse, unter der die Push-Dienste der Browser Sie erreichen: eine `https://`-Adresse oder `mailto:` und eine E-Mail-Adresse. Leer bedeutet `https://` und Ihr `HOST`. |
 
-Erzeugen Sie ein VAPID-Schlüsselpaar einmalig mit `npx web-push generate-vapid-keys` und behalten Sie es: Browser, die sich mit einem Schlüsselpaar angemeldet haben, erhalten keine Pushes mehr, wenn es sich ändert.
+Solange beide Schlüssel leer sind, erzeugt OneUptime das Paar selbst: `npm start` schreibt eines in die `config.env`, und überall sonst, etwa auf Kubernetes, erzeugt OneUptime beim ersten Start eines und bewahrt es in seiner Datenbank auf, den privaten Schlüssel verschlüsselt. Um ein eigenes Paar zu verwenden, setzen Sie beide Schlüssel. Behalten Sie das Paar: Browser, die sich mit einem Schlüsselpaar angemeldet haben, erhalten keine Pushes mehr, wenn es sich ändert.
 
 :::tabs
 @tab Docker Compose
@@ -242,7 +242,7 @@ Dass Expo einen Push annimmt, heißt nicht, dass er das Gerät erreicht hat: App
 - `DeviceNotRegistered`: Die mobile App wurde vom Gerät entfernt, oder ihr Push-Token ist nicht mehr gültig. Siehe den nächsten Abschnitt.
 - `MessageRateExceeded`: An das Gerät wurden in kurzer Zeit zu viele Benachrichtigungen gesendet. Spätere Pushes an das Gerät werden wie gewohnt gesendet.
 - `MessageTooBig`: Die Benachrichtigung war größer, als Push-Dienste annehmen. OneUptime kürzt Benachrichtigungen passend, das sollte also nicht vorkommen; bitte melden Sie es, wenn doch.
-- `InvalidCredentials` oder `MismatchSenderId`: Die Push-Zugangsdaten des Expo-Projekts, das den Push gesendet hat, sind ungültig. Mit `EXPO_ACCESS_TOKEN` prüfen Sie die Push-Zugangsdaten Ihres Expo-Projekts; mit dem Standard-Relay wenden Sie sich an den Support von OneUptime.
+- `InvalidCredentials` oder `MismatchSenderId`: Die Push-Zugangsdaten des Expo-Projekts, das den Push gesendet hat, sind ungültig. Mit `EXPO_ACCESS_TOKEN` prüfen Sie die Push-Zugangsdaten Ihres Expo-Projekts; mit dem Standard-Relay wenden Sie sich an den Support von OneUptime. Jeder Push an diese Art von Telefon schlägt dann fehl, daher meldet auch das Admin Dashboard, dass Push fehlschlägt.
 
 Lehnt Expo einen Push direkt ab, nennt das Push-Log den Grund sofort. Über das Push-Relay funktioniert das ebenso: Das Relay gibt den Fehlercode von Expo weiter, statt mit einem Serverfehler zu antworten.
 
@@ -258,7 +258,7 @@ Wenn nichts davon hilft, schreiben Sie uns an [hello@oneuptime.com](mailto:hello
 
 ### Das Admin Dashboard meldet, dass Push fehlschlägt
 
-Das Admin Dashboard meldet, dass Push fehlschlägt, wenn die eigenen Push-Benachrichtigungen des Servers nicht mehr versendet werden: Das Push-Relay, Expo Push oder Web Push hat sie abgelehnt oder war nicht erreichbar. Es nennt, seit wann, und was geantwortet wurde. Ein Push, den ein einzelnes Gerät abgelehnt hat, etwa an eine deinstallierte App, zählt nicht. Sobald wieder ein Push versendet wird, gilt Push als funktionierend. Senden Sie einen Test-Push, um es zu prüfen.
+Das Admin Dashboard meldet, dass Push fehlschlägt, wenn die eigenen Push-Benachrichtigungen des Servers nicht mehr versendet werden: Das Push-Relay, Expo Push oder Web Push hat sie abgelehnt oder war nicht erreichbar. Es meldet das auch, wenn eine Zustellbestätigung sagt, dass Apple oder Google die Push-Zugangsdaten abgelehnt hat, obwohl Expo die Pushes weiter annimmt. Es nennt, seit wann, und was geantwortet wurde oder was zu tun ist. Ein Push, den ein einzelnes Gerät abgelehnt hat, etwa an eine deinstallierte App, zählt nicht. Sobald wieder ein Push versendet wird, gilt Push als funktionierend; nach abgelehnten Zugangsdaten erst, wenn eine Zustellbestätigung sagt, dass ein Push an diese Art von Telefon, iPhone oder Android, zugestellt wurde, etwa 15 Minuten nach dem Senden. Senden Sie einen Test-Push, um es zu prüfen.
 
 ## Nächste Schritte
 

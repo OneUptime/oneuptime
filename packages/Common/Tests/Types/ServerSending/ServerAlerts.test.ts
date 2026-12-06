@@ -1,5 +1,6 @@
 import ServerAlertsUtil, {
   SERVER_ALERT_MIN_INTERVAL_MS,
+  SERVER_ALERT_REMINDER_MS,
   ServerAlertChannel,
   ServerAlertClickhouseDiskSignal,
   ServerAlertClusterSignals,
@@ -111,25 +112,118 @@ function planOf(data: {
 
 const WORKING_STATE: ServerAlertState = {
   [ServerAlertSubject.Email]: told(ServerAlertCondition.Working),
+  // The server's SMS, calls and push, which answer() says work (#12938).
+  [ServerAlertSubject.SMS]: told(ServerAlertCondition.Working),
+  [ServerAlertSubject.Call]: told(ServerAlertCondition.Working),
+  [ServerAlertSubject.Push]: told(ServerAlertCondition.Working),
   [ServerAlertSubject.GlobalProbes]: told(ServerAlertCondition.Working),
 };
 
 describe("only a change is told", () => {
-  test("the first look notes where things stand, and tells nothing", () => {
+  test("the first look tells what fails already, once, and notes the rest (#12787)", () => {
     const plan: ServerAlertPlan = planOf({
       answer: answer({
         [ServerSendingChannel.Email]: ServerSendingState.Failing,
       }),
     });
 
-    expect(plan.messages).toEqual([]);
+    expect(plan.messages).toEqual([
+      {
+        subject: ServerAlertSubject.Email,
+        condition: ServerAlertCondition.Failing,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.SMS],
+      },
+    ]);
     expect(plan.hasStateChanged).toBe(true);
-    expect(plan.state[ServerAlertSubject.Email]?.told).toBe(
-      ServerAlertCondition.Failing,
+    // Noted as working until a channel takes it, so it is told once.
+    expect(plan.state[ServerAlertSubject.Email]).toEqual(
+      told(ServerAlertCondition.Working),
     );
     expect(plan.state[ServerAlertSubject.GlobalProbes]?.told).toBe(
       ServerAlertCondition.Working,
     );
+  });
+
+  test("what fails at the first look is told once, and not again while it fails", () => {
+    const failing: ServerSendingStatusAnswer = answer({
+      [ServerSendingChannel.Email]: ServerSendingState.Failing,
+    });
+    const first: ServerAlertPlan = planOf({ answer: failing });
+    const sent: ServerAlertState = ServerAlertsUtil.afterSending({
+      state: first.state,
+      message: first.messages[0]!,
+      sentThrough: [ServerAlertChannel.Push],
+      now: NOW,
+    });
+    const later: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: failing,
+      state: sent,
+      settings: EVERYWHERE,
+      now: new Date(NOW.getTime() + 3 * SERVER_ALERT_MIN_INTERVAL_MS),
+    });
+
+    expect(later.messages).toEqual([]);
+    expect(later.hasStateChanged).toBe(false);
+  });
+
+  test("what fails at the first look and no channel carries waits for one", () => {
+    const plan: ServerAlertPlan = planOf({
+      answer: answer({
+        [ServerSendingChannel.Email]: ServerSendingState.Failing,
+      }),
+      settings: {
+        smsNumber: null,
+        isPushOn: false,
+        adminNotificationEmail: "ops@example.test",
+      },
+    });
+
+    expect(plan.messages).toEqual([]);
+    expect(plan.state[ServerAlertSubject.Email]?.told).toBe(
+      ServerAlertCondition.Working,
+    );
+  });
+
+  test("the server's own SMS, calls and push failing at the first look are only noted (#12938)", () => {
+    const plan: ServerAlertPlan = planOf({
+      answer: answer({
+        [ServerSendingChannel.SMS]: ServerSendingState.Failing,
+        [ServerSendingChannel.Call]: ServerSendingState.Failing,
+        [ServerSendingChannel.Push]: ServerSendingState.Failing,
+      }),
+    });
+
+    expect(plan.messages).toEqual([]);
+    expect(plan.state[ServerAlertSubject.SMS]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+    expect(plan.state[ServerAlertSubject.Call]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+    expect(plan.state[ServerAlertSubject.Push]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+  });
+
+  test("getFirstLook: failing is noted as working, but for a channel subject", () => {
+    expect(
+      ServerAlertsUtil.getFirstLook(
+        ServerAlertSubject.GlobalProbes,
+        ServerAlertCondition.Failing,
+      ),
+    ).toEqual(told(ServerAlertCondition.Working));
+    expect(
+      ServerAlertsUtil.getFirstLook(
+        ServerAlertSubject.GlobalProbes,
+        ServerAlertCondition.Working,
+      ),
+    ).toEqual(told(ServerAlertCondition.Working));
+    expect(
+      ServerAlertsUtil.getFirstLook(
+        ServerAlertSubject.SMS,
+        ServerAlertCondition.Failing,
+      ),
+    ).toEqual(told(ServerAlertCondition.Failing));
   });
 
   test("email that worked and now fails is told, never by email", () => {
@@ -352,6 +446,8 @@ describe("at most one message about a thing an hour", () => {
       told: ServerAlertCondition.Failing,
       toldAt: NOW.toISOString(),
       triedAt: NOW.toISOString(),
+      // When they were first told it stopped, for its reminders (#12788).
+      since: NOW.toISOString(),
     });
   });
 });
@@ -449,6 +545,7 @@ describe("where it goes, as master admins chose", () => {
       smsNumber: null,
       isPushOn: true,
       adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: true,
     });
     expect(
       getServerAlertSettings({
@@ -461,6 +558,7 @@ describe("where it goes, as master admins chose", () => {
       smsNumber: "+15550100",
       isPushOn: false,
       adminNotificationEmail: "ops@example.test",
+      isMasterAdminsFallbackOn: true,
     });
   });
 
@@ -477,6 +575,7 @@ describe("where it goes, as master admins chose", () => {
       smsNumber: null,
       isPushOn: false,
       adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: false,
     });
     expect(
       getServerAlertSettings({
@@ -489,6 +588,7 @@ describe("where it goes, as master admins chose", () => {
       smsNumber: null,
       isPushOn: true,
       adminNotificationEmail: "ops@example.test",
+      isMasterAdminsFallbackOn: true,
     });
   });
 });
@@ -633,16 +733,36 @@ describe("a global probe behind", () => {
     ]);
   });
 
-  test("the first look only notes where they stand, behind or not", () => {
+  test("a probe behind at the first look is told once; keeping up is only noted (#12787)", () => {
     const plan: ServerAlertPlan = behindPlan({
       behind: BEHIND_ON_MONITORS,
       state: WORKING_STATE,
     });
 
-    expect(behindMessages(plan)).toEqual([]);
+    expect(behindMessages(plan)).toEqual([
+      {
+        subject: ServerAlertSubject.GlobalProbesBehind,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+    ]);
     expect(plan.hasStateChanged).toBe(true);
     expect(plan.state[ServerAlertSubject.GlobalProbesBehind]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
+    );
+
+    const keepingUp: ServerAlertPlan = behindPlan({
+      behind: [],
+      state: WORKING_STATE,
+    });
+
+    expect(behindMessages(keepingUp)).toEqual([]);
+    expect(keepingUp.state[ServerAlertSubject.GlobalProbesBehind]?.told).toBe(
+      ServerAlertCondition.Working,
     );
   });
 
@@ -999,7 +1119,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     });
   });
 
-  test("first look only notes where cluster signals stand and sends nothing", () => {
+  test("cluster signals failing at the first look are told once (#12787)", () => {
     const plan: ServerAlertPlan = ServerAlertsUtil.plan({
       answer: answer(),
       state: WORKING_STATE,
@@ -1012,16 +1132,24 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
       },
     });
 
-    expect(plan.messages).toEqual([]);
+    expect(
+      plan.messages.map((message: ServerAlertMessage): ServerAlertSubject => {
+        return message.subject;
+      }),
+    ).toEqual([
+      ServerAlertSubject.ValkeyPressure,
+      ServerAlertSubject.PostgresConnections,
+      ServerAlertSubject.ClickhouseBackpressure,
+    ]);
     expect(plan.hasStateChanged).toBe(true);
     expect(plan.state[ServerAlertSubject.ValkeyPressure]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
     );
     expect(plan.state[ServerAlertSubject.PostgresConnections]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
     );
     expect(plan.state[ServerAlertSubject.ClickhouseBackpressure]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
     );
   });
 
@@ -1173,6 +1301,354 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     expect(ServerAlertsUtil.readState(ServerAlertsUtil.toJSON(state))).toEqual(
       state,
     );
+  });
+});
+
+describe("master admins' own email, when nothing they chose takes it (#12787)", () => {
+  const FALLBACK: ServerAlertSettings = {
+    smsNumber: null,
+    isPushOn: true,
+    adminNotificationEmail: null,
+    isMasterAdminsFallbackOn: true,
+  };
+
+  test("comes last, after every way master admins chose", () => {
+    expect(
+      ServerAlertsUtil.getChannels(ServerAlertSubject.GlobalProbes, answer(), {
+        ...EVERYWHERE,
+        isMasterAdminsFallbackOn: true,
+      }),
+    ).toEqual([
+      ServerAlertChannel.Push,
+      ServerAlertChannel.SMS,
+      ServerAlertChannel.Email,
+      ServerAlertChannel.MasterAdmins,
+    ]);
+    expect(
+      ServerAlertsUtil.getChannels(
+        ServerAlertSubject.GlobalProbes,
+        answer(),
+        FALLBACK,
+      ),
+    ).toEqual([ServerAlertChannel.Push, ServerAlertChannel.MasterAdmins]);
+  });
+
+  test("is never used to say that email stopped, nor while email cannot send", () => {
+    expect(
+      ServerAlertsUtil.getChannels(ServerAlertSubject.Email, answer(), {
+        ...FALLBACK,
+        isPushOn: false,
+      }),
+    ).toEqual([]);
+    expect(
+      ServerAlertsUtil.getChannels(
+        ServerAlertSubject.GlobalProbes,
+        answer({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+        FALLBACK,
+      ),
+    ).toEqual([ServerAlertChannel.Push]);
+    expect(
+      ServerAlertsUtil.getChannels(
+        ServerAlertSubject.GlobalProbes,
+        answer({ [ServerSendingChannel.Email]: ServerSendingState.NotSetUp }),
+        { ...FALLBACK, isPushOn: false },
+      ),
+    ).toEqual([]);
+  });
+
+  test("is off where master admins have not chosen it", () => {
+    for (const isMasterAdminsFallbackOn of [false, undefined]) {
+      expect(
+        ServerAlertsUtil.getChannels(
+          ServerAlertSubject.GlobalProbes,
+          answer(),
+          {
+            ...FALLBACK,
+            isPushOn: false,
+            isMasterAdminsFallbackOn: isMasterAdminsFallbackOn,
+          },
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  test("a fresh server with only email working still tells master admins of a Valkey breach", () => {
+    const plan: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer({
+        [ServerSendingChannel.SMS]: ServerSendingState.NotSetUp,
+        [ServerSendingChannel.Call]: ServerSendingState.NotSetUp,
+      }),
+      state: {
+        ...WORKING_STATE,
+        [ServerAlertSubject.ValkeyPressure]: told(ServerAlertCondition.Working),
+      },
+      settings: getServerAlertSettings({
+        smsNumber: null,
+        isPushOn: null,
+        adminNotificationEmail: null,
+        isBillingEnabled: false,
+      }),
+      now: NOW,
+      clusterSignals: {
+        valkeyPressure: { isFailing: true, instance: "Valkey" },
+      },
+    });
+
+    expect(plan.messages).toEqual([
+      {
+        subject: ServerAlertSubject.ValkeyPressure,
+        condition: ServerAlertCondition.Failing,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.MasterAdmins],
+      },
+    ]);
+  });
+});
+
+/*
+ * #12788: one set of rules for every outage notification. A thing master
+ * admins were told stopped, and that fails still, is told again a day after
+ * it was last told, saying for how long since they were first told - in the
+ * title, and in the body an SMS carries alone. Never what the first look
+ * only noted, and a reminder no channel takes waits an hour, as any message.
+ */
+describe("a thing that fails still is told again a day on (#12788)", () => {
+  const DAY_IN_MINUTES: number = SERVER_ALERT_REMINDER_MS / 60000;
+  const EMAIL_FAILING: ServerSendingStatusAnswer = answer({
+    [ServerSendingChannel.Email]: ServerSendingState.Failing,
+  });
+
+  function failingFor(
+    toldMinutesAgo: number,
+    data: {
+      sinceMinutesAgo?: number | undefined;
+      triedMinutesAgo?: number | undefined;
+    } = {},
+  ): ServerAlertState {
+    return {
+      ...WORKING_STATE,
+      [ServerAlertSubject.Email]: {
+        told: ServerAlertCondition.Failing,
+        toldAt: minutesAgo(toldMinutesAgo),
+        triedAt: minutesAgo(data.triedMinutesAgo ?? toldMinutesAgo),
+        ...(data.sinceMinutesAgo === undefined
+          ? {}
+          : { since: minutesAgo(data.sinceMinutesAgo) }),
+      },
+    };
+  }
+
+  test("not before a day has gone by since it was last told; then once more", () => {
+    expect(
+      planOf({
+        answer: EMAIL_FAILING,
+        state: failingFor(DAY_IN_MINUTES - 1, {
+          sinceMinutesAgo: DAY_IN_MINUTES - 1,
+        }),
+      }).messages,
+    ).toEqual([]);
+
+    expect(
+      planOf({
+        answer: EMAIL_FAILING,
+        state: failingFor(DAY_IN_MINUTES, {
+          sinceMinutesAgo: 2 * DAY_IN_MINUTES,
+        }),
+      }).messages,
+    ).toEqual([
+      {
+        subject: ServerAlertSubject.Email,
+        condition: ServerAlertCondition.Failing,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.SMS],
+        isReminder: true,
+        since: minutesAgo(2 * DAY_IN_MINUTES),
+      },
+    ]);
+  });
+
+  test("a thing that works again, or works still, is never reminded of", () => {
+    expect(
+      planOf({
+        answer: answer(),
+        state: {
+          ...WORKING_STATE,
+          [ServerAlertSubject.Email]: told(
+            ServerAlertCondition.Working,
+            3 * DAY_IN_MINUTES,
+            3 * DAY_IN_MINUTES,
+          ),
+        },
+      }).messages,
+    ).toEqual([]);
+  });
+
+  test("what the first look only noted failing is never reminded of", () => {
+    expect(
+      planOf({
+        answer: answer({
+          [ServerSendingChannel.SMS]: ServerSendingState.Failing,
+        }),
+        state: {
+          ...WORKING_STATE,
+          [ServerAlertSubject.SMS]: told(ServerAlertCondition.Failing),
+        },
+      }).messages,
+    ).toEqual([]);
+  });
+
+  test("a reminder no channel took is tried again an hour later, not before", () => {
+    expect(
+      planOf({
+        answer: EMAIL_FAILING,
+        state: failingFor(DAY_IN_MINUTES + 30, { triedMinutesAgo: 30 }),
+      }).messages,
+    ).toEqual([]);
+    expect(
+      planOf({
+        answer: EMAIL_FAILING,
+        state: failingFor(DAY_IN_MINUTES + 61, { triedMinutesAgo: 61 }),
+      }).messages,
+    ).toHaveLength(1);
+  });
+
+  test("a state kept before reminders counts from when it was last told", () => {
+    const plan: ServerAlertPlan = planOf({
+      answer: EMAIL_FAILING,
+      state: failingFor(DAY_IN_MINUTES + 120),
+    });
+
+    expect(plan.messages[0]?.since).toBe(minutesAgo(DAY_IN_MINUTES + 120));
+  });
+
+  test("its words say for how long, in the title and in the body an SMS carries", () => {
+    const text: { title: string; body: string } = ServerAlertsUtil.getText({
+      message: {
+        subject: ServerAlertSubject.Email,
+        condition: ServerAlertCondition.Failing,
+        channels: [ServerAlertChannel.SMS],
+        isReminder: true,
+        since: minutesAgo(DAY_IN_MINUTES + 120),
+      },
+      serverName: "oneuptime.acme.io",
+      probes: null,
+      now: NOW,
+    });
+
+    expect(text).toEqual({
+      title:
+        "Still, after 26 hours: Email from oneuptime.acme.io stopped working",
+      body: "Still, after 26 hours: Email from oneuptime.acme.io stopped working: nobody gets email from it until it is fixed. See why in the Admin Dashboard, under Settings > Emails.",
+    });
+
+    // When they were first told is not known: still, without how long.
+    expect(
+      ServerAlertsUtil.getReminderText({
+        text: { title: "T", body: "B" },
+        since: null,
+        now: NOW,
+      }),
+    ).toEqual({ title: "Still: T", body: "Still: B" });
+  });
+
+  test("when master admins were first told is kept while it fails, and dropped once it works", () => {
+    const message: ServerAlertMessage = {
+      subject: ServerAlertSubject.Email,
+      condition: ServerAlertCondition.Failing,
+      channels: [ServerAlertChannel.Push],
+    };
+
+    // A thing that stops: from now.
+    const stopped: ServerAlertState = ServerAlertsUtil.afterSending({
+      state: WORKING_STATE,
+      message: message,
+      sentThrough: [ServerAlertChannel.Push],
+      now: NOW,
+    });
+
+    expect(stopped[ServerAlertSubject.Email]).toEqual({
+      told: ServerAlertCondition.Failing,
+      toldAt: NOW.toISOString(),
+      triedAt: NOW.toISOString(),
+      since: NOW.toISOString(),
+    });
+
+    // A reminder: told now, since as it was.
+    const dayOn: Date = new Date(NOW.getTime() + SERVER_ALERT_REMINDER_MS);
+    const reminded: ServerAlertState = ServerAlertsUtil.afterSending({
+      state: stopped,
+      message: { ...message, isReminder: true, since: NOW.toISOString() },
+      sentThrough: [ServerAlertChannel.Push],
+      now: dayOn,
+    });
+
+    expect(reminded[ServerAlertSubject.Email]).toEqual({
+      told: ServerAlertCondition.Failing,
+      toldAt: dayOn.toISOString(),
+      triedAt: dayOn.toISOString(),
+      since: NOW.toISOString(),
+    });
+
+    // A reminder no channel took: tried, and since kept.
+    expect(
+      ServerAlertsUtil.afterSending({
+        state: stopped,
+        message: { ...message, isReminder: true },
+        sentThrough: [],
+        now: dayOn,
+      })[ServerAlertSubject.Email],
+    ).toEqual({
+      told: ServerAlertCondition.Failing,
+      toldAt: NOW.toISOString(),
+      triedAt: dayOn.toISOString(),
+      since: NOW.toISOString(),
+    });
+
+    // Working again: since is dropped.
+    expect(
+      ServerAlertsUtil.afterSending({
+        state: reminded,
+        message: { ...message, condition: ServerAlertCondition.Working },
+        sentThrough: [ServerAlertChannel.Push],
+        now: dayOn,
+      })[ServerAlertSubject.Email],
+    ).toEqual({
+      told: ServerAlertCondition.Working,
+      toldAt: dayOn.toISOString(),
+      triedAt: dayOn.toISOString(),
+    });
+  });
+
+  test("since reads back only while it fails, and only as a time", () => {
+    expect(
+      ServerAlertsUtil.readState({
+        email: {
+          told: ServerAlertCondition.Failing,
+          toldAt: minutesAgo(5),
+          triedAt: minutesAgo(5),
+          since: minutesAgo(90),
+        },
+        sms: {
+          told: ServerAlertCondition.Working,
+          toldAt: minutesAgo(5),
+          triedAt: minutesAgo(5),
+          since: minutesAgo(90),
+        },
+        push: {
+          told: ServerAlertCondition.Failing,
+          toldAt: minutesAgo(5),
+          triedAt: minutesAgo(5),
+          since: "not a time",
+        },
+      }),
+    ).toEqual({
+      [ServerAlertSubject.Email]: {
+        told: ServerAlertCondition.Failing,
+        toldAt: minutesAgo(5),
+        triedAt: minutesAgo(5),
+        since: minutesAgo(90),
+      },
+      [ServerAlertSubject.SMS]: told(ServerAlertCondition.Working, 5, 5),
+      [ServerAlertSubject.Push]: told(ServerAlertCondition.Failing, 5, 5),
+    });
   });
 });
 
@@ -1339,7 +1815,11 @@ describe("ClickHouse's disk almost full (#12783)", () => {
     });
   });
 
-  test("the first look only notes it, and a disk between the lines changes nothing", () => {
+  /*
+   * Almost full at the first look - the first run after the upgrade that
+   * brought it - is told once, as any subject failing then is (#12787).
+   */
+  test("the first look tells it once, and a disk between the lines changes nothing", () => {
     const first: ServerAlertPlan = ServerAlertsUtil.plan({
       answer: answer(),
       state: WORKING_STATE,
@@ -1348,9 +1828,19 @@ describe("ClickHouse's disk almost full (#12783)", () => {
       clusterSignals: { clickhouseDisk: signalAt(95) },
     });
 
-    expect(first.messages).toEqual([]);
+    expect(first.messages).toEqual([
+      {
+        subject: ServerAlertSubject.ClickhouseDisk,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+    ]);
     expect(first.state[ServerAlertSubject.ClickhouseDisk]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
     );
 
     const between: ServerAlertPlan = ServerAlertsUtil.plan({

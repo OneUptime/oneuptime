@@ -14,11 +14,12 @@ import {
 import { JSONObject } from "Common/Types/JSON";
 import API from "Common/Utils/API";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
-import logger from "Common/Server/Utils/Logger";
+import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import { toSelfMonitoringProbeAnswer } from "Common/Types/SelfMonitoring/SelfMonitoring";
 import type { SpyInstance } from "jest-mock";
 import Register from "../../Services/Register";
+import ProbeClockCheck from "../../Utils/ProbeClockCheck";
 import * as NetworkInterfaces from "../../Utils/PacketCapture/NetworkInterfaces";
 import ProbeCapabilityCheck from "../../Utils/ProbeCapabilityCheck";
 import * as ProbeReplicaDiagnosticsCollector from "../../Utils/ProbeReplicaDiagnosticsCollector";
@@ -197,6 +198,33 @@ describe("checkAliveAndReport — registered probe", () => {
     await checkAliveAndReport();
 
     expect(postSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("an answer dated 3 minutes past this probe's clock: it warns that its clock is behind, at any LOG_LEVEL (#12967)", async () => {
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => {
+      // Keep test output clean.
+    });
+    ProbeClockCheck.reset();
+    postSpy.mockResolvedValue({
+      isSuccess: (): boolean => {
+        return true;
+      },
+      // The header's whole seconds: 3 minutes past, at the least.
+      headers: {
+        date: new Date(Date.now() + 3 * 60 * 1000 + 2000).toUTCString(),
+      },
+    } as never);
+
+    await checkAliveAndReport();
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "This probe's clock is 3 minutes behind OneUptime's",
+      ),
+      OPERATOR_NOTICE,
+    );
+    ProbeClockCheck.reset();
   });
 });
 

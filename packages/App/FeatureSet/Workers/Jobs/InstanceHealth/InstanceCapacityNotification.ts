@@ -16,6 +16,7 @@ import {
   CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
   InstanceCapacityForecast,
 } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
+import { PGBOUNCER_WAIT_NEAR_LIMIT_MS } from "Common/Types/InstanceCapacity/PgBouncerPools";
 import { JSONObject } from "Common/Types/JSON";
 import { Translator } from "Common/Types/Translator";
 
@@ -72,6 +73,29 @@ export function getCapacitySubject(
   if (result.postgres) {
     return withHost(
       `ACTION REQUIRED: PostgreSQL is near its connection limit (${InstanceCapacityUtil.formatPercent(result.postgres.percent, translator)} in use)`,
+    );
+  }
+
+  // Behind PgBouncer (#12913): statements waiting in its pool.
+  if (result.pgbouncer) {
+    return withHost(
+      result.pgbouncer.maxWaitMs >= PGBOUNCER_WAIT_NEAR_LIMIT_MS
+        ? `ACTION REQUIRED: Statements wait in PgBouncer for a PostgreSQL connection (the longest for ${InstanceCapacityUtil.formatDuration(result.pgbouncer.maxWaitMs, translator)})`
+        : "ACTION REQUIRED: Statements wait in PgBouncer for a PostgreSQL connection",
+    );
+  }
+
+  // PostgreSQL's disk (#12766): almost full from POSTGRES_DISK_CRITICAL_PERCENT.
+  if (result.postgresDisk) {
+    const used: string = InstanceCapacityUtil.formatPercent(
+      result.postgresDisk.percent,
+      translator,
+    );
+
+    return withHost(
+      InstanceCapacityUtil.isCritical(result)
+        ? `ACTION REQUIRED: PostgreSQL's disk is almost full (${used} used)`
+        : `ACTION REQUIRED: PostgreSQL's disk is near its limit (${used} used)`,
     );
   }
 
@@ -194,6 +218,8 @@ export function toInstanceHealthCheckResult(
       ? `${record.title}: near the limit. ${record.measure} ${record.forecast}`
       : `${record.title}: near the limit. ${record.measure}`,
     resolvedMessage: `${record.title}: healthy again. ${record.measure}`,
+    // The email that says it is over (#12788).
+    resolvedSubject: withHost(`Healthy again: ${email.title}`),
     observedPercent: InstanceCapacityUtil.getObservedPercent(result),
     thresholdPercent: InstanceCapacityUtil.getNearLimitPercent(
       result.check,

@@ -153,6 +153,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
      */
     "Settings > Global Probes",
     "Move Monitors",
+    // Where a global probe's recent problems are read (#12964).
+    "OneUptime Health > Global Probes",
   ],
   [INGRESS]: [
     "Your service sends the request to the probe.",

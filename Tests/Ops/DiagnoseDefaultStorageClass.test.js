@@ -147,6 +147,29 @@ describe("diagnose.sh: a claim that waits for a default StorageClass", () => {
     ]);
     expect(classCalls(result)).toHaveLength(1);
   });
+
+  // diagnose.sh --json names each finding by a stable id (#12821).
+  test("--json names it by an id of its own, not the one of any claim that is Pending", () => {
+    const idsOf = (result) => {
+      return JSON.parse(result.stdout).findings.map((finding) => {
+        return `${finding.id} (${finding.component})`;
+      });
+    };
+    const waits = runDiagnose(
+      withPendingClaim([storageClass("standard")], null),
+      ["--json"],
+    );
+
+    expect(waits.status).toBe(1);
+    expect(idsOf(waits)).toEqual(["volume-claim-no-default-class (storage)"]);
+    expect(
+      idsOf(
+        runDiagnose(withPendingClaim([storageClass("standard")], "fast"), [
+          "--json",
+        ]),
+      ),
+    ).toEqual(["volume-claim-pending (storage)"]);
+  });
 });
 
 describe("...and the claims it is not why for (controls)", () => {

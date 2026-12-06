@@ -130,6 +130,10 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   PostgresConnectionCapacityNotification: translationKey(
     "PostgreSQL Connections Capacity Notification",
   ),
+  // PostgreSQL's volume (#12766).
+  PostgresDiskCapacityNotification: translationKey(
+    "PostgreSQL Disk Capacity Notification",
+  ),
   ProbeBacklogNotification: translationKey(
     "Global Probes Capacity Notification",
   ),
@@ -281,7 +285,7 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
   return (
     <Card
       title="OneUptime Health log"
-      description="Datastore health notifications for ClickHouse, PostgreSQL and Valkey, plus automatic ClickHouse pruning work performed by this instance."
+      description="What OneUptime Health did on this server: each capacity, datastore or certificate notification sent to master admins, each ClickHouse pruning run, and each log level raised."
       buttons={[
         {
           title: "Refresh",

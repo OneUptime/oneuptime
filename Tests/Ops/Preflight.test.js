@@ -441,6 +441,7 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
 
     expect(findings).toEqual([
       {
+        id: "host-loopback",
         level: "warn",
         message:
           "HOST is localhost, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address, such as HOST=203.0.113.5, then run npm start again.",
@@ -475,6 +476,7 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
 
       expect(findings).toEqual([
         {
+          id: "host-has-scheme-or-path",
           level: "stop",
           message: `HOST in config.env is ${host}. Write the address alone, without http:// or a path: ${line}. HTTP_PROTOCOL says whether people use http or https.`,
         },
@@ -506,6 +508,7 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
 
     expect(findings).toEqual([
       {
+        id: "host-empty",
         level: "stop",
         message:
           "HOST in config.env is empty. Set it to the domain name or IP address people will use to reach OneUptime, without http://, such as HOST=203.0.113.5.",
@@ -522,6 +525,7 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
     expect(HOST_PLACEHOLDER).toBe("<your-address>");
     expect(findingsFor([`HOST=${HOST_PLACEHOLDER}`])).toEqual([
       {
+        id: "host-placeholder",
         level: "stop",
         message:
           "HOST in config.env is <your-address>, which is not an address yet. Replace it with the domain name or IP address people will use to reach OneUptime, without http://, such as HOST=203.0.113.5.",
@@ -579,6 +583,7 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
 
       expect(findings).toEqual([
         {
+          id: "provision-ssl-invalid",
           level: "warn",
           message: `PROVISION_SSL in config.env is ${value}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
         },
@@ -608,6 +613,7 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
       ]),
     ).toEqual([
       {
+        id: "provision-ssl-without-domain",
         level: "warn",
         message:
           "PROVISION_SSL=true, but HOST is 203.0.113.5: Let's Encrypt issues certificates for domain names only. Set HOST to a domain name that points at this server, or PROVISION_SSL=false.",
@@ -617,6 +623,7 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
       findingsFor(["HOST=oneuptime.example.com", "PROVISION_SSL=true"]),
     ).toEqual([
       {
+        id: "provision-ssl-with-http",
         level: "warn",
         message:
           "PROVISION_SSL=true, but HTTP_PROTOCOL=http: set HTTP_PROTOCOL=https too, so OneUptime's links, sign-in and status pages use the certificate.",
@@ -639,6 +646,7 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
 
     expect(findings).toEqual([
       {
+        id: "host-missing-ingress-port",
         level: "warn",
         message: `OneUptime's ingress is on port 8080 (ONEUPTIME_HTTP_PORT=8080), but HOST has no port, so its pages call port 80 and signing in fails. If people open it at http://oneuptime.example.com:8080, set HOST=oneuptime.example.com:8080. If a proxy of yours on port 80 or 443 is in front of it, see ${DOCS_URL}#use-your-own-reverse-proxy.`,
       },
@@ -725,6 +733,7 @@ describe("an IPv6 HOST goes in brackets", () => {
   test("an IPv6 address without brackets stops the start, with the line that brackets it", () => {
     expect(findingsFor("2001:db8::1")).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message:
           "HOST in config.env is 2001:db8::1, an IPv6 address without the brackets a web address needs around one, so no browser can open OneUptime at it. Write HOST=[2001:db8::1].",
@@ -735,6 +744,7 @@ describe("an IPv6 HOST goes in brackets", () => {
   test("one whose last group could be a port names both readings: only the person knows which was meant", () => {
     expect(findingsFor("2001:db8::1:8080")).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message:
           "HOST in config.env is 2001:db8::1:8080, an IPv6 address without the brackets a web address needs around one, so no browser can open OneUptime at it. Write HOST=[2001:db8::1:8080], or HOST=[2001:db8::1]:8080 if 8080 is the port people open it on.",
@@ -745,6 +755,7 @@ describe("an IPv6 HOST goes in brackets", () => {
   test("an address of all eight groups and a port reads one way: the port goes after the brackets", () => {
     expect(findingsFor("2001:db8:0:0:0:0:0:1:8080")).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message:
           "HOST in config.env is 2001:db8:0:0:0:0:0:1:8080, an IPv6 address and a port, without the brackets a web address needs around the address, so no browser can open OneUptime at it. Write HOST=[2001:db8:0:0:0:0:0:1]:8080.",
@@ -826,6 +837,7 @@ describe("an IPv6 HOST goes in brackets", () => {
     (host) => {
       expect(findingsFor(host)).toEqual([
         {
+          id: "host-invalid",
           level: "stop",
           message: `HOST in config.env is ${host}, which is not an address: a domain name or an IPv4 address has one colon at most, before its port, and an IPv6 address goes in brackets, such as HOST=[2001:db8::1].`,
         },
@@ -845,6 +857,7 @@ describe("an IPv6 HOST goes in brackets", () => {
   ])("HOST=%s: brackets hold an IPv6 address and nothing else", (host) => {
     expect(findingsFor(host)).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message: `HOST in config.env is ${host}. Brackets hold an IPv6 address and nothing else, with any port after the closing one, such as HOST=[2001:db8::1] or HOST=[2001:db8::1]:8080. A domain name or an IPv4 address goes without them.`,
       },
@@ -859,6 +872,7 @@ describe("an IPv6 HOST goes in brackets", () => {
   ])("HOST=%s: after the brackets comes a port, %s", (host, why) => {
     expect(findingsFor(host)).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message: `HOST in config.env is ${host}, but ${why}. A port is a number from 1 to 65535, such as HOST=[2001:db8::1]:8080; without one, write HOST=[2001:db8::1].`,
       },
@@ -877,6 +891,7 @@ describe("an IPv6 HOST goes in brackets", () => {
 
       expect(findingsFor(host)).toEqual([
         {
+          id: "host-invalid",
           level: "stop",
           message: `HOST in config.env is ${host}, but ${why}. A port is a number from 1 to 65535, such as HOST=${name}:8080; without one, write HOST=${name}.`,
         },
@@ -933,6 +948,7 @@ describe("an IPv6 HOST goes in brackets", () => {
   test("a port with no address before it stops the start", () => {
     expect(findingsFor(":8080")).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message:
           "HOST in config.env is :8080, a port with no address before it. Write the domain name or IP address people open OneUptime at before the colon, such as HOST=oneuptime.example.com:8080.",
@@ -952,6 +968,7 @@ describe("an IPv6 HOST goes in brackets", () => {
     (host, lines) => {
       expect(findingsFor(host)).toEqual([
         {
+          id: "host-has-scheme-or-path",
           level: "stop",
           message: `HOST in config.env is ${host}. Write the address alone, without http:// or a path: ${lines}. HTTP_PROTOCOL says whether people use http or https.`,
         },
@@ -962,6 +979,7 @@ describe("an IPv6 HOST goes in brackets", () => {
   test("a bracketed address on a moved ingress is told the port in its own spelling", () => {
     expect(findingsFor("[2001:db8::1]", ["ONEUPTIME_HTTP_PORT=8080"])).toEqual([
       {
+        id: "host-missing-ingress-port",
         level: "warn",
         message: `OneUptime's ingress is on port 8080 (ONEUPTIME_HTTP_PORT=8080), but HOST has no port, so its pages call port 80 and signing in fails. If people open it at http://[2001:db8::1]:8080, set HOST=[2001:db8::1]:8080. If a proxy of yours on port 80 or 443 is in front of it, see ${DOCS_URL}#use-your-own-reverse-proxy.`,
       },
@@ -979,6 +997,7 @@ describe("an IPv6 HOST goes in brackets", () => {
       ]),
     ).toEqual([
       {
+        id: "provision-ssl-without-domain",
         level: "warn",
         message:
           "PROVISION_SSL=true, but HOST is [2001:db8::1]: Let's Encrypt issues certificates for domain names only. Set HOST to a domain name that points at this server, or PROVISION_SSL=false.",
@@ -1158,6 +1177,7 @@ describe("HOST's name is a domain name", () => {
   ])("HOST=%s stops the start: %s", (host, why) => {
     expect(findingsFor(host)).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message: `HOST in config.env is ${host}, which is not a domain name: ${why}.`,
       },
@@ -1167,6 +1187,7 @@ describe("HOST's name is a domain name", () => {
   test("with a port, the name is the one it says is not a domain name", () => {
     expect(findingsFor("oneuptime,example.com:8080")).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message:
           'HOST in config.env is oneuptime,example.com:8080, and oneuptime,example.com is not a domain name: a domain name has the letters a to z, digits, hyphens and dots only, and "," is none of them.',
@@ -1193,6 +1214,7 @@ describe("HOST's name is a domain name", () => {
     (host, line) => {
       expect(findingsFor(host)).toEqual([
         {
+          id: "host-invalid",
           level: "stop",
           message: `HOST in config.env is ${host}, a domain name with letters beyond a to z, which OneUptime takes only in the ASCII form DNS writes it in. Write ${line}.`,
         },
@@ -1205,6 +1227,7 @@ describe("HOST's name is a domain name", () => {
   test("a name beyond ASCII with no ASCII form is said by its characters", () => {
     expect(findingsFor("bü,cher.example")).toEqual([
       {
+        id: "host-invalid",
         level: "stop",
         message:
           'HOST in config.env is bü,cher.example, which is not a domain name: a domain name has the letters a to z, digits, hyphens and dots only, and "ü" and "," are none of them.',
@@ -1364,7 +1387,11 @@ describe("Docker and Docker Compose", () => {
 
     expect(found.docker).toBeNull();
     expect(found.findings).toEqual([
-      { level: "stop", message: DOCKER_MESSAGES[failure] },
+      {
+        id: "docker-unavailable",
+        level: "stop",
+        message: DOCKER_MESSAGES[failure],
+      },
     ]);
     // Nothing else is asked of a Docker that does not answer.
     expect(docker.calls).toHaveLength(1);
@@ -1395,6 +1422,7 @@ describe("Docker and Docker Compose", () => {
 
     expect(dockerFindings(docker.runCommand).findings).toEqual([
       {
+        id: "docker-unavailable",
         level: "stop",
         message:
           "Docker did not answer (Error response from daemon: bad things). Check that it runs with docker info, then run npm start again.",
@@ -1427,7 +1455,11 @@ describe("Docker and Docker Compose", () => {
     const found = dockerFindings(commands(healthyDocker()).runCommand);
 
     expect(found.findings).toEqual([
-      { level: "ok", message: "Docker 29.8.1 with Docker Compose 5.5.1." },
+      {
+        id: "docker-ok",
+        level: "ok",
+        message: "Docker 29.8.1 with Docker Compose 5.5.1.",
+      },
     ]);
     expect(found.docker).toEqual({
       version: "29.8.1",
@@ -1461,6 +1493,7 @@ describe("Docker and Docker Compose", () => {
 
     expect(found.findings).toEqual([
       {
+        id: "docker-outdated",
         level: "warn",
         message:
           "Docker 19.03.15 is older than OneUptime is tested with (20.10 and later). Update Docker if anything fails to start.",
@@ -1474,12 +1507,15 @@ describe("Docker at boot (#12846)", () => {
   const SERVER = { platform: "linux", hostname: "server-1", systemd: true };
   const SHOW =
     "systemctl show docker.service --property=ActiveState --property=UnitFileState";
+  // Each with its id, as the doctor's findings have (#12821).
   const DOCKER_OK = {
+    id: "docker-ok",
     level: "ok",
     message: "Docker 29.8.1 with Docker Compose 5.5.1.",
   };
   const COULD_NOT_TELL = (reason) => {
     return {
+      id: "docker-boot-unknown",
       level: "note",
       message: `Could not tell whether Docker starts at boot: ${reason}. OneUptime comes back after a reboot only if Docker does, so make sure it starts at every boot.`,
     };
@@ -1524,6 +1560,7 @@ describe("Docker at boot (#12846)", () => {
       expect(found.findings).toEqual([
         DOCKER_OK,
         {
+          id: "docker-boot-disabled",
           level: "warn",
           message: `Docker does not start at boot (docker.service is ${state}), so OneUptime will not come back after a reboot: run sudo systemctl enable docker.`,
         },
@@ -1552,6 +1589,7 @@ describe("Docker at boot (#12846)", () => {
       expect(found.findings).toEqual([
         DOCKER_OK,
         {
+          id: "docker-boot-masked",
           level: "warn",
           message: `Docker does not start at boot (docker.service is ${state}), so OneUptime will not come back after a reboot: run sudo systemctl unmask docker, then sudo systemctl enable docker.`,
         },
@@ -1699,14 +1737,16 @@ describe("memory and disk", () => {
     // The one setting that keeps it on, as the guide and the doctor say too (#12848).
     expect(resourceFindings(3.84 * GB, null, "/var/lib/docker")).toEqual([
       {
+        id: "memory-low",
         level: "warn",
         message:
           "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start again.",
       },
     ]);
-    // When the question after it asks, the line says the memory alone.
+    // When the question after it asks, the line says the memory alone, under the same id (#12821).
     expect(resourceFindings(3.84 * GB, null, "", { offering: true })).toEqual([
       {
+        id: "memory-low",
         level: "warn",
         message:
           "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop.",
@@ -1717,7 +1757,7 @@ describe("memory and disk", () => {
     );
     // An 8 GB server reports a little less than 8 GB.
     expect(resourceFindings(7.7 * GB, null, "")).toEqual([
-      { level: "ok", message: "7.7 GB of memory." },
+      { id: "memory-ok", level: "ok", message: "7.7 GB of memory." },
     ]);
     expect(MINIMUM_MEMORY_BYTES).toBeLessThan(7.7 * GB);
     expect(MINIMUM_MEMORY_BYTES).toBeGreaterThan(6 * GB);
@@ -1735,6 +1775,7 @@ describe("memory and disk", () => {
     ]) {
       expect(resourceFindings(3.84 * GB, null, "", compose)).toEqual([
         {
+          id: "memory-low",
           level: "warn",
           message:
             "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. The low-RAM profile (docker-compose.low-ram.yml) is on, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.",
@@ -1758,12 +1799,17 @@ describe("memory and disk", () => {
   test("below 20 GB free where Docker keeps its data is said, with the guide's section on a larger disk (#12919)", () => {
     expect(resourceFindings(0, 12 * GB, "/var/lib/docker")).toEqual([
       {
+        id: "disk-below-recommended",
         level: "warn",
         message: `Only 12 GB free at /var/lib/docker, where Docker keeps its images and data. OneUptime's images take about 15 GB and its databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
       },
     ]);
     expect(resourceFindings(0, 120 * GB, "/var/lib/docker")).toEqual([
-      { level: "ok", message: "120 GB free for Docker's images and data." },
+      {
+        id: "disk-ok",
+        level: "ok",
+        message: "120 GB free for Docker's images and data.",
+      },
     ]);
     expect(MINIMUM_FREE_DISK_BYTES).toBe(20 * GB);
   });
@@ -1775,6 +1821,7 @@ describe("memory and disk", () => {
       resourceFindings(0, 60 * GB, "/var/lib/docker", null, 400 * GB),
     ).toEqual([
       {
+        id: "disk-share-low",
         level: "warn",
         message: `Only 60 GB free at /var/lib/docker, 15% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
       },
@@ -1788,10 +1835,20 @@ describe("memory and disk", () => {
     expect(
       resourceFindings(0, 80 * GB, "/var/lib/docker", null, 400 * GB),
     ).toEqual([
-      { level: "ok", message: "80 GB free for Docker's images and data." },
+      {
+        id: "disk-ok",
+        level: "ok",
+        message: "80 GB free for Docker's images and data.",
+      },
     ]);
     expect(resourceFindings(0, 60 * GB, "/var/lib/docker", null, null)).toEqual(
-      [{ level: "ok", message: "60 GB free for Docker's images and data." }],
+      [
+        {
+          id: "disk-ok",
+          level: "ok",
+          message: "60 GB free for Docker's images and data.",
+        },
+      ],
     );
     // Below 20 GB, the line it always was.
     expect(
@@ -2302,6 +2359,8 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
 describe("an ingress port left to Docker to pick", () => {
   const PICKED_HTTP = (value, fixed) => {
     return {
+      id: "port-left-to-docker",
+      component: "ONEUPTIME_HTTP_PORT",
       level: "stop",
       message: `ONEUPTIME_HTTP_PORT in config.env is ${value}, which leaves the port to Docker: it would publish OneUptime's ingress on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ONEUPTIME_HTTP_PORT=${fixed}.`,
     };
@@ -2348,6 +2407,8 @@ describe("an ingress port left to Docker to pick", () => {
       pickedPortFindings(settingsWith(["STATUS_PAGE_HTTPS_PORT=127.0.0.1:"])),
     ).toEqual([
       {
+        id: "port-left-to-docker",
+        component: "STATUS_PAGE_HTTPS_PORT",
         level: "stop",
         message:
           "STATUS_PAGE_HTTPS_PORT in config.env is 127.0.0.1:, which leaves the port to Docker: it would publish OneUptime's HTTPS on a port it picks as it starts, and nothing on this server would know which. Name the port, such as STATUS_PAGE_HTTPS_PORT=127.0.0.1:443.",
@@ -3445,8 +3506,12 @@ describe("run as a script", () => {
       "LowRamProfile.js",
       "EditConfig.js",
       "ConfigSettings.js",
+      // The list of every setting, which ConfigSettings.js reads (#12879).
+      "SettingValues.js",
+      "SettingRegistry.json",
       "MergeEnvTemplate.js",
       "ConfigFileAccess.js",
+      "VapidKeys.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -3542,7 +3607,9 @@ describe("npm start", () => {
     expect(steps.indexOf(COMPOSE_UP_STEP)).toBeGreaterThan(0);
     // Not a hook: npm skips pre- and post-scripts under ignore-scripts.
     expect(ROOT_PACKAGE.scripts.prestart).toBeUndefined();
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
   });
 
   /*

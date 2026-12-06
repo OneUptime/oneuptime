@@ -163,7 +163,7 @@ export const TELEMETRY_LOST_WORDS: Readonly<
       "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up.",
     ),
     fix: translationKey(
-      "Find why ClickHouse refused it in the ClickHouse findings here, on the ClickHouse page of OneUptime Health and in ClickHouse's log, such as a full disk or too many parts.",
+      "Find why ClickHouse refused it, such as a full disk or too many parts: read the ClickHouse findings here, the disk under ClickHouse capacity and the mutations under Mutations and merges on the ClickHouse page of OneUptime Health, and ClickHouse's log.",
     ),
   },
   [TelemetryIngestLossReason.QueueLost]: {
@@ -179,7 +179,7 @@ export const TELEMETRY_LOST_WORDS: Readonly<
       "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: it waited in the queue longer than OneUptime keeps it, as the workers were too far behind.",
     ),
     fix: translationKey(
-      "Give the workers that store telemetry more CPU and memory, or more replicas, and read the Queues page of OneUptime Health for the backlog and the jobs that keep failing.",
+      "Give the workers that store telemetry more CPU and memory, or more replicas, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health.",
     ),
   },
   [TelemetryIngestLossReason.ScrubRulesUnreadable]: {
@@ -187,7 +187,7 @@ export const TELEMETRY_LOST_WORDS: Readonly<
       "OneUptime accepted telemetry between {{from}} and {{to}} and did not store it: its project's scrub rules could not be read, and OneUptime never stores telemetry without them.",
     ),
     fix: translationKey(
-      "Check that PostgreSQL answers and keeps up: read the PostgreSQL findings here, the PostgreSQL page of OneUptime Health and PostgreSQL's log.",
+      "Check that PostgreSQL answers and keeps up: read the PostgreSQL findings here, the queries under Lock waits on the PostgreSQL page of OneUptime Health, and PostgreSQL's log.",
     ),
   },
 };

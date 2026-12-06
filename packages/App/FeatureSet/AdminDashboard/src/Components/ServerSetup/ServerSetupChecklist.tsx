@@ -11,6 +11,8 @@ import {
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import { BackupScriptOffsiteOutcome } from "Common/Types/Backup/BackupScriptRun";
+import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "Common/Types/ServerSetup/ServerSetupBackupSchedule";
+import { getServerSetupRestoreCheckLines } from "Common/Types/ServerSetup/ServerSetupRestoreChecks";
 import ServerSetupChecklistUtil, {
   getServerSetupBackupGuides,
   SERVER_SETUP_ADMIN_PATHS,
@@ -111,6 +113,7 @@ export const SERVER_SETUP_COPY: {
     setUpSmsAndCalls: string;
     useEmailAndPushOnly: string;
     seeGlobalProbes: string;
+    setUpOutageNotifications: string;
     seeGlobalRunners: string;
     notNeeded: string;
     howToBackUp: string;
@@ -158,6 +161,8 @@ export const SERVER_SETUP_COPY: {
     setUpSmsAndCalls: "Set up SMS and calls",
     useEmailAndPushOnly: "Use email and push only",
     seeGlobalProbes: "See global probes",
+    // Settings > Emails, where the Outage Notifications card is (#12787).
+    setUpOutageNotifications: "Set up outage notifications",
     seeGlobalRunners: "See global Runners",
     notNeeded: "Not needed",
     howToBackUp: "How to back up",
@@ -699,11 +704,23 @@ export const getServerSetupRow: (data: {
       break;
 
     case ServerSetupCheckId.Backups:
-      if (check.status === ServerSetupStatus.Done && check.time) {
+      // Backups made on time that no restore check proved say when, as done ones do (#12907).
+      if (
+        (check.status === ServerSetupStatus.Done || check.isRestoreUnproven) &&
+        check.time
+      ) {
         checked.push({
           template: SERVER_SETUP_CHECKED_WORDS.lastBackup,
           values: { time: time },
         });
+
+        // When the schedule makes the next one (#12900).
+        if (check.nextBackupAt) {
+          checked.push({
+            template: SERVER_SETUP_BACKUP_SCHEDULE_WORDS.nextBackup,
+            values: { time: data.formatTime(check.nextBackupAt) },
+          });
+        }
 
         // Kept on this server only: where to copy it (#12899).
         if (check.backupOffsite === BackupScriptOffsiteOutcome.Skipped) {
@@ -714,6 +731,16 @@ export const getServerSetupRow: (data: {
         }
       } else if (check.status === ServerSetupStatus.Failing && check.reason) {
         checked.push({ template: check.reason, values: {} });
+      }
+
+      // When a restore drill or `npm run backup -- --verify` last restored a backup, and how long it took (#12907).
+      if (check.restoreChecks) {
+        checked.push(
+          ...getServerSetupRestoreCheckLines({
+            checks: check.restoreChecks,
+            formatTime: data.formatTime,
+          }),
+        );
       }
 
       if (
@@ -755,6 +782,17 @@ export const getServerSetupRow: (data: {
             });
           }
         }
+      }
+      break;
+
+    // Who is told when email stops (#12787): set, and tested, on Settings > Emails.
+    case ServerSetupCheckId.OutageNotifications:
+      if (!check.isFinished) {
+        actions.push({
+          kind: "route",
+          title: SERVER_SETUP_COPY.actions.setUpOutageNotifications,
+          route: route(PageMap.SETTINGS_SMTP),
+        });
       }
       break;
 

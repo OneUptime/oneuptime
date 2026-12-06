@@ -233,7 +233,9 @@ side, and OneUptime emails its master admins when one crosses its threshold:
   near its memory cap, or ClickHouse holds inserts (Health > Telemetry,
   Health > ClickHouse).
 - **Postgres connections run short.** Connections in use stay near
-  `max_connections` (Health > Postgres).
+  `max_connections` (Health > Postgres). Behind PgBouncer (`medium` and up),
+  statements wait in its pool for one instead: raise `pgbouncer.defaultPoolSize`
+  with `max_connections` (Health > Capacity).
 - **Valkey's memory runs high.** It refuses new writes at its cap, by design,
   rather than evict queued work (Health > Redis).
 - **ClickHouse's disk fills.** A disk 80% used or more is near its limit,

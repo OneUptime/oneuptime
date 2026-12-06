@@ -119,6 +119,8 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "datapoints left out per probe-read resource and day when reporting partial reads",
   "packages/Common/Server/Utils/Probe/ProbeDevicePollRate.ts":
     "network devices a probe claims to poll per minute, every copy of it together, for what a behind probe's page says to set (#11880): what a probe polls, never who sent it",
+  "packages/Common/Server/Utils/Probe/ProbeAgreementStore.ts":
+    "a probe's checks per minute of monitors another probe saw up, and those it failed, for whether it fails what the other probes pass (#12957): what a probe checks, never who sent it",
   "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
     "ingested telemetry rows and bytes per signal, project, UTC day and entity (#11741)",
   "packages/Common/Server/Utils/TwilioCallbackHealth.ts":

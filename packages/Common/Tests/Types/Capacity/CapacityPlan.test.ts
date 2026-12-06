@@ -483,6 +483,27 @@ describe("the capacity checks", () => {
 
     expect(rowOf(plan, InstanceCapacityCheck.ProbeBacklog)).toBeUndefined();
   });
+
+  /*
+   * A profile sizes a new volume only, so PostgreSQL's disk (#12766), like
+   * ClickHouse's, grows where it is: the Limits card names the setting.
+   */
+  test("PostgreSQL's disk near its limit is shown, and asks for no profile", () => {
+    const plan: CapacityPlan = CapacityPlanUtil.plan(
+      factsOf({
+        limits: limitsOf({
+          postgresDisk: { totalBytes: 100 * GB, usedBytes: 85 * GB },
+        }),
+      }),
+    );
+
+    expect(rowOf(plan, InstanceCapacityCheck.PostgresDisk)!.fit).toBe(
+      CapacityPlanFit.Tight,
+    );
+    expect(plan.recommended).toBe(ScaleProfileName.Small);
+    expect(plan.reason).toBe(CapacityPlanReason.Fits);
+    expect(plan.changes).toEqual([]);
+  });
 });
 
 describe("the Helm chart", () => {

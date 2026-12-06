@@ -19,6 +19,7 @@ import {
   InstanceCapacityForecast,
   InstanceCapacityTrendPoint,
   POSTGRES_CONNECTIONS_SCOPE,
+  POSTGRES_DISK_SCOPE,
   getClickhouseDiskScope,
   getInstanceCapacitySampleForecast,
 } from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
@@ -110,6 +111,24 @@ export function getInstanceCapacitySampleReadings(
       scope: POSTGRES_CONNECTIONS_SCOPE,
       value: facts.postgres.inUse,
       limit: facts.postgres.max,
+    });
+  }
+
+  // PostgreSQL's disk, where the install tells its size (#12766).
+  if (
+    facts.postgresDisk &&
+    isCount(facts.postgresDisk.usedBytes) &&
+    isCount(facts.postgresDisk.totalBytes) &&
+    facts.postgresDisk.totalBytes > 0
+  ) {
+    readings.push({
+      check: InstanceCapacityCheck.PostgresDisk,
+      scope: POSTGRES_DISK_SCOPE,
+      value: Math.min(
+        facts.postgresDisk.usedBytes,
+        facts.postgresDisk.totalBytes,
+      ),
+      limit: facts.postgresDisk.totalBytes,
     });
   }
 

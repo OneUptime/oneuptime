@@ -2,6 +2,13 @@ import PostgresAppInstance, {
   DatabaseSource,
 } from "Common/Server/Infrastructure/PostgresDatabase";
 import logger from "Common/Server/Utils/Logger";
+import {
+  PostgresConnectionCounts,
+  PostgresQuery,
+  PostgresWraparoundAges,
+  readPostgresConnectionCounts,
+  readPostgresWraparoundAges,
+} from "Common/Server/Utils/InstanceHealth/PostgresReadings";
 
 /*
  * The PostgreSQL probes behind the Enterprise instance-health job
@@ -97,6 +104,10 @@ export async function getPostgresHealthSnapshot(): Promise<PostgresHealthSnapsho
     isInRecovery: false,
   };
 
+  const query: PostgresQuery = (sql: string): Promise<unknown> => {
+    return dataSource.query(sql);
+  };
+
   try {
     const rows: Array<{ in_recovery: boolean }> = await dataSource.query(
       "SELECT pg_is_in_recovery() AS in_recovery",
@@ -135,6 +146,10 @@ export async function getPostgresHealthSnapshot(): Promise<PostgresHealthSnapsho
   }
 
   /*
+   * Connections and wraparound are read as the doctor, Health > Capacity and
+   * the master admins' alerts read them (PostgresReadings, #12770), so the
+   * editions cannot count them apart again.
+   *
    * Backends come from pg_stat_database.numbackends rather than counting
    * pg_stat_activity rows. pg_stat_activity nulls backend_type (and state, and
    * client_addr) for backends belonging to other roles unless the caller is a
@@ -151,36 +166,15 @@ export async function getPostgresHealthSnapshot(): Promise<PostgresHealthSnapsho
    * on a small max_connections.
    */
   try {
-    const rows: Array<{
-      max_connections: string | null;
-      reserved_connections: string | null;
-      backends: string | null;
-    }> = await dataSource.query(
-      `SELECT
-         (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') AS max_connections,
-         COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'superuser_reserved_connections'), 0)
-           + COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'reserved_connections'), 0)
-           AS reserved_connections,
-         (SELECT COALESCE(sum(numbackends), 0) FROM pg_stat_database) AS backends`,
-    );
+    const counts: PostgresConnectionCounts =
+      await readPostgresConnectionCounts(query);
 
-    const maxConnections: number | null = toNumberOrNull(
-      rows?.[0]?.max_connections,
-    );
-    const reservedConnections: number =
-      toNumberOrNull(rows?.[0]?.reserved_connections) ?? 0;
-    const clientBackends: number | null = toNumberOrNull(rows?.[0]?.backends);
-    const usableConnections: number | null =
-      maxConnections === null
-        ? null
-        : Math.max(1, maxConnections - reservedConnections);
-
-    snapshot.maxConnections = maxConnections;
-    snapshot.usableConnections = usableConnections;
-    snapshot.clientBackends = clientBackends;
+    snapshot.maxConnections = counts.maxConnections;
+    snapshot.usableConnections = counts.usableConnections;
+    snapshot.clientBackends = counts.backends;
     snapshot.connectionUtilizationPercent =
-      usableConnections !== null && clientBackends !== null
-        ? (clientBackends / usableConnections) * 100
+      counts.usableConnections !== null && counts.backends !== null
+        ? (counts.backends / counts.usableConnections) * 100
         : null;
   } catch (error) {
     logger.debug("InstanceHealth: postgres connection probe failed");
@@ -194,22 +188,11 @@ export async function getPostgresHealthSnapshot(): Promise<PostgresHealthSnapsho
    * ordinary XID age looks fine, so the check reports whichever is worse.
    */
   try {
-    const rows: Array<{
-      max_xid_age: string | null;
-      max_mxid_age: string | null;
-    }> = await dataSource.query(
-      `SELECT
-         max(age(datfrozenxid)) AS max_xid_age,
-         max(mxid_age(datminmxid)) AS max_mxid_age
-       FROM pg_database`,
-    );
+    const ages: PostgresWraparoundAges =
+      await readPostgresWraparoundAges(query);
 
-    const transactionIdAge: number | null = toNumberOrNull(
-      rows?.[0]?.max_xid_age,
-    );
-    const multiXactIdAge: number | null = toNumberOrNull(
-      rows?.[0]?.max_mxid_age,
-    );
+    const transactionIdAge: number | null = ages.transactionIdAge;
+    const multiXactIdAge: number | null = ages.multiXactIdAge;
     const maxTransactionIdAge: number | null =
       transactionIdAge === null && multiXactIdAge === null
         ? null

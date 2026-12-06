@@ -1,4 +1,14 @@
-# Troubleshooting Performance Issues
+# Troubleshooting
+
+When OneUptime is unhealthy or slow on Kubernetes, start with `helm test` or
+the diagnostic script below. Both print what OneUptime says is wrong with
+itself, each with its fix. The
+[OneUptime Health guide](https://oneuptime.com/docs/self-hosted/oneuptime-health)
+explains every finding, with the commands that confirm and fix it on
+Kubernetes, and the Troubleshooting section of the
+[Kubernetes guide](https://oneuptime.com/docs/installation/kubernetes#troubleshooting)
+covers pods that are not ready, a failed migrate Job, the address and its
+certificate, a full volume and background jobs.
 
 ## First, run helm test
 
@@ -125,6 +135,15 @@ set back. To start them with the key they have anyway, set
 `ALLOW_ENCRYPTION_SECRET_MISMATCH` to `"true"` in the chart's `extraEnv`; see
 [Secrets](https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database).
 
+A values file copied from the chart before 18.1.0 holds
+`telemetryWaitForAsyncInsert: false`, the chart's default then: OneUptime
+acknowledges telemetry, audit log entries and metrics before ClickHouse has
+stored them, so a write ClickHouse refuses is lost. The script reads the
+setting from the environment of OneUptime's pods and warns, when OneUptime's
+own checks cannot run too. Set it to `true`, or remove it, and run
+`helm upgrade`; see
+[Settings whose default changed](https://oneuptime.com/docs/installation/upgrading#settings-whose-default-changed).
+
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:
 
@@ -166,6 +185,10 @@ Fix what the line names in your values, then run `helm upgrade`. To have a pod
 exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
 milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
 database migration, still ends the pod after three more tries.
+
+While a pod applies the database migrations itself, with
+`migrate.enabled: false`, `/status/ready` answers 503 with the migration it
+applies and since when, and its log says so every 30 seconds.
 
 The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
 profiles) do not wait for ClickHouse: they start without it, as they queue
@@ -225,10 +248,153 @@ A queue worker that stops taking jobs while nothing stopped it makes
 `/status/live` fail, so Kubernetes restarts that pod too. Its log says which
 queue: `Queue worker for <queue> stopped taking jobs`.
 
+## PostgreSQL queries that wait for a lock
+
+**OneUptime Health** counts the queries that have waited more than 30 seconds
+for a lock, and names the session holding it, at the head of the chain: its
+process ID, application, user, address and state, such as
+`pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`. Five such waits are
+something to fix, and one that has waited more than 5 minutes is worth a look.
+A wait for one of OneUptime's own advisory locks never counts: a replica waits
+for one while another runs the migrations, and writes held to a project's
+limits take turns on purpose.
+
+The usual cause is a session left in a transaction, such as a `psql` left open
+after `BEGIN`. End it with the process ID the finding names. Its open
+transaction is rolled back:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c "SELECT pg_terminate_backend(4123)"
+```
+
+With a PostgreSQL of your own, run the same statement as a superuser or as the
+session's own user. Never end a session that runs a migration: the finding says
+when the session holding the lock runs one of OneUptime's, and the queries
+carry on once it is done.
+
+## A PostgreSQL transaction held open, and tables vacuum has not cleaned
+
+OneUptime's own sessions cannot hold a transaction open for long. Another client
+of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a
+reporting tool, a prepared transaction nobody committed, or a replication slot
+whose standby or consumer fell behind. Vacuum cannot remove a row such a
+transaction may still see, so tables and their indexes grow and queries slow
+down.
+
+**OneUptime Health** names what has held a transaction open for more than an
+hour: the session, with its process ID, application, user, address and state;
+the prepared transaction, with its gid; or the replication slot. Past 6 hours,
+or once it holds vacuum back by more than 100 million transaction IDs, it is
+something to fix. A backup or a restore is said to be one: let it finish
+unless it is stuck. Never end a session that runs a OneUptime migration.
+
+End a session with the process ID the finding names. Its open transaction is
+rolled back:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c "SELECT pg_terminate_backend(4123)"
+```
+
+OneUptime Health also names a table with more than a million dead rows, over a
+fifth of its live rows, that vacuum has not cleaned for a day. Once nothing
+holds vacuum back, vacuum the table the finding names:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that
+table.
+
+## A datastore that does not answer, or OneUptime's PostgreSQL pool full
+
+When PostgreSQL, ClickHouse or Valkey does not answer, **OneUptime Health**
+says why, with the first line of the error: the connection was refused, the
+host name does not resolve, TLS failed, authentication failed, the database
+does not exist, the datastore has all the clients it allows, it is still
+starting, or it cannot write to its disk. The fix names the values to set,
+such as `externalPostgres.password` for a wrong PostgreSQL password, then
+`helm upgrade`. A password or a connection string in the error is never shown.
+
+PostgreSQL can answer while OneUptime's queries fail: every connection of the
+pod's own pool is held, by slow or blocked queries, so each query waits for one
+and fails. OneUptime Health then opens one connection of its own, outside the
+pool, and says the pool is full while PostgreSQL answers. Its PostgreSQL lock
+waits and long transactions name the sessions in the way: end those first. A
+pool that was full as the check began and as it ended, with queries waiting, is
+worth a look even while its queries still get through.
+
+Each pod's pool holds `deployment.databaseMaxOpenConnections` connections, or
+its component's own `databaseMaxOpenConnections`: 50 by default, fewer with a
+scale profile. If OneUptime needs more, raise it within PostgreSQL's
+`max_connections` (500 by default, in `postgresql.primary.configuration`), with
+room for every pod's pool, then run `helm upgrade`:
+
+```yaml
+deployment:
+  databaseMaxOpenConnections: 80
+```
+
+## Statements waiting in PgBouncer
+
+With PgBouncer on (`pgbouncer.enabled`, or a scale profile from `medium` up),
+PostgreSQL sees only the connections PgBouncer's pool opens: on each PgBouncer,
+at most `pgbouncer.defaultPoolSize`, capped by `pgbouncer.maxDbConnections`.
+Once they are all in use, statements wait in PgBouncer and, after
+`pgbouncer.queryWaitTimeoutSeconds` (30 by default), are refused, while
+PostgreSQL's own count stays well below its `max_connections`.
+
+**Health > Capacity** reads PgBouncer's pool for this: **PostgreSQL
+connections** is near its limit once a statement has waited a second in
+PgBouncer, or statements wait at two reads a second apart, and the master
+admins get an email. A pool that is full with nothing waiting is healthy.
+Raise `pgbouncer.defaultPoolSize` and `pgbouncer.maxDbConnections` together
+with PostgreSQL's `max_connections`, keeping `pgbouncer.replicaCount` x
+`pgbouncer.maxDbConnections` below it, then run `helm upgrade`. Or give
+PostgreSQL more CPU, so each statement holds its connection for less time.
+
+Behind PgBouncer, **OneUptime Health** calls PostgreSQL's connections
+something to fix only from 90% of what OneUptime's role can open: below that,
+the pools are where they are meant to be.
+
+## PostgreSQL's disk filling up
+
+Every incident, alert, monitor status change and on-call event is saved in
+PostgreSQL. When its volume fills, PostgreSQL refuses every write, and stops
+once it cannot write its WAL: OneUptime stops with it.
+
+The chart tells OneUptime the size of PostgreSQL's volume: the bundled
+PostgreSQL's claim (`postgresql.primary.persistence.size`, 25Gi by default),
+or CloudNativePG's (`postgresOperator.cnpg.persistence.size`). For a
+PostgreSQL you run yourself, set `externalPostgres.volumeSize` to the size of
+its disk. **OneUptime Health** then says how full the volume is, counting
+every database and the WAL: worth a look from 80% used, something to fix from
+90%. **Health > Capacity** emails the master admins too. Raise the size and
+run `helm upgrade`: the volume grows in place when its StorageClass allows
+volume expansion.
+
+```console
+kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
+```
+
+A replication slot that nothing uses - a standby that was removed, a backup
+or change-data-capture tool that stopped - keeps every WAL segment since it
+was last used. OneUptime Health names one that keeps more than 1 GB, with the
+command that drops it, and calls it something to fix past 10 GB or a fifth of
+the volume. Drop it only when nothing needs it any more:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -c "SELECT pg_drop_replication_slot('old_standby')"
+```
+
+When PostgreSQL refuses a write because its disk is full, OneUptime Health
+says so for 10 minutes after the last one, on any install, and, once
+PostgreSQL no longer answers, says that its disk stopped it.
+
 ## Run it
 
 ```console
-curl -sLO https://raw.githubusercontent.com/OneUptime/oneuptime/main/HelmChart/Public/diagnose.sh
+curl -fsSL https://oneuptime.example.com/install/diagnose -o diagnose.sh
 chmod +x diagnose.sh
 
 # Auto-detects namespace and helm release name
@@ -237,6 +403,14 @@ chmod +x diagnose.sh
 # Or specify them explicitly
 ./diagnose.sh --namespace my-namespace --release my-oneuptime
 ```
+
+Every OneUptime serves the `diagnose.sh` of its own release at
+`/install/diagnose`: put the address you open OneUptime at in place of
+`https://oneuptime.example.com`. `helm install` and `helm upgrade` print the
+commands for your release. While OneUptime does not answer, download it from
+`https://oneuptime.com/install/diagnose` instead, the latest release's, which
+checks earlier releases too. Inside an air gap, the folder `air-gap.sh save`
+writes holds it.
 
 It needs `kubectl`, with access to the cluster, and bash 3.2 or later: the
 `/bin/bash` that comes with macOS runs it, and so does the bash of CentOS 7
@@ -373,6 +547,42 @@ directory. Attach this file to support tickets at
 [oneuptime.com/support](https://oneuptime.com/support) so we can help diagnose
 faster.
 
+## Errors in the logs
+
+With `--logs` the report also shows the errors each of OneUptime's pods
+logged in the last hour, as `npm run doctor -- --logs` does on Docker
+Compose: nginx, the app, the workers, ingest, the telemetry writer, the
+probes, PostgreSQL, ClickHouse, Valkey and the migrate Job. It reads every
+replica and every container, init containers too, and for a container that
+restarted, the run before the restart, whose log says why it stopped. Each
+line starts with its pod and its time, and each component shows its last 10
+errors and how many there were:
+
+```console
+./diagnose.sh --logs                     # the last hour
+./diagnose.sh --logs --since 6h          # the last 6 hours (90m, 2d)
+./diagnose.sh --logs --component nginx   # nginx's pods only
+```
+
+A component is what a pod's `app` label names after the release name:
+`app`, `nginx`, `clickhouse`, `migrate`, `probe-one`; `--component probe`
+reads every probe. A line is an error when it says error, fatal, exception,
+panic, failed or unhandled, the words the doctor looks for; a stack trace's
+frames are left out.
+
+Without the script, kubectl reads the same logs, as every pod of OneUptime
+carries the label `appname=oneuptime`:
+
+```console
+kubectl logs -n <namespace> -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors \
+  | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
+```
+
+With a label, kubectl reads only the last 10 lines of each log unless
+`--tail=-1` says otherwise, and stops at the first pod still starting unless
+`--ignore-errors` says otherwise. The run before a pod's last restart:
+`kubectl logs <pod> -n <namespace> --previous`.
+
 ## Exit codes
 
 It exits the way `npm run doctor` does on Docker Compose, so a pipeline, a
@@ -387,6 +597,36 @@ post-sync job or `helm upgrade ... && ./diagnose.sh` can act on the result:
 With `--exit-zero` it exits `0` whatever it finds. An option it does not know
 still exits `2`.
 
+## For a script: --json and --quiet
+
+`--json` prints only the run, as one JSON document, and exits with the code
+the run exits with without it:
+
+```console
+./diagnose.sh --json
+```
+
+It is the shape `npm run doctor -- --json` prints on Docker Compose,
+`Scripts/Install/DoctorReport.schema.json` in the repository: `tool` is
+`diagnose-sh`, `target` names the kubectl context, namespace, release and
+host it checked, `findings` lists each finding with its `id`, `level`
+(`fix` for CRITICAL, `warn` for WARNING, `note` for INFO), `source`,
+`component`, `title` and `fix`, and `skipped` lists what COULD NOT CHECK
+lists. Each finding's `id`, such as `valkey-evictions`, stays the same from
+version to version, whatever its words say, so match on it, never on
+`title`. What OneUptime found of itself has `source` `server` and keeps the
+id OneUptime gives it. While `schemaVersion` is `1`, fields and ids may be
+added, and none is renamed or removed.
+
+`--quiet` prints nothing when every check ran and none found anything
+critical or worth a warning, and otherwise only those, with their actions:
+
+```console
+./diagnose.sh --quiet
+```
+
+With either, the report file is written only when `--output` names one.
+
 ## Options
 
 ```console
@@ -394,5 +634,8 @@ still exits `2`.
 ./diagnose.sh --no-color          # plain text (for piping/logging)
 ./diagnose.sh --output report.txt # custom report file path to send to OneUptime support
 ./diagnose.sh --context staging   # check the cluster of another kubectl context
+./diagnose.sh --logs              # and the errors each pod logged (--since, --component)
 ./diagnose.sh --exit-zero         # exit 0 whatever it finds
+./diagnose.sh --json              # the run as one JSON document
+./diagnose.sh --quiet             # nothing when all is well
 ```

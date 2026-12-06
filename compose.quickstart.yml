@@ -11,6 +11,16 @@
 #   docker compose -f compose.quickstart.yml pull
 #   docker compose -f compose.quickstart.yml up -d
 #
+# When something does not work, run its doctor beside this file. It runs on
+# OneUptime's own image, so it needs neither the repository nor Node.js:
+#   docker compose -f compose.quickstart.yml run --rm doctor
+# It checks PostgreSQL, Valkey, ClickHouse and the app, asks OneUptime what
+# it sees of itself, and gives the fix for each thing it finds (--json and
+# --quiet for a script). To have it read the containers' states too, hand
+# it the Docker socket, read-only, for that run:
+#   docker compose -f compose.quickstart.yml run --rm -u root \
+#     -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
+#
 # This file is for trying OneUptime. For a server you rely on, install it
 # with https://oneuptime.com/install.sh, which brings npm run update, backup,
 # restore and doctor. To back this one up and restore it, with the keys in
@@ -305,7 +315,7 @@ x-common-env: &common-env
   VALKEY_USERNAME: "${VALKEY_USERNAME:-default}"
   VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
   VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
-  VAPID_SUBJECT: "${VAPID_SUBJECT:-mailto:support@oneuptime.com}"
+  VAPID_SUBJECT: "${VAPID_SUBJECT:-}"
   VERCEL_MARKETPLACE_CLIENT_ID: "${VERCEL_MARKETPLACE_CLIENT_ID:-}"
   VERCEL_MARKETPLACE_CLIENT_SECRET: "${VERCEL_MARKETPLACE_CLIENT_SECRET:-}"
   WATCHED_TABLES_INCLUDED_PER_PROJECT: "${WATCHED_TABLES_INCLUDED_PER_PROJECT:-100}"
@@ -434,7 +444,7 @@ x-app-env: &app-env
   GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET_FILE: null
   GLOBAL_EMAIL_SMTP_PASSWORD_FILE: null
   GLOBAL_TWILIO_AUTH_TOKEN_FILE: null
-  GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET: "${GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET:-}"
+  GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET: null
   GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS: null
   GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
   GRPC_MAX_CONCURRENT_STREAMS: null
@@ -496,8 +506,8 @@ x-app-env: &app-env
   LETS_ENCRYPT_ACCOUNT_KEY_FILE: null
   LOG_LEVEL: "${APP_LOG_LEVEL:-${LOG_LEVEL:-INFO}}"
   MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG: null
-  MARKETING_WEBHOOK_SECRET: "${MARKETING_WEBHOOK_SECRET:-}"
-  MARKETING_WEBHOOK_URL: "${MARKETING_WEBHOOK_URL:-}"
+  MARKETING_WEBHOOK_SECRET: null
+  MARKETING_WEBHOOK_URL: null
   MCP_ALLOW_DESTRUCTIVE: null
   MCP_READ_ONLY: null
   MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW: null
@@ -542,6 +552,7 @@ x-app-env: &app-env
   OPENTELEMETRY_TRACE_PROPAGATION_HOSTS: null
   PODMAN_INVENTORY_STALE_MINUTES: null
   PORT: "${APP_PORT:-3002}"
+  POSTGRES_VOLUME_SIZE_BYTES: "${POSTGRES_VOLUME_SIZE_BYTES:-}"
   PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS: null
   PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS: null
   PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: null
@@ -1082,7 +1093,13 @@ services:
       interval: 15s
       timeout: 10s
       retries: 10
-      start_period: 120s
+      # As long as an upgrade's database migrations may take, as in
+      # docker-compose.base.yml (#12924): marked unhealthy first, the app
+      # stopped an upgrade's `docker compose up` half way, with ingress,
+      # probe-1 and global-runner, which start once it is healthy, already
+      # removed. The first check that passes ends the start period, so the
+      # app still turns healthy within 15 s of being ready.
+      start_period: 20m
     logging: *default-logging
 
   ingress:
@@ -1247,6 +1264,27 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    logging: *default-logging
+
+  # The doctor (#12818), on the app's image, which has Node.js; its own
+  # profile keeps `up` from starting it. It reaches each service by name on
+  # this network, reads the key init-secrets wrote (read-only), and gets the
+  # Docker socket only when the command hands it over. See the header, and
+  # Scripts/Install/QuickstartDoctor.js in the repository.
+  doctor:
+    image: oneuptime/app:${APP_TAG:-release}
+    profiles:
+      - doctor
+    restart: "no"
+    # Ctrl+C stops it: node as PID 1 would ignore the interrupt.
+    init: true
+    networks:
+      - oneuptime
+    environment:
+      <<: *common-env
+    volumes:
+      - server-secrets:/run/oneuptime-secrets:ro
+    entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]
     logging: *default-logging
 
 configs:

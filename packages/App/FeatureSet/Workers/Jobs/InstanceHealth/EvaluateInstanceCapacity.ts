@@ -19,6 +19,7 @@ import {
   InstanceCapacityLatestLogs,
   readInstanceCapacity,
 } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
+import InstanceHealthToldElsewhere from "Common/Server/Utils/InstanceHealth/InstanceHealthToldElsewhere";
 import { recordInstanceCapacitySamples } from "Common/Server/Utils/InstanceHealth/InstanceCapacitySamples";
 import OwnCheckRuns, {
   OwnCheck,
@@ -38,7 +39,8 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  *
  * Every five minutes, on every edition and with nothing to configure: how
  * close Valkey's memory, the background jobs, PostgreSQL's connections,
- * ClickHouse's disk and the global probes are to their limits
+ * PostgreSQL's disk (#12766), ClickHouse's disk and the global probes are
+ * to their limits
  * (Types/InstanceCapacity), and for each one near its limit, one email to
  * every master admin saying what is running out, how close it is and the
  * setting that gives it more room (InstanceHealthNotification's state
@@ -96,6 +98,14 @@ export async function evaluateInstanceCapacity(): Promise<void> {
         isEnabled: isCapacityNotificationOn(result.check, facts),
         latestLog: latestLogs[result.check],
         check: check,
+        // And that it is over, with how long it lasted (#12788).
+        sendsResolvedEmail: true,
+        // Not again where the Enterprise Edition's own email told it (#12788).
+        isToldElsewhere: (): Promise<boolean> => {
+          return InstanceHealthToldElsewhere.isToldElsewhere(
+            INSTANCE_CAPACITY_EVENT_TYPES[result.check],
+          );
+        },
         // Near its limit, then critical: told at each.
         escalatesWhenCritical: true,
       });

@@ -1278,7 +1278,9 @@ describe("wiring", () => {
       ),
     ).toBe(true);
     expect(start.split(SCRIPT_PATH)).toHaveLength(2);
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
     expect(fs.existsSync(path.join(REPO_ROOT, SCRIPT_PATH))).toBe(true);
   });
 

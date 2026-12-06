@@ -370,6 +370,8 @@ describe("npm run doctor", () => {
     );
 
     expect(findings[0]).toEqual({
+      id: "setting-at-old-default",
+      component: "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
       level: "warn",
       message: `TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env is false, the default up to OneUptime 18.0.0. OneUptime ships true now: ${TELEMETRY_WHY}.`,
       fix: "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env, then run npm start. To keep false, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
@@ -396,6 +398,8 @@ describe("npm run doctor", () => {
       changedDefaultFindings("TELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n", SHIPPED),
     ).toEqual([
       {
+        id: "setting-at-old-default",
+        component: "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
         level: "warn",
         message: `TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env is 0, which OneUptime reads as false, the default up to OneUptime 18.0.0. OneUptime ships true now: ${TELEMETRY_WHY}.`,
         fix: "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env, then run npm start. npm run update changes only a value a release shipped. To keep 0, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
