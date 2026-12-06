@@ -851,13 +851,13 @@ At skifte til en ny hovedversion (fra 13 til 14, for eksempel) kan kræve mere: 
 
 `APP_TAG=release` i `config.env` henter altid den nyeste release af Community Edition. For at blive på én version sætter du `APP_TAG` til dens nummer, for eksempel `14.0.22`. Til Enterprise Edition er taggene `enterprise-release` og `enterprise-14.0.22`.
 
-For i stedet at følge den stabile kanal skal du sætte `APP_TAG=stable` (`enterprise-stable` for Enterprise Edition) og køre `npm run update`: denne mappe følger så branchen `stable`, som indeholder den nyeste udgivelse, der har været ude i en uge uden en rettelsesudgivelse. [Udgivelseskanaler](/docs/installation/upgrading#release-channels) fortæller mere.
+For i stedet at følge den stabile kanal skal du sætte `APP_TAG=stable` (`enterprise-stable` for Enterprise Edition) og køre `npm run update`: denne mappe følger så branchen `stable`, som indeholder den nyeste udgivelse, der har været ude i en uge uden en rettelsesudgivelse. [Udgivelseskanaler](/docs/installation/upgrading#udgivelseskanaler) fortæller mere.
 
 For at skifte til én udgivelse og blive på den skal du køre `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: den henter den udgivelses filer og sætter `APP_TAG` til den, så udgivelsens images kører med dens egne filer. `npm run update` stopper, før den ændrer noget, når opdateringen ville springe en hovedversion over, og udskriver denne kommando for hver hovedversion efter tur.
 
-En indstilling, der stadig står på en standard, som en senere udgivelse med vilje har ændret, er ikke en værdi, du selv har sat: `npm run update` sætter den nye standard eller siger, hvad der ændrede sig, hvor den nye standard ændrer, hvad OneUptime gør, som [Indstillinger, hvis standard er ændret](/docs/installation/upgrading#settings-whose-default-changed) viser. `ONEUPTIME_KEEP_OLD_DEFAULTS` i `config.env` beholder de indstillinger, den nævner.
+En indstilling, der stadig står på en standard, som en senere udgivelse med vilje har ændret, er ikke en værdi, du selv har sat: `npm run update` sætter den nye standard eller siger, hvad der ændrede sig, hvor den nye standard ændrer, hvad OneUptime gør, som [Indstillinger, hvis standard er ændret](/docs/installation/upgrading#indstillinger-hvis-standardværdi-er-ændret) viser. `ONEUPTIME_KEEP_OLD_DEFAULTS` i `config.env` beholder de indstillinger, den nævner.
 
-Før den tager backup af noget eller henter et image, viser `npm run update` de bagudinkompatible ændringer mellem den udgivelse, der kører, og den, den skifter til, med den titel, hver udgivelses noter giver dem, og spørger i en terminal, om den skal fortsætte, som [Bagudinkompatible ændringer mellem udgivelser](/docs/installation/upgrading#breaking-changes-between-releases) siger.
+Før den tager backup af noget eller henter et image, viser `npm run update` de bagudinkompatible ændringer mellem den udgivelse, der kører, og den, den skifter til, med den titel, hver udgivelses noter giver dem, og spørger i en terminal, om den skal fortsætte, som [Bagudinkompatible ændringer mellem udgivelser](/docs/installation/upgrading#bagudinkompatible-ændringer-mellem-udgivelser) siger.
 
 ### Flyt PostgreSQL til en nyere hovedversion
 

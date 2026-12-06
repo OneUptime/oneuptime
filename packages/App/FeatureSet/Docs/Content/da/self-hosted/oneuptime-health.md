@@ -1246,7 +1246,7 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 
 | Finding | Guide |
 | --- | --- |
-| Database migrations failed or still running, and an upgrade that stopped | [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) |
+| Database migrations failed or still running, and an upgrade that stopped | [Run the migrations again](/docs/installation/upgrading#kør-migreringerne-igen) |
 | Background jobs, queue workers, scheduled jobs and OneUptime's own checks | [When no server works the queues](/docs/self-hosted/architecture) |
 | Background jobs that keep failing | [When background jobs keep failing](/docs/self-hosted/architecture) |
 | Scheduled jobs that do not run, keep failing or are skipped | [When a scheduled job stops or keeps failing](/docs/self-hosted/architecture) |
@@ -1269,6 +1269,6 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 | Twilio callbacks refused | [Configure network access](/docs/self-hosted/twilio-integration#3-konfigurer-netværksadgang) |
 | Twilio callbacks that do not reach this server | [Publish callbacks from a private deployment](/docs/self-hosted/twilio-integration#udgiv-callbacks-fra-en-privat-installation) |
 | Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes) |
-| Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
+| Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#indstillinger-hvis-standardværdi-er-ændret) |
 | Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |
-| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datalagrenes-versioner) |

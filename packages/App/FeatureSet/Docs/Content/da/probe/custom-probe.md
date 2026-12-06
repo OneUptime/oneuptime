@@ -180,7 +180,7 @@ Monitorer, som sonder ikke tjekker (Manuel, Indgående anmodning, Indgående e-m
 
 En sonde kører udgivelsen fra det image, den blev startet fra. For at opdatere den skal du starte den igen med samme sonde-ID og nøgle fra imaget af den udgivelse, OneUptime kører, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. Imaget `oneuptime/probe:release` er altid den nyeste udgivelse, som kan være nyere end en selvhostet OneUptime.
 
-En sonde til en server, der følger den stabile kanal, kan i stedet køre `oneuptime/probe:stable`, den nyeste stabile udgivelse: se [Udgivelseskanaler](/docs/installation/upgrading#release-channels).
+En sonde til en server, der følger den stabile kanal, kan i stedet køre `oneuptime/probe:stable`, den nyeste stabile udgivelse: se [Udgivelseskanaler](/docs/installation/upgrading#udgivelseskanaler).
 
 :::tabs
 @tab Docker
