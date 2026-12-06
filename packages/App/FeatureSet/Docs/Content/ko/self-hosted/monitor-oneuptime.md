@@ -106,7 +106,7 @@ OneUptime은 엔드포인트에 `/v1/traces`, `/v1/metrics`, `/v1/logs`를 직�
 
 `https://oneuptime.com/otlp`를 엔드포인트로 하는 OneUptime Cloud의 프로젝트나, 직접 운영하는 두 번째 설치의 프로젝트로 보내세요. 그 프로젝트에 서버 [수집 키](/docs/telemetry/ingestion-keys)를 만들고 `x-oneuptime-token=YOUR_INGESTION_KEY`로 보내세요. 이 OneUptime의 프로젝트라면 Admin Dashboard의 스위치가 프로젝트와 키를 만들어 줍니다. [이 OneUptime으로 보내기](#이-oneuptime으로-보내기)를 참고하세요.
 
-메트릭 시간성(temporality)을 `delta`로 설정하세요. 프로젝트의 차트는 각 구간의 포인트를 더하므로, 시간 범위의 개수와 백분위수를 정확히 읽으려면 델타가 필요합니다. 서비스는 **텔레메트리** 아래에 각자의 이름으로 나타납니다. 어떤 메트릭이든 [메트릭 탐색기](/docs/telemetry/metrics-explorer)에서 차트로 그리거나 [PromQL](/docs/telemetry/promql)로 쿼리하세요. PromQL에서는 [아래 경고](#시작용-경고)의 이름이 그대로 통합니다. 알림을 받으려면 PromQL 식을 지켜보는 [메트릭 모니터](/docs/monitor/metrics-monitor)를 만드세요.
+메트릭 시간성(temporality)을 `delta`로 설정하세요. 프로젝트의 차트는 각 구간의 포인트를 더하므로, 시간 범위의 개수와 백분위수를 정확히 읽으려면 델타가 필요합니다. 서비스는 **텔레메트리** 아래에 각자의 이름으로 나타납니다. 어떤 메트릭이든 [메트릭 탐색기](/docs/telemetry/metrics-explorer)에서 차트로 그리거나 [PromQL](/docs/telemetry/promql)로 쿼리하세요. PromQL에서는 [아래 경고](#시작용-경고)의 이름이 그대로 통합니다. 통보를 받으려면 PromQL 식을 지켜보는 [메트릭 모니터](/docs/monitor/metrics-monitor)를 만드세요.
 
 ### OpenTelemetry Collector
 
