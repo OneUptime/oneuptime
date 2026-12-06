@@ -1,5 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
+import CapacityPlanCard from "./CapacityPlan";
 import CapacityTrend from "./CapacityTrend";
 import HealthPage from "./HealthPage";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -363,6 +364,8 @@ const HealthCapacity: FunctionComponent = (): ReactElement => {
       currentRoute={RouteMap[PageMap.HEALTH_CAPACITY] as Route}
     >
       <CapacityChecks />
+      {/* Which scale profile fits, and the change to it (#12915). */}
+      <CapacityPlanCard />
     </HealthPage>
   );
 };
