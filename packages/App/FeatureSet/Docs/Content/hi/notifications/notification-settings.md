@@ -63,7 +63,7 @@ flowchart TB
 
 **मॉनिटर समूह स्वामी के रूप में जोड़ा गया**, **मॉनिटर** कार्ड पर, और **Runner स्वामी के रूप में जोड़ा गया**, **डैशबोर्ड और ऑटोमेशन** कार्ड पर, आपको तब बताते हैं जब कोई आपको किसी मॉनिटर समूह या Runner के स्वामी के रूप में जोड़ता है।
 
-**Runner status changed**, on the **Dashboards & Automation** card, tells you once when a Runner you own goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner that keeps dropping out and coming back tells you once, not every time. A Runner with no owners tells the Project Owners. After OneUptime itself was down, Runners get 5 minutes to reconnect before any is reported offline.
+**Runner की स्थिति बदली**, **डैशबोर्ड और ऑटोमेशन** कार्ड पर, आपको एक बार तब बताता है जब आपका कोई Runner 5 मिनट तक बिना हार्टबीट के रहने के बाद ऑफ़लाइन हो जाता है, और एक बार तब जब वह वापस आता है। जो Runner बार-बार गायब होकर लौटता है, वह आपको एक बार बताता है, हर बार नहीं। जिस Runner का कोई स्वामी नहीं है, वह प्रोजेक्ट स्वामियों को बताता है। OneUptime के खुद डाउन रहने के बाद, किसी भी Runner को ऑफ़लाइन बताने से पहले Runner को फिर से कनेक्ट होने के लिए 5 मिनट मिलते हैं।
 
 **प्रोब एक मेजर रिलीज़ पीछे**, **प्रोब** कार्ड पर, आपको एक बार बताता है जब आपके स्वामित्व वाला कोई कस्टम प्रोब OneUptime से एक या अधिक मेजर रिलीज़ पीछे रह जाता है, साथ में यह कि अपडेट होने तक उसमें क्या नहीं है। बिना स्वामी वाला प्रोब प्रोजेक्ट स्वामियों को बताता है।
 
