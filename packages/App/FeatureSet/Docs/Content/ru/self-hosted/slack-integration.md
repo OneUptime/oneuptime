@@ -149,7 +149,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 | События | Упоминания, сообщения, реакции и закрепления, например чтобы сохранить сообщение как заметку | `POST /api/slack/events` |
 | Вкладка **Home** приложения | Ваши смены дежурств и открытые инциденты и оповещения, с кнопками, чтобы объявить инцидент, запланировать обслуживание, вызвать кого-то и узнать, кто дежурит | `POST /api/slack/events` и `POST /api/slack/interactive` |
 | Приветствие в каждом канале, куда добавлено приложение | Как задать вопрос OneUptime AI и где добавить правило уведомлений | `POST /api/slack/events` |
-| Hearing that the app was uninstalled | The project's Slack card says **Не работает** at once, and the Владелец проекта and Администратор проекта are emailed | `POST /api/slack/events` |
+| Известие об удалении приложения | Карточка Slack проекта сразу показывает **Не работает**, а Владельцам проекта и Администраторам проекта приходит письмо | `POST /api/slack/events` |
 
 ### Изображения в сообщениях
 
@@ -173,7 +173,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Приложению, установленному для всей организации в Slack Enterprise Grid, нужно то же обновление, чтобы узнавать, когда администратор добавляет OneUptime в одно из рабочих пространств организации или удаляет его оттуда. Обновление подписывает приложение на события `team_access_granted` и `team_access_revoked`, и OneUptime сразу заново читает рабочие пространства. До тех пор он читает их заново, когда они нужны и в последний раз были прочитаны больше 10 минут назад, или когда кто-то нажимает **Обновить** на карточке **Рабочие пространства Slack**. Оно не добавляет ни одного scope, поэтому ничего не нужно подключать заново.
 
-An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **Не работает**, and the Владелец проекта and Администратор проекта are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
+Приложению, созданному до того, как OneUptime стал узнавать о собственном удалении, нужно то же обновление, чтобы сообщать об этом сразу. Обновление подписывает приложение на события `app_uninstalled` и `tokens_revoked`: когда приложение удаляют из рабочего пространства или отзывают токен его бота, карточка Slack каждого подключённого к нему проекта показывает **Не работает**, а Владельцам проекта и Администраторам проекта приходит письмо. До тех пор OneUptime узнаёт об этом при первой публикации, которую Slack отклонит. Новых scope обновление не добавляет, поэтому ничего не нужно подключать заново.
 
 ## Сетевой доступ для самостоятельно размещённых установок
 
@@ -253,17 +253,17 @@ Slack ожидает быстрых подтверждений, в том чис
 | **"Slack не настроен на этом сервере OneUptime."** | Задайте `SLACK_APP_CLIENT_ID` и `SLACK_APP_CLIENT_SECRET` (см. [Переменные окружения](#переменные-окружения)) и перезапустите OneUptime. |
 | **"OneUptime не удалось завершить подключение. Попробуйте ещё раз."** | Slack ответил ошибкой, или при завершении не удался запрос либо запись. Какой именно, сказано в логе сервера OneUptime. Попробуйте ещё раз; если ошибка повторяется, проверьте лог и настройки приложения Slack. |
 
-### When OneUptime Health says the Slack app does not work
+### Когда «Состояние OneUptime» сообщает, что приложение Slack не работает
 
-The Slack app's settings are the server's, so when they stop working, Slack stops working in every project at once. OneUptime checks them as Slack is used, and **Состояние OneUptime** and **Настройка сервера** in the Admin Dashboard say what is wrong, with the fix. `npm run doctor` prints the same finding.
+Настройки приложения Slack принадлежат серверу, поэтому, когда они перестают работать, Slack перестаёт работать сразу во всех проектах. OneUptime проверяет их по мере использования Slack, а **Состояние OneUptime** и **Настройка сервера** в Admin Dashboard сообщают, что не так и как это исправить. `npm run doctor` выводит ту же находку.
 
-| OneUptime Health says | What to do |
+| Что сообщает «Состояние OneUptime» | Что делать |
 | --- | --- |
-| OneUptime has refused Slack's requests: their signature does not match `SLACK_APP_SIGNING_SECRET` | Slack's requests have been refused for 10 minutes or more, and none was accepted since, so buttons, slash commands and events do nothing. Copy the **Signing Secret** from the app's **Basic Information** page again, set `SLACK_APP_SIGNING_SECRET`, and [apply the configuration](#примените-конфигурацию). The finding clears at the next request from Slack that matches. |
-| Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
-| The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#переменные-окружения). |
+| OneUptime отклоняет запросы Slack: их подпись не совпадает с `SLACK_APP_SIGNING_SECRET` | Запросы Slack отклоняются уже 10 минут или дольше, и с тех пор ни один не был принят, поэтому кнопки, слэш-команды и события ничего не делают. Снова скопируйте **Signing Secret** со страницы приложения **Basic Information**, задайте `SLACK_APP_SIGNING_SECRET` и [примените конфигурацию](#примените-конфигурацию). Находка исчезает при следующем запросе от Slack с совпадающей подписью. |
+| Slack отклоняет ID клиента или секрет приложения Slack | Slack ответил на подключение кодом `invalid_client_id` или `bad_client_secret`, поэтому ни один проект не может подключить Slack и никто не может войти через него. Снова скопируйте **Client ID** и **Client Secret** (новый, если вы его пересоздали), задайте `SLACK_APP_CLIENT_ID` и `SLACK_APP_CLIENT_SECRET` и примените конфигурацию. Находка исчезает при следующем подключении, которое завершится успешно. |
+| Приложение Slack настроено лишь частично | Одни из трёх настроек заданы, а другие нет. Задайте все три, как в разделе [Переменные окружения](#переменные-окружения). |
 
-Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
+Пока Slack не отправит серверу запрос, например нажатие кнопки, страница «Настройка сервера» сообщает, что приложение ещё не проверено, а изменение его настроек запускает проверку заново. Запрос с отсутствующей, искажённой или устаревшей подписью, как и раньше, отклоняется и никогда не учитывается.
 
 ### Другие проблемы
 
