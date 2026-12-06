@@ -75,17 +75,17 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | --- | --- | --- | --- | --- | --- |
 | `ONEUPTIME_SECRET` | Signs what OneUptime's services send each other: the same in every one of them. | a secret |  | `oneuptimeSecret` | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY` | The key a probe of your own registers with. | a secret |  | `registerProbeKey` | npm start / helm upgrade |
-| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
+| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#डेटाबेस-पासवर्ड-बदलें) |
 | `CLICKHOUSE_PASSWORD` | ClickHouse's password. | a secret |  | `externalClickhouse.password`, `clickhouse.auth.password` | npm start / helm upgrade |
 | `VALKEY_PASSWORD` | Valkey's password. | a secret |  | `externalValkey.password`, `valkey.auth.password` | npm start / helm upgrade |
-| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#encryption_secret-रोटेट-करें) |
 | `GLOBAL_PROBE_1_KEY` | The key of the first probe Docker Compose runs. | a secret |  | `probes.one.key` | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_KEY` | The key of the second probe Docker Compose runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SETUP_TOKEN` | Only a sign-up link that holds it creates a new server's first account. | a secret |  |  | npm start / helm upgrade |
 | `ALLOW_ENCRYPTION_SECRET_MISMATCH` | Starts OneUptime even when ENCRYPTION_SECRET does not match the one the data was written with. | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_PASSWORD_FILE` | A file that holds CLICKHOUSE_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |
-| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
-| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#डेटाबेस-पासवर्ड-बदलें) |
+| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#encryption_secret-रोटेट-करें) |
 | `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY_FILE` | A file that holds REGISTER_PROBE_KEY, read in its place. | text |  |  | npm start / helm upgrade |
@@ -262,8 +262,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
-| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
-| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-को-नए-मेजर-संस्करण-पर-ले-जाएँ) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-को-नए-मेजर-संस्करण-पर-ले-जाएँ) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |

@@ -93,14 +93,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+इसके बजाय TLS को अपने किसी इनग्रेस कंट्रोलर पर समाप्त करने के लिए, `ssl.provision` बंद रखें, `httpProtocol: https` सेट करें, और अपने कंट्रोलर के `ingress.className` के साथ `ingress.enabled: true` सेट करें। तब चार्ट अपने गेटवे की Service को आंतरिक बना देता है और `trustedProxyHops` सेट करता है, ताकि OneUptime हर विज़िटर का अपना पता देख सके।
 :::
 
-**काम कर गया जब** `https://oneuptime.example.com` बिना सर्टिफ़िकेट चेतावनी के खुले। पहला सर्टिफ़िकेट आमतौर पर कुछ मिनटों में आ जाता है। OneUptime को `localhost` पर आज़मा रहे हैं? यह चरण छोड़ दें: सर्टिफ़िकेट के लिए डोमेन नाम चाहिए।
+**काम कर गया जब** `https://oneuptime.example.com` बिना सर्टिफ़िकेट चेतावनी के खुले। पहला सर्टिफ़िकेट आमतौर पर कुछ मिनटों में आ जाता है। OneUptime को `localhost` पर आज़मा रहे हैं? यह चरण छोड़ दें: सर्टिफ़िकेट के लिए डोमेन नाम चाहिए। उसके बाद से, Admin Dashboard में OneUptime स्वास्थ्य उस सर्टिफ़िकेट की जाँच करता है जो लोगों को इस पते पर मिलता है, चाहे उसे कोई भी परोसे, और जब ब्राउज़र उसे अस्वीकार करें या वह समाप्त होने वाला हो, तो मास्टर एडमिन को ईमेल करता है। जो सर्वर अपना ही पता नहीं खोल सकता, जैसे हेयरपिन NAT या स्प्लिट DNS के पीछे, वह बताता है कि वह जाँच नहीं कर सका: तब किसी भी प्रोजेक्ट में उस पते पर एक SSL प्रमाणपत्र मॉनिटर बाहर से सर्टिफ़िकेट पर नज़र रखता है।
 
 ## एडमिन खाता बनाएँ
 
-Open the sign-up link that holds your server's setup token, and sign up. नए सर्वर का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर Admin Dashboard खोल सकता है। Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+उस साइन-अप लिंक को खोलें जिसमें आपके सर्वर का सेटअप टोकन है, और साइन अप करें। नए सर्वर का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर Admin Dashboard खोल सकता है। केवल वही लिंक इसे बना सकता है: टोकन के बिना साइन अप अस्वीकार कर दिया जाता है। Docker Compose के साथ, OneUptime चालू होते ही `npm start` लिंक दिखाता है, और `npm run status-check` उसे फिर से दिखाता है। Helm चार्ट के साथ, `helm install` वह कमांड दिखाता है जो उसे पढ़ता है। इसके बजाय OneUptime से शुरू होते समय खाता बनवाने के लिए, [Docker Compose](/docs/installation/docker-compose) या [Kubernetes और Helm](/docs/installation/kubernetes) देखें।
 
 **काम कर गया जब** `/admin` Admin Dashboard खोले। जब तक ईमेल, HTTPS या साइन-अप का फ़ैसला बाक़ी है, वह **इस सर्वर का सेटअप पूरा करें** पर खुलता है।
 
