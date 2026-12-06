@@ -428,9 +428,13 @@ describe.each(LANGUAGES)("Health > Overview, in %s", (language: string) => {
       }),
     );
 
+    // Each tile's title too (#12803).
+    expect(pageText()).toContain(wordIn(language, "Background queues"));
+
     if (language !== "en") {
       expect(pageText()).not.toContain("Not reachable from this instance");
       expect(pageText()).not.toContain("queues healthy");
+      expect(pageText()).not.toContain("Background queues");
     }
   });
 });

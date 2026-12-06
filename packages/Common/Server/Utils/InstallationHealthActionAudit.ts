@@ -5,8 +5,14 @@ import InstanceHealthLog, {
   InstanceHealthLogStatus,
 } from "../../Models/DatabaseModels/InstanceHealthLog";
 import { InstallationHealthActionKind } from "../../Types/InstallationHealth/InstallationHealthActions";
+import {
+  InstanceHealthLogValue,
+  InstanceHealthLogWords,
+  getInstanceHealthLogColumns,
+  getInstanceHealthLogEnglish,
+  getInstanceHealthLogWho,
+} from "../../Types/InstallationHealth/InstanceHealthLogWords";
 import { JSONObject } from "../../Types/JSON";
-import { fillTemplate } from "../../Types/Translator";
 
 /*
  * THE AUDIT TRAIL OF THE FIXES A MASTER ADMIN RUNS FROM ONEUPTIME HEALTH
@@ -20,6 +26,11 @@ import { fillTemplate } from "../../Types/Translator";
  * (RaisedLogLevelAudit, QueueFailedJobsAudit). Entries are only added, never
  * changed. Retrying a queue's failed jobs is recorded by
  * QueueFailedJobsAudit, as on Background Queues.
+ *
+ * What each entry says is a sentence of INSTALLATION_HEALTH_ACTION_AUDIT_WORDS
+ * (Types/InstallationHealth/InstanceHealthLogWords), which Instance Logs
+ * writes in the reader's language (#12803); the server's log, and the
+ * entry's message, say it in English.
  */
 
 export type AuditedInstallationHealthActionKind = Exclude<
@@ -43,63 +54,61 @@ const EVENT_TYPES: Record<
     InstanceHealthLogEventType.PostgresProcessEnded,
 };
 
-/*
- * What each entry says, in English with {{placeholders}}: {{who}} is the
- * master admin who ran it.
- */
-export const INSTALLATION_HEALTH_ACTION_AUDIT_WORDS: {
-  pruningOn: string;
-  testEmailAccepted: string;
-  testEmailRefused: string;
-  testEmailNotSetUp: string;
-  migrationsStarted: string;
-  mutationKilled: string;
-  processEnded: string;
-  failed: string;
-} = {
-  pruningOn:
-    "{{who}} turned on automatic pruning of ClickHouse from OneUptime Health: it starts once a disk is {{trigger}}% full, and deletes the oldest telemetry until it is {{target}}% full.",
-  testEmailAccepted:
-    "{{who}} sent a test email to {{email}} from OneUptime Health, and {{sentThrough}} took it.",
-  testEmailRefused:
-    "{{who}} sent a test email to {{email}} from OneUptime Health, and {{sentThrough}} refused it: {{reason}}",
-  testEmailNotSetUp:
-    "{{who}} sent a test email to {{email}} from OneUptime Health, and nothing was sent: {{reason}}",
-  migrationsStarted:
-    "{{who}} ran the pending migrations from OneUptime Health, on this server.",
-  mutationKilled:
-    "{{who}} killed mutation {{mutation}} of {{database}}.{{table}} in ClickHouse from OneUptime Health.",
-  processEnded:
-    "{{who}} ended PostgreSQL process {{pid}}, which held a lock other queries waited on, from OneUptime Health.",
-  failed:
-    "{{who}} ran {{action}} from OneUptime Health, and it failed: {{reason}}",
-};
-
-// Who ran it, as a sentence starts with them.
-export const getInstallationHealthActionAuditWho: (
-  userId: string | null | undefined,
-) => string = (userId: string | null | undefined): string => {
-  return userId ? `Master admin ${userId}` : "A master admin";
-};
-
 export interface InstallationHealthActionAuditEntry {
   kind: AuditedInstallationHealthActionKind;
   isSucceeded: boolean;
-  // A sentence of INSTALLATION_HEALTH_ACTION_AUDIT_WORDS, and its values.
+  /*
+   * A sentence of INSTALLATION_HEALTH_ACTION_AUDIT_WORDS, and its values:
+   * {{who}} is the master admin who ran it, put in here.
+   */
   words: string;
-  values: Record<string, string>;
+  values: Record<string, InstanceHealthLogValue>;
   userId: string | null | undefined;
+}
+
+// The entry's words: its sentence, with who ran it.
+export function getInstallationHealthActionAuditWords(
+  entry: InstallationHealthActionAuditEntry,
+): InstanceHealthLogWords {
+  return {
+    template: entry.words,
+    values: {
+      ...entry.values,
+      who: getInstanceHealthLogWho(entry.userId),
+    },
+  };
 }
 
 // The entry's message, in English, as Instance Logs keeps it.
 export function getInstallationHealthActionAuditMessage(
   entry: InstallationHealthActionAuditEntry,
 ): string {
-  return fillTemplate(entry.words, {
-    ...entry.values,
-    who: getInstallationHealthActionAuditWho(entry.userId),
-  });
+  return getInstanceHealthLogEnglish(
+    getInstallationHealthActionAuditWords(entry),
+  );
 }
+
+/*
+ * What the entry is about, as its metadata keeps it: each value that is a
+ * name, an ID or a number, and the action that ran.
+ */
+const getMetadata: (entry: InstallationHealthActionAuditEntry) => JSONObject = (
+  entry: InstallationHealthActionAuditEntry,
+): JSONObject => {
+  const metadata: JSONObject = {};
+
+  for (const [name, value] of Object.entries(entry.values)) {
+    if (typeof value === "string" || typeof value === "number") {
+      metadata[name] = value;
+    }
+  }
+
+  return {
+    ...metadata,
+    action: entry.kind,
+    byUserId: entry.userId || null,
+  };
+};
 
 export default class InstallationHealthActionAudit {
   /*
@@ -109,15 +118,13 @@ export default class InstallationHealthActionAudit {
   public static async record(
     entry: InstallationHealthActionAuditEntry,
   ): Promise<void> {
-    const message: string = getInstallationHealthActionAuditMessage(entry);
+    const words: InstanceHealthLogWords =
+      getInstallationHealthActionAuditWords(entry);
+    const message: string = getInstanceHealthLogEnglish(words);
+    const columns: { messageTemplate: string; messageValues: JSONObject } =
+      getInstanceHealthLogColumns(words);
 
     logger.info(message, OPERATOR_NOTICE);
-
-    const metadata: JSONObject = {
-      action: entry.kind,
-      ...entry.values,
-      byUserId: entry.userId || null,
-    };
 
     const log: InstanceHealthLog = new InstanceHealthLog();
     log.eventType = EVENT_TYPES[entry.kind];
@@ -125,7 +132,9 @@ export default class InstallationHealthActionAudit {
       ? InstanceHealthLogStatus.Succeeded
       : InstanceHealthLogStatus.Failed;
     log.message = message;
-    log.metadata = metadata;
+    log.messageTemplate = columns.messageTemplate;
+    log.messageValues = columns.messageValues;
+    log.metadata = getMetadata(entry);
     log.completedAt = new Date();
 
     await InstanceHealthLogService.create({

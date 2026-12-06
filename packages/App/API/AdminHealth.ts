@@ -1397,6 +1397,8 @@ router.get(
             eventType: true,
             status: true,
             message: true,
+            messageTemplate: true,
+            messageValues: true,
             completedAt: true,
             nextCheckAt: true,
             capacityBeforePercent: true,
@@ -1424,6 +1426,9 @@ router.get(
             eventType: log.eventType || null,
             status: log.status || null,
             message: log.message || "",
+            // Its words, which the page writes in the reader's language (#12803).
+            messageTemplate: log.messageTemplate || null,
+            messageValues: log.messageValues || null,
             completedAt: toIsoOrNull(log.completedAt),
             nextCheckAt: toIsoOrNull(log.nextCheckAt),
             capacityBeforePercent: log.capacityBeforePercent ?? null,

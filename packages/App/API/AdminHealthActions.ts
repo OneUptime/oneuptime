@@ -17,8 +17,12 @@ import UserService from "Common/Server/Services/UserService";
 import { ExpressRequest } from "Common/Server/Utils/Express";
 import InstallationHealthActionAudit, {
   AuditedInstallationHealthActionKind,
-  INSTALLATION_HEALTH_ACTION_AUDIT_WORDS,
 } from "Common/Server/Utils/InstallationHealthActionAudit";
+import {
+  INSTALLATION_HEALTH_ACTION_AUDIT_WORDS,
+  InstanceHealthLogValue,
+  getInstanceHealthLogTerm,
+} from "Common/Types/InstallationHealth/InstanceHealthLogWords";
 import logger from "Common/Server/Utils/Logger";
 import ServerChannelSetup from "Common/Server/Utils/ServerSending/ServerChannelSetup";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
@@ -31,6 +35,7 @@ import { InstallationHealthAnswer } from "Common/Types/InstallationHealth/Instal
 import {
   INSTALLATION_HEALTH_ACTION_DONE_WORDS,
   INSTALLATION_HEALTH_ACTION_FIELDS,
+  INSTALLATION_HEALTH_ACTION_WORDS,
   InstallationHealthActionAnswer,
   InstallationHealthActionKind,
   isEnterpriseInstallationHealthAction,
@@ -363,13 +368,13 @@ const record: (data: {
   kind: AuditedInstallationHealthActionKind;
   isSucceeded: boolean;
   words: string;
-  values: Record<string, string>;
+  values: Record<string, InstanceHealthLogValue>;
   userId: string | null;
 }) => Promise<void> = async (data: {
   kind: AuditedInstallationHealthActionKind;
   isSucceeded: boolean;
   words: string;
-  values: Record<string, string>;
+  values: Record<string, InstanceHealthLogValue>;
   userId: string | null;
 }): Promise<void> => {
   try {
@@ -492,8 +497,17 @@ const sendTestEmail: (data: {
         : INSTALLATION_HEALTH_ACTION_AUDIT_WORDS.testEmailRefused,
     values: {
       ...values,
-      sentThrough: testSend.sentThrough || "the mail server",
-      reason: testSend.message || "No reason was given.",
+      sentThrough:
+        testSend.sentThrough ||
+        getInstanceHealthLogTerm(
+          INSTALLATION_HEALTH_ACTION_AUDIT_WORDS.theMailServer,
+          true,
+        ),
+      reason:
+        testSend.message ||
+        getInstanceHealthLogTerm(
+          INSTALLATION_HEALTH_ACTION_AUDIT_WORDS.noReason,
+        ),
     },
     userId: data.userId,
   });
@@ -801,7 +815,10 @@ export async function answerInstallationHealthAction(
         isSucceeded: false,
         words: INSTALLATION_HEALTH_ACTION_AUDIT_WORDS.failed,
         values: {
-          action: kind,
+          // The fix by its button's name, in the reader's language (#12803).
+          action: getInstanceHealthLogTerm(
+            INSTALLATION_HEALTH_ACTION_WORDS[kind].label,
+          ),
           reason: scrubSecretsFromText(
             err instanceof Error ? err.message : String(err),
           ),

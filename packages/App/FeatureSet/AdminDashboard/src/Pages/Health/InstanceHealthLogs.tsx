@@ -6,6 +6,11 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
+import {
+  InstanceHealthLogWords,
+  parseInstanceHealthLogWords,
+  writeInstanceHealthLogWords,
+} from "Common/Types/InstallationHealth/InstanceHealthLogWords";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -233,6 +238,29 @@ const hasMetadata: (value: unknown) => boolean = (value: unknown): boolean => {
   return value !== null && value !== undefined && String(value).length > 0;
 };
 
+/*
+ * A row's message in the reader's language (#12803): its words, where the
+ * server kept them (InstanceHealthLogWords), else the message it wrote, in
+ * English - a row written before, or by a check that keeps no words.
+ */
+export const getLogMessage: (
+  log: JSONObject,
+  translator: Translator,
+) => string = (log: JSONObject, translator: Translator): string => {
+  const words: InstanceHealthLogWords | null = parseInstanceHealthLogWords(
+    log["messageTemplate"],
+    log["messageValues"],
+  );
+
+  if (words) {
+    return writeInstanceHealthLogWords(words, translator, {
+      setsValuesApart: true,
+    });
+  }
+
+  return log["message"] ? String(log["message"]) : "";
+};
+
 const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [logs, setLogs] = useState<JSONArray>([]);
@@ -395,9 +423,9 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                     />
                   </div>
 
-                  {log["message"] ? (
+                  {log["message"] || log["messageTemplate"] ? (
                     <div className="text-sm text-gray-700 mt-3 whitespace-pre-wrap break-words">
-                      {String(log["message"])}
+                      {getLogMessage(log, translator)}
                     </div>
                   ) : (
                     <></>

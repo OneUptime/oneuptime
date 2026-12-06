@@ -1353,6 +1353,7 @@ import { AddNotificationLogAttempts1809312000000 } from "./1809312000000-AddNoti
 import { AddRunnerMarkedOfflineAt1809323000000 } from "./1809323000000-AddRunnerMarkedOfflineAt";
 import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddCustomCertificateExpiresAt";
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
+import { AddInstanceHealthLogMessageWords1809217000000 } from "./1809217000000-AddInstanceHealthLogMessageWords";
 
 export default [
   InitialMigration,
@@ -2710,4 +2711,5 @@ export default [
   AddRunnerMarkedOfflineAt1809323000000,
   AddCustomCertificateExpiresAt1809330000000,
   AddCustomDomainCertificateNotice1809330010000,
+  AddInstanceHealthLogMessageWords1809217000000,
 ];

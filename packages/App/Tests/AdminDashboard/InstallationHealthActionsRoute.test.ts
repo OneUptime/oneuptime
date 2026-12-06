@@ -524,10 +524,17 @@ describe("a master admin who confirmed it's them", () => {
     expect(result.status).toBe(400);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.status).toBe(InstanceHealthLogStatus.Failed);
+    // The fix by its button's name, which Instance Logs words in the reader's language (#12803).
     expect(rows[0]!.message).toMatch(
       new RegExp(
-        `^Master admin ${ADMIN_ID} ran enable-clickhouse-pruning from OneUptime Health, and it failed: Automatic pruning could not be turned on`,
+        `^Master admin ${ADMIN_ID} ran Turn On Automatic Pruning from OneUptime Health, and it failed: Automatic pruning could not be turned on`,
       ),
+    );
+    expect(rows[0]!.metadata).toEqual(
+      expect.objectContaining({
+        action: InstallationHealthActionKind.EnableClickhousePruning,
+        byUserId: ADMIN_ID,
+      }),
     );
   });
 

@@ -7,6 +7,7 @@ import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import Email from "../../../Types/Email";
 import ObjectID from "../../../Types/ObjectID";
 import PushDeviceType from "../../../Types/PushNotification/PushDeviceType";
+import { getUserWritingLanguage } from "../../../Types/UserLanguage";
 
 /*
  * THE MASTER ADMINS AN OUTAGE NOTIFICATION GOES TO, AND THEIR DEVICES.
@@ -23,6 +24,11 @@ import PushDeviceType from "../../../Types/PushNotification/PushDeviceType";
 export interface MasterAdminRecipient {
   id: ObjectID;
   email: Email | null;
+  /*
+   * The language their account is in, which what they are emailed is
+   * written in where it can be (#12803): English when they picked none.
+   */
+  language?: string | undefined;
 }
 
 export interface PushDevice {
@@ -47,7 +53,7 @@ export default class MasterAdminRecipients {
     for (;;) {
       const users: Array<User> = await UserService.findBy({
         query: { isMasterAdmin: true, isDisabled: false, isBlocked: false },
-        select: { _id: true, email: true },
+        select: { _id: true, email: true, language: true },
         limit: LIMIT_MAX,
         skip: skip,
         props: { isRoot: true },
@@ -55,7 +61,11 @@ export default class MasterAdminRecipients {
 
       for (const user of users || []) {
         if (user.id) {
-          recipients.push({ id: user.id, email: user.email || null });
+          recipients.push({
+            id: user.id,
+            email: user.email || null,
+            language: getUserWritingLanguage(user),
+          });
         }
       }
 

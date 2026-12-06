@@ -19,6 +19,10 @@ import {
   RaisedLogLevel,
   RaisedLogLevelService,
 } from "../../../Types/AdminDashboard/RaisedLogLevel";
+import {
+  getInstanceHealthLogEnglish,
+  parseInstanceHealthLogWords,
+} from "../../../Types/InstallationHealth/InstanceHealthLogWords";
 import { messageOfPrintedLine } from "../../Helpers/PrintedLogLine";
 
 /*
@@ -105,6 +109,16 @@ describe("Instance Logs records", () => {
     });
     expect(rows[0]!.completedAt).toBeUndefined();
     expect(printed).toEqual([message]);
+
+    // The words it keeps, which Instance Logs writes in the reader's language (#12803), say the same.
+    expect(
+      getInstanceHealthLogEnglish(
+        parseInstanceHealthLogWords(
+          rows[0]!.messageTemplate,
+          rows[0]!.messageValues,
+        )!,
+      ),
+    ).toBe(message);
   });
 
   test("a raise ended early, and by whom", async () => {
