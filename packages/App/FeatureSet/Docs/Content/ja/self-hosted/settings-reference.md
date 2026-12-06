@@ -1,54 +1,54 @@
-# 設定リファレンス
+# Settings Reference
 
-OneUptime が読み取るすべての設定を、その用途、取る値、既定値、それを設定する Helm チャートの値、変更に必要なこととともに示します。Docker Compose では、設定は `config.env` に入れます。Kubernetes では、ここに示す Helm チャートの値に入れるか、チャートにその設定専用の値がない場合は `extraEnv` に入れます。
+Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
 
-**OneUptime Cloud only** と **Development and tests only** のグループの設定は、OneUptime Cloud 用と、OneUptime の開発とテスト用です。セルフホストのサーバーにはどれも必要ないため、`config.example.env` には含まれません: それらは `config.cloud.example.env` にあります。
+The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
 
 :::cards
-- [設定を確認する](#設定を確認する): 綴りを間違えた名前、OneUptime が読み取れない値、プレースホルダーのままのシークレットを見つけます。
-- [変更に必要なこと](#変更に必要なこと): ほとんどの設定は、`npm start` または `helm upgrade` を実行すると適用されます。
-- [サーバーが実際に使っている設定を見る](#サーバーが実際に使っている設定を見る): 各設定の値と、その出どころです。
+- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
+- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
+- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
 :::
 
-## 設定を確認する
+## Check your settings
 
-Docker Compose では、`config.env` があるフォルダーで次を実行します:
+On Docker Compose, run this in the folder `config.env` is in:
 
 ```bash
 npm run config -- check
 ```
 
-`config.env` を OneUptime と同じように読み取り、次のものを示します:
+It reads `config.env` as OneUptime reads it, and names:
 
-- OneUptime が読み取らない名前と、おそらく意図した設定: `PORT` は `ONEUPTIME_HTTP_PORT` です
-- OneUptime が読み取れない値と、代わりに使う値: `DISABLE_INSTANCE_CHECK_IN=yes` は `true` でも `false` でもありません
-- OneUptime は読み取れるが、別の書き方をする値: `LOG_LEVEL=debug` は動作しますが、`DEBUG` と書きます
-- 証明書のない `HTTP_PROTOCOL=https` のように、互いに合わない設定
-- `config.example.env` に入っているプレースホルダーのままのパスワードやキー。
+- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
+- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
+- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
+- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
+- a password or key still at the placeholder `config.example.env` ships.
 
-何も変更せず、`npm start` が起動を拒否する場合にだけ 1 で終了します。`npm start` と `npm run doctor` も同じことを伝えます。
+It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
 
-Kubernetes では、`kubectl` がクラスターに到達できる場所で実行します。`extraEnv` を含め、Helm チャートが OneUptime の各コンテナーに与えるものを読み取ります:
+On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` と `helm upgrade` も、OneUptime が読み取る設定ではない `extraEnv` のエントリーをそれぞれ示し、Admin Dashboard の OneUptime のヘルスも同様に示します。
+`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
 
-## 変更に必要なこと
+## What a change needs
 
-| 変更に必要なこと | 行うこと |
+| A change needs | What to do |
 | --- | --- |
-| npm start / helm upgrade | 変更してから、Docker Compose では `npm start`、Kubernetes では `helm upgrade` を実行します。それを読み取る各コンテナーまたはポッドが、新しい値でもう一度起動します。 |
-| applies live | 初期値です。Admin Dashboard でそのページを保存したら、以後はそこで変更します: それ以降はページがその値を保持します。 |
-| more than a restart | データベースのパスワードのように、それが設定したものは古い値のままです。変更方法はそのガイドに書かれています。 |
+| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
+| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
+| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
 
-## サーバーが実際に使っている設定を見る
+## See what your server runs with
 
-Admin Dashboard では、**設定** > **構成** に、各設定が、OneUptime が実際に使っている値、その出どころ、有効かどうかとともに一覧表示されます。シークレットは、設定済み、プレースホルダー、未設定としてだけ表示されます。サポートバンドルにも、シークレットを除いて同じものが一覧表示されます。
+In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
 
-Kubernetes では、ワーカーだけのログレベルのように、OneUptime の部分ごとに異なる値が設定された設定は、部分ごとに表示されます。
+On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
