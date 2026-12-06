@@ -264,7 +264,7 @@ describe("the schedule's fields", () => {
     expect(drill.required).toBe(false);
     expect(drill.title).toBe("Weekly restore drill");
     expect(drill.description).toContain(
-      "It needs disk space for a second copy of the data.",
+      "It needs disk space for a second copy.",
     );
     expect(
       fields
