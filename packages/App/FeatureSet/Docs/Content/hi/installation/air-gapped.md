@@ -44,7 +44,7 @@ While Sigstore can still be reached, check that each image and the chart are the
 bash air-gap.sh save --version 14.0.102 --values values.yaml
 ```
 
-It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the chart with its signature, `diagnose.sh`, which checks the install once it runs, and `SHA256SUMS`, a checksum for every file. It saves `linux/amd64` images; add `--platform linux/arm64` for an Arm cluster.
+यह `oneuptime-air-gap-14.0.102` फ़ोल्डर लिखता है: हर इमेज एक फ़ाइल के रूप में, चार्ट उसके हस्ताक्षर के साथ, `diagnose.sh`, जो इंस्टॉलेशन चलने के बाद उसकी जाँच करता है, और `SHA256SUMS`, हर फ़ाइल का एक चेकसम। यह `linux/amd64` इमेज सहेजता है; Arm क्लस्टर के लिए `--platform linux/arm64` जोड़ें।
 
 ### Carry the folder across
 
@@ -87,7 +87,7 @@ webhooks:
 
 | Setting | What it does |
 | --- | --- |
-| `global.imageRegistry` | Takes OneUptime's images (the Runner's among them, which the chart's kubectl Jobs also run), and the PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images, from your registry under the names `air-gap.sh push` used. |
+| `global.imageRegistry` | OneUptime की इमेज (उनमें Runner की इमेज भी, जिसे चार्ट के kubectl Job भी चलाते हैं), और PostgreSQL, ClickHouse, Valkey, PgBouncer और vLLM इमेज, आपकी रजिस्ट्री से उन नामों के तहत लेता है जिनका `air-gap.sh push` ने इस्तेमाल किया। |
 | `image.tag` | Pins the release you carried across. |
 | `imagePullSecrets` | Gives every pod the chart runs the pull secret for your registry. |
 | `updateCheck.disabled` | Stops the daily check for new releases and security advisories against GitHub's API. See [Update and Security Checks](/docs/self-hosted/update-checks). |
@@ -139,8 +139,8 @@ A file changed on its way across. Copy the folder again; `push` pushes nothing u
 Check that `imagePullSecrets` names a secret that exists in the release's namespace, and that `kubectl describe pod` shows an image under your registry. An image that still names another registry is one `global.imageRegistry` leaves as written: see the note under [Install from your registry](#install-from-your-registry).
 :::
 
-:::details Something else does not work
-Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#check-your-installation).
+:::details कुछ और काम नहीं करता
+बंडल का `diagnose.sh` ऐसे कंप्यूटर पर चलाएँ जिसका `kubectl` क्लस्टर तक पहुँचता है: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`। यह पॉड, डेटाबेस और वह पता जाँचता है जिसे लोग खोलते हैं, और बताता है कि क्या ठीक करना है। [अपना इंस्टॉलेशन जाँचें](/docs/installation/kubernetes#check-your-installation) देखें।
 :::
 
 ## Next steps
