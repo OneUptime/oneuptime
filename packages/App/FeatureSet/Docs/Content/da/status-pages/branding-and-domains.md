@@ -220,7 +220,7 @@ I **Domæne** (pladsholder `status.example.com`) skriver du hele den adresse, fo
 
 #### Behold det gratis certifikat, eller upload dit eget
 
-**Flere felter** er foldet sammen, og dets overskrift siger, hvilket certifikat domænet vil bruge: "Vi udsteder et gratis SSL-certifikat til dette domæne og fornyer det automatisk." Åbn det kun for at bruge dit eget certifikat: slå **Upload brugerdefineret certifikat** til, og indsæt derefter **Certifikat** og **Privat certifikatnøgle** i PEM-format. Begge er så påkrævede. Nøglen gemmes krypteret og vises aldrig igen. Et certifikat og en nøgle, der ikke hører sammen, afvises, med årsagen under det felt, der er forkert.
+**Flere felter** er foldet sammen, og dets overskrift siger, hvilket certifikat domænet vil bruge: "Vi udsteder et gratis SSL-certifikat til dette domæne og fornyer det automatisk." Åbn det kun for at bruge dit eget certifikat: slå **Upload brugerdefineret certifikat** til, og indsæt derefter **Certifikat** og **Privat certifikatnøgle** i PEM-format. Begge er så påkrævede. Nøglen gemmes krypteret og vises aldrig igen. Et certifikat og en nøgle, der ikke hører sammen, afvises, med årsagen under det felt, der er forkert. Det samme gælder et certifikat, der er udløbet eller endnu ikke er gyldigt, og et, hvis navne ikke dækker domænet: et wildcard-certifikat dækker navnene ét niveau under sit eget.
 
 #### Fortsæt
 
@@ -273,7 +273,9 @@ Hvis en bestilling mislykkes, siger domænets kolonne Status det, med årsagen p
 
 Hvis du har uploadet dit eget certifikat under **Flere felter**, serverer OneUptime det i stedet, inden for 15 minutter efter du har gemt. Upload dets afløser, før det udløber, ved at redigere domænet.
 
-En selvhostet installation uden en Let's Encrypt-kontonøgle, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` i Helm-chartet), udsteder ingen gratis certifikater. Der er et domæne live, så snart dets CNAME-post er bekræftet, og dets Status-kolonne siger det: lever dets HTTPS via din egen proxy eller load balancer, eller upload et certifikat under **Flere felter**.
+Når et domæne er ved at holde op med at åbne over HTTPS af en årsag, som kun dit projekt kan rette, får Projektejerne en e-mail, der nævner domænet, hvorfor, den dato, det holder op med at virke, og dets side **Brugerdefinerede domæner**, og projektets Opsætningens tilstand siger det øverst. Det er et gratis certifikat, der ikke er blevet fornyet i en dag med under tre uger tilbage, en CNAME-post, der ikke længere peger på OneUptime, mens certifikatet stadig leveres, eller et certifikat, du har uploadet, der udløber inden for 30 dage, og igen inden for 7. Hver af dem fortælles én gang, i højst én e-mail om dagen. En årsag på serverens side, f.eks. port 80 lukket for alle domæner, fortælles i stedet til serverens administratorer. En selvhostet server sender ingen sådan e-mail med `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` i Helm-chartet).
+
+En selvhostet installation udsteder gratis certifikater, når den har en Let's Encrypt-kontonøgle. Med `PROVISION_SSL=true` (`ssl.provision` i Helm-chartet) laver OneUptime en og beholder den. Bag en proxy, du selv har, gør `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` i Helm-chartet) det samme: brugerdefinerede domæner skal så nå selve serveren på port 80 og 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` i Helm-chartet) sætter i stedet en nøgle, du selv vælger. Med ingen af disse udsteder den ingen gratis certifikater. Der er et domæne live, så snart dets CNAME-post er bekræftet, og dets Status-kolonne siger det: lever dets HTTPS via din egen proxy eller load balancer, eller upload et certifikat under **Flere felter**.
 
 ### Genudsted et certifikat
 
@@ -290,7 +292,7 @@ Den samme knap, med den samme grænse på 24 timer, findes på dashboards' bruge
 
 ### Sådan læser du domænets kolonne Status
 
-Kolonnen **Status** siger, hvor langt hvert domæne er på vej mod HTTPS, i en af otte tilstande. Når en bestilling mislykkedes, står årsagen på linjen under.
+Kolonnen **Status** siger, hvor langt hvert domæne er på vej mod HTTPS, i en af ti tilstande. Når en bestilling mislykkedes, står årsagen på linjen under.
 
 | Hvad kolonnen Status siger | Hvad det betyder |
 | --------------------------- | ------------- |
@@ -310,7 +312,7 @@ Kolonnen **Status** siger, hvor langt hvert domæne er på vej mod HTTPS, i en a
 :::
 
 :::details Kolonnen Status siger, at den ikke kunne udstede et gratis certifikat
-Se efter en CAA-post på dit domæne, der udelader `letsencrypt.org`, og tjek på en selvhostet installation, at din server svarer på port 80. Ret årsagen, og klik derefter på **Tjek nu** i **DNS-opsætning** for at bestille igen.
+Kolonnen Status giver Let's Encrypts egen årsag, og hvad du skal gøre ved den: ofte en CAA-post på dit domæne, der udelader `letsencrypt.org`, eller, på en selvhostet installation, en server, der ikke svarer på port 80. Ret årsagen, og klik derefter på **Tjek nu** i **DNS-opsætning** for at bestille igen.
 :::
 
 ### Hvem der kan tjekke og genudstede
