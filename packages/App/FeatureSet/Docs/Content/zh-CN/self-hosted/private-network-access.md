@@ -170,7 +170,7 @@ outboundProxy:
 
 要查看服务器使用的设置，请在 Admin Dashboard 中打开支持包。其中的 `outboundProxy` 会按主机和端口指明代理，从不包含其用户名或密码，并列出无论 `NO_PROXY` 怎么写都会直接访问的主机。
 
-To see what gets through, open **Network & domains** under **OneUptime 健康状况** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+要查看哪些连接能够通过，请在 Admin Dashboard 中打开 **OneUptime 健康状况** 下的 **网络与域名**，然后选择 **重新运行**。它的 **出站** 卡片会像 OneUptime 自己的请求那样连接你的设置所使用的每个服务，并针对每个服务说明连接是直连还是经过代理，以及是什么阻止了它：无法解析的名称、拒绝或丢弃连接的防火墙、拒绝建立隧道的代理（未接受用户名和密码时为 `407`），或由服务器不信任的机构签发的证书。
 
 ## 信任你自己的证书颁发机构
 
