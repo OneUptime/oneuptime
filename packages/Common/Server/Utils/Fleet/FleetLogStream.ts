@@ -201,7 +201,7 @@ const withTimeout: <T>(
     (_resolve: (value: never) => void, reject: (reason: Error) => void) => {
       timer = setTimeout((): void => {
         // A no-break space: the figure keeps its unit on its line (#8303).
-        reject(new Error(`${what} took longer than ${ms} ms.`));
+        reject(new Error(`${what} took longer than ${ms}\u00A0ms.`));
       }, ms);
       timer.unref?.();
     },
