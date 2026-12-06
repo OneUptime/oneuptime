@@ -39,7 +39,7 @@ Web-Push-Benachrichtigungen nutzen weiterhin VAPID-Schlüssel und das Web-Push-P
 
 ## Einrichtung bei Selbsthosting
 
-Mit der offiziellen mobilen App und dem Standard-Relay braucht der Server keine Expo-Zugangsdaten. Für die direkte Zustellung über Expo konfigurieren Sie `EXPO_ACCESS_TOKEN` mit Zugangsdaten, die zum Expo-Projekt Ihrer App passen. Web Push braucht `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` und `VAPID_SUBJECT`.
+Mit der offiziellen mobilen App und dem Standard-Relay braucht der Server keine Expo-Zugangsdaten. Für die direkte Zustellung über Expo konfigurieren Sie `EXPO_ACCESS_TOKEN` mit Zugangsdaten, die zum Expo-Projekt Ihrer App passen. Web Push braucht ein VAPID-Schlüsselpaar, und OneUptime erzeugt sich ein eigenes.
 
 | Variable | Helm-Wert | Standard | Was sie bewirkt |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Mit der offiziellen mobilen App und dem Standard-Relay braucht der Server keine 
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Leer | Leitet mobile Pushes für andere OneUptime-Server weiter, mit dem `EXPO_ACCESS_TOKEN` dieses Servers. Leer bedeutet aus, außer `BILLING_ENABLED` ist `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Leer | Die öffentliche Hälfte des Schlüsselpaars, mit dem Browser sich anmelden. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Leer | Die private Hälfte, die jeden Web Push signiert. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Eine Kontaktadresse, unter der die Push-Dienste der Browser Sie erreichen. |
+| `VAPID_SUBJECT` | `vapid.subject` | Leer | Eine Kontaktadresse, unter der die Push-Dienste der Browser Sie erreichen: eine `https://`-Adresse oder `mailto:` und eine E-Mail-Adresse. Leer bedeutet `https://` und Ihr `HOST`. |
 
-Erzeugen Sie ein VAPID-Schlüsselpaar einmalig mit `npx web-push generate-vapid-keys` und behalten Sie es: Browser, die sich mit einem Schlüsselpaar angemeldet haben, erhalten keine Pushes mehr, wenn es sich ändert.
+Solange beide Schlüssel leer sind, erzeugt OneUptime das Paar selbst: `npm start` schreibt eines in die `config.env`, und überall sonst, etwa auf Kubernetes, erzeugt OneUptime beim ersten Start eines und bewahrt es in seiner Datenbank auf, den privaten Schlüssel verschlüsselt. Um ein eigenes Paar zu verwenden, setzen Sie beide Schlüssel. Behalten Sie das Paar: Browser, die sich mit einem Schlüsselpaar angemeldet haben, erhalten keine Pushes mehr, wenn es sich ändert.
 
 :::tabs
 @tab Docker Compose

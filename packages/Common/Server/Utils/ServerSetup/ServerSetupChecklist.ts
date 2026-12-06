@@ -5,13 +5,9 @@ import GlobalSsoService from "../../Services/GlobalSsoService";
 import LlmProviderService from "../../Services/LlmProviderService";
 import UserService from "../../Services/UserService";
 import EnterpriseEdition from "../../Enterprise/EnterpriseEdition";
-import {
-  DisableUpdateCheck,
-  HttpProtocol,
-  VapidPrivateKey,
-  VapidPublicKey,
-} from "../../EnvironmentConfig";
+import { DisableUpdateCheck, HttpProtocol } from "../../EnvironmentConfig";
 import { SERVER_CHANNEL_SETUP_SELECT } from "../ServerSending/ServerChannelSetup";
+import VapidKeys from "../VapidKeys";
 import {
   getServerTwilioCallVoice,
   getServerTwilioProjectCallVoices,
@@ -467,7 +463,8 @@ export default class ServerSetupChecklist {
       hasScheduledBackups: EnterpriseEdition.isLoaded(),
       installKind: getServerInstallKind(process.env),
       outageNotifications: outageNotifications,
-      isBrowserPushSetUp: Boolean(VapidPublicKey && VapidPrivateKey),
+      // Both VAPID keys, or neither and the installation's own pair (#12843).
+      isBrowserPushSetUp: VapidKeys.isSetUp(),
       push: statusOf(ServerSendingChannel.Push),
       // The Slack and Microsoft Teams apps the server runs with (#12944).
       workspaceApps: WorkspaceAppHealthStatus.getStatusesFrom(config),

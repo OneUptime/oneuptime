@@ -125,7 +125,7 @@ describe("the compose files OneUptime ships keep OneUptime's network as installs
     expect(compose).toEqual([
       "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services",
     ]);
-    expect(scripts.update.trim().endsWith("&& npm run start")).toBe(true);
+    expect(scripts.update.split(" && ")).toContain("npm run start");
   });
 
   test("the guide's override turns IPv6 on for OneUptime's network, and sets nothing else", () => {
