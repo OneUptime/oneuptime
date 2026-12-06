@@ -390,7 +390,7 @@ OneUptime beantwoordt een export zodra de gegevens in de wachtrij staan, en de g
 | `415` | — | Niet-ondersteunde `Content-Encoding`. | Gebruik `gzip`, `deflate` of `zstd`, of geen compressie. |
 | `422` | `PERMISSION_DENIED` | De sleutel is uitgeschakeld, of het is een browsersleutel die buiten zijn toegestane origins wordt gebruikt. | Schakel de sleutel weer in, of stuur met een serversleutel. |
 | `429` | `RESOURCE_EXHAUSTED` | De **Limiet voor verzoeken per minuut** van de sleutel is bereikt. | In eerste instantie niets: exporters proberen het opnieuw na de `Retry-After`-tijd. Verhoog de limiet als het blijft gebeuren. |
-| `503` | `UNAVAILABLE` | OneUptime is aan het opstarten, of de ingestiewachtrij is niet beschikbaar. | Niets: OTLP-exporters herhalen een `503` uit zichzelf. |
+| `503` | `UNAVAILABLE` | OneUptime is aan het opstarten, of de ingestiewachtrij is niet beschikbaar. | Niets: OTLP-exporters herhalen een `503` uit zichzelf, na de tijd van `Retry-After` (5 seconden). |
 
 `401`, `402`, `413`, `415` en `422` zijn permanente fouten voor OTLP-exporters: de exporter laat de batch vallen en logt de fout in plaats van het opnieuw te proberen.
 
