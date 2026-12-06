@@ -219,7 +219,7 @@ Valkey の代わりに Redis やマネージドのキャッシュを使ってい
 
 PostgreSQL を新しいメジャーバージョンに移すには、ダンプとリストアが必要です:
 
-- Docker Compose では、[PostgreSQL を新しいメジャーバージョンに移す](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) のとおり、`npm run upgrade-postgres` が OneUptime 自身の PostgreSQL を 15 から 17 に移し、古いデータを残します。新規インストールは最初から 17 を実行します: `npm start` は、PostgreSQL が初めて起動する前に `config.env` に `POSTGRES_VERSION=17` を設定します。
+- Docker Compose では、[PostgreSQL を新しいメジャーバージョンに移す](/docs/installation/docker-compose#postgresql-を新しいメジャーバージョンに移す) のとおり、`npm run upgrade-postgres` が OneUptime 自身の PostgreSQL を 15 から 17 に移し、古いデータを残します。新規インストールは最初から 17 を実行します: `npm start` は、PostgreSQL が初めて起動する前に `config.env` に `POSTGRES_VERSION=17` を設定します。
 - Kubernetes では、データのあるインストールのチャートの PostgreSQL は 15 のままです。PostgreSQL 17 はそのデータでは起動しないためです。`postgresOperator.cnpg.migrateFrom: standalone` で 17 を実行する CloudNativePG に移すと、ダンプとリストアでコピーされるため、メジャーバージョンをまたいでも移せます。[チャートのガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) を参照してください。新規インストールでは、最初に起動する前に `postgresql.image.tag: "17"` を設定できます。
 - 独自の PostgreSQL は、そのプロバイダーの説明どおりに移します。先にバックアップを取ってください。
 

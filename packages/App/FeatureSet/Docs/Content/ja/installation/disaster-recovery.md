@@ -83,7 +83,7 @@ ClickHouse にもポイントインタイムリカバリーはありません。
 
 ### Docker Compose でリハーサルする
 
-`npm run restore` は、OneUptime が自身のデータベースで動き続けている間に、別の名前のデータベースに復元します。ClickHouse のテーブルを置き換えてしまう `--with-clickhouse` は付けずに実行してください。リハーサルとリハーサルの間は、`npm run backup -- --verify` または `config.env` の `BACKUP_VERIFY=weekly` が、ダンプを一時的な PostgreSQL に復元し、復元できるかどうかを伝えます。 [バックアップが復元できることを確認する](/docs/installation/docker-compose#check-that-a-backup-restores) を参照してください。
+`npm run restore` は、OneUptime が自身のデータベースで動き続けている間に、別の名前のデータベースに復元します。ClickHouse のテーブルを置き換えてしまう `--with-clickhouse` は付けずに実行してください。リハーサルとリハーサルの間は、`npm run backup -- --verify` または `config.env` の `BACKUP_VERIFY=weekly` が、ダンプを一時的な PostgreSQL に復元し、復元できるかどうかを伝えます。 [バックアップが復元できることを確認する](/docs/installation/docker-compose#バックアップが復元できることを確認する) を参照してください。
 
 :::steps
 #### 復元先を一時的なデータベースにする

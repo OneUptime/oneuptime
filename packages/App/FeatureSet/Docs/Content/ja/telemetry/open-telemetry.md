@@ -373,7 +373,7 @@ HTTP では、シグナルごとにエンドポイントの下に専用のパス
 
 OneUptime は Web アプリと同じホストのポート 443 で、TLS 経由の OTLP/gRPC を提供しています。`OTEL_EXPORTER_OTLP_PROTOCOL` を `grpc` に、`OTEL_EXPORTER_OTLP_ENDPOINT` を `https://oneuptime.com:443` に設定し、同じ `x-oneuptime-token` ヘッダーを送ります。Collector では、`endpoint: oneuptime.com:443` と同じ `headers` を指定した `otlp` エクスポーターを使います。
 
-セルフホストのインストールは、自身で HTTPS を提供している場合はポート 443 で TLS 上の OTLP/gRPC を受け付け、OpenTelemetry の既定であるポート 4317 では TLS なしで受け付けます: `OTEL_EXPORTER_OTLP_ENDPOINT` を `http://your-oneuptime-host:4317` に設定する (`http://` で TLS がオフになります) か、コレクターの `otlp` エクスポーターで `tls.insecure: true` を設定します。ポート 443 では、平文 HTTP (h2c) の接続は拒否されます。Docker Compose では `ONEUPTIME_OTLP_GRPC_PORT` がポート 4317 を公開し ([gRPC で OTLP を送る](/docs/installation/docker-compose#send-otlp-over-grpc) を参照)、Kubernetes では Helm チャートの `nginx.ports.otlpGrpc` が公開します。
+セルフホストのインストールは、自身で HTTPS を提供している場合はポート 443 で TLS 上の OTLP/gRPC を受け付け、OpenTelemetry の既定であるポート 4317 では TLS なしで受け付けます: `OTEL_EXPORTER_OTLP_ENDPOINT` を `http://your-oneuptime-host:4317` に設定する (`http://` で TLS がオフになります) か、コレクターの `otlp` エクスポーターで `tls.insecure: true` を設定します。ポート 443 では、平文 HTTP (h2c) の接続は拒否されます。Docker Compose では `ONEUPTIME_OTLP_GRPC_PORT` がポート 4317 を公開し ([gRPC で OTLP を送る](/docs/installation/docker-compose#grpc-で-otlp-を送る) を参照)、Kubernetes では Helm チャートの `nginx.ports.otlpGrpc` が公開します。
 
 キーの設定のうち 2 つは OTLP/HTTP にのみ適用されます。**1 分あたりのリクエスト数の上限** と **固定されたサービス名** です。gRPC で送られたデータは、送信時の `service.name` のままで、上限にもカウントされません。
 
