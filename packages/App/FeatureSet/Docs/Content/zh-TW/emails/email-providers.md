@@ -238,22 +238,22 @@ OneUptime 在啟動時讀取這些變數。如果其中有錯誤，例如不是�
 
 - **推播到主要管理員的裝置** 會向主管理員登入了 OneUptime 應用程式的每部裝置傳送推播通知。在你關閉之前它一直開啟。
 - **傳送簡訊到此號碼** 會透過伺服器本身的簡訊設定傳送簡訊。
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- **管理員通知電子郵件** 會收到電子郵件本身以外的所有通知。
+- 當以上都無法接收訊息時（例如在推播尚未送達任何裝置的新伺服器上），每位主管理員自己的電子郵件地址都會收到它，除非訊息是關於電子郵件的。
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+訊息絕不會透過已停止的管道傳送，因此關於電子郵件的訊息絕不會以電子郵件傳送，也絕不會透過伺服器目前無法傳送的管道傳送。每項變化每小時最多通知一次，持續故障的項目則每天通知一次，並附上已持續多久。專案成員永遠不會收到通知。
 
 關於 App 副本的通知會列出它們的名稱，說明它們拒絕向探測器分派工作已有多久，以及涉及多少個探測器。只有在半小時內沒有任何副本拒絕時，才會通知它們重新分派工作，因此反覆停止又恢復的副本只會通知一次。管理員儀表板中的 OneUptime 健康狀態會在 **探測器工作分派** 下列出它們，並依你的時區和時間格式顯示開始時間。
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **管理員通知電子郵件** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+已開啟的 [自訂通知管道](/docs/self-hosted/custom-notification-channels#當管道停止傳遞時) 停止傳遞呼叫時也會通知，包括 **管理員通知電子郵件** 在內，並在管道恢復傳遞時再通知一次。訊息會列出管道及原因（例如 HTTP 503），但絕不包含其 URL。
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+全域 Runner 停止傳送心跳時，OneUptime 也會以相同方式通知他們。訊息會指出離線的是哪一個，或說明有幾個離線，以及運行手冊步驟是否仍會在另一個全域 Runner 上執行。全域 Runner 在 5 分鐘未傳送心跳後才算離線，OneUptime 本身停機的那幾分鐘絕不計入；它再次傳送心跳後就算恢復，最早在離線 6 分鐘後，因此反覆停止又啟動的 Runner 只會通知一次。請參閱 [全域 Runner 停止傳送心跳時](/docs/runbooks/agents#全域-runner-停止傳送心跳時)。
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+伺服器自身的簡訊、電話、推播通知、WhatsApp 和 Telegram 停止送出時也會通知，且絕不透過已停止的那一個。關於簡訊或電話的訊息會附上 Twilio 的錯誤代碼及其含義。
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+備份失敗，或一週內沒有任何備份時，也會通知，說法與 Admin Dashboard 中 **伺服器設定** 的說法相同；OneUptime 健康狀態發現的任何其他需要修正的問題也一樣：在兩次檢查都看到它時通知一次，問題持續期間每天通知一次，修正後再通知一次，並附上持續了多久。容量電子郵件已告知每位主管理員的內容，不會再以電子郵件寄給他們。
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+卡片會在選項下方列出它通知的所有事項、上次通知的時間，以及下一則訊息會送往何處。它會顯示推播能送達多少部裝置，並在電子郵件停止時沒有人會收到通知的情況下發出警告。**傳送測試** 會透過每種已選擇的方式傳送一則測試，並說明每種方式的結果。
 
 ## 疑難排解
 
