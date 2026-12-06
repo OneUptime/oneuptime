@@ -148,7 +148,7 @@ Sett `pgbouncer.enabled: true` i Helm-verdiene dine. Eller øk `max_connections`
 
 ### Tilkoblingspool for PostgreSQL
 
-Hver OneUptime-prosess åpner høyst et bestemt antall tilkoblinger til PostgreSQL, poolen sin: 50 som standard. Poolen var full da sjekken begynte og da den sluttet, og spørringer ventet på en tilkobling. En spørring som venter for lenge, feiler. Trege eller blokkerte spørringer som holder på tilkoblingene sine, er den vanlige årsaken: **PostgreSQL-låse venting** og **Lange transaksjoner i PostgreSQL** nevner øktene som står i veien for dem, så ta deg av dem først. Når spørringene til en prosess venter til de feiler, sier funnet **PostgreSQL** for den prosessen at poolen er full mens PostgreSQL svarer, og denne løsningen gjelder også for det.
+Hver OneUptime-prosess åpner høyst et bestemt antall tilkoblinger til PostgreSQL, poolen sin: 50 som standard. Poolen var full da sjekken begynte og da den sluttet, og spørringer ventet på en tilkobling. En spørring som venter for lenge, feiler. Trege eller blokkerte spørringer som holder på tilkoblingene sine, er den vanlige årsaken: **Venting på låser i PostgreSQL** og **Lange transaksjoner i PostgreSQL** nevner øktene som står i veien for dem, så ta deg av dem først. Når spørringene til en prosess venter til de feiler, sier funnet **PostgreSQL** for den prosessen at poolen er full mens PostgreSQL svarer, og denne løsningen gjelder også for det.
 
 :::tabs
 @tab Docker Compose
