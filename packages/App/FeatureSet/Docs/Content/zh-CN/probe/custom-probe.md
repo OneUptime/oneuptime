@@ -180,7 +180,7 @@ Kubernetes Deployment 还设置了 `enableServiceLinks: false`。否则 Kubernet
 
 探测器运行的是它启动时所用镜像的版本。要更新它，请使用相同的探测器 ID 和密钥，从 OneUptime 运行的版本的镜像 `oneuptime/probe:{{PROBE_IMAGE_TAG}}` 再次启动它。`oneuptime/probe:release` 镜像始终是最新版本，可能比自托管的 OneUptime 更新。
 
-跟随稳定通道的服务器的探测器可以改为运行最新的稳定版本 `oneuptime/probe:stable`：请参阅[发布通道](/docs/installation/upgrading#release-channels)。
+跟随稳定通道的服务器的探测器可以改为运行最新的稳定版本 `oneuptime/probe:stable`：请参阅[发布通道](/docs/installation/upgrading#发布通道)。
 
 :::tabs
 @tab Docker
