@@ -63,7 +63,7 @@ Cuando te unes a un proyecto, estos eventos empiezan activados, por correo. Todo
 
 **Añadido como propietario del grupo de monitores**, en la tarjeta **Monitores**, y **Añadido como propietario del Runner**, en la tarjeta **Paneles y automatización**, te avisan cuando alguien te añade como propietario de un grupo de monitores o de un Runner.
 
-**Runner status changed**, on the **Dashboards & Automation** card, tells you once when a Runner you own goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner that keeps dropping out and coming back tells you once, not every time. A Runner with no owners tells the Project Owners. After OneUptime itself was down, Runners get 5 minutes to reconnect before any is reported offline.
+**El estado del Runner cambió**, en la tarjeta **Paneles y automatización**, te avisa una vez cuando un Runner de tu propiedad se queda sin conexión, tras 5 minutos sin latido, y otra vez cuando vuelve. Un Runner que se cae y vuelve una y otra vez te avisa una vez, no cada vez. Un Runner sin propietarios avisa a los Propietarios del proyecto. Después de que el propio OneUptime haya estado caído, los Runners tienen 5 minutos para volver a conectarse antes de que se informe de que alguno está sin conexión.
 
 **Sonda una versión principal atrás**, en la tarjeta **Sondas**, te avisa una vez cuando una sonda personalizada de tu propiedad se queda una versión principal o más por detrás de OneUptime, con lo que le falta hasta que se actualice. Una sonda sin propietarios avisa a los Propietarios del proyecto.
 

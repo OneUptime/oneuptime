@@ -242,7 +242,7 @@ Que Expo acepte un push no significa que haya llegado al dispositivo: Apple o Go
 - `DeviceNotRegistered`: la app móvil se eliminó del dispositivo, o su token de push ya no es válido. Consulta la siguiente sección.
 - `MessageRateExceeded`: se enviaron demasiadas notificaciones al dispositivo en poco tiempo. Los push posteriores a él se envían con normalidad.
 - `MessageTooBig`: la notificación era más grande de lo que aceptan los servicios push. OneUptime acorta las notificaciones para que quepan, así que no debería pasar; avísanos si pasa.
-- `InvalidCredentials` o `MismatchSenderId`: las credenciales de push del proyecto de Expo que envió el push no son válidas. Con `EXPO_ACCESS_TOKEN`, revisa las credenciales de push de tu proyecto de Expo; con el relé predeterminado, contacta con el soporte de OneUptime.
+- `InvalidCredentials` o `MismatchSenderId`: las credenciales de push del proyecto de Expo que envió el push no son válidas. Con `EXPO_ACCESS_TOKEN`, revisa las credenciales de push de tu proyecto de Expo; con el relé predeterminado, contacta con el soporte de OneUptime. A partir de ahí falla todo push a ese tipo de teléfono, así que el Admin Dashboard también dice que el push falla.
 
 Cuando Expo rechaza un push de entrada, el registro de push da el motivo al momento. A través del relé de push también funciona: el relé transmite el código de error de Expo en lugar de responder con un error del servidor.
 
@@ -258,7 +258,7 @@ Si nada de esto ayuda, escríbenos a [hello@oneuptime.com](mailto:hello@oneuptim
 
 ### El Admin Dashboard dice que el push falla
 
-El Admin Dashboard dice que el push falla cuando las notificaciones push del propio servidor dejan de salir: el relé de push, Expo Push o Web Push las rechazó o no se pudo alcanzar. Indica desde cuándo y qué se respondió. Un push que rechazó un solo dispositivo, como uno a una app desinstalada, no cuenta. En cuanto vuelve a salir un push, el push figura como en funcionamiento. Envía un push de prueba para comprobarlo.
+El Admin Dashboard dice que el push falla cuando las notificaciones push del propio servidor dejan de salir: el relé de push, Expo Push o Web Push las rechazó o no se pudo alcanzar. También lo dice cuando un recibo de entrega indica que Apple o Google rechazaron las credenciales de push, aunque Expo siga aceptando los push. Indica desde cuándo, y qué se respondió o qué hacer. Un push que rechazó un solo dispositivo, como uno a una app desinstalada, no cuenta. En cuanto vuelve a salir un push, el push figura como en funcionamiento; tras unas credenciales rechazadas, solo cuando un recibo indica que se entregó un push a ese tipo de teléfono, iPhone o Android, unos 15 minutos después de enviarlo. Envía un push de prueba para comprobarlo.
 
 ## Próximos pasos
 
