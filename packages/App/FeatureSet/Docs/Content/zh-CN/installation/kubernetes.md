@@ -68,15 +68,15 @@ bash diagnose.sh
 
 它会自己找到 release 及其命名空间；找不到时，请用 `--namespace` 和 `--release` 指定。OneUptime 没有响应时，请从 `https://oneuptime.com/install/diagnose` 下载脚本，这是最新版本的脚本，也能检查较早的版本。有需要修复的问题时，它以 `1` 退出；无法运行某项检查时，以 `2` 退出。
 
-### Check it without bash
+### 不用 bash 进行检查
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+在没有 bash 的电脑上（包括 Windows），[OneUptime CLI](/docs/cli/index) 只用 `kubectl` 就能检查该 release：
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+它像 `diagnose.sh` 那样找到 release 及其命名空间，也像它一样接受 `--namespace`、`--release`、`--context`、`--logs` 和 `--json`。它检查最先出问题的地方，沿用 `diagnose.sh` 给其发现的 ID 和相同的退出代码：每个 Pod 以及某个 Pod 无法启动的原因、节点、升级时的 migrate Job、卷、自动伸缩、chart 在你的 values 中发现的问题、OneUptime 自己报告的问题，以及从你的电脑访问大家打开的地址的情况。`diagnose.sh` 还会从数据库的 Pod 内部检查数据库，检查资源使用情况和 ingress，并写入支持包。
 
 ## 备份你的数据
 
