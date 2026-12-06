@@ -330,6 +330,46 @@ describe("the words of one install", () => {
     ).toBe("both");
   });
 
+  test("the standalone quickstart reads its own where it has them, else the words for both, and no other install reads them", () => {
+    const withQuickstart: InstallKindWords = {
+      ...byInstallKind,
+      [ServerInstallKind.DockerComposeQuickstart]: "quickstart",
+    };
+
+    expect(
+      getInstallKindWords({
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+        both: "both",
+        byInstallKind: withQuickstart,
+      }),
+    ).toBe("quickstart");
+    // Words with none of its own: it has neither npm run nor Helm, so both, each named.
+    expect(
+      getInstallKindWords({
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+        both: "both",
+        byInstallKind,
+      }),
+    ).toBe("both");
+    expect(
+      getInstallKindWords({
+        installKind: ServerInstallKind.DockerCompose,
+        both: "both",
+        byInstallKind: withQuickstart,
+      }),
+    ).toBe("compose");
+
+    for (const installKind of [ServerInstallKind.Unknown, undefined, null]) {
+      expect(
+        getInstallKindWords({
+          installKind,
+          both: "both",
+          byInstallKind: withQuickstart,
+        }),
+      ).toBe("both");
+    }
+  });
+
   test("an install kind read back is one of the three, or none", () => {
     expect(readServerInstallKind("kubernetes")).toBe(
       ServerInstallKind.Kubernetes,
@@ -483,6 +523,76 @@ describe("OneUptime Health's fixes", () => {
         INSTALLATION_HEALTH_WORDS[id].fix,
       );
     }
+  });
+
+  /*
+   * The standalone quickstart (compose.quickstart.yml, #12818) has neither
+   * npm run update nor Helm. Its update downloads the file again, which
+   * carries each release's settings, then pulls the images and starts
+   * them: the Docker Compose guide's "Update the quickstart".
+   */
+  test("on the standalone quickstart, the update names the quickstart's own steps, and neither npm run nor Helm", () => {
+    const words: { fix: string; fixOn?: InstallKindWords } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.UpdateAvailable];
+    // Read as getInstallKindWords reads them: the quickstart's, where they are.
+    const fixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
+      words.fixOn!;
+    const quickstart: string | undefined =
+      fixOn[ServerInstallKind.DockerComposeQuickstart];
+    const fix: string | null = fixesOn(
+      ServerInstallKind.DockerComposeQuickstart,
+    )[InstallationHealthFindingId.UpdateAvailable] as string | null;
+
+    expect(fix).toBe(
+      "Back up, then update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d.",
+    );
+    expect(fix).toBe(quickstart);
+    expect(fix).not.toMatch(COMPOSE_ONLY);
+    expect(fix).not.toMatch(HELM_OR_KUBECTL);
+    expect(getTemplatePlaceholders(quickstart!).sort()).toEqual(
+      getTemplatePlaceholders(words.fix).sort(),
+    );
+
+    // The steps the guide gives, each named.
+    const guide: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_ROOT,
+        "packages/App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+      ),
+      "utf8",
+    );
+    const update: string =
+      guide.split("\n### Update the quickstart\n")[1]?.split("\n### ")[0] || "";
+
+    for (const step of [
+      "compose.quickstart.yml",
+      "compose.quickstart.seccomp.json",
+      "docker compose -f compose.quickstart.yml pull",
+      "docker compose -f compose.quickstart.yml up -d",
+    ]) {
+      expect({ step, inGuide: update.includes(step) }).toEqual({
+        step,
+        inGuide: true,
+      });
+      expect({ step, inFix: fix!.includes(step) }).toEqual({
+        step,
+        inFix: true,
+      });
+    }
+
+    // The full install, and a server that cannot tell, read theirs as before.
+    expect(
+      InstallationHealthUtil.getFix(
+        InstallationHealthFindingId.UpdateAvailable,
+        ServerInstallKind.DockerCompose,
+      ),
+    ).toBe("Back up, then update with npm run update.");
+    expect(
+      InstallationHealthUtil.getFix(
+        InstallationHealthFindingId.UpdateAvailable,
+        ServerInstallKind.Unknown,
+      ),
+    ).toBe(words.fix);
   });
 
   test("the answer says which install its fixes are worded for, and reads back", () => {

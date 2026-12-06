@@ -2953,6 +2953,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Back up, then update with helm repo update and helm upgrade.",
       ),
+      /*
+       * The standalone quickstart has no npm run update: its update
+       * downloads the file again, which carries each release's settings,
+       * then pulls the images and starts them (#12818).
+       */
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Back up, then update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
   /*
