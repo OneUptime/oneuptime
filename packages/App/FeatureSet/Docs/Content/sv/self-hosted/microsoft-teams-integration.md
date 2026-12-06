@@ -102,7 +102,7 @@ Om du laddade upp appmanifestet innan dessa behörigheter fanns laddar du ned de
 > [!IMPORTANT]
 > Kopiera hemlighetens **Value**, inte dess **Secret ID**. Värdet är den längre strängen.
 
-Note when the secret expires, and create the next one before then: an expired secret stops the bot posting in every project. OneUptime Health says so within a day, see [When OneUptime Health says the Microsoft Teams app does not work](#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work).
+Anteckna när hemligheten går ut, och skapa nästa före dess: en hemlighet som har gått ut stoppar botens inlägg i alla projekt. OneUptime-hälsa säger det inom ett dygn, se [När OneUptime-hälsa säger att Microsoft Teams-appen inte fungerar](#när-oneuptime-hälsa-säger-att-microsoft-teams-appen-inte-fungerar).
 
 ### Steg 4: Skapa en Bot Service
 
@@ -393,21 +393,21 @@ Två eller fler OneUptime-projekt är anslutna till samma Microsoft 365-organisa
 
 **Ladda ner app-manifest-zip** vägrar bygga ett paket när `MICROSOFT_TEAMS_APP_CLIENT_ID` inte är ett GUID, eftersom Teams kräver ett för app- och bot-ID:t. Kopiera **Application (client) ID** igen från appregistreringens översiktssida, ange det och tillämpa konfigurationen.
 
-### When OneUptime Health says the Microsoft Teams app does not work
+### När OneUptime-hälsa säger att Microsoft Teams-appen inte fungerar
 
-Before it posts for any project, the bot signs in to Microsoft Entra ID with `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` and `MICROSOFT_TEAMS_APP_TENANT_ID`. When Entra refuses that sign-in, every project's Teams posts fail at once. OneUptime notices at the first post that fails, and checks the app itself once a day, and once an hour while it fails, so **OneUptime-hälsa** and **Serverkonfiguration** in the Admin Dashboard say so within a day even when nothing is posted. `npm run doctor` prints the same finding, with Entra's code.
+Innan boten postar för något projekt loggar den in i Microsoft Entra ID med `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` och `MICROSOFT_TEAMS_APP_TENANT_ID`. När Entra avvisar den inloggningen misslyckas alla projekts Teams-inlägg på en gång. OneUptime märker det vid det första inlägg som misslyckas, och kontrollerar själv appen en gång om dygnet, och en gång i timmen medan den misslyckas, så **OneUptime-hälsa** och **Serverkonfiguration** i administratörspanelen säger det inom ett dygn även när inget postas. `npm run doctor` skriver ut samma fynd, med Entras kod.
 
-| Entra's code | What it means | What to do |
+| Entras kod | Vad den betyder | Vad du gör |
 | --- | --- | --- |
-| `AADSTS7000222` | The client secret has expired. | In the app registration, open **Certificates & secrets** and create a new client secret, as in [Step 3](#steg-3-skapa-en-klienthemlighet). Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to its **Value** and apply the configuration, as in [Step 6](#steg-6-konfigurera-oneuptimes-miljövariabler). |
-| `AADSTS7000215` | The secret is not one of the app's: often its **Secret ID** was copied instead of its **Value**. | Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to the secret's **Value**. |
-| `AADSTS700016` | The tenant has no app with this client ID. | Set `MICROSOFT_TEAMS_APP_CLIENT_ID` to the **Application (client) ID** and `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID**, both from the app's **Overview**. |
-| `AADSTS90002` or `AADSTS900023` | Entra knows no tenant by that ID. | Set `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID** on the app's **Overview**. |
-| `AADSTS7000112` | The app is disabled. | Under **Enterprise applications**, open the app's **Properties** and set **Enabled for users to sign-in?** to Yes. |
+| `AADSTS7000222` | Klienthemligheten har gått ut. | Öppna **Certificates & secrets** i appregistreringen och skapa en ny klienthemlighet, som i [Steg 3](#steg-3-skapa-en-klienthemlighet). Sätt `MICROSOFT_TEAMS_APP_CLIENT_SECRET` till dess **Value** och tillämpa konfigurationen, som i [Steg 6](#steg-6-konfigurera-oneuptimes-miljövariabler). |
+| `AADSTS7000215` | Hemligheten är inte en av appens: ofta kopierades dess **Secret ID** i stället för dess **Value**. | Sätt `MICROSOFT_TEAMS_APP_CLIENT_SECRET` till hemlighetens **Value**. |
+| `AADSTS700016` | Klientorganisationen har ingen app med det här klient-ID:t. | Sätt `MICROSOFT_TEAMS_APP_CLIENT_ID` till **Application (client) ID** och `MICROSOFT_TEAMS_APP_TENANT_ID` till **Directory (tenant) ID**, båda från appens **Overview**. |
+| `AADSTS90002` eller `AADSTS900023` | Entra känner inte till någon klientorganisation med det ID:t. | Sätt `MICROSOFT_TEAMS_APP_TENANT_ID` till **Directory (tenant) ID** på appens **Overview**. |
+| `AADSTS7000112` | Appen är inaktiverad. | Öppna appens **Properties** under **Enterprise applications** och sätt **Enabled for users to sign-in?** till Yes. |
 
-Any other code is shown with Entra's own first sentence. The finding clears at the next sign-in that works: the next post, or the next hourly check.
+Alla andra koder visas med Entras egen första mening. Fyndet försvinner vid nästa inloggning som fungerar: nästa inlägg, eller nästa kontroll varje timme.
 
-When Server Setup says OneUptime could not check the Microsoft Teams app, no answer came from Entra: the outbound proxy or the network refused the request, or Entra was unavailable. That says nothing about the credentials. Check that the server can reach `login.microsoftonline.com` (`login.microsoftonline.us` in a US Government cloud), through the outbound proxy when it has one: the bot asks for its tokens on the proxy's route.
+När Serverkonfiguration säger att OneUptime inte kunde kontrollera Microsoft Teams-appen kom inget svar från Entra: den utgående proxyn eller nätverket avvisade begäran, eller så var Entra otillgängligt. Det säger ingenting om inloggningsuppgifterna. Kontrollera att servern når `login.microsoftonline.com` (`login.microsoftonline.us` i ett moln för amerikanska myndigheter), via den utgående proxyn när den har en: boten begär sina token på proxyns väg.
 
 ### Anslutningen slutfördes inte
 

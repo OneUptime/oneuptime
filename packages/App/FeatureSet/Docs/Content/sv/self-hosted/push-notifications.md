@@ -242,7 +242,7 @@ Att Expo tar emot en push betyder inte att den nådde enheten: Apple eller Googl
 - `DeviceNotRegistered`: mobilappen har tagits bort från enheten, eller dess push-token är inte längre giltig. Se nästa avsnitt.
 - `MessageRateExceeded`: för många aviseringar skickades till enheten på kort tid. Senare pushar till den skickas som vanligt.
 - `MessageTooBig`: aviseringen var större än push-tjänsterna accepterar. OneUptime kortar aviseringar så att de får plats, så detta bör inte hända; rapportera det om det gör det.
-- `InvalidCredentials` eller `MismatchSenderId`: push-inloggningsuppgifterna för det Expo-projekt som skickade pushen är inte giltiga. Med `EXPO_ACCESS_TOKEN` kontrollerar du ditt Expo-projekts push-inloggningsuppgifter; med standardreläet kontaktar du OneUptimes support.
+- `InvalidCredentials` eller `MismatchSenderId`: push-inloggningsuppgifterna för det Expo-projekt som skickade pushen är inte giltiga. Med `EXPO_ACCESS_TOKEN` kontrollerar du ditt Expo-projekts push-inloggningsuppgifter; med standardreläet kontaktar du OneUptimes support. Varje push till den sortens telefon misslyckas då, så Admin Dashboard säger också att push misslyckas.
 
 När Expo avvisar en push direkt anger push-loggen orsaken med en gång. Via push-reläet fungerar det också: reläet skickar vidare Expos felkod i stället för att svara med ett serverfel.
 
@@ -258,7 +258,7 @@ Om inget av detta hjälper kan du kontakta oss på [hello@oneuptime.com](mailto:
 
 ### Admin Dashboard säger att push misslyckas
 
-Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står sedan när, och vad som svarades. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande. Skicka en test-push för att kontrollera.
+Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står också där när ett leveranskvitto säger att Apple eller Google avvisade push-inloggningsuppgifterna, trots att Expo fortsätter att ta emot pusharna. Det står sedan när, och vad som svarades eller vad du ska göra. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande; efter avvisade inloggningsuppgifter först när ett kvitto säger att en push till den sortens telefon, iPhone eller Android, levererades, ungefär 15 minuter efter att den skickades. Skicka en test-push för att kontrollera.
 
 ## Nästa steg
 

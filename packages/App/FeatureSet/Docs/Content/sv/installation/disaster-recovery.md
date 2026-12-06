@@ -1,186 +1,186 @@
-# Disaster Recovery
+# Katastrofåterställning
 
-What you lose with a disk, a volume or a whole server, how much data each way of backing up can lose, how long a restore takes, and how to check that your backups restore before you need them. The commands are those of OneUptime 18.4, its scripts and its Helm chart.
+Vad du förlorar med en disk, en volym eller en hel server, hur mycket data varje sätt att säkerhetskopiera kan förlora, hur lång tid en återställning tar och hur du kontrollerar att dina säkerhetskopior går att återställa innan du behöver dem. Kommandona är de i OneUptime 18.4, dess skript och dess Helm-diagram.
 
 :::cards
-- [What each volume holds](#what-each-volume-holds): What losing it costs, how to recover, and whether OneUptime tells you.
-- [How much a backup can lose](#how-much-a-backup-can-lose): The recovery point and an indicative recovery time of each way to back up.
-- [Rehearse a restore](#rehearse-a-restore): Restore a backup where it replaces nothing, check it, and time it.
-- [Keep these off the server](#keep-these-off-the-server): The backups, the keys and the license.
-- [When to turn on VALKEY_APPEND_ONLY](#when-to-turn-on-valkey_append_only): Keep queued work across a restart of Valkey.
+- [Vad varje volym innehåller](#vad-varje-volym-innehåller): Vad det kostar att förlora den, hur du återställer och om OneUptime säger till.
+- [Hur mycket en säkerhetskopia kan förlora](#hur-mycket-en-säkerhetskopia-kan-förlora): Återställningspunkten och en ungefärlig återställningstid för varje sätt att säkerhetskopiera.
+- [Öva en återställning](#öva-en-återställning): Återställ en säkerhetskopia där den inte ersätter något, kontrollera den och ta tid på den.
+- [Förvara de här utanför servern](#förvara-de-här-utanför-servern): Säkerhetskopiorna, nycklarna och licensen.
+- [När du ska slå på VALKEY_APPEND_ONLY](#när-du-ska-slå-på-valkey_append_only): Behåll köat arbete när Valkey startas om.
 :::
 
-## What each volume holds
+## Vad varje volym innehåller
 
-OneUptime keeps its data in three datastores. PostgreSQL holds everything you set up: lose it without a backup, and you start again from nothing. ClickHouse holds the telemetry, which OneUptime can run without. Valkey holds work in progress.
+OneUptime har sina data i tre datalager. PostgreSQL innehåller allt du har konfigurerat: förlorar du det utan säkerhetskopia börjar du om från ingenting. ClickHouse innehåller telemetrin, som OneUptime kan köra utan. Valkey innehåller pågående arbete.
 
-### Volumes on Docker Compose
+### Volymer med Docker Compose
 
-Docker Compose keeps each datastore in a Docker volume named after the project: `oneuptime_` and the volume's name, unless you changed `COMPOSE_PROJECT_NAME`. `docker volume ls` lists them.
+Docker Compose har varje datalager i en Docker-volym som är namngiven efter projektet: `oneuptime_` och volymens namn, om du inte har ändrat `COMPOSE_PROJECT_NAME`. `docker volume ls` listar dem.
 
-| Volume | What it holds | What losing it costs | How to recover | Does OneUptime tell you? |
+| Volym | Vad den innehåller | Vad det kostar att förlora den | Hur du återställer | Säger OneUptime till? |
 | --- | --- | --- | --- | --- |
-| `oneuptime_postgres` | Everything you set up: projects, monitors, incidents, on-call policies, status pages, users, uploaded files, and the server's own settings. | Everything. OneUptime starts again as a new server, with no accounts. | Restore the last backup with `npm run restore` (see [Back up and restore](/docs/installation/docker-compose)), or the Enterprise Edition's (see [Restore a backup](/docs/installation/backups#återställ-en-säkerhetskopia)). | No: it shows its sign-up page, as a new server does. While PostgreSQL does not answer, **OneUptime Health** lists **PostgreSQL** (`postgres`). |
-| `oneuptime_postgres-17` | PostgreSQL 17's data, once `npm run upgrade-postgres` has moved there everything `oneuptime_postgres` held: `config.env` then says `POSTGRES_VOLUME=postgres-17`. | Everything, as losing `oneuptime_postgres` would before the move. Until you remove `oneuptime_postgres`, it keeps the data from before the move, without what was written since. | Restore the last backup with `npm run restore`, as for `oneuptime_postgres`. | No, as for `oneuptime_postgres`. |
-| `oneuptime_clickhouse` | Logs, metrics, traces, exceptions and monitor logs, and ClickHouse Keeper's records of the tables, which ClickHouse needs to write to them. | The telemetry history. OneUptime creates empty tables when it starts, and keeps new telemetry from then on. | Restore a ClickHouse backup (see [Restore ClickHouse on the new server](/docs/installation/move#restore-clickhouse-on-the-new-server)), or start with empty tables. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). When its disk fills: **ClickHouse disk** (`clickhouse-disk`). |
-| `oneuptime_valkey` | Nothing, unless `VALKEY_APPEND_ONLY=yes`: then the jobs waiting to run, and what they read, such as telemetry already accepted but not yet saved. | Those jobs and that telemetry, as any restart of Valkey does without `VALKEY_APPEND_ONLY=yes`. | Nothing to restore. OneUptime fills its cache again, and its repeating jobs come back on their own. | No. While Valkey does not answer: **Valkey** (`valkey`). When it cannot write to the volume: **Valkey persistence** (`valkey-persistence-failed`). |
-| `oneuptime_clamav` | ClamAV's malware signatures, when `COMPOSE_PROFILES=clamav` runs it. | A new download of the signatures. Uploads are refused until ClamAV answers. | Nothing to restore: ClamAV downloads them when it starts. | No. |
+| `oneuptime_postgres` | Allt du har konfigurerat: projekt, monitorer, incidenter, jourpolicyer, statussidor, användare, uppladdade filer och serverns egna inställningar. | Allt. OneUptime startar om som en ny server, utan konton. | Återställ den senaste säkerhetskopian med `npm run restore` (se [Säkerhetskopiera och återställ](/docs/installation/docker-compose#säkerhetskopiera-och-återställ)), eller Enterprise Editions säkerhetskopia (se [Återställ en säkerhetskopia](/docs/installation/backups#återställ-en-säkerhetskopia)). | Nej: OneUptime visar sin registreringssida, som en ny server gör. **OneUptime-hälsa** listar **PostgreSQL** (`postgres`) medan PostgreSQL inte svarar. |
+| `oneuptime_postgres-17` | PostgreSQL 17:s data, när `npm run upgrade-postgres` har flyttat dit allt som `oneuptime_postgres` innehöll: `config.env` säger då `POSTGRES_VOLUME=postgres-17`. | Allt, som en förlust av `oneuptime_postgres` skulle ha kostat före flytten. Tills du tar bort `oneuptime_postgres` behåller den data från före flytten, utan det som har skrivits sedan dess. | Återställ den senaste säkerhetskopian med `npm run restore`, som för `oneuptime_postgres`. | Nej, som för `oneuptime_postgres`. |
+| `oneuptime_clickhouse` | Loggar, mätvärden, spårningar, undantag och monitorloggar, och ClickHouse Keepers uppgifter om tabellerna, som ClickHouse behöver för att skriva till dem. | Telemetrihistoriken. OneUptime skapar tomma tabeller när det startar och behåller ny telemetri från och med då. | Återställ en säkerhetskopia av ClickHouse (se [Återställ ClickHouse på den nya servern](/docs/installation/move#återställ-clickhouse-på-den-nya-servern)), eller börja med tomma tabeller. | Nej. Medan ClickHouse inte svarar: **ClickHouse** (`clickhouse`). När dess disk blir full: **ClickHouse-disk** (`clickhouse-disk`). |
+| `oneuptime_valkey` | Inget, om inte `VALKEY_APPEND_ONLY=yes`: då jobben som väntar på att köras, och det de läser, till exempel telemetri som redan tagits emot men inte sparats än. | De jobben och den telemetrin, precis som vid varje omstart av Valkey utan `VALKEY_APPEND_ONLY=yes`. | Inget att återställa. OneUptime fyller sin cache igen, och dess återkommande jobb kommer tillbaka av sig själva. | Nej. Medan Valkey inte svarar: **Valkey** (`valkey`). När det inte kan skriva till volymen: **Valkey-persistens** (`valkey-persistence-failed`). |
+| `oneuptime_clamav` | ClamAVs signaturer för skadlig kod, när `COMPOSE_PROFILES=clamav` kör det. | En ny nedladdning av signaturerna. Uppladdningar nekas tills ClamAV svarar. | Inget att återställa: ClamAV laddar ned dem när det startar. | Nej. |
 
-Two things in the `oneuptime` folder matter as much:
+Två saker i mappen `oneuptime` är lika viktiga:
 
-- **`config.env`** holds `ENCRYPTION_SECRET` and the other keys, unless OneUptime reads one from a file, such as the one `ENCRYPTION_SECRET_FILE` names: that file matters as much. OneUptime does not start on a database encrypted with another `ENCRYPTION_SECRET`, and its log and `npm run doctor` say why. On a database from before OneUptime checked its key, it starts, the credentials it stores read as empty, password sign-ins fail, and **OneUptime Health** lists **Encryption secret** (`encryption-secret-mismatch`). See [Secrets](/docs/self-hosted/secrets).
-- **`Backups`** holds the backups `npm run backup` makes. A disk that fails takes them with it, unless they were copied off the server.
+- **`config.env`** innehåller `ENCRYPTION_SECRET` och de andra nycklarna, om inte OneUptime läser någon från en fil, till exempel den som `ENCRYPTION_SECRET_FILE` anger: den filen är lika viktig. OneUptime startar inte på en databas som krypterats med en annan `ENCRYPTION_SECRET`, och dess logg och `npm run doctor` säger varför. På en databas från tiden innan OneUptime kontrollerade sin nyckel startar det, de inloggningsuppgifter det lagrar läses som tomma, inloggningar med lösenord misslyckas och **OneUptime-hälsa** listar **Krypteringshemlighet** (`encryption-secret-mismatch`). Se [Hemligheter](/docs/self-hosted/secrets).
+- **`Backups`** innehåller säkerhetskopiorna som `npm run backup` gör. En disk som går sönder tar dem med sig, om de inte har kopierats från servern.
 
-### Volumes on Kubernetes
+### Volymer med Kubernetes
 
-The chart keeps each datastore on a PersistentVolumeClaim, where `<release>` is your release's name. `kubectl get pvc -n <namespace>` lists them.
+Diagrammet har varje datalager på en PersistentVolumeClaim, där `<release>` är namnet på din release. `kubectl get pvc -n <namespace>` listar dem.
 
-| Volume | What it holds | What losing it costs | How to recover | Does OneUptime tell you? |
+| Volym | Vad den innehåller | Vad det kostar att förlora den | Hur du återställer | Säger OneUptime till? |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | The built-in PostgreSQL: everything you set up, as on Docker Compose. | Everything. OneUptime starts again as a new server, with no accounts. | Restore the last backup: your cloud's snapshot of the volume, a dump (see [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), or the Enterprise Edition's backup (see [Restore a backup](/docs/installation/backups#återställ-en-säkerhetskopia)). | No, as on Docker Compose. While PostgreSQL does not answer: **PostgreSQL** (`postgres`). |
-| `data-<release>-clickhouse-shard0-0` | The built-in ClickHouse: the telemetry, and its Keeper's records of the tables. | The telemetry history. | Restore a ClickHouse backup: the Enterprise Edition's, or ClickHouse's own (see [Restore ClickHouse on Kubernetes](/docs/installation/move#restore-clickhouse-on-kubernetes)). Or start with empty tables, which the migrate Job creates at the next `helm upgrade`. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). When its disk fills: **ClickHouse disk** (`clickhouse-disk`). |
-| `data-<release>-valkey-queue-0` | With `valkey.queue.enabled`: the queues, in an append-only file. | The jobs waiting to run, and the telemetry accepted but not yet saved. | Nothing to restore. | No. While it does not answer: **Queue Valkey** (`queue-valkey`). When it cannot write its file: **Valkey persistence** (`valkey-persistence-failed`). |
-| `data-<release>-valkey-0` | Only with `valkey.master.persistence.enabled`: the cache, and the queues unless the queue Valkey runs. | The queued work it holds, as above. | Nothing to restore. | No. While it does not answer: **Valkey** (`valkey`). |
-| `<release>-postgresql-cnpg-1`, `-2`, `-3` | With CloudNativePG: one copy of PostgreSQL for each instance. | One: nothing, as the others hold the same data. Losing the primary's can lose the last writes the standbys had not received yet. All of them: everything. | One: CloudNativePG builds the instance again from the others. All of them: restore a volume snapshot (see [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | No. While PostgreSQL does not answer: **PostgreSQL** (`postgres`). |
-| `data-volume-template-chi-…`, one for each ClickHouse replica | With the Altinity operator: one copy of the telemetry for each replica. | One: nothing, while the other replica holds the same data. All of them: the telemetry history. | One: once the replica runs on a new volume, check that it has caught up on **OneUptime Health > ClickHouse**. All of them: as for the built-in ClickHouse. | **OneUptime Health > ClickHouse** lists a replica that is behind or missing (Enterprise Edition). |
-| `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | With the Altinity operator: ClickHouse Keeper, which keeps the records of the replicated tables. | One: nothing, as the other two still agree. More than one: ClickHouse's tables can turn read-only, and new telemetry is not saved. | One: the new one catches up from the other two. More than one: once Keeper runs, run [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) on each table that is read-only. | **OneUptime Health > ClickHouse** shows the read-only replicas and the Keeper connection (Enterprise Edition). |
+| `data-<release>-postgresql-0` | Den inbyggda PostgreSQL: allt du har konfigurerat, som med Docker Compose. | Allt. OneUptime startar om som en ny server, utan konton. | Återställ den senaste säkerhetskopian: ditt molns ögonblicksbild av volymen, en dump (se [Återställ den inbyggda PostgreSQL från en dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), eller Enterprise Editions säkerhetskopia (se [Återställ en säkerhetskopia](/docs/installation/backups#återställ-en-säkerhetskopia)). | Nej, som med Docker Compose. Medan PostgreSQL inte svarar: **PostgreSQL** (`postgres`). |
+| `data-<release>-clickhouse-shard0-0` | Den inbyggda ClickHouse: telemetrin och dess Keepers uppgifter om tabellerna. | Telemetrihistoriken. | Återställ en säkerhetskopia av ClickHouse: Enterprise Editions, eller ClickHouses egen (se [Återställ ClickHouse på Kubernetes](/docs/installation/move#återställ-clickhouse-på-kubernetes)). Eller börja med tomma tabeller, som migrate-jobbet skapar vid nästa `helm upgrade`. | Nej. Medan ClickHouse inte svarar: **ClickHouse** (`clickhouse`). När dess disk blir full: **ClickHouse-disk** (`clickhouse-disk`). |
+| `data-<release>-valkey-queue-0` | Med `valkey.queue.enabled`: köerna, i en append-only-fil. | Jobben som väntar på att köras, och telemetrin som tagits emot men inte sparats än. | Inget att återställa. | Nej. Medan den inte svarar: **Kö-Valkey** (`queue-valkey`). När den inte kan skriva sin fil: **Valkey-persistens** (`valkey-persistence-failed`). |
+| `data-<release>-valkey-0` | Bara med `valkey.master.persistence.enabled`: cachen, och köerna om inte kö-Valkey körs. | Det köade arbete den innehåller, som ovan. | Inget att återställa. | Nej. Medan den inte svarar: **Valkey** (`valkey`). |
+| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Med CloudNativePG: en kopia av PostgreSQL för varje instans. | En: inget, eftersom de andra innehåller samma data. Förlorar du den primära instansens volym kan de senaste skrivningarna som standby-instanserna inte hade tagit emot än gå förlorade. Alla: allt. | En: CloudNativePG bygger upp instansen igen från de andra. Alla: återställ en volymögonblicksbild (se [Återställ CloudNativePG-klustret från en volymögonblicksbild](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Nej. Medan PostgreSQL inte svarar: **PostgreSQL** (`postgres`). |
+| `data-volume-template-chi-…`, en för varje ClickHouse-replik | Med Altinity-operatorn: en kopia av telemetrin för varje replik. | En: inget, så länge den andra repliken innehåller samma data. Alla: telemetrihistoriken. | En: när repliken körs på en ny volym kontrollerar du att den har kommit ikapp under **OneUptime-hälsa > ClickHouse**. Alla: som för den inbyggda ClickHouse. | **OneUptime-hälsa > ClickHouse** listar en replik som ligger efter eller saknas (Enterprise Edition). |
+| `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Med Altinity-operatorn: ClickHouse Keeper, som håller uppgifterna om de replikerade tabellerna. | En: inget, eftersom de två andra fortfarande är överens. Fler än en: ClickHouses tabeller kan bli skrivskyddade, och ny telemetri sparas inte. | En: den nya kommer ikapp från de två andra. Fler än en: när Keeper körs kör du [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) på varje tabell som är skrivskyddad. | **OneUptime-hälsa > ClickHouse** visar de skrivskyddade replikerna och anslutningen till Keeper (Enterprise Edition). |
 
-The keys are not on a volume: the chart keeps them in the `<release>-secrets` Secret, unless you set them in your values. `helm uninstall` leaves that Secret and the volumes in place, and deleting the namespace deletes both. Keep a copy of the keys outside the cluster: see [Keep your keys](/docs/installation/kubernetes).
+Nycklarna ligger inte på en volym: diagrammet har dem i Secret-objektet `<release>-secrets`, om du inte anger dem i dina värden. `helm uninstall` lämnar det Secret-objektet och volymerna kvar, och att ta bort namnrymden tar bort båda. Spara en kopia av nycklarna utanför klustret: se [Spara dina nycklar](/docs/installation/kubernetes#spara-dina-nycklar).
 
-## How much a backup can lose
+## Hur mycket en säkerhetskopia kan förlora
 
-A restore brings back the moment its backup was taken, and loses what was written after it: the time between two backups is how much you can lose, your recovery point. How long a restore takes, your recovery time, depends on the size of the data and on your disks.
+En återställning tar tillbaka ögonblicket då dess säkerhetskopia togs, och förlorar det som skrevs efter det: tiden mellan två säkerhetskopior är hur mycket du kan förlora, din återställningspunkt. Hur lång tid en återställning tar, din återställningstid, beror på storleken på data och på dina diskar.
 
-| How you back up | Recovery point: what a restore can lose | Recovery time, indicative |
+| Hur du säkerhetskopierar | Återställningspunkt: vad en återställning kan förlora | Återställningstid, ungefärlig |
 | --- | --- | --- |
-| `npm run backup`, every night (Docker Compose) | Up to a day: it runs at 03:00, this server's time (`BACKUP_AT`). PostgreSQL only, unless you back up ClickHouse too. When the server is lost, only the backups copied off it are left. | The copy back, the restore of PostgreSQL (below), and a few minutes to stop OneUptime and start it again. |
-| The Enterprise Edition's backups | Up to the time between two backups, from an hour to a week (**How often**), and the time a backup takes. | The download of the backup from your storage, the restore of PostgreSQL (below), and the restore of ClickHouse, which copies its backup back. |
-| CloudNativePG's volume snapshots (Kubernetes) | Up to the time between two snapshots: a day with the schedule in [Back up your data](/docs/installation/kubernetes). PostgreSQL only. | Usually minutes, whatever the size: the new cluster's volume is made from the snapshot. |
-| Your cloud's snapshots of the volumes | Up to the time between two snapshots. | Usually minutes, whatever the size: each volume is made from its snapshot. |
-| A dump of the chart's built-in PostgreSQL, taken by hand | Everything since you last took one. | The copy back, the restore of PostgreSQL (below), and the time to stop OneUptime and start it again. |
+| `npm run backup`, varje natt (Docker Compose) | Upp till ett dygn: det körs kl. 03:00, den här serverns tid (`BACKUP_AT`). Bara PostgreSQL, om du inte också säkerhetskopierar ClickHouse. När servern går förlorad finns bara de säkerhetskopior kvar som har kopierats från den. | Kopieringen tillbaka, återställningen av PostgreSQL (nedan) och några minuter för att stoppa OneUptime och starta det igen. |
+| Enterprise Editions säkerhetskopior | Upp till tiden mellan två säkerhetskopior, från en timme till en vecka (**Hur ofta**), plus tiden som en säkerhetskopiering tar. | Nedladdningen av säkerhetskopian från din lagring, återställningen av PostgreSQL (nedan) och återställningen av ClickHouse, som kopierar tillbaka sin säkerhetskopia. |
+| CloudNativePG:s volymögonblicksbilder (Kubernetes) | Upp till tiden mellan två ögonblicksbilder: ett dygn med schemat i [Säkerhetskopiera dina data](/docs/installation/kubernetes#säkerhetskopiera-dina-data). Bara PostgreSQL. | Oftast minuter, oavsett storlek: det nya klustrets volym skapas från ögonblicksbilden. |
+| Ditt molns ögonblicksbilder av volymerna | Upp till tiden mellan två ögonblicksbilder. | Oftast minuter, oavsett storlek: varje volym skapas från sin ögonblicksbild. |
+| En dump av diagrammets inbyggda PostgreSQL, tagen för hand | Allt sedan du senast tog en. | Kopieringen tillbaka, återställningen av PostgreSQL (nedan) och tiden för att stoppa OneUptime och starta det igen. |
 
-For scale, with `pg_restore` in one job, as `npm run restore` runs it, on a busy cloud server with SSD storage and PostgreSQL 15: OneUptime's 1,200 tables and their 4,900 indexes, with no rows, took a minute and a half, and a 2.5 GB table with three indexes, a 370 MB dump, took one minute. So count a few minutes, and about half a minute more for each GB of database. Tables with many indexes, and slower disks, take longer. On some clouds, a volume made from a snapshot reads slowly at first, until its data has been fetched from the snapshot. Your own numbers come from a rehearsal: see [Rehearse a restore](#rehearse-a-restore).
+Som jämförelse, med `pg_restore` i ett jobb, som `npm run restore` kör det, på en belastad molnserver med SSD-lagring och PostgreSQL 15: OneUptimes 1 200 tabeller och deras 4 900 index, utan rader, tog en och en halv minut, och en tabell på 2,5 GB med tre index, en dump på 370 MB, tog en minut. Räkna alltså med några minuter, och ungefär en halv minut till för varje GB databas. Tabeller med många index, och långsammare diskar, tar längre tid. I vissa moln läses en volym som skapats från en ögonblicksbild långsamt i början, tills dess data har hämtats från ögonblicksbilden. Dina egna siffror får du från en övning: se [Öva en återställning](#öva-en-återställning).
 
-### No point-in-time recovery
+### Ingen återställning till en given tidpunkt
 
-No edition of OneUptime has point-in-time recovery. Every way above brings back the moment its backup or snapshot was taken, never a moment between two. To restore PostgreSQL to any moment, its write-ahead log has to be archived as it is written, which OneUptime does not set up:
+Ingen utgåva av OneUptime har återställning till en given tidpunkt (point-in-time recovery). Varje sätt ovan tar tillbaka ögonblicket då dess säkerhetskopia eller ögonblicksbild togs, aldrig ett ögonblick mellan två. För att återställa PostgreSQL till ett valfritt ögonblick måste dess write-ahead-logg arkiveras medan den skrivs, vilket OneUptime inte konfigurerar:
 
-- **A PostgreSQL of your own**, with [pgBackRest](https://pgbackrest.org) or [WAL-G](https://github.com/wal-g/wal-g) archiving its write-ahead log to storage outside its server.
-- **A managed PostgreSQL**, such as Amazon RDS, Google Cloud SQL or Azure Database for PostgreSQL, which keeps point-in-time recovery for as many days as you choose. See [Onto a managed PostgreSQL](/docs/installation/move#onto-a-managed-postgresql).
-- **CloudNativePG with the [Barman Cloud plugin](https://cloudnative-pg.io/plugin-barman-cloud/)**, which archives the write-ahead log to object storage. The chart does not set it up.
+- **En egen PostgreSQL**, med [pgBackRest](https://pgbackrest.org) eller [WAL-G](https://github.com/wal-g/wal-g) som arkiverar dess write-ahead-logg till lagring utanför dess server.
+- **En hanterad PostgreSQL**, till exempel Amazon RDS, Google Cloud SQL eller Azure Database for PostgreSQL, som behåller återställning till en given tidpunkt i så många dagar som du väljer. Se [Till en hanterad PostgreSQL](/docs/installation/move#till-en-hanterad-postgresql).
+- **CloudNativePG med [Barman Cloud-pluginet](https://cloudnative-pg.io/plugin-barman-cloud/)**, som arkiverar write-ahead-loggen till objektlagring. Diagrammet konfigurerar det inte.
 
-ClickHouse has no point-in-time recovery either: a ClickHouse backup is the moment it was taken.
+ClickHouse har inte heller återställning till en given tidpunkt: en säkerhetskopia av ClickHouse är ögonblicket då den togs.
 
-### PostgreSQL and ClickHouse are backed up at different moments
+### PostgreSQL och ClickHouse säkerhetskopieras vid olika ögonblick
 
-`npm run backup` and the Enterprise Edition back up PostgreSQL first, then ClickHouse. The PostgreSQL backup is the moment its dump started. The ClickHouse backup starts once the dump has finished, and is each table as it was when ClickHouse read it. So ClickHouse holds a little more: the telemetry and monitor logs of the minutes the dump took: half a minute for the 2.5 GB table above. Snapshots of two volumes are as far apart as the moments they were taken, unless your storage takes them together. Docker Compose usually keeps both volumes on one disk, and a snapshot of that disk takes both at one moment.
+`npm run backup` och Enterprise Edition säkerhetskopierar PostgreSQL först, och sedan ClickHouse. Säkerhetskopian av PostgreSQL är ögonblicket då dess dump startade. Säkerhetskopieringen av ClickHouse startar när dumpen är klar, och är varje tabell som den var när ClickHouse läste den. ClickHouse innehåller alltså lite mer: telemetrin och monitorloggarna från de minuter som dumpen tog: en halv minut för tabellen på 2,5 GB ovan. Ögonblicksbilder av två volymer ligger lika långt isär som ögonblicken då de togs, om inte din lagring tar dem tillsammans. Docker Compose har oftast båda volymerna på en disk, och en ögonblicksbild av den disken tar båda vid samma ögonblick.
 
-Restored together, the two still work together: the telemetry of those minutes can name monitors, incidents or services that the restored PostgreSQL does not have. Restore PostgreSQL alone, and ClickHouse keeps the telemetry written since the backup, for monitors and services that may no longer exist.
+Återställda tillsammans fungerar de två fortfarande ihop: telemetrin från de minuterna kan nämna monitorer, incidenter eller tjänster som den återställda PostgreSQL inte har. Återställer du bara PostgreSQL behåller ClickHouse telemetrin som skrivits sedan säkerhetskopian, för monitorer och tjänster som kanske inte längre finns.
 
-## Rehearse a restore
+## Öva en återställning
 
-Until a backup has been restored, you do not know that it can be. Restore one where it replaces nothing, check what it holds, and time it: that time is most of your recovery time. Do it once your backups run, after each major upgrade, and every few months.
+Innan en säkerhetskopia har återställts vet du inte om den går att återställa. Återställ en där den inte ersätter något, kontrollera vad den innehåller och ta tid på den: den tiden är det mesta av din återställningstid. Gör det när dina säkerhetskopior väl körs, efter varje uppgradering till en ny huvudversion och med några månaders mellanrum.
 
-### Rehearse on Docker Compose
+### Öva med Docker Compose
 
-`npm run restore` restores into a database of another name while OneUptime keeps running on its own. Run it without `--with-clickhouse`, which would replace ClickHouse's tables. Between rehearsals, `npm run backup -- --verify`, or `BACKUP_VERIFY=weekly` in `config.env`, restores the dump into a scratch PostgreSQL and says whether it restores: see [Check that a backup restores](/docs/installation/docker-compose#check-that-a-backup-restores).
+`npm run restore` återställer till en databas med ett annat namn medan OneUptime fortsätter att köra på sin egen. Kör det utan `--with-clickhouse`, som skulle ersätta ClickHouses tabeller. Mellan övningarna återställer `npm run backup -- --verify`, eller `BACKUP_VERIFY=weekly` i `config.env`, dumpen till en tillfällig PostgreSQL och säger om den går att återställa: se [Kontrollera att en säkerhetskopia går att återställa](/docs/installation/docker-compose#kontrollera-att-en-säkerhetskopia-går-att-återställa).
 
 :::steps
-#### Point the restore at a scratch database
+#### Peka återställningen mot en tillfällig databas
 
-In `config.env`, set `DATABASE_RESTORE_NAME` to a database that does not exist:
+Sätt `DATABASE_RESTORE_NAME` i `config.env` till en databas som inte finns:
 
 ```bash title="config.env"
 DATABASE_RESTORE_NAME=oneuptimedb_rehearsal
 ```
 
-#### Restore the newest backup into it
+#### Återställ den senaste säkerhetskopian till den
 
 ```bash
 time npm run restore
 ```
 
-Before it asks, check that it names `oneuptimedb_rehearsal` as the target database. It checks that `ENCRYPTION_SECRET` in `config.env` is the key the backup was made with (with `ENCRYPTION_SECRET_FILE` set, it cannot, and says so), restores the backup into `oneuptimedb_rehearsal`, and leaves OneUptime running. To rehearse the copy that left the server, put it in the `Backups` folder first, and name it: `npm run restore -- db-<date>T<time>Z-v<version>.backup`.
+Kontrollera, innan det ber dig bekräfta, att det anger `oneuptimedb_rehearsal` som måldatabas. Det kontrollerar att `ENCRYPTION_SECRET` i `config.env` är nyckeln som säkerhetskopian gjordes med (när `ENCRYPTION_SECRET_FILE` är angiven kan det inte det, och säger det), återställer säkerhetskopian till `oneuptimedb_rehearsal` och låter OneUptime fortsätta köra. För att öva med kopian som lämnade servern lägger du den först i mappen `Backups` och anger den: `npm run restore -- db-<date>T<time>Z-v<version>.backup`.
 
-#### Check what the scratch database holds
+#### Kontrollera vad den tillfälliga databasen innehåller
 
 ```bash
 echo 'SELECT (SELECT count(*) FROM "User") AS users, (SELECT count(*) FROM "Project") AS projects, (SELECT count(*) FROM "Monitor") AS monitors' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d oneuptimedb_rehearsal'
 ```
 
-The counts are those of the day the backup was made.
+Antalen är de från dagen då säkerhetskopian gjordes.
 
-#### Drop the scratch database
+#### Ta bort den tillfälliga databasen
 
 ```bash
 echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d postgres'
 ```
 
-Then set `DATABASE_RESTORE_NAME` in `config.env` back to `oneuptimedb`, or to your `DATABASE_NAME` if you changed it.
+Sätt sedan tillbaka `DATABASE_RESTORE_NAME` i `config.env` till `oneuptimedb`, eller till ditt `DATABASE_NAME` om du har ändrat det.
 :::
 
-Once a year, rehearse the loss of the whole server: on another server, follow [Docker Compose to Docker Compose](/docs/installation/move#docker-compose-to-docker-compose) with only what you keep off the server.
+En gång om året övar du förlusten av hela servern: följ [Från Docker Compose till Docker Compose](/docs/installation/move#från-docker-compose-till-docker-compose) på en annan server, med bara det du förvarar utanför servern.
 
-### Rehearse the Enterprise Edition's backups
+### Öva med Enterprise Editions säkerhetskopior
 
-Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. A restored database also brings the backup settings of the install that made it, so the steps below keep the staging install away from your production backups. Between rehearsals, the weekly [restore drill](/docs/installation/backups#restore-drills) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
+Öva på en testinstallation, aldrig i produktion: en återställning ersätter data i installationen som den körs på. En återställd databas tar också med sig säkerhetskopieringsinställningarna från installationen som gjorde den, så stegen nedan håller testinstallationen borta från dina säkerhetskopior från produktion. Mellan övningarna återställer den veckovisa [återställningsövningen](/docs/installation/backups#återställningsövningar) den senaste säkerhetskopian till tillfälliga databaser bredvid de aktiva, och Serverkonfiguration visar när en senast lyckades.
 
 :::steps
-#### Take a backup with the schedule off
+#### Gör en säkerhetskopia med schemat avstängt
 
-On production, in **Settings → Backups**, click **Turn off scheduled backups** in the status card's menu, then **Back up now**. Once it has finished, click **Turn on**. A staging install that restores this backup makes no backups of its own.
+I produktion, under **Inställningar → Säkerhetskopior**, klickar du på **Stäng av schemalagda säkerhetskopior** i statuskortets meny, och sedan på **Säkerhetskopiera nu**. När den är klar klickar du på **Slå på**. En testinstallation som återställer den här säkerhetskopian gör inga egna säkerhetskopior.
 
-#### Copy it to storage of its own
+#### Kopiera den till egen lagring
 
-Copy the backup's folder, `oneuptime/backups/<backup>/` with everything in it, from your destination to a bucket or container used for nothing else, at the same path. The staging install then reads and writes there, never in your production backups.
+Kopiera säkerhetskopians mapp, `oneuptime/backups/<backup>/` med allt i den, från ditt mål till en bucket eller container som inte används till något annat, under samma sökväg. Testinstallationen läser och skriver sedan där, aldrig bland dina säkerhetskopior från produktion.
 
-#### Install a staging OneUptime
+#### Installera en testinstallation av OneUptime
 
-Install the Enterprise Edition on another server or cluster, at the version that made the backup or a newer one, with production's `ENCRYPTION_SECRET` (see [Move OneUptime](/docs/installation/move)). A restore needs no license, so a new install in its trial restores.
+Installera Enterprise Edition på en annan server eller ett annat kluster, i den version som gjorde säkerhetskopian eller en nyare, med produktionens `ENCRYPTION_SECRET` (se [Flytta OneUptime](/docs/installation/move)). En återställning kräver ingen licens, så en ny installation kan återställa under sin provperiod.
 
-#### Restore the backup on staging
+#### Återställ säkerhetskopian på testinstallationen
 
-In **Settings → Backups** on staging, set up the bucket of its own as the destination. The backup is listed there: restore it as [Restore a backup](/docs/installation/backups#återställ-en-säkerhetskopia) says, and note how long it takes.
+Under **Inställningar → Säkerhetskopior** på testinstallationen konfigurerar du dess egen bucket som mål. Säkerhetskopian listas där: återställ den som [Återställ en säkerhetskopia](/docs/installation/backups#återställ-en-säkerhetskopia) beskriver, och notera hur lång tid det tar.
 
-#### Check staging, then remove it
+#### Kontrollera testinstallationen och ta sedan bort den
 
-Sign in with an account from production, find your monitors, and open **OneUptime Health**: it lists no **Encryption secret** finding. Do not back up, restore or delete backups on staging any more: its backup settings are now production's. Uninstall it, and delete its bucket.
+Logga in med ett konto från produktion, hitta dina monitorer och öppna **OneUptime-hälsa**: den listar inte fyndet **Krypteringshemlighet**. Säkerhetskopiera inte, återställ inte och ta inte bort säkerhetskopior på testinstallationen längre: dess säkerhetskopieringsinställningar är nu produktionens. Avinstallera den och ta bort dess bucket.
 :::
 
-### Rehearse on Kubernetes
+### Öva med Kubernetes
 
-- **The built-in PostgreSQL:** restore a dump into a new database beside OneUptime's, which keeps running: run steps 2 and 3 of [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), check the rows, then drop the new database.
-- **CloudNativePG:** restore a volume snapshot into a cluster of its own, beside OneUptime's: run steps 1 and 2 of [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), compare its data with OneUptime's, then delete that cluster: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
+- **Den inbyggda PostgreSQL:** återställ en dump till en ny databas bredvid OneUptimes, som fortsätter att köra: kör steg 2 och 3 i [Återställ den inbyggda PostgreSQL från en dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), kontrollera raderna och ta sedan bort den nya databasen.
+- **CloudNativePG:** återställ en volymögonblicksbild till ett eget kluster, bredvid OneUptimes: kör steg 1 och 2 i [Återställ CloudNativePG-klustret från en volymögonblicksbild](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), jämför dess data med OneUptimes och ta sedan bort det klustret: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
 
-## Keep these off the server
+## Förvara de här utanför servern
 
-A copy on the server's own disk is lost with that disk. Keep these somewhere else, such as another region or another cloud account:
+En kopia på serverns egen disk går förlorad med den disken. Förvara de här någon annanstans, till exempel i en annan region eller ett annat molnkonto:
 
-- **The backups.** On Docker Compose, `BACKUP_OFFSITE_DESTINATION` copies each one off the server: see [Copy the backups off the server](/docs/installation/docker-compose). The Enterprise Edition writes its backups to storage you choose: choose storage that is not on the same server or cluster. Keep your cloud's snapshots in another region or account where your cloud allows it.
-- **The keys.** On Docker Compose, `config.env`: `BACKUP_OFFSITE_INCLUDE_CONFIG=true` copies it beside each backup, encrypted with a passphrase you keep elsewhere, such as a password manager. A key OneUptime reads from a file (see [Read secrets from files](/docs/self-hosted/hardening)) is not in that copy: keep the file too. On Kubernetes, your values and the `<release>-secrets` Secret: see [Copy the values and keys](/docs/installation/move#copy-the-values-and-keys). Without `ENCRYPTION_SECRET`, OneUptime does not start on a restored database.
-- **The backup destination.** On the Enterprise Edition, the bucket, its region or endpoint, and a key that may read it. OneUptime stores them in the database the backups restore, so a new install needs them from somewhere else to find the backups.
-- **The license.** Keep your license key: a restored database brings its license back, and a new, empty one needs the key to activate. An offline license token works only on the install it was issued for. See [Licensing](/docs/self-hosted/enterprise#licensiering).
+- **Säkerhetskopiorna.** Med Docker Compose kopierar `BACKUP_OFFSITE_DESTINATION` var och en från servern: se [Kopiera säkerhetskopiorna från servern](/docs/installation/docker-compose#kopiera-säkerhetskopiorna-från-servern). Enterprise Edition skriver sina säkerhetskopior till lagring som du väljer: välj lagring som inte finns på samma server eller kluster. Förvara ditt molns ögonblicksbilder i en annan region eller ett annat konto där ditt moln tillåter det.
+- **Nycklarna.** Med Docker Compose är det `config.env`: `BACKUP_OFFSITE_INCLUDE_CONFIG=true` kopierar den bredvid varje säkerhetskopia, krypterad med en lösenfras som du förvarar på annat håll, till exempel i en lösenordshanterare. En nyckel som OneUptime läser från en fil (se [Läs hemligheter från filer](/docs/self-hosted/hardening#läs-hemligheter-från-filer)) finns inte i den kopian: förvara även filen. Med Kubernetes är det dina värden och Secret-objektet `<release>-secrets`: se [Kopiera värdena och nycklarna](/docs/installation/move#kopiera-värdena-och-nycklarna). Utan `ENCRYPTION_SECRET` startar OneUptime inte på en återställd databas.
+- **Målet för säkerhetskopiorna.** I Enterprise Edition är det bucketen, dess region eller slutpunkt och en nyckel som får läsa den. OneUptime lagrar dem i databasen som säkerhetskopiorna återställer, så en ny installation behöver få dem från något annat ställe för att hitta säkerhetskopiorna.
+- **Licensen.** Spara din licensnyckel: en återställd databas tar med sig sin licens tillbaka, och en ny, tom databas behöver nyckeln för att kunna aktiveras. En offline-licenstoken fungerar bara på installationen som den utfärdades för. Se [Licensiering](/docs/self-hosted/enterprise#licensiering).
 
-## When to turn on VALKEY_APPEND_ONLY
+## När du ska slå på VALKEY_APPEND_ONLY
 
-Valkey holds OneUptime's queues: the jobs waiting to run, and what they read, such as telemetry already accepted from its sender, session replay chunks and incoming requests waiting to be evaluated. As it ships, Valkey keeps nothing on disk, so a restart of it, by a reboot, an update of its image or a crash, loses them. Repeating jobs come back on their own.
+Valkey innehåller OneUptimes köer: jobben som väntar på att köras, och det de läser, till exempel telemetri som redan tagits emot från sin avsändare, delar av sessionsuppspelningar och inkommande begäranden som väntar på att utvärderas. Som Valkey levereras sparar det inget på disk, så när det startas om, vid en omstart av servern, en uppdatering av dess avbildning eller en krasch, går de förlorade. Återkommande jobb kommer tillbaka av sig själva.
 
-Turn it on when that work matters more than some disk space: when no accepted telemetry may be lost, or when the server restarts often. On Docker Compose, set it in `config.env`, then run `npm start`:
+Slå på det när det arbetet betyder mer än lite diskutrymme: när ingen mottagen telemetri får gå förlorad, eller när servern startar om ofta. Med Docker Compose anger du det i `config.env` och kör sedan `npm start`:
 
 ```bash title="config.env"
 VALKEY_APPEND_ONLY=yes
 ```
 
-Valkey then writes an append-only file to its volume, at most a second behind, which takes disk space up to about `VALKEY_MAX_MEMORY`, and memory for the copy it makes when it rewrites the file. Put the volume on an SSD: every queued batch is written to it as telemetry arrives. Turning it on restarts Valkey once, which loses what it holds at that moment, so do it while **OneUptime Health > Background Queues** shows short queues.
+Valkey skriver då en append-only-fil till sin volym, som ligger högst en sekund efter och tar diskutrymme upp till ungefär `VALKEY_MAX_MEMORY`, och minne för kopian som det gör när det skriver om filen. Lägg volymen på en SSD: varje köad batch skrivs till den när telemetri kommer in. Att slå på det startar om Valkey en gång, och det som Valkey innehåller i det ögonblicket går förlorat, så gör det medan **OneUptime-hälsa > Bakgrundsköer** visar korta köer.
 
-On Kubernetes, give the queues a Valkey of their own, which keeps an append-only file on a volume: `valkey.queue.enabled: true`. It is on by default for a new install with `scale` set to `medium`, `large` or `petabyte`, or with `highAvailability`. See [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
+Med Kubernetes ger du köerna en egen Valkey, som har en append-only-fil på en volym: `valkey.queue.enabled: true`. Det är på som standard för en ny installation med `scale` satt till `medium`, `large` eller `petabyte`, eller med `highAvailability`. Se [En separat kö-Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
 
-When Valkey cannot write its file, **OneUptime Health** lists **Valkey persistence** (`valkey-persistence-failed`).
+**OneUptime-hälsa** listar **Valkey-persistens** (`valkey-persistence-failed`) när Valkey inte kan skriva sin fil.
 
-## Next steps
+## Nästa steg
 
 :::cards
-- [Back up and restore](/docs/installation/docker-compose): `npm run backup` and `npm run restore` on Docker Compose.
-- [Backups](/docs/installation/backups): The Enterprise Edition's backups, on a schedule, to storage you own.
-- [Move OneUptime](/docs/installation/move): Restore an installation on a new server or cluster.
+- [Säkerhetskopiera och återställ](/docs/installation/docker-compose#säkerhetskopiera-och-återställ): `npm run backup` och `npm run restore` med Docker Compose.
+- [Säkerhetskopior](/docs/installation/backups): Enterprise Editions säkerhetskopior, enligt ett schema, till lagring som du äger.
+- [Flytta OneUptime](/docs/installation/move): Återställ en installation på en ny server eller ett nytt kluster.
 :::

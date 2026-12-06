@@ -118,7 +118,7 @@ På en egenvärdad installation ändrar de här miljövariablerna i OneUptime-ap
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Inbjudningar från ett projekt till en adress per tidsfönster, till projektets privata statussidor och team tillsammans. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Inbjudningar till en adress per tidsfönster, från alla projekt tillsammans. |
 
-Varken `config.env` eller Helm-diagrammets värden skickar dem vidare: lägg själv till dem i miljön för containern `app`, med `app.extraEnv`, eller hela diagrammets `extraEnv`, i Helm-diagrammet, eller i en `docker-compose.override.yml` för Docker Compose. `TRUSTED_PROXY_HOPS` avgör vilken adress gränserna per nätverk räknar.
+Med Docker Compose sätter du dem i `config.env` och kör `npm start` igen. Helm-diagrammets värden skickar inte vidare dem: lägg själv till dem i miljön för containern `app`, med `app.extraEnv`, eller hela diagrammets `extraEnv`. `TRUSTED_PROXY_HOPS` avgör vilken adress gränserna per nätverk räknar.
 
 ## Låta prenumeranter välja resurser och händelsetyper
 
@@ -467,7 +467,7 @@ Fyra avsnitt till, under **Fler inställningar** längst ned i **Prenumerantinst
 - **Anpassad SMTP** — **Anpassad SMTP-konfiguration** skickar e-post till prenumeranter via din egen e-postserver i stället för standardservern.
 - **Twilio-konfiguration** — **Twilio-konfiguration** är Twilio-kontot som används för SMS-prenumeranter.
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Status** column of its table, under **Fler inställningar** in **Projektinställningar > Aviseringar > Aviseringskanaler**, then says **Misslyckas** and since when, with what the mail server or Twilio said under **Detaljer**; **Inställningarnas hälsa** lists it under **Larm kommer inte fram**; and the Projektägare get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+När en sidas anpassade SMTP-konfiguration eller Twilio-konfiguration slutar skicka, till exempel för att dess lösenord eller Auth Token har ändrats, kommer dess prenumeranters meddelanden inte fram. Kolumnen **Status** i dess tabell, under **Fler inställningar** i **Projektinställningar > Aviseringar > Aviseringskanaler**, visar då **Misslyckas** och sedan när, med vad e-postservern eller Twilio svarade under **Detaljer**; **Inställningarnas hälsa** listar den under **Larm kommer inte fram**; och Projektägarna får ett e-postmeddelande varje gång den börjar misslyckas. Om en enskild adress eller ett enskilt nummer avvisas lämnas konfigurationen som den är. Nästa meddelande som går ut via den, eller att du sparar dess inställningar, rensar det här.
 
 Anpassad SMTP är värt att sätta upp tidigt om du har e-postprenumeranter: e-post som kommer från din egen domän filtreras bort betydligt mer sällan och får betydligt oftare förtroende av kunden som läser den klockan 2 på natten.
 
