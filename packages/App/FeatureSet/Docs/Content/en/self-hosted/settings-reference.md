@@ -131,7 +131,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `STATUS_PAGE_CNAME_RECORD` | What a custom domain's CNAME record points at: HOST's name, for status pages, dashboards and forms. | text |  | `statusPage.cnameRecord` | npm start / helm upgrade |
 | `DASHBOARD_CNAME_RECORD` | What a public dashboard's custom domain points at, as STATUS_PAGE_CNAME_RECORD. | text |  | `dashboard.cnameRecord` | npm start / helm upgrade |
 | `CUSTOM_DOMAIN_CERTIFICATES` | Who gives custom domains their certificates: letsencrypt for free ones. | text |  | `letsEncrypt.enabled` | npm start / helm upgrade |
-| `CUSTOM_DOMAIN_CERTIFICATE_EMAILS` | Whether a project's owners are emailed when a custom domain's certificate is about to stop working. | true or false | `true` | `letsEncrypt.customDomainCertificateEmails` | npm start / helm upgrade |
+| `CUSTOM_DOMAIN_CERTIFICATE_EMAILS` | Whether the Project Owners are emailed when a custom domain's certificate is about to stop working. | true or false | `true` | `letsEncrypt.customDomainCertificateEmails` | npm start / helm upgrade |
 
 ## Version and edition
 
@@ -600,7 +600,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS` | Rate limits for those feed URLs. | a whole number of seconds, more than 0 | `60` | `onCallCalendarFeed.rateLimit.windowSeconds` | npm start / helm upgrade |
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW` |  | a whole number, more than 0 | `60` | `onCallCalendarFeed.rateLimit.perTokenPerWindow` | npm start / helm upgrade |
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, more than 0 | `3000` | `onCallCalendarFeed.rateLimit.perIpPerWindow` | npm start / helm upgrade |
-| `DISABLE_MCP_OAUTH` | OAuth sign-in for the MCP server (https://&lt;host&gt;/mcp). | true or false | `false` | `mcpOAuth.disabled` | npm start / helm upgrade |
+| `DISABLE_MCP_OAUTH` | OAuth sign-in for the MCP server (`https://<host>/mcp`). | true or false | `false` | `mcpOAuth.disabled` | npm start / helm upgrade |
 | `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS` | An MCP client may identify itself by an https URL that this server fetches to read the client's name and redirect URIs (a Client ID Metadata Document). | true or false | `false` | `mcpOAuth.disableClientIdMetadataDocuments` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_MAPS_PER_RELEASE` | Browser source maps, uploaded from CI so exception stack traces show original file names and line numbers instead of minified ones. | a whole number, more than 0 | `1000` | `sourceMaps.maxMapsPerRelease` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_FILES_PER_REQUEST` |  | a whole number, more than 0 | `50` | `sourceMaps.maxFilesPerRequest` | npm start / helm upgrade |
@@ -739,7 +739,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE` | The OAuth app, for oauth or microsoft-graph. | text |  | `email.smtp.oauth.providerType` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID` |  | a secret |  | `email.smtp.oauth.clientId` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET` |  | a secret |  | `email.smtp.oauth.clientSecret` | npm start / helm upgrade |
-| `GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL` | Such as https://login.microsoftonline.com/&lt;tenant&gt;/oauth2/v2.0/token. | text |  | `email.smtp.oauth.tokenUrl` | npm start / helm upgrade |
+| `GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL` | Such as `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`. | text |  | `email.smtp.oauth.tokenUrl` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_OAUTH_SCOPE` | Such as https://outlook.office365.com/.default. | text |  | `email.smtp.oauth.scope` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SENDGRID_API_KEY` |  | a secret |  | `email.sendgrid.apiKey` | npm start / helm upgrade |
 | `GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE` |  | text |  | `email.amazonSes.authenticationType` | npm start / helm upgrade |
@@ -906,7 +906,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ENABLE_PROFILING_FOR_TEST_SERVER` |  | true or false |  | `testServer.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_PROBE` |  | true or false |  | `probes.one.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_RUNNER` |  | true or false |  | `globalRunner.enableProfiling` | npm start / helm upgrade |
-| `ENABLE_QUEUE_DASHBOARD` | BullMQ Queue Dashboard (Bull Board) When enabled, exposes the queue inspector UI at /worker/inspect/queue/&lt;QUEUE_DASHBOARD_SECRET&gt;. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
+| `ENABLE_QUEUE_DASHBOARD` | BullMQ Queue Dashboard (Bull Board) When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
 | `QUEUE_DASHBOARD_SECRET` |  | a secret |  | `queueDashboard.secret` | npm start / helm upgrade |
 | `DATASTORE_BOOT_WAIT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
 | `ERROR_STACK_TRACE_LIMIT` |  | text |  |  | npm start / helm upgrade |
@@ -1128,11 +1128,11 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 
 | Names | What they are |
 | --- | --- |
-| `OTEL_...` | OpenTelemetry's own settings, which its SDK reads. OneUptime's are the OPENTELEMETRY_EXPORTER_OTLP_... settings. |
+| `OTEL_...` | OpenTelemetry's own settings, which its SDK reads. OneUptime's are the `OPENTELEMETRY_EXPORTER_OTLP_...` settings. |
 | `AWS_...` | The AWS SDK's own settings, such as the credentials of an IAM role. |
 | `SUBSCRIPTION_PLAN_...` | OneUptime Cloud's plans, each read by its name: SUBSCRIPTION_PLAN_BASIC, SUBSCRIPTION_PLAN_GROWTH and the others. |
 | `ENTERPRISE_MARKETPLACE...` | Set by the Helm chart on an install from a cloud marketplace: the marketplace and the order it bills. |
-| `PROBE_...` | A probe's own settings, which Docker Compose sets from GLOBAL_PROBE_1_... and GLOBAL_PROBE_2_..., and the Helm chart from probes.&lt;name&gt;. |
-| `ONEUPTIME_RUNNER_...` | The Runner's own settings, which Docker Compose sets from GLOBAL_RUNNER_... and the Helm chart from globalRunner. |
+| `PROBE_...` | A probe's own settings, which Docker Compose sets from `GLOBAL_PROBE_1_...` and `GLOBAL_PROBE_2_...`, and the Helm chart from probes.&lt;name&gt;. |
+| `ONEUPTIME_RUNNER_...` | The Runner's own settings, which Docker Compose sets from `GLOBAL_RUNNER_...` and the Helm chart from globalRunner. |
 | `COMPOSE_...` | Docker Compose's own settings, such as COMPOSE_PROFILES and COMPOSE_FILE, which npm start passes to it. |
 | `DOCKER_...` | The docker command's own settings, such as DOCKER_HOST, which npm start passes to it. |

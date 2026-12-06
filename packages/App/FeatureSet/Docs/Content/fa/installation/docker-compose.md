@@ -185,6 +185,8 @@ cp config.example.env config.env
 
 `config.example.env` تنظیماتی را فهرست می‌کند که بیشتر نصب‌ها تغییر می‌دهند. هر تنظیم دیگری که سرور OneUptime می‌خواند هم در `config.env` کار می‌کند، مانند `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` برای محدودیت نرخ ورود: `npm start` آن را به OneUptime می‌دهد، و تنظیمی که مقداری برایش نگذارید پیش‌فرض خودش را نگه می‌دارد.
 
+The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
+
 `npm start` دربارهٔ نامی در `config.env` که هیچ بخشی از OneUptime آن را نمی‌خواند هشدار می‌دهد، و تنظیمی را که احتمالاً منظورتان بوده نام می‌برد:
 
 ```text
@@ -607,7 +609,7 @@ sudo systemctl restart docker
 
 `docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
 
-### Start OneUptime
+### Start OneUptime with the proxy
 
 ```bash
 npm start
@@ -642,7 +644,7 @@ TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 
 A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
 
-### Start OneUptime
+### Start OneUptime with your certificate authority
 
 ```bash
 npm start

@@ -185,6 +185,8 @@ cp config.example.env config.env
 
 `config.example.env` lista los ajustes que más instalaciones cambian. Cualquier otro ajuste que lee el servidor de OneUptime también funciona en `config.env`, como `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` para el límite de intentos de inicio de sesión: `npm start` se lo pasa a OneUptime, y un ajuste que no defines conserva su valor predeterminado.
 
+The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
+
 `npm start` avisa de un nombre de `config.env` que ninguna parte de OneUptime lee, y nombra el ajuste que probablemente querías poner:
 
 ```text
@@ -607,7 +609,7 @@ sudo systemctl restart docker
 
 `docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
 
-### Start OneUptime
+### Start OneUptime with the proxy
 
 ```bash
 npm start
@@ -642,7 +644,7 @@ TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 
 A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
 
-### Start OneUptime
+### Start OneUptime with your certificate authority
 
 ```bash
 npm start
