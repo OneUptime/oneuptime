@@ -69234,5 +69234,21 @@
   "Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{count}} monitors so far. Its checks of private addresses are still judged._one": "حتى يعود، يحتجز نتائج الفحوص الفاشلة للعناوين العامة، لذا تحتفظ مراقباتها بحالتها: {{count}} مراقبة حتى الآن. ولا تزال فحوصاته للعناوين الخاصة تُقيَّم.",
   "Self Monitoring": "المراقبة الذاتية",
   "To see what failed, look for this reference in the server's logs: run docker compose -f compose.quickstart.yml logs --since 24h | grep <reference> beside compose.quickstart.yml.": "لمعرفة ما فشل، ابحث عن هذا المرجع في سجلات الخادم: شغّل docker compose -f compose.quickstart.yml logs --since 24h | grep <reference> في المجلد الذي يضم compose.quickstart.yml.",
-  "To see what failed, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml, and read the app's log with docker compose -f compose.quickstart.yml logs app --since 1h.": "لمعرفة ما فشل، شغّل docker compose -f compose.quickstart.yml run --rm doctor في المجلد الذي يضم compose.quickstart.yml، واقرأ سجل التطبيق باستخدام docker compose -f compose.quickstart.yml logs app --since 1h."
+  "To see what failed, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml, and read the app's log with docker compose -f compose.quickstart.yml logs app --since 1h.": "لمعرفة ما فشل، شغّل docker compose -f compose.quickstart.yml run --rm doctor في المجلد الذي يضم compose.quickstart.yml، واقرأ سجل التطبيق باستخدام docker compose -f compose.quickstart.yml logs app --since 1h.",
+  "Check the methods your pages did not reach": "Check the methods your pages did not reach",
+  "Check your methods": "Check your methods",
+  "No page at this level was delivered": "No page at this level was delivered",
+  "No page at this level was delivered, so the policy moved on at once.": "No page at this level was delivered, so the policy moved on at once.",
+  "Not delivered": "Not delivered",
+  "Pages are still sent there, but the last ones were not delivered. Check that the number is yours and can get messages, or add another method.": "Pages are still sent there, but the last ones were not delivered. Check that the number is yours and can get messages, or add another method.",
+  "The last pages sent to {{methods}} were not delivered.": "The last pages sent to {{methods}} were not delivered.",
+  "The last pages sent to {{name}} on {{methods}} were not delivered, so pages routed to them may never arrive.": "The last pages sent to {{name}} on {{methods}} were not delivered, so pages routed to them may never arrive.",
+  "The last pages sent to {{name}} on {{methods}} were not delivered. Pages still reach them on {{others}}.": "The last pages sent to {{name}} on {{methods}} were not delivered. Pages still reach them on {{others}}.",
+  "The last pages sent to {{name}} were not delivered, so pages don't reach them.": "The last pages sent to {{name}} were not delivered, so pages don't reach them.",
+  "Your last pages were not delivered.": "Your last pages were not delivered.",
+  "the last pages sent to you on {{methods}} were not delivered, so pages routed to you may never arrive.": "the last pages sent to you on {{methods}} were not delivered, so pages routed to you may never arrive.",
+  "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.": "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.",
+  "Instance VAPID Key": "Instance VAPID Key",
+  "Instance VAPID Keys": "Instance VAPID Keys",
+  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set."
 }
