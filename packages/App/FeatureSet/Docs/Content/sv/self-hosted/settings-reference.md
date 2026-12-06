@@ -1,4 +1,4 @@
-# Settings Reference
+# Inställningsreferens
 
 Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
 

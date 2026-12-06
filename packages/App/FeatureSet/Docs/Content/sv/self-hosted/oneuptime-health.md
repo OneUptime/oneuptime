@@ -1,4 +1,4 @@
-# OneUptime Health
+# OneUptime-hälsa
 
 OneUptime checks itself every 5 minutes: its databases, its background jobs, its probes, its address and its settings. What needs attention is listed at the top of **OneUptime Health** in the Admin Dashboard, worst first. On the server, `npm run doctor` on Docker Compose, and `helm test` and `diagnose.sh` on Kubernetes, print the same findings. Each finding links to its section on this page, or to the guide that covers it in full.
 

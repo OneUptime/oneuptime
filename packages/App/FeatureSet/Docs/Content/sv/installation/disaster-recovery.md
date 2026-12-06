@@ -1,4 +1,4 @@
-# Disaster Recovery
+# Katastrofåterställning
 
 What you lose with a disk, a volume or a whole server, how much data each way of backing up can lose, how long a restore takes, and how to check that your backups restore before you need them. The commands are those of OneUptime 18.4, its scripts and its Helm chart.
 

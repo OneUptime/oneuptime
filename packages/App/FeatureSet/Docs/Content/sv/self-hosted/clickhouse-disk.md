@@ -1,4 +1,4 @@
-# ClickHouse Disk
+# ClickHouse-disk
 
 ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, exceptions and profiles. When one of its disks fills, ClickHouse stops saving telemetry. OneUptime checks every ClickHouse disk every five minutes, and tells the master admins before one fills.
 
