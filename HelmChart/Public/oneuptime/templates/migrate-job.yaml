@@ -153,6 +153,7 @@ spec:
       {{- end }}
     spec:
       restartPolicy: Never
+      enableServiceLinks: false
       {{- with (include "oneuptime.serviceAccountName" $) }}
       serviceAccountName: {{ . | quote }}
       {{- end }}

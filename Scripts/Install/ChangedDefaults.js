@@ -106,6 +106,15 @@ const CHANGED_DEFAULTS = [
     saidBy:
       "LogLevel.js logLevelFindings: LOG_LEVEL at ERROR, and what it keeps out of the logs",
   },
+  // #12843: every server told push services OneUptime's support desk ran it.
+  {
+    key: "VAPID_SUBJECT",
+    oldShipped: ["mailto:support@oneuptime.com"],
+    newDefault: "",
+    lastShippedIn: "18.4.0",
+    why: "the push services that deliver browser notifications are given this server's own address, https:// and HOST, to reach you on, not OneUptime's support desk",
+    migrate: "auto",
+  },
   {
     key: "DATABASE_BACKUP_PASSWORD",
     oldShipped: ["${DATABASE_PASSWORD}"],
@@ -573,6 +582,8 @@ const changedDefaultFindings = (contents, templateSettings) => {
     }
 
     findings.push({
+      id: "setting-at-old-default",
+      component: keysOf(group).join(", "),
       level: "warn",
       message: standsSentence(group),
       fix: `${capitalized(takeIt(group))}, then run npm start.${group[0].state === "readsAsOld" ? " npm run update changes only a value a release shipped." : ""} ${keepIt(group, settings, "")}`,
@@ -590,6 +601,7 @@ const changedDefaultFindings = (contents, templateSettings) => {
 
   if (unknown.length > 0) {
     findings.push({
+      id: "keep-old-defaults-unknown",
       level: "warn",
       message: `${KEEP_SETTING} in config.env names ${listed(unknown)}, which ${unknown.length === 1 ? "is" : "are"} no setting whose default OneUptime changed, so it keeps nothing there.`,
       fix: `Name the settings npm run update or npm run doctor says are at an old default, separated by commas, or write ${KEEP_SETTING}=true to keep every one.`,

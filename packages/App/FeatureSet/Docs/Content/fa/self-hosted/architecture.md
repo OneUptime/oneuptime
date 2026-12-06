@@ -121,6 +121,14 @@ OneUptime حدود ۲۸۰ کار زمان‌بندی‌شده را روی این
 
 برای اینکه ببینید چرا کارها ناموفق می‌شوند، خطایی را که فهرست نشان می‌دهد بخوانید، سپس لاگ سرورهایی را که صف‌ها را پردازش می‌کنند، با دستورهای بالا: هر شکست با `Queue job failed` و نام کار در لاگ ثبت می‌شود. آنچه خطا نام می‌برد را برطرف کنید، که اغلب یک سرور ایمیل، یک وب‌هوک یا سرویس دیگری است که OneUptime را رد می‌کند. همین که کارها دیگر ناموفق نشوند، شمارش‌ها با گذشت ساعت پایین می‌آیند.
 
+Once you have fixed it, run the failed jobs again. A job in the list whose queue keeps its failed jobs has **Retry**, which runs each failed job of it once more, and **Discard**, which removes them with their data once you confirm. Both act on every failed job of it the queue keeps, however old. A job that removes itself when done keeps no failed job, so it has neither. On the Enterprise Edition, **View failures** beside a queue on **Background Queues** shows its failed jobs, with **Retry All** and **Discard All**. Only a master admin can use them, and **Admin Dashboard > OneUptime Health > Instance Logs** records each use: who, which queue and job, and how many jobs. You no longer need the queue dashboard (`ENABLE_QUEUE_DASHBOARD`) for this.
+
+### When audit log entries could not be stored
+
+A worker stores each audit log entry in ClickHouse. When ClickHouse refuses the insert, the job that holds the entry is tried again for about a day. A job that still fails is kept with the audit log's failed jobs, the latest 10,000 of them, however old: restarts, deploys and new workers no longer remove them. Its entries are stored nowhere else.
+
+While the audit log keeps any, the top of **OneUptime Health** and `npm run doctor` say so, with how many entries at least: each job holds one entry or more. Once ClickHouse accepts inserts again, for example once its disk has room, choose **Retry** under that finding on the first page of **OneUptime Health**. Each job runs once more, and its entries show in the audit log once a worker stores them, timed when they are stored. On the Enterprise Edition, so does **Retry All** in the failures of the `AuditLogWrite` queue on **Background Queues**. **Discard** removes the entries for good. Only a master admin can do either, and **Admin Dashboard > OneUptime Health > Instance Logs** records each use.
+
 ### وقتی یک فرایند پیوسته دوباره راه‌اندازی می‌شود
 
 هر فرایند سرور OneUptime (برنامه، و کارگر، دریافت و نویسنده تله‌متری، هر جا جداگانه اجرا شوند) هر ۱۰ ثانیه به Valkey گزارش می‌دهد: نسخه‌اش، حافظه‌اش، و اینکه حلقه رویدادش چه مدت مسدود ماند. **Admin Dashboard** > **سلامت OneUptime** > **فرایندها** آن‌ها را، در هر ویرایش، همراه با اینکه هر اجرای ۲۴ ساعت گذشته چگونه پایان یافت فهرست می‌کند: متوقف شد، بدون خاموش شدن تمیز پایان یافت، از کار افتاد، یا راه‌اندازی نشد، با نخستین خط خطایش. یک راه‌اندازی ناموفق یک روز در فهرست می‌ماند، تا پس از رفع مشکل هم بتوانید دلیلش را بخوانید.

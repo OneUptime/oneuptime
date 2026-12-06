@@ -123,6 +123,7 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 | --- | --- | --- | --- | --- |
 | `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`، تا 18.0.0 | `true` | ClickHouse دریافت تله‌متری، مدخل‌های لاگ ممیزی و متریک‌ها را وقتی تأیید می‌کند که آن‌ها را ذخیره کرده باشد، پس نوشتنی که رد کند دوباره امتحان می‌شود و از دست نمی‌رود. | پیش‌فرض تازه را تنظیم می‌کند |
 | `LOG_LEVEL` | `ERROR`، تا 18.4.0 | `INFO` | هشدارهای OneUptime هم به لاگ آن می‌رسند، مانند تله‌متری‌ای که نتوانست ذخیره کند. | پیش‌فرض تازه را تنظیم می‌کند |
+| `VAPID_SUBJECT` | `mailto:support@oneuptime.com`, up to 18.4.0 | empty | Empty, the push services that deliver browser notifications are given your server's own address, `https://` and `HOST`, to reach you on. | Sets the new default |
 | `DATABASE_BACKUP_PASSWORD`، `DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`، تا 18.0.0 | خالی | وقتی خالی باشند، `backup.sh` و `restore.sh` از `DATABASE_PASSWORD` استفاده می‌کنند. | پیش‌فرض تازه را تنظیم می‌کند |
 | `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`، تا 18.0.0 | `false` | بازپخش نشست برای هر پروژه خاموش است تا وقتی آن را روشن کنید، پس ضبط‌ها نمی‌توانند پیش از آن دیسک ClickHouse را پر کنند. | این را می‌گوید و آن را دست‌نخورده می‌گذارد |
 | `DATABASE_BACKUP_DIRECTORY`، `DATABASE_RESTORE_DIRECTORY` | `/Backups`، تا 18.0.0 | `./Backups` | `./Backups` پوشهٔ `Backups` کنار `config.env` است، و `/Backups` هم همین معنا را دارد مگر آنکه پوشه‌ای به نام `/Backups` در ریشهٔ سرور وجود داشته باشد. | این را می‌گوید و آن‌ها را دست‌نخورده می‌گذارد |

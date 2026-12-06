@@ -99,6 +99,9 @@ function replicaWithoutIcmp(): ProbeReplicaDiagnostics {
       playwrightError: "Chromium is missing",
       devShmFreeBytes: 64 * MIB,
       rssBytes: 900 * MIB,
+      // As OneUptime kept it: when it arrived, and how far behind the probe's clock was (#12967).
+      receivedAt: "2026-12-04T12:00:00.000Z",
+      clockSkewMs: 2 * 60 * 1000,
     },
     new Date(),
   )!;
@@ -182,9 +185,11 @@ describe("GET /probe/:id/self-checks", () => {
           playwrightReady: false,
           playwrightError: "Chromium is missing",
           devShmFreeBytes: 64 * MIB,
+          clockSkewMs: 2 * 60 * 1000,
         },
       ],
     });
+    expect(JSON.stringify(answer)).not.toContain("2026-12-04");
 
     // The probe is read with the caller's own props, not as root.
     const findArgs: JSONObject = findOneById.mock.calls[0]![0] as JSONObject;

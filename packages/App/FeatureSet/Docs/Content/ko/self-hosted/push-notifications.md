@@ -39,7 +39,7 @@ OneUptime 모바일 앱은 백엔드에 Expo Push 토큰을 등록합니다. 백
 
 ## 자체 호스팅 설정
 
-공식 모바일 앱과 기본 릴레이를 사용하면 서버에 Expo 자격 증명이 필요 없습니다. Expo로 직접 배달하려면 앱의 Expo 프로젝트에 맞는 자격 증명으로 `EXPO_ACCESS_TOKEN`을 구성하세요. Web Push에는 `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`가 필요합니다.
+공식 모바일 앱과 기본 릴레이를 사용하면 서버에 Expo 자격 증명이 필요 없습니다. Expo로 직접 배달하려면 앱의 Expo 프로젝트에 맞는 자격 증명으로 `EXPO_ACCESS_TOKEN`을 구성하세요. Web Push에는 VAPID 키 쌍이 필요하며, OneUptime이 자체 키 쌍을 만듭니다.
 
 | 변수 | Helm 값 | 기본값 | 하는 일 |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ OneUptime 모바일 앱은 백엔드에 Expo Push 토큰을 등록합니다. 백
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | 비어 있음 | 이 서버의 `EXPO_ACCESS_TOKEN`으로 다른 OneUptime 서버의 모바일 푸시를 릴레이합니다. 비어 있으면 `BILLING_ENABLED`가 `true`일 때만 켜집니다. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | 비어 있음 | 브라우저가 구독할 때 쓰는 키 쌍의 공개 키. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | 비어 있음 | 모든 웹 푸시에 서명하는 비공개 키. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | 브라우저 푸시 서비스가 연락할 수 있는 연락처 주소. |
+| `VAPID_SUBJECT` | `vapid.subject` | 비어 있음 | 브라우저 푸시 서비스가 연락할 수 있는 연락처 주소. `https://` 주소, 또는 `mailto:`와 이메일 주소입니다. 비어 있으면 `https://`와 `HOST`입니다. |
 
-VAPID 키 쌍은 `npx web-push generate-vapid-keys`로 한 번만 생성하고 보관하세요. 한 키 쌍으로 구독한 브라우저는 키 쌍이 바뀌면 푸시를 받지 못합니다.
+두 키가 모두 비어 있는 동안에는 OneUptime이 키 쌍을 직접 만듭니다. `npm start`는 키 쌍을 `config.env`에 기록하고, Kubernetes 등 그 밖의 환경에서는 OneUptime이 처음 시작할 때 키 쌍을 만들어 개인 키를 암호화한 채 데이터베이스에 보관합니다. 직접 만든 키 쌍을 쓰려면 두 키를 모두 설정하세요. 키 쌍은 보관하세요. 한 키 쌍으로 구독한 브라우저는 키 쌍이 바뀌면 푸시를 받지 못합니다.
 
 :::tabs
 @tab Docker Compose

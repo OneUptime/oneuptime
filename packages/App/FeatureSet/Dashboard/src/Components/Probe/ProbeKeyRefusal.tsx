@@ -11,6 +11,7 @@ import ProbeKeyRefusalUtil, {
 } from "Common/Types/Probe/ProbeKeyRefusal";
 import { translationKey } from "Common/Types/Translator";
 import { APP_API_URL } from "Common/UI/Config";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -20,8 +21,10 @@ import Probe, {
 } from "Common/Models/DatabaseModels/Probe";
 import React, {
   FunctionComponent,
+  MutableRefObject,
   ReactElement,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -130,40 +133,41 @@ const ProbeKeyRefusalElement: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const [refusal, setRefusal] = useState<ProbeKeyRefusal | null>(null);
   const probeId: string = props.probeId.toString();
+  // The probe the page shows: an answer that lands after it moved on, or closed, is dropped.
+  const shownProbeIdRef: MutableRefObject<string | null> = useRef<
+    string | null
+  >(probeId);
+
+  const read: () => Promise<void> = async (): Promise<void> => {
+    const askedFor: string = probeId;
+    let answer: ProbeKeyRefusal | null = null;
+
+    try {
+      answer = await fetchProbeKeyRefusal(askedFor);
+    } catch {
+      answer = null;
+    }
+
+    if (shownProbeIdRef.current === askedFor) {
+      setRefusal(answer);
+    }
+  };
 
   useEffect(() => {
-    let isCurrent: boolean = true;
-
-    const read: () => void = (): void => {
-      fetchProbeKeyRefusal(probeId)
-        .then((answer: ProbeKeyRefusal | null) => {
-          if (isCurrent) {
-            setRefusal(answer);
-          }
-        })
-        .catch(() => {
-          if (isCurrent) {
-            setRefusal(null);
-          }
-        });
-    };
-
-    read();
-
-    /*
-     * Asked again while the page is open, so a probe started with a
-     * mistyped key shows here within a minute of its first attempt.
-     */
-    const timer: ReturnType<typeof setInterval> = setInterval(
-      read,
-      PROBE_KEY_REFUSAL_REFRESH_MS,
-    );
+    shownProbeIdRef.current = probeId;
+    void read();
 
     return () => {
-      isCurrent = false;
-      clearInterval(timer);
+      shownProbeIdRef.current = null;
     };
   }, [probeId]);
+
+  /*
+   * Asked again while the page is shown, so a probe started with a
+   * mistyped key shows here within a minute of its first attempt; paused
+   * while the tab is hidden (useVisibilityAwareInterval, #12692).
+   */
+  useVisibilityAwareInterval(read, PROBE_KEY_REFUSAL_REFRESH_MS);
 
   if (!refusal || !isProbeKeyRefusalShown({ refusal, probe: props.probe })) {
     return <></>;

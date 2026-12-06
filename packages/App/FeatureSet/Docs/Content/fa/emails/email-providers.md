@@ -238,15 +238,22 @@ OneUptime متغیرها را هنگام شروع می‌خواند. اگر یک
 
 - **پوش به دستگاه‌های مدیران ارشد** یک اعلان پوش به هر دستگاهی می‌فرستد که مدیر اصلی‌ای در آن وارد اپ OneUptime شده است. تا وقتی خاموشش نکنید روشن است.
 - **پیامک به این شماره** از راه تنظیمات پیامک خود سرور یک پیامک می‌فرستد.
-- به **ایمیل اعلان مدیریت** هم دربارهٔ پراب‌ها خبر داده می‌شود.
+- The **Admin Notification Email** hears about everything but email itself.
+- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-پیام هرگز از راه کانالی که از کار افتاده نمی‌رود، پس پیامی دربارهٔ ایمیل هرگز با ایمیل فرستاده نمی‌شود، و هرگز از راه کانالی که سرور همین حالا نمی‌تواند از آن بفرستد. فقط تغییر گزارش می‌شود، برای هر کدام حداکثر ساعتی یک بار، و هرگز به اعضای پروژه خبر داده نمی‌شود.
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
 
 پیامی دربارهٔ رونوشت‌های App نام آن‌ها را می‌برد، می‌گوید چه مدت است که کار پراب‌ها را به آن‌ها نمی‌دهند، و به چند پراب. اینکه دوباره کار را پخش می‌کنند فقط وقتی گزارش می‌شود که نیم ساعت هیچ‌کدام درخواستی را رد نکرده باشد، پس رونوشتی که پیوسته می‌ایستد و دوباره راه می‌افتد فقط یک بار گزارش می‌شود. سلامت OneUptime در داشبورد مدیریت آن‌ها را زیر **تقسیم کار بین پراب‌ها** نشان می‌دهد، با زمان شروعش، در منطقه زمانی و قالب ساعت خودتان.
 
 وقتی یک [کانال اعلان سفارشی](/docs/self-hosted/custom-notification-channels#وقتی-یک-کانال-دیگر-نمیرساند) که روشن است دیگر فراخوان‌ها را نمی‌رساند، این هم به همین شیوه خبر داده می‌شود، به **ایمیل اعلان مدیریت** هم، و یک بار دیگر وقتی کانال‌ها دوباره می‌رسانند. پیام نام کانال و دلیل را می‌گوید، مانند HTTP 503، و هرگز نشانی آن را نمی‌گوید.
 
 OneUptime وقتی یک Runner سراسری دیگر ضربان نمی‌فرستد هم به همین شیوه به آن‌ها خبر می‌دهد. پیام نام Runnerی را که آفلاین شد می‌برد، یا می‌گوید چند تا آفلاین شدند، و اینکه آیا گام‌های رانبوک هنوز روی Runner سراسری دیگری اجرا می‌شوند. یک Runner سراسری وقتی ۵ دقیقه ضربانی نفرستد آفلاین به شمار می‌آید، و هرگز برای دقیقه‌هایی که خود OneUptime از کار افتاده بود، و وقتی دوباره ضربان بفرستد، که زودتر از ۶ دقیقه پس از آفلاین شدنش نیست، برگشته به شمار می‌آید؛ پس از Runnerی که مدام می‌ایستد و دوباره راه می‌افتد فقط یک بار خبر داده می‌شود. [وقتی یک Runner سراسری دیگر ضربان نمی‌فرستد](/docs/runbooks/agents#وقتی-یک-runner-سراسری-دیگر-ضربان-نمیفرستد) را ببینید.
+
+The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+
+Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
 ## عیب‌یابی
 

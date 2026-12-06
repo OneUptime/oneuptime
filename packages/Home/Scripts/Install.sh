@@ -8,9 +8,13 @@
 # has Docker start at every boot, so OneUptime comes back after a reboot,
 # fetches the latest release into ./oneuptime, asks which address people will
 # open OneUptime at (HOST in config.env) and, if you like, the admin account's
-# email and password, and starts it with npm start - which checks the server,
-# gives every secret its own random value, starts OneUptime, waits until it
-# answers and prints the sign-up link that creates the admin account.
+# email and password and your mail server, and starts it with npm start -
+# which checks the server, gives every secret its own random value, starts
+# OneUptime, waits until it answers and prints the sign-up link that creates
+# the admin account. Then npm run finish-setup checks what the server needs
+# before people use it - the admin account, HTTPS, email with a test email,
+# the probe and backups - and ends with one summary of what to do for each
+# that is not done. Running npm run finish-setup again checks again.
 #
 # Run it again to pick up where it stopped: an existing ./oneuptime is
 # updated in place, and its config.env is kept.
@@ -19,6 +23,13 @@
 #
 #   ONEUPTIME_HOST=oneuptime.example.com          the address people open (HOST)
 #   ONEUPTIME_HTTPS_MODE=http|letsencrypt|proxy   HTTPS setup (default: http)
+#   ONEUPTIME_PROXY_ON_THIS_SERVER=true|false     with the proxy mode: true
+#                                                 moves OneUptime to
+#                                                 127.0.0.1:8080 and
+#                                                 127.0.0.1:8443, leaving ports
+#                                                 80 and 443 to the proxy;
+#                                                 false keeps them for a proxy
+#                                                 on another machine
 #   ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com  contact email for Let's Encrypt
 #   ONEUPTIME_PROFILE=full|monitoring-and-status-pages|incident-response
 #                                                 product preset (default: full)
@@ -33,6 +44,18 @@
 #                                                 or more); without them, npm
 #                                                 start prints the sign-up link
 #                                                 that creates it
+#   ONEUPTIME_SMTP_HOST=smtp.example.com          the mail server OneUptime
+#   ONEUPTIME_SMTP_PORT=587                       emails through (GLOBAL_EMAIL_
+#   ONEUPTIME_SMTP_USERNAME=...                   settings in config.env), and
+#   ONEUPTIME_SMTP_PASSWORD=...                   the address and name its
+#   ONEUPTIME_SMTP_FROM=alerts@example.com        email comes from (the
+#   ONEUPTIME_SMTP_FROM_NAME=OneUptime            username, and OneUptime)
+#   ONEUPTIME_DISABLE_SIGNUP=true                 only people invited to a
+#                                                 project can create an account
+#   ONEUPTIME_SETUP_WAIT_SECONDS=300              how long npm run finish-setup
+#                                                 waits for the certificate,
+#                                                 the probe and the admin
+#                                                 account
 #   ONEUPTIME_DIR=/opt/oneuptime                  where to install (./oneuptime)
 #   ONEUPTIME_BRANCH=release                      what to fetch (release)
 #
@@ -597,13 +620,177 @@ configure_first_admin() {
     done_line "OneUptime creates the admin account $email as it starts, unless it already has an account. You can then delete ONEUPTIME_FIRST_ADMIN_PASSWORD from config.env."
 }
 
+# The server's own email (#12847): your mail server, written to config.env as
+# its GLOBAL_EMAIL_ settings before the first start, so OneUptime can email
+# invitations, password resets and alerts from the start, and npm run
+# finish-setup sends the admin a test email through it. Asked when there is
+# someone to ask ($1 is "true"), or taken from ONEUPTIME_SMTP_HOST,
+# ONEUPTIME_SMTP_PORT (587), ONEUPTIME_SMTP_USERNAME, ONEUPTIME_SMTP_PASSWORD,
+# ONEUPTIME_SMTP_FROM (the username, when it is an email address) and
+# ONEUPTIME_SMTP_FROM_NAME (OneUptime). Without a mail server, email is set up
+# later in the Admin Dashboard, which shows the settings config.env holds
+# read-only.
+configure_email() {
+    local interactive="$1"
+    local smtp_host="${ONEUPTIME_SMTP_HOST:-}"
+    local smtp_port="${ONEUPTIME_SMTP_PORT:-}"
+    local smtp_username="${ONEUPTIME_SMTP_USERNAME:-}"
+    local smtp_password="${ONEUPTIME_SMTP_PASSWORD:-}"
+    local from_email="${ONEUPTIME_SMTP_FROM:-}"
+    local from_name="${ONEUPTIME_SMTP_FROM_NAME:-OneUptime}"
+    local later="Set email up in the Admin Dashboard once OneUptime is up."
+
+    if [ -z "$smtp_host" ] && [ "$interactive" = "true" ]; then
+        say ""
+        say "Set up email now? OneUptime emails invitations, password resets and alerts, and sends the admin a test email once it is up."
+        say "  Type your mail server's address (smtp.example.com), or press Enter to set email up later in the Admin Dashboard."
+        printf 'Mail server: '
+        smtp_host=$(read_wizard_line | tr -d '[:space:]')
+
+        if [ -n "$smtp_host" ]; then
+            printf 'Port [587]: '
+            smtp_port=$(read_wizard_line | tr -d '[:space:]')
+            printf 'Username (press Enter to send without signing in): '
+            smtp_username=$(read_wizard_line | tr -d '[:space:]')
+
+            if [ -n "$smtp_username" ]; then
+                printf 'Password (not shown): '
+                smtp_password=$(read_wizard_secret)
+                say ""
+            fi
+
+            case "$smtp_username" in
+                *@*) printf 'Send email from [%s]: ' "$smtp_username" ;;
+                *) printf 'Send email from (such as alerts@example.com): ' ;;
+            esac
+            from_email=$(read_wizard_line | tr -d '[:space:]')
+        fi
+    fi
+
+    if [ -z "$smtp_host" ]; then
+        return 0
+    fi
+
+    smtp_port="${smtp_port:-587}"
+
+    if [ -z "$from_email" ]; then
+        case "$smtp_username" in
+            *@*) from_email="$smtp_username" ;;
+        esac
+    fi
+
+    if ! printf '%s' "$smtp_host" | grep -Eq '^[][A-Za-z0-9.:_-]+$'; then
+        warn "\"$smtp_host\" is not a mail server's address, so email was not set up. $later"
+        return 0
+    fi
+
+    if ! printf '%s' "$smtp_port" | grep -Eq '^[0-9]{1,5}$' || [ "$smtp_port" -lt 1 ] || [ "$smtp_port" -gt 65535 ]; then
+        warn "\"$smtp_port\" is not a port, so email was not set up. $later"
+        return 0
+    fi
+
+    if ! printf '%s' "$from_email" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'; then
+        warn "Email was not set up: it needs the address every email comes from, such as alerts@example.com${from_email:+, and \"$from_email\" is not one}. $later"
+        return 0
+    fi
+
+    if [ -n "$smtp_username" ] && [ -z "$smtp_password" ]; then
+        warn "No password was given for the mail server's user $smtp_username, so email was not set up. $later"
+        return 0
+    fi
+
+    # config.env drops the spaces around a value, and quotes around it.
+    case "$smtp_password" in
+        [[:space:]]* | *[[:space:]] | \"*\" | \'*\')
+            warn "A password that starts or ends with a space, or is in quotes, cannot be kept in config.env as typed, so email was not set up. $later"
+            return 0
+            ;;
+    esac
+
+    set_config_value "GLOBAL_EMAIL_SERVER_TYPE" "custom-smtp"
+    set_config_value "GLOBAL_EMAIL_SMTP_HOST" "$smtp_host"
+    set_config_value "GLOBAL_EMAIL_SMTP_PORT" "$smtp_port"
+    set_config_literal "GLOBAL_EMAIL_SMTP_USERNAME" "$smtp_username"
+    set_config_literal "GLOBAL_EMAIL_SMTP_PASSWORD" "$smtp_password"
+    set_config_literal "GLOBAL_EMAIL_FROM_EMAIL" "$from_email"
+    set_config_literal "GLOBAL_EMAIL_FROM_NAME" "$from_name"
+    done_line "OneUptime emails through $smtp_host:$smtp_port, from $from_email (the GLOBAL_EMAIL_ settings in config.env). Once it is up, it sends the admin a test email."
+}
+
+# Who can create an account (#12847): ONEUPTIME_DISABLE_SIGNUP=true lets only
+# people invited to a project create one from the first start (DISABLE_SIGNUP
+# in config.env, which OneUptime reads while the server is new; the Admin
+# Dashboard's switch decides from then on). The admin account is created
+# either way. Not asked: until a team has its accounts, sign-up open is what
+# most want, and npm run finish-setup's summary says where to close it.
+configure_signups() {
+    local disable="${ONEUPTIME_DISABLE_SIGNUP:-}"
+
+    case "$(printf '%s' "$disable" | tr '[:upper:]' '[:lower:]')" in
+        "") ;;
+        true | yes | 1)
+            set_config_value "DISABLE_SIGNUP" "true"
+            done_line "DISABLE_SIGNUP=true in config.env: from OneUptime's first start, only people invited to a project can create an account. The admin account is created either way."
+            ;;
+        false | no | 0)
+            set_config_value "DISABLE_SIGNUP" "false"
+            ;;
+        *)
+            warn "ONEUPTIME_DISABLE_SIGNUP=\"$disable\" is neither true nor false, so anyone who can open OneUptime can sign up until you turn it off in the Admin Dashboard, under Settings > Authentication."
+            ;;
+    esac
+}
+
+# Your own reverse proxy in front of OneUptime (#12844), as the Docker
+# Compose guide sets it up. A proxy on this server needs ports 80 and 443
+# itself, so OneUptime moves to 127.0.0.1:8080 and 127.0.0.1:8443, where only
+# this server reaches it, and npm start points the bundled probes there. A
+# proxy on another machine reaches OneUptime on ports 80 and 443, which have
+# to be closed to everyone else: with TRUSTED_PROXY_HOPS=2, anyone who reaches
+# OneUptime around the proxy chooses the address OneUptime counts them by.
+# Asked when there is someone to ask ($1 is "true"), or taken from
+# ONEUPTIME_PROXY_ON_THIS_SERVER (true or false). With neither, the ports
+# stay as they are, as they did before the question, and both ways are said.
+configure_reverse_proxy() {
+    local interactive="$1"
+    local on_this_server="${ONEUPTIME_PROXY_ON_THIS_SERVER:-}"
+    local guide="${DOCS_URL}#use-your-own-reverse-proxy"
+    local around="anyone who reaches OneUptime around the proxy can choose the address OneUptime counts them by"
+    local both_ways="With the proxy on this server, set ONEUPTIME_HTTP_PORT=127.0.0.1:8080 and STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 in config.env, then run npm start. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your cloud provider's firewall: ${around}. See ${guide}"
+
+    if [ -z "$on_this_server" ] && [ "$interactive" = "true" ]; then
+        say ""
+        say "Does the proxy run on this server?"
+        say "  Yes moves OneUptime to 127.0.0.1:8080 and 127.0.0.1:8443, where only this server reaches it, and leaves ports 80 and 443 to the proxy. No keeps OneUptime on ports 80 and 443, for a proxy on another machine."
+        printf 'Proxy on this server? [Y/n]: '
+        on_this_server=$(read_wizard_line | tr -d '[:space:]')
+        on_this_server="${on_this_server:-yes}"
+    fi
+
+    case "$(printf '%s' "$on_this_server" | tr '[:upper:]' '[:lower:]')" in
+        y | yes | true | 1)
+            set_config_value "ONEUPTIME_HTTP_PORT" "127.0.0.1:8080"
+            set_config_value "STATUS_PAGE_HTTPS_PORT" "127.0.0.1:8443"
+            done_line "OneUptime listens on 127.0.0.1:8080 and 127.0.0.1:8443, where only this server reaches it, leaving ports 80 and 443 to your proxy (ONEUPTIME_HTTP_PORT, STATUS_PAGE_HTTPS_PORT)"
+            say "  Point your proxy at http://127.0.0.1:8080, passing on the host name people open, as the guide shows for Caddy and Nginx: ${guide}"
+            ;;
+        n | no | false | 0)
+            warn "OneUptime stays on ports 80 and 443 for your proxy on another machine. Let only the proxy reach them, with your cloud provider's firewall: ${around}. See ${guide}"
+            ;;
+        "")
+            warn "OneUptime stays on ports 80 and 443. ${both_ways}"
+            ;;
+        *)
+            warn "\"$on_this_server\" is neither yes nor no, so OneUptime stays on ports 80 and 443. ${both_ways}"
+            ;;
+    esac
+}
+
 configure_host() {
-    local is_fresh_config="false"
     if [ ! -f config.env ]; then
         cp config.example.env config.env
         # It holds every password and key: readable by this user alone, as npm start makes it.
         chmod 600 config.env
-        is_fresh_config="true"
         done_line "Created config.env from config.example.env"
     fi
 
@@ -705,6 +892,7 @@ configure_host() {
             set_config_value "PROVISION_SSL" "false"
             set_config_value "TRUSTED_PROXY_HOPS" "2"
             done_line "Reverse-proxy HTTPS configured (HTTP_PROTOCOL=https, PROVISION_SSL=false, TRUSTED_PROXY_HOPS=2)"
+            configure_reverse_proxy "$wizard_interactive"
             ;;
         "" | http) ;;
         *)
@@ -791,14 +979,11 @@ configure_host() {
     esac
 
     configure_first_admin "$wizard_interactive"
+    configure_email "$wizard_interactive"
+    configure_signups
 
     if [ "$wizard_interactive" = "true" ]; then
         exec 3<&-
-    fi
-
-    if [ "$is_fresh_config" = "true" ]; then
-        say ""
-        say "Tip: npm start schedules 'npm run backup' every night into ./Backups (BACKUP_SCHEDULE and BACKUP_AT in config.env). Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off this server, and keep a copy of config.env (ENCRYPTION_SECRET) off it too."
     fi
 }
 
@@ -841,6 +1026,24 @@ start_failed() {
     exit "$1"
 }
 
+# Once OneUptime is up (#12847): npm run finish-setup checks what the server
+# needs before people use it - the admin account, HTTPS, email with a test
+# email, the probe and backups - and ends with one summary, with what to do
+# for each that is not done. It never fails the install: OneUptime is up,
+# and npm run finish-setup checks again whenever it is run. A release from
+# before it (ONEUPTIME_BRANCH) has none to run, and ends at npm start.
+finish_setup() {
+    if ! grep -q '"finish-setup"' package.json 2>/dev/null; then
+        return 0
+    fi
+
+    if [ "$DOCKER_ACCESS" = "sg" ]; then
+        sg docker -c "npm run finish-setup" || true
+    else
+        npm run finish-setup || true
+    fi
+}
+
 main() {
     printf '%b' "$BLUE"
     cat <<'BANNER'
@@ -867,6 +1070,7 @@ BANNER
 
     configure_host
     start_oneuptime
+    finish_setup
 }
 
 main "$@"

@@ -150,6 +150,8 @@ flowchart TB
 
 :::details تغییری در گزارش ممیزی نیست
 بررسی کنید که منبع در [چه چیزهایی ثبت می‌شود](#چه-چیزهایی-ثبت-میشود) آمده باشد، و تغییر پس از روشن شدن ثبت ممیزی انجام شده باشد. تغییری که خود OneUptime انجام داده، فقط وقتی **ذخیره رویدادهای سامانه** روشن باشد ثبت می‌شود.
+
+When you self-host, an entry ClickHouse could not store is kept until a master admin retries it: the first page of OneUptime Health, in the Admin Dashboard, says how many there are and offers to retry them. See [When audit log entries could not be stored](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
 :::
 
 ## گام‌های بعدی

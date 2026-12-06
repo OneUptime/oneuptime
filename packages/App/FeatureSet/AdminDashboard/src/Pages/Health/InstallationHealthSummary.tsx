@@ -1,3 +1,4 @@
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { UncheckedRows, UncheckedSummary } from "./UncheckedChecks";
@@ -12,12 +13,16 @@ import HistoryPeriodRow from "./HistoryPeriodRow";
 import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
 import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
+import { AuditLogEntriesActions } from "../../Components/FailedJobs/FailedJobActions";
 import {
   getAddressFindings,
   getOpenedAt,
   withBrowserFindings,
 } from "./BrowserHealthFindings";
 import { useLiveUpdatesCheck } from "./UseLiveUpdatesCheck";
+import { EnterpriseHealthPagePlugin, getFindingLinkPath } from "./FindingLink";
+import { isEnterprisePluginShown } from "../../Enterprise/EnterprisePluginPage";
+import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -342,9 +347,15 @@ export const getFindingRowHistory: (data: {
 export const FindingRow: FunctionComponent<{
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
+  /*
+   * Once what the finding offers is done - its audit log entries retried
+   * or discarded (#12933) - so the card checks again.
+   */
+  onActed?: (() => void) | undefined;
 }> = (props: {
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
+  onActed?: (() => void) | undefined;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const finding: InstallationHealthFinding = props.finding;
@@ -354,6 +365,20 @@ export const FindingRow: FunctionComponent<{
   const fix: string | null = finding.fix
     ? translator.translateTemplate(finding.fix, values)
     : null;
+  /*
+   * The page its title links, never one that draws only an upsell for
+   * it here (FindingLink, #12785).
+   */
+  const linkPath: string | null = isServerSetupFinding(finding)
+    ? null
+    : getFindingLinkPath({
+        finding: finding,
+        isPluginShown: (plugin: EnterpriseHealthPagePlugin): boolean => {
+          return isEnterprisePluginShown({
+            plugin: getAdminDashboardPlugins()[plugin],
+          });
+        },
+      });
 
   /*
    * The title on a line of its own, then what is wrong, then the fix: run
@@ -377,9 +402,9 @@ export const FindingRow: FunctionComponent<{
           className="font-semibold text-gray-900"
           data-testid="installation-health-finding-title"
         >
-          {finding.adminPath && !isServerSetupFinding(finding) ? (
+          {linkPath ? (
             <Link
-              to={new Route(finding.adminPath)}
+              to={new Route(linkPath)}
               className="text-indigo-600 hover:underline"
             >
               {title}
@@ -399,7 +424,7 @@ export const FindingRow: FunctionComponent<{
             })}
             {props.history.alsoSeenCount > 0 ? (
               <span data-testid="installation-health-finding-also-seen">
-                {" · "}
+                <InlineSeparator />
                 {translator.translatePlural(
                   FINDINGS_HISTORY_COPY.alsoSeen,
                   props.history.alsoSeenCount,
@@ -439,6 +464,18 @@ export const FindingRow: FunctionComponent<{
           </VisitorAddressesInFinding>
         ) : fix ? (
           <p className="text-gray-600">{fix}</p>
+        ) : (
+          <></>
+        )}
+        {finding.id === InstallationHealthFindingId.AuditLogEntriesNotStored ? (
+          /*
+           * The entries' failed jobs retried or discarded here, on every
+           * edition (#12933): they are stored nowhere else.
+           */
+          <AuditLogEntriesActions
+            count={finding.plurals?.["entries"]?.count || 0}
+            onDone={props.onActed}
+          />
         ) : (
           <></>
         )}
@@ -534,11 +571,14 @@ export const FindingList: FunctionComponent<{
   history?: InstallationHealthHistoryAnswer | null | undefined;
   now?: Date | undefined;
   after?: ReactElement | undefined;
+  // Once what a finding offers is done (FindingRow's onActed).
+  onActed?: (() => void) | undefined;
 }> = (props: {
   findings: Array<InstallationHealthFinding>;
   history?: InstallationHealthHistoryAnswer | null | undefined;
   now?: Date | undefined;
   after?: ReactElement | undefined;
+  onActed?: (() => void) | undefined;
 }): ReactElement => {
   const now: Date = props.now || OneUptimeDate.getCurrentDate();
 
@@ -555,6 +595,7 @@ export const FindingList: FunctionComponent<{
                 findingKey: finding.id,
                 now: now,
               })}
+              onActed={props.onActed}
             />
           );
         },
@@ -790,7 +831,11 @@ const InstallationHealthSummary: FunctionComponent<
               )}
               onRefreshClick={handleRecheck}
             />
-            {findings.length > 0 ? <FindingList findings={findings} /> : <></>}
+            {findings.length > 0 ? (
+              <FindingList findings={findings} onActed={handleRecheck} />
+            ) : (
+              <></>
+            )}
           </div>
         ) : findings.length === 0 &&
           (state.answer.unchecked || []).length === 0 ? (
@@ -868,7 +913,7 @@ const InstallationHealthSummary: FunctionComponent<
                 )}
                 {fixCount > 0 && warnCount > 0 ? (
                   <span aria-hidden="true" className="text-gray-400">
-                    ·
+                    <InlineSeparator markOnly={true} />
                   </span>
                 ) : (
                   <></>
@@ -928,6 +973,7 @@ const InstallationHealthSummary: FunctionComponent<
               history={record}
               now={now}
               after={<UncheckedRows answer={state.answer} />}
+              onActed={handleRecheck}
             />
           </div>
         )}

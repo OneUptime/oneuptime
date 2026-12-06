@@ -91,6 +91,8 @@ flowchart TB
 
 وقتی یک گام دستی از راه API تیک زده می‌شود، اجرا دوباره در صف قرار می‌گیرد تا از گام بعدی ادامه یابد. به‌صورت `Scheduled` منتظر می‌ماند تا یک Worker دوباره آن را بردارد، و اجرایی که در صف است هرگز به خاطر انتظار ناموفق نمی‌شود.
 
+A queued execution's job can be lost before a Worker takes it: Valkey restarted without keeping its data, or the job failed before the execution was marked Running. Every five minutes, OneUptime looks for the job of each execution that has waited five minutes or more. When the job is gone, the execution is queued again, so it starts within ten minutes, and its page says when. One whose job is lost again after it was queued again three times, or that had waited a day by then, is failed with the reason, so it no longer holds up its runbook's schedule. An execution whose job is still in the queue is left alone, however long it waits.
+
 ## یادداشت‌های مقاوم‌سازی
 
 - **JavaScript، Bash، SSH و kubectl** روی میزبان Runner‌ای اجرا می‌شوند که شما کنترلش می‌کنید، نه روی OneUptime Worker. JavaScript در یک ایزوله `isolated-vm` جداگانه با ۱۲۸ MB حافظه و بدون دسترسی به سیستم فایل یا پردازه‌های Runner اجرا می‌شود؛ می‌تواند با `axios` درخواست HTTP بفرستد، اما درخواست‌ها به شبکه‌های خصوصی و نشانی‌های loopback و link-local رد می‌شوند. Bash با `bash -c` اجرا می‌شود و مهلتش روی Runner اعمال می‌شود. گام JavaScript‌ای که هیچ‌کدام را انتخاب نکند روی Runner پیش‌فرض پروژه اجرا می‌شود، یا اگر پیش‌فرضی تعیین نشده باشد، روی یک Runner سراسری.

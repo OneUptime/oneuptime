@@ -73,6 +73,16 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Index(["stuckAfter"], {
   where: `"status" = 'Running' AND "deletedAt" IS NULL`,
 })
+/*
+ * The Scheduled executions by their last write, as
+ * Runbook:RequeueLostScheduledRuns reads them every five minutes, the one
+ * waiting longest first, to queue again those whose job was lost (#12934).
+ * Only Scheduled live rows are indexed: an execution leaves the index when a
+ * worker takes it.
+ */
+@Index(["updatedAt"], {
+  where: `"status" = 'Scheduled' AND "deletedAt" IS NULL`,
+})
 @TableMetadata({
   tableName: "RunbookExecution",
   singularName: "Runbook Execution",
@@ -871,4 +881,73 @@ export default class RunbookExecution extends BaseModel {
     nullable: true,
   })
   public stuckAfter?: Date = undefined;
+
+  /*
+   * The lost-job sweep's own (#12934): how many times, and when last,
+   * OneUptime queued this execution again because its job in the Runbook
+   * queue was lost before a worker took it - Valkey restarted, say.
+   * Runbook:RequeueLostScheduledRuns writes them, by the index above, and
+   * fails a run whose job is lost once more after it was queued again
+   * RUNBOOK_LOST_RUN_MAX_REQUEUES times (RunbookLostRuns). The run's page
+   * says so, so the project sees why it started late.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.RunbookAdmin,
+      Permission.RunbookMember,
+      Permission.RunbookViewer,
+      Permission.ReadRunbookExecution,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: true,
+    type: TableColumnType.Number,
+    title: "Requeue Count",
+    description:
+      "How many times OneUptime queued this execution again because its job in the queue was lost before a worker took it, for example when Valkey restarted. Written by OneUptime alone.",
+    isDefaultValueColumn: true,
+    defaultValue: 0,
+    serverOwned: ServerOwned.Always,
+    volatile: true,
+  })
+  @Column({
+    nullable: false,
+    default: 0,
+    type: ColumnType.Number,
+  })
+  public requeueCount?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.RunbookAdmin,
+      Permission.RunbookMember,
+      Permission.RunbookViewer,
+      Permission.ReadRunbookExecution,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    title: "Last Requeued At",
+    description:
+      "When OneUptime last queued this execution again because its job in the queue was lost before a worker took it. Empty when it never was.",
+    serverOwned: ServerOwned.Always,
+    volatile: true,
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public lastRequeuedAt?: Date = undefined;
 }

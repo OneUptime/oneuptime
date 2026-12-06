@@ -65,12 +65,12 @@ const ANSWER = {
   version: { current: "14.0.100" },
 };
 
-// What the script prints of ANSWER.
+// What the script prints of ANSWER: each finding with OneUptime's id last (#12821).
 const ANSWER_LINES = [
-  "fix|Valkey|Valkey does not answer, so background jobs and live updates stop.|Check that Valkey is running, and read its log for the reason.",
+  "fix|Valkey|Valkey does not answer, so background jobs and live updates stop.|Check that Valkey is running, and read its log for the reason.|valkey",
   // A bar or a line break in the words cannot break a line apart.
-  "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.",
-  "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|",
+  "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.|setup-email",
+  "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.||update-available",
   // What the app checked: the queues' workers among them (#12927).
   "CHECKED|postgres,clickhouse,valkey,queue-workers",
   "VERSION|14.0.100",
@@ -244,11 +244,12 @@ describe("the script the app pod runs", () => {
 
       expect(said.join("\n")).not.toContain("REDIS_HOST");
       // That the app could not read them is the app's own to say.
+      // Each with the id OneUptime gave it (#12821).
       expect(said).toContain(
-        "warn|Helm chart|OneUptime could not read what the Helm chart found.|Run helm upgrade.",
+        "warn|Helm chart|OneUptime could not read what the Helm chart found.|Run helm upgrade.|chart-configuration",
       );
       expect(unsaid).toContain(
-        "fix|Helm chart|extraEnv sets REDIS_HOST, which no longer reach the cache.|Rename them to VALKEY_* and run helm upgrade.",
+        "fix|Helm chart|extraEnv sets REDIS_HOST, which no longer reach the cache.|Rename them to VALKEY_* and run helm upgrade.|chart-configuration-legacy-cache-extra-env",
       );
     } finally {
       ANSWER.findings = original;
@@ -273,6 +274,48 @@ describe("the script the app pod runs", () => {
       expect(output.trim().split("\n")).toEqual(ANSWER_LINES);
     },
   );
+
+  /*
+   * A finding's guide (#12794), the docs section that says how to confirm
+   * and fix it: a fifth field, on oneuptime.com. A finding without one, or
+   * from an app older than its guides, keeps its four.
+   */
+  test("a finding with a guide prints it as a fifth field", async () => {
+    const original = ANSWER.findings;
+    ANSWER.findings = [
+      {
+        id: "clickhouse-disk",
+        level: "warn",
+        title: "ClickHouse disk",
+        sentence: "ClickHouse's disk default has 9 GB free of 100 GB.",
+        fixSentence: "Give the disk more space.",
+        guidePath: "/docs/self-hosted/oneuptime-health#clickhouse-disk",
+      },
+      // Never a guide that is not one of the docs' own paths.
+      {
+        id: "valkey",
+        level: "fix",
+        title: "Valkey",
+        sentence: "Valkey does not answer.",
+        fixSentence: "Check that Valkey is running.",
+        guidePath: "https://elsewhere.example.com/",
+      },
+    ];
+
+    try {
+      const output = await runNode(podScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: SECRET,
+      });
+
+      expect(output.trim().split("\n").slice(0, 2)).toEqual([
+        "warn|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space.|https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+        "fix|Valkey|Valkey does not answer.|Check that Valkey is running.",
+      ]);
+    } finally {
+      ANSWER.findings = original;
+    }
+  });
 
   test("an app that refuses says why", async () => {
     status = 400;
@@ -529,7 +572,11 @@ describe("the script the app pod runs", () => {
 
       expect(lines).toEqual([
         ...ANSWER_LINES.slice(0, 3),
-        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.|unchecked-clickhouse-disk",
+        // Each on its own, for --json (#12821).
+        "UNCHECKED_CHECK|migrations|Database migrations|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED_CHECK|version|Version|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED_CHECK|queue-workers|Queue workers|Could not be checked: Valkey did not list its connections.",
         "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
         "UNCHECKED|Queue workers|Could not be checked: Valkey did not list its connections.",
         "UNCHECKED_COUNT|5|4",
@@ -713,6 +760,74 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(result.stdout).toContain("info  OneUptime 14.0.100");
     // Inside the app pod, with node.
     expect(result.args.startsWith("oneuptime-app-abc node -e ")).toBe(true);
+  });
+
+  test("a finding's guide follows its id, and its fix, or the action without one (#12794)", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "warn|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space.|clickhouse-disk|https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+        "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.||version|https://oneuptime.com/docs/installation/upgrading",
+        "VERSION|14.0.100",
+      ].join("\n"),
+      ['for i in "${!FINDINGS[@]}"; do echo "ID ${FINDING_IDS[$i]}"; done'],
+    );
+
+    // Each keeps its id too, for --json (#12821).
+    expect(
+      result.stdout.split("\n").filter((line) => {
+        return line.startsWith("ID ");
+      }),
+    ).toEqual(["ID clickhouse-disk", "ID version"]);
+    expect(findingsOf(result.stdout)).toEqual([
+      "WARN|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space. Guide: https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+      "WARN|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|See Admin > OneUptime Health. Guide: https://oneuptime.com/docs/installation/upgrading",
+    ]);
+  });
+
+  // #12821: --json names each finding by OneUptime's own id.
+  test("each finding keeps OneUptime's id, and each check that could not run and the version are kept, for --json", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "fix|Email|Not set up yet.|Finish it on the Server setup page.|setup-email",
+        // The script's own line on SERVER_PRODUCTS, as npm run doctor's.
+        "warn|Products|SERVER_PRODUCTS names what OneUptime does not know.|Use valid product keys.|products-unknown-names",
+        // A finding OneUptime gave no id.
+        "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|",
+        "UNCHECKED_CHECK|queue-workers|Queue workers|Could not be checked.",
+        "UNCHECKED|Queue workers|Could not be checked.",
+        "UNCHECKED_COUNT|1|23",
+        "VERSION|14.0.108",
+      ].join("\n"),
+      [
+        'for i in "${!FINDINGS[@]}"; do echo "ID ${FINDING_IDS[$i]}|${FINDING_SOURCES[$i]}"; done',
+        'for u in "${SERVER_UNCHECKED[@]}"; do echo "UNCHECKED $u"; done',
+        'echo "SERVER_VERSION $SERVER_VERSION"',
+      ],
+    );
+    const linesOf = (prefix) => {
+      return result.stdout.split("\n").filter((line) => {
+        return line.startsWith(prefix);
+      });
+    };
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "CRIT|Email|Not set up yet.|Finish it on the Server setup page.",
+      "WARN|Products|SERVER_PRODUCTS names what OneUptime does not know.|Use valid product keys.",
+      "WARN|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|See Admin > OneUptime Health.",
+      "INFO|Queue workers|Could not be checked.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+    ]);
+    expect(linesOf("ID ")).toEqual([
+      "ID setup-email|server",
+      "ID products-unknown-names|host",
+      "ID |server",
+      "ID server-checks-not-run|host",
+    ]);
+    expect(linesOf("UNCHECKED ")).toEqual([
+      "UNCHECKED queue-workers|Queue workers|Could not be checked.",
+    ]);
+    expect(linesOf("SERVER_VERSION ")).toEqual(["SERVER_VERSION 14.0.108"]);
   });
 
   test("nothing wrong is one passing line", () => {
@@ -1183,6 +1298,7 @@ const runChartCheck = (configMapLines) => {
       "check_chart_findings",
       "check_server_findings",
       'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+      'for id in "${FINDING_IDS[@]}"; do echo "FINDING_ID $id"; done',
     ].join("\n");
     const result = spawnSync("bash", ["--norc", "-c", script], {
       cwd: directory,
@@ -1200,6 +1316,15 @@ const runChartCheck = (configMapLines) => {
       status: result.status,
       kcArgs: read("kc-args.txt"),
       execArgs: read("exec-args.txt"),
+      // The id --json names each finding by (#12821).
+      ids: result.stdout
+        .split("\n")
+        .filter((line) => {
+          return line.startsWith("FINDING_ID ");
+        })
+        .map((line) => {
+          return line.slice("FINDING_ID ".length);
+        }),
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -1284,6 +1409,12 @@ describeWithBash(
         "CRIT|Helm chart|inboundEmail.domain is set, but inboundEmail.webhookSecret is empty or a placeholder, so incoming email is refused.|Set inboundEmail.webhookSecret and run helm upgrade.",
         "WARN|Helm chart|image.tag is release, which moves to every new OneUptime release.|Set image.tag to a version and run helm upgrade.",
         "WARN|Helm chart|Something worth a look.|Change it in your Helm values and run helm upgrade.",
+      ]);
+      // Each with the id OneUptime's own checks give the same finding (#12821).
+      expect(result.ids).toEqual([
+        "chart-configuration-inbound-email-webhook-secret-missing",
+        "chart-configuration-image-tag-floating",
+        "chart-configuration-no-fix-given",
       ]);
       expect(result.stdout).toContain(
         "CRIT  inboundEmail.domain is set, but inboundEmail.webhookSecret is empty",

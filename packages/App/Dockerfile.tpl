@@ -292,15 +292,25 @@ COPY ./agents/ProxmoxAgent /usr/src/agents/ProxmoxAgent
 COPY ./agents/StorageArrayAgent /usr/src/agents/StorageArrayAgent
 COPY ./agents/VMwareAgent /usr/src/agents/VMwareAgent
 COPY ./agents/XcpNgAgent /usr/src/agents/XcpNgAgent
-# .dockerignore leaves HelmChart/ out of the context except these two files.
+# .dockerignore leaves HelmChart/ out of the context except these three files.
 COPY ./HelmChart/Public/kubernetes-agent/troubleshoot.sh /usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh
 # The air-gapped image bundle script, served at /install/air-gapped.
 COPY ./HelmChart/AirGap/install.sh /usr/src/HelmChart/AirGap/install.sh
+# The diagnostic script of a Helm install, served at /install/diagnose.
+COPY ./HelmChart/Public/diagnose.sh /usr/src/HelmChart/Public/diagnose.sh
 # The CLI, Probe, and Runner installers, served at /install/cli, /install/probe,
 # and /install/runner.
 COPY ./packages/CLI/Install /usr/src/packages/CLI/Install
 COPY ./packages/Probe/Install /usr/src/packages/Probe/Install
 COPY ./packages/Runner/Install /usr/src/packages/Runner/Install
+# The quickstart's doctor, which compose.quickstart.yml's doctor service runs
+# with this image's node (#12818), and the modules it shares with npm run
+# doctor: plain CommonJS that needs nothing else. Each keeps its repository
+# path under /usr/src, root-owned; .dockerignore lets these four through.
+COPY ./Scripts/Install/QuickstartDoctor.js /usr/src/Scripts/Install/QuickstartDoctor.js
+COPY ./Scripts/Install/DoctorFinding.js /usr/src/Scripts/Install/DoctorFinding.js
+COPY ./Scripts/Install/DoctorReport.js /usr/src/Scripts/Install/DoctorReport.js
+COPY ./Scripts/Install/UncheckedChecks.js /usr/src/Scripts/Install/UncheckedChecks.js
 
 # ---------------------------------------------------------------------------
 # enterprise-build: community-build plus ee/.

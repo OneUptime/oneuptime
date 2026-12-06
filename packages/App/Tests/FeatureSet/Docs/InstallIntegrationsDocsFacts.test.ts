@@ -164,6 +164,7 @@ const SOURCES: Record<string, string> = {
   postgresMigrationList: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrationList.ts`,
   chartValues: `${CHART}/values.yaml`,
   chartHelpers: `${CHART}/templates/_helpers.tpl`,
+  chartScaleProfiles: `${CHART}/templates/_scale-profiles.tpl`,
   chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
   chartKedaScaledObjects: `${CHART}/templates/keda-scaledobjects.yaml`,
   kedaGuide: "HelmChart/Docs/Keda.md",
@@ -710,28 +711,29 @@ function chartDefine(name: string): string {
 }
 
 /*
- * What each scale profile sets, as oneuptime.scale.config writes it: a block
- * of YAML for each profile, after the line that picks it.
+ * What each scale profile sets, as templates/_scale-profiles.tpl defines it
+ * (#12870): a define of YAML for each profile, oneuptime.scale.profile.<name>,
+ * which oneuptime.scale.config includes.
  */
 function chartScaleProfiles(): Record<string, Record<string, unknown>> {
   const config: string = chartDefine("oneuptime.scale.config");
-  const picks: Array<RegExpMatchArray> = Array.from(
-    config.matchAll(/^\{\{- (?:else )?if eq \$scale "([a-z]+)" \}\}$/gm),
+  const defines: Array<RegExpMatchArray> = Array.from(
+    readSource("chartScaleProfiles").matchAll(
+      /^\{\{- define "oneuptime\.scale\.profile\.([a-z]+)" -\}\}\n([\s\S]*?)^\{\{- end -\}\}$/gm,
+    ),
   );
-  const last: number = config.indexOf("{{- else }}\n{}");
   const profiles: Record<string, Record<string, unknown>> = {};
 
-  expect(last).toBeGreaterThan(-1);
+  expect(config).toContain(
+    '{{- include (printf "oneuptime.scale.profile.%s" $scale) . -}}',
+  );
 
-  picks.forEach((pick: RegExpMatchArray, index: number): void => {
-    const from: number = (pick.index as number) + pick[0].length;
-    const to: number = picks[index + 1]?.index ?? last;
-
-    profiles[pick[1] as string] = jsYaml.load(config.slice(from, to)) as Record<
+  for (const define of defines) {
+    profiles[define[1] as string] = jsYaml.load(define[2] as string) as Record<
       string,
       unknown
     >;
-  });
+  }
 
   return profiles;
 }
@@ -1909,6 +1911,53 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(installer).toContain("as_root systemctl enable docker;");
   });
 
+  // #12847: and ends with a checked server.
+  it("the installer then runs npm run finish-setup, and takes every answer of the page's example from the environment", () => {
+    const installer: string = readSource("homeInstaller");
+    const install: string = sectionOf(page, "## Install OneUptime");
+    const example: string = fencedBlocks(install, "bash")[1] as string;
+
+    expect(install).toContain(
+      "Once OneUptime is up, it runs `npm run finish-setup`. That checks the admin account, HTTPS, email, with a test email to the admin, the probe and backups,",
+    );
+    expect(scriptsOf("rootPackage")["finish-setup"]).toBe(
+      "node ./Scripts/Install/FinishSetup.js",
+    );
+    expect(installer).toContain("    npm run finish-setup || true\n");
+    expect(installer).toContain(
+      '    sg docker -c "npm run finish-setup" || true\n',
+    );
+    expect(installer).toContain("    start_oneuptime\n    finish_setup\n}");
+
+    // The example is the installer, with answers from the environment.
+    expect(
+      example.startsWith("curl -fsSL https://oneuptime.com/install.sh | \\\n"),
+    ).toBe(true);
+    expect(example.endsWith("\n  bash")).toBe(true);
+
+    const names: Array<string> = [
+      ...example.matchAll(/^ {2}(ONEUPTIME_[A-Z_]+)=/gm),
+    ].map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    });
+
+    expect(names.length).toBeGreaterThan(6);
+
+    for (const name of names) {
+      // Listed at the top of the installer, as the page says, and read by it.
+      expect({
+        name,
+        listed: installer.includes(`\n#   ${name}=`),
+        read: installer.includes(`\${${name}:-`),
+      }).toEqual({ name, listed: true, read: true });
+    }
+
+    expect(example).toContain("ONEUPTIME_HTTPS_MODE=letsencrypt \\");
+    expect(installer).toContain("        letsencrypt | built-in | ssl)");
+    expect(example).toContain("ONEUPTIME_DISABLE_SIGNUP=true \\");
+    expect(installer).toContain("        true | yes | 1)");
+  });
+
   it("npm start runs the Docker CLI tab's command, then the status check", () => {
     const scripts: Record<string, string> = scriptsOf("rootPackage");
 
@@ -2659,7 +2708,10 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(readSource("update")).toContain("mergeEnvTemplate(");
     expect(update).toContain("docker compose pull");
-    expect(update).toMatch(/&& npm run start$/);
+    // npm start, then the images of the release it left go (#12845).
+    expect(update).toMatch(
+      /&& npm run start && node \.\/Scripts\/Install\/OldImages\.js --after-update$/,
+    );
     expect(update.indexOf("Update.js")).toBeLessThan(
       update.indexOf("docker compose pull"),
     );

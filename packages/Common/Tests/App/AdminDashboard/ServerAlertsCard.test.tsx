@@ -1,6 +1,14 @@
 import "@testing-library/jest-dom";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
@@ -18,6 +26,10 @@ import { getJestSpyOn } from "../../Spy";
  * admins' devices - on, on a self-hosted server where nobody chose, as the
  * job reads it. Its edit form starts the switch there too. Every word is in
  * every language the Admin Dashboard speaks.
+ *
+ * #12787: it says how many devices push reaches, warns while nobody would
+ * be told that the server's email stopped, and Send Test says what each
+ * way did - in a dialog with one button.
  */
 
 jest.setTimeout(60000);
@@ -71,12 +83,38 @@ jest.mock("../../../UI/Config", () => {
 import ServerAlertsCard, {
   SERVER_ALERTS_CARD_TEST_ID,
   SERVER_ALERTS_COPY,
+  SERVER_ALERTS_NOBODY_TEST_ID,
+  SERVER_ALERTS_REACH_TEST_ID,
+  SERVER_ALERTS_TEST_RESULTS_TEST_ID,
+  SERVER_ALERTS_TOLD_TEST_ID,
   isServerAlertPushOn,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 import Phone from "../../../Types/Phone";
+import ServerAlertReachUtil, {
+  ServerAlertReach,
+} from "../../../Types/ServerSending/ServerAlertReach";
+import {
+  SERVER_ALERTS_ROUTE,
+  SERVER_ALERTS_TEST_ROUTE,
+  ServerAlertTestResult,
+  ServerAlertToldRow,
+} from "../../../Types/ServerSending/ServerAlertsAnswer";
+import {
+  ServerAlertChannel,
+  ServerAlertCondition,
+  ServerAlertSubject,
+} from "../../../Types/ServerSending/ServerAlerts";
+import {
+  ServerChannelStatus,
+  ServerSendingChannel,
+  ServerSendingState,
+} from "../../../Types/ServerSending/ServerSendingStatus";
 import API from "../../../UI/Utils/API/API";
+import { writeReaderMoment } from "../../../UI/Utils/ReaderMoments";
 import UserUtil from "../../../UI/Utils/User";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
@@ -102,6 +140,47 @@ function readLocale(locale: string): Locale {
 }
 
 let stored: Partial<GlobalConfig> = {};
+
+/*
+ * Whom outage notifications reach, as GET /global-config/server-alerts
+ * answers (#12787): null answers 500, as a server that could not read it.
+ */
+let reach: ServerAlertReach | null = null;
+// What each subject last told, as the same answer gives it (#12788).
+let told: Array<ServerAlertToldRow> | null = null;
+// What POST /global-config/server-alerts/test answers.
+let testResults: Array<ServerAlertTestResult> = [];
+let fetched: Array<{ method: string; url: string }> = [];
+
+function reachOf(data: {
+  devices: number;
+  smsNumber?: string;
+}): ServerAlertReach {
+  return ServerAlertReachUtil.getReach({
+    settings: {
+      smsNumber: data.smsNumber || null,
+      isPushOn: true,
+      adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: true,
+    },
+    answer: {
+      channels: [
+        ServerSendingChannel.Email,
+        ServerSendingChannel.SMS,
+        ServerSendingChannel.Push,
+      ].map((channel: ServerSendingChannel): ServerChannelStatus => {
+        return {
+          channel: channel,
+          state: ServerSendingState.Working,
+        } as ServerChannelStatus;
+      }),
+      globalProbes: null,
+    },
+    masterAdmins: 1,
+    masterAdminsWithDevices: data.devices > 0 ? 1 : 0,
+    devices: data.devices,
+  });
+}
 
 async function settle(): Promise<void> {
   for (let index: number = 0; index < 20; index++) {
@@ -142,10 +221,41 @@ beforeEach(() => {
     return item;
   });
 
+  reach = null;
+  told = null;
+  testResults = [];
+  fetched = [];
+
   getJestSpyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
-  getJestSpyOn(API, "fetch").mockImplementation(async (): Promise<unknown> => {
-    return new HTTPErrorResponse(500, { message: "Not in this test." }, {});
-  });
+  getJestSpyOn(API, "fetch").mockImplementation(
+    async (options: unknown): Promise<unknown> => {
+      const request: { method?: unknown; url?: unknown } = options as {
+        method?: unknown;
+        url?: unknown;
+      };
+      const url: string = String(request.url);
+
+      fetched.push({ method: String(request.method), url: url });
+
+      if (url.endsWith(SERVER_ALERTS_TEST_ROUTE)) {
+        return new HTTPResponse<JSONObject>(
+          200,
+          { results: testResults } as unknown as JSONObject,
+          {},
+        );
+      }
+
+      if (url.endsWith(SERVER_ALERTS_ROUTE) && reach) {
+        return new HTTPResponse<JSONObject>(
+          200,
+          { reach: reach, told: told } as unknown as JSONObject,
+          {},
+        );
+      }
+
+      return new HTTPErrorResponse(500, { message: "Not in this test." }, {});
+    },
+  );
 });
 
 afterEach(() => {
@@ -221,6 +331,262 @@ describe("the card", () => {
   });
 });
 
+/*
+ * #12787: a new server's push reaches no device until a master admin signs
+ * in to the OneUptime app, and no number is texted - the card says so.
+ */
+describe("whom it reaches", () => {
+  test("how many devices push reaches, in the count's own form", async () => {
+    reach = reachOf({ devices: 2 });
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
+      "Push reaches 2 devices of master admins.",
+    );
+    expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
+    expect(
+      fetched.some((one: { method: string; url: string }): boolean => {
+        return one.url.endsWith(SERVER_ALERTS_ROUTE);
+      }),
+    ).toBe(true);
+
+    cleanup();
+    reach = reachOf({ devices: 1 });
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
+      "Push reaches 1 device of master admins.",
+    );
+  });
+
+  test("a new server: push reaches no device, and nobody would be told that email stopped", async () => {
+    reach = reachOf({ devices: 0 });
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
+      SERVER_ALERTS_COPY.pushReachesNoDevice,
+    );
+    expect(screen.getByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toHaveTextContent(
+      SERVER_ALERTS_COPY.reachesNobody,
+    );
+  });
+
+  test("a number to text reaches someone: no warning", async () => {
+    reach = reachOf({ devices: 0, smsNumber: "+15550100" });
+    await renderIn();
+
+    expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
+  });
+
+  test("whom it reaches, unread, says nothing of it", async () => {
+    await renderIn();
+
+    expect(screen.queryByTestId(SERVER_ALERTS_REACH_TEST_ID)).toBeNull();
+    expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
+  });
+});
+
+/*
+ * #12788: every subject, what it tells, when it last told it, and where a
+ * message about it goes now - a list, read top to bottom.
+ */
+describe("what master admins are told", () => {
+  const STOPPED_AT: string = "2026-12-04T09:00:00.000Z";
+  const OVER_AT: string = "2026-12-03T18:30:00.000Z";
+
+  test("each subject, when it last told and of what, and where it goes", async () => {
+    reach = reachOf({ devices: 1 });
+    told = [
+      {
+        subject: ServerAlertSubject.Email,
+        told: ServerAlertCondition.Working,
+        toldAt: OVER_AT,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.SMS],
+      },
+      {
+        subject: ServerAlertSubject.Backups,
+        told: ServerAlertCondition.Failing,
+        toldAt: STOPPED_AT,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.MasterAdmins],
+      },
+      {
+        subject: ServerAlertSubject.HealthFindings,
+        told: null,
+        toldAt: null,
+        channels: [],
+      },
+    ];
+    await renderIn();
+
+    const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
+    const itemOf: (subject: ServerAlertSubject) => HTMLElement = (
+      subject: ServerAlertSubject,
+    ): HTMLElement => {
+      return list.querySelector(`[data-subject="${subject}"]`) as HTMLElement;
+    };
+
+    expect(list).toHaveTextContent(SERVER_ALERTS_COPY.toldTitle);
+
+    expect(itemOf(ServerAlertSubject.Email)).toHaveTextContent(
+      SERVER_ALERTS_COPY.subjects[ServerAlertSubject.Email],
+    );
+    expect(itemOf(ServerAlertSubject.Email)).toHaveTextContent(
+      `Last told ${writeReaderMoment(new Date(OVER_AT))}, that it was over. Goes to: Push, SMS.`,
+    );
+
+    expect(itemOf(ServerAlertSubject.Backups)).toHaveTextContent(
+      SERVER_ALERTS_COPY.subjects[ServerAlertSubject.Backups],
+    );
+    expect(itemOf(ServerAlertSubject.Backups)).toHaveTextContent(
+      `Last told ${writeReaderMoment(new Date(STOPPED_AT))}, that it stopped. Goes to: Push, Master admins' own email.`,
+    );
+
+    expect(itemOf(ServerAlertSubject.HealthFindings)).toHaveTextContent(
+      SERVER_ALERTS_COPY.subjects[ServerAlertSubject.HealthFindings],
+    );
+    expect(itemOf(ServerAlertSubject.HealthFindings)).toHaveTextContent(
+      `${SERVER_ALERTS_COPY.toldNever} ${SERVER_ALERTS_COPY.goesNowhere}`,
+    );
+
+    // A subject the server did not answer: its sentence, and nothing of when.
+    expect(itemOf(ServerAlertSubject.GlobalProbes)).toHaveTextContent(
+      SERVER_ALERTS_COPY.subjects[ServerAlertSubject.GlobalProbes],
+    );
+    expect(itemOf(ServerAlertSubject.GlobalProbes)).not.toHaveTextContent(
+      SERVER_ALERTS_COPY.toldNever,
+    );
+  });
+
+  test("what was told, unread, still names every subject, without when", async () => {
+    reach = reachOf({ devices: 1 });
+    await renderIn();
+
+    const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
+
+    expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toBeTruthy();
+    expect(within(list).getAllByRole("listitem")).toHaveLength(
+      Object.values(ServerAlertSubject).length,
+    );
+    expect(list).not.toHaveTextContent(SERVER_ALERTS_COPY.toldNever);
+  });
+
+  /*
+   * #12804: the card named email and the probes alone while the job told of
+   * Valkey, PostgreSQL and ClickHouse too. Every subject the job can send
+   * has a sentence of its own, drawn in the job's order, so a subject added
+   * without one fails here.
+   */
+  test("every subject the job can send has a sentence of its own on the card", async () => {
+    reach = reachOf({ devices: 1 });
+    await renderIn();
+
+    const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
+    const sentences: Array<string> = [];
+
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item: HTMLElement): string | null => {
+          return item.getAttribute("data-subject");
+        }),
+    ).toEqual(Object.values(ServerAlertSubject));
+
+    for (const subject of Object.values(ServerAlertSubject)) {
+      const sentence: string | undefined = SERVER_ALERTS_COPY.subjects[subject];
+
+      expect({ subject, sentence: (sentence || "").trim().length > 0 }).toEqual(
+        { subject, sentence: true },
+      );
+      expect(
+        list.querySelector(`[data-subject="${subject}"]`),
+      ).toHaveTextContent(sentence || "");
+      sentences.push(sentence || "");
+    }
+
+    // One sentence each: no two subjects said alike.
+    expect(new Set(sentences).size).toBe(sentences.length);
+  });
+});
+
+describe("Send Test", () => {
+  async function sendTest(): Promise<HTMLElement> {
+    fireEvent.click(
+      within(screen.getByTestId(SERVER_ALERTS_CARD_TEST_ID)).getByText(
+        SERVER_ALERTS_COPY.sendTest,
+      ),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("modal")).toBeInTheDocument();
+    });
+    await settle();
+
+    return screen.getByTestId("modal");
+  }
+
+  test("says what each way did and what its provider said, in a dialog with one button", async () => {
+    reach = reachOf({ devices: 1 });
+    testResults = [
+      { channel: ServerAlertChannel.Push, took: true, said: null },
+      {
+        channel: ServerAlertChannel.SMS,
+        took: false,
+        said: "Twilio error 21608: the number is unverified.",
+      },
+      {
+        channel: ServerAlertChannel.MasterAdmins,
+        took: false,
+        said: "Your account has no email address.",
+      },
+    ];
+    await renderIn();
+
+    const dialog: HTMLElement = await sendTest();
+
+    expect(
+      fetched.filter((one: { method: string; url: string }): boolean => {
+        return one.url.endsWith(SERVER_ALERTS_TEST_ROUTE);
+      }),
+    ).toHaveLength(1);
+    expect(
+      within(dialog).getByText(SERVER_ALERTS_COPY.testTitle),
+    ).toBeVisible();
+
+    const rows: Array<HTMLElement> = within(
+      within(dialog).getByTestId(SERVER_ALERTS_TEST_RESULTS_TEST_ID),
+    ).getAllByRole("listitem");
+
+    expect(
+      rows.map((row: HTMLElement): string => {
+        return row.textContent || "";
+      }),
+    ).toEqual([
+      "Push to master admins' devices: sent.",
+      "SMS to the number above: not sent. Twilio error 21608: the number is unverified.",
+      "Master admins' own email, sent to you alone for the test: not sent. Your account has no email address.",
+    ]);
+
+    // One button, which only closes it.
+    expect(
+      within(dialog).getAllByRole("button", { name: "Close" }),
+    ).toHaveLength(1);
+    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await settle();
+
+    expect(screen.queryByTestId("modal")).toBeNull();
+  });
+
+  test("with nothing chosen, says so", async () => {
+    await renderIn();
+
+    const dialog: HTMLElement = await sendTest();
+
+    expect(dialog).toHaveTextContent(SERVER_ALERTS_COPY.testNothingChosen);
+  });
+});
+
 describe("in every language", () => {
   const WORDS: Array<string> = [
     SERVER_ALERTS_COPY.title,
@@ -230,13 +596,35 @@ describe("in every language", () => {
     SERVER_ALERTS_COPY.phoneDescription,
     SERVER_ALERTS_COPY.pushTitle,
     SERVER_ALERTS_COPY.pushDescription,
+    // #12787: whom it reaches, and Send Test.
+    SERVER_ALERTS_COPY.pushReaches.other,
+    `${SERVER_ALERTS_COPY.pushReaches.other}_one`,
+    SERVER_ALERTS_COPY.pushReachesNoDevice,
+    SERVER_ALERTS_COPY.reachesNobody,
+    SERVER_ALERTS_COPY.testTitle,
+    SERVER_ALERTS_COPY.testSending,
+    SERVER_ALERTS_COPY.testNothingChosen,
+    SERVER_ALERTS_COPY.testTook,
+    SERVER_ALERTS_COPY.testNotTaken,
+    ...Object.values(SERVER_ALERTS_COPY.channels),
+    // #12788: what each subject tells, when it last did, and where it goes.
+    SERVER_ALERTS_COPY.toldTitle,
+    SERVER_ALERTS_COPY.toldNever,
+    SERVER_ALERTS_COPY.toldStopped,
+    SERVER_ALERTS_COPY.toldOver,
+    SERVER_ALERTS_COPY.goesTo,
+    SERVER_ALERTS_COPY.goesNowhere,
+    ...Object.values(SERVER_ALERTS_COPY.subjects),
+    ...Object.values(SERVER_ALERTS_COPY.goesToChannels),
   ];
 
   test("English holds every word as itself", () => {
     const english: Locale = readLocale("en");
 
     for (const word of WORDS) {
-      expect(english[word]).toBe(word);
+      expect(english[word]).toBe(
+        word.endsWith("_one") ? SERVER_ALERTS_COPY.pushReaches.one : word,
+      );
     }
   });
 

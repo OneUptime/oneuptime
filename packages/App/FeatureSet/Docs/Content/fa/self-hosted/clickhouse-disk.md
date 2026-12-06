@@ -42,6 +42,8 @@ OneUptime زمان پر شدن هر دیسک ClickHouse را از روی آنچ�
 
 OneUptime ساعتی یک بار از هر دیسک، و از هر سقف دیگر صفحه ظرفیت، یک نمونه‌برداری ثبت می‌کند و آن را ۴۰۰ روز نگه می‌دارد. کارگرها نمونه‌برداری‌های قدیمی‌تر را حذف می‌کنند.
 
+To give a disk that fills more room, on Kubernetes raise `clickhouse.persistence.size` (`clickhouseOperator.altinity.persistence.size` with the Altinity operator) and run `helm upgrade`. On Docker Compose, grow the disk of the server it runs on. Or keep less telemetry: see [Give ClickHouse more room](#give-clickhouse-more-room).
+
 ## اعلان را تغییر دهید یا خاموش کنید
 
 :::steps
@@ -107,6 +109,23 @@ clickhouseCapacity:
 | **ClickHouse Keeper** | ClickHouse به Keeper دسترسی ندارد. |
 | **درج‌های توزیع‌شده ClickHouse** | تله‌متری‌ای که ClickHouse برای شاردهایش نگه داشته و نتوانسته برایشان بفرستد، همراه با نام جدول. |
 
+Run the statements below in `clickhouse-client`, and read ClickHouse's log for the error, on your install:
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+npm run logs --services=clickhouse
+```
+@tab Kubernetes
+```bash
+kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
+```
+
+Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+:::
+
 برای برگرداندن جدول‌های فقط‌خواندنی:
 
 :::steps
@@ -127,6 +146,14 @@ SYSTEM RESTART REPLICA oneuptime.LogItemV3Local;
 اگر ClickHouse بگوید فراداده یک جدول در Keeper از دست رفته است، به‌جای آن `SYSTEM RESTORE REPLICA` را روی آن جدول اجرا کنید.
 :::
 
+For telemetry held for the shards, read why it could not be sent on:
+
+```sql
+SELECT database, table, error_count, data_files, last_exception FROM system.distribution_queue WHERE data_files > 0;
+```
+
+Fix what `last_exception` names, such as a shard that is down, a read-only table or a full disk. ClickHouse then sends the files by itself; `SYSTEM FLUSH DISTRIBUTED` on the table sends them at once.
+
 ## تله‌متری فراتر از دوره نگهداری
 
 ClickHouse تله‌متری فراتر از دوره نگهداری را در ادغام‌های پس‌زمینه‌اش حذف می‌کند: ردیف‌های یک روز با یک دوره نگهداری با هم حذف می‌شوند، در نخستین نیمه‌شب پس از پایان دوره نگهداری‌شان. ادغام‌ها روی دیسکی که تقریباً پر است اجرا نمی‌شوند، و یک جهش ناموفق می‌تواند آن‌ها را معطل نگه دارد. آن‌گاه تله‌متری می‌ماند، و دیسک سریع‌تر از آنچه تنظیمات نگهداری اجازه می‌دهد پر می‌شود.
@@ -135,6 +162,23 @@ ClickHouse تله‌متری فراتر از دوره نگهداری را در �
 
 - پارتیشنی فقط وقتی حساب می‌شود که همه آن، روی همه گره‌ها، از دوره نگهداری‌اش گذشته باشد. روزی که هنوز، روی هر شاردی، تله‌متری درون دوره نگهداری‌اش دارد حساب نمی‌شود.
 - از روی بخش‌های داده ClickHouse، روی همه گره‌ها، خوانده می‌شود. تا وقتی گره‌ای پاسخ نمی‌دهد، **فراتر از دوره نگهداری** یک خط تیره نشان می‌دهد: نمی‌توان آن را دانست.
+
+Run the statements below in `clickhouse-client`, on your install:
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+npm run logs --services=clickhouse
+```
+@tab Kubernetes
+```bash
+kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
+```
+
+Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+:::
 
 برای آزاد کردن آن فضا:
 

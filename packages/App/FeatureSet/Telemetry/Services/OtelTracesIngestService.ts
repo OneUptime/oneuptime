@@ -38,6 +38,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
+import { QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS } from "Common/Server/Infrastructure/QueueUnavailable";
 import Dictionary from "Common/Types/Dictionary";
 import ObjectID from "Common/Types/ObjectID";
 import { RumTelemetrySignal } from "Common/Types/Rum/RumTelemetrySignal";
@@ -387,7 +388,8 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
           res,
           503,
           { message: "Telemetry queue unavailable. Please retry." },
-          {},
+          // When to send it again (QueueUnavailable, #12923).
+          { "Retry-After": String(QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS) },
         );
       }
 
