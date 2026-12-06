@@ -1,5 +1,6 @@
 import ProbeSelfChecksUtil, {
   ProbeBrowserSelfCheck,
+  ProbeClockSelfCheck,
   ProbeIcmpSelfCheck,
   ProbeReplicaSelfChecks,
   ProbeSelfCheckState,
@@ -88,6 +89,7 @@ describe("ProbeSelfChecksUtil.fromReplicaDiagnostics", () => {
         playwrightReady: true,
         playwrightError: null,
         devShmFreeBytes: 512 * MIB,
+        clockSkewMs: null,
       },
     ]);
 
@@ -97,9 +99,27 @@ describe("ProbeSelfChecksUtil.fromReplicaDiagnostics", () => {
     expect(json).not.toContain("10.0.1");
   });
 
+  test("hands on how far each replica's clock was off, and no time it was received (#12967)", () => {
+    const checks: ProbeSelfChecks = selfChecks([
+      {
+        receivedAt: "2026-12-04T12:00:00.000Z",
+        clockSkewMs: 2 * 60 * 1000,
+      },
+    ]);
+
+    expect(checks.replicas[0]!.clockSkewMs).toBe(2 * 60 * 1000);
+    expect(JSON.stringify(ProbeSelfChecksUtil.toJSON(checks))).not.toContain(
+      "2026-12-04",
+    );
+  });
+
   test("reads back what it hands on, and nothing that is not its shape", () => {
     const checks: ProbeSelfChecks = selfChecks([
-      { playwrightReady: false, playwrightError: "Chromium is missing" },
+      {
+        playwrightReady: false,
+        playwrightError: "Chromium is missing",
+        clockSkewMs: -45 * 1000,
+      },
     ]);
 
     expect(
@@ -210,6 +230,47 @@ describe("ProbeSelfChecksUtil.getBrowser", () => {
     ]).replicas[0]!;
 
     expect(ProbeSelfChecksUtil.isBrowserFailing(replica)).toBe(true);
+  });
+});
+
+describe("ProbeSelfChecksUtil.getClock (#12967)", () => {
+  test("clocks within 30 seconds of OneUptime's pass", () => {
+    const clock: ProbeClockSelfCheck = ProbeSelfChecksUtil.getClock(
+      selfChecks([{ clockSkewMs: 800 }, { clockSkewMs: -20 * 1000 }]),
+    );
+
+    expect(clock.state).toBe(ProbeSelfCheckState.Passing);
+    expect(clock.verdict).toBeNull();
+  });
+
+  test("a clock 2 minutes behind fails, saying how far and which way", () => {
+    const clock: ProbeClockSelfCheck = ProbeSelfChecksUtil.getClock(
+      selfChecks([{ clockSkewMs: 0 }, { clockSkewMs: 2 * 60 * 1000 }]),
+    );
+
+    expect(clock).toEqual({
+      state: ProbeSelfCheckState.Failing,
+      verdict: { skewMs: 2 * 60 * 1000, isProbeAhead: false, isFix: false },
+      failingReplicaCount: 1,
+      replicaCount: 2,
+    });
+  });
+
+  test("a clock ahead fails as one behind does", () => {
+    expect(
+      ProbeSelfChecksUtil.getClock(
+        selfChecks([{ clockSkewMs: -10 * 60 * 1000 }]),
+      ).verdict,
+    ).toEqual({ skewMs: 10 * 60 * 1000, isProbeAhead: true, isFix: true });
+  });
+
+  test("replicas whose clocks were not compared yet are not reported", () => {
+    expect(ProbeSelfChecksUtil.getClock(selfChecks([{}])).state).toBe(
+      ProbeSelfCheckState.NotReported,
+    );
+    expect(ProbeSelfChecksUtil.getClock({ replicas: [] }).state).toBe(
+      ProbeSelfCheckState.NotReported,
+    );
   });
 });
 

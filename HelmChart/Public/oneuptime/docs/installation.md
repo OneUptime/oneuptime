@@ -20,11 +20,22 @@ Autoscaling is off by default, so this does not apply to a stock install.
 ## 1. Create a `values.yaml`
 
 Create a `values.yaml` file and set `host` to the domain name or IP address
-people will use to open OneUptime, without `http://`:
+people will use to open OneUptime, without `http://`, and `scale` to the size
+to run:
 
 ```yaml
 host: oneuptime.example.com
+# One team: small.
+# Production: medium.
+scale: small
 ```
+
+`small` runs one pod of each service, for one team or a trial; `medium` runs
+two of each, with autoscaling, for production; `auto` has the chart choose
+between the two from your cluster's nodes. [Sizing](sizing.md) says what each
+runs and how much telemetry it keeps. Without `scale`, each service runs one
+pod with little CPU and memory, and the install notes say what that leaves
+out.
 
 OneUptime serves its own pages only at `host`: any other address is taken for
 a status page's custom domain, and shows a page that says which `host` to set.

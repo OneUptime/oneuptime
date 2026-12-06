@@ -1218,7 +1218,18 @@ services:
       interval: 15s
       timeout: 10s
       retries: 10
-      start_period: 120s
+      # As long as an upgrade's database migrations may take (#12924): they
+      # run as the app starts, before it is ready, and one may wait up to 10
+      # minutes for a lock (DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS). Marked
+      # unhealthy first, the app stopped `npm run update` half way, with
+      # ingress, probe-1 and global-runner, which start once it is healthy,
+      # already removed. The first check that passes ends the start period,
+      # so the app still turns healthy within 15 s of being ready; an app
+      # never ready is marked unhealthy after the 10 retries that follow it.
+      # Meanwhile /status/ready names the migration and how long it has run.
+      # No start_interval: it needs Docker Engine 25, and OneUptime runs on
+      # 20.10 and later. compose.quickstart.yml's app has the same window.
+      start_period: 20m
     logging:
       driver: "json-file"
       options:

@@ -247,6 +247,20 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.Code}
         />
+        {/*
+         * A project that watches this OneUptime, turned on in one click
+         * (#12833).
+         */}
+        <SideMenuItem
+          link={{
+            title: t("sideMenu.settingsSelfMonitoring"),
+            isTitleTranslated: true,
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_SELF_MONITORING] as Route,
+            ),
+          }}
+          icon={IconProp.Heartbeat}
+        />
         {EnterpriseServerSettingsItems ? (
           <EnterpriseServerSettingsItems />
         ) : (

@@ -50,6 +50,7 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import {
   ClickhouseInsertRefusalCode,
   ClickhouseReplicasState,
@@ -1697,7 +1698,7 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-backups");
-    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
       "Failing: the last backup failed on 2026-11-10 09:30 UTC for lack of disk space.",
     );
@@ -1720,7 +1721,7 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-backups");
-    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
       "Failing: the last backup, on 2026-11-10 09:30 UTC, was not copied off the server.",
     );
@@ -1750,6 +1751,48 @@ describe("the server setup checklist, in its own words", () => {
         }),
       ).toEqual([]);
     }
+  });
+
+  // #12788: backups set up that failed or stopped are something to fix; never set up, a warning.
+  test("backups that failed or stopped are something to fix", () => {
+    const dayMs: number = 24 * 60 * 60 * 1000;
+    const levelOf: (overrides: Partial<ServerSetupFacts>) => string = (
+      overrides: Partial<ServerSetupFacts>,
+    ): string => {
+      return only(healthyFacts({ serverSetup: checklist(overrides) })).level;
+    };
+
+    expect(
+      levelOf({
+        lastBackup: null,
+        lastScriptBackup: {
+          at: new Date(Date.now() - dayMs).toISOString(),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(
+      levelOf({
+        lastBackup: null,
+        lastScriptBackup: {
+          at: new Date(Date.now() - 8 * dayMs).toISOString(),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(
+      levelOf({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "disk full",
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(levelOf({ lastBackup: null })).toBe(InstallationHealthLevel.Warn);
   });
 
   test("a failing channel that says no why, or not whom it was sent through, says since when alone", () => {
@@ -3685,7 +3728,8 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         `${InstallationHealthFindingId.ProbeInvertedBatching}-p-1`,
         `${InstallationHealthFindingId.ProbeIcmpUnavailable}-p-1`,
         `${InstallationHealthFindingId.ProbePlaywrightUnavailable}-p-1`,
-        `${InstallationHealthFindingId.ProbeReplicaDegraded}-p-1`,
+        // One for each kind of trouble, named for it (#12791).
+        `${InstallationHealthFindingId.ProbeReplicaDegraded}-dropped-results-p-1`,
       ]);
 
       for (const finding of findings) {
@@ -3698,12 +3742,16 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[0]!.sentence).toContain("5");
       expect(findings[1]!.fixSentence).toContain("CAP_NET_RAW");
       expect(findings[2]!.fixSentence).toContain("/dev/shm");
-      expect(findings[3]!.sentence).toContain("degraded replicas");
+      // The copy it was on, how many results it lost, and where to read why.
+      expect(findings[3]!.sentence).toBe(
+        "Probe US-East dropped 14 check results it could not hand to OneUptime, on probe-pod-1: their monitors missed those checks.",
+      );
+      expect(findings[3]!.fixSentence).toContain("the probe's log says which");
     });
   });
 
   describe("Runtime config, TLS, License, Sending & Proxy traps", () => {
-    test("shared visitor addresses warn and point to Host settings", () => {
+    test("shared visitor addresses warn, and link their guide rather than a page that is not about them", () => {
       const finding: InstallationHealthFinding = only(
         healthyFacts({
           sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
@@ -3715,7 +3763,11 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(finding.level).toBe(InstallationHealthLevel.Warn);
       expect(finding.sentence).toContain("10.0.0.1");
       expect(finding.fixSentence).toContain("TRUSTED_PROXY_HOPS");
-      expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.host);
+      // /admin/settings/host draws Settings > Authentication (#12791).
+      expect(finding.adminPath).toBe(null);
+      expect(finding.guidePath).toBe(
+        ONEUPTIME_HEALTH_GUIDES.sharedVisitorAddress,
+      );
     });
 
     test("insecure TLS bypass, shipped encryption secret (non-dev only), and invalid env vars", () => {
@@ -4516,7 +4568,12 @@ describe("the runtime checks, in every process (#12772)", () => {
         INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.InsecureTlsBypass]
           .title,
       words: INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS.tlsBypass,
-      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+      /*
+       * /admin/settings/host draws Settings > Authentication, which says
+       * nothing of it: it links no page, and its guide says how (#12791).
+       */
+      adminPath: null,
+      guidePath: ONEUPTIME_HEALTH_GUIDES.tlsCertificateVerification,
     });
     expect(finding.sentence).toBe(
       "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections of these processes: worker (oneuptime-worker-1).",

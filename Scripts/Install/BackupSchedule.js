@@ -99,10 +99,8 @@ const WRITTEN_FOR =
 const BLOCK_BEGIN =
   /^# BEGIN OneUptime backup of (.+) \(npm start writes this from BACKUP_SCHEDULE and BACKUP_AT in config\.env\)$/;
 
-// A finding, as Doctor.js prints them: { level: "fix" | "warn" | "note" | "ok", message, fix, details }.
-const finding = (level, message, fix) => {
-  return { level: level, message: message, fix: fix || null, details: [] };
-};
+// A finding, as Doctor.js prints them, with its id (DoctorFinding.js, #12821).
+const { finding } = require("./DoctorFinding");
 
 // A line npm start and --fix print for what they changed.
 const changed = (text) => {
@@ -1004,7 +1002,14 @@ const scheduleBackupsUnchecked = (given) => {
   const wanted = scheduleSettingsOf(given.settings);
 
   for (const problem of wanted.problems) {
-    findings.push(finding("warn", problem.message, problem.fix));
+    findings.push(
+      finding(
+        "backup-schedule-setting-invalid",
+        "warn",
+        problem.message,
+        problem.fix,
+      ),
+    );
   }
 
   if (wanted.mode === null) {
@@ -1014,6 +1019,7 @@ const scheduleBackupsUnchecked = (given) => {
   if (effects.platform !== "linux") {
     findings.push(
       finding(
+        "backup-schedule-not-linux",
         "note",
         "npm start schedules backups on Linux only: on this server, run npm run backup every day yourself.",
       ),
@@ -1045,6 +1051,7 @@ const scheduleBackupsUnchecked = (given) => {
         "Backups: npm run backup is no longer scheduled: BACKUP_SCHEDULE=off in config.env.",
       kept: "npm run backup is scheduled ({where}), although BACKUP_SCHEDULE=off in config.env.",
       finding: finding(
+        "backup-schedule-off",
         "note",
         "npm run backup is not scheduled: BACKUP_SCHEDULE=off in config.env. Back this server up some other way.",
       ),
@@ -1055,6 +1062,7 @@ const scheduleBackupsUnchecked = (given) => {
         "Backups: the Enterprise Edition's scheduled backups are on, so npm run backup is no longer scheduled as well.",
       kept: "npm run backup is scheduled ({where}), and the Enterprise Edition's scheduled backups are on too, so the server is backed up twice.",
       finding: finding(
+        "backup-schedule-enterprise",
         "ok",
         "The Enterprise Edition's scheduled backups are on, so npm run backup is not scheduled as well.",
       ),
@@ -1064,6 +1072,7 @@ const scheduleBackupsUnchecked = (given) => {
       removed: `Backups: a cron job of your own runs npm run backup (in ${own.where}), so npm start's schedule of it was removed.`,
       kept: `npm run backup is scheduled ({where}), and a cron job of your own runs it too (in ${own.where}), so the server is backed up twice.`,
       finding: finding(
+        "backup-schedule-own-cron",
         "ok",
         `A cron job of your own backs this server up (in ${own.where}), so npm start schedules none.`,
       ),
@@ -1086,6 +1095,7 @@ const scheduleBackupsUnchecked = (given) => {
       isLeft = true;
       findings.push(
         finding(
+          "backup-schedule-left-over",
           "warn",
           none.kept.replace("{where}", place.label),
           canWrite(place, effects)
@@ -1129,6 +1139,7 @@ const scheduleBackupsUnchecked = (given) => {
   if (!SCHEDULABLE_FOLDER.test(folder)) {
     findings.push(
       finding(
+        "backup-schedule-folder-unsupported",
         "warn",
         `npm run backup cannot be scheduled for ${folder}: a schedule cannot hold some of the characters in its path.`,
         "Move OneUptime to a folder whose path has only letters, digits, spaces and . _ - /, or run npm run backup every day yourself.",
@@ -1169,6 +1180,7 @@ const scheduleBackupsUnchecked = (given) => {
     if (!place) {
       findings.push(
         finding(
+          "backup-not-scheduled",
           "warn",
           ownCrontab && ownCrontab.error
             ? `Nothing runs npm run backup on this server, and npm start could not schedule it: crontab -l said ${ownCrontab.error}.`
@@ -1182,6 +1194,7 @@ const scheduleBackupsUnchecked = (given) => {
     if (!apply) {
       findings.push(
         finding(
+          "backup-not-scheduled",
           "warn",
           "Nothing runs npm run backup on this server, so it is not backed up.",
           `Run npm run doctor -- --fix (or npm start) to run it ${runsAt}. Set BACKUP_SCHEDULE=off in config.env if you back it up another way.`,
@@ -1195,6 +1208,7 @@ const scheduleBackupsUnchecked = (given) => {
     if (problem) {
       findings.push(
         finding(
+          "backup-schedule-failed",
           "warn",
           `npm run backup could not be scheduled (${place.label}): ${problem}.`,
           "Run npm run doctor -- --fix to try again, or run npm run backup every day yourself.",
@@ -1223,6 +1237,7 @@ const scheduleBackupsUnchecked = (given) => {
       if (problem) {
         findings.push(
           finding(
+            "backup-schedule-failed",
             "warn",
             `The schedule of npm run backup (${place.label}) could not be brought up to date: ${problem}.`,
             "Run npm run doctor -- --fix to try again.",
@@ -1239,6 +1254,7 @@ const scheduleBackupsUnchecked = (given) => {
     } else if (outOfDateWhy(place, folder, wanted, effects)) {
       findings.push(
         finding(
+          "backup-schedule-out-of-date",
           "warn",
           `The schedule of npm run backup (${place.label}) is out of date: ${why}.`,
           canWrite(place, effects)
@@ -1261,6 +1277,7 @@ const scheduleBackupsUnchecked = (given) => {
     } else {
       findings.push(
         finding(
+          "backup-schedule-twice",
           "warn",
           `npm run backup is scheduled twice: in ${place.label} and in ${extra.label}.`,
           canWrite(extra, effects)
@@ -1296,10 +1313,21 @@ const scheduleBackupsUnchecked = (given) => {
   const notRunning = runningProblem(place, effects);
 
   if (notRunning) {
-    findings.push(finding("warn", notRunning.message, notRunning.fix));
+    findings.push(
+      finding(
+        "backup-schedule-not-running",
+        "warn",
+        notRunning.message,
+        notRunning.fix,
+      ),
+    );
   } else {
     findings.push(
-      finding("ok", `npm run backup runs ${runsAt} (${place.label}).`),
+      finding(
+        "backup-scheduled",
+        "ok",
+        `npm run backup runs ${runsAt} (${place.label}).`,
+      ),
     );
   }
 
@@ -1315,6 +1343,7 @@ const scheduleBackups = (given) => {
       lines: [],
       findings: [
         finding(
+          "backup-schedule-unchecked",
           "warn",
           `The schedule of npm run backup could not be checked (${(error && error.message) || error}).`,
           "Run npm run doctor -- --fix to try again.",

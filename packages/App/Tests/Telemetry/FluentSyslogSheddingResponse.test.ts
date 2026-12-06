@@ -163,7 +163,8 @@ describe("FluentLogsIngestService and SyslogIngestService preserve 429 + Retry-A
       res,
       503,
       { message: "Telemetry queue unavailable. Please retry." },
-      {},
+      // When to send it again (QueueUnavailable, #12923).
+      { "Retry-After": "5" },
     );
   });
 
@@ -245,7 +246,8 @@ describe("FluentLogsIngestService and SyslogIngestService preserve 429 + Retry-A
       res,
       503,
       { message: "Telemetry queue unavailable. Please retry." },
-      {},
+      // When to send it again (QueueUnavailable, #12923).
+      { "Retry-After": "5" },
     );
   });
 });

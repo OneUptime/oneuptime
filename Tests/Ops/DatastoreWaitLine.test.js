@@ -44,14 +44,8 @@ const UNKNOWN_WITH_DOTS =
 const MIGRATION_STARTED =
   "Applying schema migration AddFooIndex1809230000000 (3 of 12).";
 
-const finding = (level, message, fix, details) => {
-  return {
-    level: level,
-    message: message,
-    fix: fix || null,
-    details: details || [],
-  };
-};
+// The doctor's own, which gives each finding its id (#12821).
+const { finding } = require("../../Scripts/Install/DoctorFinding");
 
 describe("the doctor reads the line", () => {
   test("which datastore, where, why, what to check, and when it tries again", () => {
@@ -113,6 +107,7 @@ describe("the doctor reads the line", () => {
       datastoreWaitFindingOf("app", [WRONG_PASSWORD], "fix", finding),
     ).toEqual(
       finding(
+        { id: "service-waiting-for-datastore", component: "app" },
         "fix",
         "The app service is waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Its last lines:",
         "Check VALKEY_PASSWORD in config.env. Then run npm start. Valkey's own log: npm run logs --services=valkey.",

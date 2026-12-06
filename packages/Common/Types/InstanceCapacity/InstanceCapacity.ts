@@ -720,7 +720,7 @@ export const INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS: Readonly<
 > = {
   [ServerInstallKind.DockerCompose]: {
     template: translationKey(
-      "Give ClickHouse more disk: grow the disk of the server Docker Compose runs on, which holds the {{volume}} volume. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+      "Give ClickHouse more disk: grow the disk of the server Docker Compose runs on, which holds the {{volume}} volume. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
     ),
     slots: {
       volume: "clickhouse",
@@ -728,7 +728,7 @@ export const INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS: Readonly<
   },
   [ServerInstallKind.Kubernetes]: {
     template: translationKey(
-      "Give ClickHouse more disk: raise {{size}} in the Helm values ({{altinitySize}} with the Altinity operator) and run {{upgrade}}. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+      "Give ClickHouse more disk: raise {{size}} in the Helm values ({{altinitySize}} with the Altinity operator) and run {{upgrade}}. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
     ),
     slots: {
       size: "clickhouse.persistence.size",
@@ -1049,7 +1049,7 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
   },
   [InstanceCapacitySetting.ClickhouseDisk]: {
     template: translationKey(
-      "Give ClickHouse more disk: on Kubernetes, raise {{size}} in the Helm values and run {{upgrade}}; on Docker Compose, grow the server's disk. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+      "Give ClickHouse more disk: on Kubernetes, raise {{size}} in the Helm values and run {{upgrade}}; on Docker Compose, grow the server's disk. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
     ),
     slots: {
       size: "clickhouse.persistence.size",

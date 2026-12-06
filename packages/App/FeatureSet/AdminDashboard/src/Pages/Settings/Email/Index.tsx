@@ -732,9 +732,9 @@ const Settings: FunctionComponent = (): ReactElement => {
       />
 
       {/*
-       * Where master admins are told when the server's email or its global
-       * probes stop working, and work again (#6879): beside the Admin
-       * Notification Email, which is told about the probes.
+       * Where master admins are told when something on the server stops
+       * working, and works again (#6879, #12804): beside the Admin
+       * Notification Email, which is told about everything but email.
        */}
       <ServerAlertsCard />
 

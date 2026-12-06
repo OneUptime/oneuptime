@@ -86,7 +86,7 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX: Readonly<{
   error: string;
 }> = {
   dataMigrationsLeft: translationKey(
-    "Data migrations of {{version}} are left to run, and one of them may change it: wait for them, and see the Migrations page, which lists everything the sync found.",
+    "Data migrations of {{version}} are left to run, and one of them may change it: wait for them, and see the Migrations page, which lists everything the sync found under Database migrations.",
   ),
   error: translationKey(
     "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: on Kubernetes, run helm upgrade, whose migrate Job syncs the schema; on Docker Compose, restart OneUptime.",

@@ -278,6 +278,8 @@ const CARD_WORDS: Array<string> = [
   "Failed Jobs",
   "No failed jobs",
   "Last error: {{error}}",
+  // Each row's Retry and Discard (#12933, HealthFailedJobActions).
+  "Actions",
 ];
 
 describe("in every language the Admin Dashboard speaks", () => {

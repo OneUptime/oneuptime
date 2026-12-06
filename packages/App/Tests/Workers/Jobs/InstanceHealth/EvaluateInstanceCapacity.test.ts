@@ -621,7 +621,8 @@ describe("a capacity check as the state machine takes it", () => {
       "Near the limit from 80%, healthy again below 75%. Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS. Near the limit too once it is forecast to fill within 14\u00A0days; within 3\u00A0days, master admins are emailed again.",
     );
     expect(near!.remediation).toBe(
-      "Give ClickHouse more disk: raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+      // Where on the ClickHouse page pruning is (FixPagesShowWhatTheyName, #12791).
+      "Give ClickHouse more disk: raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
     );
     expect(near!.observedPercent).toBe(81);
     expect(near!.thresholdPercent).toBe(80);
@@ -975,6 +976,83 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
         InstanceHealthLogStatus.Resolved,
       ],
     ]);
+
+    // And the master admins it told are told it is over (#12788).
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+
+    const over: {
+      templateType: EmailTemplateType;
+      subject: string;
+      vars: Record<string, string>;
+    } = mailSpy.mock.calls[0][0];
+
+    expect(over.templateType).toBe(EmailTemplateType.SimpleMessage);
+    expect(over.subject).toContain("Healthy again: Valkey memory");
+    expect(over.vars["message"]).toContain("Valkey memory: healthy again.");
+  });
+
+  // #12788: the email that says it is over says how long it lasted, and where to look.
+  test("a limit healthy again is emailed with how long it was near", async () => {
+    jest
+      .spyOn(InstanceHealthLogService, "findOneBy")
+      .mockImplementation((async (
+        findBy: FindOneBy<InstanceHealthLog>,
+      ): Promise<InstanceHealthLog | null> => {
+        const eventType: InstanceHealthLogEventType = (
+          findBy.query as { eventType: InstanceHealthLogEventType }
+        ).eventType;
+
+        if (
+          eventType !== InstanceHealthLogEventType.ValkeyCapacityNotification
+        ) {
+          return null;
+        }
+
+        const open: InstanceHealthLog = makeLog(
+          eventType,
+          InstanceHealthLogStatus.NotificationActive,
+        );
+        open.metadata = {
+          incidentStartedAt: new Date(
+            now.getTime() - 185 * MINUTE,
+          ).toISOString(),
+        };
+        return open;
+      }) as never);
+    readFactsMock.mockResolvedValue(valkeyUsing(40, 100));
+
+    await evaluateInstanceCapacity();
+
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+    expect(mailSpy.mock.calls[0][0].vars["message"]).toContain(
+      "It lasted 3 hours.",
+    );
+    // What the Resolved row says: the master admins were told it is over.
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(
+      updateSpy.mock.calls[0][0].data.metadata["resolvedEmailDelivered"],
+    ).toBe(true);
+  });
+
+  // #12788: one condition, one email - not again where the Enterprise Edition's told it.
+  test("a limit near that the Enterprise Edition's own email told is noted, not emailed again", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(2.9 * GB, 4 * GB));
+    useLatestLogs({
+      [InstanceHealthLogEventType.RedisMemoryNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ValkeyCapacityNotification,
+        InstanceHealthLogStatus.NotificationActive,
+      ],
+    ]);
+    expect(createSpy.mock.calls[0][0].data.metadata["toldElsewhere"]).toBe(
+      true,
+    );
     expect(mailSpy).not.toHaveBeenCalled();
   });
 

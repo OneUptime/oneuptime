@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Checks CLI credentials, server reachability, CLI and server version alignment, authentication, and `/api/admin/health/doctor` when using an admin key.
+Checks CLI credentials, server reachability, CLI and server version alignment, authentication, and, with a master API key, what the server's own checks found: the findings OneUptime Health lists in the Admin Dashboard, from `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+The `server-health` check fails when the server lists a finding to fix, such as PostgreSQL not answering, and the command then exits with code 1. It warns when a finding is only worth a look, or when one of the server's checks could not run, and it passes only when the server found nothing wrong. Each finding is printed under the check with its fix. With any other API key the check is skipped.
+
+With `--json`, the `server-health` check has a `findings` list, each with the server's stable `id` (such as `postgres` or `setup-email`), `level` (`fix` or `warn`), `title`, `sentence`, `fix` and `link` (the Admin Dashboard page or guide where it is fixed), and an `unchecked` list of the checks that could not run, each with `check`, `title` and `sentence`.
 
 ### `oneuptime logs`
 
