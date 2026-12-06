@@ -452,7 +452,7 @@ export const BackupsCopy: {
     "Restore it with this installation's ENCRYPTION_SECRET",
   ),
   restoreAcknowledgeEncryptionSecretText: translationKey(
-    "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
+    "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty and OneUptime may not start.",
   ),
   restoreWhileRunningTitle: translationKey("While it restores"),
   restoreWhileRunningText: translationKey(

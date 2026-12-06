@@ -47,6 +47,15 @@ describe("the install env.js says the server is", () => {
     ).toBe("docker-compose");
   });
 
+  // Where to look then names the quickstart's own doctor (#12818).
+  test("the standalone quickstart, by the mark compose.quickstart.yml sets on its app", async () => {
+    expect(
+      (await variablesWith({ INSTALLED_WITH: "docker-compose-quickstart" }))[
+        "SERVER_INSTALL_KIND"
+      ],
+    ).toBe("docker-compose-quickstart");
+  });
+
   test("Kubernetes, by what Kubernetes and the Helm chart hand every pod", async () => {
     expect(
       (

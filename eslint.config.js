@@ -73,7 +73,7 @@ export default tseslint.config(
       "packages/App/FeatureSet/Telemetry/Utils/Dsym/DsymUploadWorker.cjs", // The thread a dSYM upload is read in: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
       "packages/App/Tests/Telemetry/Dsym/Fixtures/*.cjs", // Threads the dSYM upload thread's tests start in its place (one that cannot load, one that does what its upload is named): plain CommonJS, outside the TypeScript project.
       "packages/Common/Server/Utils/OpenAPISpecWorker.cjs", // The worker thread the App builds its OpenAPI spec in: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
-      "packages/Common/Tests/Server/Utils/Fixtures/*.cjs", // Worker threads the OpenAPI spec thread's tests start in its place: plain CommonJS, outside the TypeScript project.
+      "packages/App/Tests/Utils/Fixtures/*.cjs", // Worker threads the OpenAPI spec thread's tests start in its place: plain CommonJS, outside the TypeScript project.
       "Tests/Ops/openstack-e2e/whole-path-pages.cjs", // What the whole path's real pages look like, which whole-path.py runs with plain Node in Playwright's image: plain CommonJS, outside the TypeScript project.
       "**/tmp/",
       "**/temp/",

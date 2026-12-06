@@ -47,6 +47,38 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.QueueList}
         />
+        {/*
+         * The log lines of this instance and its datastores, on every
+         * edition (#12830): the one entry with the logs icon, where an
+         * admin asking why something fails looks first.
+         */}
+        <SideMenuItem
+          link={{
+            title: "Diagnostic Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_LOGS] as Route,
+            ),
+          }}
+          icon={IconProp.Logs}
+        />
+        <SideMenuItem
+          link={{
+            title: "Processes",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_PROCESSES] as Route,
+            ),
+          }}
+          icon={IconProp.CPUChip}
+        />
+        <SideMenuItem
+          link={{
+            title: "Versions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_VERSIONS] as Route,
+            ),
+          }}
+          icon={IconProp.Layers}
+        />
         <SideMenuItem
           link={{
             title: "Scheduled Jobs",
@@ -56,6 +88,10 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.Clock}
         />
+        {/*
+         * What OneUptime Health notified and pruned: a record of events,
+         * not log lines, so not the logs icon (#12830).
+         */}
         <SideMenuItem
           link={{
             title: "Health log",
@@ -63,7 +99,7 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.HEALTH_INSTANCE_LOGS] as Route,
             ),
           }}
-          icon={IconProp.Logs}
+          icon={IconProp.ClipboardDocumentList}
         />
         {/*
          * Five kinds of finding on What needs attention send the admin here,
@@ -127,15 +163,6 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
        * their own pages.
        */}
       <SideMenuSection title="Diagnostics" defaultCollapsed={true}>
-        <SideMenuItem
-          link={{
-            title: "Diagnostic Logs",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.HEALTH_LOGS] as Route,
-            ),
-          }}
-          icon={IconProp.List}
-        />
         <SideMenuItem
           link={{
             title: "Telemetry",

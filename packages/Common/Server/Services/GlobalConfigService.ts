@@ -380,6 +380,23 @@ export const HELP_AND_SUPPORT_WRITTEN_HERE_MESSAGE: string =
   "Where this server sends people for help is changed on Admin Dashboard > Settings > Help and Support, which checks every link and address, and cannot be written here.";
 
 /*
+ * Whether this OneUptime sends its own telemetry to a project of its own
+ * (Types/SelfMonitoring/SelfMonitoring, #12833), written only through Admin
+ * Dashboard > Settings > Monitor This OneUptime's own route
+ * (SelfMonitoringSetup), which makes the project, its ingestion key,
+ * dashboard and monitors, and records who turned it on or off. Through the
+ * CRUD API a master admin could have every OneUptime service send to
+ * another project's key, or say someone else turned it on.
+ */
+export const ROOT_ONLY_SELF_MONITORING_COLUMNS: ReadonlyArray<keyof Model> = [
+  "selfMonitoring",
+];
+
+// What a write of the self-monitoring settings through the API is told.
+export const SELF_MONITORING_WRITTEN_HERE_MESSAGE: string =
+  "Whether this OneUptime monitors itself is changed on Admin Dashboard > Settings > Monitor This OneUptime, which sets up its project, and cannot be written here.";
+
+/*
  * The server's master API key (#7901): the SHA-256 of the key, never the
  * key itself (Utils/MasterApiKey), and which key it is (#8903): when it was
  * made, by whom, and its hint, its last four characters. They are made only
@@ -1881,6 +1898,35 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses a write of the self-monitoring settings by anyone but OneUptime
+   * itself (ROOT_ONLY_SELF_MONITORING_COLUMNS). An explicit null counts as a
+   * write: it turns self-monitoring off, and forgets the project it made.
+   */
+  public assertSelfMonitoringWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_SELF_MONITORING_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(SELF_MONITORING_WRITTEN_HERE_MESSAGE);
+  }
+
+  /*
    * Refuses a write of the master API key by anyone but OneUptime itself
    * (ROOT_ONLY_MASTER_API_KEY_COLUMNS). An explicit null counts as a write:
    * clearing the key takes it away as surely as replacing it.
@@ -2070,6 +2116,22 @@ export class Service extends DatabaseService<Model> {
     const data: PartialEntity<Model> = {};
 
     (data as Record<string, unknown>)["helpAndSupport"] = settings;
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: ObjectID.getZeroObjectID(),
+      data: data,
+    });
+  }
+
+  /*
+   * Writes whether this OneUptime monitors itself, as Monitor This
+   * OneUptime set it up (SelfMonitoringSetup): one statement, no hooks. The
+   * App's services read it within a minute (SelfMonitoringWatcher).
+   */
+  public async writeSelfMonitoring(settings: JSONObject): Promise<void> {
+    const data: PartialEntity<Model> = {};
+
+    (data as Record<string, unknown>)["selfMonitoring"] = settings;
 
     await this.updateColumnsByIdWithoutHooks({
       id: ObjectID.getZeroObjectID(),
@@ -2579,6 +2641,7 @@ export class Service extends DatabaseService<Model> {
     );
     this.assertServerProductsWrittenByRootOnly(createBy.data, createBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertSelfMonitoringWrittenByRootOnly(createBy.data, createBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(createBy.data, createBy.props);
     this.assertTwilioAccountNotSetByEnvironment(createBy.data, createBy.props);
     this.assertTwilioCallVoiceNotSetByEnvironment(
@@ -2646,6 +2709,7 @@ export class Service extends DatabaseService<Model> {
     );
     this.assertServerProductsWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertSelfMonitoringWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertTwilioAccountNotSetByEnvironment(updateBy.data, updateBy.props);
     this.assertTwilioCallVoiceNotSetByEnvironment(

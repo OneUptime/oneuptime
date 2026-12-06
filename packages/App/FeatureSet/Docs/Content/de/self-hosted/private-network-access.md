@@ -136,7 +136,7 @@ outboundConnections:
 
 Diese Einstellung gilt nicht für einen Globalen LLM-Anbieter, den ein Administrator statt eines Projekts konfiguriert (mit den Variablen `GLOBAL_LLM_PROVIDER_*`, dem Wert `vllm.globalProvider` des Helm-Charts oder im Admin-Dashboard unter **Einstellungen** > **Globale LLM-Anbieter**): Ein solcher Anbieter kann weiterhin private Adressen erreichen, wobei Loopback und Link-Local auch für ihn verweigert bleiben.
 
-Nur der genaue Wert `true` schaltet sie ein. Auf einer Instanz mit `BILLING_ENABLED=true` ist sie immer an, egal was Sie setzen. Sie ändert nicht, welche Ziele die Webhook-Einstellungen oben oder die Sondeneinstellung unten erlauben; jedes Tor wird für sich konfiguriert. Sie ändert aber, wie Ablehnungen formuliert sind, auch für Webhooks und Workflow-Anfragen: Ist sie an, wird ein abgelehnter Hostname gemeldet, ohne zu sagen, wozu er aufgelöst wurde (siehe [Prüfen, ob es funktioniert](#prüfen-ob-es-funktioniert)).
+`true` schaltet sie ein, in beliebiger Groß- und Kleinschreibung; jeder andere Wert lässt sie aus, und OneUptime protokolliert eine Warnung, die ihn nennt. Auf einer Instanz mit `BILLING_ENABLED=true` ist sie immer an, egal was Sie setzen. Sie ändert nicht, welche Ziele die Webhook-Einstellungen oben oder die Sondeneinstellung unten erlauben; jedes Tor wird für sich konfiguriert. Sie ändert aber, wie Ablehnungen formuliert sind, auch für Webhooks und Workflow-Anfragen: Ist sie an, wird ein abgelehnter Hostname gemeldet, ohne zu sagen, wozu er aufgelöst wurde (siehe [Prüfen, ob es funktioniert](#prüfen-ob-es-funktioniert)).
 
 Unter Docker Compose enthält `config.env` eine Zeile `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (fügen Sie sie hinzu, wenn Ihre `config.env` älter ist). Ändern Sie diese Zeile auf `true`, statt eine zweite hinzuzufügen, und führen Sie dann `npm run start` aus, damit die Container mit dem neuen Wert neu erstellt werden; `docker compose restart` liest `config.env` nicht neu ein. Unter Kubernetes setzen Sie den Wert in Ihrer Values-Datei und aktualisieren das Release; das Chart gibt ihn an die App- und Worker-Pods weiter.
 
@@ -179,6 +179,8 @@ Das Einschalten öffnet Loopback, Link-Local und den Cloud-Metadaten-Endpunkt **
 
 > [!WARNING]
 > Lassen Sie es auf Sonden aus, die Sie im Auftrag anderer Personen betreiben.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#über-einen-proxy-verbinden).
 
 ## Prüfen, ob es funktioniert
 

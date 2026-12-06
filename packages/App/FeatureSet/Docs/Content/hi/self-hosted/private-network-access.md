@@ -136,7 +136,7 @@ outboundConnections:
 
 यह सेटिंग किसी वैश्विक LLM प्रदाता पर लागू नहीं होती, जिसे कोई प्रोजेक्ट नहीं बल्कि एडमिनिस्ट्रेटर कॉन्फ़िगर करता है (`GLOBAL_LLM_PROVIDER_*` वेरिएबल से, Helm चार्ट की `vllm.globalProvider` से, या एडमिन डैशबोर्ड में **सेटिंग्स** > **वैश्विक LLM प्रदाता** के तहत): ऐसा प्रदाता अब भी निजी पतों तक पहुँच सकता है, हालाँकि लूपबैक और लिंक-लोकल उसके लिए भी अस्वीकृत रहते हैं।
 
-इसे केवल सटीक वैल्यू `true` चालू करती है। `BILLING_ENABLED=true` वाले इंस्टेंस पर यह हमेशा चालू रहती है, आप चाहे जो सेट करें। यह इस बात को नहीं बदलती कि ऊपर की वेबहुक सेटिंग्स या नीचे की प्रोब सेटिंग किन लक्ष्यों की अनुमति देती हैं; हर गेट अलग से कॉन्फ़िगर होता है। लेकिन यह अस्वीकृतियों की भाषा बदल देती है, वेबहुक और वर्कफ़्लो अनुरोधों के लिए भी: इसके चालू रहने पर, अस्वीकृत होस्टनेम की रिपोर्ट यह बताए बिना की जाती है कि वह किस पते पर रिज़ॉल्व हुआ ([जाँचें कि यह काम करता है](#जाँचें-कि-यह-काम-करता-है) देखें)।
+इसे `true` चालू करती है, चाहे बड़े या छोटे अक्षरों में लिखी हो; कोई और वैल्यू इसे बंद रखती है, और OneUptime उस वैल्यू का नाम लेते हुए एक चेतावनी लॉग करता है। `BILLING_ENABLED=true` वाले इंस्टेंस पर यह हमेशा चालू रहती है, आप चाहे जो सेट करें। यह इस बात को नहीं बदलती कि ऊपर की वेबहुक सेटिंग्स या नीचे की प्रोब सेटिंग किन लक्ष्यों की अनुमति देती हैं; हर गेट अलग से कॉन्फ़िगर होता है। लेकिन यह अस्वीकृतियों की भाषा बदल देती है, वेबहुक और वर्कफ़्लो अनुरोधों के लिए भी: इसके चालू रहने पर, अस्वीकृत होस्टनेम की रिपोर्ट यह बताए बिना की जाती है कि वह किस पते पर रिज़ॉल्व हुआ ([जाँचें कि यह काम करता है](#जाँचें-कि-यह-काम-करता-है) देखें)।
 
 Docker Compose पर `config.env` में एक `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` लाइन है (अगर आपकी `config.env` उससे पुरानी है तो इसे जोड़ें)। दूसरी लाइन जोड़ने के बजाय उसी लाइन को `true` में बदलें, फिर `npm run start` चलाएँ ताकि कंटेनर नई वैल्यू के साथ दोबारा बनें; `docker compose restart` `config.env` को दोबारा नहीं पढ़ता। Kubernetes पर इसे अपनी values फ़ाइल में सेट करें और रिलीज़ अपग्रेड करें; चार्ट इसे app और worker पॉड तक पहुँचाता है।
 
@@ -179,6 +179,8 @@ probes:
 
 > [!WARNING]
 > जिन प्रोब को आप दूसरे लोगों की ओर से चलाते हैं, उन पर इसे बंद ही रखें।
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#प्रॉक्सी-से-कनेक्ट-करना).
 
 ## जाँचें कि यह काम करता है
 

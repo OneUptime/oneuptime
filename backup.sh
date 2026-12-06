@@ -35,11 +35,14 @@
 # a check that cannot run, ends the run with an error; the dump is kept.
 #
 # Pass --with-clickhouse (or set BACKUP_CLICKHOUSE=true) to also export
-# ClickHouse analytics tables alongside the PostgreSQL dump.
+# ClickHouse analytics tables alongside the PostgreSQL dump: each table that
+# holds rows, once (#12901), which restore.sh --with-clickhouse restores.
 # Pass --clickhouse-native-backup (or set CLICKHOUSE_NATIVE_BACKUP=true and
-# CLICKHOUSE_BACKUP_DESTINATION="S3('https://...', ...)" / "Disk('backups', ...)")
-# to run ClickHouse's native `BACKUP DATABASE` SQL directly to object storage or
-# a configured backup disk without streaming rows through stdout.
+# CLICKHOUSE_BACKUP_DESTINATION="File('clickhouse-{BACKUP}/')", in ClickHouse's
+# volume, or "S3('https://...', ...)") to run ClickHouse's native `BACKUP
+# DATABASE` SQL directly, without streaming rows through stdout; restore.sh
+# --clickhouse-native-restore restores it (#12902). Neither saves Security
+# Events' vaults (#12909, Scripts/Install/BackupClickhouse.sh).
 
 set -euo pipefail
 
@@ -66,6 +69,9 @@ fi
 # shellcheck source=Scripts/Install/BackupOffsite.sh
 . ./Scripts/Install/BackupOffsite.sh
 
+# What of ClickHouse is backed up, and how (#12909).
+# shellcheck source=Scripts/Install/BackupClickhouse.sh
+. ./Scripts/Install/BackupClickhouse.sh
 # Whether a dump restores, when --verify or BACKUP_VERIFY asks (#12907).
 # shellcheck source=Scripts/Install/BackupVerify.sh
 . ./Scripts/Install/BackupVerify.sh
@@ -324,69 +330,34 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
 
     if [ "$USE_CLICKHOUSE_NATIVE_BACKUP" = "true" ]; then
         if [ -z "$CH_BACKUP_DEST" ]; then
-            echo "ClickHouse native backup failed: CLICKHOUSE_BACKUP_DESTINATION is not set. Set it in config.env (for example S3('https://bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY') or Disk('backups', 'clickhouse-{DAY}')) or pass --clickhouse-native-backup=<destination>." >&2
+            echo "ClickHouse native backup failed: CLICKHOUSE_BACKUP_DESTINATION is not set. Set it in config.env (for example File('clickhouse-{BACKUP}/'), in ClickHouse's volume, or S3('https://bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')) or pass --clickhouse-native-backup=<destination>." >&2
             BACKUP_EXIT=1
-        elif ! [[ "$CLICKHOUSE_DB" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        elif ! backup_clickhouse_is_name "$CLICKHOUSE_DB"; then
             echo "ClickHouse native backup failed: invalid CLICKHOUSE_DATABASE identifier." >&2
             BACKUP_EXIT=1
-        elif [[ "$CH_BACKUP_DEST" == *";"* ]] || [[ "$CH_BACKUP_DEST" == *$'\n'* ]] || ! [[ "$CH_BACKUP_DEST" =~ ^(S3|Disk|File|AzureBlobStorage)\(.*\)$|^Null$ ]]; then
+        elif ! backup_clickhouse_is_destination "$CH_BACKUP_DEST"; then
             echo "ClickHouse native backup failed: CLICKHOUSE_BACKUP_DESTINATION must be a valid ClickHouse backup destination such as S3(...), Disk(...), File(...), AzureBlobStorage(...), or Null (with no semicolons)." >&2
             BACKUP_EXIT=1
         else
-            CLICKHOUSE_TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-            RESOLVED_CH_DEST="${CH_BACKUP_DEST//\{DAY\}/$CLICKHOUSE_DAY}"
-            RESOLVED_CH_DEST="${RESOLVED_CH_DEST//\{TIMESTAMP\}/$CLICKHOUSE_TIMESTAMP}"
-            CH_DEST_ENGINE="${RESOLVED_CH_DEST%%(*}"
-
-            echo "Starting native ClickHouse backup for database $CLICKHOUSE_DB to ${CH_DEST_ENGINE}(...)...."
-            CH_STATUS=0
-            docker compose exec -T -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASS" clickhouse \
-                clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-                --query="BACKUP DATABASE \`$CLICKHOUSE_DB\` TO $RESOLVED_CH_DEST" || CH_STATUS=$?
-
-            if [ "$CH_STATUS" -eq 0 ]; then
+            # Followed until ClickHouse made it, and recorded beside the dump
+            # with the values of its placeholders (#12902).
+            CLICKHOUSE_BACKUP_NAME="$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")"
+            if backup_clickhouse_native_backup "$BACKUP_FOLDER/$CLICKHOUSE_BACKUP_NAME" "${CLICKHOUSE_BACKUP_NAME#clickhouse-}" "$CH_BACKUP_DEST" "$CLICKHOUSE_DAY"; then
                 CLICKHOUSE_OUTCOME="ok"
-                echo "ClickHouse native backup completed successfully (${CH_DEST_ENGINE})."
             else
-                echo "ClickHouse native backup failed with exit code $CH_STATUS." >&2
                 BACKUP_EXIT=1
             fi
         fi
+    elif ! backup_clickhouse_is_name "$CLICKHOUSE_DB"; then
+        echo "ClickHouse backup failed: CLICKHOUSE_DATABASE is \"$CLICKHOUSE_DB\" in config.env, and backup.sh takes a name of letters, digits and _ only."
+        BACKUP_EXIT=1
     else
-        # Beside the dump, under its name, and deleted with it.
-        CLICKHOUSE_DIR="$BACKUP_FOLDER/$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")"
-
-        echo "Starting ClickHouse backup for database $CLICKHOUSE_DB into $CLICKHOUSE_DIR...."
-        mkdir -p "$CLICKHOUSE_DIR"
-
-        CH_STATUS=0
-        CH_TABLES=""
-        CH_TABLES="$(docker compose exec -T -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASS" clickhouse \
-            clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-            --database="$CLICKHOUSE_DB" --query="SHOW TABLES" 2>/dev/null)" || CH_STATUS=$?
-
-        if [ "$CH_STATUS" -ne 0 ]; then
-            echo "ClickHouse backup failed: could not list tables in database $CLICKHOUSE_DB."
-            BACKUP_EXIT=1
+        # Each table that holds rows, once (#12901), beside the dump, under
+        # its name, and deleted with it.
+        if backup_clickhouse_export "$BACKUP_FOLDER" "$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")" "$BACKUP_RESERVE"; then
+            CLICKHOUSE_OUTCOME="ok"
         else
-            for table in $CH_TABLES; do
-                docker compose exec -T clickhouse \
-                    clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-                    --database="$CLICKHOUSE_DB" --query="SHOW CREATE TABLE \`$table\` FORMAT TabSeparatedRaw" \
-                    > "$CLICKHOUSE_DIR/${table}.ddl" || { CH_STATUS=$?; break; }
-                docker compose exec -T clickhouse \
-                    clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-                    --database="$CLICKHOUSE_DB" --query="SELECT * FROM \`$table\` FORMAT Native" \
-                    > "$CLICKHOUSE_DIR/${table}.native" || { CH_STATUS=$?; break; }
-            done
-
-            if [ "$CH_STATUS" -eq 0 ]; then
-                CLICKHOUSE_OUTCOME="ok"
-                echo "ClickHouse backup completed successfully: $CLICKHOUSE_DIR"
-            else
-                echo "ClickHouse backup failed with exit code $CH_STATUS."
-                BACKUP_EXIT=1
-            fi
+            BACKUP_EXIT=1
         fi
     fi
 fi

@@ -96,6 +96,7 @@ const migrationInProgressFinding = (service, serviceLogs, finding) => {
   }
 
   return finding(
+    { id: "service-migrating", component: service },
     "warn",
     `The ${service} service is applying ${progress.kind} migration ${progress.name}${progress.place}, and answers once the migrations are done. Its last lines:`,
     `Let it finish: stopping or restarting ${service} now rolls this migration back, and the next start runs it again from the beginning.${

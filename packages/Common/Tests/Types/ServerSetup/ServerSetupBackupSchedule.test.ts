@@ -134,7 +134,7 @@ describe("scheduled backups, judged by their schedule", () => {
     expect(result.canChoose).toBeNull();
   });
 
-  test("daily backups whose newest success is 3 days old: out of date, and OneUptime Health warns", () => {
+  test("daily backups whose newest success is 3 days old: out of date, and OneUptime Health says to fix it", () => {
     const result: ServerSetupCheckResult = backups(
       facts({ hoursAgo: 72, backupSchedule: schedule({ nextBackupAt: null }) }),
     );
@@ -157,11 +157,12 @@ describe("scheduled backups, judged by their schedule", () => {
         serverSetup: answer,
       } as unknown as InstallationHealthFacts);
 
+    // Backups that stopped are something to fix, as ones that failed (#12788).
     expect(
       findings.map((finding: InstallationHealthFinding) => {
         return [finding.id, finding.level];
       }),
-    ).toEqual([["setup-backups", InstallationHealthLevel.Warn]]);
+    ).toEqual([["setup-backups", InstallationHealthLevel.Fix]]);
   });
 
   test("a next backup more than an interval overdue is out of date: the scheduler is not running", () => {

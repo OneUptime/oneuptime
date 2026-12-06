@@ -51,6 +51,12 @@ const OFFSITE_LIBRARY_PATH = path.join(
   "Install",
   "BackupOffsite.sh",
 );
+const CLICKHOUSE_LIBRARY_PATH = path.join(
+  REPO_ROOT,
+  "Scripts",
+  "Install",
+  "BackupClickhouse.sh",
+);
 const VERIFY_LIBRARY_PATH = path.join(
   REPO_ROOT,
   "Scripts",
@@ -70,6 +76,15 @@ const RESTORE_INTO = /\/usr\/bin\/pg_restore --no-owner\b/;
  */
 const DATED_DUMP_NAME =
   /^db-(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})Z-v([0-9A-Za-z][0-9A-Za-z._+-]*)\.backup$/;
+
+/*
+ * Text as a RegExp literal: every character a pattern reads as syntax,
+ * backslashes included, as Common's escapeRegExp does: these plain
+ * JavaScript tests cannot import it.
+ */
+function escapeRegExp(text) {
+  return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+}
 
 /** The name backup.sh gives a dump made at `date` by OneUptime `version`. */
 function dumpName(date, version) {
@@ -390,8 +405,9 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * The scripts source Scripts/Install/BackupDumps.sh, so the copy has it too.
  * `files` writes files into the copy before it runs - a path under it, and
  * the file's contents, or { content, mtime } - `extraConfig` adds lines to
- * the config.env below, and `backups` lists what the Backups folder holds
- * after it ran.
+ * the config.env below, `backups` lists what the Backups folder holds
+ * after it ran, `backupFiles` every file under it, by its path there, and
+ * `backupContents` their bytes.
  *
  * restore.sh's steps (#12896) answer as a stack would unless told otherwise:
  * `docker compose ps` says STUB_RUNNING is running (app and ingress, with
@@ -447,6 +463,7 @@ function runScript(scriptPath, options) {
       "WithConfig.sh",
       "BackupDumps.sh",
       "BackupOffsite.sh",
+      "BackupClickhouse.sh",
       "BackupVerify.sh",
       "ClearPermissionCaches.sh",
     ]) {
@@ -597,6 +614,83 @@ function runScript(scriptPath, options) {
         "esac",
       ].join("\n"),
     );
+    /*
+     * clickhouse-client in the clickhouse container (#12901, #12909): each
+     * statement it is given - by --query, else on its standard input - goes
+     * to `clickhouseStatements`, and the CLICKHOUSE_PASSWORD it was given to
+     * `clickhousePasswords`. It answers as OneUptime's ClickHouse would:
+     * system.tables lists STUB_CH_TABLES ("<name>:<engine> ...", the
+     * schema of a log table and its aggregate when unset) and
+     * STUB_CH_VIEWS as materialized views; ClickHouse has the database
+     * OneUptime uses unless STUB_CH_LIVE=0, and none of the names a restore
+     * takes unless STUB_CH_TAKEN says how many; STUB_CH_BYTES is the size
+     * of the tables. STUB_CH_EXPORT="fail" fails the list of tables (exit
+     * 4), STUB_CH_DOWN="1" every statement on system.databases (exit 210),
+     * and a statement that holds STUB_CH_FAIL_AT fails (exit 9).
+     *
+     * A native BACKUP or RESTORE DATABASE (#12902) is started in the
+     * background, and system.backups says it was made, unless
+     * STUB_CH_NATIVE is "fail" - ClickHouse refuses the statement (exit 3),
+     * and clickhouse-client repeats it, as it does - or "async-fail": it
+     * fails as it runs. Either says STUB_CH_BACKUP_ERROR. A File backup
+     * takes STUB_CH_BYTES_ON_DISK of ClickHouse's disk, which has
+     * STUB_CH_FREE free.
+     */
+    const clickhouseStatements = path.join(directory, "clickhouse.statements");
+    const clickhousePasswords = path.join(directory, "clickhouse.passwords");
+    const clickhouseStub = path.join(directory, "clickhouse-stub.sh");
+    fs.writeFileSync(
+      clickhouseStub,
+      [
+        "# docker compose exec [-T] [-e NAME]... clickhouse clickhouse-client [options]",
+        'query=""; has_query=0',
+        'for argument in "$@"; do case "$argument" in --query=*) query="${argument#--query=}"; has_query=1 ;; esac; done',
+        'if [ "$has_query" -eq 0 ]; then query="$(cat)"; fi',
+        `printf '%s\\0' "$query" >> ${JSON.stringify(clickhouseStatements)}`,
+        `printf '%s\\0' "\${CLICKHOUSE_PASSWORD-(unset)}" >> ${JSON.stringify(clickhousePasswords)}`,
+        'if [ -n "${STUB_CH_FAIL_AT:-}" ] && [[ "$query" == *"$STUB_CH_FAIL_AT"* ]]; then',
+        '  if [ "$has_query" -eq 1 ] && [[ "$query" == "INSERT INTO "* ]]; then cat > /dev/null; fi',
+        '  echo "Code: 9. DB::Exception: the stand-in refused: $STUB_CH_FAIL_AT" >&2',
+        "  exit 9",
+        "fi",
+        'case "$query" in',
+        '  "BACKUP DATABASE "* | "RESTORE DATABASE "*)',
+        '    if [ "${STUB_CH_NATIVE:-ok}" = "fail" ]; then printf "%s\\n(query: %s)\\n" "${STUB_CH_BACKUP_ERROR:-Code: 36. DB::Exception: the stand-in refused it. (BAD_ARGUMENTS)}" "$query" >&2; exit 3; fi',
+        '    if [[ "$query" == RESTORE* ]]; then printf "9e8f7a6b-1c2d-4e3f-8a4b-5c6d7e8f9a0b\\tRESTORING\\n"; else printf "8d7e6f5a-0b1c-4d2e-9f30-415263748596\\tCREATING_BACKUP\\n"; fi',
+        "    ;;",
+        '  *"FROM system.backups WHERE id = "*)',
+        '    if [[ "$query" == *9e8f7a6b* ]]; then made=RESTORED; failed=RESTORE_FAILED; else made=BACKUP_CREATED; failed=BACKUP_FAILED; fi',
+        '    if [ "${STUB_CH_NATIVE:-ok}" = "async-fail" ]; then printf "%s\\t%s, Stack trace (when copying this message, always include the lines below):\\n\\n0. DB::Exception::Exception\\n" "$failed" "${STUB_CH_BACKUP_ERROR:-Code: 499. DB::Exception: the stand-in failed it. (S3_ERROR)}"; else printf "%s\\t\\n" "$made"; fi',
+        "    ;;",
+        '  *"sum(bytes_on_disk)"*) printf \'%s\\n\' "${STUB_CH_BYTES_ON_DISK-1024}" ;;',
+        '  *"FROM system.disks"*) printf \'%s\\n\' "${STUB_CH_FREE-1099511627776}" ;;',
+        '  *"FROM system.tables WHERE database = \'"*"\' AND NOT is_temporary"*)',
+        '    if [ "${STUB_CH_EXPORT:-ok}" = "fail" ]; then exit 4; fi',
+        "    for entry in ${STUB_CH_TABLES-LogItemV3Local:ReplicatedMergeTree LogItemV3:Distributed LogCountBaselineLocal:ReplicatedAggregatingMergeTree LogCountBaseline:Distributed LogCountBaseline_mv:MaterializedView}; do",
+        '      printf \'%s\\t%s\\n\' "${entry%%:*}" "${entry#*:}"',
+        "    done",
+        "    ;;",
+        '  *"sum(data_uncompressed_bytes)"*) printf \'%s\\n\' "${STUB_CH_BYTES-1024}" ;;',
+        '  "SHOW CREATE TABLE "*)',
+        '    table="${query#*\\`.\\`}"; table="${table%%\\`*}"',
+        "    printf 'CREATE TABLE oneuptime.%s\\n(\\n    `id` String\\n)\\nENGINE = ReplicatedMergeTree(\\x27/clickhouse/tables/{uuid}/{shard}\\x27, \\x27{replica}\\x27)\\nORDER BY id\\n' \"$table\"",
+        "    ;;",
+        '  "SELECT * FROM "*"FORMAT Native") printf "NATIVE_DATA" ;;',
+        '  *"FROM system.databases"*)',
+        '    if [ "${STUB_CH_DOWN:-}" = "1" ]; then exit 210; fi',
+        '    if [[ "$query" == *"_restore_"* ]]; then printf \'%s\\n\' "${STUB_CH_TAKEN:-0}"; else printf \'%s\\n\' "${STUB_CH_LIVE:-1}"; fi',
+        "    ;;",
+        "  \"SELECT generateUUIDv4()\") printf '%s\\n' 0b5c4a5e-1c2d-4e3f-8a9b-0c1d2e3f4a5b ;;",
+        '  "INSERT INTO "*) cat > /dev/null ;;',
+        '  "SELECT create_table_query"*)',
+        "    for view in ${STUB_CH_VIEWS-LogCountBaseline_mv}; do printf 'CREATE MATERIALIZED VIEW oneuptime.%s TO oneuptime.LogCountBaselineLocal AS SELECT 1;\\n' \"$view\"; done",
+        "    ;;",
+        '  "SELECT name FROM system.tables WHERE"*"MaterializedView"*) printf \'%s\\n\' ${STUB_CH_VIEWS-LogCountBaseline_mv} ;;',
+        "esac",
+        "exit 0",
+      ].join("\n"),
+    );
+
     // openssl, in the postgres image (#12899): the server's own, where it has one.
     const realOpenssl = spawnSync(
       "bash",
@@ -614,10 +708,8 @@ function runScript(scriptPath, options) {
      * `pg_restore --list` exits STUB_LIST_EXIT.
      * `docker run ... psql --command=...` answers restore.sh's statements
      * (#12896): see runScript's comment.
-     * `docker compose exec ... clickhouse-client ...` answers SHOW TABLES /
-     * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests;
-     * STUB_CH_EXPORT="fail" makes the export's SHOW TABLES fail (exit 4) and
-     * STUB_CH_NATIVE="fail" the native BACKUP DATABASE (exit 3).
+     * `docker compose exec ... clickhouse-client ...` is the ClickHouse
+     * stand-in's, above.
      * The restore check's scratch PostgreSQL (#12907): `docker run --detach`
      * exits STUB_SCRATCH_RUN_EXIT, `docker exec <name> pg_isready` exits
      * STUB_SCRATCH_READY_EXIT, `docker exec <name> df` says
@@ -627,7 +719,7 @@ function runScript(scriptPath, options) {
     const dockerLog = stub(
       "docker",
       [
-        `for argument in "$@"; do case "$argument" in rclone/rclone:*) exec bash ${JSON.stringify(rcloneStub)} "$@" ;; esac; done`,
+        `for argument in "$@"; do case "$argument" in rclone/rclone:*) exec bash ${JSON.stringify(rcloneStub)} "$@" ;; clickhouse-client) exec bash ${JSON.stringify(clickhouseStub)} "$@" ;; esac; done`,
         'is_openssl=0; for argument in "$@"; do if [ "$argument" = "openssl" ]; then is_openssl=1; fi; done',
         'if [ "$is_openssl" -eq 1 ]; then',
         '  while [ "$1" != "openssl" ]; do shift; done',
@@ -645,15 +737,12 @@ function runScript(scriptPath, options) {
         "fi",
         'if [ "$1" = "compose" ]; then',
         '  case "$*" in',
-        '    *"BACKUP DATABASE"*) if [ "${STUB_CH_NATIVE:-ok}" = "fail" ]; then exit 3; fi; printf "id\\tBACKUP_CREATED\\n" ;;',
-        '    *"SHOW TABLES"*) if [ "${STUB_CH_EXPORT:-ok}" = "fail" ]; then exit 4; fi; printf "LogItem\\n" ;;',
-        '    *"SHOW CREATE TABLE"*) printf "CREATE TABLE LogItem (id String) ENGINE = MergeTree ORDER BY id\\n" ;;',
-        '    *"FORMAT Native"*) printf "NATIVE_DATA" ;;',
         '    *"printenv APP_VERSION"*) if [ -z "${STUB_APP_VERSION:-}" ]; then exit 1; fi; printf "%s\\n" "$STUB_APP_VERSION" ;;',
         '    "compose ps "*) printf "%s\\n" ${STUB_RUNNING-app ingress postgres valkey clickhouse} ;;',
         '    "compose stop "*) exit "${STUB_STOP_EXIT:-0}" ;;',
         '    "compose run "*"npm run migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;',
         `    "compose exec "*" valkey sh -s") cat > ${JSON.stringify(valkeyInput)}; if [ "\${STUB_VALKEY:-ok}" = "fail" ]; then exit 1; fi; printf "3\\n" ;;`,
+        '    "compose exec -T clickhouse test -f "*) if [ "${STUB_CH_FILE_BACKUP:-there}" = "missing" ]; then exit 1; fi ;;',
         "  esac",
         "  exit 0",
         "fi",
@@ -789,6 +878,7 @@ function runScript(scriptPath, options) {
 
     const backupsFolder = path.join(directory, "Backups");
     const backupLog = path.join(backupsFolder, "backup.log");
+    const backupContents = filesUnder(backupsFolder);
 
     return {
       status: result.status,
@@ -810,6 +900,14 @@ function runScript(scriptPath, options) {
         : undefined,
       backups: fs.existsSync(backupsFolder)
         ? fs.readdirSync(backupsFolder).sort()
+        : [],
+      backupFiles: Object.keys(backupContents).sort(),
+      backupContents: backupContents,
+      clickhouseStatements: fs.existsSync(clickhouseStatements)
+        ? fs.readFileSync(clickhouseStatements, "utf8").split("\0").slice(0, -1)
+        : [],
+      clickhousePasswords: fs.existsSync(clickhousePasswords)
+        ? fs.readFileSync(clickhousePasswords, "utf8").split("\0").slice(0, -1)
         : [],
       backupLog:
         fs.existsSync(backupLog) && fs.statSync(backupLog).isFile()
@@ -837,7 +935,7 @@ function changesMade(run) {
   return run.calls.filter((call) => {
     return (
       RESTORE_INTO.test(call) ||
-      /CREATE DATABASE|DROP DATABASE| RENAME TO |ALLOW_CONNECTIONS|\/usr\/bin\/pg_dump |^docker compose (stop|start|run|up) | valkey sh -s$|^npm /.test(
+      /CREATE DATABASE|DROP DATABASE| RENAME TO |RENAME DATABASE|DROP TABLE|INSERT INTO|ALLOW_CONNECTIONS|\/usr\/bin\/pg_dump |^docker compose (stop|start|run|up) | valkey sh -s$|^npm /.test(
         call,
       )
     );
@@ -1054,6 +1152,7 @@ describe("shell syntax", () => {
     ["restore.sh", RESTORE_PATH],
     ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH],
     ["Scripts/Install/BackupOffsite.sh", OFFSITE_LIBRARY_PATH],
+    ["Scripts/Install/BackupClickhouse.sh", CLICKHOUSE_LIBRARY_PATH],
     ["Scripts/Install/BackupVerify.sh", VERIFY_LIBRARY_PATH],
   ])("%s parses under bash -n", (_name, filePath) => {
     const result = spawnSync("bash", ["-n", filePath], { encoding: "utf8" });
@@ -1087,6 +1186,7 @@ describe("shell syntax", () => {
     ["restore.sh", RESTORE_PATH, "bash"],
     ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH, "bash"],
     ["Scripts/Install/BackupOffsite.sh", OFFSITE_LIBRARY_PATH, "bash"],
+    ["Scripts/Install/BackupClickhouse.sh", CLICKHOUSE_LIBRARY_PATH, "bash"],
     ["Scripts/Install/BackupVerify.sh", VERIFY_LIBRARY_PATH, "bash"],
     ["Scripts/Install/ClearPermissionCaches.sh", CLEAR_CACHES_PATH, "sh"],
   ])("%s has no shellcheck errors", (_name, filePath, shell) => {
@@ -1517,10 +1617,18 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     expect(run.stdout).not.toContain("SUPER_SECRET_S3_KEY");
     expect(run.stderr).not.toContain("SUPER_SECRET_S3_KEY");
 
-    // Uses native BACKUP DATABASE SQL instead of streaming SELECT * over stdout.
-    expect(run.databaseCommand).toMatch(
-      /BACKUP DATABASE `oneuptime` TO S3\('https:\/\/my-bucket\.s3\.amazonaws\.com\/oneuptime\/ch-\d{2}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY'\)/,
+    // Uses native BACKUP DATABASE SQL instead of streaming SELECT * over stdout,
+    // given on clickhouse-client's standard input: the keys are on no command line (#12902).
+    expect(run.clickhouseStatements).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^BACKUP DATABASE `oneuptime` EXCEPT TABLES [^\n]* TO S3\('https:\/\/my-bucket\.s3\.amazonaws\.com\/oneuptime\/ch-\d{2}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY'\) ASYNC$/,
+        ),
+      ]),
     );
+    expect(run.databaseCommand).not.toContain("SUPER_SECRET_S3_KEY");
+    expect(run.databaseCommand).not.toContain("AKIA_TEST_KEY");
+    expect(run.databaseCommand).not.toContain("ch-secret");
     expect(run.databaseCommand).not.toContain("SELECT *");
     expect(run.databaseCommand).not.toContain("SHOW TABLES");
   });
@@ -1539,8 +1647,12 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     expect(run.stdout).toContain(
       "ClickHouse native backup completed successfully (Disk).",
     );
-    expect(run.databaseCommand).toMatch(
-      /BACKUP DATABASE `oneuptime` TO Disk\('backups', 'oneuptime-\d{8}T\d{6}Z'\)/,
+    expect(run.clickhouseStatements).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^BACKUP DATABASE `oneuptime` EXCEPT TABLES [^\n]* TO Disk\('backups', 'oneuptime-\d{8}T\d{6}Z'\) ASYNC$/,
+        ),
+      ]),
     );
   });
 
@@ -1551,8 +1663,12 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     });
 
     expect(run.status).toBe(0);
-    expect(run.databaseCommand).toContain(
-      "BACKUP DATABASE `oneuptime` TO Disk('backups', 'manual')",
+    expect(run.clickhouseStatements).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^BACKUP DATABASE `oneuptime` EXCEPT TABLES [^\n]* TO Disk\('backups', 'manual'\) ASYNC$/,
+        ),
+      ]),
     );
   });
 
@@ -1564,7 +1680,9 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
 
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("CLICKHOUSE_BACKUP_DESTINATION is not set");
-    expect(run.databaseCommand).not.toContain("BACKUP DATABASE");
+    expect(run.clickhouseStatements.join("\n")).not.toContain(
+      "BACKUP DATABASE",
+    );
   });
 
   test("rejects unsafe CLICKHOUSE_BACKUP_DESTINATION containing semicolons or unknown engines", () => {
@@ -1581,7 +1699,9 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     expect(run.stderr).toContain(
       "must be a valid ClickHouse backup destination",
     );
-    expect(run.databaseCommand).not.toContain("BACKUP DATABASE");
+    expect(run.clickhouseStatements.join("\n")).not.toContain(
+      "BACKUP DATABASE",
+    );
   });
 
   test("fails non-zero when ClickHouse native BACKUP DATABASE exits non-zero", () => {
@@ -1595,6 +1715,1086 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     expect(run.stderr).toContain(
       "ClickHouse native backup failed with exit code 3",
     );
+  });
+});
+
+/*
+ * #12909: Security Events' address vault and user vault keep who an address
+ * or a user was for 30 days only, and obey erasure requests (#10506). The
+ * Enterprise backup leaves them out; npm run backup saved them in both of
+ * its modes, so its backups kept them past 30 days, and a restore brought
+ * back what an erasure request had deleted.
+ */
+describe("ClickHouse backups leave out Security Events' vaults (#12909)", () => {
+  const ANALYTICS_TABLE_NAME_PATH = path.join(
+    REPO_ROOT,
+    "packages",
+    "Common",
+    "Types",
+    "AnalyticsDatabase",
+    "AnalyticsTableName.ts",
+  );
+  const VAULTS = [
+    "SecurityAddressVaultV1Local",
+    "SecurityAddressVaultV1",
+    "SecurityUserVaultV1Local",
+    "SecurityUserVaultV1",
+  ];
+
+  /** CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP, as AnalyticsTableName.ts lists it. */
+  const excludedByTheProduct = () => {
+    const listed =
+      /export const CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP: ReadonlyArray<string> = \[([^\]]*)\];/.exec(
+        fs.readFileSync(ANALYTICS_TABLE_NAME_PATH, "utf8"),
+      );
+
+    expect(listed).not.toBeNull();
+    return [...listed[1].matchAll(/"([^"]+)"/g)].map((match) => {
+      return match[1];
+    });
+  };
+
+  /** BACKUP_CLICKHOUSE_EXCLUDED_TABLES, as bash reads it once the library is sourced. */
+  const excludedByTheScripts = () => {
+    const result = spawnSync(
+      "bash",
+      [
+        "--norc",
+        "-c",
+        `. ${JSON.stringify(CLICKHOUSE_LIBRARY_PATH)}\nprintf '%s\\n' "\${BACKUP_CLICKHOUSE_EXCLUDED_TABLES[@]}"`,
+      ],
+      { encoding: "utf8" },
+    );
+
+    expect(result.status).toBe(0);
+    return result.stdout.split("\n").filter(Boolean);
+  };
+
+  test("backup.sh's list is CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP, the one the Enterprise backup leaves out", () => {
+    expect(excludedByTheProduct()).toEqual(expect.arrayContaining(VAULTS));
+    expect(excludedByTheScripts()).toEqual(excludedByTheProduct());
+  });
+
+  test("--with-clickhouse writes no file for them, and the other tables' files as before", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      env: {
+        STUB_CH_TABLES: [
+          "LogItemV3Local:ReplicatedMergeTree",
+          "SecurityAddressVaultV1Local:ReplicatedReplacingMergeTree",
+          "SecurityAddressVaultV1:Distributed",
+          "SecurityUserVaultV1Local:ReplicatedReplacingMergeTree",
+          "SecurityUserVaultV1:Distributed",
+        ].join(" "),
+      },
+    });
+    const exported = run.backupFiles.filter((file) => {
+      return file.startsWith("clickhouse-");
+    });
+
+    expect(run.status).toBe(0);
+    expect(
+      exported.map((file) => {
+        return file.replace(/^clickhouse-[^/]+\//, "");
+      }),
+    ).toEqual(["LogItemV3Local.ddl", "LogItemV3Local.native"]);
+    for (const vault of VAULTS) {
+      expect(run.databaseCommand).not.toContain(vault);
+    }
+  });
+
+  test("the native BACKUP DATABASE statement leaves the four out with EXCEPT TABLES, after the database's name, where ClickHouse takes it", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=File('clickhouse-manual/')"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.clickhouseStatements).toContain(
+      "BACKUP DATABASE `oneuptime` EXCEPT TABLES `SecurityAddressVaultV1Local`, `SecurityAddressVaultV1`, `SecurityUserVaultV1Local`, `SecurityUserVaultV1` TO File('clickhouse-manual/') ASYNC",
+    );
+  });
+
+  test("restore.sh --with-clickhouse leaves out the vaults an export made before held: what an erasure deleted stays deleted", () => {
+    const run = runScript(RESTORE_PATH, {
+      args: ["--with-clickhouse"],
+      input: "y\n",
+      files: {
+        "Backups/clickhouse-31/LogItem.ddl":
+          "CREATE TABLE oneuptime.LogItem\n(\n    `id` String\n)\nENGINE = MergeTree\nORDER BY id\n",
+        "Backups/clickhouse-31/LogItem.native": "NATIVE_DATA",
+        "Backups/clickhouse-31/SecurityUserVaultV1Local.ddl":
+          "CREATE TABLE oneuptime.SecurityUserVaultV1Local\n(\n    `token` String\n)\nENGINE = MergeTree\nORDER BY token\n",
+        "Backups/clickhouse-31/SecurityUserVaultV1Local.native": "VAULT_ROWS",
+      },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "Left out SecurityUserVaultV1Local: Security Events' vaults are never restored.",
+    );
+    expect(run.databaseCommand).toMatch(/INSERT INTO \S*`LogItem` /);
+    expect(run.databaseCommand).not.toMatch(/SecurityUserVaultV1Local/);
+  });
+});
+
+/*
+ * #12901: OneUptime keeps a model's rows in ClickHouse in a <Table>Local
+ * table, reads and writes them through a <Table> Distributed table, and an
+ * <Aggregate>_mv view adds to <Aggregate>Local what reaches the table it
+ * reads. backup.sh --with-clickhouse saved every name SHOW TABLES listed,
+ * and restore.sh dropped, made and inserted into each of them in turn: rows
+ * went in again through the Distributed tables and the views, so
+ * aggregates came back counted more than once, and a table that failed
+ * left ClickHouse partly restored. The export now holds each table that
+ * holds rows once, and the restore puts them into a new database beside
+ * ClickHouse's, which takes its place only once they are all in.
+ * Tests/Ops/ClickhouseBackupRuntime.test.js runs both against a real
+ * ClickHouse.
+ */
+describe("backup.sh --with-clickhouse exports each table that holds rows once (#12901)", () => {
+  /** The files of the run's ClickHouse export, by their names in it. */
+  const exportedBy = (run) => {
+    return run.backupFiles
+      .filter((file) => {
+        return file.startsWith("clickhouse-");
+      })
+      .map((file) => {
+        return file.replace(/^clickhouse-[^/]+\//, "");
+      });
+  };
+
+  test("the tables that hold rows, and no file for a Distributed table or a view", () => {
+    const run = runScript(BACKUP_PATH, { args: ["--with-clickhouse"] });
+    const written = path.posix.basename(run.nodeArguments[2]);
+
+    expect(run.status).toBe(0);
+    expect(run.backups).toEqual([exportOf(written), written].sort());
+    expect(exportedBy(run)).toEqual([
+      "LogCountBaselineLocal.ddl",
+      "LogCountBaselineLocal.native",
+      "LogItemV3Local.ddl",
+      "LogItemV3Local.native",
+    ]);
+    expect(run.stdout).toContain(
+      `ClickHouse backup completed successfully: ${run.directory}/Backups/${exportOf(written)} (2 tables, each once;`,
+    );
+    expect(run.clickhouseStatements).toContain(
+      "SELECT * FROM `oneuptime`.`LogItemV3Local` FORMAT Native",
+    );
+  });
+
+  test("an export ClickHouse stops half way is deleted, so no restore takes it for one, and the run fails", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      env: {
+        STUB_CH_FAIL_AT: "FROM `oneuptime`.`LogItemV3Local` FORMAT Native",
+      },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain(
+      "ClickHouse backup failed: ClickHouse did not export LogItemV3Local, and the export was deleted.",
+    );
+    expect(exportedBy(run)).toEqual([]);
+    expect(run.nodeArguments[3]).toBe("--clickhouse=failed");
+  });
+
+  test("a folder without room for the rows, which the export writes uncompressed, is refused before anything is written", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      env: {
+        STUB_CH_BYTES: String(10 * 1024 * 1024 * 1024),
+        STUB_DF_AVAILABLE_KB: String(1024 * 1024),
+      },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("Backup completed successfully:");
+    expect(run.stdout).toContain("ClickHouse backup refused: ");
+    expect(run.stdout).toContain(
+      "has 1.0 GB free, and ClickHouse's tables come to 10.0 GB uncompressed, which the export writes as they are, so it needs about 12.0 GB.",
+    );
+    expect(exportedBy(run)).toEqual([]);
+    expect(
+      run.clickhouseStatements.filter((statement) => {
+        return statement.includes("FORMAT Native");
+      }),
+    ).toEqual([]);
+    expect(run.nodeArguments[3]).toBe("--clickhouse=failed");
+  });
+
+  test("the password goes to clickhouse-client in its environment, never on a command line", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      extraConfig: ["CLICKHOUSE_PASSWORD=ch-secret-password"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.clickhousePasswords.length).toBeGreaterThan(0);
+    expect(new Set(run.clickhousePasswords)).toEqual(
+      new Set(["ch-secret-password"]),
+    );
+    expect(run.databaseArguments.join(" ")).not.toContain("ch-secret-password");
+  });
+
+  test("a good run deletes, with a dump it no longer keeps, what an export stopped half way left beside it", () => {
+    const old = dumpName(daysAgo(20), "18.2.0");
+    const run = runScript(BACKUP_PATH, {
+      files: {
+        [`Backups/${old}`]: "PGDMP",
+        [`Backups/${exportOf(old)}.partial/LogItemV3Local.ddl`]:
+          "CREATE TABLE LogItemV3Local",
+      },
+      extraConfig: ["BACKUP_KEEP_DAYS=7"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(
+      run.backups.filter((name) => {
+        return name.startsWith("clickhouse-");
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("restore.sh --with-clickhouse restores beside ClickHouse's database, then switches (#12901)", () => {
+  // An export made before #12901: the Distributed tables and the view are in it too.
+  const EXPORT = {
+    "Backups/clickhouse-31/LogItemV3Local.ddl":
+      "CREATE TABLE oneuptime.LogItemV3Local\n(\n    `projectId` String\n)\nENGINE = ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\nORDER BY projectId\n",
+    "Backups/clickhouse-31/LogItemV3Local.native": "LOG_ROWS",
+    "Backups/clickhouse-31/LogItemV3.ddl":
+      "CREATE TABLE oneuptime.LogItemV3\n(\n    `projectId` String\n)\nENGINE = Distributed('oneuptime', 'oneuptime', 'LogItemV3Local', cityHash64(projectId))\n",
+    "Backups/clickhouse-31/LogItemV3.native": "LOG_ROWS",
+    "Backups/clickhouse-31/LogCountBaselineLocal.ddl":
+      "CREATE TABLE oneuptime.LogCountBaselineLocal\n(\n    `projectId` String,\n    `logCountState` AggregateFunction(count)\n)\nENGINE = ReplicatedAggregatingMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\nORDER BY projectId\n",
+    "Backups/clickhouse-31/LogCountBaselineLocal.native": "COUNT_ROWS",
+    "Backups/clickhouse-31/LogCountBaseline_mv.ddl":
+      "CREATE MATERIALIZED VIEW oneuptime.LogCountBaseline_mv TO oneuptime.LogCountBaselineLocal\n(\n    `projectId` String\n)\nAS SELECT projectId, countState() AS logCountState FROM oneuptime.LogItemV3Local GROUP BY projectId\n",
+    "Backups/clickhouse-31/LogCountBaseline_mv.native": "COUNT_ROWS",
+  };
+  const RESTORED = /`oneuptime_restore_(\d{14})`/;
+
+  const restore = (options) => {
+    return runScript(RESTORE_PATH, {
+      args: ["--with-clickhouse"],
+      input: "y\n",
+      files: EXPORT,
+      ...(options || {}),
+    });
+  };
+
+  /** What the run asked ClickHouse to change, with the restore's time as <t>. */
+  const changesTo = (run) => {
+    return run.clickhouseStatements
+      .filter((statement) => {
+        return /^(CREATE|INSERT|DROP|RENAME)|^CREATE MATERIALIZED VIEW/.test(
+          statement,
+        );
+      })
+      .map((statement) => {
+        return statement
+          .replace(/_restore_\d{14}/g, "_restore_<t>")
+          .replace(/_old_\d{14}/g, "_old_<t>")
+          .replace(/UUID '[0-9a-f-]{36}'/, "UUID '<uuid>'")
+          .split("\n")[0];
+      });
+  };
+
+  test("it says, before it asks, that ClickHouse is restored beside its database and then takes its place", () => {
+    const run = restore({ input: "n\n" });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(
+      /- ClickHouse's tables are restored from the export beside the backup into a new ClickHouse database, oneuptime_restore_\d{14}, each table that holds rows once\./,
+    );
+    expect(run.stdout).toMatch(
+      /- That takes the place of ClickHouse's oneuptime, which is kept as oneuptime_old_\d{14}, without its materialized views\./,
+    );
+    expect(run.stdout).toContain(
+      "with npm run migrate, which makes ClickHouse's Distributed tables and views again.",
+    );
+    expect(run.stdout).toContain(
+      "If a step fails, oneuptimedb and ClickHouse's oneuptime stay as they are.",
+    );
+    expect(changesMade(run)).toEqual([]);
+  });
+
+  test("each table that holds rows goes into a new database once; then the views are dropped, the database set aside, and the restored one takes its name, before npm run migrate", () => {
+    const run = restore();
+
+    expect(run.status).toBe(0);
+    expect(changesTo(run)).toEqual([
+      "CREATE DATABASE `oneuptime_restore_<t>`",
+      "CREATE TABLE `oneuptime_restore_<t>`.`LogCountBaselineLocal` UUID '<uuid>'",
+      "INSERT INTO `oneuptime_restore_<t>`.`LogCountBaselineLocal` FORMAT Native",
+      "CREATE TABLE `oneuptime_restore_<t>`.`LogItemV3Local` UUID '<uuid>'",
+      "INSERT INTO `oneuptime_restore_<t>`.`LogItemV3Local` FORMAT Native",
+      "DROP TABLE IF EXISTS `oneuptime`.`LogCountBaseline_mv` SYNC",
+      "RENAME DATABASE `oneuptime` TO `oneuptime_old_<t>`",
+      "RENAME DATABASE `oneuptime_restore_<t>` TO `oneuptime`",
+    ]);
+
+    // Its CREATE statement as the export holds it, in the new database.
+    const created = run.clickhouseStatements.find((statement) => {
+      return statement.includes("`.`LogItemV3Local` UUID ");
+    });
+    expect(created).toMatch(
+      /^CREATE TABLE `oneuptime_restore_\d{14}`\.`LogItemV3Local` UUID '[0-9a-f-]{36}'\n\(\n {4}`projectId` String\n\)\nENGINE = ReplicatedMergeTree\('\/clickhouse\/tables\/\{uuid\}\/\{shard\}', '\{replica\}'\)\nORDER BY projectId$/,
+    );
+
+    // Each block as exported: deduplicated against nothing, into any number of partitions, at once.
+    expect(run.databaseCommand).toContain(
+      "--insert_deduplicate=0 --max_partitions_per_insert_block=0 --async_insert=0 --query=INSERT INTO",
+    );
+
+    // ClickHouse switched before npm run migrate makes its Distributed tables and views.
+    const switched = run.calls.findIndex((call) => {
+      return /RENAME DATABASE `oneuptime_restore_\d{14}` TO `oneuptime`/.test(
+        call,
+      );
+    });
+    const migrated = run.calls.findIndex((call) => {
+      return call.endsWith("npm run migrate");
+    });
+    expect(switched).toBeGreaterThan(-1);
+    expect(switched).toBeLessThan(migrated);
+
+    expect(run.stdout).toMatch(
+      /ClickHouse's oneuptime holds the export clickhouse-31\. Its database from before the restore is kept as oneuptime_old_\d{14}, without its materialized views\./,
+    );
+    expect(run.stdout).toMatch(
+      /docker compose exec clickhouse clickhouse-client --query 'DROP DATABASE `oneuptime_old_\d{14}` SYNC'/,
+    );
+  });
+
+  test("a table ClickHouse does not take leaves ClickHouse as it was: the new database is dropped, and nothing renamed", () => {
+    const run = restore({
+      env: { STUB_CH_FAIL_AT: "INSERT INTO" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(
+      /Restore failed at: Restoring ClickHouse into a new database, oneuptime_restore_\d{14}\./,
+    );
+    expect(run.stdout).toContain(
+      "ClickHouse did not take the rows of LogCountBaselineLocal.",
+    );
+    expect(run.stderr).toMatch(
+      /The new ClickHouse database oneuptime_restore_\d{14} was dropped\. ClickHouse's oneuptime was not changed\./,
+    );
+    expect(run.stderr).toContain("oneuptimedb was not changed.");
+    expect(changesTo(run).slice(-1)[0]).toBe(
+      "DROP DATABASE IF EXISTS `oneuptime_restore_<t>` SYNC",
+    );
+    expect(
+      changesTo(run).filter((change) => {
+        return change.startsWith("RENAME");
+      }),
+    ).toEqual([]);
+    expect(run.npmCommand).toBe("");
+    expect(run.calls).toContain("docker compose start app ingress");
+  });
+
+  test("a rename ClickHouse refuses at the switch puts its database back, with its views", () => {
+    const run = restore({
+      env: { STUB_CH_FAIL_AT: "RENAME DATABASE `oneuptime_restore_" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      "Restore failed at: Switching ClickHouse's oneuptime to the restored database.",
+    );
+    expect(changesTo(run).slice(-5)).toEqual([
+      "RENAME DATABASE `oneuptime` TO `oneuptime_old_<t>`",
+      "RENAME DATABASE `oneuptime_restore_<t>` TO `oneuptime`",
+      "RENAME DATABASE `oneuptime_old_<t>` TO `oneuptime`",
+      "CREATE MATERIALIZED VIEW IF NOT EXISTS oneuptime.LogCountBaseline_mv TO oneuptime.LogCountBaselineLocal AS SELECT 1;",
+      "DROP DATABASE IF EXISTS `oneuptime_restore_<t>` SYNC",
+    ]);
+    expect(run.stderr).toMatch(
+      /The new ClickHouse database oneuptime_restore_\d{14} was dropped\. ClickHouse's oneuptime was not changed\./,
+    );
+  });
+
+  test("a migration that fails after the switch switches ClickHouse back: its database takes its name again, with its views", () => {
+    const run = restore({ env: { STUB_MIGRATE_EXIT: "1" } });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Restore failed at: Bringing ");
+    expect(changesTo(run).slice(-5)).toEqual([
+      "DROP TABLE IF EXISTS `oneuptime`.`LogCountBaseline_mv` SYNC",
+      "RENAME DATABASE `oneuptime` TO `oneuptime_restore_<t>`",
+      "RENAME DATABASE `oneuptime_old_<t>` TO `oneuptime`",
+      "CREATE MATERIALIZED VIEW IF NOT EXISTS oneuptime.LogCountBaseline_mv TO oneuptime.LogCountBaselineLocal AS SELECT 1;",
+      "DROP DATABASE IF EXISTS `oneuptime_restore_<t>` SYNC",
+    ]);
+    expect(run.stderr).toContain(
+      "ClickHouse's oneuptime is back as it was, with its views, and the restored one was dropped.",
+    );
+    expect(run.stderr).toContain("oneuptimedb was not changed.");
+  });
+
+  test("a switch back ClickHouse refuses says what to run by hand, and drops nothing but the restored copy", () => {
+    const run = restore({
+      env: {
+        STUB_MIGRATE_EXIT: "1",
+        STUB_CH_FAIL_AT: "RENAME DATABASE `oneuptime_old_",
+      },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      "ClickHouse did not switch back: its error is above.",
+    );
+    expect(run.stderr).toMatch(
+      /While oneuptime_old_\d{14} is there, it is ClickHouse's database from before the restore\. To put it back, with OneUptime stopped, run docker compose exec clickhouse clickhouse-client --query 'RENAME DATABASE `oneuptime` TO `oneuptime_restore_\d{14}`'/,
+    );
+    expect(
+      changesTo(run).filter((change) => {
+        return change.startsWith("DROP DATABASE");
+      }),
+    ).toEqual([]);
+  });
+
+  test("OneUptime that does not start on the restored data gets ClickHouse's database back too, and the restored one is kept", () => {
+    const run = restore({ env: { STUB_NPM_EXIT: "1" } });
+
+    expect(run.status).toBe(1);
+    expect(changesTo(run).slice(-4)).toEqual([
+      "DROP TABLE IF EXISTS `oneuptime`.`LogCountBaseline_mv` SYNC",
+      "RENAME DATABASE `oneuptime` TO `oneuptime_restore_<t>`",
+      "RENAME DATABASE `oneuptime_old_<t>` TO `oneuptime`",
+      "CREATE MATERIALIZED VIEW IF NOT EXISTS oneuptime.LogCountBaseline_mv TO oneuptime.LogCountBaselineLocal AS SELECT 1;",
+    ]);
+    expect(run.stderr).toMatch(
+      /ClickHouse's oneuptime from before the restore is back too, with its views\. The restored one is kept as oneuptime_restore_\d{14}\./,
+    );
+  });
+
+  test("it is checked before it asks: without an export, with a ClickHouse that does not answer, or into a database OneUptime does not use, nothing changes", () => {
+    const withoutExport = runScript(RESTORE_PATH, {
+      args: ["--with-clickhouse"],
+      input: "y\n",
+    });
+    const down = restore({ env: { STUB_CH_DOWN: "1" } });
+    const elsewhere = restore({
+      extraConfig: ["DATABASE_RESTORE_NAME=copy_of_oneuptime"],
+    });
+
+    expect(withoutExport.stderr).toContain(
+      "There is no ClickHouse export beside the backup:",
+    );
+    expect(down.stderr).toContain(
+      "ClickHouse does not answer. Check that it is running (docker compose up -d clickhouse)",
+    );
+    expect(elsewhere.stderr).toContain(
+      "--with-clickhouse restores ClickHouse with the database OneUptime runs on, oneuptimedb, and DATABASE_RESTORE_NAME is copy_of_oneuptime.",
+    );
+    for (const run of [withoutExport, down, elsewhere]) {
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("Restore failed at: Checking ClickHouse.");
+      expect(run.stderr).toContain("ClickHouse's oneuptime was not changed.");
+      expect(run.stdout).not.toContain("Do you want to restore");
+      expect(changesMade(run)).toEqual([]);
+    }
+  });
+});
+
+/*
+ * #12902: backup.sh --clickhouse-native-backup gave BACKUP DATABASE to
+ * clickhouse-client on its command line - an S3 destination's keys with it,
+ * for ps to show - and waited there for a backup of much telemetry to end.
+ * Its examples did not work on Docker Compose: its ClickHouse declares no
+ * disk for Disk('backups', ...) to name, and {DAY} came round again a month
+ * on, to a backup ClickHouse writes over none of. Nothing restored it. The
+ * statement now goes on standard input, runs in the background and is
+ * followed in system.backups; File('clickhouse-{BACKUP}/') works as it is;
+ * a record beside the dump says where the backup went; and
+ * restore.sh --clickhouse-native-restore restores it as the export is
+ * restored: beside ClickHouse's database, then in its place.
+ */
+describe("ClickHouse's native backup is made, followed and restored (#12902)", () => {
+  const VAULTS_LEFT_OUT =
+    "EXCEPT TABLES `SecurityAddressVaultV1Local`, `SecurityAddressVaultV1`, `SecurityUserVaultV1Local`, `SecurityUserVaultV1`";
+  const S3_DESTINATION =
+    "S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY')";
+  const SECRETS = ["AKIA_TEST_KEY", "SUPER_SECRET_S3_KEY", "ch-secret"];
+
+  /** The dump a backup.sh run wrote, and {BACKUP}: its name without db- and .backup. */
+  const writtenBy = (run) => {
+    const dump = path.posix.basename(run.nodeArguments[2]);
+    return { dump, backup: dump.slice("db-".length, -".backup".length) };
+  };
+
+  /** What the record beside `dump` says, or undefined when there is none. */
+  const recordOf = (run, dump) => {
+    const file = run.backupContents[`${exportOf(dump)}/native-backup.txt`];
+    return file === undefined ? undefined : file.toString("utf8");
+  };
+
+  /** No secret on a command line the run started, nor in what it said. */
+  const expectNoSecretShown = (run) => {
+    for (const secret of SECRETS) {
+      expect(run.calls.join("\n")).not.toContain(secret);
+      expect(run.stdout).not.toContain(secret);
+      expect(run.stderr).not.toContain(secret);
+    }
+  };
+
+  /** Runs `script` in bash, BackupDumps.sh and BackupClickhouse.sh sourced. */
+  const withClickhouseLibrary = (script, env) => {
+    const result = spawnSync(
+      "bash",
+      [
+        "--norc",
+        "-c",
+        `set -euo pipefail\n. ${JSON.stringify(DUMPS_LIBRARY_PATH)}\n. ${JSON.stringify(CLICKHOUSE_LIBRARY_PATH)}\n${script}`,
+      ],
+      { encoding: "utf8", env: Object.assign({}, process.env, env || {}) },
+    );
+
+    return { status: result.status, stdout: result.stdout || "" };
+  };
+
+  // What backup.sh records beside db-31.backup when it backs ClickHouse up to File('clickhouse-31/').
+  const RECORD = [
+    "# The native ClickHouse backup made with this dump (#12902), without its keys.",
+    "database=oneuptime",
+    "engine=File",
+    "backup=31",
+    "day=31",
+    "timestamp=20261231T021500Z",
+    "destination=File('clickhouse-31/')",
+    "",
+  ].join("\n");
+
+  /** restore.sh --clickhouse-native-restore of db-31.backup, its record beside it. */
+  const nativeRestore = (options) => {
+    const settings = options || {};
+    return runScript(RESTORE_PATH, {
+      args: ["--clickhouse-native-restore"],
+      input: "y\n",
+      files: { "Backups/clickhouse-31/native-backup.txt": RECORD },
+      ...settings,
+      env: {
+        // The database restored: what a backup of OneUptime's holds, but its view.
+        STUB_CH_TABLES:
+          "LogCountBaseline:Distributed LogCountBaselineLocal:ReplicatedAggregatingMergeTree LogItemV3:Distributed LogItemV3Local:ReplicatedMergeTree",
+        ...(settings.env || {}),
+      },
+    });
+  };
+
+  /** What the run asked ClickHouse to make or change, with the restore's time as <t>. */
+  const changesTo = (run) => {
+    return run.clickhouseStatements
+      .filter((statement) => {
+        return /^(CREATE|INSERT|DROP|RENAME|RESTORE|BACKUP) /.test(statement);
+      })
+      .map((statement) => {
+        return statement
+          .replace(/_restore_\d{14}/g, "_restore_<t>")
+          .replace(/_old_\d{14}/g, "_old_<t>")
+          .split("\n")[0];
+      });
+  };
+
+  test("File('clickhouse-{BACKUP}/') backs ClickHouse up in its own volume under the dump's name, followed until it is made, and the record beside the dump says where", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=File('clickhouse-{BACKUP}/')"],
+    });
+    const { dump, backup } = writtenBy(run);
+    const destination = `File('clickhouse-${backup}/')`;
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      `Starting native ClickHouse backup for database oneuptime to ${destination}....`,
+    );
+    expect(run.stdout).toContain(
+      "ClickHouse native backup completed successfully (File).",
+    );
+
+    // Whether ClickHouse's disk has room for it first; then the backup, in the background, followed in system.backups.
+    const statements = run.clickhouseStatements;
+    const started = statements.indexOf(
+      `BACKUP DATABASE \`oneuptime\` ${VAULTS_LEFT_OUT} TO ${destination} ASYNC`,
+    );
+    expect(started).toBeGreaterThan(
+      statements.findIndex((statement) => {
+        return statement.includes("sum(bytes_on_disk)");
+      }),
+    );
+    expect(statements.slice(started + 1)).toContain(
+      "SELECT status, error FROM system.backups WHERE id = '8d7e6f5a-0b1c-4d2e-9f30-415263748596' FORMAT TSVRaw",
+    );
+
+    // Beside the dump, the record a restore finds it by, and no export.
+    expect(
+      run.backupFiles.filter((file) => {
+        return file.startsWith("clickhouse-");
+      }),
+    ).toEqual([`${exportOf(dump)}/native-backup.txt`]);
+    const record = recordOf(run, dump);
+    expect(record).toContain("\ndatabase=oneuptime\nengine=File\n");
+    expect(record).toContain(
+      `\nbackup=${backup}\nday=${DATED_DUMP_NAME.exec(dump)[3]}\n`,
+    );
+    expect(record).toMatch(/\ntimestamp=\d{8}T\d{6}Z\n/);
+    expect(record).toContain(`\ndestination=${destination}\n`);
+  });
+
+  test("an S3 backup's keys are on no command line and in nothing it says, even when ClickHouse fails it, and its record keeps none", () => {
+    const config = [
+      "CLICKHOUSE_PASSWORD=ch-secret",
+      `CLICKHOUSE_BACKUP_DESTINATION=${S3_DESTINATION}`,
+    ];
+    const made = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      extraConfig: config,
+    });
+    const refused = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      extraConfig: config,
+      env: {
+        STUB_CH_NATIVE: "fail",
+        STUB_CH_BACKUP_ERROR:
+          "Code: 36. DB::Exception: No such key AKIA_TEST_KEY:SUPER_SECRET_S3_KEY. (BAD_ARGUMENTS)",
+      },
+    });
+    const failed = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      extraConfig: config,
+      env: {
+        STUB_CH_NATIVE: "async-fail",
+        STUB_CH_BACKUP_ERROR:
+          "Code: 499. DB::Exception: Access Denied for AKIA_TEST_KEY with SUPER_SECRET_S3_KEY. (S3_ERROR)",
+      },
+    });
+
+    expect(made.status).toBe(0);
+    expect(made.stdout).toContain(
+      "Starting native ClickHouse backup for database oneuptime to S3(...)....",
+    );
+    expect(made.stdout).toContain(
+      "ClickHouse native backup completed successfully (S3).",
+    );
+    // The statement holds them, given on clickhouse-client's standard input.
+    expect(made.clickhouseStatements).toContain(
+      `BACKUP DATABASE \`oneuptime\` ${VAULTS_LEFT_OUT} TO S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-${writtenBy(made).backup}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY') ASYNC`,
+    );
+    const record = recordOf(made, writtenBy(made).dump);
+    expect(record).toContain("\nengine=S3\n");
+    expect(record).not.toContain("destination=");
+
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain(
+      "Code: 36. DB::Exception: No such key [HIDDEN]:[HIDDEN]. (BAD_ARGUMENTS)",
+    );
+    expect(refused.stderr).toContain(
+      "ClickHouse native backup failed with exit code 3: ClickHouse did not start it, and says why above.",
+    );
+    expect(refused.stderr).not.toContain("(query:");
+
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain(
+      "Code: 499. DB::Exception: Access Denied for [HIDDEN] with [HIDDEN]. (S3_ERROR) (BACKUP_FAILED)",
+    );
+    expect(failed.stderr).toContain(
+      "ClickHouse native backup failed: ClickHouse did not make it, and says why above.",
+    );
+    expect(failed.stderr).not.toContain("Stack trace");
+
+    for (const run of [made, refused, failed]) {
+      expectNoSecretShown(run);
+      expect([...new Set(run.clickhousePasswords)]).toEqual(["ch-secret"]);
+    }
+    for (const run of [refused, failed]) {
+      expect(recordOf(run, writtenBy(run).dump)).toBeUndefined();
+    }
+  });
+
+  test("a destination ClickHouse would write over, or a disk Docker Compose's ClickHouse does not declare, says what to set instead", () => {
+    const again = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=File('clickhouse-{DAY}/')"],
+      env: {
+        STUB_CH_NATIVE: "async-fail",
+        STUB_CH_BACKUP_ERROR:
+          "Code: 598. DB::Exception: Backup File('clickhouse-04/') already exists. (BACKUP_ALREADY_EXISTS)",
+      },
+    });
+    const disk = runScript(BACKUP_PATH, {
+      args: [
+        "--clickhouse-native-backup=Disk('backups', 'clickhouse-{BACKUP}')",
+      ],
+      env: {
+        STUB_CH_NATIVE: "fail",
+        STUB_CH_BACKUP_ERROR:
+          "Code: 36. DB::Exception: The 'backups.allowed_disk' configuration parameter is not set, cannot use 'Disk' backup engine. (INVALID_CONFIG_PARAMETER)",
+      },
+    });
+
+    expect(again.status).toBe(1);
+    expect(again.stderr).toContain("(BACKUP_ALREADY_EXISTS) (BACKUP_FAILED)");
+    expect(again.stderr).toContain(
+      "ClickHouse writes over no backup: put {BACKUP}, the dump's name, in CLICKHOUSE_BACKUP_DESTINATION, which gives each backup a place of its own, such as File('clickhouse-{BACKUP}/'). {DAY} comes round again a month later.",
+    );
+    expect(disk.status).toBe(1);
+    expect(disk.stderr).toContain(
+      "Docker Compose's ClickHouse declares no disk for Disk(...) to name: set CLICKHOUSE_BACKUP_DESTINATION to File('clickhouse-{BACKUP}/'), which it writes in its own volume, or to S3(...).",
+    );
+  });
+
+  test("a File backup ClickHouse's disk has no room for is refused before it starts; one to S3 takes none of it", () => {
+    const tight = {
+      STUB_CH_BYTES_ON_DISK: String(10 * 1024 ** 3),
+      STUB_CH_FREE: String(1024 ** 3),
+    };
+    const file = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=File('clickhouse-{BACKUP}/')"],
+      env: tight,
+    });
+    const s3 = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      extraConfig: [`CLICKHOUSE_BACKUP_DESTINATION=${S3_DESTINATION}`],
+      env: tight,
+    });
+
+    expect(file.status).toBe(1);
+    expect(file.stderr).toContain(
+      "ClickHouse native backup refused: ClickHouse's disk has 1.0 GB free, and its database oneuptime takes 10.0 GB, which a File(...) backup copies onto the same disk, so it needs about 12.0 GB. Free some space there, or back ClickHouse up to S3(...).",
+    );
+    expect(file.clickhouseStatements.join("\n")).not.toContain(
+      "BACKUP DATABASE",
+    );
+    expect(s3.status).toBe(0);
+    expect(s3.clickhouseStatements.join("\n")).not.toContain("bytes_on_disk");
+  });
+
+  test("a dump deleted after BACKUP_KEEP_DAYS takes its File backup out of ClickHouse's volume with it; one elsewhere is left where it is kept", () => {
+    const earlier = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((days) => {
+      return dumpName(daysAgo(days), "18.2.0");
+    });
+    const oldest = earlier[earlier.length - 1];
+    const recordFor = (name) => {
+      const backup = name.slice("db-".length, -".backup".length);
+      return [
+        "database=oneuptime",
+        name === oldest ? "engine=S3" : "engine=File",
+        `backup=${backup}`,
+        ...(name === oldest
+          ? []
+          : [`destination=File('clickhouse-${backup}/')`]),
+        "",
+      ].join("\n");
+    };
+    const run = runScript(BACKUP_PATH, {
+      files: Object.fromEntries(
+        earlier.flatMap((name) => {
+          return [
+            [`Backups/${name}`, "PGDMP"],
+            [`Backups/${exportOf(name)}/native-backup.txt`, recordFor(name)],
+          ];
+        }),
+      ),
+      extraConfig: ["BACKUP_KEEP_DAYS=7"],
+    });
+    const written = writtenBy(run).dump;
+    const deleted = earlier.filter((name) => {
+      return dayOfDump(name) <= dayOfDump(written) - 7;
+    });
+
+    expect(run.status).toBe(0);
+    expect(deleted).toContain(oldest);
+    expect(
+      run.calls
+        .filter((call) => {
+          return call.startsWith("docker compose exec -T clickhouse rm ");
+        })
+        .sort(),
+    ).toEqual(
+      deleted
+        .filter((name) => {
+          return name !== oldest;
+        })
+        .map((name) => {
+          return `docker compose exec -T clickhouse rm -rf -- /var/lib/clickhouse/backups/${exportOf(name)}`;
+        })
+        .sort(),
+    );
+    expect(run.stdout).toContain(
+      `Deleted its native ClickHouse backup, File('${exportOf(deleted[0])}/').`,
+    );
+    expect(
+      run.backups.filter((name) => {
+        return name.startsWith("clickhouse-");
+      }),
+    ).toEqual(
+      earlier
+        .filter((name) => {
+          return !deleted.includes(name);
+        })
+        .map(exportOf)
+        .sort(),
+    );
+  });
+
+  test("a File backup's folder is one under ClickHouse's backups folder, or none: nothing outside it is deleted", () => {
+    const destinations = [
+      "File('clickhouse-2026-12-04T0215Z-v18.3.0/')",
+      "File('nightly/clickhouse-31')",
+      "File('../etc/')",
+      "File('/var/lib/clickhouse/')",
+      "File('a/../../b/')",
+      "File('a//b')",
+      "File('./a')",
+      "File('')",
+      "Disk('backups', 'clickhouse-31')",
+      "S3('https://my-bucket.s3.amazonaws.com/x', 'k', 's')",
+    ];
+    const run = withClickhouseLibrary(
+      'while IFS= read -r destination; do backup_clickhouse_file_folder "$destination" || echo none; done <<< "$DESTINATIONS"',
+      { DESTINATIONS: destinations.join("\n") },
+    );
+
+    expect(run.stdout.split("\n")).toEqual([
+      "/var/lib/clickhouse/backups/clickhouse-2026-12-04T0215Z-v18.3.0",
+      "/var/lib/clickhouse/backups/nightly/clickhouse-31",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "",
+    ]);
+  });
+
+  test("what ClickHouse answers is shown with the destination's secrets hidden, and without the statement it repeats", () => {
+    const run = withClickhouseLibrary(
+      [
+        'backup_clickhouse_secrets_of "$S3"',
+        'backup_clickhouse_secrets_of "$SIGNED"',
+        'backup_clickhouse_secrets_of "$FILE"',
+        'printf "%s\\n" "$ANSWER" | backup_clickhouse_masked "$S3"',
+        'backup_clickhouse_shown "$S3"',
+        'backup_clickhouse_shown "$FILE"',
+        'backup_clickhouse_resolve "$TEMPLATE" 2026-12-04T0215Z-v18.3.0 04 20261204T021501Z',
+      ].join("\n"),
+      {
+        S3: "S3('https://my-bucket.s3.amazonaws.com/x', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY')",
+        SIGNED:
+          "S3('https://my-bucket.s3.amazonaws.com/x?X-Amz-Signature=abc123')",
+        FILE: "File('clickhouse-31/')",
+        ANSWER: [
+          "Received exception from server (version 26.7.38):",
+          "Code: 499. DB::Exception: Access Denied for AKIA_TEST_KEY. (S3_ERROR)",
+          "(query: BACKUP DATABASE `oneuptime` TO S3('https://my-bucket.s3.amazonaws.com/x', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY') ASYNC)",
+        ].join("\n"),
+        TEMPLATE:
+          "S3('https://my-bucket/clickhouse-{BACKUP}/{DAY}/{TIMESTAMP}', 'k', 's')",
+      },
+    );
+
+    expect(run.status).toBe(0);
+    expect(run.stdout.split("\n")).toEqual([
+      "AKIA_TEST_KEY",
+      "SUPER_SECRET_S3_KEY",
+      "https://my-bucket.s3.amazonaws.com/x?X-Amz-Signature=abc123",
+      "Received exception from server (version 26.7.38):",
+      "Code: 499. DB::Exception: Access Denied for [HIDDEN]. (S3_ERROR)",
+      "S3(...)",
+      "File('clickhouse-31/')",
+      "S3('https://my-bucket/clickhouse-2026-12-04T0215Z-v18.3.0/04/20261204T021501Z', 'k', 's')",
+      "",
+    ]);
+  });
+
+  test("--clickhouse-native-restore restores the backup its record names beside ClickHouse's database, keeps the tables that hold rows, and switches before npm run migrate", () => {
+    const run = nativeRestore();
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "ClickHouse answers, and restores from File('clickhouse-31/').",
+    );
+    expect(run.stdout).toMatch(
+      /- ClickHouse's tables are restored from its native backup, File\('clickhouse-31\/'\), into a new ClickHouse database, oneuptime_restore_\d{14}, each table that holds rows once\./,
+    );
+    expect(changesTo(run)).toEqual([
+      `RESTORE DATABASE \`oneuptime\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('clickhouse-31/') ASYNC`,
+      "DROP TABLE IF EXISTS `oneuptime_restore_<t>`.`LogCountBaseline_mv` SYNC",
+      "DROP TABLE IF EXISTS `oneuptime_restore_<t>`.`LogCountBaseline` SYNC",
+      "DROP TABLE IF EXISTS `oneuptime_restore_<t>`.`LogItemV3` SYNC",
+      "DROP TABLE IF EXISTS `oneuptime`.`LogCountBaseline_mv` SYNC",
+      "RENAME DATABASE `oneuptime` TO `oneuptime_old_<t>`",
+      "RENAME DATABASE `oneuptime_restore_<t>` TO `oneuptime`",
+    ]);
+    // In ClickHouse's volume before it asks, and followed until restored.
+    expect(run.calls).toContain(
+      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/clickhouse-31/.backup",
+    );
+    expect(run.clickhouseStatements).toContain(
+      "SELECT status, error FROM system.backups WHERE id = '9e8f7a6b-1c2d-4e3f-8a4b-5c6d7e8f9a0b' FORMAT TSVRaw",
+    );
+    expect(run.stdout).toMatch(
+      /Restored File\('clickhouse-31\/'\) into oneuptime_restore_\d{14}: each table that holds rows, once\./,
+    );
+
+    const switched = run.calls.findIndex((call) => {
+      return /RENAME DATABASE `oneuptime_restore_\d{14}` TO `oneuptime`/.test(
+        call,
+      );
+    });
+    expect(switched).toBeGreaterThan(-1);
+    expect(switched).toBeLessThan(
+      run.calls.findIndex((call) => {
+        return call.endsWith("npm run migrate");
+      }),
+    );
+    expect(run.stdout).toMatch(
+      /ClickHouse's oneuptime holds the native backup File\('clickhouse-31\/'\)\. Its database from before the restore is kept as oneuptime_old_\d{14}, without its materialized views\./,
+    );
+  });
+
+  test("--with-clickhouse restores the native backup when the backup has no export, only its record", () => {
+    const run = nativeRestore({ args: ["--with-clickhouse"] });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "The backup has no ClickHouse export, but a native ClickHouse backup was made with it: that is the one restored.",
+    );
+    expect(changesTo(run)[0]).toBe(
+      `RESTORE DATABASE \`oneuptime\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('clickhouse-31/') ASYNC`,
+    );
+  });
+
+  test("the destination given, or CLICKHOUSE_BACKUP_DESTINATION for a backup made before the record, with the placeholders filled in", () => {
+    const given = nativeRestore({
+      args: ["--clickhouse-native-restore=File('copies/clickhouse-{BACKUP}/')"],
+      files: {
+        "Backups/clickhouse-31/native-backup.txt": RECORD.replace(
+          "database=oneuptime",
+          "database=telemetry",
+        ),
+      },
+    });
+    const before = nativeRestore({
+      files: {},
+      extraConfig: ["CLICKHOUSE_BACKUP_DESTINATION=File('ch-{DAY}/')"],
+    });
+
+    expect(given.status).toBe(0);
+    // The database it holds is the one the record names.
+    expect(changesTo(given)[0]).toBe(
+      `RESTORE DATABASE \`telemetry\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('copies/clickhouse-31/') ASYNC`,
+    );
+    expect(given.calls).toContain(
+      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/copies/clickhouse-31/.backup",
+    );
+    expect(before.status).toBe(0);
+    expect(changesTo(before)[0]).toBe(
+      `RESTORE DATABASE \`oneuptime\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('ch-31/') ASYNC`,
+    );
+  });
+
+  test("an S3 backup is restored from CLICKHOUSE_BACKUP_DESTINATION with the values its record kept, its keys on no command line and in nothing it says", () => {
+    const files = {
+      "Backups/clickhouse-31/native-backup.txt": [
+        "database=oneuptime",
+        "engine=S3",
+        "backup=2026-12-31T0215Z-v18.3.0",
+        "day=31",
+        "timestamp=20261231T021500Z",
+        "",
+      ].join("\n"),
+    };
+    const extraConfig = [
+      "CLICKHOUSE_PASSWORD=ch-secret",
+      "CLICKHOUSE_BACKUP_DESTINATION=S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}-{TIMESTAMP}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY')",
+    ];
+    const restored = nativeRestore({ files, extraConfig });
+    const failed = nativeRestore({
+      files,
+      extraConfig,
+      env: {
+        STUB_CH_NATIVE: "async-fail",
+        STUB_CH_BACKUP_ERROR:
+          "Code: 499. DB::Exception: Access Denied for AKIA_TEST_KEY. (S3_ERROR)",
+      },
+    });
+
+    expect(restored.status).toBe(0);
+    expect(changesTo(restored)[0]).toBe(
+      `RESTORE DATABASE \`oneuptime\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-2026-12-31T0215Z-v18.3.0-20261231T021500Z', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY') ASYNC`,
+    );
+    expect(restored.stdout).toContain(
+      "ClickHouse answers, and restores from S3(...).",
+    );
+    expect(restored.calls.join("\n")).not.toContain(" test -f ");
+
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toContain(
+      "Code: 499. DB::Exception: Access Denied for [HIDDEN]. (S3_ERROR) (RESTORE_FAILED)",
+    );
+    expect(failed.stderr).toMatch(
+      /Restore failed at: Restoring ClickHouse into a new database, oneuptime_restore_\d{14}\./,
+    );
+    expect(failed.stderr).toContain(
+      "ClickHouse did not restore its native backup S3(...): its error is above.",
+    );
+    expect(failed.stderr).toMatch(
+      /The new ClickHouse database oneuptime_restore_\d{14} was dropped\. ClickHouse's oneuptime was not changed\./,
+    );
+    expect(changesTo(failed).slice(-1)[0]).toBe(
+      "DROP DATABASE IF EXISTS `oneuptime_restore_<t>` SYNC",
+    );
+    expect(
+      changesTo(failed).filter((change) => {
+        return change.startsWith("RENAME");
+      }),
+    ).toEqual([]);
+
+    for (const run of [restored, failed]) {
+      expectNoSecretShown(run);
+    }
+  });
+
+  test("it is checked before it asks: a File backup ClickHouse's volume does not hold, a {TIMESTAMP} nothing recorded, no destination, or Null - nothing changes", () => {
+    const missing = nativeRestore({ env: { STUB_CH_FILE_BACKUP: "missing" } });
+    const untimed = nativeRestore({
+      files: {},
+      extraConfig: [
+        "CLICKHOUSE_BACKUP_DESTINATION=S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{TIMESTAMP}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY')",
+      ],
+    });
+    const nowhere = nativeRestore({ files: {} });
+    const nothing = nativeRestore({
+      args: ["--clickhouse-native-restore=Null"],
+    });
+
+    expect(missing.stderr).toContain(
+      "There is no native ClickHouse backup at File('clickhouse-31/'): ClickHouse's /var/lib/clickhouse/backups/clickhouse-31 holds none.",
+    );
+    expect(untimed.stderr).toContain(
+      "The destination holds {TIMESTAMP}, the time the native ClickHouse backup was made, which nothing beside db-31.backup records.",
+    );
+    expect(nowhere.stderr).toContain(
+      "Nothing says where the native ClickHouse backup of db-31.backup is: set CLICKHOUSE_BACKUP_DESTINATION in config.env as it was when the backup was made",
+    );
+    expect(nothing.stderr).toContain(
+      "Null is no ClickHouse backup to restore from",
+    );
+    for (const run of [missing, untimed, nowhere, nothing]) {
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("Restore failed at: Checking ClickHouse.");
+      expect(run.stderr).toContain("ClickHouse's oneuptime was not changed.");
+      expect(run.stdout).not.toContain("Do you want to restore");
+      expect(changesMade(run)).toEqual([]);
+      expect(changesTo(run)).toEqual([]);
+    }
+    expectNoSecretShown(untimed);
   });
 });
 
@@ -3024,7 +4224,7 @@ describe("restore.sh restores the newest backup unless told which, and says how 
       expect.stringMatching(/\/pg_restore --data-only /),
     ]);
     expect(summaryLine(run.stdout, "Dump file")).toMatch(
-      new RegExp(`/Backups/${newest.replace(/\./g, "\\.")}$`),
+      new RegExp(`/Backups/${escapeRegExp(newest)}$`),
     );
     expect(summaryLine(run.stdout, "Made")).toMatch(
       new RegExp(
@@ -3098,7 +4298,7 @@ describe("restore.sh restores the newest backup unless told which, and says how 
       );
       expect(summaryLine(run.stdout, "Chosen")).toBe(chosen);
       expect(summaryLine(run.stdout, "Not the newest")).toMatch(
-        new RegExp(`^${newest.replace(/\./g, "\\.")} is newer: `),
+        new RegExp(`^${escapeRegExp(newest)} is newer: `),
       );
     },
   );

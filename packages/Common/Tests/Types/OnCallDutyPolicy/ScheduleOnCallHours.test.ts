@@ -23,6 +23,7 @@ import {
   tzInstant,
   user,
 } from "./CalendarFeedTestFixtures";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import { describe, expect, test } from "@jest/globals";
 import moment from "moment-timezone";
 
@@ -1009,11 +1010,7 @@ describe("ScheduleOnCallHours - inside and outside the hours", () => {
   });
 
   test("inside and outside together are the gaps given, for any hours", () => {
-    let seed: number = 12654;
-    const random: () => number = (): number => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return seed / 2147483648;
-    };
+    const random: SeededRandom = seededRandom(12654);
 
     for (let round: number = 0; round < 200; round++) {
       const pick: () => Array<OnCallHoursWindow> = () => {

@@ -299,6 +299,10 @@ describe("the Backups item, with the restore drills of the schedule that made th
     );
     // "This server is backed up" proves no restore: no choice is offered for it.
     expect(result.canChoose).toBeNull();
+    /*
+     * A warning, where backups that failed or stopped are something to fix
+     * (#12788): these were made on time.
+     */
     expect(healthFindings(result)).toEqual([
       ["setup-backups", InstallationHealthLevel.Warn],
     ]);

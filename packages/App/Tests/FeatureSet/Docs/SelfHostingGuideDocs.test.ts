@@ -518,9 +518,9 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
     );
     /*
      * The Kubernetes check is the chart's diagnostics script, which looks
-     * into a OneUptime that is slow or down, so that OneUptime cannot serve
-     * it: the chart's troubleshooting guide is the one place that says where
-     * to get it (Tests/Ops/InstallLinksNeverNameGitHub.test.js), and the
+     * into a OneUptime that may be slow or down: the chart's troubleshooting
+     * guide says where to get it (each OneUptime's /install/diagnose, or
+     * OneUptime Cloud's while that one does not answer, #12817), and the
      * guide links to its "Run it" section instead of writing the download
      * again.
      */
@@ -595,8 +595,9 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
       return block.includes("Required") ? "required" : "recommended";
     };
 
+    // Two-factor authentication for master admins is recommended too (#12782).
     expect(ENGLISH).toContain(
-      "Email, HTTPS and who can sign up are required. SMS and calls, a global probe, backups and update checks are recommended.",
+      "Email, HTTPS and who can sign up are required. Two-factor authentication for every master admin, SMS and calls, a global probe, backups and update checks are recommended",
     );
     for (const title of ["Email", "HTTPS", "Sign-ups"]) {
       expect({ title, tier: tierOf(title) }).toEqual({
@@ -605,6 +606,7 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
       });
     }
     for (const title of [
+      "Two-factor authentication for master admins",
       "SMS and calls",
       "Probes",
       "Backups",

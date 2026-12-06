@@ -34,6 +34,15 @@ export interface ServerMessagingChannelStatus {
   failingSince: string | null;
   // What WhatsApp or Telegram last answered, while it fails.
   lastFailure: string | null;
+  /*
+   * When the credentials were last checked, without sending (#12949), ISO;
+   * why that check could not tell, when it could not; and failing because
+   * they were refused then. Left out until a check has run, and by an
+   * older server.
+   */
+  credentialsCheckedAt?: string | null | undefined;
+  credentialsUnchecked?: string | null | undefined;
+  isCredentialsRefused?: boolean | undefined;
 }
 
 // The body of GET /global-config/messaging-channel-status.
@@ -148,13 +157,38 @@ export function parseServerMessagingChannelStatusAnswer(
 
     const isFailing: boolean = state === ServerSendingState.Failing;
 
-    channels.push({
+    const status: ServerMessagingChannelStatus = {
       channel: channel as ServerExtendedSendingChannel,
       state: state as ServerSendingState,
       lastWorkedAt: readTime(entry["lastWorkedAt"]),
       failingSince: isFailing ? readTime(entry["failingSince"]) : null,
       lastFailure: isFailing ? readText(entry["lastFailure"], 2000) : null,
-    });
+    };
+
+    // When the credentials were last checked, and what was found (#12949).
+    const credentialsCheckedAt: string | null = readTime(
+      entry["credentialsCheckedAt"],
+    );
+
+    if (credentialsCheckedAt) {
+      status.credentialsCheckedAt = credentialsCheckedAt;
+
+      const credentialsUnchecked: string | null = readText(
+        entry["credentialsUnchecked"],
+        2000,
+      );
+
+      if (credentialsUnchecked) {
+        status.credentialsUnchecked = credentialsUnchecked;
+      }
+
+      // Refused only of a channel that fails.
+      if (isFailing && entry["isCredentialsRefused"] === true) {
+        status.isCredentialsRefused = true;
+      }
+    }
+
+    channels.push(status);
   }
 
   return { channels: channels };

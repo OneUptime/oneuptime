@@ -11,6 +11,16 @@
 #   docker compose -f compose.quickstart.yml pull
 #   docker compose -f compose.quickstart.yml up -d
 #
+# When something does not work, run its doctor beside this file. It runs on
+# OneUptime's own image, so it needs neither the repository nor Node.js:
+#   docker compose -f compose.quickstart.yml run --rm doctor
+# It checks PostgreSQL, Valkey, ClickHouse and the app, asks OneUptime what
+# it sees of itself, and gives the fix for each thing it finds (--json and
+# --quiet for a script). To have it read the containers' states too, hand
+# it the Docker socket, read-only, for that run:
+#   docker compose -f compose.quickstart.yml run --rm -u root \
+#     -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
+#
 # This file is for trying OneUptime. For a server you rely on, install it
 # with https://oneuptime.com/install.sh, which brings npm run update, backup,
 # restore and doctor. To back this one up and restore it, with the keys in
@@ -101,8 +111,13 @@ x-common-env: &common-env
   CAPTCHA_SITE_KEY: "${CAPTCHA_SITE_KEY:-}"
   CLAMAV_HOST: "${CLAMAV_HOST:-}"
   CLAMAV_PORT: "${CLAMAV_PORT:-3310}"
+  CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED: "${CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED:-}"
+  CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT: "${CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT:-}"
   CLICKHOUSE_COMPRESSION_REQUEST: "${CLICKHOUSE_COMPRESSION_REQUEST:-false}"
   CLICKHOUSE_DATABASE: "${CLICKHOUSE_DATABASE:-oneuptime}"
+  CLICKHOUSE_DATA_PRUNING_ENABLED: "${CLICKHOUSE_DATA_PRUNING_ENABLED:-}"
+  CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT: "${CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT:-}"
+  CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT: "${CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT:-}"
   CLICKHOUSE_HOST: "${CLICKHOUSE_HOST:-clickhouse}"
   CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS: "${CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS:-}"
   CLICKHOUSE_INSERT_COMPRESSION: "${CLICKHOUSE_INSERT_COMPRESSION:-}"
@@ -119,6 +134,7 @@ x-common-env: &common-env
   DATABASE_PORT: "${DATABASE_PORT:-5432}"
   DATABASE_SSL_CA: "${DATABASE_SSL_CA:-}"
   DATABASE_SSL_CERT: "${DATABASE_SSL_CERT:-}"
+  DATABASE_SSL_ENABLED: "${DATABASE_SSL_ENABLED:-}"
   DATABASE_SSL_KEY: "${DATABASE_SSL_KEY:-}"
   DATABASE_SSL_REJECT_UNAUTHORIZED: "${DATABASE_SSL_REJECT_UNAUTHORIZED:-false}"
   DATABASE_USERNAME: "${DATABASE_USERNAME:-postgres}"
@@ -294,6 +310,7 @@ x-common-env: &common-env
   VALKEY_IP_FAMILY: "${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}"
   VALKEY_PORT: "${VALKEY_PORT:-6379}"
   VALKEY_TLS_CA: "${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}"
+  VALKEY_TLS_ENABLED: "${VALKEY_TLS_ENABLED:-}"
   VALKEY_TLS_SENTINEL_MODE: "${VALKEY_TLS_SENTINEL_MODE:-false}"
   VALKEY_USERNAME: "${VALKEY_USERNAME:-default}"
   VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
@@ -367,6 +384,7 @@ x-app-env: &app-env
   CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ: null
   CLICKHOUSE_TLS_CA: null
   CLICKHOUSE_TLS_CERT: null
+  CLICKHOUSE_TLS_ENABLED: null
   CLICKHOUSE_TLS_KEY: null
   CLOUD_APP_RETENTION_DAYS: null
   CLOUD_INSTANCE_STALE_MINUTES: null
@@ -591,6 +609,7 @@ x-app-env: &app-env
   REDIS_SENTINEL_PASSWORD: null
   REDIS_SENTINEL_USERNAME: null
   REDIS_TLS_CERT: null
+  REDIS_TLS_ENABLED: null
   REDIS_TLS_KEY: null
   REGISTER_PROBE_KEY_FILE: null
   RUNBOOK_CONCURRENCY: null
@@ -698,6 +717,7 @@ x-app-env: &app-env
   WORKER_CRITICAL_CONCURRENCY: null
   WORKER_CRON_STAGGER_ENABLED: null
   WORKER_NOTIFICATIONS_CONCURRENCY: null
+  WORKER_QUEUES: "${WORKER_QUEUES:-}"
   WORKFLOW_CONCURRENCY: null
   WORKFLOW_MAX_LOG_CHARS: null
   WORKFLOW_MAX_RESUME_DATA_BYTES: null
@@ -1022,7 +1042,7 @@ services:
   app:
     image: oneuptime/app:${APP_TAG:-release}
     restart: always
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     networks:
       - oneuptime
     depends_on:
@@ -1068,7 +1088,13 @@ services:
       interval: 15s
       timeout: 10s
       retries: 10
-      start_period: 120s
+      # As long as an upgrade's database migrations may take, as in
+      # docker-compose.base.yml (#12924): marked unhealthy first, the app
+      # stopped an upgrade's `docker compose up` half way, with ingress,
+      # probe-1 and global-runner, which start once it is healthy, already
+      # removed. The first check that passes ends the start period, so the
+      # app still turns healthy within 15 s of being ready.
+      start_period: 20m
     logging: *default-logging
 
   ingress:
@@ -1233,6 +1259,27 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    logging: *default-logging
+
+  # The doctor (#12818), on the app's image, which has Node.js; its own
+  # profile keeps `up` from starting it. It reaches each service by name on
+  # this network, reads the key init-secrets wrote (read-only), and gets the
+  # Docker socket only when the command hands it over. See the header, and
+  # Scripts/Install/QuickstartDoctor.js in the repository.
+  doctor:
+    image: oneuptime/app:${APP_TAG:-release}
+    profiles:
+      - doctor
+    restart: "no"
+    # Ctrl+C stops it: node as PID 1 would ignore the interrupt.
+    init: true
+    networks:
+      - oneuptime
+    environment:
+      <<: *common-env
+    volumes:
+      - server-secrets:/run/oneuptime-secrets:ro
+    entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]
     logging: *default-logging
 
 configs:

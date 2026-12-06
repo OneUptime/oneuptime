@@ -776,7 +776,7 @@ export default class StatusPageDomain extends BaseModel {
     type: TableColumnType.JSON,
     title: "Certificate Notice",
     description:
-      "What OneUptime last found about to stop this domain's certificate working, and when the project's owners were emailed of it.",
+      "What OneUptime last found about to stop this domain's certificate working, and when the Project Owners were emailed of it.",
     serverOwned: ServerOwned.Always,
   })
   @Column({

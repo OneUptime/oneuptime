@@ -141,6 +141,12 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   LogLevelRaised: translationKey("Log Level Raised"),
   LogLevelRaiseEnded: translationKey("Raised Log Level Ended"),
   LogLevelRaiseRanOut: translationKey("Raised Log Level Ran Out"),
+  // Settings > Monitor This OneUptime, turned on or off (#12833).
+  SelfMonitoringTurnedOn: translationKey("Monitor This OneUptime Turned On"),
+  SelfMonitoringTurnedOff: translationKey("Monitor This OneUptime Turned Off"),
+  // A queue's failed jobs retried or discarded on OneUptime Health (#12933).
+  FailedJobsRetried: translationKey("Failed Jobs Retried"),
+  FailedJobsDiscarded: translationKey("Failed Jobs Discarded"),
 };
 
 const STATUS_NAMES: Record<string, string> = {
@@ -275,7 +281,7 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
   return (
     <Card
       title="OneUptime Health log"
-      description="Datastore health notifications for ClickHouse, PostgreSQL and Valkey, plus automatic ClickHouse pruning work performed by this instance."
+      description="What OneUptime Health did on this server: each capacity, datastore or certificate notification sent to master admins, each ClickHouse pruning run, and each log level raised."
       buttons={[
         {
           title: "Refresh",

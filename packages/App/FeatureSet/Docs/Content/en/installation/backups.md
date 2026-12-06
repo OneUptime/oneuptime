@@ -232,6 +232,10 @@ A drill needs a license that includes backups, as a new backup does. When OneUpt
 ## Move to a new server
 
 :::steps
+### Set ENCRYPTION_SECRET first
+
+Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+
 ### Install OneUptime on the new server
 
 Install the Enterprise Edition, at the version that made the backups or a newer one.
@@ -277,4 +281,5 @@ After you change the destination, the backups made at the old one stay in the li
 - [Enterprise Edition](/docs/self-hosted/enterprise): Licenses, and what the Enterprise Edition adds.
 - [Upgrading](/docs/installation/upgrading): Back up before every upgrade.
 - [Docker Compose](/docs/installation/docker-compose): Run OneUptime on one server.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

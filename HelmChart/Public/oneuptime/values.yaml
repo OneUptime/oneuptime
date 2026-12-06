@@ -3,14 +3,24 @@
 
 global:
   storageClass:
+  # When no class is named for the databases' volumes (storageClass above, or
+  # their own), helm install reads the cluster's StorageClasses, and when none
+  # is the default it says so after installing, with the command that makes
+  # one the default or names it: those volumes would wait for one, Pending.
+  # StorageClasses are the cluster's: with a role limited to one namespace,
+  # Kubernetes refuses the read and helm install fails with
+  # "storageclasses.storage.k8s.io is forbidden". Then name a class above, or
+  # set this to false.
+  storageClassCheck: true
   clusterDomain: &global-cluster-domain cluster.local
   # One registry for every image the chart runs, in place of Docker Hub: set
   # it to the registry you mirror the images into, as an air-gapped install
   # does (registry.example.com, or with a path, registry.example.com/mirror).
   # OneUptime's images then come from <imageRegistry>/<image.repository>/<name>
-  # (image.registry is not used), and the bundled PostgreSQL, ClickHouse,
-  # Valkey, PgBouncer, vLLM and kubectl images from <imageRegistry>/<their
-  # repository>, so keep the names and tags when you mirror. A repository that
+  # (image.registry is not used; the chart's kubectl Jobs run the Runner's),
+  # and the bundled PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images
+  # from <imageRegistry>/<their repository>, so keep the names and tags when
+  # you mirror. A repository that
   # already names a registry (ghcr.io/..., or one you wrote yourself) and every
   # entry of image.overrides and global.azure.images are used as written. The
   # operators this chart can install (KEDA, CloudNativePG and the Altinity
@@ -53,7 +63,9 @@ httpProtocol: http
 gitops: ""
 
 # One-flag sizing profile: "" (stock single-node defaults), "small", "medium",
-# "large", or "petabyte".
+# "large", or "petabyte"; or "auto", which chooses small or medium from the
+# cluster's nodes as the chart installs, and keeps that choice on every upgrade
+# (helm template, which cannot see the nodes, renders small).
 #
 #   helm install oneuptime oneuptime/oneuptime \
 #     --set host=oneuptime.example.com \
@@ -69,7 +81,8 @@ gitops: ""
 # installation. With keda.enabled, the queue-driven tiers scale with KEDA. Any
 # explicit setting in your values file or --set flags always overrides the
 # profile. What each profile runs, and a report of what yours does:
-# docs/sizing.md (sizing.report below).
+# docs/sizing.md (sizing.report below). Every number each profile sets:
+# templates/_scale-profiles.tpl.
 scale: ""
 
 # The chart refuses to move an existing install between the built-in database
@@ -974,12 +987,30 @@ postgresOperator:
     # Advanced: extra CloudNativePG AffinityConfiguration fields merged into
     # spec.affinity (e.g. podAntiAffinityType, topologyKey).
     affinity: {}
+    # Starts the cluster from one of its volume-snapshot backups (backup:,
+    # below) instead of empty. CloudNativePG reads this only when it creates
+    # the cluster: it restores nothing into a cluster that exists, and the
+    # chart refuses it then. HelmChart/Docs/Postgres.md ("Restore the
+    # CloudNativePG cluster from a volume snapshot") says how to bring a
+    # snapshot back: check it in a cluster of its own, delete this one, then
+    # upgrade with one of these set. Set one, not both.
+    recovery:
+      # A completed Backup of the cluster (kubectl get backups).
+      backupName: ""
+      # Or a VolumeSnapshot of its data volume (kubectl get volumesnapshots),
+      # for one whose Backup is gone.
+      volumeSnapshotName: ""
     # Scheduled volume-snapshot backups (native — no object store / WAL archiving).
+    # Each one holds the data as it was at that moment: restoring one brings
+    # that moment back, and loses what was written since.
+    # There is no point-in-time recovery between snapshots: that needs
+    # continuous WAL archiving to an object store (the Barman Cloud plugin),
+    # which this chart does not set up.
     #
     # NOTE: CloudNativePG does NOT auto-prune volume snapshots (retentionPolicy is an
-    # object-store-only, deprecated feature). Old snapshots accumulate until deleted —
-    # prune them externally, or use object-store backups (Barman Cloud Plugin) for
-    # automatic retention + point-in-time recovery.
+    # object-store-only, deprecated feature). Backups and their VolumeSnapshots
+    # accumulate until you delete them (kubectl delete backup <name>, and
+    # kubectl delete volumesnapshot -l cnpg.io/backupName=<name>).
     backup:
       enabled: false
       # 6-field cron WITH a leading seconds field (CNPG/robfig format, not k8s CronJob).
@@ -1376,7 +1407,8 @@ clickhouseOperator:
     tolerations: []
     # Advanced: a Kubernetes Affinity merged into the ClickHouse pod template.
     affinity: {}
-    # Optional: override global security contexts just for the ClickHouse pod/container.
+    # Optional: override global security contexts just for the ClickHouse pod/container,
+    # and the bundled Keeper's (keeper, below), whose image runs as the same user.
     podSecurityContext: {}
     containerSecurityContext: {}
     # Grace period (seconds) for ClickHouse pods to finish in-flight merges and
@@ -1672,6 +1704,9 @@ migrate:
   # minutes by default, with room for the rest of the boot, so a pod gives up by
   # itself rather than being killed by the probe (with startupProbe.enabled:
   # false the liveness probe kills a waiting pod after about two minutes).
+  # With what is left of it once the schema is there, the pod waits for the
+  # migrate Job to sync the ClickHouse schema of its release, then starts
+  # anyway, saying so.
   # 0 = do not wait: start on the schema as found, as before this setting.
   # Empty = the app's default (900).
   runtimeWaitTimeoutSeconds: 900
@@ -1840,10 +1875,12 @@ pgbouncer:
   # HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
   ignoreStartupParameters: "extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout,lock_timeout,idle_session_timeout"
   # TLS from pgbouncer to the Postgres backend. When fronting an externalPostgres
-  # with ssl.enabled, this auto-defaults to "require" and verifies against
-  # externalPostgres.ssl.ca (if provided). Override the mode here: disable |
+  # with ssl.enabled, this auto-defaults to "verify-full" when
+  # externalPostgres.ssl.verify is on, checked against externalPostgres.ssl.ca
+  # (if provided), and to "require", which does not check the certificate,
+  # when it is off. Override the mode here: disable |
   # allow | prefer | require | verify-ca | verify-full. Leave blank to
-  # auto-derive (no TLS for in-cluster backends, require for external+ssl).
+  # auto-derive (no TLS for in-cluster backends).
   serverTls:
     sslmode: ""
   service:
@@ -2609,6 +2646,32 @@ helpAndSupport:
   # plain text, up to 1000 characters.
   inviteMessage: ""
 
+# ClickHouse's disk - Admin Dashboard > OneUptime Health > ClickHouse - set
+# from here once, when the server is new: whether the master admins are told
+# that a ClickHouse disk is filling, and whether OneUptime deletes the oldest
+# telemetry to make room. From then on that page holds the settings, and a
+# value changed here later is not applied: change it on the page. Each value
+# is checked as the page checks it; one that would be refused is left out
+# and said in the log. Leave a value empty to keep OneUptime's own.
+# https://oneuptime.com/docs/self-hosted/clickhouse-disk
+clickhouseCapacity:
+  notifications:
+    # true or false; on unless set to false. Master admins get an email when
+    # a ClickHouse disk reaches thresholdPercent, another at 90%, and an
+    # outage notification by push and SMS at 90%.
+    enabled: ""
+    # A whole percent from 1 to 100; 80 unless set.
+    thresholdPercent: ""
+  pruning:
+    # true or false; off unless set to true. On, OneUptime permanently
+    # deletes the oldest telemetry partitions once a disk reaches
+    # thresholdPercent, until every disk is back to targetPercent.
+    enabled: ""
+    # A whole percent from 1 to 100; 90 unless set.
+    thresholdPercent: ""
+    # A whole percent from 1 to 100, lower than thresholdPercent; 80 unless set.
+    targetPercent: ""
+
 # Browser source maps, uploaded from CI so exception stack traces can be shown
 # with original file names and line numbers instead of minified ones.
 #
@@ -2970,6 +3033,11 @@ probes:
       httpsProxyUrl:
       # Comma-separated list of hosts that should bypass the proxy (optional)
       # Example: localhost,.internal.example.com,10.0.0.0/8
+      # An entry is a host name, a domain with a leading dot or "*." for every
+      # name under it, either with an optional :port, an address, an address
+      # range, or "*". A range matches a monitor whose URL holds an address in
+      # it, not a host name that resolves into it. The probe logs a warning at
+      # startup for each entry it cannot read.
       noProxy:
     # KEDA autoscaling configuration based on monitor queue metrics
     keda:
@@ -3008,6 +3076,10 @@ probes:
     nodeMaxHeapMb:
     nodeSelector: {}
     podSecurityContext: {}
+    # The service account the probe's pods run as; empty, the namespace's
+    # default. On OpenShift, one with an SCC of its own keeps the probe's root
+    # supervisor (docs/configuration.md, "Pod Security").
+    serviceAccountName: ""
     hostAliases: []
     # Affinity and topology spread for this service only. Each replaces the
     # chart-wide value (they are not merged).
@@ -3209,7 +3281,7 @@ openTelemetryExporter:
 metrics:
   prometheus:
     # Serve them in Prometheus's text format at /metrics on port, in the app,
-    # worker, telemetry-writer, ingest and probe pods
+    # worker, critical-worker, telemetry-writer, ingest and probe pods
     # (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP Service of its
     # own, <release>-<workload>-metrics. No ingress, Gateway route or
     # LoadBalancer serves it. A workload whose disableTelemetryCollection is
@@ -3258,6 +3330,26 @@ metrics:
 browserOpenTelemetryExporter:
   endpoint:
   browserIngestionKey:
+
+# Pod Security for every pod the chart renders: the services, the datastores,
+# init containers, hook Jobs, CronJobs and the `helm test` pod (#12859).
+#   restricted     Kubernetes Pod Security "restricted". Each pod runs as the
+#                  user its image's own processes run as, never root, with the
+#                  RuntimeDefault seccomp profile, no privilege escalation and
+#                  every capability dropped. The probe then pings over
+#                  unprivileged ICMP sockets, and its synthetic workers share
+#                  its user.
+#   openshift      The same, leaving each pod's user, group and fsGroup to
+#                  OpenShift's restricted-v2 SCC.
+#   gke-autopilot  The same as restricted, for GKE Autopilot.
+# Empty runs the pods as before: the probe as root, with the capabilities
+# probeContainerSecurityContext adds, which Pod Security baseline refuses.
+# A context you set (podSecurityContext, containerSecurityContext or a
+# service's own) is laid over the preset's, key by key. docs/configuration.md
+# ("Pod Security") says what each preset needs of vLLM and of the operators
+# highAvailability installs.
+platform:
+  preset: ""
 
 containerSecurityContext:
 podSecurityContext:
@@ -3478,12 +3570,29 @@ externalPostgres:
     host: ""
     port: ""
   ssl:
+    # TLS to your PostgreSQL. With no CA, its certificate is checked against
+    # the public CAs Node.js trusts, which sign Azure's and Neon's, for example.
     enabled: false
-    # If this is enabled, please set either "ca"
+    # The CA that signed its certificate, when a public CA did not (RDS and
+    # Cloud SQL have their own: see docs/databases.md).
     ca:
-    # (optional)
+    # A client certificate and its key, for a server that asks for one.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
+    # Whether OneUptime, and PgBouncer in front of it, check its certificate:
+    # signed by the CA above (or, without one, a public CA) for host. Empty:
+    # checked when no CA, cert or key is given, and not when one is, as
+    # before, with a warning from helm install and OneUptime Health. Set true.
+    verify:
+    # verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED: set one.
+    rejectUnauthorized:
 
 ## External cache configuration.
 # Set valkey.enabled to false to use this instead of the in-cluster Valkey.
@@ -3526,15 +3635,26 @@ externalValkey:
       name: ""
       passwordKey: sentinel-password
   tls:
+    # TLS to your cache. Its certificate is always checked: with no CA,
+    # against the public CAs Node.js trusts, which sign ElastiCache's and
+    # Azure Cache for Redis', for example.
     enabled: false
     # Set true when Sentinel nodes themselves also require TLS (emits
     # VALKEY_TLS_SENTINEL_MODE / REDIS_TLS_SENTINEL_MODE).
     sentinelMode: false
-    # If this is enabled, please set "ca" certificate.
+    # The CA that signed its certificate, when a public CA did not
+    # (Memorystore has its own: see docs/databases.md).
     ca:
-    # (optional)
+    # A client certificate and its key, for a server that asks for one.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
   # A separate Valkey/Redis of your own for OneUptime's queues (BullMQ) and the
   # payloads queued jobs read, so they survive what the cache does not: give it
   # persistence (appendonly yes) and maxmemory-policy noeviction. Emits
@@ -3607,12 +3727,22 @@ externalClickhouse:
       name: ""
       passwordKey: ""
   tls:
+    # TLS (HTTPS) to your ClickHouse, whatever isHostHttps says. Its
+    # certificate is always checked: with no CA, against the public CAs
+    # Node.js trusts, which sign ClickHouse Cloud's, for example.
     enabled: false
-    # If this is enabled, please set either "ca"
+    # The CA that signed its certificate, when a public CA did not.
     ca:
-    # (optional)
+    # A client certificate and its key, sent with the CA above.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
 
 openSourceDeployment:
   # This webhook is called when a new self-hosted open source deployment registers.
@@ -3707,7 +3837,8 @@ app:
   # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
   logLevel:
   # Optional App role for feature-set splitting: "all" (default, mounts every
-  # feature set), "ingest", "telemetry-writer", "status-page", or "worker".
+  # feature set), "ingest", "telemetry-writer", "status-page", "worker", or
+  # "critical-worker".
   role: "all"
   # Optional comma-separated list of FeatureSet names to mount (overrides role).
   enabledFeatures: ""
@@ -3984,8 +4115,9 @@ worker:
     # (docs/production-checklist.md), or set telemetryWriter.enabled to make it
     # a constant.
     maxReplicas: 100
-    # /metrics/queue-size reports the GLOBAL queue backlog (waiting + delayed
-    # jobs across worker + workflow + telemetry + runbook) and KEDA reads it as
+    # /metrics/queue-size reports the GLOBAL backlog (waiting + delayed jobs)
+    # of every queue these pods take jobs from - every queue, or every queue
+    # but the critical workers' while criticalWorker runs - and KEDA reads it as
     # an AverageValue, so desired replicas = backlog / this value — it is a
     # divisor over the fleet-wide total, not a per-pod trip point. ACTIVE jobs
     # are deliberately not counted: they are already being served, and telemetry
@@ -4023,6 +4155,96 @@ worker:
     # (e.g. all worker pods are down). Prevents HPA from flapping between
     # min/max when the queue-size metric goes <unknown>. Set replicas to 0 to disable.
     # Note: only applies to the metrics-api trigger, not cpu/memory.
+    fallback:
+      failureThreshold: 3
+      replicas: 2
+
+# Critical workers (#12914): worker pods of their own for the queues that page
+# the on-call and open incidents - on-call paging and escalations
+# (WorkerCritical), the probes' results (MonitorIngest), the telemetry
+# monitors' evaluations (TelemetryMonitorEvaluation) and new incidents' and
+# alerts' follow-ups (RecordCreatedFollowUp). While they run, the app and
+# worker pods are given WORKER_QUEUES=-critical and leave those queues to
+# them, so a flood of telemetry, which the workers take, cannot slow paging.
+# Subscriber notifications stay with the workers. The same image as `app`, in
+# the critical-worker role: no ingress, an HTTP port for its health probes and
+# KEDA's /metrics/queue-size alone. They take the worker's telemetry and
+# ClickHouse settings (worker.telemetryConcurrency, worker.telemetryFanIn...,
+# worker.clickhouse...).
+criticalWorker:
+  # Unset: on from scale: medium up, off otherwise. true or false decides it.
+  enabled:
+  # Pods while neither KEDA nor an HPA scales them: two, so that one pod's
+  # restart never stops paging.
+  replicaCount: 2
+  # LOG_LEVEL of these pods alone, as worker.logLevel. Empty follows logLevel.
+  logLevel:
+  # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
+  # for these pods. Empty = inherit deployment.databaseMaxOpenConnections.
+  databaseMaxOpenConnections:
+  # A PriorityClass of your cluster for these pods, so that they are scheduled,
+  # and kept, ahead of the others when the nodes run short. Empty: none.
+  priorityClassName: ""
+  disableTelemetryCollection: false
+  enableProfiling: false
+  disableAutoscaler: false
+  # Per-service autoscaling (HorizontalPodAutoscaler) override, as
+  # worker.autoscaling, while KEDA does not scale these pods.
+  # autoscaling:
+  #   enabled: true
+  #   minReplicas: 2
+  #   maxReplicas: 10
+  ports:
+    http: 3002
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
+  resources:
+  # Graceful shutdown window (seconds) so in-flight jobs complete before
+  # SIGKILL.
+  terminationGracePeriodSeconds: 90
+  preStopSleepSeconds: 0
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
+  nodeSelector: {}
+  podSecurityContext: {}
+  hostAliases: []
+  affinity: {}
+  topologySpreadConstraints: []
+  containerSecurityContext: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  # On by default, with the podDisruptionBudget block's minAvailable or
+  # maxUnavailable: a node drain never takes every pod that pages the on-call
+  # at once.
+  podDisruptionBudget:
+    enabled: true
+  # KEDA autoscaling on the critical queues' own backlog (waiting + delayed),
+  # read from these pods' /metrics/queue-size: never the telemetry the
+  # workers take, so a telemetry flood adds no critical worker.
+  keda:
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
+    minReplicas: 2
+    maxReplicas: 20
+    # desired replicas = the critical queues' backlog / this value, as
+    # worker.keda.queueSizeThreshold. Low: a page or a probe's result that
+    # waits is late.
+    queueSizeThreshold: 10
+    # Scale up when average CPU utilization exceeds this percentage (0 to
+    # disable). If enabled, criticalWorker.resources.requests.cpu must also be
+    # set. Keep it at or under 100 / requests.cpu (in cores).
+    targetCPUUtilizationPercentage: 0
+    # Scale up when average memory utilization exceeds this percentage (0 to
+    # disable). If enabled, criticalWorker.resources.requests.memory must also
+    # be set.
+    targetMemoryUtilizationPercentage: 0
+    # Used only when minReplicas is 0, as worker.keda's.
+    pollingInterval: 30
+    cooldownPeriod: 300
+    # The replicas to keep when KEDA cannot read the metric (every critical
+    # worker pod down, say). Set replicas to 0 to disable.
     fallback:
       failureThreshold: 3
       replicas: 2
@@ -4953,3 +5175,12 @@ altinity-clickhouse-operator:
     create: false
     username: clickhouse_operator
     password: ""
+  # The Job that installs the operator's CRDs before each install and upgrade
+  # runs kubectl. The operator chart's own default, bitnami/kubectl:latest, is
+  # a tag that changes under an install, and the only one Bitnami still
+  # publishes, so it is pinned here as every other image of this chart is
+  # (#12862). An air-gapped install mirrors it with the operator's images.
+  crdHook:
+    image:
+      repository: alpine/kubectl
+      tag: "1.37.3"

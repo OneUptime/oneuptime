@@ -136,7 +136,7 @@ outboundConnections:
 
 Deze instelling geldt niet voor een globale LLM-provider, die een beheerder instelt in plaats van een project (met de variabelen `GLOBAL_LLM_PROVIDER_*`, de waarde `vllm.globalProvider` van de Helm-chart, of in het Admin-dashboard onder **Instellingen** > **Globale LLM-providers**): zo'n provider kan nog steeds privéadressen bereiken, al blijven loopback en link-local ook voor hem geweigerd.
 
-Alleen de exacte waarde `true` zet haar aan. Op een instantie met `BILLING_ENABLED=true` staat ze altijd aan, wat u ook instelt. Ze verandert niet welke doelen de webhookinstellingen hierboven of de sonde-instelling hieronder toestaan; elke poort wordt apart ingesteld. Wel verandert ze hoe weigeringen luiden, ook voor webhooks en workflowverzoeken: staat ze aan, dan wordt een geweigerde hostnaam gemeld zonder te zeggen waarnaar hij werd omgezet (zie [Controleren of het werkt](#controleren-of-het-werkt)).
+`true` zet haar aan, in hoofd- of kleine letters; elke andere waarde laat haar uit, en OneUptime logt een waarschuwing die de waarde noemt. Op een instantie met `BILLING_ENABLED=true` staat ze altijd aan, wat u ook instelt. Ze verandert niet welke doelen de webhookinstellingen hierboven of de sonde-instelling hieronder toestaan; elke poort wordt apart ingesteld. Wel verandert ze hoe weigeringen luiden, ook voor webhooks en workflowverzoeken: staat ze aan, dan wordt een geweigerde hostnaam gemeld zonder te zeggen waarnaar hij werd omgezet (zie [Controleren of het werkt](#controleren-of-het-werkt)).
 
 Onder Docker Compose bevat `config.env` een regel `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (voeg hem toe als uw `config.env` ouder is). Zet die regel op `true` in plaats van een tweede toe te voegen en voer daarna `npm run start` uit, zodat de containers met de nieuwe waarde opnieuw worden aangemaakt; `docker compose restart` leest `config.env` niet opnieuw. Onder Kubernetes stelt u haar in in uw values-bestand en upgradet u de release; de chart geeft haar door aan de pods van de app en de worker.
 
@@ -179,6 +179,8 @@ Aanzetten opent loopback, link-local en het cloudmetadata-eindpunt **niet**. Die
 
 > [!WARNING]
 > Laat hem uit op sondes die u namens andere mensen beheert.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#verbinden-via-een-proxy).
 
 ## Controleren of het werkt
 

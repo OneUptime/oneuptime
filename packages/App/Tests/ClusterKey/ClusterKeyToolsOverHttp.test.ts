@@ -42,18 +42,22 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * The key the installation's own tools present is the key the app accepts,
  * whatever characters the operator chose.
  *
- * `npm run doctor` (Scripts/Install/Doctor.js) and HelmChart/Public/diagnose.sh
- * read ONEUPTIME_SECRET from the installation's own configuration and present
- * it to the doctor's POST, `npm run backup`'s report and a Kubernetes
- * install's backup check-in (packages/App/scripts/backup-check-in.js, #12904)
- * to the backup run's, and the ingress's certificate fetch
+ * `npm run doctor` (Scripts/Install/Doctor.js, and its script inside the
+ * app's container), HelmChart/Public/diagnose.sh and `helm test` read
+ * ONEUPTIME_SECRET from the installation's own configuration and present it
+ * to the doctor's POST, `npm run backup`'s report and a Kubernetes install's
+ * backup check-in (packages/App/scripts/backup-check-in.js, #12904) to the
+ * backup run's, and the ingress's certificate fetch
  * (packages/Nginx/CertificateFetch.js, #12140) to the certificates'
- * (CLUSTER_KEY_ROUTE_TOOL_CALLERS); ClusterKeyGuard holds how each writes
- * that request. Here each runs as it runs on a server, with this machine's
- * node - the doctor as `npm start` ends, in a folder with a config.env, the
- * script diagnose.sh hands the app pod with the pod's environment, the
- * backup check-in as a backup tool runs it in the app's pod, and the
- * certificate fetch with the ingress's - against a
+ * (CLUSTER_KEY_ROUTE_TOOL_CALLERS), as the quickstart's doctor presents its
+ * server-secrets volume's to the doctor's (#12818); ClusterKeyGuard holds
+ * how each writes that request. Here each runs as it runs on a server, with
+ * this machine's node - the doctor as `npm start` ends, in a folder with a
+ * config.env, the scripts diagnose.sh hands the app pod and the doctor the
+ * app's container with their environment, helm test's with its pod's, the
+ * quickstart's doctor with the key file init-secrets writes, the backup
+ * check-in as a backup tool runs it in the app's pod, and the certificate
+ * fetch with the ingress's - against a
  * server that answers each route as the app's check decides:
  * ClusterKeyAuthorization.isAcceptedClusterKey, in a fresh copy of the
  * product loaded with the ONEUPTIME_SECRET the app runs with. So the way the
@@ -73,18 +77,28 @@ function require_(modulePath: string): AnyModule {
 const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../..");
 
 const DOCTOR_TOOL: string = "Scripts/Install/Doctor.js";
+// `npm run doctor`'s question inside the app's container (#12808).
+const APP_CONTAINER_DOCTOR_TOOL: string =
+  "Scripts/Install/DoctorInAppContainer.js";
 const DIAGNOSE_TOOL: string = "HelmChart/Public/diagnose.sh";
+// `helm test`'s pod (#12858).
+const HELM_TEST_TOOL: string = "HelmChart/Public/oneuptime/files/helm-test.js";
 // `npm run backup`'s report of how the run went (#7026).
 const BACKUP_TOOL: string = "Scripts/Install/BackupScriptRun.js";
 // The ingress asking the app for the TLS certificates nginx serves (#12140).
 const INGRESS_TOOL: string = "packages/Nginx/CertificateFetch.js";
+// compose.quickstart.yml's doctor service (#12818).
+const QUICKSTART_DOCTOR_TOOL: string = "Scripts/Install/QuickstartDoctor.js";
 // A Kubernetes install's backups saying they ran (#12904).
 const CHECK_IN_TOOL: string = "packages/App/scripts/backup-check-in.js";
 
 // The path each tool's route is at on the app.
 const TOOL_PATHS: Record<string, string> = {
   [DOCTOR_TOOL]: "/api/admin/health/doctor",
+  [APP_CONTAINER_DOCTOR_TOOL]: "/api/admin/health/doctor",
+  [QUICKSTART_DOCTOR_TOOL]: "/api/admin/health/doctor",
   [DIAGNOSE_TOOL]: "/api/admin/health/doctor",
+  [HELM_TEST_TOOL]: "/api/admin/health/doctor",
   [BACKUP_TOOL]: "/api/admin/health/backup-run",
   [INGRESS_TOOL]: "/api/ingress/certificates",
   [CHECK_IN_TOOL]: "/api/admin/health/backup-run",
@@ -256,6 +270,56 @@ const TOOL_RUNS: Record<string, ToolRun> = {
     printed:
       "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server Setup page.",
   },
+  [HELM_TEST_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      // The chart gives the test pod the ONEUPTIME_SECRET it gives the app pods.
+      startApp(key);
+
+      // As the test pod runs it (`node -e`), with the app's Service at this server and the gateway off.
+      return await runProgram(
+        process.execPath,
+        [
+          "-e",
+          fs.readFileSync(path.join(REPOSITORY_ROOT, HELM_TEST_TOOL), "utf8"),
+        ],
+        {
+          env: {
+            ONEUPTIME_TEST_APP_URL: `http://127.0.0.1:${port}`,
+            ONEUPTIME_SECRET: key,
+          },
+        },
+      );
+    },
+    printed: "Still to set up on this server: Email.",
+  },
+  [APP_CONTAINER_DOCTOR_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      // Inside the app's container: the app's own environment.
+      startApp(key);
+
+      // As DoctorInContainers.js runs it there: `node -e`, with the file's text.
+      return await runProgram(
+        process.execPath,
+        [
+          "-e",
+          fs.readFileSync(
+            path.join(REPOSITORY_ROOT, APP_CONTAINER_DOCTOR_TOOL),
+            "utf8",
+          ),
+        ],
+        { env: { PORT: String(port), ONEUPTIME_SECRET: key } },
+      );
+    },
+    printed: 'oneuptime-doctor-answer:{"status":200,',
+  },
   [DOCTOR_TOOL]: {
     run: async (
       port: number,
@@ -295,6 +359,53 @@ const TOOL_RUNS: Record<string, ToolRun> = {
           process.execPath,
           [path.join(REPOSITORY_ROOT, DOCTOR_TOOL), "--after-start"],
           { cwd: directory },
+        );
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    printed: "✗ Email: Not set up yet: OneUptime cannot send invitations.",
+  },
+  [QUICKSTART_DOCTOR_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      const directory: string = fs.mkdtempSync(
+        path.join(os.tmpdir(), "quickstart-doctor-key-"),
+      );
+
+      try {
+        // As init-secrets writes it to the server-secrets volume: the key alone.
+        fs.writeFileSync(path.join(directory, "ONEUPTIME_SECRET"), key);
+
+        // The app reads that file with "$(cat ...)", which keeps it as it is.
+        startApp(key);
+
+        /*
+         * The doctor service, at the app's name on the quickstart's network:
+         * here this server. No datastore answers and it has no Docker
+         * socket, so it finds things to fix: --exit-zero, as runProgram
+         * takes only a run that exits 0.
+         */
+        return await runProgram(
+          process.execPath,
+          [path.join(REPOSITORY_ROOT, QUICKSTART_DOCTOR_TOOL), "--exit-zero"],
+          {
+            env: {
+              SERVER_APP_HOSTNAME: "127.0.0.1",
+              APP_PORT: String(port),
+              DOCTOR_SECRETS_FOLDER: directory,
+              DOCTOR_DOCKER_SOCKET: path.join(directory, "docker.sock"),
+              DATABASE_HOST: "127.0.0.1",
+              DATABASE_PORT: "1",
+              VALKEY_HOST: "127.0.0.1",
+              VALKEY_PORT: "1",
+              CLICKHOUSE_HOST: "127.0.0.1",
+              CLICKHOUSE_PORT: "1",
+            },
+          },
         );
       } finally {
         fs.rmSync(directory, { recursive: true, force: true });

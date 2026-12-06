@@ -22,7 +22,9 @@ image:
     postgres: registry1.dso.mil/ironbank/opensource/postgres/postgresql:17.11
     clickhouse: registry1.dso.mil/ironbank/opensource/clickhouse:26.3.20.7
     valkey: registry1.dso.mil/ironbank/opensource/valkey-io/valkey:9.1.3
-    # The cleanup CronJobs (cronJobs.cleanup), off by default.
+    # The chart's kubectl Jobs: the hook that grows a data volume, the cleanup
+    # CronJobs (cronJobs.cleanup, off by default) and the others the chart's
+    # templates/_kubectl.tpl lists. Without it they run the Runner image above.
     kubectl: registry1.dso.mil/ironbank/opensource/kubernetes/kubectl:v1.36.6
 
 # A docker-registry Secret in the release's namespace, holding your Registry1

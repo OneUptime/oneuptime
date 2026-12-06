@@ -136,7 +136,7 @@ outboundConnections:
 
 Эта настройка не применяется к глобальному поставщику LLM, которого настраивает администратор, а не проект (переменными `GLOBAL_LLM_PROVIDER_*`, значением `vllm.globalProvider` в чарте Helm или в приложении «Панель администратора» в разделе **Настройки** > **Глобальные LLM-провайдеры**): такой поставщик по-прежнему может достигать частных адресов, хотя loopback и link-local для него тоже остаются запрещёнными.
 
-Включает её только точное значение `true`. В экземпляре с `BILLING_ENABLED=true` она включена всегда, что бы вы ни задали. Она не меняет, какие цели разрешают настройки вебхуков выше или настройка зондов ниже; каждый барьер настраивается сам по себе. Зато она меняет формулировку отказов, в том числе для вебхуков и запросов рабочих процессов: когда она включена, о запрещённом имени хоста сообщается без указания того, во что оно разрешилось (см. [Проверка работы](#проверка-работы)).
+Включает её значение `true`, написанное в любом регистре; любое другое значение оставляет её выключенной, и OneUptime записывает в журнал предупреждение с этим значением. В экземпляре с `BILLING_ENABLED=true` она включена всегда, что бы вы ни задали. Она не меняет, какие цели разрешают настройки вебхуков выше или настройка зондов ниже; каждый барьер настраивается сам по себе. Зато она меняет формулировку отказов, в том числе для вебхуков и запросов рабочих процессов: когда она включена, о запрещённом имени хоста сообщается без указания того, во что оно разрешилось (см. [Проверка работы](#проверка-работы)).
 
 В Docker Compose в `config.env` есть строка `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (добавьте её, если ваш `config.env` старше). Измените эту строку на `true`, а не добавляйте вторую, затем выполните `npm run start`, чтобы контейнеры пересоздались с новым значением; `docker compose restart` не перечитывает `config.env`. В Kubernetes задайте её в файле values и обновите релиз; чарт передаёт её подам приложения и воркера.
 
@@ -179,6 +179,8 @@ probes:
 
 > [!WARNING]
 > Оставьте его выключенным на зондах, которые вы обслуживаете от имени других людей.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#подключение-через-прокси).
 
 ## Проверка работы
 

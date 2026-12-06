@@ -136,7 +136,7 @@ outboundConnections:
 
 Denne innstillingen gjelder ikke for en global LLM-leverandør, som en administrator konfigurerer i stedet for et prosjekt (med variablene `GLOBAL_LLM_PROVIDER_*`, verdien `vllm.globalProvider` i Helm-chartet, eller i Admin-dashbord under **Innstillinger** > **Globale LLM-leverandører**): En slik leverandør kan fortsatt nå private adresser, selv om loopback og link-local forblir avvist også for den.
 
-Bare den nøyaktige verdien `true` slår den på. På en instans med `BILLING_ENABLED=true` er den alltid på, uansett hva du setter. Den endrer ikke hvilke mål webhook-innstillingene ovenfor eller sondeinnstillingen nedenfor tillater; hver port konfigureres for seg. Den endrer derimot hvordan avvisninger formuleres, også for webhooks og arbeidsflytforespørsler: Når den er på, rapporteres et avvist vertsnavn uten å si hva det ble slått opp til (se [Kontroller at det virker](#kontroller-at-det-virker)).
+`true` slår den på, skrevet med store eller små bokstaver; enhver annen verdi lar den være av, og OneUptime logger en advarsel som nevner verdien. På en instans med `BILLING_ENABLED=true` er den alltid på, uansett hva du setter. Den endrer ikke hvilke mål webhook-innstillingene ovenfor eller sondeinnstillingen nedenfor tillater; hver port konfigureres for seg. Den endrer derimot hvordan avvisninger formuleres, også for webhooks og arbeidsflytforespørsler: Når den er på, rapporteres et avvist vertsnavn uten å si hva det ble slått opp til (se [Kontroller at det virker](#kontroller-at-det-virker)).
 
 På Docker Compose har `config.env` en linje `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (legg den til hvis `config.env` er eldre). Endre den linjen til `true` i stedet for å legge til en linje til, og kjør deretter `npm run start` slik at containerne gjenopprettes med den nye verdien; `docker compose restart` leser ikke `config.env` på nytt. På Kubernetes setter du den i values-filen og oppgraderer releasen; chartet sender den videre til app- og worker-podene.
 
@@ -179,6 +179,8 @@ Hver sonde logger ved oppstart sin gjeldende policy for private nettverk: om ove
 
 > [!WARNING]
 > La den være av på sonder du drifter på vegne av andre.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#koble-til-gjennom-en-proxy).
 
 ## Kontroller at det virker
 

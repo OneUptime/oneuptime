@@ -1,7 +1,7 @@
 # OneUptime's own metrics for a Prometheus to scrape (#12831). With
 # metrics.prometheus.enabled (or metrics.serviceMonitor.enabled), the app,
-# worker, telemetry-writer, ingest and probe pods serve them at /metrics on a
-# port of their own (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP
+# worker, critical-worker, telemetry-writer, ingest and probe pods serve them
+# at /metrics on a port of their own (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP
 # Service of its own, <release>-<workload>-metrics, which no ingress, route or
 # LoadBalancer serves. A ServiceMonitor scrapes those Services and a
 # PrometheusRule holds alert rules on them, each only where the cluster has
@@ -106,6 +106,28 @@ tests:
       value: Deployment
     set:
       worker.enabled: true
+      metrics.prometheus.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+            value: "9464"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 9464
+            protocol: TCP
+            name: metrics
+
+  - it: with metrics.prometheus.enabled, the critical worker pods serve them
+    templates:
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      criticalWorker.enabled: true
       metrics.prometheus.enabled: true
     asserts:
       - contains:
@@ -294,6 +316,47 @@ tests:
             app.kubernetes.io/part-of: oneuptime
             app.kubernetes.io/instance: oneuptime
             app.kubernetes.io/component: metrics
+
+  - it: gives the critical worker pods a metrics Service of their own
+    templates:
+      - templates/metrics.yaml
+    set:
+      criticalWorker.enabled: true
+      metrics.prometheus.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: oneuptime-critical-worker-metrics
+        documentIndex: 1
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-critical-worker
+        documentIndex: 1
+      - equal:
+          path: spec.ports
+          value:
+            - name: metrics
+              port: 9464
+              targetPort: metrics
+              protocol: TCP
+        documentIndex: 1
+
+  - it: gives the critical worker pods no metrics Service while their telemetry is off
+    templates:
+      - templates/metrics.yaml
+    set:
+      criticalWorker.enabled: true
+      criticalWorker.disableTelemetryCollection: true
+      metrics.prometheus.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 2
+      - notEqual:
+          path: metadata.name
+          value: oneuptime-critical-worker-metrics
 
   - it: gives the ingest tier a ClusterIP metrics Service, whatever type its own Service is
     templates:

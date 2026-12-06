@@ -21,6 +21,7 @@ import {
 import { describeCronSchedule } from "Common/Utils/CronScheduleText";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import Table from "Common/UI/Components/Table/Table";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
@@ -317,14 +318,11 @@ const ScheduledJobsList: FunctionComponent = (): ReactElement => {
               className="break-words text-xs text-red-700"
               data-testid="admin-health-scheduled-job-error"
             >
-              {translator.translateTemplate(
-                "Last error, {{time}}: {{error}}",
-                {
-                  time: formatHealthDateTime(job.record.failedAt),
-                  error: job.record.error,
-                },
-                { setsValuesApart: true },
-              )}
+              <ErrorSentence
+                template="Last error, {{time}}: {{error}}"
+                values={{ time: formatHealthDateTime(job.record.failedAt) }}
+                error={job.record.error}
+              />
             </p>
           );
         }}

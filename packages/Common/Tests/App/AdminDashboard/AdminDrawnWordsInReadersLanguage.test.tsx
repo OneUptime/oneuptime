@@ -306,6 +306,8 @@ const CAPACITY: JSONObject = {
   dataSizeInBytes: 5 * 1024 * 1024 * 1024,
   diskTotalInBytes: 300,
   diskFreeInBytes: 90,
+  // Telemetry ClickHouse should have deleted (#12779).
+  pastRetentionInBytes: 2 * 1024 * 1024 * 1024,
   diskByNode: [
     {
       shardNum: 1,
@@ -500,6 +502,7 @@ describe.each(LANGUAGES)(
       "ClickHouse data",
       "Disk used",
       "Disk total",
+      "Past retention",
     ];
 
     test("the sentence, the stats and the local tables' columns read in the language", async () => {

@@ -31,10 +31,14 @@ import ServerSendingStatusUtil, {
   ServerSendingChannel,
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
+import { ServerAlertReach } from "../ServerSending/ServerAlertReach";
 import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "./ServerSetupBrowserPushWords";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "./ServerSetupCredentialsWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
+import { readMasterAdminEmails } from "./MasterAdminTwoFactor";
 import WorkspaceAppHealthUtil, {
   WORKSPACE_APP_GUIDES,
   WORKSPACE_APPS_TITLE,
@@ -57,7 +61,7 @@ import GlobalRunnerHeartbeatsUtil, {
  *
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
- *                  checks;
+ *                  checks, outage notifications that reach someone;
  *   - optional:    a global Runner that heartbeats, while there is one
  *                  (#12963), browser push, the Slack and Microsoft Teams
  *                  apps, an LLM provider, single sign-on.
@@ -84,12 +88,16 @@ export enum ServerSetupCheckId {
   Email = "email",
   Https = "https",
   Signups = "signups",
+  // Two-factor authentication for every master admin (#12782).
+  MasterAdminTwoFactor = "master-admin-two-factor",
   SmsAndCalls = "sms-and-calls",
   Probes = "probes",
   // Whether a global Runner heartbeats (#12963): only while there is one.
   GlobalRunners = "global-runners",
   Backups = "backups",
   UpdateChecks = "update-checks",
+  // Whether a master admin is told when the server's email stops (#12787).
+  OutageNotifications = "outage-notifications",
   BrowserPush = "browser-push",
   SlackAndMicrosoftTeams = "slack-and-microsoft-teams",
   AiProvider = "ai-provider",
@@ -287,6 +295,7 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   setup: string;
   email: string;
   authentication: string;
+  users: string;
   callAndSms: string;
   probes: string;
   globalRunners: string;
@@ -297,6 +306,8 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   setup: "/admin/setup",
   email: "/admin/settings/smtp",
   authentication: "/admin/settings/authentication",
+  // Who is a master admin, and who has two-factor authentication on.
+  users: "/admin/users",
   callAndSms: "/admin/settings/call-and-sms",
   probes: "/admin/settings/probes",
   globalRunners: "/admin/settings/global-runners",
@@ -333,6 +344,14 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     tests: [],
   },
   {
+    id: ServerSetupCheckId.MasterAdminTwoFactor,
+    tier: ServerSetupCheckTier.Recommended,
+    title: translationKey("Two-factor authentication for master admins"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.users,
+    choice: null,
+    tests: [],
+  },
+  {
     id: ServerSetupCheckId.SmsAndCalls,
     tier: ServerSetupCheckTier.Recommended,
     title: translationKey("SMS and calls"),
@@ -361,6 +380,18 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     tier: ServerSetupCheckTier.Recommended,
     title: translationKey("Update checks"),
     guidePath: SERVER_SETUP_GUIDES.updateChecks,
+    choice: ServerSetupChoiceKind.Skipped,
+    tests: [],
+  },
+  {
+    /*
+     * Who is told when the server's email stops working (#12787): set on
+     * the Emails page's Outage Notifications card, which sends a test.
+     */
+    id: ServerSetupCheckId.OutageNotifications,
+    tier: ServerSetupCheckTier.Recommended,
+    title: translationKey("Outage notifications"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.email,
     choice: ServerSetupChoiceKind.Skipped,
     tests: [],
   },
@@ -462,6 +493,18 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
       "Anyone who can open this server can create an account, as chosen.",
     ),
   },
+  [ServerSetupCheckId.MasterAdminTwoFactor]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Not every master admin has it on: a password alone signs them in, and a master admin can change every setting of this server.",
+    ),
+    // The master admins could not be read: never done for want of an answer.
+    [ServerSetupStatus.Failing]: translationKey(
+      "Could not read which master admins have two-factor authentication on.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Every master admin signs in with a second factor.",
+    ),
+  },
   [ServerSetupCheckId.SmsAndCalls]: {
     [ServerSetupStatus.NotSetUp]: translationKey(
       "Not set up yet: on-call alerts can only go out by email and push.",
@@ -524,9 +567,26 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
   },
-  [ServerSetupCheckId.BrowserPush]: {
+  [ServerSetupCheckId.OutageNotifications]: {
     [ServerSetupStatus.NotSetUp]: translationKey(
-      "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.",
+      "Nobody is told when this server's email stops working: no master admin has a device push reaches, and no number is texted.",
+    ),
+    // Who they reach could not be read: that says nothing either way.
+    [ServerSetupStatus.Untested]: translationKey(
+      "Not checked: OneUptime could not read who outage notifications reach.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Master admins are told by push or SMS, even when this server's email stops working.",
+    ),
+    [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
+  },
+  [ServerSetupCheckId.BrowserPush]: {
+    /*
+     * Both installs, each named, while the server cannot tell how it was
+     * installed; each install's own: SERVER_SETUP_BROWSER_PUSH_WORDS (#12793).
+     */
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
     ),
     // The server's own pushes fail: the push relay unreachable, its keys refused (#6881).
     [ServerSetupStatus.Failing]: translationKey(
@@ -690,6 +750,12 @@ export interface ServerSetupFacts {
    */
   isServedCertificateRefused?: boolean | undefined;
   areSignupsClosed: boolean;
+  /*
+   * The master admins who sign in with a password alone, by email
+   * (#12782): no two-factor authentication, a password of their own, not
+   * blocked. Null when they could not be read; left out by an older server.
+   */
+  masterAdminsWithoutTwoFactor?: Array<string> | null | undefined;
   email: ServerChannelStatus;
   sms: ServerChannelStatus;
   call: ServerChannelStatus;
@@ -739,6 +805,12 @@ export interface ServerSetupFacts {
   hasScheduledBackups: boolean;
   // How the server was installed, for the guides that differ: unknown when left out.
   installKind?: ServerInstallKind | undefined;
+  /*
+   * Whom outage notifications reach (#12787, ServerAlertReach): null when
+   * it could not be read, which the check says it could not check. Left
+   * out by an older server.
+   */
+  outageNotifications?: ServerAlertReach | null | undefined;
   isBrowserPushSetUp: boolean;
   /*
    * Where push stands (ServerSendingStatus): not set up while a master
@@ -795,6 +867,12 @@ export interface ServerSetupCheckResult {
    * otherwise, and by an older server.
    */
   isUndelivered?: boolean | undefined;
+  /*
+   * Failing because the provider refused the credentials when they were
+   * last checked (#12949), at `time`: the status line says so
+   * (getStatusWords). Left out otherwise, and by an older server.
+   */
+  isCredentialsRefused?: boolean | undefined;
   // Per channel, for SMS and calls: what went out when.
   channels: Array<ServerChannelStatus & { sentThrough: string | null }>;
   choice: ServerSetupChoice | null;
@@ -804,7 +882,11 @@ export interface ServerSetupCheckResult {
   tests: Array<ServerSendingChannel>;
   // Scheduled backups can be set up on this server (Backups only).
   hasScheduledBackups?: boolean | undefined;
-  // How the server was installed, so "How to back up" opens steps it can run (Backups only).
+  /*
+   * How the server was installed, so "How to back up" opens steps it can
+   * run, and the push row says where its VAPID keys go (#12793): Backups
+   * and browser push only.
+   */
   installKind?: ServerInstallKind | undefined;
   // What made the last backup the check read, when it read one (Backups only).
   backupMadeBy?: ServerSetupBackupMadeBy | undefined;
@@ -839,6 +921,8 @@ export interface ServerSetupCheckResult {
    * findings. Left out by an older server.
    */
   workspaceApps?: Array<WorkspaceAppStatus> | undefined;
+  // The master admins without two-factor authentication, by email (MasterAdminTwoFactor only).
+  masterAdminsWithoutTwoFactor?: Array<string> | undefined;
   /*
    * What else the check says, as the server wrote it: what is wrong with a
    * setting that leaves the check as it stands - GLOBAL_TWILIO_CALL_VOICE's
@@ -1058,6 +1142,17 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * The time a failing channel's check says: since when it fails - or,
+   * while it fails because its credentials were refused, when they were
+   * checked (#12949).
+   */
+  private static getFailingTime(status: ServerChannelStatus): string | null {
+    return status.isCredentialsRefused && status.credentialsCheckedAt
+      ? status.credentialsCheckedAt
+      : status.failingSince;
+  }
+
   // A channel that sends: its status, from the channel's own state.
   private static channelStatus(status: ServerChannelStatus): ServerSetupStatus {
     switch (status.state) {
@@ -1082,6 +1177,8 @@ export default class ServerSetupChecklistUtil {
     reasonWords?: ServerSetUpProblemWords | null | undefined;
     // Failing because what was sent was not delivered (#12936).
     isUndelivered?: boolean | undefined;
+    // Failing because the credentials were refused when checked (#12949).
+    isCredentialsRefused?: boolean | undefined;
     channels?: ServerSetupCheckResult["channels"] | undefined;
     tests?: Array<ServerSendingChannel> | undefined;
     // What else the check says (ServerSetupCheckResult.notes).
@@ -1125,6 +1222,9 @@ export default class ServerSetupChecklistUtil {
       ...(data.isUndelivered && data.status === ServerSetupStatus.Failing
         ? { isUndelivered: true }
         : {}),
+      ...(data.isCredentialsRefused && data.status === ServerSetupStatus.Failing
+        ? { isCredentialsRefused: true }
+        : {}),
       channels: data.channels || [],
       choice: choice,
       /*
@@ -1137,6 +1237,10 @@ export default class ServerSetupChecklistUtil {
           : null,
       tests: data.tests || [],
       ...(data.notes && data.notes.length > 0 ? { notes: data.notes } : {}),
+      // Where the push row's VAPID keys go depends on the install (#12793).
+      ...(data.id === ServerSetupCheckId.BrowserPush
+        ? { installKind: data.facts.installKind || ServerInstallKind.Unknown }
+        : {}),
     };
   }
 
@@ -1153,8 +1257,9 @@ export default class ServerSetupChecklistUtil {
       facts: facts,
       time:
         status === ServerSetupStatus.Failing
-          ? facts.email.failingSince
+          ? ServerSetupChecklistUtil.getFailingTime(facts.email)
           : facts.email.lastWorkedAt,
+      isCredentialsRefused: facts.email.isCredentialsRefused,
       sentThrough: facts.emailSentThrough,
       reason:
         status === ServerSetupStatus.Failing
@@ -1243,10 +1348,11 @@ export default class ServerSetupChecklistUtil {
         id: ServerSetupCheckId.SmsAndCalls,
         status: ServerSetupStatus.Failing,
         facts: facts,
-        time: first.failingSince,
+        time: ServerSetupChecklistUtil.getFailingTime(first),
         sentThrough: first.sentThrough,
         reason: first.lastFailure,
         isUndelivered: first.isUndelivered,
+        isCredentialsRefused: first.isCredentialsRefused,
         channels: channels,
         tests: tests,
         notes: notes,
@@ -1591,6 +1697,33 @@ export default class ServerSetupChecklistUtil {
     };
   }
 
+  /*
+   * The Backups step alone, from the facts it reads, as the whole
+   * checklist answers it: for outage notifications (BackupAlerts, #12788),
+   * which read only those, so the step and the notification never disagree
+   * on them. The whole checklist reads two more, which BackupAlerts' words
+   * do not say: the schedule that made the backups (#12900) and what
+   * restoring them proved (#12907). A schedule that stopped, or a restore
+   * not proven, is said by the step and OneUptime Health alone.
+   */
+  public static getBackupsCheck(
+    facts: Pick<
+      ServerSetupFacts,
+      | "lastBackup"
+      | "lastScriptBackup"
+      | "hasScheduledBackups"
+      | "installKind"
+      | "choices"
+    >,
+    now: Date,
+  ): ServerSetupCheckResult {
+    // evaluateBackups, and the result it builds, read no other fact.
+    return ServerSetupChecklistUtil.evaluateBackups(
+      facts as ServerSetupFacts,
+      now,
+    );
+  }
+
   private static evaluateUpdateChecks(
     facts: ServerSetupFacts,
   ): ServerSetupCheckResult {
@@ -1617,6 +1750,33 @@ export default class ServerSetupChecklistUtil {
       facts: facts,
       time: updates.isDisabled ? null : updates.lastCheckedAt,
       reason: status === ServerSetupStatus.Failing ? updates.lastFailure : null,
+    });
+  }
+
+  /*
+   * Outage notifications (#12787): done while a master admin is told when
+   * the server's email stops working - push reaches a device of theirs,
+   * or an SMS goes to the number given (ServerAlertReach) - and not set up
+   * while nobody would be, unless an admin chose to do without. While who
+   * they reach could not be read it is not checked (untested), which says
+   * nothing either way: never done, and never "nobody".
+   */
+  private static evaluateOutageNotifications(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    if (!facts.outageNotifications) {
+      return ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.OutageNotifications,
+        status: ServerSetupStatus.Untested,
+        facts: facts,
+        isChoiceApplicable: false,
+      });
+    }
+
+    return ServerSetupChecklistUtil.evaluateYesNo({
+      id: ServerSetupCheckId.OutageNotifications,
+      isDone: facts.outageNotifications.reachesWhenEmailFails,
+      facts: facts,
     });
   }
 
@@ -1719,6 +1879,46 @@ export default class ServerSetupChecklistUtil {
   }
 
   /*
+   * Two-factor authentication for master admins (#12782): done once every
+   * master admin who signs in with a password has it on, and naming the
+   * others. Failing while they could not be read: never done for want of
+   * an answer. Left out by facts that do not say (an older server).
+   */
+  private static evaluateMasterAdminTwoFactor(
+    facts: ServerSetupFacts,
+  ): Array<ServerSetupCheckResult> {
+    if (facts.masterAdminsWithoutTwoFactor === undefined) {
+      return [];
+    }
+
+    if (!Array.isArray(facts.masterAdminsWithoutTwoFactor)) {
+      return [
+        ServerSetupChecklistUtil.result({
+          id: ServerSetupCheckId.MasterAdminTwoFactor,
+          status: ServerSetupStatus.Failing,
+          facts: facts,
+        }),
+      ];
+    }
+
+    const emails: Array<string> = readMasterAdminEmails(
+      facts.masterAdminsWithoutTwoFactor,
+    );
+    const result: ServerSetupCheckResult = ServerSetupChecklistUtil.result({
+      id: ServerSetupCheckId.MasterAdminTwoFactor,
+      status:
+        emails.length > 0 ? ServerSetupStatus.NotSetUp : ServerSetupStatus.Done,
+      facts: facts,
+    });
+
+    return [
+      emails.length > 0
+        ? { ...result, masterAdminsWithoutTwoFactor: emails }
+        : result,
+    ];
+  }
+
+  /*
    * The Slack and Microsoft Teams apps the server runs with (#12944): not
    * set up while neither is; failing while either is refused, or set up in
    * part, since the first failure began; done once each that is set up has
@@ -1796,6 +1996,7 @@ export default class ServerSetupChecklistUtil {
         isDone: facts.areSignupsClosed,
         facts: facts,
       }),
+      ...ServerSetupChecklistUtil.evaluateMasterAdminTwoFactor(facts),
       ServerSetupChecklistUtil.evaluateSmsAndCalls(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
         id: ServerSetupCheckId.Probes,
@@ -1809,6 +2010,7 @@ export default class ServerSetupChecklistUtil {
         now: now,
       }),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
+      ServerSetupChecklistUtil.evaluateOutageNotifications(facts),
       ...ServerSetupChecklistUtil.evaluateGlobalRunners(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
       ServerSetupChecklistUtil.evaluateWorkspaceApps(facts),
@@ -1879,7 +2081,22 @@ export default class ServerSetupChecklistUtil {
     backupScheduleStop?: ServerSetupBackupScheduleStop | undefined;
     isRestoreUnproven?: boolean | undefined;
     isUndelivered?: boolean | undefined;
+    installKind?: ServerInstallKind | undefined;
+    isCredentialsRefused?: boolean | undefined;
   }): string {
+    /*
+     * The credentials refused when they were checked (#12949): said so,
+     * not that nothing went out - nothing may have been sent.
+     */
+    if (
+      check.status === ServerSetupStatus.Failing &&
+      check.isCredentialsRefused &&
+      (check.id === ServerSetupCheckId.Email ||
+        check.id === ServerSetupCheckId.SmsAndCalls)
+    ) {
+      return SERVER_SETUP_CREDENTIALS_WORDS.refused;
+    }
+
     // Sent, and not delivered (#12936): said so, not that nothing went out.
     if (check.status === ServerSetupStatus.Failing && check.isUndelivered) {
       if (check.id === ServerSetupCheckId.SmsAndCalls) {
@@ -1950,6 +2167,20 @@ export default class ServerSetupChecklistUtil {
       check.isRestoreUnproven
     ) {
       return SERVER_SETUP_RESTORE_CHECK_WORDS.unproven;
+    }
+
+    // Where this install's VAPID keys go (#12793); both, each named, while unknown.
+    if (
+      check.id === ServerSetupCheckId.BrowserPush &&
+      check.status === ServerSetupStatus.NotSetUp
+    ) {
+      if (check.installKind === ServerInstallKind.DockerCompose) {
+        return SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose;
+      }
+
+      if (check.installKind === ServerInstallKind.Kubernetes) {
+        return SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes;
+      }
     }
 
     return SERVER_SETUP_STATUS_WORDS[check.id][check.status] || "";
@@ -2024,6 +2255,10 @@ export default class ServerSetupChecklistUtil {
         ...(status === ServerSetupStatus.Failing &&
         row["isUndelivered"] === true
           ? { isUndelivered: true }
+          : {}),
+        ...(status === ServerSetupStatus.Failing &&
+        row["isCredentialsRefused"] === true
+          ? { isCredentialsRefused: true }
           : {}),
         channels: channels,
         choice:
@@ -2108,10 +2343,28 @@ export default class ServerSetupChecklistUtil {
                 : {}),
             }
           : {}),
+        // Where its VAPID keys go (#12793); an older server says nothing: both.
+        ...(id === ServerSetupCheckId.BrowserPush
+          ? {
+              installKind: Object.values(ServerInstallKind).includes(
+                row["installKind"] as ServerInstallKind,
+              )
+                ? (row["installKind"] as ServerInstallKind)
+                : ServerInstallKind.Unknown,
+            }
+          : {}),
         ...(id === ServerSetupCheckId.SlackAndMicrosoftTeams
           ? {
               workspaceApps: WorkspaceAppHealthUtil.parseStatuses(
                 row["workspaceApps"],
+              ),
+            }
+          : {}),
+        ...(id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        readMasterAdminEmails(row["masterAdminsWithoutTwoFactor"]).length > 0
+          ? {
+              masterAdminsWithoutTwoFactor: readMasterAdminEmails(
+                row["masterAdminsWithoutTwoFactor"],
               ),
             }
           : {}),

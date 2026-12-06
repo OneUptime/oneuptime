@@ -5,6 +5,7 @@ import LiveUpdatesCheckUtil, {
   LiveUpdatesCheckResult,
 } from "Common/Types/InstallationHealth/LiveUpdatesCheck";
 import { HOST, HTTP_PROTOCOL } from "Common/UI/Config";
+import { getPageServerInstallKind } from "Common/UI/Utils/ServerInstallKind";
 import {
   LiveUpdatesCheck,
   runLiveUpdatesCheck,
@@ -20,7 +21,8 @@ import { useEffect, useState } from "react";
  * RealtimeRoute. What went wrong is a finding as soon as it is known; a
  * connection that opens and stays open is none, so behind a proxy that
  * passes live updates on, nothing is said. Leaving the page, or Re-check,
- * closes the test's connection.
+ * closes the test's connection. Each finding links the guide to this
+ * install's proxy (#12794).
  */
 
 // How long after the card opens the test starts.
@@ -71,7 +73,12 @@ export const useLiveUpdatesCheck: (
       check.result
         .then((found: LiveUpdatesCheckResult | null): void => {
           if (isCurrent && found) {
-            setFindings(LiveUpdatesCheckUtil.getFindings(found));
+            setFindings(
+              LiveUpdatesCheckUtil.getFindings(
+                found,
+                getPageServerInstallKind(),
+              ),
+            );
           }
         })
         .catch((): void => {
