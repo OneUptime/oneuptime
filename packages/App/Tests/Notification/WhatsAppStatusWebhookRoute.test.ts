@@ -525,6 +525,8 @@ describe("the webhook", () => {
       status: true,
       userOnCallLogTimelineId: true,
       createdAt: true,
+      // For the projects OneUptime Health > Delivery counts (#12948).
+      projectId: true,
     });
     expect(findByMessageId).toHaveBeenCalledWith({
       query: { whatsAppMessageId: MESSAGE_ID },

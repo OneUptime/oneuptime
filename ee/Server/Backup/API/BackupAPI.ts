@@ -5,6 +5,7 @@ import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import UserMiddleware from "Common/Server/Middleware/UserAuthorization";
 import BackupRunService from "Common/Server/Services/BackupRunService";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import BackupSettingService, {
   Service as BackupSettingServiceClass,
 } from "Common/Server/Services/BackupSettingService";
@@ -31,6 +32,7 @@ import {
   isBackupRunActive,
   readBackupSteps,
 } from "Common/Types/Backup/BackupRunTypes";
+import { getNextScheduledBackupAt } from "Common/Types/Backup/BackupSchedule";
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import OneUptimeDate from "Common/Types/Date";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -274,13 +276,16 @@ export class BackupApiHandlers {
       EnterpriseFeature.Backups,
     );
 
+    // A retry of a scheduled backup that a restart cut short comes before the schedule's own time.
+    const nextBackupAt: Date | null = setting
+      ? getNextScheduledBackupAt(setting)
+      : null;
+
     const overview: JSONObject = {
       isSetUp: Boolean(setting?.id),
       isActive,
       isAvailable,
-      nextBackupAt: setting?.nextBackupAt
-        ? new Date(setting.nextBackupAt).toISOString()
-        : null,
+      nextBackupAt: nextBackupAt ? nextBackupAt.toISOString() : null,
       postgres: null,
       clickhouse: null,
       destinationFingerprint: null,
@@ -535,10 +540,11 @@ export class BackupApiHandlers {
       );
     }
 
+    // A restore drill reads its backup as a restore does (#12907).
     const readers: number = (
       await BackupRunService.countBy({
         query: {
-          kind: BackupRunKind.Restore,
+          kind: QueryHelper.any([BackupRunKind.Restore, BackupRunKind.Drill]),
           restoredBackupRunId: run.id!,
           status: BackupRunStatus.Running,
         },
@@ -547,7 +553,9 @@ export class BackupApiHandlers {
     ).toNumber();
 
     if (readers > 0) {
-      throw new BadDataException("A restore is reading this backup right now.");
+      throw new BadDataException(
+        "A restore or a restore drill is reading this backup right now. Delete it once that is done.",
+      );
     }
 
     let deletedFiles: number = 0;

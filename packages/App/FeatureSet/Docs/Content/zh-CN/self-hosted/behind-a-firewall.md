@@ -79,6 +79,10 @@
 
 警报和确认都不需要任何入站访问。Meta 会把送达回执和已读回执 POST 到 `/api/notification/whatsapp/webhook`；没有这些回执，OneUptime 的 WhatsApp 日志就无法显示消息在被 Meta 接受之后是已送达、已读还是失败了。Meta 会为每个请求签名，并且不公布固定地址。
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack 和 Microsoft Teams
 
 它们消息上的按钮、菜单和命令会从两者都不公布的地址调用你的服务器。这些路径以及如何发布它们，请参阅 [Slack 集成](/docs/self-hosted/slack-integration) 和 [Microsoft Teams 集成](/docs/self-hosted/microsoft-teams-integration)。

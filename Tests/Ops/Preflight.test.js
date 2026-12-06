@@ -3501,11 +3501,17 @@ describe("run as a script", () => {
       "StartOutput.js",
       "MemoryBudget.js",
       "ScaleTiers.js",
+      // #12893: the major version of PostgreSQL's data.
+      "PostgresDataVersion.js",
+      "UpgradePostgres.js",
       "ComposeFiles.js",
       "DataDisk.js",
       "LowRamProfile.js",
       "EditConfig.js",
       "ConfigSettings.js",
+      // The list of every setting, which ConfigSettings.js reads (#12879).
+      "SettingValues.js",
+      "SettingRegistry.json",
       "MergeEnvTemplate.js",
       "ConfigFileAccess.js",
       "VapidKeys.js",

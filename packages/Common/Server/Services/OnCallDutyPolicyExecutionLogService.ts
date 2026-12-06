@@ -461,6 +461,45 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * SETS HOW LONG A RUN WAITS ON THE LEVEL IT IS ON (#12945).
+   *
+   * A run that moved on at once from a level none of whose pages was
+   * delivered, and came to the end of its pass past levels that paged
+   * nobody, waits there until the moment the undelivered level's own wait
+   * would have run out (OnCallEscalationAdvance): the worker starts the
+   * policy again, or ends the run, then, as it would have.
+   *
+   * One atomic conditional UPDATE, as a claim is: only while the run is
+   * still executing and its moment is still the one read
+   * (lastEscalationRuleExecutedAt), so a run that ended meanwhile - its
+   * record acknowledged - or that somebody else moved on is left as it is.
+   * Returns whether this call set it. Throws as the database does.
+   */
+  @CaptureSpan()
+  public async setEscalationWaitOfLevel(data: {
+    executionLogId: ObjectID;
+    // The moment the level started, as read.
+    lastEscalationRuleExecutedAt: Date;
+    executeNextEscalationRuleInMinutes: number;
+  }): Promise<boolean> {
+    const result: UpdateResult = await this.getRepository().update(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      {
+        _id: data.executionLogId.toString(),
+        status: OnCallDutyPolicyStatus.Executing,
+        lastEscalationRuleExecutedAt: data.lastEscalationRuleExecutedAt,
+      } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      {
+        executeNextEscalationRuleInMinutes:
+          data.executeNextEscalationRuleInMinutes,
+      } as any,
+    );
+
+    return (result.affected || 0) > 0;
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,

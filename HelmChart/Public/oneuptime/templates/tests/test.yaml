@@ -19,7 +19,7 @@
 {{- $testHook := $.Values.testHook | default dict }}
 {{- $domain := $.Values.global.clusterDomain | default "cluster.local" }}
 {{- $appService := printf "%s-test-app" $.Release.Name }}
-{{- $openUrl := printf "%s://%s" ($.Values.httpProtocol | default "http") (toString $.Values.host) }}
+{{- $openUrl := printf "%s://%s" (include "oneuptime.httpProtocol" $ | default "http") (toString $.Values.host) }}
 {{- $podSecurityContext := $.Values.podSecurityContext | default dict }}
 {{- $containerSecurityContext := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
 {{- if not (hasKey $podSecurityContext "seccompProfile") }}

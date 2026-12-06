@@ -249,6 +249,7 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   pagingAgain: string;
   testPageSentToFirstLevel: string;
   levelSkippedByEscalation: string;
+  levelNotDelivered: string;
   skippedAsEscalated: string;
   directPageNobodyToPage: string;
   pageSent: string;
@@ -284,6 +285,10 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   ),
   levelSkippedByEscalation: translationKey(
     "Skipped: the page was escalated past this level.",
+  ),
+  // A level none of whose pages was delivered (#12945).
+  levelNotDelivered: translationKey(
+    "No page at this level was delivered, so the policy moved on at once.",
   ),
   skippedAsEscalated: translationKey(
     "Skipped because they escalated this page.",
@@ -823,6 +828,7 @@ const WHOLE_LINE_SENTENCES: Readonly<
   [OnCallLogLineCode.DirectPageTimedOut]: "directPageTimedOut",
   [OnCallLogLineCode.DirectPageNeverStarted]: "directPageNeverStarted",
   [OnCallLogLineCode.LevelSkippedByEscalation]: "levelSkippedByEscalation",
+  [OnCallLogLineCode.LevelNotDelivered]: "levelNotDelivered",
   [OnCallLogLineCode.SkippedAsEscalated]: "skippedAsEscalated",
   [OnCallLogLineCode.DirectPageNobodyToPage]: "directPageNobodyToPage",
   [OnCallLogLineCode.PageSent]: "pageSent",

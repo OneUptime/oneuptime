@@ -16,7 +16,10 @@
  *
  * So no code under packages/ or ee/ compares process.env with "true" or
  * "false", or hands process.env to parseInt, parseFloat or Number - but for
- * the files ALLOWED names, each for the reason it gives. Tests, end-to-end
+ * the files ALLOWED names, each for the reason it gives. A function that
+ * hands a setting back as it is written, such as getCacheEnvVar (VALKEY_X,
+ * else REDIS_X), reads it as process.env does: VALKEY_TLS_ENABLED=True was
+ * read as false through it (#12856). Tests, end-to-end
  * suites and what a build makes are not the server, and are not read.
  */
 
@@ -53,6 +56,9 @@ const ALLOWED = {
 };
 
 const SWITCH_WORDS = /^(true|false)$/i;
+// Functions that hand a setting back exactly as it is written.
+const SETTING_READERS = new Set(["getCacheEnvVar"]);
+const READS_SETTINGS = /process\.env|getCacheEnvVar\(/;
 const NUMBER_READERS = new Set([
   "parseInt",
   "parseFloat",
@@ -117,9 +123,17 @@ function isProcessEnv(node) {
   );
 }
 
-// process.env.X, process.env["X"], process.env[name]
+// process.env.X, process.env["X"], process.env[name], getCacheEnvVar("X")
 function readsSetting(node) {
   const current = unwrapped(node);
+
+  if (
+    ts.isCallExpression(current) &&
+    ts.isIdentifier(current.expression) &&
+    SETTING_READERS.has(current.expression.text)
+  ) {
+    return true;
+  }
 
   return (
     (ts.isPropertyAccessExpression(current) ||
@@ -204,7 +218,7 @@ function unparsedReadsByFile() {
     for (const file of sourcesUnder(directory)) {
       const text = fs.readFileSync(file, "utf8");
 
-      if (!text.includes("process.env")) {
+      if (!READS_SETTINGS.test(text)) {
         continue;
       }
 
@@ -263,9 +277,10 @@ describe("what counts as reading a setting other than through the parsers", () =
           'const c = "TRUE" == process.env.CAPTCHA_ENABLED;',
           "const d = process.env[name] === `false`;",
           'const e = (process.env["X"] as string) === "True";',
+          'const f = getCacheEnvVar("TLS_ENABLED") === "true";',
         ].join("\n"),
       ),
-    ).toHaveLength(5);
+    ).toHaveLength(6);
   });
 
   test("a number read with parseInt, parseFloat or Number", () => {

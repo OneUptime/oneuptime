@@ -894,6 +894,22 @@ function readYamlValues(text) {
   return root;
 }
 
+/*
+ * A compose file's image as an install that sets none of the variables in
+ * it runs it: ${NAME:-default} and ${NAME-default} are their default, and
+ * ${NAME} nothing. docker-compose.base.yml's postgres:${POSTGRES_VERSION:-15}
+ * is postgres:15, what every install made before POSTGRES_VERSION runs: a
+ * new install's config.env names its own (#12893).
+ */
+function withComposeDefaults(text) {
+  return text.replace(
+    /\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-([^}]*))?\}/g,
+    (_whole, fallback) => {
+      return fallback || "";
+    },
+  );
+}
+
 // An image as a compose file or the chart names it, else null.
 function imageAt(values, keys) {
   const found = keys.reduce((node, key) => {
@@ -901,7 +917,7 @@ function imageAt(values, keys) {
   }, values);
 
   if (typeof found === "string") {
-    return found || null;
+    return withComposeDefaults(found) || null;
   }
   // The chart names the repository and the tag apart; its templates join them.
   if (found && typeof found === "object" && found.repository) {

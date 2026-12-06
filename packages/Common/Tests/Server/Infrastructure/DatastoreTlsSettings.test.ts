@@ -376,6 +376,31 @@ describe("Valkey: VALKEY_TLS_*", () => {
       });
     }
   });
+
+  /*
+   * Read as every switch is (parseBooleanEnvVar): True turned neither on
+   * while each was compared with "true" as written.
+   */
+  test("VALKEY_TLS_ENABLED and CLICKHOUSE_TLS_ENABLED read true and false in any case", async () => {
+    const cases: Array<[string, boolean]> = [
+      ["True", true],
+      ["TRUE", true],
+      ["False", false],
+    ];
+
+    for (const [value, enabled] of cases) {
+      const config: EnvironmentConfigShape = await loadConfig({
+        VALKEY_TLS_ENABLED: value,
+        CLICKHOUSE_TLS_ENABLED: value,
+      });
+
+      expect({
+        value,
+        valkey: config.RedisTlsEnabled,
+        clickhouse: config.ClickhouseTlsEnabled,
+      }).toEqual({ value, valkey: enabled, clickhouse: enabled });
+    }
+  });
 });
 
 /*

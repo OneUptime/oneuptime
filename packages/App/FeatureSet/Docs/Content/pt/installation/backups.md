@@ -22,9 +22,10 @@ flowchart TB
 
 - **Consistente.** O PostgreSQL é exportado em uma única transação, então o dump é o banco de dados como estava em um momento, enquanto o OneUptime continua funcionando. O ClickHouse faz backup de cada tabela como ela estava quando leu suas partes.
 - **Direto para o destino.** A saída do `pg_dump` é enviada ao armazenamento à medida que é escrita, e o ClickHouse grava o próprio backup no armazenamento. Nada é gravado no disco do servidor, qualquer que seja o tamanho dos dados.
-- **Verificado.** Antes que o backup conte, o `pg_restore` lê o dump de volta a partir do destino, e o registro que o ClickHouse mantém do próprio backup é encontrado lá. O SHA-256 do dump é guardado com o backup, e uma restauração o verifica antes de substituir qualquer coisa. Um backup que falha ou é cancelado exclui o que gravou, então o destino só contém backups completos.
+- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
 - **Criptografado.** Os backups chegam ao armazenamento por HTTPS, a menos que você informe um endpoint `http://`. Amazon S3, Google Cloud Storage, Azure Blob Storage e Cloudflare R2 criptografam tudo o que armazenam; em outro armazenamento, ative a criptografia em repouso do bucket. As credenciais do destino são armazenadas criptografadas e nunca mais são exibidas.
-- **Um de cada vez.** Apenas um backup ou restauração é executado por vez em toda a instalação. Os outros esperam a sua vez.
+- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
+- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
 
 Cada backup é uma pasta própria dentro da pasta do destino (`oneuptime/backups/`, a menos que você escolha outra), com o nome da hora em que começou, em UTC:
 
@@ -161,6 +162,7 @@ Para Ceph, DigitalOcean Spaces, Hetzner Object Storage e qualquer armazenamento 
 | **Dia da semana** | O dia em que os backups semanais são executados. |
 | **Manter backups por (dias)** | De 1 a 3650 dias. 30, a menos que você mude. |
 | **Fazer backup do ClickHouse também** | Ativado, a menos que você o desative. O backup do PostgreSQL é sempre feito. |
+| **Weekly restore drill** | Under **Mais campos**. Off unless you turn it on. See [Restore drills](#restore-drills). |
 
 Depois de cada backup, os backups iniciados há mais de **Manter backups por (dias)** são excluídos, no destino e da lista, exceto o backup bem-sucedido mais recente, que é mantido por mais antigo que seja. Desativar os backups, ou uma licença que expira, nunca deixa você sem um backup para restaurar.
 
@@ -208,6 +210,25 @@ O OneUptime continua funcionando com os dados atuais até a troca, e nada do que
 As credenciais que o OneUptime armazena, como a chave de um destino, são criptografadas com `ENCRYPTION_SECRET`. Defina o `ENCRYPTION_SECRET` com que o backup foi feito antes de restaurar, ou essas credenciais não poderão ser lidas depois.
 :::
 
+## Restore drills
+
+A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **Mais campos** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+
+| Step | What happens |
+| --- | --- |
+| **Verificar o backup** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
+| **Restaurar o PostgreSQL** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
+| **Restaurar o ClickHouse** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
+| **Limpar** | The scratch databases are dropped. |
+
+The drill runs at the backups' time on their **Dia da semana**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+
+A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+
+The status card shows how the last drill went, **Restore Drills** lists every drill, and **Ver etapas** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+
+A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+
 ## Mudar para um novo servidor
 
 :::steps
@@ -230,7 +251,7 @@ Restaure-o como acima. Um backup feito por uma versão mais antiga do OneUptime 
 
 ## Quando um backup falha
 
-O cartão de status mostra **O último backup falhou**, com o erro, e **Ver etapas** mostra a etapa em que ele parou e por quê. Cada administrador principal também recebe um e-mail, no máximo uma vez a cada 12 horas enquanto os backups continuarem falhando. Uma restauração que falha é sempre informada por e-mail.
+The status card says **O último backup falhou**, with the error, and **Ver etapas** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
 
 ## Solução de problemas
 
@@ -243,7 +264,7 @@ A imagem Enterprise traz `pg_dump` e `pg_restore` 16, 17 e 18, que fazem backup 
 :::
 
 :::details Restaurar o PostgreSQL requer uma alteração
-Uma restauração cria um banco de dados, e o usuário do banco de dados do OneUptime precisa ter permissão para isso. Execute isto no PostgreSQL como superusuário, com o seu `DATABASE_USERNAME` no lugar de `oneuptime`, e restaure de novo:
+A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
 
 ```sql
 ALTER USER oneuptime CREATEDB;

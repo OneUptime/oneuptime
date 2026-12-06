@@ -1926,10 +1926,8 @@ its userlist at startup.
 {{- /* The credentials set in the values, which the pods read from <release>-integrations (templates/_integrations.tpl, #12865). */}}
 {{- $integrations := include "oneuptime.integrations.inline" $ | fromJson }}
 {{- $isEnterpriseEdition := eq (default "community-edition" $.Values.image.type) "enterprise-edition" }}
-{{- $provisionSSL := false -}}
-{{- if kindIs "map" $.Values.ssl }}
-  {{- $provisionSSL = default false $.Values.ssl.provision -}}
-{{- end }}
+{{- /* ssl.provision, or tls: letsEncrypt (templates/_exposure.tpl, #12868). */}}
+{{- $provisionSSL := eq (include "oneuptime.ssl.provision" $) "true" -}}
 
 {{- /*
 IS_ENTERPRISE_EDITION is deprecated and never turns anything on. It is derived
@@ -2095,6 +2093,7 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ $.Values.gitHubApp.clientId | quote }}
 {{- include "oneuptime.validateHost" $ }}
 {{- include "oneuptime.validateDatastores" $ }}
+{{- include "oneuptime.validateExposure" $ }}
 - name: HOST
   value: {{ include "oneuptime.envValue" $.Values.host }}
 - name: PROVISION_SSL
@@ -2126,7 +2125,7 @@ entry either way, where a LOG_LEVEL in a service's extraEnv adds a second one
 - name: LOG_FORMAT
   value: {{ include "oneuptime.envValue" $.Values.logFormat }}
 - name: HTTP_PROTOCOL
-  value: {{ include "oneuptime.envValue" $.Values.httpProtocol }}
+  value: {{ include "oneuptime.envValue" (include "oneuptime.httpProtocol" $) }}
 - name: NODE_ENV
   value: {{ include "oneuptime.envValue" $.Values.nodeEnvironment }}
 {{- if $.Values.ssl.skipVerification }}
@@ -3808,6 +3807,11 @@ project's owners about its custom domains' certificates (#12983).
   {{- else }}
   value: {{ $.Values.externalPostgres.port | quote }}
   {{- end }}
+{{- /* Behind PgBouncer: Health > Capacity reads its pools (#12913, PgBouncerPools). */}}
+{{- if and $pgbouncerEnabled (not $.DirectPostgres) }}
+- name: DATABASE_POOLER
+  value: "pgbouncer"
+{{- end }}
 {{- if not $.DirectPostgres }}
 {{- if $cnpg.enabled }}
 {{- $cnpgReadReplica := $cnpg.readReplica | default dict }}
@@ -3876,6 +3880,8 @@ project's owners about its custom domains' certificates (#12983).
   {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.externalPostgres.database }}
   {{- end }}
+{{- /* The size of PostgreSQL's volume, for OneUptime Health (#12766, _postgres-volume.tpl). */}}
+{{- include "oneuptime.postgres.volume.env" $ }}
 {{- if .DatabaseMaxOpenConnections }}
 # Per-pod node-postgres pool ceiling. Resolved per service at the call site
 # (service override | deployment.databaseMaxOpenConnections | unset). Unset
@@ -4097,6 +4103,10 @@ project's owners about its custom domains' certificates (#12983).
 
 - name: SECURITY_ADVISORIES_CHECK_URL
   value: {{ default "" (($.Values.updateCheck).securityAdvisoriesUrl) | quote }}
+
+{{- /* The release channel the update check follows (#12895): updateCheck.channel, else the one image.tag names, as APP_TAG does for Docker Compose. */}}
+- name: UPDATE_CHANNEL
+  value: {{ default (toString (default "release" $.Values.image.tag)) (($.Values.updateCheck).channel) | quote }}
 
 - name: DISABLE_INSTANCE_CHECK_IN
   value: {{ default false (($.Values.instanceCheckIn).disabled) | squote }}

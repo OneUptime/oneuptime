@@ -27,8 +27,9 @@ import path from "path";
  *     button, all under /api/user-notification-log-timeline, styled from
  *     /oneuptime-assets/;
  *   - a key pressed on a call comes back from Twilio on call/gather-input;
- *   - Telegram's webhook and WhatsApp's are the Notification feature set's
- *     routes, under /api/notification;
+ *   - Telegram's webhook and WhatsApp's, and where the server's mail service
+ *     posts its bounces and spam complaints (#12950), are the Notification
+ *     feature set's routes, under /api/notification;
  *   - "Poll Telegram for Messages" is the Admin Dashboard's switch for
  *     polling (TelegramUpdatePolling), so nothing at all needs Telegram to
  *     reach the server;
@@ -225,8 +226,24 @@ describe("Behind a VPN or Firewall, in English", () => {
     expect(english).toContain("`POST /api/notification/telegram/webhook`");
     expect(english).toContain("`/api/notification/whatsapp/webhook`");
     expect(english).toContain(
+      "`POST /api/notification/email/events/<mail service>`",
+    );
+    expect(english).toContain(
       "`POST /api/user-notification-log-timeline/call/gather-input/*`",
     );
+  });
+
+  test("names where the mail service posts its bounces and spam complaints, as the Notification feature set serves it (#12950)", () => {
+    expect(source("App/FeatureSet/Notification/Index.ts")).toContain(
+      "[`/${APP_NAME}${EMAIL_EVENTS_ROUTE}`, EMAIL_EVENTS_ROUTE],",
+    );
+    expect(source("Common/Types/Email/EmailEvents.ts")).toContain(
+      'export const EMAIL_EVENTS_ROUTE: string = "/email/events";',
+    );
+    expect(source("App/FeatureSet/Notification/API/EmailEvents.ts")).toContain(
+      'router.post(\n  "/:provider",',
+    );
+    expect(english).toContain("`/api/notification/email/events/sendgrid`");
   });
 
   test("names the polling switch as the Admin Dashboard shows it, on the page that has it", () => {

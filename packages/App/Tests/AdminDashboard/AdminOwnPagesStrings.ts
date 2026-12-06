@@ -186,6 +186,15 @@ export const ADMIN_DASHBOARD_CATALOGS: ReadonlyArray<string> = [
    * and the Server Setup page's row, which look them up by the problem.
    */
   "packages/Common/Types/Workspace/WorkspaceAppHealth.ts",
+  /*
+   * OneUptime Health > Delivery (#12948): each channel's name, and what
+   * each provider's code means, which the server says of a failure
+   * (NotificationDeliveryReason, Meta's codes in WhatsAppSendFailure) and
+   * the page looks up.
+   */
+  "packages/Common/Types/NotificationDelivery/NotificationDeliveryLedger.ts",
+  "packages/Common/Types/NotificationDelivery/NotificationDeliveryReason.ts",
+  "packages/Common/Types/WhatsApp/WhatsAppSendFailure.ts",
 ];
 
 export function readAdminCatalogStrings(): OwnStrings {

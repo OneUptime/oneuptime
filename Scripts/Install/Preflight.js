@@ -22,6 +22,11 @@ const {
 } = require("./MemoryBudget");
 const { startFindings } = require("./ScaleTiers");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+// What OneUptime makes of each value in config.env (#12879).
+const {
+  readSettingRegistry,
+  settingValueFindings,
+} = require("./SettingValues");
 const {
   makePrivate,
   sharedFindingOf,
@@ -47,6 +52,7 @@ const {
   isUndecided,
   offerLowRamProfile,
 } = require("./LowRamProfile");
+const { postgresDataFindings } = require("./PostgresDataVersion");
 
 /*
  * WHY
@@ -80,6 +86,9 @@ const {
  *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
  *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
  *     config.env make it (Scripts/Install/ScaleTiers.js says why).
+ *   - PostgreSQL: the major version POSTGRES_VERSION runs is the one its
+ *     data was made by, or config.env is set to that one
+ *     (Scripts/Install/PostgresDataVersion.js says why).
  *   - The override files: Compose reads one, the one COMPOSE_FILE names or
  *     else the first it finds, and WithConfig.sh adds it to a COMPOSE_FILE
  *     that leaves it out (Scripts/Install/ComposeFiles.js says why). One it
@@ -652,6 +661,9 @@ const cleanedHost = (host) => {
 
   return text.replace(/\s+/g, "");
 };
+
+// The settings hostFindings says each value of in its own words (#12879: never twice).
+const HOST_SETTING_NAMES = ["HOST", "HTTP_PROTOCOL", "PROVISION_SSL"];
 
 /*
  * Pure: config.env's settings in, what to say about HOST, HTTP_PROTOCOL and
@@ -1966,6 +1978,21 @@ const run = async (options) => {
     if (composeConfig) {
       report(startFindings(composeEnv, composeConfig));
     }
+
+    /*
+     * The PostgreSQL about to run, against the major version of its data
+     * (#12893), with the files Compose is handed, as its other commands are.
+     */
+    report(
+      postgresDataFindings({
+        runCommand: runInCwd,
+        env: filesEnv,
+        config: composeConfig,
+        settings: settings,
+        fileSystem: fs,
+        configPath: path.join(cwd, CONFIG_FILE),
+      }),
+    );
   }
 
   if (settings.size > 0) {
@@ -1979,6 +2006,19 @@ const run = async (options) => {
           return { level: finding.level, message: finding.message };
         },
       ),
+    );
+    // A value OneUptime cannot read, which leaves its default (SettingValues.js).
+    report(
+      settingValueFindings(settings, readSettingRegistry())
+        .filter((finding) => {
+          return (
+            finding.level === "warn" &&
+            HOST_SETTING_NAMES.indexOf(finding.name) === -1
+          );
+        })
+        .map((finding) => {
+          return { level: finding.level, message: finding.message };
+        }),
     );
     report(await dnsFindings(settings, given.lookupHost));
   }
@@ -2048,6 +2088,7 @@ module.exports = {
   asciiNameOf,
   hostShapeFinding,
   exampleAddress,
+  HOST_SETTING_NAMES,
   hostFindings,
   isValidLetsEncryptEmail,
   sslFindings,

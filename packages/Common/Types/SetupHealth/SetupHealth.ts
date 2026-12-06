@@ -338,6 +338,8 @@ export enum SetupHealthResponderReason {
   NotAMember = "not_a_member",
   InvitationNotAccepted = "invitation_not_accepted",
   NoVerifiedMethod = "no_verified_method",
+  // The last pages sent to every method a page would use were not delivered (#12946).
+  PagesNotDelivered = "pages_not_delivered",
   NoRuleNoFallback = "no_rule_no_fallback",
   OptedOut = "opted_out",
 }
@@ -347,6 +349,7 @@ export const SETUP_HEALTH_RESPONDER_REASON_ORDER: ReadonlyArray<SetupHealthRespo
     SetupHealthResponderReason.NotAMember,
     SetupHealthResponderReason.InvitationNotAccepted,
     SetupHealthResponderReason.NoVerifiedMethod,
+    SetupHealthResponderReason.PagesNotDelivered,
     SetupHealthResponderReason.NoRuleNoFallback,
     SetupHealthResponderReason.OptedOut,
   ];
@@ -572,6 +575,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     ),
     [SetupHealthResponderReason.NoVerifiedMethod]: translationKey(
       "{{name}} has no verified notification method, so pages don't reach them.",
+    ),
+    [SetupHealthResponderReason.PagesNotDelivered]: translationKey(
+      "The last pages sent to {{name}} were not delivered, so pages don't reach them.",
     ),
     [SetupHealthResponderReason.NoRuleNoFallback]: translationKey(
       "{{name}} has no on-call rule for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",

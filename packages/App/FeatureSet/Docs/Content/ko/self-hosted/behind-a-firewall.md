@@ -79,6 +79,10 @@
 
 알림과 확인에는 인바운드 연결이 전혀 필요 없습니다. Meta는 전달 및 읽음 상태를 `/api/notification/whatsapp/webhook`으로 보냅니다. 이것이 없으면 OneUptime의 WhatsApp 로그는 Meta가 메시지를 수락한 뒤 그 메시지가 전달되었는지, 읽혔는지, 실패했는지 보여 줄 수 없습니다. Meta는 모든 요청에 서명하며 고정 주소는 공개하지 않습니다.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack 및 Microsoft Teams
 
 이들 메시지의 버튼, 메뉴, 명령은 두 서비스 모두 공개하지 않는 주소에서 서버로 요청을 보냅니다. 경로와 그 공개 방법은 [Slack 통합](/docs/self-hosted/slack-integration)과 [Microsoft Teams 통합](/docs/self-hosted/microsoft-teams-integration)을 참고하세요.

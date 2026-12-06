@@ -1344,6 +1344,10 @@ import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddI
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
 import { AddMigrationRun1809270000000 } from "./1809270000000-AddMigrationRun";
 import { AddClickhouseSchemaSync1809270010000 } from "./1809270010000-AddClickhouseSchemaSync";
+import { AddNewerReleasesToGlobalConfig1809272000000 } from "./1809272000000-AddNewerReleasesToGlobalConfig";
+import { AddLatestReleaseChannelToGlobalConfig1809272010000 } from "./1809272010000-AddLatestReleaseChannelToGlobalConfig";
+import { AddBackupSettingRetryBackupAt1809283000000 } from "./1809283000000-AddBackupSettingRetryBackupAt";
+import { AddBackupSettingRestoreDrill1809283010000 } from "./1809283010000-AddBackupSettingRestoreDrill";
 import { AddRunbookExecutionRequeues1809301000000 } from "./1809301000000-AddRunbookExecutionRequeues";
 import { AddRunbookExecutionScheduledIndex1809301010000 } from "./1809301010000-AddRunbookExecutionScheduledIndex";
 import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddProjectSenderSendingHealth";
@@ -1351,6 +1355,8 @@ import { AddWorkspaceBrokenState1809311010000 } from "./1809311010000-AddWorkspa
 import { AddCustomChannelDeliveryHealth1809311020000 } from "./1809311020000-AddCustomChannelDeliveryHealth";
 import { AddWorkspaceAppHealth1809311030000 } from "./1809311030000-AddWorkspaceAppHealth";
 import { AddNotificationLogAttempts1809312000000 } from "./1809312000000-AddNotificationLogAttempts";
+import { AddEmailEvents1809314000000 } from "./1809314000000-AddEmailEvents";
+import { IndexEmailLogProviderMessageId1809314010000 } from "./1809314010000-IndexEmailLogProviderMessageId";
 import { AddRunnerMarkedOfflineAt1809323000000 } from "./1809323000000-AddRunnerMarkedOfflineAt";
 import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddCustomCertificateExpiresAt";
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
@@ -2702,6 +2708,10 @@ export default [
   AddEncryptionSecretRotation1809260010000,
   AddMigrationRun1809270000000,
   AddClickhouseSchemaSync1809270010000,
+  AddNewerReleasesToGlobalConfig1809272000000,
+  AddLatestReleaseChannelToGlobalConfig1809272010000,
+  AddBackupSettingRetryBackupAt1809283000000,
+  AddBackupSettingRestoreDrill1809283010000,
   AddRunbookExecutionRequeues1809301000000,
   AddRunbookExecutionScheduledIndex1809301010000,
   AddProjectSenderSendingHealth1809311000000,
@@ -2709,6 +2719,8 @@ export default [
   AddCustomChannelDeliveryHealth1809311020000,
   AddWorkspaceAppHealth1809311030000,
   AddNotificationLogAttempts1809312000000,
+  AddEmailEvents1809314000000,
+  IndexEmailLogProviderMessageId1809314010000,
   AddRunnerMarkedOfflineAt1809323000000,
   AddCustomCertificateExpiresAt1809330000000,
   AddCustomDomainCertificateNotice1809330010000,

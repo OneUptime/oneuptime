@@ -31,8 +31,13 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouse: string;
   valkey: string;
   postgresConnections: string;
+  postgresConnectionPool: string;
   postgresLockWaits: string;
+  postgresLongTransactions: string;
+  postgresTableBloat: string;
   postgresTransactionIdAge: string;
+  postgresDisk: string;
+  postgresReplicationSlot: string;
   postgresReadReplica: string;
   postgresSessionSettings: string;
   postgresTlsCertificate: string;
@@ -57,6 +62,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeClock: string;
   probeInternetAccess: string;
   probeAgreement: string;
+  globalProbeDisconnected: string;
   sharedVisitorAddress: string;
   liveUpdates: string;
   tlsCertificate: string;
@@ -68,6 +74,9 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   messagingChannel: string;
   customChannel: string;
   outageNotificationsReachNobody: string;
+  onCallPagesFailing: string;
+  onCallPolicyRunsNotStarted: string;
+  emailBouncesAndSpamComplaints: string;
   workspaceApps: string;
   checksThatCouldNotRun: string;
 } = {
@@ -76,8 +85,16 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   // Valkey, and the queue Valkey of VALKEY_QUEUE_HOST.
   valkey: sectionOf("valkey-does-not-answer"),
   postgresConnections: sectionOf("postgresql-connections"),
+  // OneUptime's own pool full while PostgreSQL answers (#12767).
+  postgresConnectionPool: sectionOf("postgresql-connection-pool"),
   postgresLockWaits: sectionOf("postgresql-lock-waits"),
+  // A transaction held open, and a table vacuum has not cleaned (#12771).
+  postgresLongTransactions: sectionOf("postgresql-long-transactions"),
+  postgresTableBloat: sectionOf("postgresql-table-bloat"),
   postgresTransactionIdAge: sectionOf("postgresql-transaction-id-age"),
+  // PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766).
+  postgresDisk: sectionOf("postgresql-disk"),
+  postgresReplicationSlot: sectionOf("postgresql-replication-slot"),
   postgresReadReplica: sectionOf("postgresql-read-replica"),
   postgresSessionSettings: sectionOf("postgresql-session-settings"),
   // PostgreSQL reached over TLS without checking its certificate (#12856).
@@ -107,6 +124,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeClock: sectionOf("probe-clock"),
   probeInternetAccess: sectionOf("probe-internet-access"),
   probeAgreement: sectionOf("probe-agreement"),
+  // A global probe that stopped reporting while another still reports (#12953).
+  globalProbeDisconnected: sectionOf("a-global-probe-stopped-reporting"),
   sharedVisitorAddress: sectionOf("shared-visitor-address"),
   // Both installs' proxies; each install has its own guide too (below).
   liveUpdates: sectionOf("live-updates"),
@@ -126,6 +145,11 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   outageNotificationsReachNobody: sectionOf(
     "outage-notifications-reach-nobody",
   ),
+  // On-call pages that failed to deliver, and policy runs that never started (#12948).
+  onCallPagesFailing: sectionOf("on-call-pages-failing"),
+  onCallPolicyRunsNotStarted: sectionOf("on-call-policies-that-do-not-start"),
+  // The server's email bounce and spam complaint rates (#12950).
+  emailBouncesAndSpamComplaints: sectionOf("email-bounces-and-spam-complaints"),
   // The Slack and Microsoft Teams apps; each app's own guide is the one each finding links (#12944).
   workspaceApps: sectionOf("slack-and-microsoft-teams"),
   // The checks OneUptime could not run: clocks, refusals, the key check.

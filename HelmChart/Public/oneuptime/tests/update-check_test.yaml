@@ -10,9 +10,12 @@
 #   - updateCheck.disabled                -> DISABLE_UPDATE_CHECK
 #   - updateCheck.url                     -> LATEST_RELEASE_CHECK_URL
 #   - updateCheck.securityAdvisoriesUrl   -> SECURITY_ADVISORIES_CHECK_URL
+#   - updateCheck.channel                 -> UPDATE_CHANNEL (#12895)
 #
 # Unset, the URLs are empty and the server uses GitHub's own addresses
-# (Common/Server/EnvironmentConfig.ts).
+# (Common/Server/EnvironmentConfig.ts), and the channel is the one image.tag
+# names, as APP_TAG names Docker Compose's: stable and enterprise-stable are
+# the stable channel's, anything else the release channel's.
 suite: update check
 release:
   name: oneuptime
@@ -146,3 +149,90 @@ tests:
             values don't meet the specifications of the schema(s) in the following chart(s):
             oneuptime:
             - at '/updateCheck': additional properties 'securityAdvisoryUrl' not allowed
+
+  - it: follows the release channel by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: UPDATE_CHANNEL
+            value: release
+
+  - it: follows the stable channel updateCheck.channel names
+    templates:
+      - templates/app.yaml
+    set:
+      updateCheck.channel: stable
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: UPDATE_CHANNEL
+            value: stable
+
+  - it: tells the worker the channel when it runs as a deployment of its own
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      updateCheck.channel: stable
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: UPDATE_CHANNEL
+            value: stable
+
+  - it: follows the channel image.tag names when updateCheck.channel is empty
+    templates:
+      - templates/app.yaml
+    set:
+      image.tag: enterprise-stable
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: UPDATE_CHANNEL
+            value: enterprise-stable
+
+  # A pinned version is on no channel: the server offers it every release.
+  - it: hands a pinned image.tag on as it is, which the server reads as the release channel
+    templates:
+      - templates/app.yaml
+    set:
+      image.tag: 18.2.1
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: UPDATE_CHANNEL
+            value: 18.2.1
+
+  - it: refuses a channel there is not
+    templates:
+      - templates/app.yaml
+    set:
+      updateCheck.channel: beta
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/updateCheck/channel': value must be one of 'release', 'stable', '', <nil>

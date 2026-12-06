@@ -634,8 +634,10 @@ export default class BackupRunner {
     );
     const protectedIds: Array<string> = runs
       .filter((run: BackupRun): boolean => {
+        // A restore drill reads its backup as a restore does (#12907).
         return (
-          run.kind === BackupRunKind.Restore &&
+          (run.kind === BackupRunKind.Restore ||
+            run.kind === BackupRunKind.Drill) &&
           (run.status === BackupRunStatus.Queued ||
             run.status === BackupRunStatus.Running) &&
           Boolean(run.restoredBackupRunId)
