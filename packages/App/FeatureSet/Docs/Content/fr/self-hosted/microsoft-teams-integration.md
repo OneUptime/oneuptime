@@ -102,7 +102,7 @@ Dans votre inscription d'application, ouvrez **Certificates & secrets** et séle
 > [!IMPORTANT]
 > Copiez la **Value** du secret, pas son **Secret ID**. La valeur est la chaîne la plus longue.
 
-Note when the secret expires, and create the next one before then: an expired secret stops the bot posting in every project. OneUptime Health says so within a day, see [When OneUptime Health says the Microsoft Teams app does not work](#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work).
+Notez la date d'expiration du secret, et créez le suivant avant cette date : un secret expiré empêche le bot de publier dans tous les projets. Santé OneUptime le signale en moins d'un jour, voir [Quand Santé OneUptime indique que l'application Microsoft Teams ne fonctionne pas](#quand-santé-oneuptime-indique-que-lapplication-microsoft-teams-ne-fonctionne-pas).
 
 ### Étape 4 : créer un Bot Service
 
@@ -393,21 +393,21 @@ Deux projets OneUptime ou plus sont connectés à la même organisation Microsof
 
 **Télécharger le zip du manifeste de l'application** refuse de construire un package quand `MICROSOFT_TEAMS_APP_CLIENT_ID` n'est pas un GUID, car Teams en exige un pour l'ID de l'application et du bot. Copiez de nouveau l'**Application (client) ID** depuis la vue d'ensemble de l'inscription d'application, définissez-le et appliquez la configuration.
 
-### When OneUptime Health says the Microsoft Teams app does not work
+### Quand Santé OneUptime indique que l'application Microsoft Teams ne fonctionne pas
 
-Before it posts for any project, the bot signs in to Microsoft Entra ID with `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` and `MICROSOFT_TEAMS_APP_TENANT_ID`. When Entra refuses that sign-in, every project's Teams posts fail at once. OneUptime notices at the first post that fails, and checks the app itself once a day, and once an hour while it fails, so **Santé OneUptime** and **Configuration du serveur** in the Admin Dashboard say so within a day even when nothing is posted. `npm run doctor` prints the same finding, with Entra's code.
+Avant de publier pour un projet, le bot se connecte à Microsoft Entra ID avec `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` et `MICROSOFT_TEAMS_APP_TENANT_ID`. Quand Entra refuse cette connexion, les publications Teams de tous les projets échouent d'un coup. OneUptime s'en aperçoit à la première publication qui échoue, et vérifie lui-même l'application une fois par jour, et une fois par heure tant qu'elle échoue : **Santé OneUptime** et **Configuration du serveur** dans l'Admin Dashboard le signalent donc en moins d'un jour, même quand rien n'est publié. `npm run doctor` affiche le même constat, avec le code d'Entra.
 
-| Entra's code | What it means | What to do |
+| Code d'Entra | Ce qu'il signifie | Que faire |
 | --- | --- | --- |
-| `AADSTS7000222` | The client secret has expired. | In the app registration, open **Certificates & secrets** and create a new client secret, as in [Step 3](#étape-3-créer-un-secret-client). Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to its **Value** and apply the configuration, as in [Step 6](#étape-6-configurer-les-variables-denvironnement-de-oneuptime). |
-| `AADSTS7000215` | The secret is not one of the app's: often its **Secret ID** was copied instead of its **Value**. | Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to the secret's **Value**. |
-| `AADSTS700016` | The tenant has no app with this client ID. | Set `MICROSOFT_TEAMS_APP_CLIENT_ID` to the **Application (client) ID** and `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID**, both from the app's **Overview**. |
-| `AADSTS90002` or `AADSTS900023` | Entra knows no tenant by that ID. | Set `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID** on the app's **Overview**. |
-| `AADSTS7000112` | The app is disabled. | Under **Enterprise applications**, open the app's **Properties** and set **Enabled for users to sign-in?** to Yes. |
+| `AADSTS7000222` | Le secret client a expiré. | Dans l'inscription d'application, ouvrez **Certificates & secrets** et créez un nouveau secret client, comme à l'[étape 3](#étape-3-créer-un-secret-client). Définissez `MICROSOFT_TEAMS_APP_CLIENT_SECRET` sur sa **Value** et appliquez la configuration, comme à l'[étape 6](#étape-6-configurer-les-variables-denvironnement-de-oneuptime). |
+| `AADSTS7000215` | Le secret n'est pas l'un de ceux de l'application : souvent, son **Secret ID** a été copié au lieu de sa **Value**. | Définissez `MICROSOFT_TEAMS_APP_CLIENT_SECRET` sur la **Value** du secret. |
+| `AADSTS700016` | Le locataire n'a aucune application avec cet ID client. | Définissez `MICROSOFT_TEAMS_APP_CLIENT_ID` sur l'**Application (client) ID** et `MICROSOFT_TEAMS_APP_TENANT_ID` sur le **Directory (tenant) ID**, tous deux dans l'**Overview** de l'application. |
+| `AADSTS90002` ou `AADSTS900023` | Entra ne connaît aucun locataire avec cet ID. | Définissez `MICROSOFT_TEAMS_APP_TENANT_ID` sur le **Directory (tenant) ID** de l'**Overview** de l'application. |
+| `AADSTS7000112` | L'application est désactivée. | Sous **Enterprise applications**, ouvrez les **Properties** de l'application et réglez **Enabled for users to sign-in?** sur Yes. |
 
-Any other code is shown with Entra's own first sentence. The finding clears at the next sign-in that works: the next post, or the next hourly check.
+Tout autre code est affiché avec la première phrase d'Entra. Le constat disparaît à la prochaine connexion qui fonctionne : la prochaine publication, ou la prochaine vérification horaire.
 
-When Server Setup says OneUptime could not check the Microsoft Teams app, no answer came from Entra: the outbound proxy or the network refused the request, or Entra was unavailable. That says nothing about the credentials. Check that the server can reach `login.microsoftonline.com` (`login.microsoftonline.us` in a US Government cloud), through the outbound proxy when it has one: the bot asks for its tokens on the proxy's route.
+Quand Configuration du serveur indique que OneUptime n'a pas pu vérifier l'application Microsoft Teams, aucune réponse n'est venue d'Entra : le proxy sortant ou le réseau a refusé la requête, ou Entra n'était pas disponible. Cela ne dit rien des identifiants. Vérifiez que le serveur peut joindre `login.microsoftonline.com` (`login.microsoftonline.us` dans un cloud US Government), par le proxy sortant quand il y en a un : le bot demande ses jetons par la route du proxy.
 
 ### La connexion n'a pas abouti
 

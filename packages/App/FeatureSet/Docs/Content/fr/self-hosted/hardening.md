@@ -42,7 +42,7 @@ Two containers start as root, on purpose:
 
 - **No connection out on its own.** With the values in [Air-Gapped Installation](/docs/installation/air-gapped#install-from-your-registry), OneUptime makes no connection out of your network until someone sets up an integration. [Connections out of your network](/docs/self-hosted/architecture#connexions-sortant-de-votre-réseau) lists each one.
 - **Network policies.** The chart creates no `NetworkPolicy`. Write your own: allow traffic into the ingress gateway only, allow the services to reach each other, the databases and your DNS, and deny all other egress. Then allow egress for each integration you set up, such as your mail server.
-- **Private addresses.** Decide what monitors, webhooks and workflows may reach inside your network. See [Private Network Access](/docs/self-hosted/private-network-access).
+- **Adresses privées.** Décidez ce que les moniteurs, les webhooks et les flux de travail peuvent atteindre à l'intérieur de votre réseau. Voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
 
 ## Encrypt traffic in transit
 
@@ -77,7 +77,7 @@ A status page draws its biggest crowd while something is down, when the app is b
 
 ## Keep secrets in your secret store
 
-Give the chart the passwords and keys it needs as Kubernetes secrets you create, through the chart's `existingSecret` values and `externalSecrets`, rather than in `values.yaml`. [Secrets](/docs/self-hosted/secrets) lists each of them, what changing it breaks, and how to rotate it. Rotate `encryptionSecret` only with the rotation Job it describes: a new value alone makes every stored credential unreadable. Keep a copy of `ENCRYPTION_SECRET` with your backups: a backup restored without it reads every credential it holds as empty.
+Donnez au chart les mots de passe et les clés dont il a besoin sous forme de secrets Kubernetes que vous créez, au moyen des valeurs `existingSecret` du chart et de `externalSecrets`, plutôt que dans `values.yaml`. [Secrets](/docs/self-hosted/secrets) liste chacun d'eux, ce que sa modification casse, et comment en faire la rotation. Ne faites la rotation de `encryptionSecret` qu'avec le Job de rotation que cette page décrit : une nouvelle valeur seule rend illisible chaque identifiant stocké. Conservez une copie de `ENCRYPTION_SECRET` avec vos sauvegardes : une sauvegarde restaurée sans elle lit comme vide chaque identifiant qu'elle contient.
 
 ## Protect data at rest
 
