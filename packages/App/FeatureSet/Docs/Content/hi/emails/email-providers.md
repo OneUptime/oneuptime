@@ -238,11 +238,22 @@ OneUptime शुरू होते समय वेरिएबल पढ़त
 
 - **मास्टर एडमिन के डिवाइस पर पुश** हर उस डिवाइस पर पुश सूचना भेजता है जिस पर कोई मास्टर एडमिन OneUptime ऐप में साइन इन है। यह तब तक चालू रहता है जब तक आप इसे बंद न करें।
 - **इस नंबर पर SMS भेजें** सर्वर की अपनी SMS सेटिंग्स से SMS भेजता है।
-- प्रोब के बारे में **एडमिन सूचना ईमेल** को भी बताया जाता है।
+- The **Admin Notification Email** hears about everything but email itself.
+- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-संदेश कभी उस चैनल से नहीं जाता जो रुक गया, इसलिए ईमेल के बारे में संदेश कभी ईमेल से नहीं जाता, और कभी उस चैनल से नहीं जिससे सर्वर अभी नहीं भेज सकता। केवल बदलाव बताया जाता है, हर एक के लिए घंटे में अधिक से अधिक एक बार, और प्रोजेक्ट के सदस्यों को कभी नहीं बताया जाता।
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
 
 App रेप्लिका के बारे में संदेश उनके नाम बताता है, यह कि वे कितनी देर से प्रोब को उनका काम नहीं दे रहीं, और कितने प्रोब को। वे फिर से काम बाँट रही हैं, यह तभी बताया जाता है जब आधे घंटे तक किसी ने भी मना न किया हो, इसलिए बार-बार रुकने और चलने वाली रेप्लिका के बारे में सिर्फ़ एक बार बताया जाता है। एडमिन डैशबोर्ड का OneUptime स्वास्थ्य उन्हें **प्रोब को काम बाँटना** के नीचे दिखाता है, यह कब शुरू हुआ उसके साथ, आपके टाइम ज़ोन और आपके समय के फ़ॉर्मैट में।
+
+A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **एडमिन सूचना ईमेल** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
+The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+
+Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
 ## समस्या निवारण
 

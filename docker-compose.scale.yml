@@ -4,16 +4,17 @@
 #
 # Usage: name this overlay, and the profiles of the tiers you use, in
 # config.env, then run npm start. WithConfig.sh hands config.env to Compose,
-# so npm start and npm run update keep them both. (Started with -f and
-# --profile on the command line, the next npm run update left them out, and
-# removed the tiers as orphans: #12928.)
+# so npm start and npm run update keep them both, with
+# docker-compose.override.yml after them when you keep one (#12841). (Started
+# with -f and --profile on the command line, the next npm run update left
+# them out, and removed the tiers as orphans: #12928.)
 #   # High-RAM datastore tuning alone:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
 #
-#   # And the dedicated worker, telemetry-writer, and pgbouncer tiers, with
-#   # every other profile you use (clamav, say):
+#   # And the dedicated worker, critical-worker, telemetry-writer, and
+#   # pgbouncer tiers, with every other profile you use (clamav, say):
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
-#   COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer
+#   COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer
 #
 # Tier wiring (set in config.env when enabling a profile; npm start stops
 # while config.env hands work to a tier that would not run, and
@@ -21,14 +22,21 @@
 #   - --profile worker:
 #       Set DISABLE_QUEUE_WORKERS=true so `app` serves only API/UI/ingest while
 #       `worker` (WORKER_REPLICAS, default 2) processes all BullMQ queues.
+#   - --profile critical-worker:
+#       Set WORKER_QUEUES=-critical so `app` and `worker` leave on-call
+#       paging, the probes' results, the telemetry monitors' evaluations and
+#       new incidents' follow-ups to `critical-worker` (CRITICAL_WORKER_REPLICAS,
+#       default 2), whose containers take those queues alone
+#       (APP_ROLE=critical-worker, WORKER_QUEUES=critical), so a flood of
+#       telemetry cannot slow paging (#12914).
 #   - --profile telemetry-writer:
 #       Set TELEMETRY_WRITER_URL=http://telemetry-writer:3002 so `app` and
 #       `worker` batch ClickHouse telemetry inserts through the fixed-size
 #       `telemetry-writer` tier (TELEMETRY_WRITER_REPLICAS, default 2).
 #   - --profile pgbouncer:
 #       Set DATABASE_HOST=pgbouncer and DATABASE_PORT=6432 so `app`, `worker`,
-#       `telemetry-writer`, and `ingress` multiplex connections through
-#       PgBouncer (transaction pooling) onto PostgreSQL.
+#       `critical-worker`, `telemetry-writer`, and `ingress` multiplex
+#       connections through PgBouncer (transaction pooling) onto PostgreSQL.
 #   - The `worker` containers start the queues' consumers alone
 #       (APP_ROLE=worker), and the `telemetry-writer` containers the telemetry
 #       endpoints alone (APP_ROLE=telemetry-writer): no API, UI or docs, and no
@@ -144,13 +152,56 @@ services:
       PORT: ${WORKER_PORT:-3002}
       # Its own heap ceiling, in MB, rather than the app's
       # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
-      # Empty: three quarters of a container limit, or 8096 MB.
+      # Empty: three quarters of a container limit, or 8096 MB. npm start
+      # sizes an empty one to the server, each replica counted (#12918).
       NODE_MAX_HEAP_MB: ${WORKER_NODE_MAX_HEAP_MB:-}
       # Its own LOG_LEVEL, or LOG_LEVEL - never the app's APP_LOG_LEVEL,
       # which it would take from the app it extends (#12835).
       LOG_LEVEL: ${WORKER_LOG_LEVEL:-${LOG_LEVEL:-}}
       # The queues' consumers alone; "all" starts every feature set (#12135).
       APP_ROLE: ${WORKER_APP_ROLE:-worker}
+      DISABLE_QUEUE_WORKERS: "false"
+      RECEIVES_INGRESS_TRAFFIC: "false"
+      RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+    depends_on:
+      <<: *scale-app-depends-on
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # Critical worker tier (opt-in: --profile critical-worker, #12914).
+  # Runs the same oneuptime/app image as the consumers of the queues that page
+  # the on-call and open incidents alone: on-call paging and escalations, the
+  # probes' results, the telemetry monitors' evaluations and new incidents'
+  # and alerts' follow-ups. Set WORKER_QUEUES=-critical in config.env with it,
+  # so `app` and `worker` leave those queues here and a flood of telemetry,
+  # which they take, cannot slow paging.
+  critical-worker:
+    profiles:
+      - critical-worker
+    image: oneuptime/app:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: app
+    stop_grace_period: 60s
+    deploy:
+      replicas: ${CRITICAL_WORKER_REPLICAS:-2}
+    environment:
+      # stop_grace_period less 5 seconds, in milliseconds: the time its queue
+      # workers have to finish their jobs as it stops, as the worker's (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
+      PORT: ${CRITICAL_WORKER_PORT:-3002}
+      # Its own heap ceiling, in MB, as the worker's above.
+      NODE_MAX_HEAP_MB: ${CRITICAL_WORKER_NODE_MAX_HEAP_MB:-}
+      # Its own LOG_LEVEL, as the worker's above (#12835).
+      LOG_LEVEL: ${CRITICAL_WORKER_LOG_LEVEL:-${LOG_LEVEL:-}}
+      # The critical queues' consumers alone, whatever config.env's
+      # WORKER_QUEUES gives the app and the workers.
+      APP_ROLE: critical-worker
+      WORKER_QUEUES: critical
       DISABLE_QUEUE_WORKERS: "false"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"

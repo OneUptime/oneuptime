@@ -97,19 +97,14 @@ spec:
       {{- /* Unlike other services, vLLM security contexts intentionally do NOT
       fall back to the chart-wide podSecurityContext/containerSecurityContext:
       the official vllm/vllm-openai image runs as root and breaks under
-      runAsNonRoot/readOnlyRootFilesystem hardening applied globally. */}}
-      {{- with .Values.vllm.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      runAsNonRoot/readOnlyRootFilesystem hardening applied globally.
+      platform.preset requires vllm.podSecurityContext (platform-preset-guard.yaml). */}}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" .Values.vllm.podSecurityContext "Inherit" false "Indent" 6) }}
       containers:
       - name: vllm
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "vllm" "Default" (printf "%s:%s" .Values.vllm.image.repository (toString .Values.vllm.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.vllm.image.pullPolicy }}
-        {{- with .Values.vllm.containerSecurityContext }}
-        securityContext:
-          {{- toYaml . | nindent 10 }}
-        {{- end }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.vllm.containerSecurityContext "Inherit" false "Indent" 8) }}
         # The official image entrypoint is `vllm serve`; the model is a
         # positional argument (`--model` is rejected by `vllm serve`).
         command: ["vllm", "serve"]

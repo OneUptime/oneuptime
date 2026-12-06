@@ -21,6 +21,14 @@ export const InstallScriptPath: string = "/usr/src/app/Scripts/Install.sh";
  */
 export const ComposeQuickstartPath: string = "/usr/src/compose.quickstart.yml";
 /*
+ * The probe's seccomp profile, which the quickstart's probe-1 reads from the
+ * folder compose.quickstart.yml is in, behind
+ * https://oneuptime.com/compose.quickstart.seccomp.json (#12838). It ships
+ * beside the quickstart in this image, from the same commit.
+ */
+export const ComposeQuickstartSeccompProfilePath: string =
+  "/usr/src/compose.quickstart.seccomp.json";
+/*
  * Where every OneUptime serves the infrastructure agent's installer, with its
  * docs (packages/App/FeatureSet/Docs/Static/scripts/infrastructure-agent):
  * https://oneuptime.com/infrastructure-agent/install.sh sends readers there.

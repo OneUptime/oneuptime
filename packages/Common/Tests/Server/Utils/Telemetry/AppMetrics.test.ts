@@ -25,6 +25,9 @@ jest.mock("../../../../Server/Utils/Telemetry", () => {
       isMetricsEnabled: jest.fn(() => {
         return true;
       }),
+      isMetricsRegistrationEnabled: jest.fn(() => {
+        return true;
+      }),
       getObservableGauge: jest.fn((data: { name: string; unit: string }) => {
         return { __kind: "observable-gauge", ...data };
       }),

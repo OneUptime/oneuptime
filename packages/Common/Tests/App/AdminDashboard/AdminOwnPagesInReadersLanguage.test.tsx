@@ -115,6 +115,23 @@ jest.mock(
   },
 );
 
+// The background jobs that failed (#12932) are read from the server too.
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/BackgroundJobFailuresSummary",
+  () => {
+    const react: typeof React = jest.requireActual("react") as typeof React;
+
+    return {
+      __esModule: true,
+      default: () => {
+        return react.createElement("div", {
+          "data-testid": "background-job-failures-summary",
+        });
+      },
+    };
+  },
+);
+
 jest.mock(
   "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ReceivingHistorySummary",
   () => {
@@ -401,8 +418,8 @@ describe.each(LANGUAGES)(
         "PostgreSQL and Valkey storage, connection and memory alerts before you run out.",
         "Query console",
         "Run ad-hoc Postgres, ClickHouse and Valkey queries from the dashboard.",
-        "Diagnostics & logs",
-        "Datastore diagnostics, job backlogs and recent logs in one place.",
+        "Diagnostics",
+        "Datastore diagnostics and job backlogs in one place.",
       ];
 
       expect(screen.getByTestId("enterprise-health-note")).toHaveTextContent(

@@ -818,7 +818,15 @@ describe("CodeRepositoryUtil", () => {
           {
             authorName: "Ada Lovelace",
             authorEmail: "ada@example.com",
-            committedAt: "2026-01-05T10:00:00+00:00",
+            /*
+             * As git prints it (%cI, strict ISO 8601), which writes UTC two
+             * ways: git 2.43 as "+00:00", git 2.56 (CI's ubuntu-26.04) as
+             * "Z". The same moment: the blog's history reads it with
+             * Date.parse (getUtcDay), so it reads either form the same way.
+             */
+            committedAt: expect.stringMatching(
+              /^2026-01-05T10:00:00(?:Z|\+00:00)$/,
+            ),
             files: ["posts/a/README.md"],
           },
         ]);

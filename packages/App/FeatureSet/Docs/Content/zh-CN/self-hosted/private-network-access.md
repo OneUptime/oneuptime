@@ -136,7 +136,7 @@ outboundConnections:
 
 此设置不适用于全局 LLM 提供商，它由管理员而不是项目配置（通过 `GLOBAL_LLM_PROVIDER_*` 变量、Helm chart 的 `vllm.globalProvider`，或在管理员仪表板的 **设置** > **全局 LLM 提供商** 中配置）：这样的提供商仍然可以访问私有地址，不过环回和链路本地对它同样保持拒绝。
 
-只有确切的值 `true` 才会开启它。在 `BILLING_ENABLED=true` 的实例上，无论你如何设置，它始终开启。它不会改变上面的 Webhook 设置或下面的探测器设置允许哪些目标；每道关卡都单独配置。但它会改变拒绝消息的措辞，Webhook 和工作流请求也一样：开启后，被拒绝的主机名在报告时不会说明它解析到了什么（参见[验证是否生效](#验证是否生效)）。
+值 `true`（不区分大小写）会开启它；其他任何值都会让它保持关闭，并且 OneUptime 会记录一条指明该值的警告。在 `BILLING_ENABLED=true` 的实例上，无论你如何设置，它始终开启。它不会改变上面的 Webhook 设置或下面的探测器设置允许哪些目标；每道关卡都单独配置。但它会改变拒绝消息的措辞，Webhook 和工作流请求也一样：开启后，被拒绝的主机名在报告时不会说明它解析到了什么（参见[验证是否生效](#验证是否生效)）。
 
 在 Docker Compose 中，`config.env` 里有一行 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false`（如果你的 `config.env` 早于它，请添加这一行）。把这一行改为 `true`，而不是再添加一行，然后运行 `npm run start`，用新值重新创建容器；`docker compose restart` 不会重新读取 `config.env`。在 Kubernetes 中，在 values 文件中设置它并升级发布版本；chart 会把它传给 app 和 worker 的 Pod。
 
@@ -179,6 +179,8 @@ probes:
 
 > [!WARNING]
 > 对于你代表其他人运营的探测器，请保持关闭。
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#通过代理连接).
 
 ## 验证是否生效
 

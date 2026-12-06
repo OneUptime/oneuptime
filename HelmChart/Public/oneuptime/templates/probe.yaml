@@ -13,7 +13,8 @@
 {{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv "Root" $) }}
 {{- $probeHpaActive := and (not $val.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true") }}
 {{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
-{{- $probeContainerSecurityContext := deepCopy (default (dict) $.Values.probeContainerSecurityContext) }}
+{{- /* Under platform.preset, the preset's in place of the root supervisor's (_security-context.tpl). */}}
+{{- $probeContainerSecurityContext := ternary (include "oneuptime.securityContext.presetContainer" $ | fromYaml) (deepCopy (default (dict) $.Values.probeContainerSecurityContext)) (ne (include "oneuptime.platformPreset" $) "") }}
 {{- if $.Values.containerSecurityContext }}
 {{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $.Values.containerSecurityContext }}
 {{- if hasKey $.Values.containerSecurityContext "seccompProfile" }}
@@ -62,6 +63,10 @@ spec:
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $val.terminationGracePeriodSeconds "Default" 90) }}
       automountServiceAccountToken: {{ default false $val.automountServiceAccountToken }}
+      # No Kubernetes service-link variables (#12961): a Service called redis
+      # in this namespace would give the pod REDIS_PORT=tcp://<address>:6379,
+      # the name of a OneUptime setting. Nothing here reads them.
+      enableServiceLinks: false
       # DNS resolution for probe pods. Probes resolve mostly EXTERNAL hostnames,
       # so the cluster default (ndots:5 + a multi-entry search list) fans every
       # lookup out into ~7 queries and funnels them through a single upstream
@@ -86,12 +91,9 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $val.podSecurityContext }}
-      securityContext:
-        {{- toYaml $val.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $val.podSecurityContext "User" "probe" "Indent" 6) }}
+      {{- with $val.serviceAccountName }}
+      serviceAccountName: {{ . | quote }}
       {{- end }}
       {{- if $val.hostAliases }}
       hostAliases:
@@ -312,6 +314,9 @@ spec:
             - name: DISABLE_TELEMETRY
               value: {{ $val.disableTelemetryCollection | quote }}
             {{- end }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if $val.enableProfiling }}
             - name: ENABLE_PROFILING
               value: {{ $val.enableProfiling | quote }}
@@ -342,6 +347,9 @@ spec:
             - containerPort: {{ $probePort }}
               protocol: TCP
               name: http
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $probeEffResources }}
           resources:
             {{- toYaml $probeEffResources | nindent 12 }}

@@ -103,6 +103,8 @@ RunCron(
       await runEvaluateServedCertificateWithLock();
     } catch (error) {
       logger.error(`${SERVED_CERTIFICATE_JOB_NAME}: ${getErrorMessage(error)}`);
+      // The run fails, so its failure is counted and shown (#12930).
+      throw error;
     }
   },
 );

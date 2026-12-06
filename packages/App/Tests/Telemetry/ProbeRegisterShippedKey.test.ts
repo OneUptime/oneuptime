@@ -246,7 +246,11 @@ describe.each([
       expect(running.probe.findBy).not.toHaveBeenCalled();
       expect(running.probe.create).not.toHaveBeenCalled();
       expect(running.probe.updateOneById).not.toHaveBeenCalled();
-    });
+      /*
+       * The first of these loads the route's whole module graph: about 15
+       * seconds on an idle machine, past jest's 30 on a busy one.
+       */
+    }, 120000);
   },
 );
 

@@ -14,6 +14,7 @@ tests:
     templates:
       - templates/app.yaml
       - templates/worker.yaml
+      - templates/critical-worker.yaml
       - templates/telemetry-writer.yaml
       - templates/ingest.yaml
       - templates/nginx.yaml
@@ -26,6 +27,7 @@ tests:
       matchMany: true
     set:
       worker.enabled: true
+      criticalWorker.enabled: true
       telemetryWriter.enabled: true
       ingest.enabled: true
       home.enabled: true
@@ -67,6 +69,7 @@ tests:
     templates:
       - templates/app.yaml
       - templates/worker.yaml
+      - templates/critical-worker.yaml
       - templates/telemetry-writer.yaml
       - templates/ingest.yaml
       - templates/nginx.yaml
@@ -79,6 +82,7 @@ tests:
       matchMany: true
     set:
       worker.enabled: true
+      criticalWorker.enabled: true
       telemetryWriter.enabled: true
       ingest.enabled: true
       home.enabled: true

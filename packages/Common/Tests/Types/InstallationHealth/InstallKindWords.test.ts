@@ -26,6 +26,7 @@ import {
   NetworkCheckService,
 } from "../../../Types/InstallationHealth/NetworkCheck";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
+import { TwilioCallbackKey } from "../../../Types/InstallationHealth/TwilioCallbacks";
 import {
   createTranslator,
   fillTemplate,
@@ -101,6 +102,8 @@ function facts(
     sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
     runtimeConfig: {
       isTlsVerifyDisabled: false,
+      // PostgreSQL's certificate not checked (#12856).
+      isDatabaseTlsUnverified: true,
       isEncryptionSecretShipped: true,
       isDevelopment: false,
       invalidEnvVars: ["POSTGRES_PORT"],
@@ -115,6 +118,26 @@ function facts(
         work: ProbeBehindWork.DevicePolls,
       },
     ],
+    // A keypad press refused, and SMS that got no status since (#12940).
+    twilioCallbacks: {
+      kinds: [
+        {
+          kind: TwilioCallbackKey.Keypad,
+          refused: 1,
+          lastRefusedAt: "2026-11-10T08:00:00.000Z",
+          lastRefusalReason: "It carries no X-Twilio-Signature header.",
+          lastAcceptedAt: null,
+        },
+      ],
+      unanswered: {
+        sms: 12,
+        calls: 0,
+        newestUnansweredAt: "2026-11-10T09:00:00.000Z",
+        newestAnsweredAt: null,
+      },
+      isOnCallCallsInUse: true,
+      readAt: EARLIER,
+    },
     ...overrides,
   };
 }
@@ -321,6 +344,11 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.InsecureTlsBypass,
         InstallationHealthFindingId.TrustedCaCertificatesUnreadable,
         InstallationHealthFindingId.TrustedCaCertificateExpiry,
+        // #12856: externalPostgres.ssl.verify, or DATABASE_SSL_REJECT_UNAUTHORIZED.
+        InstallationHealthFindingId.DatabaseTlsUnverified,
+        // #12940: HOST and HTTP_PROTOCOL in config.env, or the Helm values.
+        InstallationHealthFindingId.TwilioCallbacksRefused,
+        InstallationHealthFindingId.TwilioCallbacksNotReaching,
       ].sort(),
     );
   });
@@ -396,8 +424,9 @@ describe("OneUptime Health's fixes", () => {
     expect(fixes[InstallationHealthFindingId.UpdateAvailable]).toContain(
       "helm upgrade",
     );
+    // The chart sets trustedProxyHops: the address is kept on the way in (#12792).
     expect(fixes[InstallationHealthFindingId.SharedVisitorAddresses]).toContain(
-      "trustedProxyHops",
+      "nginx.service.externalTrafficPolicy: Local in your Helm values",
     );
     expect(
       fixes[`${InstallationHealthFindingId.GlobalProbeBehind}-probe-one`],
@@ -502,6 +531,12 @@ describe("the Capacity page's and its emails' settings", () => {
   const SETTINGS: Array<InstanceCapacitySetting> = Object.values(
     InstanceCapacitySetting,
   );
+  // ClickHouse's disk, by how the server was installed (#12783).
+  const CLICKHOUSE_DISK_SETTINGS: Array<InstanceCapacitySetting> = [
+    InstanceCapacitySetting.ClickhouseDiskKubernetes,
+    InstanceCapacitySetting.ClickhouseDiskDockerCompose,
+    InstanceCapacitySetting.ClickhouseDisk,
+  ];
 
   function capacityFacts(
     installKind: ServerInstallKind | undefined,
@@ -545,14 +580,23 @@ describe("the Capacity page's and its emails' settings", () => {
       const kubernetes: InstanceCapacitySettingSentence =
         INSTANCE_CAPACITY_SETTINGS[setting].on[ServerInstallKind.Kubernetes];
 
-      // A Docker Compose slot is a setting of config.env (or the external datastore's own).
+      /*
+       * A Docker Compose slot is a setting of config.env (or the external
+       * datastore's own). ClickHouse's disk has no such setting (#12783):
+       * its slot names the Docker volume that holds ClickHouse's data on
+       * the server's own disk, never a Helm value.
+       */
       expect(Object.keys(compose.slots).length).toBeGreaterThan(0);
 
       for (const name of Object.values(compose.slots)) {
         expect({
           setting,
           name,
-          compose: ENVIRONMENT_SETTING.test(name) || name === "maxmemory",
+          compose:
+            ENVIRONMENT_SETTING.test(name) ||
+            name === "maxmemory" ||
+            (CLICKHOUSE_DISK_SETTINGS.includes(setting) &&
+              name === "clickhouse"),
         }).toEqual({ setting, name, compose: true });
       }
 
@@ -592,7 +636,8 @@ describe("the Capacity page's and its emails' settings", () => {
         facts: capacityFacts(ServerInstallKind.Kubernetes),
       });
 
-    expect(compose).toHaveLength(4);
+    // ClickHouse's disk is a capacity check too (#12783).
+    expect(compose).toHaveLength(5);
 
     for (const result of compose) {
       expect(result.installKind).toBe(ServerInstallKind.DockerCompose);

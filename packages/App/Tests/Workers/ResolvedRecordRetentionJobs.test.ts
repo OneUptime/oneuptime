@@ -23,8 +23,9 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
  * the run's own budget for its last delete; each runs its own kind, handed
  * the run's deadline; a run that deleted nothing and finished says nothing,
  * one that did says how much, one cut short says so - the next run starts
- * where it stopped (issue #8896) - and a failure is logged without failing
- * the job - the next hour tries again.
+ * where it stopped (issue #8896) - and a failure is logged and fails the
+ * job, as a run in which a project failed does once every other project was
+ * worked on (#12930): the next hour tries again.
  */
 
 const mockAddJob: jest.Mock = jest.fn(() => {
@@ -229,7 +230,7 @@ describe.each(JOBS)("$name - what it runs", (job: Job) => {
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 
-  test("a run that deleted something says how much, and where the rest went", async () => {
+  test("a run that deleted something says how much, and where the rest went, and fails when a project failed", async () => {
     mockRun.mockResolvedValue(
       summary({
         projects: 3,
@@ -240,7 +241,9 @@ describe.each(JOBS)("$name - what it runs", (job: Job) => {
       }) as never,
     );
 
-    await JobDictionary.getJobFunction(job.name)();
+    await expect(JobDictionary.getJobFunction(job.name)()).rejects.toThrow(
+      "1 of 3 projects failed",
+    );
 
     expect(mockedLogger.info).toHaveBeenCalledTimes(1);
 
@@ -279,14 +282,15 @@ describe.each(JOBS)("$name - what it runs", (job: Job) => {
     );
   });
 
-  test("a failure is logged, and the job does not fail: the next hour tries again", async () => {
+  test("a failure is logged, and fails the job: the next hour tries again", async () => {
     mockRun.mockRejectedValue(new Error("database is restarting") as never);
 
-    await expect(
-      JobDictionary.getJobFunction(job.name)(),
-    ).resolves.toBeUndefined();
+    await expect(JobDictionary.getJobFunction(job.name)()).rejects.toThrow(
+      "database is restarting",
+    );
 
-    expect(mockedLogger.error).toHaveBeenCalledTimes(2);
+    // The queue logs the error itself, once the job fails.
+    expect(mockedLogger.error).toHaveBeenCalledTimes(1);
     expect(String(mockedLogger.error.mock.calls[0]![0])).toContain(
       `deleting the resolved ${job.noun}`,
     );

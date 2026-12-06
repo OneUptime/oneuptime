@@ -151,6 +151,7 @@ RunCron(
       logger.error(
         `ComputeRecordingRules cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

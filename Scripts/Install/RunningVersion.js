@@ -12,6 +12,7 @@ const {
   ingressRequestOf,
   readsProxyProtocol,
 } = require("./FollowIngressPort");
+const { composeEnvOf: withComposeFilesOf } = require("./ComposeFiles");
 
 /*
  * WHY
@@ -148,16 +149,17 @@ const configSettingsOf = (cwd, fileSystem) => {
 /*
  * The environment Docker Compose runs with under `npm start`: the process's,
  * with config.env's settings over it, as WithConfig.sh exports them - so
- * COMPOSE_FILE, COMPOSE_PROFILES and COMPOSE_PROJECT_NAME there count.
+ * COMPOSE_FILE, COMPOSE_PROFILES and COMPOSE_PROJECT_NAME there count - and
+ * the files it hands Compose in `cwd` (ComposeFiles.js).
  */
-const composeEnvOf = (env, settings) => {
+const composeEnvOf = (env, settings, cwd, fileSystem) => {
   const composeEnv = Object.assign({}, env);
 
   for (const [key, value] of settings) {
     composeEnv[key] = value;
   }
 
-  return composeEnv;
+  return withComposeFilesOf(composeEnv, cwd, fileSystem);
 };
 
 const containerIdsOf = (output) => {
@@ -419,7 +421,7 @@ const readRunningVersion = async (options) => {
   const settings = configSettingsOf(cwd, fileSystem);
   const found = containerVersion({
     cwd: cwd,
-    env: composeEnvOf(given.env || process.env, settings),
+    env: composeEnvOf(given.env || process.env, settings, cwd, fileSystem),
     runCommand: given.runCommand,
   });
   const answer = (version, source) => {
@@ -470,6 +472,8 @@ const recordRunningVersion = (options) => {
     env: composeEnvOf(
       given.env || process.env,
       configSettingsOf(cwd, fileSystem),
+      cwd,
+      fileSystem,
     ),
     runCommand: given.runCommand,
   });

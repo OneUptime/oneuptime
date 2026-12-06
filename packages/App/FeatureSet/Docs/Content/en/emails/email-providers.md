@@ -238,11 +238,22 @@ When the server's email stops working, every global probe stops reporting, a glo
 
 - **Push to Master Admins' Devices** sends a push notification to every device a master admin signed in to the OneUptime app on. It is on until you turn it off.
 - **Text This Number** sends an SMS through the server's own SMS settings.
-- The **Admin Notification Email** hears about the probes too.
+- The **Admin Notification Email** hears about everything but email itself.
+- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. Only a change is told, at most once an hour for each, and project members are never told.
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
 
 A message about the App replicas names them, says for how long they have refused the probes their work, and how many probes they refused. They are said to hand the work out again only once none has refused for half an hour, so a replica that keeps stopping and starting is told of once. OneUptime Health in the Admin Dashboard lists them under **Probe scheduling**, with when they began, in your time zone and on your clock.
+
+A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Admin Notification Email** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
+The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+
+Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
 ## Troubleshooting
 

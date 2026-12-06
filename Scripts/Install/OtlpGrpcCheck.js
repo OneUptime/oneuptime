@@ -218,7 +218,7 @@ const grpcStatusOf = (code) => {
 
 /*
  * Pure: config.env's settings and the answer in, npm run doctor's findings
- * out: none while the port is closed.
+ * out, each with its id (#12821): none while the port is closed.
  */
 const otlpGrpcFindings = (settings, answer) => {
   const target = otlpGrpcTargetOf(settings);
@@ -233,6 +233,7 @@ const otlpGrpcFindings = (settings, answer) => {
   if (answer && answer.grpcStatus !== null && answer.grpcStatus !== undefined) {
     return [
       {
+        id: "otlp-grpc-answers",
         level: "ok",
         message: `OneUptime takes OTLP over gRPC without TLS at ${where} (${SETTING}): its telemetry ingest answered a call there with grpc-status ${grpcStatusOf(answer.grpcStatus)}.`,
         fix: null,
@@ -244,6 +245,7 @@ const otlpGrpcFindings = (settings, answer) => {
   if (http2Off) {
     return [
       {
+        id: "otlp-grpc-http2-off",
         level: "warn",
         message: `${SETTING} publishes OTLP over gRPC at ${where}, but NGINX_HTTP2=off in ${CONFIG_FILE} turns HTTP/2 off there, and gRPC runs over HTTP/2 only: exporters that send OTLP over gRPC get nothing through.`,
         fix: `Remove NGINX_HTTP2=off from ${CONFIG_FILE} once you have upgraded past the nginx issue it was set for, then run npm start. Or leave ${SETTING} empty to close the port. See ${DOCS_URL}`,
@@ -257,6 +259,7 @@ const otlpGrpcFindings = (settings, answer) => {
 
     return [
       {
+        id: ingestDown ? "otlp-grpc-ingest-down" : "otlp-grpc-port-taken",
         level: "warn",
         message: ingestDown
           ? `The ingress answers OTLP over gRPC at ${where} (${SETTING}), but the telemetry ingest behind it does not (HTTP ${answer.httpStatus}): telemetry sent over gRPC is lost.`
@@ -273,6 +276,7 @@ const otlpGrpcFindings = (settings, answer) => {
 
   return [
     {
+      id: "otlp-grpc-unreachable",
       level: "warn",
       message: `Nothing answers OTLP over gRPC at ${where}, which ${SETTING} publishes (${error}): exporters that send OTLP over gRPC get nothing through.`,
       fix: `Run npm start, which publishes the port, then check that the ingress is running: docker compose ps ingress. To close the port instead, leave ${SETTING} empty in ${CONFIG_FILE}. See ${DOCS_URL}`,

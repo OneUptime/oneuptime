@@ -9,6 +9,9 @@ import Health from "./Pages/Health/Index";
 import HealthHistory from "./Pages/Health/History";
 import HealthCapacity from "./Pages/Health/Capacity";
 import HealthQueues from "./Pages/Health/Queues";
+import HealthProcesses from "./Pages/Health/Processes";
+import HealthVersions from "./Pages/Health/Versions";
+import HealthScheduledJobs from "./Pages/Health/ScheduledJobs";
 import HealthInstanceLogs from "./Pages/Health/InstanceLogs";
 import HealthPostgres from "./Pages/Health/Postgres";
 import HealthClickhouse from "./Pages/Health/Clickhouse";
@@ -30,6 +33,7 @@ import SettingsGlobalSSOView from "./Pages/Settings/GlobalSSO/View";
 import SettingsGlobalOIDCView from "./Pages/Settings/GlobalOIDC/View";
 import SettingsDataRetention from "./Pages/Settings/DataRetention/Index";
 import SettingsIngestionBudgets from "./Pages/Settings/IngestionBudgets/Index";
+import SettingsSelfMonitoring from "./Pages/Settings/SelfMonitoring/Index";
 import SettingsCallSMS from "./Pages/Settings/CallSMS/Index";
 import SettingsWhatsApp from "./Pages/Settings/WhatsApp/Index";
 import SettingsTelegram from "./Pages/Settings/Telegram/Index";
@@ -158,6 +162,21 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.HEALTH_QUEUES]?.toString() || ""}
           element={<HealthQueues />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_PROCESSES]?.toString() || ""}
+          element={<HealthProcesses />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_VERSIONS]?.toString() || ""}
+          element={<HealthVersions />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_SCHEDULED_JOBS]?.toString() || ""}
+          element={<HealthScheduledJobs />}
         />
 
         <PageRoute
@@ -433,6 +452,11 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.SETTINGS_INGESTION_BUDGETS]?.toString() || ""}
           element={<SettingsIngestionBudgets />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.SETTINGS_SELF_MONITORING]?.toString() || ""}
+          element={<SettingsSelfMonitoring />}
         />
 
         {/*

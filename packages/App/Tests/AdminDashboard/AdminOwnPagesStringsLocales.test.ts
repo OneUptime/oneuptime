@@ -75,6 +75,8 @@ const NOT_LOOKED_UP: Readonly<Record<string, string>> = {
   name: "a table filter's entity field (filterDropdownField.label), the column the picker reads each option's name from: Pages/Projects/View/UserView.tsx",
   "nginx.service.externalTrafficPolicy: Local":
     "a Helm value VisitorAddressesSummary draws as code, in a <code> element of its own (Setting): never looked up",
+  "externalTrafficPolicy: Local":
+    "an ingress controller's Service setting VisitorAddressesSummary draws as code, in a <code> element of its own (Setting): never looked up",
 };
 
 /*
@@ -90,6 +92,9 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   SendGrid: "a product name",
   WhatsApp: "a product name",
   Telegram: "a product name",
+  // The apps a OneUptime Health finding is about (#12944).
+  Slack: "a product name",
+  "Microsoft Teams": "a product name",
   SMTP: "a protocol",
   "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321":
     "an example Telegram bot token, typed over",

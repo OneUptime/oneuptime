@@ -196,8 +196,10 @@ import {
   TelemetryProjectIngestionResult,
 } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
 import logger from "Common/Server/Utils/Logger";
+import QueueJobFailures from "Common/Server/Utils/InstanceHealth/QueueJobFailures";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import Exception from "Common/Types/Exception/Exception";
+import { InstallationHealthQueueFailures } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import FakeEnterpriseModule, {
   createLicenseSnapshot,
@@ -214,7 +216,6 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/queues",
   "/queues/Worker/failed-jobs",
   "/redis",
-  "/logs",
   "/clickhouse-cluster",
   "/clickhouse-telemetry-ingestion",
   "/clickhouse-telemetry-ingestion-by-project",
@@ -222,11 +223,15 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/postgres-activity",
 ];
 
-// Served by core on every edition, behind this module's router.
+/*
+ * Served by core on every edition, behind this module's router: the
+ * diagnostic logs (/logs) among them since #12830.
+ */
 const COMMUNITY_ROUTES: Array<string> = [
   "/clickhouse-capacity",
   "/doctor",
   "/instance-health-logs",
+  "/logs",
   "/migrations",
   "/support-bundle",
 ];
@@ -1103,6 +1108,64 @@ describe("the overview roll-up", () => {
       failedJobs: 0,
       waitingJobs: 0,
       delayedJobs: 3 * SUPPORT_QUEUE_NAMES.length,
+    });
+  });
+
+  /*
+   * #12932: a queue is failing by its failures now - ten or more in the
+   * last 15 minutes, counted by job name - not by the failed jobs BullMQ
+   * keeps of it, however old.
+   */
+  test("a queue whose only failed jobs are old is not failing; ten failures in the last 15 minutes make one failing", async () => {
+    jest
+      .spyOn(Queue, "getQueueStats")
+      .mockImplementation(async (queueName: QueueName): Promise<QueueStats> => {
+        // A week-old failed job is all the Worker queue keeps.
+        return queueName === QueueName.Worker
+          ? queueStats({ failed: 1 })
+          : queueStats({});
+      });
+
+    const quiet: InstallationHealthQueueFailures = {
+      lastFifteenMinutes: 0,
+      lastHour: 0,
+      lastAt: null,
+      job: null,
+      reason: null,
+    };
+    const readQueues: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(QueueJobFailures, "readQueues")
+      .mockResolvedValue(
+        new Map<string, InstallationHealthQueueFailures>(
+          SUPPORT_QUEUE_NAMES.map(
+            (
+              queueName: QueueName,
+            ): [string, InstallationHealthQueueFailures] => {
+              // Notification jobs that remove themselves when done: no failed job kept.
+              return queueName === QueueName.WorkerNotifications
+                ? [
+                    queueName,
+                    {
+                      lastFifteenMinutes: 10,
+                      lastHour: 25,
+                      lastAt: "2026-12-04T12:39:41.000Z",
+                      job: "Incident:SendNotificationToSubscribers",
+                      reason: "SMTP connection refused",
+                    },
+                  ]
+                : [queueName, quiet];
+            },
+          ),
+        ),
+      );
+
+    const summary: JSONObject = await getHealthSummary();
+
+    expect(readQueues).toHaveBeenCalledTimes(1);
+    expect(summary["queues"]).toMatchObject({
+      healthyQueues: SUPPORT_QUEUE_NAMES.length - 1,
+      failingQueues: 1,
+      failedJobs: 1,
     });
   });
 

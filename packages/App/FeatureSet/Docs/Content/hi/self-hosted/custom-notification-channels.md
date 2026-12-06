@@ -187,6 +187,14 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 हर कोशिश का नतीजा व्यक्ति के ऑन-कॉल लॉग में होता है, चैनल के नाम और आपकी सेवा के दिए स्टेटस के साथ, URL कभी नहीं। जो पेज डिलीवर नहीं होता, वह ऑन-कॉल नीति को नहीं रोकता: अगर कोई स्वीकार नहीं करता, तो वह हमेशा की तरह एस्केलेट होती है। अगर आपकी सेवा ही लोगों तक पहुँचने का अकेला तरीका है, तो अपने नियमों में आगे कोई ईमेल या SMS नियम रखें।
 
+### When a Channel Stops Delivering
+
+On the **कस्टम चैनल** page, each channel's **स्थिति** says how its pages go. **विफल** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#ईमेल-या-प्रोब-रुकने-पर-जानकारी-पाएँ), and once more when the channels deliver again.
+
+The next page or **टेस्ट भेजें** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## परीक्षण अनुरोध
 
 **टेस्ट भेजें**, Admin Dashboard के पेज पर या किसी व्यक्ति की सूचना विधियों में, एक ऐसा अनुरोध भेजता है जिसमें `event` का मान `test` होता है, बटन दबाने वाला व्यक्ति `user` होता है, और `notificationId`, `record` और `actions` का मान `null` होता है। असली पेज आने से पहले अपनी सेवा को आज़माने के लिए इसका इस्तेमाल करें।

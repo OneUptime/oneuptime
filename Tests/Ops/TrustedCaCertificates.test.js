@@ -13,8 +13,9 @@
  * TRUSTED_CA_CERTIFICATES_FILE in config.env now names a PEM file on the
  * server. docker-compose.base.yml mounts it read-only in the app, the
  * ingress, both probes and the global Runner, and points NODE_EXTRA_CA_CERTS
- * at it; the worker and telemetry writer of the scale overlay extend the
- * app. npm start and npm run doctor check the file before Docker mounts it.
+ * at it; the worker, critical worker and telemetry writer of the scale
+ * overlay extend the app. npm start and npm run doctor check the file before
+ * Docker mounts it.
  *
  * The certificates are made with openssl when the suite starts.
  */
@@ -136,6 +137,7 @@ describe("trustedCaFileFindings: the file TRUSTED_CA_CERTIFICATES_FILE names", (
 
     expect(findingsFor(file)).toEqual([
       {
+        id: "trusted-ca-file-valid",
         level: "ok",
         message: `OneUptime trusts 2 certificate authorities of your own, from ${file} (TRUSTED_CA_CERTIFICATES_FILE); the first to expire does on ${expiryDayOf(rootPem)}.`,
         fix: null,
@@ -173,6 +175,8 @@ describe("trustedCaFileFindings: the file TRUSTED_CA_CERTIFICATES_FILE names", (
 
     const [notThere] = findingsFor(missing);
 
+    // Each with the id npm run doctor --json names it by (#12821).
+    expect(notThere.id).toBe("trusted-ca-file-missing");
     expect(notThere.level).toBe("stop");
     expect(notThere.message).toBe(
       `TRUSTED_CA_CERTIFICATES_FILE=${missing} in config.env names ${missing}, which does not exist: Docker Compose would not start OneUptime's containers.`,
@@ -184,11 +188,13 @@ describe("trustedCaFileFindings: the file TRUSTED_CA_CERTIFICATES_FILE names", (
 
     const [folder] = findingsFor(workDir);
 
+    expect(folder.id).toBe("trusted-ca-file-not-a-file");
     expect(folder.level).toBe("stop");
     expect(folder.message).toContain("which is not a file.");
 
     const [noCertificate] = findingsFor(keyOnly);
 
+    expect(noCertificate.id).toBe("trusted-ca-file-no-certificate");
     expect(noCertificate.level).toBe("stop");
     expect(noCertificate.message).toContain(
       "which holds no certificate in PEM form (-----BEGIN CERTIFICATE-----)",
@@ -207,6 +213,11 @@ describe("trustedCaFileFindings: the file TRUSTED_CA_CERTIFICATES_FILE names", (
         return finding.level;
       }),
     ).toEqual(["warn", "ok"]);
+    // The server's id for the same, and the certificate it is about (#12821).
+    expect([findings[0].id, findings[0].component]).toEqual([
+      "trusted-ca-certificate-expiry",
+      "CN=Example Soon CA",
+    ]);
     expect(findings[0].message).toMatch(
       /^CN=Example Soon CA, a certificate authority in .+, expires on \d{4}-\d{2}-\d{2}, in 9 days: OneUptime then refuses the servers it signed\.$/,
     );
@@ -236,6 +247,7 @@ describe("trustedCaFileFindings: the file TRUSTED_CA_CERTIFICATES_FILE names", (
     const ownerOnly = write("owner-only.pem", rootPem, 0o600);
 
     expect(findingsFor(withKey)[0]).toEqual({
+      id: "trusted-ca-file-private-key",
       level: "warn",
       message: `${withKey} holds a private key besides certificates, and every OneUptime container TRUSTED_CA_CERTIFICATES_FILE reaches can read it.`,
       fix: `Keep only the certificate authorities' certificates in ${withKey}, and the key elsewhere. Then restart OneUptime: npm stop, then npm start.`,
@@ -243,6 +255,7 @@ describe("trustedCaFileFindings: the file TRUSTED_CA_CERTIFICATES_FILE names", (
 
     const [unreadable, ok] = findingsFor(ownerOnly);
 
+    expect(unreadable.id).toBe("trusted-ca-file-permissions");
     expect(unreadable.level).toBe("warn");
     expect(unreadable.message).toBe(
       `${ownerOnly} is not readable by every user of this server, and OneUptime's containers run as users of their own: the app, the global Runner and synthetic monitors' scripts would not trust its certificate authorities.`,
@@ -258,6 +271,7 @@ describe("trustedCaFileFindings: the file TRUSTED_CA_CERTIFICATES_FILE names", (
     );
     const [warning, ok] = findingsFor(broken);
 
+    expect(warning.id).toBe("trusted-ca-file-invalid-certificates");
     expect(warning.message).toBe(
       `${broken} holds 1 block marked as a certificate that is not one: OneUptime trusts the 1 it can read.`,
     );
@@ -284,6 +298,7 @@ describe("trustedCaFileFindings: the file TRUSTED_CA_CERTIFICATES_FILE names", (
       }),
     ).toEqual([
       {
+        id: "trusted-ca-file-unreadable",
         level: "warn",
         message:
           "TRUSTED_CA_CERTIFICATES_FILE=/root/ca.pem in config.env names /root/ca.pem, which this user cannot read (EACCES), so it was not checked.",
@@ -299,6 +314,8 @@ describe("tlsSettingInConfigFindings: TLS settings config.env passes to no conta
       new Map([["NODE_TLS_REJECT_UNAUTHORIZED", "0"]]),
     );
 
+    // The id npm run doctor gave it before (#12821): the server's for TLS verification turned off.
+    expect(finding.id).toBe("insecure-tls-bypass");
     expect(finding.level).toBe("warn");
     expect(finding.message).toMatch(
       /^NODE_TLS_REJECT_UNAUTHORIZED=0 in config\.env has no effect: Docker Compose passes it to no OneUptime container/,
@@ -315,6 +332,7 @@ describe("tlsSettingInConfigFindings: TLS settings config.env passes to no conta
       new Map([["NODE_EXTRA_CA_CERTS", "/etc/ssl/corp-ca.pem"]]),
     );
 
+    expect(finding.id).toBe("node-extra-ca-certs-in-config");
     expect(finding.message).toBe(
       "NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem in config.env has no effect: Docker Compose passes it to no OneUptime container, and /etc/ssl/corp-ca.pem is a path on this server, which they do not have.",
     );
@@ -400,13 +418,14 @@ describeWithCompose("what docker compose hands the containers", () => {
       ["docker-compose.yml", "docker-compose.scale.yml"],
       {
         TRUSTED_CA_CERTIFICATES_FILE: "./certs/ca-certificates.pem",
-        COMPOSE_PROFILES: "worker,telemetry-writer",
+        COMPOSE_PROFILES: "worker,critical-worker,telemetry-writer",
       },
     ).services;
 
     for (const name of [
       "app",
       "worker",
+      "critical-worker",
       "telemetry-writer",
       "ingress",
       "probe-1",

@@ -87,6 +87,20 @@ Runner 只保存自己的 ID 和密钥。其余一切都随它领取的任务一
 
 要关闭内置的全局 Runner，请在 Docker Compose 的 `config.env` 中设置 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中将 `globalRunner.enabled` 设为 `false`。完全没有全局 Runner 时， **运行手册 → Runbook 代理** 只列出你自己的 Runner，每个 JavaScript 步骤和每个代码存储库都要选择其中一个。
 
+### When a global Runner stops heartbeating
+
+A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+
+- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
+- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#在邮件或探测器停止时收到通知).
+- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+
+A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+
+To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+
+The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+
 ## 开始之前
 
 - 你基础设施中的 **一台装有 Docker 的主机** ，能通过 HTTPS 访问你的 OneUptime URL，并能访问步骤要操作的系统。
@@ -243,6 +257,8 @@ Runner 领取作业时会获得一个短租约（默认 30 秒）。步骤运行
 ### 没有在线的代理
 
 如果步骤运行时所选 Runner 处于离线状态，作业会以 `Pending` 等待到 claim timeout 结束，然后步骤失败，消息为“No runbook agent picked up this step before the wait window expired.”在正式运行 Runbook 之前，可以在 **Runbook 代理** 页面上检查覆盖情况。 全局 Runner 上的步骤则会失败，消息为“No global Runner picked up this step before the wait window expired.”
+
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
 
 ### 输出上限
 

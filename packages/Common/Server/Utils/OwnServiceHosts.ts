@@ -1,4 +1,4 @@
-import net from "net";
+import { isThisMachineAddress } from "./PrivateNetworkAddress";
 
 /*
  * ONEUPTIME'S OWN SERVICES ARE REACHED DIRECTLY, WHATEVER NO_PROXY SAYS
@@ -65,13 +65,6 @@ export const DEFAULT_CLUSTER_DOMAIN: string = "cluster.local";
 
 // A Kubernetes Service's DNS name: <name>.<namespace>.svc.<cluster domain>.
 const KUBERNETES_SERVICE_NAME: RegExp = /^[^.]+\.[^.]+\.svc\.(.+)$/;
-
-// This machine, by address (an IPv4 address written as IPv6 included).
-const THIS_MACHINE: net.BlockList = new net.BlockList();
-THIS_MACHINE.addSubnet("127.0.0.0", 8, "ipv4");
-THIS_MACHINE.addAddress("0.0.0.0", "ipv4");
-THIS_MACHINE.addAddress("::1", "ipv6");
-THIS_MACHINE.addAddress("::", "ipv6");
 
 export interface OwnServiceHostList {
   // Host names and addresses, each reached directly.
@@ -216,15 +209,11 @@ export default class OwnServiceHosts {
       return true;
     }
 
-    if (net.isIPv4(value)) {
-      return THIS_MACHINE.check(value, "ipv4");
-    }
-
-    if (net.isIPv6(value)) {
-      return THIS_MACHINE.check(value, "ipv6");
-    }
-
-    return false;
+    /*
+     * By address (an IPv4 address written as IPv6 included), from the list
+     * kept with the private networks', the one list of addresses there is.
+     */
+    return isThisMachineAddress(value);
   }
 
   /*

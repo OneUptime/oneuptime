@@ -10,7 +10,18 @@ import ServerSendingOutcomes, {
 } from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
 import ServerEmailLogRecorder from "Common/Server/Utils/ServerSending/ServerEmailLogRecorder";
 import ServerEmailLogWriter from "Common/Server/Utils/ServerSending/ServerEmailLogWriter";
+import ProjectSendingOutcomes, {
+  ProjectSenderType,
+  ProjectSendingRecord,
+} from "Common/Server/Utils/ProjectSending/ProjectSendingOutcomes";
+import ProjectSendingStatus from "Common/Server/Utils/ProjectSending/ProjectSendingStatus";
+import ObjectID from "Common/Types/ObjectID";
+import { ProjectSendingPart } from "Common/Types/ProjectSending/ProjectSendingHealth";
 import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import WorkspaceAppHealthStatus from "Common/Server/Utils/Workspace/WorkspaceAppHealthStatus";
+import WorkspaceAppOutcomes, {
+  WorkspaceAppOutcome,
+} from "Common/Server/Utils/Workspace/WorkspaceAppOutcomes";
 
 /*
  * WHAT THE NOTIFICATION SERVICE INSTALLS IN ITS PROCESS BESIDES ITS ROUTES
@@ -40,7 +51,9 @@ function forgetEveryHook(): void {
   MailService.carryStatusPageLogosWith(null);
   MailService.nameServerSupportAddressWith(null);
   ServerSendingOutcomes.register(null);
+  ProjectSendingOutcomes.register(null);
   ServerEmailLogRecorder.register(null);
+  WorkspaceAppOutcomes.register(null);
 }
 
 beforeEach(() => {
@@ -55,7 +68,9 @@ afterEach(() => {
 describe("NotificationProcessHooks.start", () => {
   test("before it, a process records nothing of how its sends went", () => {
     expect(ServerSendingOutcomes.isRegistered()).toBe(false);
+    expect(ProjectSendingOutcomes.isRegistered()).toBe(false);
     expect(ServerEmailLogRecorder.isRegistered()).toBe(false);
+    expect(WorkspaceAppOutcomes.isRegistered()).toBe(false);
     expect(mailServiceReaders().statusPageLogoReader).toBeNull();
     expect(mailServiceReaders().serverSupportEmailReader).toBeNull();
   });
@@ -103,6 +118,105 @@ describe("NotificationProcessHooks.start", () => {
 
     await expect(
       ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.Push),
+    ).resolves.toBeUndefined();
+  });
+
+  /*
+   * #12937: an email or SMS a worker's job sends through a project's own
+   * mail server or Twilio config is written on that config.
+   */
+  test("a send through a project's own mail server, in the process, reaches ProjectSendingStatus", async () => {
+    const recordOutcome: jest.SpiedFunction<
+      typeof ProjectSendingStatus.recordOutcome
+    > = jest
+      .spyOn(ProjectSendingStatus, "recordOutcome")
+      .mockResolvedValue(undefined);
+
+    NotificationProcessHooks.start();
+
+    expect(ProjectSendingOutcomes.isRegistered()).toBe(true);
+
+    const projectId: ObjectID = ObjectID.generate();
+    const smtpConfigId: ObjectID = ObjectID.generate();
+
+    await ProjectSendingOutcomes.recordEmailSucceeded({
+      projectId: projectId,
+      smtpConfigId: smtpConfigId,
+    });
+
+    expect(
+      recordOutcome.mock.calls.map(
+        (call: [ProjectSendingRecord]): ProjectSendingRecord => {
+          return call[0];
+        },
+      ),
+    ).toEqual([
+      {
+        projectId: projectId,
+        senderType: ProjectSenderType.SmtpConfig,
+        senderId: smtpConfigId,
+        outcome: { kind: ProjectSendingPart.Email, succeeded: true },
+      },
+    ]);
+  });
+
+  test("a project's send it cannot write down never fails the send", async () => {
+    jest
+      .spyOn(ProjectSendingStatus, "recordOutcome")
+      .mockRejectedValue(new Error("Postgres is away"));
+
+    NotificationProcessHooks.start();
+
+    await expect(
+      ProjectSendingOutcomes.recordEmailSucceeded({
+        projectId: ObjectID.generate(),
+        smtpConfigId: ObjectID.generate(),
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  /*
+   * #12944: Slack's requests and the Teams bot's sign-ins, in the process
+   * that takes or makes them, reach WorkspaceAppHealthStatus, which OneUptime
+   * Health reads for the apps the server runs with.
+   */
+  test("a Slack request and a Teams sign-in, in the process, reach WorkspaceAppHealthStatus", async () => {
+    const recordOutcome: jest.SpiedFunction<
+      typeof WorkspaceAppHealthStatus.recordOutcome
+    > = jest
+      .spyOn(WorkspaceAppHealthStatus, "recordOutcome")
+      .mockResolvedValue(undefined);
+
+    NotificationProcessHooks.start();
+
+    expect(WorkspaceAppOutcomes.isRegistered()).toBe(true);
+
+    await WorkspaceAppOutcomes.slackRequest(false);
+    await WorkspaceAppOutcomes.microsoftTeamsSignedIn();
+
+    expect(
+      recordOutcome.mock.calls.map(
+        (
+          call: Parameters<typeof WorkspaceAppHealthStatus.recordOutcome>,
+        ): WorkspaceAppOutcome => {
+          return call[0];
+        },
+      ),
+    ).toEqual([
+      { kind: "slack-request", isAccepted: false },
+      { kind: "microsoft-teams-sign-in", isSignedIn: true },
+    ]);
+  });
+
+  test("an app's outcome it cannot write down never fails the request", async () => {
+    jest
+      .spyOn(WorkspaceAppHealthStatus, "recordOutcome")
+      .mockRejectedValue(new Error("Postgres is away"));
+
+    NotificationProcessHooks.start();
+
+    await expect(
+      WorkspaceAppOutcomes.slackRequest(true),
     ).resolves.toBeUndefined();
   });
 

@@ -11,6 +11,7 @@ import {
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
 import MailService from "Common/Server/Services/MailService";
 import UserService from "Common/Server/Services/UserService";
+import { TOLD_ELSEWHERE_KEY } from "Common/Server/Utils/InstanceHealth/InstanceHealthToldElsewhere";
 import logger from "Common/Server/Utils/Logger";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
@@ -20,6 +21,12 @@ import Dictionary from "Common/Types/Dictionary";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  getIncidentStartedAt,
+  getIncidentStartedAtToKeep,
+  INCIDENT_STARTED_AT_KEY,
+  tellMasterAdminsItIsOver,
+} from "./InstanceHealthResolvedEmail";
 
 /*
  * How long a failed or half-delivered notification waits before delivery is
@@ -61,6 +68,11 @@ export interface InstanceHealthCheckResult {
   remediation: string;
   breachMessage: string;
   resolvedMessage: string;
+  /*
+   * The subject of the email that says it is over (#12788), where the
+   * notification sends one (sendsResolvedEmail); `subject` when left out.
+   */
+  resolvedSubject?: string | undefined;
   observedPercent?: number | undefined;
   thresholdPercent?: number | undefined;
   metadata?: JSONObject | undefined;
@@ -318,6 +330,12 @@ export async function sendInstanceHealthNotificationToMasterAdmins(data: {
  * check sends nothing, so an operator gets one email per incident rather than
  * one per tick. Recovery is what clears it, which is why an unevaluatable check
  * must pass check: null and not a synthesized "not breaching".
+ *
+ * With escalatesWhenCritical, a check told while it was only near its limit
+ * is told once more when it turns critical (#12783), through the same
+ * Running -> NotificationActive rows. Each row it opens records whether it
+ * told critical (notifiedAsCritical); a row from before it records nothing,
+ * and is taken as told, so an upgrade never emails anyone twice.
  */
 export async function evaluateInstanceHealthNotification(data: {
   eventType: InstanceHealthLogEventType;
@@ -327,6 +345,18 @@ export async function evaluateInstanceHealthNotification(data: {
   isEnabled: boolean;
   latestLog: InstanceHealthLog | null;
   check: InstanceHealthCheckResult | null;
+  /*
+   * Email the master admins once it clears, with how long it lasted
+   * (#12788, InstanceHealthResolvedEmail): the capacity checks do.
+   */
+  sendsResolvedEmail?: boolean | undefined;
+  /*
+   * Whether another notification already told the master admins of the
+   * same condition (#12788, InstanceHealthToldElsewhere): a breach is then
+   * noted as told, and not emailed again.
+   */
+  isToldElsewhere?: (() => Promise<boolean>) | undefined;
+  escalatesWhenCritical?: boolean | undefined;
 }): Promise<void> {
   const isActive: boolean =
     data.latestLog?.status === InstanceHealthLogStatus.NotificationActive;
@@ -372,7 +402,46 @@ export async function evaluateInstanceHealthNotification(data: {
     return;
   }
 
-  if (data.check.isBreaching && !isActive) {
+  /*
+   * One condition, one email (#12788): told by the notification that tells
+   * the same thing, it is noted as told here, and cleared as any other.
+   */
+  if (
+    data.check.isBreaching &&
+    !isActive &&
+    data.isToldElsewhere &&
+    (await data.isToldElsewhere())
+  ) {
+    await createInstanceHealthLog({
+      eventType: data.eventType,
+      status: InstanceHealthLogStatus.NotificationActive,
+      message: `${data.check.breachMessage} Not emailed: another notification already told the master admins of it.`,
+      capacityBeforePercent: data.check.observedPercent,
+      thresholdPercent: data.check.thresholdPercent,
+      metadata: mergeMetadata(data.check.metadata, {
+        [TOLD_ELSEWHERE_KEY]: true,
+        /*
+         * Whether it was critical when told (#12783): turning critical
+         * later, it is told once more from here, as any other.
+         */
+        ...(data.escalatesWhenCritical
+          ? { notifiedAsCritical: data.check.isCritical }
+          : {}),
+      }),
+    });
+
+    return;
+  }
+
+  // Told near its limit, critical now: told once more.
+  const isEscalation: boolean =
+    Boolean(data.escalatesWhenCritical) &&
+    isActive &&
+    data.check.isBreaching &&
+    data.check.isCritical &&
+    data.latestLog?.metadata?.["notifiedAsCritical"] === false;
+
+  if (data.check.isBreaching && (!isActive || isEscalation)) {
     /*
      * Persist pending delivery before sending mail. If this worker dies while
      * delivering, the durable cooldown prevents an immediate duplicate burst;
@@ -382,11 +451,29 @@ export async function evaluateInstanceHealthNotification(data: {
     const activeLog: InstanceHealthLog = await createInstanceHealthLog({
       eventType: data.eventType,
       status: InstanceHealthLogStatus.Running,
-      message: `${data.check.breachMessage} Notification delivery is pending.`,
+      message: isEscalation
+        ? `${data.check.breachMessage} It is critical now, so the master admins are told again. Notification delivery is pending.`
+        : `${data.check.breachMessage} Notification delivery is pending.`,
       nextCheckAt: OneUptimeDate.getSomeMinutesAfter(RETRY_COOLDOWN_IN_MINUTES),
       capacityBeforePercent: data.check.observedPercent,
       thresholdPercent: data.check.thresholdPercent,
-      metadata: data.check.metadata,
+      metadata:
+        data.escalatesWhenCritical || data.sendsResolvedEmail
+          ? mergeMetadata(data.check.metadata, {
+              ...(data.escalatesWhenCritical
+                ? { notifiedAsCritical: data.check.isCritical }
+                : {}),
+              // When it began, kept across retries, for how long it lasted (#12788).
+              ...(data.sendsResolvedEmail
+                ? {
+                    [INCIDENT_STARTED_AT_KEY]: getIncidentStartedAtToKeep(
+                      data.latestLog,
+                      OneUptimeDate.getCurrentDate(),
+                    ).toISOString(),
+                  }
+                : {}),
+            })
+          : data.check.metadata,
     });
 
     /*
@@ -485,7 +572,7 @@ export async function evaluateInstanceHealthNotification(data: {
     !data.check.isBreaching &&
     (isActive || isRetryableFailure || isPendingDelivery)
   ) {
-    await createInstanceHealthLog({
+    const resolvedLog: InstanceHealthLog = await createInstanceHealthLog({
       eventType: data.eventType,
       status: InstanceHealthLogStatus.Resolved,
       message: data.check.resolvedMessage,
@@ -496,5 +583,24 @@ export async function evaluateInstanceHealthNotification(data: {
         resolutionReason: "ConditionCleared",
       }),
     });
+
+    /*
+     * Said to be over by email too (#12788), once the email that said it
+     * began went out from here: never for a breach nobody was emailed of.
+     */
+    if (
+      data.sendsResolvedEmail &&
+      isActive &&
+      data.latestLog?.metadata?.[TOLD_ELSEWHERE_KEY] !== true
+    ) {
+      await tellMasterAdminsItIsOver({
+        subject: data.check.resolvedSubject || data.check.subject,
+        message: data.check.resolvedMessage,
+        startedAt: getIncidentStartedAt(data.latestLog),
+        now: OneUptimeDate.getCurrentDate(),
+        healthPageLink: getAdminDashboardHealthLink(data.healthRoute),
+        resolvedLog: resolvedLog,
+      });
+    }
   }
 }

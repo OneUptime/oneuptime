@@ -122,8 +122,9 @@ const isEveryAddress = (entry) => {
 
 /*
  * Pure: config.env's settings in, npm start's findings out, as Preflight.js
- * says them ({ level: "stop" | "warn", message }); none while
- * INGRESS_PROXY_PROTOCOL is empty, unset or false.
+ * says them ({ id, level: "stop" | "warn", message }, the id npm run doctor
+ * --json names each by, #12821); none while INGRESS_PROXY_PROTOCOL is empty,
+ * unset or false.
  */
 const proxyProtocolFindings = (settings) => {
   const switchValue = String(settings.get(PROXY_PROTOCOL_SETTING) || "").trim();
@@ -132,6 +133,7 @@ const proxyProtocolFindings = (settings) => {
     if (switchValue && switchValue !== "false") {
       return [
         {
+          id: "proxy-protocol-setting-invalid",
           level: "warn",
           message: `${PROXY_PROTOCOL_SETTING} in ${CONFIG_FILE} is "${switchValue}", and only true turns the PROXY protocol on, so it stays off. Write ${PROXY_PROTOCOL_SETTING}=true to turn it on, or leave it empty. See ${DOCS_URL}`,
         },
@@ -146,6 +148,7 @@ const proxyProtocolFindings = (settings) => {
 
   if (trusted.invalid.length > 0) {
     findings.push({
+      id: "proxy-protocol-trusted-address-invalid",
       level: "stop",
       message: `${TRUSTED_ADDRESSES_SETTING} in ${CONFIG_FILE} names ${trusted.invalid
         .map((entry) => {
@@ -157,6 +160,7 @@ const proxyProtocolFindings = (settings) => {
     });
   } else if (trusted.valid.length === 0) {
     findings.push({
+      id: "proxy-protocol-trusted-addresses-empty",
       level: "stop",
       message: `${PROXY_PROTOCOL_SETTING}=true in ${CONFIG_FILE}, but ${TRUSTED_ADDRESSES_SETTING} names no address to take visitors' addresses from, so every visitor would keep the load balancer's. Set it to the addresses your load balancer connects to this server from, such as ${TRUSTED_ADDRESSES_SETTING}=10.0.0.0/8. See ${DOCS_URL}`,
     });
@@ -166,6 +170,7 @@ const proxyProtocolFindings = (settings) => {
 
   if (everyAddress.length > 0) {
     findings.push({
+      id: "proxy-protocol-trusts-every-address",
       level: "warn",
       message: `${TRUSTED_ADDRESSES_SETTING} in ${CONFIG_FILE} trusts every address (${everyAddress.join(", ")}): anyone who reaches this server's ports without going through the load balancer can name any address as theirs, and so get past sign-in limits and IP allowlists. Name the load balancer's addresses instead, or let nothing but the load balancer reach those ports. See ${DOCS_URL}`,
     });

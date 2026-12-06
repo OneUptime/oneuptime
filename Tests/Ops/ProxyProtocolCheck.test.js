@@ -113,6 +113,7 @@ describe("what npm start says", () => {
       proxyProtocolFindings(settingsOf({ INGRESS_PROXY_PROTOCOL: "true" })),
     ).toEqual([
       {
+        id: "proxy-protocol-trusted-addresses-empty",
         level: "stop",
         message: `INGRESS_PROXY_PROTOCOL=true in config.env, but INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address to take visitors' addresses from, so every visitor would keep the load balancer's. Set it to the addresses your load balancer connects to this server from, such as INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8. See ${DOCS_URL}`,
       },
@@ -127,6 +128,7 @@ describe("what npm start says", () => {
       }),
     );
 
+    expect(found.id).toBe("proxy-protocol-trusted-address-invalid");
     expect(found.level).toBe("stop");
     expect(found.message).toContain(
       'INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in config.env names "lb.example.com", which is no IP address or CIDR range.',
@@ -143,6 +145,7 @@ describe("what npm start says", () => {
       );
 
       expect(findings).toHaveLength(1);
+      expect(findings[0].id).toBe("proxy-protocol-trusts-every-address");
       expect(findings[0].level).toBe("warn");
       expect(findings[0].message).toContain(
         `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in config.env trusts every address (${everyone})`,
@@ -155,6 +158,7 @@ describe("what npm start says", () => {
       proxyProtocolFindings(settingsOf({ INGRESS_PROXY_PROTOCOL: "yes" })),
     ).toEqual([
       {
+        id: "proxy-protocol-setting-invalid",
         level: "warn",
         message: `INGRESS_PROXY_PROTOCOL in config.env is "yes", and only true turns the PROXY protocol on, so it stays off. Write INGRESS_PROXY_PROTOCOL=true to turn it on, or leave it empty. See ${DOCS_URL}`,
       },

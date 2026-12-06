@@ -9,8 +9,6 @@
  */
 
 import InstallationHealthUtil, {
-  INSTALLATION_HEALTH_ADMIN_PATHS,
-  INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthFinding,
   InstallationHealthFindingId,
@@ -24,6 +22,7 @@ import TrustedCaCertificatesHealthUtil, {
   TrustedCaCertificateNotice,
   TrustedCaCertificateNoticeKind,
 } from "../../../Types/InstallationHealth/TrustedCaCertificatesHealth";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { describe, expect, test } from "@jest/globals";
 
@@ -115,9 +114,11 @@ describe("Admin Health's findings of your own certificate authorities", () => {
       expect(finding.fixSentence).toBe(
         "Put its renewed certificate in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, then restart OneUptime: npm stop, then npm start.",
       );
-      expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.host);
+      // No page of the Admin Dashboard sets it: its guide says how (#12791).
+      expect(finding.adminPath).toBeNull();
+      // Its section of the OneUptime Health page, as every finding's (#12794).
       expect(finding.guidePath).toBe(
-        INSTALLATION_HEALTH_GUIDES.trustedCaCertificates,
+        ONEUPTIME_HEALTH_GUIDES.ownCertificateAuthority,
       );
       // Its subject and expiry, never anything of the certificate itself.
       expect(JSON.stringify(finding)).not.toContain("AB:CD");

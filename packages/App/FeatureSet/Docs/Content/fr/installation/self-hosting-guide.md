@@ -44,6 +44,8 @@ npm start
 ```
 
 **Cela a fonctionné quand** `npm start` se termine par **OneUptime is up!** et l'adresse à ouvrir. Le premier démarrage prend plusieurs minutes, pendant que Docker télécharge les images. Si `npm start` s'arrête avant, il dit quoi changer. [Docker Compose](/docs/installation/docker-compose) donne tous les détails.
+
+Pour seulement essayer OneUptime, le [démarrage rapide autonome](/docs/installation/docker-compose#démarrage-rapide-autonome-sans-clonage-sans-nodejs) le démarre à partir d'un seul fichier, sans clonage ni Node.js, mais sans les scripts qui le mettent à jour, le sauvegardent et le vérifient.
 @tab Kubernetes
 Créez un `values.yaml` avec votre nom de domaine ou votre adresse IP, sans `http://` :
 
@@ -104,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. Le prem
 
 ## Terminer la configuration du serveur
 
-La page **Configuration du serveur** de l'Admin Dashboard, à `/admin/setup`, liste ce dont un nouveau serveur a besoin, le plus important d'abord. L'e-mail, HTTPS et qui peut s'inscrire sont obligatoires. Les SMS et les appels, une sonde globale, les sauvegardes et les vérifications de mise à jour sont recommandés. Chaque élément a un bouton qui ouvre l'endroit où il se règle, et `npm start` se termine en affichant l'adresse de cette page.
+La page **Configuration du serveur** de l'Admin Dashboard, à `/admin/setup`, liste ce dont un nouveau serveur a besoin, le plus important d'abord. L'e-mail, HTTPS et qui peut s'inscrire sont obligatoires. L'authentification à deux facteurs pour chaque administrateur principal, les SMS et les appels, une sonde globale, les sauvegardes et les vérifications de mise à jour sont recommandés : chaque administrateur principal active l'authentification à deux facteurs dans son propre profil, dans le Dashboard, et d'ici là, la liste et la page Santé OneUptime nomment ceux qui ne l'ont pas encore fait. Chaque élément a un bouton qui ouvre l'endroit où il se règle, et `npm start` se termine en affichant l'adresse de cette page.
 
 :::steps
 ### Configurer l'e-mail

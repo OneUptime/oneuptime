@@ -69,6 +69,8 @@ describe("what it says", () => {
       otlpGrpcFindings(open, { httpStatus: 200, grpcStatus: "16" }),
     ).toEqual([
       {
+        // The id npm run doctor --json names it by (#12821).
+        id: "otlp-grpc-answers",
         level: "ok",
         message:
           "OneUptime takes OTLP over gRPC without TLS at 127.0.0.1:4317 (ONEUPTIME_OTLP_GRPC_PORT): its telemetry ingest answered a call there with grpc-status 16 UNAUTHENTICATED.",
@@ -96,6 +98,7 @@ describe("what it says", () => {
   test("nothing answering is a warning, with how to publish the port or close it", () => {
     expect(otlpGrpcFindings(open, { error: "ECONNREFUSED" })).toEqual([
       {
+        id: "otlp-grpc-unreachable",
         level: "warn",
         message:
           "Nothing answers OTLP over gRPC at 127.0.0.1:4317, which ONEUPTIME_OTLP_GRPC_PORT publishes (ECONNREFUSED): exporters that send OTLP over gRPC get nothing through.",
@@ -111,6 +114,7 @@ describe("what it says", () => {
       { error: "ERR_HTTP2_ERROR" },
     );
 
+    expect(found.id).toBe("otlp-grpc-http2-off");
     expect(found.level).toBe("warn");
     expect(found.message).toBe(
       "ONEUPTIME_OTLP_GRPC_PORT publishes OTLP over gRPC at 127.0.0.1:4317, but NGINX_HTTP2=off in config.env turns HTTP/2 off there, and gRPC runs over HTTP/2 only: exporters that send OTLP over gRPC get nothing through.",
@@ -124,6 +128,7 @@ describe("what it says", () => {
       grpcStatus: null,
     });
 
+    expect(found.id).toBe("otlp-grpc-ingest-down");
     expect(found.level).toBe("warn");
     expect(found.message).toBe(
       "The ingress answers OTLP over gRPC at 127.0.0.1:4317 (ONEUPTIME_OTLP_GRPC_PORT), but the telemetry ingest behind it does not (HTTP 502): telemetry sent over gRPC is lost.",
@@ -137,6 +142,7 @@ describe("what it says", () => {
       grpcStatus: null,
     });
 
+    expect(found.id).toBe("otlp-grpc-port-taken");
     expect(found.level).toBe("warn");
     expect(found.message).toContain(
       "Something answers at 127.0.0.1:4317 (ONEUPTIME_OTLP_GRPC_PORT) with HTTP 404 and no grpc-status",

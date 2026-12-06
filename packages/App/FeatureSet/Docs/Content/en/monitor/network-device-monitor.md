@@ -978,7 +978,7 @@ The receiver is on by default and listens on UDP 162. Configure it on the probe 
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | How many traps it forwards per minute before dropping the rest. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | The probe's SNMPv3 engine ID, in hex (5 to 32 octets). Set it only to keep the engine ID of a receiver this probe replaces. | Derived from the probe's ID |
 
-If the probe runs in Docker, publish the UDP port so traps can reach it:
+With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe

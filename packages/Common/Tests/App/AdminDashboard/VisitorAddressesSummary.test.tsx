@@ -39,10 +39,11 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     of the operator's own TRUSTED_PROXY_HOPS=2, never without making the
  *     proxy the only way in first (OneUptime's ports on 127.0.0.1 when the
  *     proxy is on the same server); nginx.service.externalTrafficPolicy:
- *     Local with the Helm chart; and behind a load balancer that ends the
- *     connection itself, the PROXY protocol, INGRESS_PROXY_PROTOCOL=true or
- *     nginx.proxyProtocol.enabled: true (#12980) - and opens the guides
- *     that say how;
+ *     Local with the Helm chart, and externalTrafficPolicy: Local on the
+ *     ingress controller's own Service behind one (#12792); and behind a
+ *     load balancer that ends the connection itself, the PROXY protocol,
+ *     INGRESS_PROXY_PROTOCOL=true or nginx.proxyProtocol.enabled: true
+ *     (#12980) - and opens the guides that say how;
  *   - reads in every language the Admin Dashboard speaks, with the settings
  *     exactly as written.
  *
@@ -326,6 +327,7 @@ describe("the card", () => {
       "TRUSTED_PROXY_HOPS=2",
       "127.0.0.1",
       "nginx.service.externalTrafficPolicy: Local",
+      "externalTrafficPolicy: Local",
       "INGRESS_PROXY_PROTOCOL=true",
       "nginx.proxyProtocol.enabled: true",
     ]);
@@ -337,6 +339,10 @@ describe("the card", () => {
     );
     expect(card.textContent).toContain(
       "Kubernetes: set nginx.service.externalTrafficPolicy: Local in the Helm chart's values.",
+    );
+    // Not the gateway's Service, which the chart makes internal behind one.
+    expect(card.textContent).toContain(
+      "Kubernetes behind your own ingress controller: set externalTrafficPolicy: Local on the controller's own Service instead.",
     );
     // A load balancer that ends the connection: the PROXY protocol (#12980).
     expect(card.textContent).toContain(
@@ -395,6 +401,7 @@ const SENTENCES: Array<string> = [
   VISITOR_ADDRESSES_COPY.composeIpv6,
   VISITOR_ADDRESSES_COPY.composeProxy,
   VISITOR_ADDRESSES_COPY.kubernetes,
+  VISITOR_ADDRESSES_COPY.kubernetesIngress,
   VISITOR_ADDRESSES_COPY.loadBalancer,
   VISITOR_ADDRESSES_COPY.nothingToChange,
   VISITOR_ADDRESSES_COPY.composeGuide,
@@ -501,6 +508,12 @@ describe("the card in every language", () => {
         String(entries[VISITOR_ADDRESSES_COPY.kubernetes]).replace(
           "{{setting}}",
           "nginx.service.externalTrafficPolicy: Local",
+        ),
+      );
+      expect(text).toContain(
+        String(entries[VISITOR_ADDRESSES_COPY.kubernetesIngress]).replace(
+          "{{setting}}",
+          "externalTrafficPolicy: Local",
         ),
       );
       expect(text).toContain(

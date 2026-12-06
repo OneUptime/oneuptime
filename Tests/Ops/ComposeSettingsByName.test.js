@@ -62,6 +62,12 @@ const BUILT_AT_RUN_TIME = {
     "the HELP_AND_SUPPORT_... settings, each in the app's environment",
   "ServerEmailEnvironment.ts":
     "the GLOBAL_EMAIL_... settings, each in the app's environment",
+  // The ClickHouse page's settings, which a new server starts with (#12783).
+  "ClickhouseCapacitySeed.ts":
+    "the CLICKHOUSE_CAPACITY_NOTIFICATION_... and CLICKHOUSE_DATA_PRUNING_... settings, each in the app's environment",
+  // What each process compares with the others (#12763).
+  "ProcessRegistry.ts":
+    "the settings every process must share (PROCESS_COMPARED_SETTINGS: the two secrets, the databases' names, HOST, HTTP_PROTOCOL and the session replay limit), each read by name elsewhere and in the app's environment",
 };
 
 /*
@@ -182,6 +188,27 @@ describe("every setting the server reads reaches the app container on Docker Com
     });
 
     expect(unknown).toEqual([]);
+  });
+
+  /*
+   * The parser cannot name the ClickHouse page's settings, so here they
+   * are by name (#12783): each reaches the app, as BUILT_AT_RUN_TIME says.
+   */
+  test("each of the ClickHouse page's settings reaches the app", () => {
+    const environment = BASE.services.app.environment;
+
+    for (const name of [
+      "CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED",
+      "CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT",
+      "CLICKHOUSE_DATA_PRUNING_ENABLED",
+      "CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT",
+      "CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT",
+    ]) {
+      expect({ name, reaches: name in environment }).toEqual({
+        name,
+        reaches: true,
+      });
+    }
   });
 });
 

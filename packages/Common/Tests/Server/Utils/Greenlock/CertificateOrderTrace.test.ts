@@ -222,4 +222,15 @@ describe("CertificateOrderTrace", () => {
       0,
     );
   });
+
+  // Read by Common's RetryAfter (#8928): no wait of its own for what is no Retry-After, and a day is a day.
+  test("readRetryAfterInSeconds reads what is no Retry-After as none, and a long wait whole", () => {
+    const now: Date = new Date("2026-12-04T10:00:00.000Z");
+
+    expect(CertificateOrderTrace.readRetryAfterInSeconds("-5", now)).toBe(0);
+    expect(CertificateOrderTrace.readRetryAfterInSeconds("1.5", now)).toBe(0);
+    expect(CertificateOrderTrace.readRetryAfterInSeconds("86400", now)).toBe(
+      86400,
+    );
+  });
 });

@@ -44,6 +44,8 @@ npm start
 ```
 
 **Funcionou quando** `npm start` termina com **OneUptime is up!** e o endereço a abrir. A primeira inicialização leva alguns minutos, enquanto o Docker baixa as imagens. Se `npm start` parar antes disso, ele diz o que mudar. [Docker Compose](/docs/installation/docker-compose) tem todos os detalhes.
+
+Só para experimentar o OneUptime, o [início rápido independente](/docs/installation/docker-compose#início-rápido-independente-sem-clonar-sem-nodejs) o inicia a partir de um único arquivo, sem clonar e sem Node.js, mas sem os scripts que o atualizam, fazem backup e o verificam.
 @tab Kubernetes
 Crie um `values.yaml` com seu nome de domínio ou endereço IP, sem `http://`:
 
@@ -104,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. A prime
 
 ## Terminar de configurar o servidor
 
-A página **Configuração do servidor** do Admin Dashboard, em `/admin/setup`, lista o que um servidor novo precisa, o mais importante primeiro. E-mail, HTTPS e quem pode se cadastrar são obrigatórios. SMS e chamadas, uma sonda global, backups e verificações de atualização são recomendados. Cada item tem um botão que abre o lugar onde ele é configurado, e `npm start` termina mostrando o endereço desta página.
+A página **Configuração do servidor** do Admin Dashboard, em `/admin/setup`, lista o que um servidor novo precisa, o mais importante primeiro. E-mail, HTTPS e quem pode se cadastrar são obrigatórios. Autenticação de dois fatores para cada administrador principal, SMS e chamadas, uma sonda global, backups e verificações de atualização são recomendados: cada administrador principal ativa a autenticação de dois fatores no próprio perfil, no Dashboard, e, até lá, a lista e a página Integridade do OneUptime nomeiam quem ainda não o fez. Cada item tem um botão que abre o lugar onde ele é configurado, e `npm start` termina mostrando o endereço desta página.
 
 :::steps
 ### Configurar o e-mail

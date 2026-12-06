@@ -19,6 +19,7 @@ spec:
     spec:
       template:
         spec:
+          enableServiceLinks: false
           nodeSelector:
             {{- include "oneuptime.nodeSelector" ($.Values.cronJobs.e2e.nodeSelector | default $.Values.nodeSelector) | nindent 12 }}
           {{- if $.Values.imagePullSecrets }}

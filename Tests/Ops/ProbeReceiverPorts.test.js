@@ -143,9 +143,17 @@ describe("the settings npm run doctor names for a probe's taken port", () => {
     const config = readSource("packages/Probe/Config.ts");
 
     for (const setting of RECEIVER_SETTINGS) {
+      /*
+       * From process.env, or through one of the shared parsers, as the
+       * switches are (parseBooleanEnvVar, #12876).
+       */
       expect({
         setting,
-        read: config.includes(`process.env["PROBE_${setting}"]`),
+        read:
+          config.includes(`process.env["PROBE_${setting}"]`) ||
+          new RegExp(
+            `parse(?:Boolean|Number|Int|Enum)EnvVar\\(\\s*"PROBE_${setting}"`,
+          ).test(config),
       }).toEqual({ setting, read: true });
     }
   });
@@ -337,8 +345,12 @@ describeWithCompose("what docker compose hands the probes", () => {
     expect(probe.network_mode).toBe("host");
     expect(probe.environment.PROBE_SYSLOG_RECEIVER_ENABLED).toBe("false");
     expect(probe.environment.PROBE_NETFLOW_RECEIVER_PORT).toBe("9995");
-    expect(readSource("packages/Probe/Config.ts")).toContain(
-      'process.env["PROBE_SYSLOG_RECEIVER_ENABLED"] !== "false"',
+    /*
+     * The probe reads the switch through the shared parser (#12876): false,
+     * in any case, turns the receiver off; unset or empty keeps it on.
+     */
+    expect(readSource("packages/Probe/Config.ts")).toMatch(
+      /PROBE_SYSLOG_RECEIVER_ENABLED: boolean = parseBooleanEnvVar\(\s*"PROBE_SYSLOG_RECEIVER_ENABLED",\s*true,\s*\)/,
     );
   });
 

@@ -183,6 +183,8 @@ x-common-runtime-variables: &common-runtime-variables
   DATABASE_SSL_KEY: ${DATABASE_SSL_KEY}
   DATABASE_SSL_CERT: ${DATABASE_SSL_CERT}
   DATABASE_SSL_REJECT_UNAUTHORIZED: ${DATABASE_SSL_REJECT_UNAUTHORIZED}
+  # TLS with no CA, certificate or key (#12856).
+  DATABASE_SSL_ENABLED: ${DATABASE_SSL_ENABLED:-}
   LETS_ENCRYPT_NOTIFICATION_EMAIL: ${LETS_ENCRYPT_NOTIFICATION_EMAIL}
   LETS_ENCRYPT_ACCOUNT_KEY: ${LETS_ENCRYPT_ACCOUNT_KEY}
   CUSTOM_DOMAIN_CERTIFICATES: ${CUSTOM_DOMAIN_CERTIFICATES:-}
@@ -198,6 +200,8 @@ x-common-runtime-variables: &common-runtime-variables
   VALKEY_IP_FAMILY: ${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}
   VALKEY_TLS_CA: ${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}
   VALKEY_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
+  # TLS with no CA, certificate or key (#12856); no image before it reads it.
+  VALKEY_TLS_ENABLED: ${VALKEY_TLS_ENABLED:-}
 
   # Deprecated mirrors, carrying the identical value. The app reads VALKEY_* and
   # only falls back to these, so they are dead weight for a matching image --
@@ -304,6 +308,16 @@ x-common-runtime-variables: &common-runtime-variables
   HELP_AND_SUPPORT_GITHUB: ${HELP_AND_SUPPORT_GITHUB:-}
   HELP_AND_SUPPORT_MOBILE_APP: ${HELP_AND_SUPPORT_MOBILE_APP:-}
   HELP_AND_SUPPORT_INVITE_MESSAGE: ${HELP_AND_SUPPORT_INVITE_MESSAGE:-}
+
+  # ClickHouse's disk (#12783): each sets the ClickHouse page of OneUptime
+  # Health once, when the server is new, and the page holds the settings
+  # from then on. Unset in a config.env from before them, every setting
+  # stays on OneUptime's default: notifications on, pruning off.
+  CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED: ${CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED:-}
+  CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT: ${CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT:-}
+  CLICKHOUSE_DATA_PRUNING_ENABLED: ${CLICKHOUSE_DATA_PRUNING_ENABLED:-}
+  CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT: ${CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT:-}
+  CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT: ${CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT:-}
 
   # Defaulted, unlike its siblings: this one gates outbound traffic, and an
   # existing config.env upgraded in place will not have the key.
@@ -502,6 +516,7 @@ x-settings-by-name: &settings-by-name
   CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ:
   CLICKHOUSE_TLS_CA:
   CLICKHOUSE_TLS_CERT:
+  CLICKHOUSE_TLS_ENABLED:
   CLICKHOUSE_TLS_KEY:
   CLOUD_APP_RETENTION_DAYS:
   CLOUD_INSTANCE_STALE_MINUTES:
@@ -560,7 +575,6 @@ x-settings-by-name: &settings-by-name
   GLOBAL_TWILIO_AUTH_TOKEN_FILE:
   GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET:
   GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS:
-  GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS:
   GRPC_MAX_CONCURRENT_STREAMS:
   IDENTITY_BACKUP_CODE_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW:
   IDENTITY_BACKUP_CODE_RATE_LIMIT_PER_IP_PER_WINDOW:
@@ -710,6 +724,7 @@ x-settings-by-name: &settings-by-name
   REDIS_SENTINEL_PASSWORD:
   REDIS_SENTINEL_USERNAME:
   REDIS_TLS_CERT:
+  REDIS_TLS_ENABLED:
   REDIS_TLS_KEY:
   REGISTER_PROBE_KEY_FILE:
   RUNBOOK_CONCURRENCY:
@@ -1120,28 +1135,39 @@ services:
       # - email and SMS providers, Slack, webhooks, LLMs - and the hosts they
       # reach directly: NO_PROXY in config.env, then OneUptime's own
       # services, which are always reached directly. Empty: no proxy. The
-      # worker and telemetry writer of docker-compose.scale.yml extend this
-      # (#12973).
+      # worker, critical worker and telemetry writer of
+      # docker-compose.scale.yml extend this (#12973).
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
-      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
+      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
       # Your own certificate authorities (#12974): the PEM file
       # TRUSTED_CA_CERTIFICATES_FILE in config.env names, mounted below, which
       # Node.js then trusts besides the public ones - for an SMTP relay, an SSO
       # provider or a webhook they signed. Empty when it names none. The
       # ingress, the probes and the global Runner take the same, and the
-      # worker and telemetry writer of docker-compose.scale.yml extend this.
+      # worker, critical worker and telemetry writer of
+      # docker-compose.scale.yml extend this.
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       # Set to true when running dedicated `worker` containers via
       # docker-compose.scale.yml (--profile worker) so the API container does
       # not compete with background queue processing.
       DISABLE_QUEUE_WORKERS: ${DISABLE_QUEUE_WORKERS:-false}
+      # The queues this container takes jobs from (#12914): empty, every one.
+      # -critical leaves paging and the probes' results to the critical
+      # workers of docker-compose.scale.yml (--profile critical-worker), which
+      # set their own - see config.example.env.
+      WORKER_QUEUES: ${WORKER_QUEUES:-}
       SMS_DEFAULT_COST_IN_CENTS: ${SMS_DEFAULT_COST_IN_CENTS}
       WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS: ${WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS}
       CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE: ${CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE}
       SMS_HIGH_RISK_COST_IN_CENTS: ${SMS_HIGH_RISK_COST_IN_CENTS}
       CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE: ${CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_APP}
+      # OneUptime's own metrics for a Prometheus to scrape, at /metrics on
+      # this port (see config.example.env). Not published: a Prometheus on
+      # the oneuptime network scrapes app:<port>. The worker and telemetry
+      # writer of docker-compose.scale.yml, which extend this, serve theirs.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${OPENTELEMETRY_PROMETHEUS_PORT:-}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_APP}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY}
       # AI investigations this container runs at once — see config.example.env.
@@ -1218,7 +1244,18 @@ services:
       interval: 15s
       timeout: 10s
       retries: 10
-      start_period: 120s
+      # As long as an upgrade's database migrations may take (#12924): they
+      # run as the app starts, before it is ready, and one may wait up to 10
+      # minutes for a lock (DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS). Marked
+      # unhealthy first, the app stopped `npm run update` half way, with
+      # ingress, probe-1 and global-runner, which start once it is healthy,
+      # already removed. The first check that passes ends the start period,
+      # so the app still turns healthy within 15 s of being ready; an app
+      # never ready is marked unhealthy after the 10 retries that follow it.
+      # Meanwhile /status/ready names the migration and how long it has run.
+      # No start_interval: it needs Docker Engine 25, and OneUptime runs on
+      # 20.10 and later. compose.quickstart.yml's app has the same window.
+      start_period: 20m
     logging:
       driver: "json-file"
       options:
@@ -1351,6 +1388,11 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      # OneUptime's own metrics for a Prometheus to scrape (see
+      # config.example.env), on a port of this probe's own: the probes share
+      # this computer's network, so they listen on 127.0.0.1 only.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_1_PROMETHEUS_PORT:-}
+      OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
     # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
     volumes:
       - type: bind
@@ -1447,6 +1489,9 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      # As probe-1's, on a port of its own.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_2_PROMETHEUS_PORT:-}
+      OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
     # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
     volumes:
       - type: bind
@@ -1490,7 +1535,7 @@ services:
       # the app itself, and the rest of OneUptime, directly (#12973).
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
-      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
+      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
       # Your own certificate authorities, as the app takes them (#12974).
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"

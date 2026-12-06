@@ -36,6 +36,7 @@ const OWN_NO_PROXY = [
   "home",
   "ingress",
   "worker",
+  "critical-worker",
   "telemetry-writer",
   "postgres",
   "pgbouncer",
@@ -151,18 +152,24 @@ describe("config.example.env", () => {
 const describeWithCompose = hasDockerCompose() ? describe : describe.skip;
 
 describeWithCompose("what docker compose hands the containers", () => {
-  test("with HTTPS_PROXY and NO_PROXY in config.env, the app, the worker, the telemetry writer and the global Runner have them", () => {
+  test("with HTTPS_PROXY and NO_PROXY in config.env, the app, the workers, the telemetry writer and the global Runner have them", () => {
     const services = renderCompose(
       ["docker-compose.yml", "docker-compose.scale.yml"],
       {
         HTTPS_PROXY: PROXY,
         HTTP_PROXY: PROXY,
         NO_PROXY: ".corp.example,10.0.0.0/8",
-        COMPOSE_PROFILES: "worker,telemetry-writer",
+        COMPOSE_PROFILES: "worker,critical-worker,telemetry-writer",
       },
     ).services;
 
-    for (const name of ["app", "worker", "telemetry-writer", "global-runner"]) {
+    for (const name of [
+      "app",
+      "worker",
+      "critical-worker",
+      "telemetry-writer",
+      "global-runner",
+    ]) {
       const environment = services[name].environment;
 
       expect({ name, https: environment.HTTPS_PROXY }).toEqual({
