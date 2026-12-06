@@ -1,0 +1,419 @@
+/*
+ * npm run upgrade (Scripts/Install/Upgrade.js, #12894): one command that
+ * checks before anything changes and names what stops it, backs up, applies
+ * the new release's migrations while the release that runs still serves,
+ * starts the new release, and checks it again.
+ */
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const {
+  MIGRATE_COMMAND,
+  PULL_COMMAND,
+  parseUpgradeFlags,
+  startStepsOf,
+  doctorFindingsOf,
+  run,
+} = require("../../Scripts/Install/Upgrade");
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const ROOT_PACKAGE = JSON.parse(
+  fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
+);
+
+const DOCTOR = ["./Scripts/Install/Doctor.js", "--json"];
+
+// What npm run doctor -- --json prints, with these findings.
+const doctorReport = (findings) => {
+  return {
+    status: 0,
+    stdout: JSON.stringify({
+      schemaVersion: 1,
+      tool: "npm-run-doctor",
+      findings: findings.map((found) => {
+        return Object.assign(
+          { source: "server", component: null, fix: null, details: null },
+          found,
+        );
+      }),
+      exitCode: 0,
+    }),
+  };
+};
+
+const EMAIL = {
+  id: "setup-email",
+  level: "warn",
+  title: "Email is not set up.",
+};
+const VALKEY = {
+  id: "valkey-memory",
+  level: "fix",
+  title: "Valkey is short of memory.",
+};
+const PROBE = {
+  id: "global-probe-behind",
+  level: "fix",
+  title: "A global probe is behind.",
+};
+
+/*
+ * npm run upgrade with every effect stubbed: Update.js's run calls
+ * beforeChanges with `facts` and goes on as it says; the doctor answers
+ * `before`, then `after`; a command fails when `fails` names it.
+ */
+async function upgrade(given) {
+  const options = given || {};
+  const lines = [];
+  const commands = [];
+  const updates = [];
+  let doctorRuns = 0;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-upgrade-"));
+
+  fs.writeFileSync(
+    path.join(directory, "package.json"),
+    JSON.stringify({ scripts: { start: ROOT_PACKAGE.scripts.start } }),
+  );
+
+  const fails = options.fails || [];
+  const commandOf = (command, args) => {
+    return [command].concat(args).join(" ");
+  };
+  let clock = 0;
+
+  try {
+    const code = await run({
+      cwd: directory,
+      env: options.env || {},
+      argv: options.argv || [],
+      log: (line) => {
+        lines.push(line);
+      },
+      now: () => {
+        clock += 60 * 1000;
+        return clock;
+      },
+      runUpdate: async (updateOptions) => {
+        updates.push(updateOptions);
+
+        const goesOn = await updateOptions.beforeChanges(
+          Object.assign(
+            {
+              from: "18.3.0",
+              runs: true,
+              targetVersion: "18.4.0",
+              pendingMigrations: () => {
+                return options.pending === undefined ? 3 : options.pending;
+              },
+            },
+            options.facts || {},
+          ),
+        );
+
+        return goesOn && !options.updateFails ? 0 : 1;
+      },
+      readCommand: (command, args) => {
+        commands.push(commandOf(command, args));
+
+        if (args.join(" ") === DOCTOR.join(" ")) {
+          doctorRuns++;
+          const findings =
+            doctorRuns === 1 ? options.before || [] : options.after || [];
+
+          return findings === "broken"
+            ? { status: 2, stdout: "not json" }
+            : doctorReport(findings);
+        }
+
+        return { status: 0, stdout: "" };
+      },
+      runCommand: (command, args) => {
+        const text = commandOf(command, args);
+
+        commands.push(text);
+
+        return {
+          status: fails.some((part) => {
+            return text.includes(part);
+          })
+            ? 1
+            : 0,
+        };
+      },
+    });
+
+    return {
+      code: code,
+      text: lines.join("\n"),
+      commands: commands,
+      updates: updates,
+    };
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const indexOfCommand = (commands, part) => {
+  return commands.findIndex((command) => {
+    return command.includes(part);
+  });
+};
+
+describe("npm run upgrade's script", () => {
+  test("is Upgrade.js alone, so its arguments reach it", () => {
+    expect(ROOT_PACKAGE.scripts.upgrade).toBe("node ./Scripts/Install/Upgrade.js");
+  });
+
+  test("leaves npm run update, npm start and npm run rollback as they were", () => {
+    expect(ROOT_PACKAGE.scripts.update).toBe(
+      "node ./Scripts/Install/Update.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start && node ./Scripts/Install/OldImages.js --after-update",
+    );
+    expect(ROOT_PACKAGE.scripts.start).toContain("docker compose up");
+  });
+
+  test("splits npm start where the containers start: its checks before, the start and its own checks after", () => {
+    const steps = startStepsOf(REPO_ROOT, fs);
+
+    expect(steps.before).toEqual([
+      "node ./Scripts/Install/Preflight.js",
+      "node ./Scripts/Install/GenerateDatabasePassword.js",
+      "node ./Scripts/Install/ReplacePlaceholderSecrets.js",
+      "node ./Scripts/Install/FollowIngressPort.js",
+      "node ./Scripts/Install/PointCnameRecordsAtHost.js",
+      "node ./Scripts/Install/CheckIngressPorts.js",
+    ]);
+    expect(steps.from[0]).toContain("docker compose up --remove-orphans -d");
+    expect(steps.from).toContain("node ./Scripts/Install/Doctor.js --after-start");
+    expect(steps.before.concat(steps.from).join(" && ")).toBe(
+      ROOT_PACKAGE.scripts.start,
+    );
+  });
+
+  test("applies the migrations with a one-off container of the new app image, beside what runs", () => {
+    expect(MIGRATE_COMMAND).toEqual([
+      "./Scripts/Install/WithConfig.sh",
+      "docker",
+      "compose",
+      "run",
+      "--rm",
+      "--no-deps",
+      "-T",
+      "app",
+      "npm",
+      "run",
+      "migrate",
+    ]);
+    expect(PULL_COMMAND.slice(1)).toEqual(["docker", "compose", "pull"]);
+  });
+
+  test("takes --accept-findings or ONEUPTIME_UPGRADE_ACCEPT_FINDINGS", () => {
+    expect(parseUpgradeFlags([], {}).acceptFindings).toBe(false);
+    expect(parseUpgradeFlags(["--accept-findings"], {}).acceptFindings).toBe(
+      true,
+    );
+    expect(
+      parseUpgradeFlags([], { ONEUPTIME_UPGRADE_ACCEPT_FINDINGS: "true" })
+        .acceptFindings,
+    ).toBe(true);
+  });
+});
+
+describe("before anything changes", () => {
+  test("refuses to start when npm run doctor finds something to fix, and names it", async () => {
+    const result = await upgrade({ before: [EMAIL, VALKEY] });
+
+    expect(result.code).toBe(1);
+    expect(result.text).toContain(
+      "✗ npm run upgrade did not start: npm run doctor finds 1 thing to fix first: Valkey is short of memory. Nothing was changed.",
+    );
+    expect(result.text).toContain(
+      "ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade",
+    );
+    expect(indexOfCommand(result.commands, "docker compose pull")).toBe(-1);
+    expect(indexOfCommand(result.commands, "npm run migrate")).toBe(-1);
+  });
+
+  test("goes on with the findings accepted, and says so", async () => {
+    const result = await upgrade({
+      before: [VALKEY],
+      env: { ONEUPTIME_UPGRADE_ACCEPT_FINDINGS: "true" },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.text).toContain(
+      "npm run doctor finds 1 thing to fix, accepted for this upgrade: Valkey is short of memory.",
+    );
+  });
+
+  test("names how many migrations the new release applies", async () => {
+    const result = await upgrade({ pending: 3 });
+
+    expect(result.text).toContain(
+      "18.4.0 has 3 schema migrations to apply, before it starts, while 18.3.0 still serves.",
+    );
+  });
+
+  test("does nothing when the newest release already runs", async () => {
+    const result = await upgrade({
+      facts: { from: "18.4.0", targetVersion: "18.4.0" },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.text).toContain(
+      "OneUptime 18.4.0 runs here already, the newest release this checkout follows: there is nothing to upgrade.",
+    );
+    expect(result.commands).toEqual([]);
+  });
+
+  test("stops where Update.js stops - a guard, the backup, the checkout - with nothing pulled", async () => {
+    const result = await upgrade({ updateFails: true });
+
+    expect(result.code).toBe(1);
+    expect(indexOfCommand(result.commands, "docker compose pull")).toBe(-1);
+  });
+
+  test("backs up unless ONEUPTIME_SKIP_BACKUP says not to", async () => {
+    const backingUp = await upgrade({});
+    const skipping = await upgrade({ env: { ONEUPTIME_SKIP_BACKUP: "true" } });
+
+    expect(backingUp.updates[0].env.ONEUPTIME_RUN_BACKUP).toBe("true");
+    expect(skipping.updates[0].env.ONEUPTIME_RUN_BACKUP).toBeUndefined();
+    expect(backingUp.updates[0].heading).toBe(false);
+  });
+});
+
+describe("the upgrade, in order", () => {
+  test("pulls, runs npm start's checks, migrates while the old release serves, then starts the new one", async () => {
+    const result = await upgrade({ before: [EMAIL], after: [EMAIL] });
+
+    expect(result.code).toBe(0);
+
+    const pull = indexOfCommand(result.commands, "docker compose pull");
+    const preflight = indexOfCommand(result.commands, "Preflight.js");
+    const migrate = indexOfCommand(result.commands, "npm run migrate");
+    const up = indexOfCommand(result.commands, "docker compose up");
+    const doctorAfterStart = indexOfCommand(
+      result.commands,
+      "Doctor.js --after-start",
+    );
+    const oldImages = indexOfCommand(result.commands, "OldImages.js --after-update");
+
+    expect(pull).toBeGreaterThan(0);
+    expect(preflight).toBeGreaterThan(pull);
+    expect(migrate).toBeGreaterThan(preflight);
+    expect(up).toBeGreaterThan(migrate);
+    expect(doctorAfterStart).toBeGreaterThan(up);
+    expect(oldImages).toBeGreaterThan(doctorAfterStart);
+    expect(result.text).toContain(
+      "4. Applying 18.4.0's migrations, while 18.3.0 still serves:",
+    );
+    expect(result.text).toContain(
+      "npm run doctor finds what it found before the upgrade.",
+    );
+    expect(result.text).toContain(
+      "OneUptime Health > Health log in the Admin Dashboard keeps a report of this upgrade",
+    );
+  });
+
+  test("says what came and what went, and the way back when something to fix came", async () => {
+    const result = await upgrade({
+      before: [VALKEY],
+      after: [PROBE],
+      argv: ["--accept-findings"],
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.text).toContain(
+      "Cleared since the upgrade: Valkey is short of memory.",
+    );
+    expect(result.text).toContain(
+      "✗ New since the upgrade: A global probe is behind. npm run doctor says more.",
+    );
+    expect(result.text).toContain("To go back to 18.3.0: npm run rollback");
+  });
+
+  test("leaves the old release running when the images cannot be pulled", async () => {
+    const result = await upgrade({ fails: ["docker compose pull"] });
+
+    expect(result.code).toBe(1);
+    expect(result.text).toContain(
+      "18.4.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was",
+    );
+    expect(indexOfCommand(result.commands, "npm run migrate")).toBe(-1);
+  });
+
+  test("starts nothing new when the migrations fail, and names the way to stay", async () => {
+    const result = await upgrade({ fails: ["npm run migrate"] });
+
+    expect(result.code).toBe(1);
+    expect(result.text).toContain(
+      "18.4.0's migrations did not finish, so 18.4.0 was not started, and OneUptime 18.3.0 still runs.",
+    );
+    expect(result.text).toContain(
+      "ONEUPTIME_ROLLBACK_TO=18.3.0 npm run rollback",
+    );
+    expect(indexOfCommand(result.commands, "docker compose up")).toBe(-1);
+  });
+
+  test("stops before the migrations when npm start's checks do", async () => {
+    const result = await upgrade({ fails: ["Preflight.js"] });
+
+    expect(result.code).toBe(1);
+    expect(indexOfCommand(result.commands, "npm run migrate")).toBe(-1);
+    expect(result.text).toContain("so OneUptime 18.3.0 still runs");
+  });
+
+  test("names the way back when the new release does not start", async () => {
+    const result = await upgrade({ fails: ["npm run status-check"] });
+
+    expect(result.code).toBe(1);
+    expect(result.text).toContain(
+      "18.4.0 did not start as it should: npm start says why above. To go back to 18.3.0: npm run rollback",
+    );
+  });
+
+  test("goes on without the comparison when npm run doctor cannot say", async () => {
+    const result = await upgrade({ before: "broken", after: [] });
+
+    expect(result.code).toBe(0);
+    expect(result.text).toContain(
+      "npm run doctor could not say what OneUptime Health finds",
+    );
+  });
+});
+
+describe("reading npm run doctor's report", () => {
+  test("keeps what needs attention: fix and warn", () => {
+    const read = doctorFindingsOf(
+      () => {
+        return doctorReport([
+          EMAIL,
+          { id: "ok-thing", level: "ok", title: "Fine." },
+          { id: "a-note", level: "note", title: "A note." },
+        ]);
+      },
+      { cwd: REPO_ROOT },
+    );
+
+    expect(read.findings).toEqual([
+      {
+        key: "setup-email||Email is not set up.",
+        id: "setup-email",
+        level: "warn",
+        title: "Email is not set up.",
+      },
+    ]);
+  });
+
+  test("says when it printed no report", () => {
+    expect(
+      doctorFindingsOf(
+        () => {
+          return { status: 2, stdout: "" };
+        },
+        { cwd: REPO_ROOT },
+      ).error,
+    ).toBe("npm run doctor -- --json printed no report");
+  });
+});

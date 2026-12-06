@@ -136,6 +136,7 @@
     {"name":"ONEUPTIME_SETUP_WAIT_SECONDS","group":"docker-compose","type":"duration","default":"300","min":0,"restart":"process","readBy":["scripts"],"owner":"oneuptime"},
     {"name":"ONEUPTIME_SKIP_BACKUP","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},
     {"name":"ONEUPTIME_SKIP_DISK_CHECK","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},
+    {"name":"ONEUPTIME_UPGRADE_ACCEPT_FINDINGS","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},
     {"name":"ONEUPTIME_SKIP_PREFLIGHT","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},
     {"name":"ONEUPTIME_TIERS_ON_OTHER_HOSTS","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},
     {"name":"ONEUPTIME_UPDATE_TO","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},

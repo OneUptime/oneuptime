@@ -100,6 +100,14 @@ const DockerComposeSettings: SettingGroupDefinition = {
         "true lets npm run update pull the new release's images when the disk has less room than they need.",
       readBy: [SettingReader.Scripts],
     },
+    // npm run upgrade (Scripts/Install/Upgrade.js, #12894).
+    {
+      name: "ONEUPTIME_UPGRADE_ACCEPT_FINDINGS",
+      type: SettingType.String,
+      description:
+        "true lets npm run upgrade start when npm run doctor finds something to fix.",
+      readBy: [SettingReader.Scripts],
+    },
     {
       name: "ONEUPTIME_SKIP_PREFLIGHT",
       type: SettingType.String,

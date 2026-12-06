@@ -221,6 +221,11 @@ async function runUpdate(directory, options) {
     prompt: given.prompt,
     runBackup: () => {
       backups.push(git.calls.length);
+
+      if (given.onBackup) {
+        given.onBackup();
+      }
+
       return { status: given.backupFails ? 1 : 0 };
     },
     // The Enterprise Edition's backup and npm run backup's schedule (#12908): a test's own, given git.
@@ -228,6 +233,9 @@ async function runUpdate(directory, options) {
       typeof given.preUpgradeBackup === "function"
         ? given.preUpgradeBackup(git)
         : given.preUpgradeBackup,
+    // npm run upgrade's heading and checks (Upgrade.js, #12894).
+    heading: given.heading,
+    beforeChanges: given.beforeChanges,
     argv: given.argv || [],
     env: given.env || {},
   });
@@ -1518,6 +1526,118 @@ describe("the backup before an update: the Enterprise Edition's, or npm run back
       expect(result.code).toBe(0);
       expect(asked.length).toBe(1);
       expect(result.backups).toEqual([]);
+    });
+  });
+});
+
+describe("npm run upgrade's checks, the last before anything changes (#12894)", () => {
+  const MARK = PreUpgradeBackup.MARK;
+
+  // The database, as the update reads it: one of the new release's two migrations already run.
+  const database = () => {
+    return {
+      targetMigrations: () => {
+        return [1700000000000, 1700000000001];
+      },
+      backupSchedule: () => {
+        return { findings: [] };
+      },
+      runSql: (sql) => {
+        return sql === PreUpgradeBackup.READ_FACTS_SQL
+          ? {
+              ok: true,
+              output: [
+                `${MARK}now:${Date.UTC(2026, 11, 6, 9, 0, 0)}`,
+                `${MARK}applied:1700000000000`,
+              ].join("\n"),
+            }
+          : { ok: false, output: "" };
+      },
+    };
+  };
+
+  test("run after the disk check and before the backup, told the release that runs, the one it goes to and the migrations to apply", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const order = [];
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        preUpgradeBackup: database(),
+        heading: false,
+        checkBeforeUpdate: () => {
+          order.push("disk");
+          return true;
+        },
+        beforeChanges: async (facts) => {
+          order.push("checks");
+          asked.push({
+            from: facts.from,
+            runs: facts.runs,
+            targetVersion: facts.targetVersion,
+            pendingMigrations: facts.pendingMigrations(),
+          });
+          return true;
+        },
+        onBackup: () => {
+          order.push("backup");
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(order).toEqual(["disk", "checks", "backup"]);
+      expect(asked).toEqual([
+        {
+          from: "18.2.1",
+          runs: true,
+          targetVersion: "18.3.0",
+          pendingMigrations: 1,
+        },
+      ]);
+      // npm run upgrade says its own heading.
+      expect(result.out.lines).not.toContain("Updating OneUptime:");
+      expect(moved(result.git).length).toBe(1);
+    });
+  });
+
+  test("that stop it leave everything as it was: no backup, the checkout where it was, config.env unchanged", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const before = fs.readFileSync(
+        path.join(directory, "config.env"),
+        "utf8",
+      );
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        preUpgradeBackup: database(),
+        beforeChanges: async () => {
+          return false;
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.backups).toEqual([]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        before,
+      );
+    });
+  });
+
+  test("npm run update itself runs as before: with its heading, and no such checks", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        preUpgradeBackup: database(),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines[0]).toBe("Updating OneUptime:");
+      expect(result.backups.length).toBe(1);
     });
   });
 });

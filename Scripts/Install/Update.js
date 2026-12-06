@@ -1150,18 +1150,27 @@ const backUpBeforeUpdate = async (options) => {
       });
     },
     pendingMigrations: () => {
-      const read = effects.runSql
-        ? effects.runSql(PreUpgradeBackup.READ_FACTS_SQL)
-        : null;
-
-      return read && read.ok
-        ? PreUpgradeBackup.pendingCountOf(
-            effects.targetMigrations(),
-            PreUpgradeBackup.factsOf(read.output).applied,
-          )
-        : null;
+      return pendingMigrationsOf(effects);
     },
   });
+};
+
+/*
+ * How many of the release updated to's migrations the database has not run,
+ * read with preUpgradeEffectsOf's effects: null when it could not be read.
+ * The backup before an update asks it, and npm run upgrade says it (#12894).
+ */
+const pendingMigrationsOf = (effects) => {
+  const read = effects.runSql
+    ? effects.runSql(PreUpgradeBackup.READ_FACTS_SQL)
+    : null;
+
+  return read && read.ok
+    ? PreUpgradeBackup.pendingCountOf(
+        effects.targetMigrations(),
+        PreUpgradeBackup.factsOf(read.output).applied,
+      )
+    : null;
 };
 
 // How long a docker command of the backup before an update may take.
@@ -1454,6 +1463,12 @@ const goingBack = (options) => {
  * itself: { backup, restore }. restore() puts the backup that `backup` names
  * in the database's place once every check has passed, and returns false,
  * having said why, when it did not.
+ *
+ * `heading: false` and `beforeChanges(facts)`, from npm run upgrade
+ * (Upgrade.js, #12894): it says its own heading, and runs its checks after
+ * the disk check and before the backup. facts: { from, runs, targetVersion,
+ * pendingMigrations() }. beforeChanges resolves to false to stop the update,
+ * having said why.
  */
 const run = async (options) => {
   const given = options || {};
@@ -1478,7 +1493,8 @@ const run = async (options) => {
   const rollback = given.rollback || null;
   const restoring = rollback && rollback.restore ? rollback.backup : null;
 
-  if (!rollback) {
+  // npm run upgrade says its own (Upgrade.js, #12894).
+  if (!rollback && given.heading !== false) {
     log("Updating OneUptime:");
   }
 
@@ -1614,6 +1630,38 @@ const run = async (options) => {
     return 1;
   }
 
+  // What the backup before an update reads, and npm run upgrade's checks too.
+  const effects = rollback
+    ? null
+    : preUpgradeEffectsOf(given, {
+        cwd: cwd,
+        env: env,
+        fileSystem: fileSystem,
+        runGit: runGit,
+        plan: plan,
+      });
+
+  /*
+   * npm run upgrade's own checks (Upgrade.js, #12894), the last before
+   * anything changes: what npm run doctor finds, and how many migrations
+   * the release updated to applies. false stops the update, once they have
+   * said why.
+   */
+  if (
+    effects &&
+    typeof given.beforeChanges === "function" &&
+    !(await given.beforeChanges({
+      from: from.version,
+      runs: from.runs,
+      targetVersion: targetVersion,
+      pendingMigrations: () => {
+        return pendingMigrationsOf(effects);
+      },
+    }))
+  ) {
+    return 1;
+  }
+
   /*
    * Going back runs no migration: the backup is the one it goes back on, or
    * the operator's (#12887). Going forward, the Enterprise Edition's backup
@@ -1632,13 +1680,6 @@ const run = async (options) => {
   if (rollback) {
     backupResult = handlePreUpdateBackup(backupOptions);
   } else {
-    const effects = preUpgradeEffectsOf(given, {
-      cwd: cwd,
-      env: env,
-      fileSystem: fileSystem,
-      runGit: runGit,
-      plan: plan,
-    });
     const settings = effects.settings || new Map();
 
     backupResult = await backUpBeforeUpdate(

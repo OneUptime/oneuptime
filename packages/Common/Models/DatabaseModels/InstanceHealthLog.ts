@@ -38,6 +38,14 @@ export enum InstanceHealthLogEventType {
    */
   ServedCertificateNotification = "ServedCertificateNotification",
   /*
+   * What an upgrade (or a rollback) changed: the releases, how long it took,
+   * the schema migrations it applied, and the findings that came and went.
+   * Written once the new release has run for 15 minutes, its metadata the
+   * report (#12894, Types/InstallationHealth/UpgradeReport, Workers'
+   * RecordUpgradeReports).
+   */
+  Upgrade = "Upgrade",
+  /*
    * A service's log level a master admin raised for a while in OneUptime
    * Health > Diagnostic Logs, ended early, or that ran out (#12835,
    * Server/Utils/RaisedLogLevelAudit).
