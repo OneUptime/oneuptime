@@ -1295,4 +1295,4 @@ Diese Befunde verlinken auf die Anleitung, die sie behandelt, für Docker Compos
 | Helm-Chart, auf Kubernetes | [Wovor das Chart warnt](/docs/installation/kubernetes#wovor-das-chart-warnt) |
 | Schreiben von Telemetrie | [Einstellungen mit geändertem Standardwert](/docs/installation/upgrading#einstellungen-mit-geändertem-standardwert) |
 | Version, ein laufendes Upgrade und eine Datenbank, die eine neuere Version migriert hat | [Aktualisierung](/docs/installation/upgrading) |
-| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#versionen-der-datenspeicher) |

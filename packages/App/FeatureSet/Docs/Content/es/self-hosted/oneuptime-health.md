@@ -1295,4 +1295,4 @@ Estos hallazgos enlazan con la guía que los trata, para Docker Compose y Kubern
 | Chart de Helm, en Kubernetes | [Sobre qué avisa el chart](/docs/installation/kubernetes#de-qué-avisa-el-chart) |
 | Escrituras de telemetría | [Ajustes cuyo valor predeterminado cambió](/docs/installation/upgrading#ajustes-cuyo-valor-predeterminado-cambió) |
 | Versión, una actualización en curso y una base de datos que migró una versión más reciente | [Actualización](/docs/installation/upgrading) |
-| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#versiones-de-los-almacenes-de-datos) |
