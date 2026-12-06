@@ -1634,6 +1634,24 @@ const run = async (options) => {
   }
 
   /*
+   * Room on the disk for the new release's images, and the images that run
+   * now written down for npm run update's last step to remove (OldImages.js,
+   * #12845). Not on the way back: the older release's images may still be
+   * here, and a rollback is no time to stop on an estimate.
+   */
+  if (
+    !rollback &&
+    !(given.checkBeforeUpdate || checkBeforeUpdate)({
+      cwd: cwd,
+      log: log,
+      env: env,
+      fileSystem: fileSystem,
+    })
+  ) {
+    return 1;
+  }
+
+  /*
    * The breaking changes between the release that runs and the one this
    * update takes it to (#12885), from the list that release ships, and
    * whether to go on: before the backup, so an update stopped here has
@@ -1670,24 +1688,6 @@ const run = async (options) => {
     if (!review.ok) {
       return 1;
     }
-  }
-
-  /*
-   * Room on the disk for the new release's images, and the images that run
-   * now written down for npm run update's last step to remove (OldImages.js,
-   * #12845). Not on the way back: the older release's images may still be
-   * here, and a rollback is no time to stop on an estimate.
-   */
-  if (
-    !rollback &&
-    !(given.checkBeforeUpdate || checkBeforeUpdate)({
-      cwd: cwd,
-      log: log,
-      env: env,
-      fileSystem: fileSystem,
-    })
-  ) {
-    return 1;
   }
 
   const backupResult = handlePreUpdateBackup({

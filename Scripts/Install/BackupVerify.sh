@@ -140,7 +140,7 @@ backup_verify_dump() {
     fi
 
     # Ready once it listens on TCP: the image's first start listens on its socket alone.
-    until docker exec "$name" pg_isready --quiet --host=127.0.0.1 --username=postgres > /dev/null 2>&1; do
+    until docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres > /dev/null 2>&1; do
         if [ "$waited" -ge "$BACKUP_VERIFY_READY_SECONDS" ]; then
             echo "Restore check not run: the scratch PostgreSQL did not start within $BACKUP_VERIFY_READY_SECONDS seconds. The backup is kept."
             backup_verify_done "$name"

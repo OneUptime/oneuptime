@@ -3033,10 +3033,9 @@ describe("the stable channel, with git: a clone of one commit moves to the stabl
     );
     expect(result.branch).toBe("stable");
     expect(result.head).toBe(commits["18.2.0"]);
-    expect(result.calls.slice(-2)).toEqual([
-      "docker compose pull",
-      "npm start",
-    ]);
+    expect(result.calls.slice(-5)).toEqual(
+      ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
+    );
     expect(
       git(installed.folder, ["rev-parse", "--abbrev-ref", "stable@{u}"]),
     ).toBe("origin/stable");
