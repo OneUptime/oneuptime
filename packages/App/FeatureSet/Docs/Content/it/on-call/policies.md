@@ -160,7 +160,7 @@ Trovate i log di esecuzione in tre posti:
 - in **Reperibilità → Avanzato → Log di esecuzione**, per tutte le policy, dove le chiamate dirette da flussi di lavoro e chat compaiono come **Chiamata diretta**;
 - nella pagina **Esecuzioni di reperibilità** di un incidente o di un avviso.
 
-Ogni riga mostra che cosa ha avviato l'esecuzione, quando, il suo **Stato** e chi l'ha riconosciuta. **Visualizza cronologia** apre la sua **Cronologia di esecuzione**: ogni regola di escalation, chi ha avvisato, tramite quale pianificazione e come è finito ogni avviso. **Notificato tramite** mostra come ogni avviso ha raggiunto la persona: chiamata telefonica, SMS, e-mail, notifica push e così via. Una pianificazione in cui nessuno è reperibile mostra **Nessuno era di turno** al posto di una persona. Un livello che non ha avvisato nessuno dice perché, con **Proseguito senza attendere** sotto: la policy non lo ha atteso. Una persona che un'altra policy, o un avviso mandato direttamente, stava già avvisando mostra **Già chiamato**: vedi [Quando avvisano più policy](#quando-avvisano-più-policy). Su OneUptime Cloud, i log di esecuzione richiedono il piano **Growth**.
+Ogni riga mostra che cosa ha avviato l'esecuzione, quando, il suo **Stato** e chi l'ha riconosciuta. **Visualizza cronologia** apre la sua **Cronologia di esecuzione**: ogni regola di escalation, chi ha avvisato, tramite quale pianificazione e come è finito ogni avviso. **Notificato tramite** mostra come ogni avviso ha raggiunto la persona: chiamata telefonica, SMS, e-mail, notifica push e così via. Una pianificazione in cui nessuno è reperibile mostra **Nessuno era di turno** al posto di una persona. Un livello che non ha avvisato nessuno dice perché, con **Proseguito senza attendere** sotto: la policy non lo ha atteso. Lo stesso vale per un livello di cui nessun avviso è stato consegnato, che mostra **Nessuna chiamata a questo livello è stata consegnata**. Una persona che un'altra policy, o un avviso mandato direttamente, stava già avvisando mostra **Già chiamato**: vedi [Quando avvisano più policy](#quando-avvisano-più-policy). Su OneUptime Cloud, i log di esecuzione richiedono il piano **Growth**.
 
 ## Archiviare o eliminare una policy
 
@@ -209,6 +209,8 @@ OneUptime fa avanzare le policy in corso una volta al minuto, quindi un livello 
 
 :::details Il livello successivo è stato avvisato subito, senza attendere
 Il livello precedente non aveva nessuno da avvisare: nessun destinatario, nessuno reperibile nelle sue pianificazioni o nessuno raggiungibile. Un livello che non avvisa nessuno non ha attesa, quindi il livello successivo viene avvisato appena la policy lo raggiunge. **Visualizza cronologia** mostra perché quel livello non ha avvisato nessuno.
+
+Oppure ogni avviso inviato dal livello precedente è stato segnalato come non consegnato, ad esempio un SMS che l'operatore telefonico non è riuscito a recapitare, e alle sue persone non restava niente da inviare: nessuno poteva vedere l'avviso per confermarlo. Il feed dell'incidente o dell'avviso lo indica, dopo una riga per ogni avviso fallito, e **Chi è stato avvisato** nell'incidente o nell'avviso dice perché ognuno è fallito. Vedi [Come i livelli avvisano le persone](/docs/on-call/escalation-rules#how-the-levels-page-people).
 :::
 
 :::details Un incidente mostra una policy che non ha avvisato nessuno
