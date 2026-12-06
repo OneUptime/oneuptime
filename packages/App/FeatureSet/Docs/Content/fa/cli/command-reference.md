@@ -436,15 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Checks CLI credentials, server reachability, CLI and server version alignment, authentication, and, with a master API key, what the server's own checks found: the findings OneUptime Health lists in the Admin Dashboard, from `/api/admin/health/doctor`.
+اطلاعات ورود CLI، دسترس‌پذیری سرور، هماهنگی نسخهٔ CLI و سرور و احراز هویت را بررسی می‌کند، و با یک کلید API ارشد، آنچه بررسی‌های خود سرور یافته‌اند را هم: یافته‌هایی که سلامت OneUptime در داشبورد مدیریت فهرست می‌کند، از `/api/admin/health/doctor`.
 
 ```bash
 oneuptime doctor [--json]
 ```
 
-The `server-health` check fails when the server lists a finding to fix, such as PostgreSQL not answering, and the command then exits with code 1. It warns when a finding is only worth a look, or when one of the server's checks could not run, and it passes only when the server found nothing wrong. Each finding is printed under the check with its fix. With any other API key the check is skipped.
+بررسی `server-health` وقتی سرور یافته‌ای برای رفع فهرست کند، مانند پاسخ ندادن PostgreSQL، ناموفق می‌شود، و فرمان آنگاه با کد 1 خارج می‌شود. وقتی یافته‌ای فقط ارزش نگاه کردن دارد، یا وقتی یکی از بررسی‌های سرور نتوانست اجرا شود، هشدار می‌دهد، و فقط وقتی موفق می‌شود که سرور هیچ مشکلی پیدا نکرده باشد. هر یافته زیر بررسی، همراه راه رفعش، چاپ می‌شود. با هر کلید API دیگری از این بررسی گذشته می‌شود.
 
-With `--json`, the `server-health` check has a `findings` list, each with the server's stable `id` (such as `postgres` or `setup-email`), `level` (`fix` or `warn`), `title`, `sentence`, `fix` and `link` (the Admin Dashboard page or guide where it is fixed), and an `unchecked` list of the checks that could not run, each with `check`, `title` and `sentence`.
+با `--json`، بررسی `server-health` یک فهرست `findings` دارد که هر کدام `id` پایدار سرور (مانند `postgres` یا `setup-email`)، `level` (`fix` یا `warn`)، `title`، `sentence`، `fix` و `link` (صفحهٔ داشبورد مدیریت یا راهنمایی که در آن رفع می‌شود) را دارد، و یک فهرست `unchecked` از بررسی‌هایی که نتوانستند اجرا شوند، که هر کدام `check`، `title` و `sentence` را دارد.
 
 ### `oneuptime logs`
 
