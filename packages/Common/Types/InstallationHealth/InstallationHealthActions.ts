@@ -209,14 +209,17 @@ export interface InstallationHealthActionAnswer {
   testSend?: ServerTestSendAnswer | undefined;
 }
 
-// The route of an action, under the API's /api.
-export const INSTALLATION_HEALTH_ACTIONS_ROUTE: string =
+/*
+ * The route of an action, under the API's /api: the server's, which the
+ * button posts to, and no page of the Admin Dashboard a finding links.
+ */
+export const INSTALLATION_HEALTH_ACTIONS_API_ROUTE: string =
   "/admin/health/actions";
 
 export const getInstallationHealthActionRoute: (
   kind: InstallationHealthActionKind,
 ) => string = (kind: InstallationHealthActionKind): string => {
-  return `${INSTALLATION_HEALTH_ACTIONS_ROUTE}/${kind}`;
+  return `${INSTALLATION_HEALTH_ACTIONS_API_ROUTE}/${kind}`;
 };
 
 const isObject: (value: unknown) => value is Record<string, unknown> = (
