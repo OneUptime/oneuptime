@@ -9,9 +9,8 @@
     name no other route has: status pages and dashboards on custom domains
     (gatewayApi.customDomains);
   - <release>-otlp-grpc, a GRPCRoute for OTLP over gRPC to the Service that
-    serves it, the ingest tier's or the app's (gatewayApi.grpcRoute). The
-    gateway takes gRPC only over its own TLS, which a Gateway that ends TLS
-    does not reach, so this route goes around it.
+    serves it, the ingest tier's or the app's (gatewayApi.grpcRoute), around
+    the gateway.
 
   As with an Ingress, a new install's gateway Service is then internal, and
   trustedProxyHops is set for a Gateway (_edge.tpl). They render whenever

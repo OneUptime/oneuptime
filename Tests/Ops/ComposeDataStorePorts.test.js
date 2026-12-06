@@ -39,10 +39,15 @@ const PRODUCTION_COMPOSE_FILES = [
 const DEV_COMPOSE_FILE = "Scripts/Dev/docker-compose.dev.yml";
 const E2E_CLICKHOUSE_OVERLAY = "packages/E2E/docker-compose.e2e-clickhouse.yml";
 
-// The ingress is the one way into a production stack, on every interface.
+/*
+ * The ingress is the one way into a production stack, on every interface:
+ * HTTP, HTTPS, and OTLP over gRPC without TLS (#12977), which an empty
+ * ONEUPTIME_OTLP_GRPC_PORT closes.
+ */
 const INGRESS_PORTS = [
   "${ONEUPTIME_HTTP_PORT:-80}:7849",
   "${STATUS_PAGE_HTTPS_PORT:-443}:7850",
+  "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317",
 ];
 
 const RESTORE_ADD_HOST = /--add-host=host\.docker\.internal:(\S+)/;

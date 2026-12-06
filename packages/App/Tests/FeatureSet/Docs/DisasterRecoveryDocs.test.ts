@@ -87,6 +87,14 @@ const composeVolumes: () => Array<string> = (): Array<string> => {
   const volumes: Array<string> = [];
 
   for (const line of lines.slice(start + 1)) {
+    /*
+     * A comment between two volumes, such as the one on postgres-17 (#12893),
+     * is no volume and does not end the list.
+     */
+    if (line.startsWith("  #")) {
+      continue;
+    }
+
     const match: RegExpMatchArray | null = line.match(
       /^ {2}([a-z0-9_-]+):\s*$/,
     );

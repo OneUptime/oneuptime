@@ -23,7 +23,11 @@ import {
   IsEncryptionSecretInsecure,
   IsTest,
   ShouldDatabaseSslEnable,
+  UpdateChannel,
 } from "Common/Server/EnvironmentConfig";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "Common/Types/UpdateCheck/ReleaseChannel";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import { EnterpriseLicenseSnapshot } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
@@ -57,11 +61,26 @@ import {
 } from "./AdminHealthScheduledJobs";
 import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import { getJobFailuresAnswer } from "./AdminHealthJobFailures";
+import {
+  getDeliveryAnswer,
+  getDeliveryBundle,
+  readDeliveryFacts,
+} from "./AdminHealthDelivery";
+import {
+  NotificationDeliveryBundle,
+  NotificationDeliveryFacts,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryLedger";
 import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { answerFailedJobsAction } from "./AdminHealthFailedJobs";
+import {
+  answerInstallationHealthAction,
+  withInstallationHealthActions,
+} from "./AdminHealthActions";
 import { QueueFailedJobsAction } from "Common/Types/InstallationHealth/QueueFailedJobsHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
+import HostChecksStore from "Common/Server/Utils/InstanceHealth/HostChecksStore";
+import { answerHostChecks } from "./AdminHealthHostChecks";
 import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
 import ProcessHealthUtil, {
   ProcessFleet,
@@ -75,18 +94,40 @@ import {
   ComponentRunnerVersion,
   InstallationVersions,
 } from "Common/Types/InstallationHealth/ComponentVersions";
+import InstallationFleetUtil, {
+  FleetGlobalProbe,
+  FleetGlobalRunner,
+  InstallationFleet,
+} from "Common/Types/InstallationHealth/InstallationFleet";
 import RunnerService from "Common/Server/Services/RunnerService";
 import Runner, {
   RunnerConnectionStatus,
 } from "Common/Models/DatabaseModels/Runner";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import ProbeReportedVersionUtil from "Common/Types/Probe/ProbeReportedVersion";
+/*
+ * Aliased: this file's own readDatastoreVersions reads the versions
+ * OneUptime Health > Versions shows (#12772), and this one the versions its
+ * datastore version findings judge (#12893).
+ */
+import {
+  DatastoresAnswering,
+  readDatastoreVersions as readHealthDatastoreVersions,
+} from "Common/Server/Utils/InstanceHealth/DatastoreVersions";
+import { InstallationHealthDatastoreVersions } from "Common/Types/InstallationHealth/DatastoreVersionHealth";
 import {
   InstallationHealthOwnChecks,
   InstallationHealthQueue,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import HostChecksUtil, {
+  HostChecksFact,
+} from "Common/Types/InstallationHealth/HostChecks";
+import UpdateAvailableHealthUtil, {
+  InstallationHealthUpdate,
+} from "Common/Types/InstallationHealth/UpdateAvailableHealth";
+import SecurityAdvisoryMatcher from "Common/Utils/SecurityAdvisoryMatcher";
 import UpgradeHealthUtil, {
   InstallationHealthUpgrade,
 } from "Common/Types/InstallationHealth/UpgradeHealth";
@@ -101,7 +142,10 @@ import MigrationStepsHealthUtil, {
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import TelemetryInsertRefusals from "Common/Server/Utils/Telemetry/TelemetryInsertRefusals";
 import { ClickhouseInsertRefusal } from "Common/Types/AnalyticsDatabase/ClickhouseReplicationHealth";
-import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import ProbeReplicaDiagnosticsStore, {
+  FleetProbeDescriptor,
+} from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import ProbesForFleetDiagnostics from "Common/Server/Utils/Probe/ProbesForFleetDiagnostics";
 import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
   TlsCertificateExpirySummary,
@@ -125,6 +169,8 @@ import Probe, {
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import { getCapacityPlan } from "Common/Server/Utils/InstanceHealth/CapacityPlanReader";
+import { CapacityPlan } from "Common/Types/Capacity/CapacityPlan";
 import {
   CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
   ClickhouseDiskOutlook,
@@ -157,6 +203,10 @@ import Express, {
 import logger from "Common/Server/Utils/Logger";
 import ProcessFaults from "Common/Server/Utils/ProcessFaults";
 import Response from "Common/Server/Utils/Response";
+import {
+  SECRET_SETTING_NAME_EXCEPTIONS,
+  SECRET_SETTING_NAME_PATTERN,
+} from "Common/Server/Utils/SecretPatterns";
 import OneUptimeDate from "Common/Types/Date";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
@@ -231,6 +281,7 @@ import InstallationHealthUtil, {
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
+import GlobalProbesDisconnectedReader from "Common/Server/Utils/Probe/GlobalProbesDisconnectedReader";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import GlobalRunnerHeartbeatsReader from "Common/Server/Utils/Runner/GlobalRunnerHeartbeatsReader";
 import { GlobalRunnerHeartbeats } from "Common/Types/Runner/GlobalRunnerHeartbeats";
@@ -240,10 +291,19 @@ import {
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { getProbeReplicasAnswer } from "Common/Types/InstallationHealth/ProbeReplicas";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import { GlobalProbesDisconnected } from "Common/Types/Probe/GlobalProbesDisconnected";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
 import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
+import OutboundProxySummary from "Common/Server/Utils/OutboundProxySummary";
+import TrustedCaCertificates from "Common/Server/Utils/TrustedCaCertificates";
+import {
+  DEFAULT_FLEET_LOG_QUERY,
+  FleetLogQuery,
+  readFleetLogQuery,
+  SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
+} from "Common/Types/Fleet/FleetLog";
 import { readTwilioCallbacks } from "Common/Server/Utils/TwilioCallbackHealthReader";
 import {
   InstallationHealthTwilioCallbacks,
@@ -252,10 +312,16 @@ import {
 import { answerNetworkCheck } from "./AdminHealthNetwork";
 // Every setting, with the value it runs with and where that comes from (#12879).
 import { getSupportBundleSettings } from "Common/Server/Config/EffectiveSettings";
+import { getFleetProcesses } from "./AdminHealthProcesses";
+import { getSupportBundleHistory } from "./SupportBundleHistory";
+// The Admin Dashboard's settings, as switches, kinds and numbers (#12796).
+import { getSupportBundleSettings as getAdminDashboardSettings } from "./SupportBundleSettings";
+import { sendSupportBundle } from "./SupportBundleResponse";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseDoctorHealthSnapshot,
   ClickhouseJsonResult,
+  getApplicationLogs,
   getClickhouseDiagnostics,
   getClickhouseDoctorHealth,
   getClickhouseStats,
@@ -1008,9 +1074,10 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
  * Defence-in-depth: even though the allow-list above is curated, drop any key
  * that looks like a credential. This guarantees the "no secrets" promise holds
  * even if a sensitive key is mistakenly added to the allow-list in the future.
+ * The rule, and the carve-out below, are Common/Server/Utils/SecretPatterns.json's,
+ * which the command-line support bundles read too (#12797).
  */
-const SECRET_KEY_PATTERN: RegExp =
-  /PASSWORD|SECRET|TOKEN|PRIVATE|CREDENTIAL|APIKEY|_KEY|HEADERS|CERT|_CA$|_SSL|AUTH/i;
+const SECRET_KEY_PATTERN: RegExp = SECRET_SETTING_NAME_PATTERN;
 
 /*
  * Allow-listed keys that trip SECRET_KEY_PATTERN on a substring but are not
@@ -1019,14 +1086,12 @@ const SECRET_KEY_PATTERN: RegExp =
  * is a small integer (requests per window), never a token. The two
  * DISABLE_MCP_OAUTH switches match "AUTH" inside "OAUTH"; each is a boolean
  * that says whether MCP clients can sign in at all, which is the first thing
- * support needs to read when they cannot. Add a key here only when its VALUE
- * is provably non-secret.
+ * support needs to read when they cannot. Add a key to the exceptions of
+ * SecretPatterns.json only when its VALUE is provably non-secret.
  */
-export const SECRET_KEY_PATTERN_EXCEPTIONS: Set<string> = new Set<string>([
-  "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
-  "DISABLE_MCP_OAUTH",
-  "DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS",
-]);
+export const SECRET_KEY_PATTERN_EXCEPTIONS: Set<string> = new Set<string>(
+  SECRET_SETTING_NAME_EXCEPTIONS,
+);
 
 export function getRedactedConfig(): JSONObject {
   const config: JSONObject = {};
@@ -1338,6 +1403,37 @@ router.get(
 );
 
 /*
+ * Which scale profile fits what this server measured, and the change that
+ * gets it there (#12915, Common/Types/Capacity/CapacityPlan): the
+ * telemetry of the last 30 days, what ClickHouse's disk settles at, the
+ * capacity checks and how the server was installed, with a helm upgrade
+ * or config.env lines ready to copy. Every edition, as /capacity: a server
+ * outgrowing its size is an operator's question on any. A master admin's
+ * session only, as /capacity; the page is this route's reader.
+ */
+router.get(
+  "/capacity/plan",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const plan: CapacityPlan = await getCapacityPlan();
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(plan)) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * When OneUptime was not receiving, and the telemetry it accepted and then
  * lost, with why, over the last `days` (7 unless asked, 90 at most): what
  * the Health page's "Downtime and lost telemetry" card shows (#12761,
@@ -1403,6 +1499,8 @@ router.get(
             eventType: true,
             status: true,
             message: true,
+            messageTemplate: true,
+            messageValues: true,
             completedAt: true,
             nextCheckAt: true,
             capacityBeforePercent: true,
@@ -1430,6 +1528,9 @@ router.get(
             eventType: log.eventType || null,
             status: log.status || null,
             message: log.message || "",
+            // Its words, which the page writes in the reader's language (#12803).
+            messageTemplate: log.messageTemplate || null,
+            messageValues: log.messageValues || null,
             completedAt: toIsoOrNull(log.completedAt),
             nextCheckAt: toIsoOrNull(log.nextCheckAt),
             capacityBeforePercent: log.capacityBeforePercent ?? null,
@@ -1451,14 +1552,18 @@ router.get(
 );
 
 /*
- * Diagnostic logs (#12830): this app instance's own recent log lines, and
- * what it can read of the datastores' - the PostgreSQL log tail when it is
- * collected, ClickHouse's errors and logs from its system tables, Valkey's
- * SLOWLOG and counters. Every edition: the support bundle, which every
- * edition downloads, carries the same, and an admin asking why something
- * fails reads it here rather than in a JSON file. Master admins and the
- * master API key only, as before; scrubbed of credentials, but a log can
- * hold customer data.
+ * Diagnostic logs (#12830): every OneUptime process's warnings and errors
+ * of the last day (#12827), filtered by the query's level, role, replica,
+ * minutes, search (an error reference, or words) and limit
+ * (readFleetLogQuery), and what it can read of the datastores' - the
+ * PostgreSQL log tail when it is collected, ClickHouse's errors and logs
+ * from its system tables, Valkey's SLOWLOG and counters. `part=application`
+ * answers the processes' lines alone, for a filter that changed, without
+ * reading the datastores again. Every edition: the support bundle, which
+ * every edition downloads, carries the same, and an admin asking why
+ * something fails reads it here rather than in a JSON file. Master admins
+ * and the master API key only, as before; scrubbed of credentials, but a
+ * log can hold customer data.
  */
 router.get(
   "/logs",
@@ -1469,7 +1574,17 @@ router.get(
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const data: JSONObject = await getDiagnosticLogs();
+      const query: FleetLogQuery = readFleetLogQuery(
+        req.query as Record<string, unknown>,
+      );
+
+      if (req.query["part"] === "application") {
+        return Response.sendJsonObjectResponse(req, res, {
+          application: await getApplicationLogs(query),
+        });
+      }
+
+      const data: JSONObject = await getDiagnosticLogs(query);
       return Response.sendJsonObjectResponse(req, res, data);
     } catch (err) {
       return next(err);
@@ -1562,6 +1677,34 @@ router.get(
 );
 
 /*
+ * How every project's notifications went in the last hour and the last 24
+ * hours, by channel, and why they failed (#12948, AdminHealthDelivery):
+ * counted in Valkey as each is sent, so it needs no OpenTelemetry
+ * exporter. Every edition: "are pages going out?" is every operator's
+ * question. Never a phone number, an address or a name. A master admin's
+ * session only, as /scheduled-jobs: the Delivery page is its reader.
+ */
+router.get(
+  "/delivery",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(await getDeliveryAnswer())) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Retry or discard the failed jobs a queue keeps, every one or those of
  * the job named in the body ({ job }), and say how many (#12933,
  * AdminHealthFailedJobs). Every edition: the audit log's failed jobs are
@@ -1610,6 +1753,35 @@ router.post(
           action: QueueFailedJobsAction.Discard,
           req: req,
         })) as unknown as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Run a fix OneUptime applies itself, from a finding of OneUptime Health
+ * (#12802, AdminHealthActions): pruning turned on, a test email, a queue's
+ * failed jobs retried, the pending migrations run, and on the Enterprise
+ * Edition a failed ClickHouse mutation killed or a blocking PostgreSQL
+ * process ended. A master admin's session only, never the master API key,
+ * and only once it has confirmed it's its person's (re-authentication).
+ * Each run is recorded in OneUptime Health > Instance Logs.
+ */
+router.post(
+  "/actions/:kind",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        (await answerInstallationHealthAction(req)) as unknown as JSONObject,
       );
     } catch (err) {
       return next(err);
@@ -1724,6 +1896,35 @@ router.get(
 );
 
 /*
+ * Every global probe and global Runner on one page (#12966): each one's
+ * status, its release, when it was last seen, and a global probe's
+ * replicas that report and how busy they are. OneUptime Health > Fleet
+ * reads it, on every edition. What could not be read is null, never empty.
+ * A master admin's session only, as /versions.
+ */
+router.get(
+  "/fleet",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const fleet: InstallationFleet = await readInstallationFleet();
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(fleet)) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * ---------------------------------------------------------------------------
  * What is wrong with this installation (#6826)
  *
@@ -1789,6 +1990,12 @@ export interface InstallationHealthReaders
     // Aborts at the read's deadline, for its queries (#12760).
     signal?: AbortSignal,
   ) => Promise<InstallationHealthClickhouseSnapshot | null>;
+  // What each datastore that answered says it runs (#12893).
+  datastoreVersions?: (
+    answering: DatastoresAnswering,
+    // Aborts at the read's deadline, for ClickHouse's query (#12760).
+    signal?: AbortSignal,
+  ) => Promise<InstallationHealthDatastoreVersions>;
   migrations: () => Promise<JSONObject>;
   /*
    * With the replicas that did not answer, where the reader says (#12759).
@@ -1826,6 +2033,11 @@ export interface InstallationHealthReaders
    */
   selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
   /*
+   * The scheduled doctor's last reports from the host and the cluster, as
+   * OneUptime Health says them now (#12820): none where no doctor reports.
+   */
+  hostChecks?: () => Promise<Array<HostChecksFact>>;
+  /*
    * Every server process and how its boots ended (#12763), from what each
    * writes to Valkey; null when Valkey could not be read.
    */
@@ -1838,6 +2050,13 @@ export interface InstallationHealthReaders
   // How long each queue's oldest job has waited, every queue (#12931).
   queueWaits?: () => Promise<Array<QueueWaitReading>>;
   latestVersion: () => Promise<string | null>;
+  /*
+   * What lies between this version and the latest (#12885): the breaking
+   * changes, a security advisory, how long a newer release has been out.
+   * Null when the update check is off, on OneUptime Cloud, or there is no
+   * update.
+   */
+  update?: () => Promise<InstallationHealthUpdate | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
   serverProducts: () => Promise<ServerProductsAnswer>;
@@ -1851,6 +2070,11 @@ export interface InstallationHealthReaders
    * Probes reads.
    */
   globalProbesBehind: () => Promise<Array<InstallationHealthProbeBehind>>;
+  /*
+   * The global probes that stopped reporting, with what they leave of
+   * their monitors, and those that report (#12953).
+   */
+  globalProbesDisconnected?: () => Promise<GlobalProbesDisconnected>;
   /*
    * The global Runners, each one's last heartbeat, and when silence starts
    * (#12963): what Settings > Global Runners lists.
@@ -1906,6 +2130,8 @@ export interface InstallationHealthReaders
   twilioCallbacks?: () => Promise<InstallationHealthTwilioCallbacks | null>;
   // The custom notification channels that are on, and how their pages go (#12943).
   customChannels?: () => Promise<Array<CustomChannelHealthFact> | null>;
+  // How every project's on-call pages went in the last hour (#12948).
+  notificationDelivery?: () => Promise<NotificationDeliveryFacts | null>;
 }
 
 const MAX_FLEET_PROBES_FOR_DIAGNOSTICS: number = 200;
@@ -1937,25 +2163,21 @@ function toValkeyDoctorSnapshot(
   };
 }
 
-async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
+/*
+ * What the replicas of the connected probes report, for OneUptime Health's
+ * findings, the support bundle and the Probe replicas card of Health >
+ * Global Probes (/probe-replicas): every connected global probe first,
+ * then the custom probes that reported last, up to
+ * MAX_FLEET_PROBES_FOR_DIAGNOSTICS, so the global probes are never left
+ * out where many custom probes are connected (#12956).
+ */
+export async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
   if (!PostgresAppInstance.getDataSource() || !Redis.isConnected()) {
     return null;
   }
 
-  const probes: Array<Probe> = await ProbeService.findBy({
-    query: {
-      connectionStatus: ProbeConnectionStatus.Connected,
-    },
-    select: {
-      _id: true,
-      name: true,
-    },
-    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
-    skip: 0,
-    props: {
-      isRoot: true,
-    },
-  });
+  const probes: Array<FleetProbeDescriptor> =
+    await ProbesForFleetDiagnostics.read(MAX_FLEET_PROBES_FOR_DIAGNOSTICS);
 
   if (probes.length === 0) {
     return {
@@ -1966,18 +2188,7 @@ async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary
     };
   }
 
-  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(
-    probes
-      .filter((probe: Probe): boolean => {
-        return Boolean(probe.id);
-      })
-      .map((probe: Probe): { id: ObjectID; name?: string | undefined } => {
-        return {
-          id: probe.id!,
-          name: probe.name,
-        };
-      }),
-  );
+  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(probes);
 }
 
 /*
@@ -2329,6 +2540,166 @@ export async function readInstallationVersions(): Promise<InstallationVersions> 
   };
 }
 
+/*
+ * Every global probe, connected or not, as Health > Fleet lists it
+ * (#12966): what its status is read from, the release it last reported,
+ * and - for the connected ones - its replicas that report, how busy they
+ * are and the autoscaler the Helm chart runs them with
+ * (InstallationFleetUtil.getProbeReplicas). Null without PostgreSQL.
+ */
+async function readGlobalProbeFleet(): Promise<Array<FleetGlobalProbe> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const probes: Array<Probe> = await ProbeService.findBy({
+    query: {
+      isGlobalProbe: true,
+    },
+    select: {
+      _id: true,
+      name: true,
+      reportedVersion: true,
+      probeVersion: true,
+      connectionStatus: true,
+      lastAlive: true,
+      checksLateSince: true,
+      checksLastLateAt: true,
+      checksLastLateDueAt: true,
+      devicePollsLateSince: true,
+      devicePollsLastLateAt: true,
+      devicePollsLastLateDueAt: true,
+    },
+    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
+  const connected: Array<Probe> = probes.filter((probe: Probe): boolean => {
+    return (
+      Boolean(probe.id) &&
+      probe.connectionStatus === ProbeConnectionStatus.Connected
+    );
+  });
+  const diagnostics: ProbeFleetDiagnosticsSummary | null =
+    Redis.isConnected() && connected.length > 0
+      ? await readOr<ProbeFleetDiagnosticsSummary | null>(
+          (): Promise<ProbeFleetDiagnosticsSummary> => {
+            return ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(
+              connected.map(
+                (probe: Probe): { id: ObjectID; name?: string | undefined } => {
+                  return { id: probe.id!, name: probe.name };
+                },
+              ),
+            );
+          },
+          null,
+          "the global probes' replicas for the fleet",
+        )
+      : null;
+  const replicasOf: Map<string, Array<ProbeReplicaDiagnostics>> = new Map<
+    string,
+    Array<ProbeReplicaDiagnostics>
+  >();
+
+  for (const probe of diagnostics?.probes || []) {
+    replicasOf.set(probe.probeId, probe.replicas);
+  }
+
+  const now: Date = OneUptimeDate.getCurrentDate();
+
+  return probes
+    .filter((probe: Probe): boolean => {
+      return Boolean(probe.id);
+    })
+    .map((probe: Probe): FleetGlobalProbe => {
+      const id: string = probe.id!.toString();
+
+      return {
+        id: id,
+        name: probe.name?.trim() || id,
+        lastAlive: toIsoOrNull(probe.lastAlive),
+        checksLateSince: toIsoOrNull(probe.checksLateSince),
+        checksLastLateAt: toIsoOrNull(probe.checksLastLateAt),
+        checksLastLateDueAt: toIsoOrNull(probe.checksLastLateDueAt),
+        devicePollsLateSince: toIsoOrNull(probe.devicePollsLateSince),
+        devicePollsLastLateAt: toIsoOrNull(probe.devicePollsLastLateAt),
+        devicePollsLastLateDueAt: toIsoOrNull(probe.devicePollsLastLateDueAt),
+        version: getProbeRelease(probe),
+        ...InstallationFleetUtil.getProbeReplicas(
+          replicasOf.get(id) || [],
+          now,
+        ),
+      };
+    })
+    .sort((a: FleetGlobalProbe, b: FleetGlobalProbe): number => {
+      return a.name.localeCompare(b.name);
+    });
+}
+
+/*
+ * Every global Runner as Health > Fleet lists it (#12966): its last
+ * heartbeat as OneUptime Health's finding reads it
+ * (GlobalRunnerHeartbeatsReader: none while Runbooks and Code are both
+ * switched off, as no work runs on one), and its release as Health >
+ * Versions reads it. Null without PostgreSQL.
+ */
+async function readGlobalRunnerFleet(): Promise<Array<FleetGlobalRunner> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const [heartbeats, versions]: [
+    GlobalRunnerHeartbeats,
+    Array<ComponentRunnerVersion> | null,
+  ] = await Promise.all([
+    GlobalRunnerHeartbeatsReader.read(),
+    // A release that cannot be read leaves the Runner listed, with none.
+    readOr<Array<ComponentRunnerVersion> | null>(
+      readGlobalRunnerVersions,
+      null,
+      "the global Runners' releases for the fleet",
+    ),
+  ]);
+
+  return InstallationFleetUtil.getGlobalRunners({
+    heartbeats: heartbeats,
+    versions: versions,
+  });
+}
+
+/*
+ * What OneUptime Health > Fleet shows (#12966): every global probe and
+ * global Runner, each read on its own, so one that cannot be read leaves
+ * the other listed.
+ */
+export async function readInstallationFleet(): Promise<InstallationFleet> {
+  const [globalProbes, globalRunners]: [
+    Array<FleetGlobalProbe> | null,
+    Array<FleetGlobalRunner> | null,
+  ] = await Promise.all([
+    readOr<Array<FleetGlobalProbe> | null>(
+      readGlobalProbeFleet,
+      null,
+      "the global probes for the fleet",
+    ),
+    readOr<Array<FleetGlobalRunner> | null>(
+      readGlobalRunnerFleet,
+      null,
+      "the global Runners for the fleet",
+    ),
+  ]);
+
+  return {
+    checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+    installKind: getServerInstallKind(process.env).toString(),
+    serverVersion: AppVersion,
+    globalProbes: globalProbes,
+    globalRunners: globalRunners,
+  };
+}
+
 async function readTlsCertificateExpirySummary(): Promise<TlsCertificateExpirySummary | null> {
   if (!PostgresAppInstance.getDataSource()) {
     return null;
@@ -2509,6 +2880,14 @@ export async function readGlobalProbesBehind(): Promise<
   });
 }
 
+// The release channel the update check follows: UPDATE_CHANNEL's (#12895).
+function followedUpdateChannel(): ReleaseChannel {
+  return ReleaseChannelUtil.getFollowed({
+    setting: UpdateChannel,
+    isSelfHosted: !IsBillingEnabled,
+  });
+}
+
 /*
  * Twilio's callbacks, as Admin Health, the doctor and the support bundle
  * read them (#12940): why each kind was last refused names no token, and is
@@ -2686,6 +3065,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       retention: doctorStats?.retention ?? null,
     };
   },
+  datastoreVersions: readHealthDatastoreVersions,
   migrations: (): Promise<JSONObject> => {
     return getMigrationStatus();
   },
@@ -2748,6 +3128,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
   },
+  hostChecks: (): Promise<Array<HostChecksFact>> => {
+    return HostChecksStore.readFacts(OneUptimeDate.getCurrentDate());
+  },
   processes: (): Promise<ProcessFleet | null> => {
     return ProcessRegistry.read();
   },
@@ -2757,11 +3140,49 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
       id: ObjectID.getZeroObjectID(),
-      select: { latestReleaseVersion: true },
+      select: { latestReleaseVersion: true, latestReleaseChannel: true },
       props: { isRoot: true },
     });
 
-    return config?.latestReleaseVersion || null;
+    // The newest release of the channel this installation follows (#12895).
+    return ReleaseChannelUtil.getLatestVersion({
+      followed: followedUpdateChannel(),
+      storedChannel: config?.latestReleaseChannel,
+      storedVersion: config?.latestReleaseVersion,
+    });
+  },
+  update: async (): Promise<InstallationHealthUpdate | null> => {
+    const config: GlobalConfig | null = await GlobalConfigService.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: {
+        latestReleaseVersion: true,
+        latestReleasePublishedAt: true,
+        latestReleaseChannel: true,
+        securityAdvisories: true,
+        newerReleases: true,
+      },
+      props: { isRoot: true },
+    });
+
+    // As the update notice reads it: nothing when the check is off.
+    return UpdateAvailableHealthUtil.fromUpdateStatus(
+      SecurityAdvisoryMatcher.buildUpdateStatus({
+        currentVersion: AppVersion,
+        isUpdateCheckDisabled: DisableUpdateCheck,
+        isSelfHosted: !IsBillingEnabled,
+        latestVersion: config?.latestReleaseVersion,
+        latestVersionPublishedAt: config?.latestReleasePublishedAt,
+        latestVersionCheckedAt: null,
+        channel: followedUpdateChannel(),
+        latestVersionChannel: config?.latestReleaseChannel,
+        advisories: config?.securityAdvisories,
+        advisoriesCheckedAt: null,
+        newerReleases: config?.newerReleases,
+        lastCheckAttemptedAt: null,
+        lastCheckFailure: null,
+      }),
+      OneUptimeDate.getCurrentDate(),
+    );
   },
   serverSetup: async (): Promise<ServerSetupChecklistAnswer> => {
     /*
@@ -2781,6 +3202,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   globalProbesBehind: (): Promise<Array<InstallationHealthProbeBehind>> => {
     return readGlobalProbesBehind();
+  },
+  globalProbesDisconnected: (): Promise<GlobalProbesDisconnected> => {
+    return GlobalProbesDisconnectedReader.read();
   },
   globalRunners: (): Promise<GlobalRunnerHeartbeats | null> => {
     return GlobalRunnerHeartbeatsReader.read();
@@ -2842,6 +3266,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
     return {
       isTlsVerifyDisabled: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] === "0",
+      // The certificate authorities of your own it trusts, read as Node.js reads them (#12974).
+      trustedCaCertificates: TrustedCaCertificates.readForHealth(),
       // PostgreSQL over TLS, its certificate not checked (#12856).
       isDatabaseTlsUnverified:
         ShouldDatabaseSslEnable && !DatabaseRejectUnauthorized,
@@ -3045,6 +3471,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   customChannels: async (): Promise<Array<CustomChannelHealthFact> | null> => {
     return await CustomChannelHealthReader.readChannelsThatAreOn();
   },
+  notificationDelivery: (): Promise<NotificationDeliveryFacts | null> => {
+    return readDeliveryFacts();
+  },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
@@ -3196,6 +3625,16 @@ export async function getInstallationHealthFacts(
     ? { check: InstallationHealthCheck.QueueValkey, isAnswering: canReadQueues }
     : valkey;
 
+  // Which global probes stopped reporting (#12953), in PostgreSQL; read beside the rest.
+  const globalProbesDisconnectedRead: Promise<GlobalProbesDisconnected | null> =
+    reads.ask<GlobalProbesDisconnected | null>({
+      check: InstallationHealthCheck.GlobalProbes,
+      what: "which global probes stopped reporting",
+      read: readers.globalProbesDisconnected,
+      fallback: null,
+      needs: [postgres],
+    });
+
   /*
    * Read beside the others below; null says it could not be read (#12761),
    * as when it did not answer within the read deadline (#12760).
@@ -3291,6 +3730,20 @@ export async function getInstallationHealthFacts(
     });
 
   /*
+   * How every project's on-call pages went in the last hour, counted in
+   * Valkey as each was sent (#12948): named as not checked when they could
+   * not be read.
+   */
+  const notificationDeliveryRead: Promise<NotificationDeliveryFacts | null> =
+    reads.ask<NotificationDeliveryFacts | null>({
+      check: InstallationHealthCheck.NotificationDelivery,
+      what: "how notifications were delivered",
+      read: readers.notificationDelivery,
+      fallback: null,
+      needs: [valkey],
+    });
+
+  /*
    * Twilio's callbacks refused, from Valkey, and never arriving, from the
    * logs (#12940): a check, named when it could not run (#12759).
    */
@@ -3302,6 +3755,58 @@ export async function getInstallationHealthFacts(
       fallback: null,
       needs: [postgres],
     });
+
+  /*
+   * What the scheduled doctor last reported from the host and the cluster,
+   * which PostgreSQL keeps (#12820): a check, named when it could not run,
+   * so its findings are never taken for cleared.
+   */
+  const hostChecksRead: Promise<Array<HostChecksFact> | null> =
+    reads.ask<Array<HostChecksFact> | null>({
+      check: InstallationHealthCheck.HostChecks,
+      what: "the scheduled doctor's last reports",
+      read: readers.hostChecks,
+      fallback: null,
+      needs: [postgres],
+    });
+
+  /*
+   * The version each datastore that answered runs (#12893), read beside the
+   * rest, within the read deadline (#12760).
+   */
+  const datastoreVersionsRead: Promise<InstallationHealthDatastoreVersions | null> =
+    readers.datastoreVersions &&
+    (isPostgresConnected || isClickhouseConnected || isValkeyConnected)
+      ? reads.fact<InstallationHealthDatastoreVersions | null>({
+          what: "the datastores' versions",
+          read: (
+            signal: AbortSignal,
+          ): Promise<InstallationHealthDatastoreVersions> => {
+            return readers.datastoreVersions!(
+              {
+                postgres: isPostgresConnected,
+                clickhouse: isClickhouseConnected,
+                valkey: isValkeyConnected,
+              },
+              signal,
+            );
+          },
+          fallback: null,
+        })
+      : Promise.resolve(null);
+
+  /*
+   * What lies between this version and the latest (#12885), for the
+   * version's finding, within the read deadline (#12760).
+   */
+  const updateRead: Promise<InstallationHealthUpdate | null> =
+    readers.update && isPostgresConnected
+      ? reads.fact<InstallationHealthUpdate | null>({
+          what: "the releases since this version",
+          read: readers.update,
+          fallback: null,
+        })
+      : Promise.resolve(null);
 
   const [
     migrations,
@@ -3740,6 +4245,7 @@ export async function getInstallationHealthFacts(
     queueValkeyHealth: queueValkeyHealth,
     postgresHealth: postgresHealth,
     clickhouseHealth: clickhouseHealth,
+    datastoreVersions: await datastoreVersionsRead,
     migrations: migrations
       ? {
           pending: pendingOf(postgresMigrations) + pendingOf(dataMigrations),
@@ -3804,6 +4310,7 @@ export async function getInstallationHealthFacts(
     // What the QueueBacklog finding judges each queue by (#12931).
     queueWaits: queueWaits,
     globalProbesBehind: globalProbesBehind,
+    globalProbesDisconnected: await globalProbesDisconnectedRead,
     globalRunners: await globalRunnersRead,
     probeWorkRefusals: probeWorkRefusals,
     realtimeConnectionErrors: await realtimeConnectionErrorsRead,
@@ -3817,7 +4324,9 @@ export async function getInstallationHealthFacts(
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     twilioCallbacks: await twilioCallbacksRead,
+    hostChecks: await hostChecksRead,
     customChannels: customChannels,
+    notificationDelivery: await notificationDeliveryRead,
     version: {
       current: AppVersion,
       latest: latestVersion,
@@ -3827,6 +4336,8 @@ export async function getInstallationHealthFacts(
       }),
       isUpdateCheckDisabled: DisableUpdateCheck,
     },
+    // Only from a reader that asks: facts without it are as before.
+    ...(readers.update ? { update: await updateRead } : {}),
     serverSetup: serverSetup,
     serverProducts: serverProducts,
     areScheduledBackupsOn: areScheduledBackupsOn,
@@ -3932,12 +4443,25 @@ const answerInstallationHealth: (options: {
             answer: kept,
             mismatch: getOpenedAddressMismatch(req.query["openedAt"]),
           })
-        : kept;
+        : /*
+           * The doctors that ask with the POST check the host and the
+           * cluster themselves: what the scheduled doctor reported of them
+           * is left out, or they would say it twice (#12820).
+           */
+          HostChecksUtil.withoutReportedChecks(kept);
+
+      /*
+       * The fixes this server runs itself, on the findings the Admin
+       * Dashboard shows (#12802): read now, by the server that runs them.
+       */
+      const served: InstallationHealthAnswer = options.withOpenedAddress
+        ? await withInstallationHealthActions(answer)
+        : answer;
 
       return Response.sendJsonObjectResponse(
         req,
         res,
-        JSON.parse(JSON.stringify(answer)) as JSONObject,
+        JSON.parse(JSON.stringify(served)) as JSONObject,
       );
     } catch (err) {
       return next(err);
@@ -4084,6 +4608,61 @@ router.post(
 );
 
 /*
+ * The scheduled doctor's reports (#12820, AdminHealthHostChecks): what
+ * `npm run doctor -- --report` saw on the Docker Compose server, and the
+ * Helm chart's doctor CronJob in the cluster, or that a schedule was
+ * turned off. The cluster key only, as /backup-run takes it.
+ */
+router.post(
+  "/host-checks",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        await answerHostChecks(req.body),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Every running OneUptime process (#12796): each process of the App image,
+ * the global probes and the global Runner, with its role, its host and the
+ * release it runs, whether they all run one, and Valkey's release
+ * (AdminHealthProcesses). OneUptime Health > Support Bundle lists them; the
+ * bundle's `runningProcesses` is the same answer. A path of its own: GET
+ * /processes answers the server's processes and their boots (#12763). A
+ * master admin's session only, as the page's other reads.
+ */
+router.get(
+  "/running-processes",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        await getFleetProcesses(),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Support bundle: a single JSON document with the instance version & runtime,
  * redacted (non-secret) configuration, component health, migration status,
  * Postgres + ClickHouse runtime diagnostics, full schema, deep failed-job
@@ -4094,11 +4673,20 @@ router.post(
  * longer guaranteed free of customer data: it should be reviewed before being
  * shared externally. Like the migration status above, it is available on every
  * edition for master admins.
+ *
+ * It also lists every running OneUptime process and Valkey's release
+ * (`runningProcesses`), the Admin Dashboard's settings as switches, kinds and
+ * numbers only (`settings`, SupportBundleSettings) and the last 30 days of
+ * health history (`history`, SupportBundleHistory) (#12796), and goes out
+ * gzipped, never cached (SupportBundleResponse). OneUptime Health > Support
+ * Bundle lists each of its sections (SupportBundleContents).
+ *
+ * The command-line bundles - `npm run doctor -- --bundle` and
+ * `./diagnose.sh --bundle` - put it in their archive beside what only the
+ * host sees, asked with the cluster key, as the doctor's POST (#12797).
  */
-router.get(
-  "/support-bundle",
-  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
-  async (
+function answerSupportBundle(): InstallationHealthHandler {
+  return async (
     req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
@@ -4114,6 +4702,41 @@ router.get(
           null,
           "the last Network check for support bundle",
         );
+      // How every project's notifications went, the last 24 hours by the hour (#12948).
+      const notificationDeliveryRead: Promise<NotificationDeliveryBundle | null> =
+        readOr<NotificationDeliveryBundle | null>(
+          (): Promise<NotificationDeliveryBundle> => {
+            return getDeliveryBundle();
+          },
+          null,
+          "notification delivery for support bundle",
+        );
+      /*
+       * Every running OneUptime process and Valkey's release, the Admin
+       * Dashboard's settings and the last 30 days of health history
+       * (#12796): each read on its own, so one that fails is null.
+       */
+      const processesRead: Promise<JSONObject | null> =
+        readOr<JSONObject | null>(
+          getFleetProcesses,
+          null,
+          "the running processes for support bundle",
+        );
+      const adminDashboardSettingsRead: Promise<JSONObject | null> =
+        PostgresAppInstance.getDataSource()
+          ? readOr<JSONObject | null>(
+              getAdminDashboardSettings,
+              null,
+              "the Admin Dashboard's settings for support bundle",
+            )
+          : Promise.resolve(null);
+      const historyRead: Promise<JSONObject | null> = readOr<JSONObject | null>(
+        (): Promise<JSONObject> => {
+          return getSupportBundleHistory();
+        },
+        null,
+        "the health history for support bundle",
+      );
       // Twilio's callbacks refused in the last day, by kind, and those never arriving (#12940).
       const twilioCallbacksRead: Promise<InstallationHealthTwilioCallbacks | null> =
         readOr<InstallationHealthTwilioCallbacks | null>(
@@ -4180,7 +4803,10 @@ router.get(
           null,
           "when OneUptime was not receiving and lost telemetry for support bundle",
         ),
-        getDiagnosticLogs(),
+        // Every process's warnings and errors of the last day, each role's (#12827).
+        getDiagnosticLogs(DEFAULT_FLEET_LOG_QUERY, {
+          limitPerRole: SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
+        }),
         getSupportBundleLicense(),
         readOr<InstallationHealthAnswer | null>(
           async (): Promise<InstallationHealthAnswer> => {
@@ -4306,11 +4932,14 @@ router.get(
           host: Host,
           nodeVersion: process.version,
         },
+        // Beside `processes` below, the server's processes and their boots (#12763).
+        runningProcesses: await processesRead,
         runtime: getRuntimeInfo(),
         config: getRedactedConfig(),
         configWarnings: getRedactedConfigWarnings(),
         // Every setting of the list, each with where its value comes from; a secret only as set, placeholder or unset (#12879).
         settings: getSupportBundleSettings() as JSONArray,
+        adminDashboardSettings: await adminDashboardSettingsRead,
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
           : null,
@@ -4323,6 +4952,29 @@ router.get(
         network: JSON.parse(
           JSON.stringify(await networkCheckRead),
         ) as JSONObject | null,
+        /*
+         * Counts by channel, settings, outcome and reason code (#12948):
+         * never a phone number, an address or a name.
+         */
+        notificationDelivery: JSON.parse(
+          JSON.stringify(await notificationDeliveryRead),
+        ) as JSONObject | null,
+        /*
+         * The outbound proxy, as host:port and never its user name or
+         * password, NO_PROXY, and what goes directly whatever NO_PROXY says
+         * (#12973).
+         */
+        outboundProxy: JSON.parse(
+          JSON.stringify(OutboundProxySummary.read()),
+        ) as JSONObject,
+        /*
+         * The certificate authorities of your own the server trusts, from
+         * the file NODE_EXTRA_CA_CERTS names: each one's subject, issuer,
+         * expiry and fingerprint, never the file's contents (#12974).
+         */
+        trustedCaCertificates: JSON.parse(
+          JSON.stringify(TrustedCaCertificates.read()),
+        ) as JSONObject,
         twilioCallbacks: JSON.parse(
           JSON.stringify(await twilioCallbacksRead),
         ) as JSONObject | null,
@@ -4370,15 +5022,35 @@ router.get(
         // When OneUptime was not receiving, and the telemetry it lost, over the last month (#12761).
         receivingHistory,
         logs,
+        history: await historyRead,
         postgres: postgresSchema,
         clickhouse: clickhouseSchema,
       };
 
-      return Response.sendJsonObjectResponse(req, res, bundle);
+      return await sendSupportBundle(req, res, bundle);
     } catch (err) {
       return next(err);
     }
-  },
+  };
+}
+
+// The Admin Dashboard's download: a master admin's session, or the master API key.
+router.get(
+  "/support-bundle",
+  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+  answerSupportBundle(),
+);
+
+/*
+ * `npm run doctor -- --bundle` and `./diagnose.sh --bundle`, with the
+ * cluster key, as the doctor's POST takes it: the same bundle, asked on the
+ * server itself, so it comes when no one can sign in - PostgreSQL down, or
+ * no master admin at hand (#12797).
+ */
+router.post(
+  "/support-bundle",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  answerSupportBundle(),
 );
 
 /*

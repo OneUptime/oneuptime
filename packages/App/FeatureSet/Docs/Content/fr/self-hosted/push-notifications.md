@@ -242,7 +242,7 @@ Qu'Expo accepte un push ne signifie pas qu'il a atteint l'appareil : Apple ou Go
 - `DeviceNotRegistered` : l'application mobile a été supprimée de l'appareil, ou son jeton push n'est plus valide. Voir la section suivante.
 - `MessageRateExceeded` : trop de notifications ont été envoyées à l'appareil en peu de temps. Les push suivants vers lui sont envoyés normalement.
 - `MessageTooBig` : la notification dépassait la taille acceptée par les services push. OneUptime raccourcit les notifications pour qu'elles tiennent, cela ne devrait donc pas arriver ; signalez-le si c'est le cas.
-- `InvalidCredentials` ou `MismatchSenderId` : les identifiants push du projet Expo qui a envoyé le push ne sont pas valides. Avec `EXPO_ACCESS_TOKEN`, vérifiez les identifiants push de votre projet Expo ; avec le relais par défaut, contactez le support de OneUptime.
+- `InvalidCredentials` ou `MismatchSenderId` : les identifiants push du projet Expo qui a envoyé le push ne sont pas valides. Avec `EXPO_ACCESS_TOKEN`, vérifiez les identifiants push de votre projet Expo ; avec le relais par défaut, contactez le support de OneUptime. Tout push vers ce type de téléphone échoue alors : l'Admin Dashboard indique donc aussi que le push échoue.
 
 Quand Expo refuse un push d'emblée, le journal des push en donne la raison immédiatement. Via le relais push aussi : le relais transmet le code d'erreur d'Expo au lieu de répondre par une erreur serveur.
 
@@ -258,7 +258,7 @@ Si rien de tout cela n'aide, écrivez-nous à [hello@oneuptime.com](mailto:hello
 
 ### L'Admin Dashboard indique que le push échoue
 
-L'Admin Dashboard indique que le push échoue quand les notifications push du serveur ne partent plus : le relais push, Expo Push ou Web Push les a refusées, ou n'a pas pu être joint. Il indique depuis quand, et ce qui a été répondu. Un push refusé par un seul appareil, par exemple vers une app désinstallée, ne compte pas. Dès qu'un push repart, le push est indiqué comme fonctionnant. Envoyez une notification push de test pour le vérifier.
+L'Admin Dashboard indique que le push échoue quand les notifications push du serveur ne partent plus : le relais push, Expo Push ou Web Push les a refusées, ou n'a pas pu être joint. Il l'indique aussi quand un accusé de livraison dit qu'Apple ou Google a refusé les identifiants push, bien qu'Expo continue d'accepter les push. Il indique depuis quand, et ce qui a été répondu ou ce qu'il faut faire. Un push refusé par un seul appareil, par exemple vers une app désinstallée, ne compte pas. Dès qu'un push repart, le push est indiqué comme fonctionnant ; après des identifiants refusés, seulement quand un accusé dit qu'un push vers ce type de téléphone, iPhone ou Android, a été livré, environ 15 minutes après son envoi. Envoyez une notification push de test pour le vérifier.
 
 ## Étapes suivantes
 

@@ -7,8 +7,9 @@
  * `scale: auto` has the chart choose small or medium from the cluster's
  * nodes, once, and keep the choice in the ConfigMap <release>-scale-auto
  * (templates/_scale.tpl). helm template (Argo CD) cannot see the nodes, so
- * there auto runs small: the render is small's, and the ConfigMap keeps no
- * choice, so the first helm upgrade that sees the nodes chooses.
+ * there auto runs small: the render is small's, but for the scale as set the
+ * app is told (#12915), and the ConfigMap keeps no choice, so the first helm
+ * upgrade that sees the nodes chooses.
  * tests/scale-auto_test.yaml holds the choice itself, against a stand-in
  * cluster.
  *
@@ -85,6 +86,38 @@ const objectsOf = (scale) => {
   return objects;
 };
 
+/*
+ * The values of a render's ONEUPTIME_SCALE variables: the scale as set,
+ * which the app reads for OneUptime Health > Capacity > Plan beside the
+ * profile that runs (templates/_capacity-plan.tpl, #12915). Each is set to
+ * `to` when one is given.
+ */
+const scaleAsSet = (node, to) => {
+  if (Array.isArray(node)) {
+    return node.flatMap((item) => {
+      return scaleAsSet(item, to);
+    });
+  }
+
+  if (!node || typeof node !== "object") {
+    return [];
+  }
+
+  if (node.name === "ONEUPTIME_SCALE" && "value" in node) {
+    const value = node.value;
+
+    if (to !== undefined) {
+      node.value = to;
+    }
+
+    return [value];
+  }
+
+  return Object.values(node).flatMap((child) => {
+    return scaleAsSet(child, to);
+  });
+};
+
 describeWithHelm("scale: auto", () => {
   test("renders under helm template as scale: small, with a ConfigMap that keeps no choice", () => {
     const auto = objectsOf("auto");
@@ -97,6 +130,13 @@ describeWithHelm("scale: auto", () => {
     });
 
     delete auto["ConfigMap/ou-scale-auto"];
+
+    // The app is told the scale as set: auto here, where small's says small.
+    const told = scaleAsSet(auto, "small");
+
+    expect(told.length).toBeGreaterThan(0);
+    expect([...new Set(told)]).toEqual(["auto"]);
+    expect([...new Set(scaleAsSet(small))]).toEqual(["small"]);
 
     expect(Object.keys(auto).sort()).toEqual(Object.keys(small).sort());
 

@@ -5,6 +5,9 @@ import {
   ProbeReplicaDiagnostics,
   ProbeReplicaIssueKind,
 } from "../Probe/ProbeReplicaDiagnostics";
+import ProbeReplicaFactsUtil, {
+  ProbeReplicaFacts,
+} from "../Probe/ProbeReplicaFacts";
 import ProbeReportedVersionUtil from "../Probe/ProbeReportedVersion";
 import { translationKey } from "../Translator";
 
@@ -19,6 +22,10 @@ import { translationKey } from "../Translator";
  * connected probe that reported lately: the hostname, the version, when it
  * last reported, and what is wrong with it (GET
  * /admin/health/probe-replicas, which reads what the support bundle reads).
+ * Under each copy, what it reported (#12956): its checks, browser checks
+ * and device polls of how many it may run at once, the results waiting and
+ * dropped, its longest stall, memory, ping and browser, the number a
+ * finding is about marked (ProbeReplicaFacts).
  */
 
 export interface ProbeReplicaRow {
@@ -29,6 +36,8 @@ export interface ProbeReplicaRow {
   reportedAt: string | null;
   // What is wrong with it, in the order it was found: none when nothing is.
   issues: Array<ProbeReplicaIssueKind>;
+  // What it reported (#12956); left out by an answer that did not carry it.
+  facts?: ProbeReplicaFacts | undefined;
 }
 
 export interface ProbeReplicasOfProbe {
@@ -122,6 +131,10 @@ export function getProbeReplicasAnswer(
                   null,
                 reportedAt: replica.reportedAt || null,
                 issues: issues.get(replica.instanceId) || [],
+                facts: ProbeReplicaFactsUtil.getFacts(
+                  replica,
+                  probe.evaluation?.issues || [],
+                ),
               };
             })
             .sort((a: ProbeReplicaRow, b: ProbeReplicaRow): number => {
@@ -193,6 +206,11 @@ export function parseProbeReplicasAnswer(
         continue;
       }
 
+      // What it reported (#12956), when the answer carries it and it reads.
+      const facts: ProbeReplicaFacts | null = ProbeReplicaFactsUtil.readFacts(
+        replica["facts"],
+      );
+
       replicas.push({
         instanceId: instanceId,
         hostname: hostname,
@@ -203,6 +221,7 @@ export function parseProbeReplicasAnswer(
             return typeof kind === "string" && ISSUE_KINDS.includes(kind);
           },
         ),
+        ...(facts ? { facts: facts } : {}),
       });
     }
 

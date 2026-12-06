@@ -310,6 +310,11 @@ test("every listen on the ingress ports in the template is followed by its IPv6 
       /^\$\{PROVISION_SSL_LISTEN_DIRECTIVE\}$/,
       "${PROVISION_SSL_IPV6_LISTEN_DIRECTIVE}",
     ],
+    // OTLP over gRPC without TLS, on a port of its own (#12977).
+    [
+      /^\s*listen \$\{NGINX_LISTEN_ADDRESS\}4317 default_server \$\{NGINX_LISTEN_OPTIONS\};/,
+      "${NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE}",
+    ],
   ];
 
   for (const [listenLine, twin] of twins) {
@@ -329,12 +334,24 @@ test("every listen on the ingress ports in the template is followed by its IPv6 
     );
   }
 
+  /*
+   * The primary's port for this server's own requests while the PROXY
+   * protocol is on, 7848 (#12980), has no twin: Docker Compose publishes it
+   * on 127.0.0.1 alone, and hands it in over IPv4.
+   */
+  const localListen = lines.findIndex((line) => {
+    return /^\s*listen \$\{NGINX_LISTEN_ADDRESS\}7848;/.test(line);
+  });
+
+  assert.notEqual(localListen, -1, "the primary's 7848 listen");
+  assert.equal(lines[localListen + 1].trim(), "# END proxy-protocol-local");
+
   // And nothing else listens on an ingress port behind the script's back.
   const listenLines = lines.filter((line) => {
     return /^\s*listen\s/.test(line) || /^\$\{\w*LISTEN\w*\}$/.test(line);
   });
 
-  assert.equal(listenLines.length, 8, listenLines.join("\n"));
+  assert.equal(listenLines.length, 11, listenLines.join("\n"));
 });
 
 test("NGINX_LISTEN_OPTIONS is written on the default_server listen of each port, and nowhere else", () => {
@@ -342,7 +359,8 @@ test("NGINX_LISTEN_OPTIONS is written on the default_server listen of each port,
     return line.includes("${NGINX_LISTEN_OPTIONS}");
   });
 
-  assert.equal(optionLines.length, 2);
+  // 7849, 7850 and the OTLP over gRPC port, 4317 (#12977).
+  assert.equal(optionLines.length, 3);
 
   for (const line of optionLines) {
     assert.match(line, /\bdefault_server\b/);
@@ -352,7 +370,7 @@ test("NGINX_LISTEN_OPTIONS is written on the default_server listen of each port,
     optionLines.map((line) => {
       return /\}(\d+)\b/.exec(line)[1];
     }),
-    INGRESS_PORTS,
+    INGRESS_PORTS.concat(["4317"]),
   );
 
   // The primary's listen on 7850, which PROVISION_SSL adds, takes none.

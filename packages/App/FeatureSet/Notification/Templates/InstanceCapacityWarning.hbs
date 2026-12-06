@@ -1,16 +1,23 @@
+{{!--
+  A CAPACITY CHECK NEAR ITS LIMIT (EvaluateInstanceCapacity), to each master
+  admin in the language on their account (#12803): this template's own
+  sentences through the email language helpers (Utils/EmailLanguage), and
+  the check's words - the badge, the detail rows, the setting to change and
+  the button - written in that language by InstanceCapacityNotification.
+--}}
 {{> Start this}}
 
 {{> Logo this}}
 
-{{> EmailTitle title=(concat "ACTION REQUIRED: your " (brandName) " server is running out of room.") }}
+{{> EmailTitle title=(tt "ACTION REQUIRED: your {{product}} server is running out of room." product=(brandName)) }}
 
 {{> StatusBadge badgeType=badgeType badgeText=badgeText }}
 
-{{> InfoBlock info=(concat (brandNameHtml) " checks how close this server is to its limits every five minutes. One of them is near its limit: what is running out, how close it is and the setting that gives it more room are below.") }}
+{{> InfoBlock info=(ttHtml "{{product}} checks how close this server is to its limits every five minutes. One of them is near its limit: what is running out, how close it is and the setting that gives it more room are below." product=(brandName)) }}
 
 {{> DetailBoxStart this }}
 {{#if oneuptimeHost}}
-{{> DetailBoxField title=(concat (brandName) " Host: ") plainText=oneuptimeHost }}
+{{> DetailBoxField title=(tt "{{product}} Host:" product=(brandName)) plainText=oneuptimeHost }}
 {{/if}}
 {{#if detail1Title}}
 {{> DetailBoxField title=detail1Title plainText=detail1Text }}
@@ -38,7 +45,7 @@
 {{> ButtonBlock buttonUrl=healthPageLink buttonText=healthPageButtonText }}
 {{/if}}
 
-{{> InfoBlock info=(concat "You are receiving this email because you are a master admin on this " (brandNameHtml) " server. It is sent once when a limit is near, once more if it turns critical, and not again until that limit is healthy.") }}
+{{> InfoBlock info=(ttHtml "You are receiving this email because you are a master admin on this {{product}} server. It is sent once when a limit is near, once more if it turns critical, and not again until that limit is healthy." product=(brandName)) }}
 
 {{> Footer this}}
 

@@ -232,6 +232,29 @@ OneUptime متغیرها را هنگام شروع می‌خواند. اگر یک
 - این گزارش هرگز خود پیام را نگه نمی‌دارد، چون بازنشانی گذرواژه یا پیوند ورود هر کسی را که آن را داشته باشد راه می‌دهد. پیوندی که در موضوع باشد به شکل `[link]` نگه داشته می‌شود.
 - فقط مدیران اصلی می‌توانند آن را بخوانند. هر ایمیل ۳۰ روز نگه داشته می‌شود.
 
+## Read bounces and spam complaints
+
+A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+
+- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
+- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
+- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+
+To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+
+| Mail service | In the mail service | Save under **Edit Email Events** |
+| --- | --- | --- |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
+| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+
+An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+
 ## باخبر شدن وقتی ایمیل یا پراب‌ها از کار می‌افتند
 
 وقتی ایمیل سرور از کار بیفتد، هیچ پراب سراسری گزارش ندهد، یک پراب سراسری عقب بماند (مانیتورهایش کمتر از مقدار تنظیم‌شده بررسی یا دستگاه‌های شبکه‌اش کمتر سرکشی شوند)، یا رونوشت‌های App دیگر کار پراب‌ها را به آن‌ها ندهند (چند دقیقه به بیشتر درخواست‌های کار آن‌ها پاسخ «مشغول» بدهند)، OneUptime به مدیران اصلی خبر می‌دهد، و یک بار دیگر وقتی همه‌چیز درست شود. سروری که همهٔ پراب‌هایش سفارشی‌اند هم از رونوشت‌های App باخبر می‌شود. جای آن را در کارت **اعلان‌های قطعی** در همین صفحه برگزینید:
@@ -248,6 +271,8 @@ OneUptime متغیرها را هنگام شروع می‌خواند. اگر یک
 وقتی یک [کانال اعلان سفارشی](/docs/self-hosted/custom-notification-channels#وقتی-یک-کانال-دیگر-نمیرساند) که روشن است دیگر فراخوان‌ها را نمی‌رساند، این هم به همین شیوه خبر داده می‌شود، به **ایمیل اعلان مدیریت** هم، و یک بار دیگر وقتی کانال‌ها دوباره می‌رسانند. پیام نام کانال و دلیل را می‌گوید، مانند HTTP 503، و هرگز نشانی آن را نمی‌گوید.
 
 OneUptime وقتی یک Runner سراسری دیگر ضربان نمی‌فرستد هم به همین شیوه به آن‌ها خبر می‌دهد. پیام نام Runnerی را که آفلاین شد می‌برد، یا می‌گوید چند تا آفلاین شدند، و اینکه آیا گام‌های رانبوک هنوز روی Runner سراسری دیگری اجرا می‌شوند. یک Runner سراسری وقتی ۵ دقیقه ضربانی نفرستد آفلاین به شمار می‌آید، و هرگز برای دقیقه‌هایی که خود OneUptime از کار افتاده بود، و وقتی دوباره ضربان بفرستد، که زودتر از ۶ دقیقه پس از آفلاین شدنش نیست، برگشته به شمار می‌آید؛ پس از Runnerی که مدام می‌ایستد و دوباره راه می‌افتد فقط یک بار خبر داده می‌شود. [وقتی یک Runner سراسری دیگر ضربان نمی‌فرستد](/docs/runbooks/agents#وقتی-یک-runner-سراسری-دیگر-ضربان-نمیفرستد) را ببینید.
+
+OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#بررسی-پراب-قطعشده).
 
 وقتی پیامک، تماس‌های تلفنی، اعلان‌های پوش، WhatsApp و Telegram خود سرور دیگر فرستاده نشوند هم خبر داده می‌شود، هرگز از راه همانی که از کار افتاده است. پیامی دربارهٔ پیامک یا تماس‌ها کد خطای Twilio و معنای آن را می‌گوید.
 

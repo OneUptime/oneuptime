@@ -54,8 +54,8 @@ Cette page décrit ce que comprend chaque édition, comment exécuter l'Enterpri
 | [Canaux de notification personnalisés](/docs/self-hosted/custom-notification-channels) : alerter les personnes via votre propre service, comme l'application de votre entreprise | Non | Oui | Sans objet |
 | [Durée de session](/docs/self-hosted/session-length) : combien de temps les personnes restent connectées, et combien de temps sans utiliser OneUptime | Non | Oui | Sans objet |
 | Vue de la capacité ClickHouse, alertes de capacité et purge automatique du disque | Oui | Oui | Sans objet |
-| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | Oui | Oui | Sans objet |
-| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | Oui | Oui | Sans objet |
+| Santé OneUptime : ce qui demande votre attention, la capacité avec alertes par e-mail, les notifications de panne et le journal de santé | Oui | Oui | Sans objet |
+| État des migrations, paquet de support, journaux de diagnostic, sondes globales, attentes de verrous PostgreSQL, pourquoi les tâches en arrière-plan ont échoué, ce qui a demandé votre attention et quand, et ce qui a changé sur le serveur, dans l'Admin Dashboard | Oui | Oui | Sans objet |
 | Gestion de la licence Enterprise, des sièges et des instances | Non | Oui | Sans objet |
 
 L'authentification unique comprend « Require SSO to sign in » pour les projets, les pages de statut privées et toute l'instance, dans les deux éditions.

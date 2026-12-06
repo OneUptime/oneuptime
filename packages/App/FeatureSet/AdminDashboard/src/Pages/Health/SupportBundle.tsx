@@ -9,27 +9,13 @@ import Card from "Common/UI/Components/Card/Card";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
-import { translationKey } from "Common/Types/Translator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
-
-/*
- * What the diagnostic bundle ships with — rendered as a checklist so admins
- * know exactly what leaves their instance before they download it.
- */
-const BUNDLE_CONTENTS: Array<string> = [
-  translationKey("Instance version & build"),
-  translationKey("Runtime & resource usage"),
-  translationKey("Effective configuration (secrets redacted)"),
-  translationKey("Component health & datastore capacity"),
-  translationKey("Database migration status"),
-  translationKey("Queue stats & failed jobs (full body, options & logs)"),
-  translationKey("Application, Postgres, ClickHouse & Valkey logs"),
-  translationKey("Postgres diagnostics (connections, table stats)"),
-  translationKey("ClickHouse diagnostics (mutations, parts)"),
-  translationKey("Postgres & ClickHouse schema (structure only)"),
-];
+import {
+  SUPPORT_BUNDLE_CONTENTS,
+  SupportBundleContent,
+} from "./SupportBundleContents";
 
 // Trigger a client-side download of the given text content as a file.
 const downloadFile: (
@@ -108,20 +94,21 @@ const SupportBundle: FunctionComponent = (): ReactElement => {
                 {translator.translateText("What's included")}
               </div>
               <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
-                {BUNDLE_CONTENTS.map(
-                  (item: string, index: number): ReactElement => {
+                {/* Every section of the bundle, each named (#12796). */}
+                {SUPPORT_BUNDLE_CONTENTS.map(
+                  (content: SupportBundleContent): ReactElement => {
                     return (
                       <div
-                        key={index}
-                        className="flex items-center gap-2 text-sm text-gray-700"
+                        key={content.keys.join(",")}
+                        className="flex items-start gap-2 text-sm text-gray-700"
                       >
                         <Icon
                           icon={IconProp.CheckCircle}
                           size={SizeProp.Small}
-                          className="h-4 w-4 flex-shrink-0 text-green-500"
+                          className="mt-0.5 h-4 w-4 flex-shrink-0 text-green-500"
                         />
-                        <span className="truncate">
-                          {translator.translateText(item)}
+                        <span className="min-w-0">
+                          {translator.translateText(content.title)}
                         </span>
                       </div>
                     );

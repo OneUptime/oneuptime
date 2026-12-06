@@ -73,9 +73,10 @@ const CHANNEL_WORDS: Record<ServerAlertChannel, string> = {
  * #9500): one reader, so the two never disagree about which probe is
  * behind.
  *
- * A probe that is not connected is never behind - Disconnected says more,
- * and the job keeps nothing for it. Global probes are few, so every
- * connected one is read and judged here rather than narrowed in SQL.
+ * A probe that is not connected is never behind - Disconnected says more
+ * (GlobalProbesDisconnectedReader, #12953), and the job keeps nothing for
+ * it. Global probes are few, so every connected one is read and judged
+ * here rather than narrowed in SQL.
  *
  * One behind for GLOBAL_PROBES_BEHIND_ALARM_AFTER_MS raises an alarm in the
  * server log too (alarmText, ProbeAlarmLog), each time ServerAlerts looks

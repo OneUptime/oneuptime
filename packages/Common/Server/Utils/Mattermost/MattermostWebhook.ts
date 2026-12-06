@@ -530,7 +530,7 @@ export default class MattermostWebhook {
     }
 
     if (UNTRUSTED_CERTIFICATE_CODES.includes(code)) {
-      return `The Mattermost server's TLS certificate is not trusted (${code}). A self-hosted install can trust its own certificate authority with NODE_EXTRA_CA_CERTS.`;
+      return `The Mattermost server's TLS certificate is not trusted (${code}). A self-hosted install can trust its own certificate authority: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes.`;
     }
 
     if (code === "EPROTO" || message.includes("wrong version number")) {

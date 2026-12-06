@@ -10,8 +10,9 @@ OneUptime checks itself every 5 minutes: its databases, its background jobs, its
 - [ClickHouse health](#clickhouse-health): Refused inserts, mutations, parts, its disk and its schema.
 - [Telemetry and clocks](#telemetry-and-clocks): Refused telemetry, and clocks that disagree.
 - [Probes](#probes): Batching, pings, the synthetic browser and replicas.
-- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS and custom domains' certificates.
+- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS, your own certificate authority and custom domains' certificates.
 - [Settings, license and messaging](#settings-license-and-messaging): Environment variables, startup migrations, master admins' two-factor authentication, the Enterprise license, messaging and custom channels, and Slack and Microsoft Teams.
+- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [Checks that could not run](#checks-that-could-not-run): When OneUptime could not read what it checks.
 - [Findings with a guide of their own](#findings-with-a-guide-of-their-own): Migrations and upgrades, background and scheduled jobs, processes and releases, ClickHouse's refused inserts and retention, the secrets, the heartbeat, the network, Twilio's callbacks and updates.
 :::
@@ -878,6 +879,31 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 :::
 
+### A global probe stopped reporting
+
+A global probe has not reported since the time the finding names, while another global probe still reports. Its monitors are checked by their other probes only, and a monitor no other probe checks is not checked at all: the finding says how many of each. The usual causes: its container or pod stopped or keeps restarting, it cannot reach OneUptime's address, or the server no longer knows its key. If you no longer run it, move its monitors to another global probe with **Move Monitors** under **Settings > Global Probes**, then delete it there.
+
+:::tabs
+@tab Docker Compose
+See whether it runs, and read why it stopped:
+
+```bash
+npm run ps
+npm run logs --services=probe-1
+```
+
+Then run `npm start` to start it again. For the second probe, use `probe-2`.
+@tab Kubernetes
+See whether it runs, and read why it stopped:
+
+```bash
+kubectl get pods | grep probe
+kubectl logs deploy/my-oneuptime-probe-one --tail=200
+```
+
+Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`. Each probe of the Helm values' `probes` runs as `my-oneuptime-probe-<key>`.
+:::
+
 ## Address and certificates
 
 ### Shared visitor address
@@ -898,7 +924,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) has each step.
+`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) shows.
 @tab Kubernetes
 With the chart's gateway Service as a `LoadBalancer` or `NodePort`, keep each visitor's address on the way to the gateway. Set this in your Helm values, then run `helm upgrade`:
 
@@ -910,7 +936,7 @@ nginx:
 
 Behind your own ingress controller (`ingress.enabled`), set `externalTrafficPolicy: Local` on the controller's own Service instead. The chart makes the gateway's Service internal, so that the controller is the only way in, and sets `trustedProxyHops` for the controller's class.
 
-A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
+A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
 :::
 
 ### Live updates
@@ -947,14 +973,38 @@ Point the domain's DNS record at the cluster's load balancer, and let Let's Encr
 
 ### TLS certificate verification
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 :::tabs
 @tab Docker Compose
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from `config.env`. Put your certificate authority's certificate in a file, and name it with `NODE_EXTRA_CA_CERTS`. Then run `npm start`.
+Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
 @tab Kubernetes
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from your Helm values and any `extraEnv`. Mount your certificate authority's certificate in the pods and name it with `NODE_EXTRA_CA_CERTS`. Then run `helm upgrade`.
+Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
 :::
+
+### Your own certificate authority
+
+OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+
+:::tabs
+@tab Docker Compose
+```bash
+grep TRUSTED_CA_CERTIFICATES_FILE config.env
+openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+@tab Kubernetes
+```bash
+helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
+kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca.pem
+openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+:::
+
+[Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 ### Custom domain certificates
 
@@ -1140,6 +1190,119 @@ helm test my-oneuptime --logs
 ```
 :::
 
+### On-call pages failing
+
+On-call pages failed to deliver in the last hour, across every project: the finding says how many, and the codes the providers answered with. **Delivery**, under **OneUptime Health** in the Admin Dashboard, lists each code with what it means, how many projects it affects, and whether those pages went through the server's settings or a project's own. Fix the settings or the provider account the code names: the server's on their page under **Settings** in the Admin Dashboard, and a project's own Twilio account, SMTP server or workspace connection in that project. Each message, and what the provider answered, is in its project's [notification logs](/docs/notifications/notification-logs).
+
+The finding clears an hour after the failures stop:
+
+:::tabs
+@tab Docker Compose
+`npm run doctor` lists it until then:
+
+```bash
+npm run doctor
+```
+@tab Kubernetes
+`helm test` lists it until then:
+
+```bash
+helm test my-oneuptime --logs
+```
+:::
+
+### On-call policies that do not start
+
+On-call policy runs could not be started in the last hour, so they paged nobody: the finding says how many. A run does not start when, for example, the database times out or its policy was deleted a moment before. The log names each run's policy, the incident, alert or episode it was for, and why, on a line with `could not be started`. That record's on-call tab shows the runs that did start: page anyone else it needs by hand. The finding clears an hour after the last run that did not start.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep "could not be started"
+```
+
+Read `npm run logs --services=worker` too when the `worker` containers run.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
+```
+
+Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`.
+:::
+
+### Email bounces and spam complaints
+
+The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
+
+- Bounces: **Addresses the mail server refused**, on the same page, lists each address that bounced, and each project's **Email Log** marks the emails that did. Take those addresses off status page subscribers and notification methods.
+- Spam complaints: send status page emails only to subscribers who asked for them, and keep unsubscribing one click away.
+
+The rates count only the events the server took. A post it refused, and an event it could not save, are in the app's log:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep -i "email event"
+```
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
+```
+:::
+
+## Seen from the host and the cluster
+
+OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+
+- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
+- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+
+### Seen from the host or the cluster
+
+Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Fix what it says. The next report leaves out what is fixed, and the finding goes.
+@tab Kubernetes
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+:::
+
+### No report from the scheduled doctor
+
+OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+
+:::tabs
+@tab Docker Compose
+See whether the schedule runs, and why a run did not report:
+
+```bash
+systemctl status oneuptime-doctor.timer
+journalctl -u oneuptime-doctor.service -n 50
+npm run doctor -- --report
+```
+
+Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+@tab Kubernetes
+See the CronJob's last runs, and read one's log:
+
+```bash
+kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
+kubectl logs job/<job>
+```
+
+To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
+:::
+
 ## Checks that could not run
 
 OneUptime says when it could not read what it checks, rather than call it healthy: the clocks of its datastores, whether it refuses telemetry, or whether `ENCRYPTION_SECRET` is the key the database was encrypted with. The reason is in the app's log, on a line that names `AdminHealth`. Most often a datastore did not answer: fix that finding first. Then choose **Re-check**.
@@ -1186,3 +1349,4 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 | Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes#what-the-chart-warns-about) |
 | Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
 | Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |

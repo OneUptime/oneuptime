@@ -1,4 +1,5 @@
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
+import { writtenText } from "./DocsContentSupport";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
 import { WorkflowDocsPaths } from "Common/Types/Workflow/Documentation/DocumentationLinks";
 import MonitorType, {
@@ -256,7 +257,10 @@ describe("the monitor types in the translated docs", () => {
           pagesOf(language).map((page: string) => {
             return {
               page,
-              text: fs.readFileSync(path.join(DOCS, language, page), "utf8"),
+              // The settings reference's rows are English in every language.
+              text: writtenText(
+                fs.readFileSync(path.join(DOCS, language, page), "utf8"),
+              ),
             };
           }),
           drawnTitles(language),

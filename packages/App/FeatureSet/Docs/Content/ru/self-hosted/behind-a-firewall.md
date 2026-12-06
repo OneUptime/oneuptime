@@ -79,6 +79,10 @@
 
 Оповещениям и подтверждениям входящий доступ не нужен. Meta отправляет отчёты о доставке и прочтении на `/api/notification/whatsapp/webhook`; без них журнал WhatsApp в OneUptime не может показать, было ли сообщение доставлено, прочитано или не дошло уже после того, как Meta его приняла. Meta подписывает каждый запрос и не публикует фиксированных адресов.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack и Microsoft Teams
 
 Кнопки, меню и команды в их сообщениях обращаются к вашему серверу с адресов, которые ни один из них не публикует. Пути и то, как их опубликовать, описаны на страницах [Интеграция со Slack](/docs/self-hosted/slack-integration) и [Интеграция с Microsoft Teams](/docs/self-hosted/microsoft-teams-integration).

@@ -232,6 +232,29 @@ OneUptime は起動時に変数を読み取ります。数値ではないポー�
 - パスワードのリセットやサインインリンクは持っている人を誰でも中に入れてしまうため、ログにメッセージ本文は保存されません。件名に含まれるリンクは `[link]` として保存されます。
 - 読めるのはマスター管理者だけです。各メールは 30 日間保管されます。
 
+## Read bounces and spam complaints
+
+A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+
+- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
+- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
+- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+
+To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+
+| Mail service | In the mail service | Save under **Edit Email Events** |
+| --- | --- | --- |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
+| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+
+An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+
 ## メールやプローブが止まったときに知らせを受ける
 
 サーバーのメールが動かなくなったとき、グローバルプローブがひとつも報告しなくなったとき、グローバルプローブが遅延したとき (モニターのチェックやネットワークデバイスのポーリングが設定より少ない頻度になったとき)、または App レプリカがプローブに作業を渡さなくなったとき (数分にわたってプローブからの作業の要求のほとんどにビジー状態で応答したとき)、OneUptime はマスター管理者に知らせ、元に戻ったときにもう一度知らせます。プローブがすべてカスタムプローブのサーバーにも、App レプリカのことは知らされます。知らせる先は、同じページの **停止の通知** カードで選びます。
@@ -248,6 +271,8 @@ App レプリカについての知らせは、レプリカの名前、プロー�
 オンになっている [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels#チャネルが配信しなくなったとき) が呼び出しを配信しなくなった場合も、 **管理者通知メール** を含めて知らされ、チャネルが再び配信するようになるともう一度知らされます。メッセージにはチャネルとその理由（HTTP 503 など）が示され、URL が示されることはありません。
 
 グローバル Runner のハートビートが止まったときも、OneUptime は同じように知らせます。メッセージには、オフラインになった Runner の名前かその数と、Runbook のステップがまだほかのグローバル Runner で実行されるかどうかが示されます。グローバル Runner は、5 分間ハートビートがないとオフラインと見なされ（OneUptime 自体が停止していた時間は数えません）、再びハートビートすると復帰と見なされます。復帰はオフラインになってから早くても 6 分後なので、止まったり動いたりを繰り返す Runner について知らされるのは 1 回だけです。 [グローバル Runner のハートビートが止まったとき](/docs/runbooks/agents#グローバル-runner-のハートビートが止まったとき) を参照してください。
+
+OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#切断されたプローブを調べる).
 
 サーバー自身の SMS、電話、プッシュ通知、WhatsApp、Telegram が送信されなくなったときも、止まったものを通さずに知らされます。SMS や通話についての知らせには、Twilio のエラーコードとその意味が示されます。
 

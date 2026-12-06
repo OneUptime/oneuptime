@@ -150,6 +150,10 @@ import {
   CustomChannelHealthFact,
   CustomChannelHealthState,
 } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
+import {
+  NotificationDeliveryFacts,
+  NotificationDeliveryLedgerChannel,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryLedger";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -2023,6 +2027,27 @@ describe("every read within its deadline", () => {
   });
 
   /*
+   * What the datastores run (#12893) and what lies between this version and
+   * the latest (#12885): facts for their findings, and no checks of their own.
+   */
+  test("the datastores' versions and the releases since this version are read within the deadline too: none, and no check is named", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({ datastoreVersions: never, update: never }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.datastoreVersions).toBe(null);
+    expect(read.facts!.update).toBe(null);
+    expect(read.facts!.unchecked).toEqual([]);
+  });
+
+  /*
    * When OneUptime was not receiving (#12761), the telemetry it refuses
    * (#12764) and the datastores' clocks (#12781) each say themselves when
    * their read fails, with a finding of their own: read within the read
@@ -2681,6 +2706,43 @@ describe("who may ask", () => {
       ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
     );
   });
+
+  /*
+   * The support bundle (#12797): the Admin Dashboard's download, and the
+   * same bundle for `npm run doctor -- --bundle` and `diagnose.sh --bundle`,
+   * with the cluster key, as the doctor's POST takes it.
+   */
+  test("the support bundle answers the Admin Dashboard's GET and the command-line bundles' POST, each behind its one check", () => {
+    const layers: Array<RouteLayer> = (
+      AdminHealthRouter as unknown as { stack: Array<RouteLayer> }
+    ).stack.filter((layer: RouteLayer): boolean => {
+      return layer.route?.path === "/support-bundle";
+    });
+
+    expect(
+      layers.map((layer: RouteLayer): Record<string, boolean> => {
+        return layer.route?.methods || {};
+      }),
+    ).toEqual([{ get: true }, { post: true }]);
+    expect(
+      layers.map((layer: RouteLayer): Array<unknown> => {
+        return (layer.route?.stack || []).map(
+          (handler: { handle: unknown }): unknown => {
+            return handler.handle;
+          },
+        );
+      }),
+    ).toEqual([
+      [
+        MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+        expect.any(Function),
+      ],
+      [
+        ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+        expect.any(Function),
+      ],
+    ]);
+  });
 });
 
 /*
@@ -3017,6 +3079,12 @@ describe("over HTTP", () => {
     // Each limit, its last 30 days and when it runs out (#12799).
     expect(body).toHaveProperty("capacity");
     expect(body).toHaveProperty("visitorAddresses");
+    // The outbound proxy and what goes directly (#12973).
+    expect(body).toHaveProperty("outboundProxy.isSet");
+    expect(body).toHaveProperty("outboundProxy.directWhateverNoProxySays");
+    // The certificate authorities of your own it trusts (#12974).
+    expect(body).toHaveProperty("trustedCaCertificates.isSet");
+    expect(body).toHaveProperty("trustedCaCertificates.certificates");
     expect(body).toHaveProperty("globalProbesBehind");
     expect(body).toHaveProperty("probeWorkRefusals");
     expect(body).toHaveProperty("probeFleetDiagnostics");
@@ -3395,6 +3463,71 @@ describe("over HTTP", () => {
       expect(findUsers).not.toHaveBeenCalled();
     });
   });
+
+  // `npm run doctor -- --bundle` and `diagnose.sh --bundle` (#12797).
+  test("POST /support-bundle, with the cluster key: the same bundle, with the doctor's findings", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
+      waiting: 0,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      delayed: 0,
+      repeatable: 0,
+      total: 0,
+    });
+    jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
+
+    const response: globalThis.Response = await fetch(
+      `${baseUrl}/api/admin/health/support-bundle`,
+      {
+        method: "POST",
+        headers: ClusterKeyAuthorization.getClusterKeyHeaders(),
+      },
+    );
+    const body: JSONObject = (await response.json()) as JSONObject;
+
+    expect(response.status).toBe(200);
+    expect(
+      InstallationHealthUtil.parseAnswer(body["doctor"])!.findings.map(
+        (finding: { id: string }): string => {
+          return finding.id;
+        },
+      ),
+    ).toEqual(EVERY_DATASTORE_DOWN);
+    expect(body).toHaveProperty("configWarnings");
+    expect(body).toHaveProperty("postgresSessionDiagnostics");
+  });
+
+  test("POST /support-bundle without the key, or with a wrong one, is refused, a master admin's session and the master API key too", async () => {
+    signInAs(session(true));
+
+    const refusals: Array<{ status: number; message: unknown }> = [];
+
+    for (const headers of [
+      {},
+      { apikey: MASTER_API_KEY },
+      { clusterkey: "not-the-key" },
+      { clusterkey: "please-change-this-to-random-value" },
+    ] as Array<Record<string, string>>) {
+      const response: globalThis.Response = await fetch(
+        `${baseUrl}/api/admin/health/support-bundle`,
+        { method: "POST", headers },
+      );
+
+      refusals.push({
+        status: response.status,
+        message: ((await response.json()) as JSONObject)["message"],
+      });
+    }
+
+    expect(refusals).toEqual([
+      { status: 400, message: CLUSTER_KEY_NOT_FOUND_MESSAGE },
+      { status: 400, message: CLUSTER_KEY_NOT_FOUND_MESSAGE },
+      { status: 400, message: INVALID_CLUSTER_KEY_MESSAGE },
+      { status: 400, message: SHIPPED_CLUSTER_KEY_MESSAGE },
+    ]);
+  });
 });
 
 describe("Day 2 readers & secret scrubbing (#12025)", () => {
@@ -3643,6 +3776,96 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
       expect(
         (await getInstallationHealthFacts(readers())).customChannels,
       ).toBeNull();
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+  test("how every project's on-call pages went is read while Valkey answers; not asked when it does not, and named as not checked when the read fails (#12948)", async () => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+
+    try {
+      let calls: number = 0;
+      const failing: NotificationDeliveryFacts = {
+        onCallPagesLastHour: {
+          sent: 2,
+          failed: 10,
+          notSent: 0,
+          delivered: 0,
+          undelivered: 0,
+          answered: 0,
+          notAnswered: 0,
+        },
+        onCallFailuresLastHour: [
+          {
+            channel: NotificationDeliveryLedgerChannel.SMS,
+            reason: "twilio:20003",
+            count: 10,
+          },
+        ],
+        policyRunsNotStartedLastHour: 0,
+      };
+      const notificationDelivery: NonNullable<
+        InstallationHealthReaders["notificationDelivery"]
+      > = async () => {
+        calls += 1;
+        return failing;
+      };
+
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({ notificationDelivery: notificationDelivery }),
+      );
+
+      expect(facts.notificationDelivery).toEqual(failing);
+      expect(findingIdsOf(facts)).toContain(
+        InstallationHealthFindingId.OnCallPagesFailing,
+      );
+
+      calls = 0;
+
+      const down: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          notificationDelivery: notificationDelivery,
+        }),
+      );
+
+      expect(calls).toBe(0);
+      expect(down.notificationDelivery).toBeNull();
+      expect(down.unchecked).toContainEqual({
+        check: InstallationHealthCheck.NotificationDelivery,
+        reason: InstallationHealthUncheckedReason.DatastoreDown,
+        datastore: InstallationHealthCheck.Valkey,
+      });
+
+      const broken: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          notificationDelivery: async (): Promise<never> => {
+            throw new Error(
+              "Valkey did not answer with the notification counts.",
+            );
+          },
+        }),
+      );
+
+      // Never read as all right (#12759): named, with why.
+      expect(broken.notificationDelivery).toBeNull();
+      expect(broken.unchecked).toContainEqual({
+        check: InstallationHealthCheck.NotificationDelivery,
+        reason: InstallationHealthUncheckedReason.Failed,
+        error: "Valkey did not answer with the notification counts.",
+      });
+      expect(findingIdsOf(broken)).toEqual(["unchecked-notification-delivery"]);
+      expect(InstallationHealthUtil.evaluate(broken)[0]!.adminPath).toBe(
+        "/admin/health/delivery",
+      );
+      expect(InstallationHealthUtil.getChecked(broken)).not.toContain(
+        InstallationHealthCheck.NotificationDelivery,
+      );
     } finally {
       jest.restoreAllMocks();
     }

@@ -530,7 +530,7 @@ class IRCSession {
 
     if (isCertificateProblem) {
       return new IRCError(
-        `The TLS certificate of the IRC server ${this.serverName} is not trusted: ${error.message}. A self-hosted OneUptime can trust a private certificate authority through NODE_EXTRA_CA_CERTS.`,
+        `The TLS certificate of the IRC server ${this.serverName} is not trusted: ${error.message}. A self-hosted OneUptime can trust a private certificate authority: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes.`,
       );
     }
 

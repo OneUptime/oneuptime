@@ -78,6 +78,14 @@ const CLICKHOUSE_PAGE =
 const OWN_POSTGRES =
   "the chart's PostgreSQL has its own, and the restore fills its database";
 const OWN_CLICKHOUSE = "the chart's ClickHouse has its own";
+const PROXY_PROTOCOL =
+  "the load balancer in front of this server sends the PROXY protocol from addresses of its own: in front of the chart's gateway, turn it on with your cloud's annotation and set nginx.proxyProtocol.enabled and nginx.proxyProtocol.trustedAddresses, as \"Behind a load balancer that sends the PROXY protocol\" in the chart's docs/configuration.md says";
+const OUTBOUND_PROXY =
+  "the outbound proxy of this server's containers: on Kubernetes, set outboundProxy.httpsProxy, outboundProxy.httpProxy and outboundProxy.noProxy, or HTTPS_PROXY and HTTP_PROXY from a Secret in extraEnv to keep a password out of the pods' specs (\"Behind an outbound proxy\" in the chart's docs/configuration.md)";
+const TRUSTED_CA_FILE =
+  'a file on this server: give the chart the certificates it holds in ssl.trustedCaBundle.pem, or in a ConfigMap or Secret of yours (ssl.trustedCaBundle.existingConfigMap or existingSecret), as "Trust your own certificate authority" in the chart\'s docs/configuration.md says';
+const PROBE_RECEIVER =
+  "a port probe-1 takes syslog, flow records or SNMP traps on, on this server's network: the chart's probes take them inside their pods, where a Service of yours decides how they are reached";
 const OWN_VALKEY = "the chart's Valkey has its own";
 const FOR_EXTERNAL =
   "only for a PostgreSQL that Docker Compose does not run, and DATABASE_HOST names the one it runs";
@@ -303,13 +311,20 @@ const SETTINGS = {
   },
   ONEUPTIME_HTTP_PORT: { reason: COMPOSE_PORT },
   STATUS_PAGE_HTTPS_PORT: { reason: COMPOSE_PORT },
+  ONEUPTIME_OTLP_GRPC_PORT: { reason: COMPOSE_PORT },
   TRUSTED_PROXY_HOPS: {
     reason:
       "it counts the proxies in front of this server, OneUptime's own included: count them again on Kubernetes, where an empty trustedProxyHops counts the chart's own gateway and ingress",
   },
+  INGRESS_PROXY_PROTOCOL: { reason: PROXY_PROTOCOL },
+  INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES: { reason: PROXY_PROTOCOL },
   TRUSTED_GEO_COUNTRY_HEADER: { path: "trustedGeoHeaders.country" },
   TRUSTED_GEO_REGION_HEADER: { path: "trustedGeoHeaders.region" },
   TRUSTED_GEO_CITY_HEADER: { path: "trustedGeoHeaders.city" },
+  HTTPS_PROXY: { reason: OUTBOUND_PROXY },
+  HTTP_PROXY: { reason: OUTBOUND_PROXY },
+  NO_PROXY: { reason: OUTBOUND_PROXY },
+  TRUSTED_CA_CERTIFICATES_FILE: { reason: TRUSTED_CA_FILE },
   STATUS_PAGE_CNAME_RECORD: { path: "statusPage.cnameRecord" },
   DASHBOARD_CNAME_RECORD: { path: "dashboard.cnameRecord" },
   CUSTOM_DOMAIN_CERTIFICATES: {
@@ -322,6 +337,8 @@ const SETTINGS = {
   },
   APP_TAG: { path: "image.type", as: asEditionOfTag },
   IS_ENTERPRISE_EDITION: { path: "image.type", as: asEdition },
+  // The same registry, with the images under the same names (#12978).
+  IMAGE_REGISTRY: { path: "global.imageRegistry" },
   DATABASE_PUBLISHED_PORT: { reason: COMPOSE_PORT },
   DATABASE_BACKUP_DIRECTORY: { reason: BACKUP_SETTING },
   DATABASE_BACKUP_HOST: { reason: BACKUP_SETTING },
@@ -405,6 +422,10 @@ const SETTINGS = {
   ONEUPTIME_MEMORY_SIZED_FOR: {
     reason:
       "the memory npm start sized Docker's limits for on this server: on Kubernetes, the chart's scale and each service's resources size the pods",
+  },
+  DOCTOR_SCHEDULE: {
+    reason:
+      "how often npm start has npm run doctor check this server and report to OneUptime Health: on Kubernetes, the chart's doctor CronJob checks the cluster, as doctor.schedule says",
   },
   APP_NODE_MAX_HEAP_MB: { path: "app.nodeMaxHeapMb", as: asInteger },
   INGRESS_NODE_MAX_HEAP_MB: { path: "nginx.nodeMaxHeapMb", as: asInteger },
@@ -708,6 +729,14 @@ const SETTINGS = {
     path: "probes.one.snmpGetChunkSize",
     as: asInteger,
   },
+  GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT: { reason: PROBE_RECEIVER },
   GLOBAL_PROBE_1_ONEUPTIME_URL: {
     reason:
       "where probe-1 reaches OneUptime: the chart's probes reach it inside the cluster",
@@ -751,6 +780,14 @@ const SETTINGS = {
   GLOBAL_PROBE_2_MONITOR_FETCH_LIMIT: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SNMP_GET_CHUNK_SIZE: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SYSLOG_RECEIVER_PORT: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_NETFLOW_RECEIVER_PORT: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_IPFIX_RECEIVER_PORT: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SFLOW_RECEIVER_PORT: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_PORT: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_ONEUPTIME_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY: { reason: PROBE_TWO },
