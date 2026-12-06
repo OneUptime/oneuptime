@@ -1,6 +1,6 @@
 # OneUptime-Zustand
 
-OneUptime prüft sich alle 5 Minuten selbst: seine Datenbanken, seine Hintergrundjobs, seine Sonden, seine Adresse und seine Einstellungen. Was Aufmerksamkeit braucht, steht oben auf **OneUptime-Zustand** im Admin-Dashboard, das Schlimmste zuerst. Auf dem Server geben `npm run doctor` mit Docker Compose sowie `helm test` und `diagnose.sh` auf Kubernetes dieselben Befunde aus. Jeder Befund verlinkt auf seinen Abschnitt auf dieser Seite oder auf die Anleitung, die ihn vollständig behandelt.
+OneUptime prüft sich alle 5 Minuten selbst: seine Datenbanken, seine Hintergrundjobs, seine Sonden, seine Adresse und seine Einstellungen. Was Aufmerksamkeit braucht, steht oben auf der Seite **OneUptime-Zustand** im Admin-Dashboard, das Schlimmste zuerst. Auf dem Server geben `npm run doctor` mit Docker Compose sowie `helm test` und `diagnose.sh` auf Kubernetes dieselben Befunde aus. Jeder Befund verlinkt auf seinen Abschnitt auf dieser Seite oder auf die Anleitung, die ihn vollständig behandelt.
 
 :::cards
 - [Bevor Sie beginnen](#bevor-sie-beginnen): Wo die Befunde aufgelistet sind, und die Befehle, die diese Seite verwendet.
@@ -18,7 +18,7 @@ OneUptime prüft sich alle 5 Minuten selbst: seine Datenbanken, seine Hintergrun
 
 ## Bevor Sie beginnen
 
-Befehle für Docker Compose laufen auf dem Server, in dem Ordner, in dem OneUptime installiert wurde. Befehle für Kubernetes verwenden den Release-Namen `my-oneuptime`, wie in [Kubernetes und Helm](/docs/installation/kubernetes): Setzen Sie Ihren an seine Stelle, und fügen Sie jedem `-n <namespace>` hinzu, wenn OneUptime nicht im aktuellen Namespace von kubectl läuft. Sie erreichen das PostgreSQL, ClickHouse und Valkey, die mit OneUptime kommen. Betreiben Sie Ihre eigenen, führen Sie dieselben Abfragen mit Ihrem eigenen Client aus.
+Befehle für Docker Compose laufen auf dem Server, in dem Ordner, in dem OneUptime installiert wurde. Befehle für Kubernetes verwenden den Release-Namen `my-oneuptime`, wie in [Kubernetes und Helm](/docs/installation/kubernetes): Setzen Sie Ihren an seine Stelle, und fügen Sie jedem `-n <namespace>` hinzu, wenn OneUptime nicht im aktuellen Namespace von kubectl läuft. Die Befehle erreichen das PostgreSQL, ClickHouse und Valkey, die mit OneUptime geliefert werden. Betreiben Sie Ihre eigenen, führen Sie dieselben Abfragen mit Ihrem eigenen Client aus.
 
 :::tabs
 @tab Docker Compose
@@ -98,7 +98,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey antwortet nicht
 
-Valkey enthält die Warteschlangen der Hintergrundjobs und die Live-Aktualisierungen. Solange es nicht antwortet, stehen Hintergrundjobs und Live-Aktualisierungen still. Wenn die Warteschlangen auf einem eigenen Valkey laufen (`VALKEY_QUEUE_HOST` oder `valkey.queue.enabled` in den Helm-Werten), sagt der Befund **Warteschlangen-Valkey**, und Telemetrie-Ingestion und Sondenaktualisierungen stehen ebenfalls still. Die üblichen Ursachen: Sein Container oder Pod ist angehalten, ihm ist der Arbeitsspeicher ausgegangen, oder das Passwort, mit dem sich OneUptime verbindet, ist nicht das von Valkey.
+Valkey enthält die Warteschlangen der Hintergrundjobs und die Live-Aktualisierungen. Solange es nicht antwortet, stehen Hintergrundjobs und Live-Aktualisierungen still. Wenn die Warteschlangen auf einem eigenen Valkey laufen (`VALKEY_QUEUE_HOST` oder `valkey.queue.enabled` in den Helm-Werten), nennt der Befund **Warteschlangen-Valkey**, und die Telemetrie-Ingestion und die Aktualisierungen der Sonden stehen ebenfalls still. Die üblichen Ursachen: Sein Container oder Pod ist angehalten, ihm ist der Arbeitsspeicher ausgegangen, oder das Passwort, mit dem sich OneUptime verbindet, ist nicht das von Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -635,10 +635,10 @@ Das Chart bindet ein speichergestütztes `/dev/shm` von `probes.<name>.synthetic
 
 Kopien einer Sonde haben Probleme, daher werden ihre Monitore verspätet oder gar nicht geprüft. Jede Art von Problem ist ein eigener Befund: Er nennt die Kopien nach Hostname und die eine Einstellung für diese Art. Im Abschnitt **Sondenreplikate** auf der Seite **Globale Sonden** unter „OneUptime-Zustand“ ist jede Kopie jeder verbundenen Sonde aufgelistet, mit ihrem Hostnamen, ihrer Version, wann sie sich zuletzt gemeldet hat und was mit ihr nicht stimmt.
 
-- **Verworfene Ergebnisse**: Die Sonde konnte Prüfergebnisse nicht an OneUptime übergeben. OneUptime startete neu oder war nicht erreichbar, oder es antwortete „ausgelastet“, während seine Warteschlange voll war, und das Log der Sonde sagt, was davon. Keine Einstellung der Sonde bringt sie zurück: Beheben Sie das und starten Sie dann die Sonde neu, da die Zählung ab ihrem Start läuft.
-- **Synthetische Prüfungen warten**: Sie hat mehr synthetische Prüfungen, als sie gleichzeitig ausführt. Lassen Sie sie mehr ausführen, und geben Sie ihr den Speicher dafür: bis zu 1,5 GiB je Prüfung.
-- **Geräteabfragen warten**: Sie fragt so viele Netzwerkgeräte gleichzeitig ab, wie sie darf. Lassen Sie sie mehr abfragen, und geben Sie ihr die passende CPU.
-- **Zu wenig CPU**: Sie bleibt stehen, daher können ihre Prüfungen in eine Zeitüberschreitung laufen und ihre Monitore ausgefallen erscheinen. Geben Sie ihr mehr CPU.
+- **Verworfene Ergebnisse**: Die Sonde konnte Prüfergebnisse nicht an OneUptime übergeben. OneUptime startete neu oder war nicht erreichbar, oder es antwortete „ausgelastet“, während seine Warteschlange voll war, und das Log der Sonde sagt, was davon zutraf. Keine Einstellung der Sonde bringt sie zurück: Beheben Sie das und starten Sie dann die Sonde neu, da die Zählung ab ihrem Start läuft.
+- **Synthetische Prüfungen warten**: Die Sonde hat mehr synthetische Prüfungen, als sie gleichzeitig ausführt. Lassen Sie sie mehr ausführen, und geben Sie ihr den Speicher dafür: bis zu 1,5 GiB je Prüfung.
+- **Geräteabfragen warten**: Die Sonde fragt so viele Netzwerkgeräte gleichzeitig ab, wie sie darf. Lassen Sie sie mehr abfragen, und geben Sie ihr die passende CPU.
+- **Zu wenig CPU**: Die Sonde bleibt stehen, daher können ihre Prüfungen in eine Zeitüberschreitung laufen und ihre Monitore ausgefallen erscheinen. Geben Sie ihr mehr CPU.
 
 :::tabs
 @tab Docker Compose
@@ -710,7 +710,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=500 | grep -i internet
 
 ### Übereinstimmung der Sonden
 
-Eine globale Sonde hat in den letzten 10 Minuten die meisten ihrer Prüfungen von Monitoren nicht bestanden, die andere Sonden als erreichbar sahen, daher liegt der Fehler eher auf dem Weg von dieser Sonde zu diesen Monitoren als bei den Monitoren. Gezählt werden nur Monitore, die zwei oder mehr Sonden prüfen. Vergleichen Sie, was diese Sonde erreichen kann, mit dem, was die anderen Sonden erreichen: ihre Firewall-Regeln, ihren Proxy, ihren DNS-Resolver und ihre Routen zu den Adressen dieser Monitore. Ihr Log sagt, warum jede Prüfung fehlgeschlagen ist:
+Eine globale Sonde hat in den letzten 10 Minuten die meisten ihrer Prüfungen von Monitoren nicht bestanden, die andere Sonden als erreichbar sahen, daher liegt der Fehler eher auf dem Weg von dieser Sonde zu diesen Monitoren als bei den Monitoren. Gezählt werden nur Monitore, die zwei oder mehr Sonden prüfen. Vergleichen Sie, was diese Sonde erreichen kann, mit dem, was die anderen Sonden erreichen: ihre Firewall-Regeln, ihren Proxy, ihren DNS-Resolver und ihre Routen zu den Adressen dieser Monitore. Das Log der Sonde sagt, warum jede Prüfung fehlgeschlagen ist:
 
 :::tabs
 @tab Docker Compose
@@ -727,13 +727,13 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ### Geteilte Besucheradresse
 
-Mehrere Personen haben sich von einer privaten Netzwerkadresse aus angemeldet. OneUptime zählt einen Besucher nach seiner Adresse und zählt sie daher als einen: Die fehlgeschlagenen Anmeldungen einer Person können die anderen aussperren. Meist übergibt etwas vor OneUptime ihm jeden Besucher mit einer eigenen Adresse. Es muss sich nichts ändern, wenn diese Personen einen Computer oder ein VPN teilen.
+Mehrere Personen haben sich von einer privaten Netzwerkadresse aus angemeldet. OneUptime zählt einen Besucher nach seiner Adresse und zählt sie daher als einen: Die fehlgeschlagenen Anmeldungen einer Person können die anderen aussperren. Meist steht etwas vor OneUptime, das ihm jeden Besucher mit seiner eigenen Adresse statt der des Besuchers übergibt. Es muss sich nichts ändern, wenn diese Personen einen Computer oder ein VPN teilen.
 
 Ein eigener Proxy kann die Adresse jedes Besuchers weitergeben, aber OneUptime kann ihm nur vertrauen, solange der Proxy der einzige Zugang ist: Wer OneUptime am Proxy vorbei erreicht, bestimmt, welche Adresse OneUptime sieht. Machen Sie den Proxy also zuerst zum einzigen Zugang, und zählen Sie ihn dann.
 
 :::tabs
 @tab Docker Compose
-Ohne eigenen Proxy ist es Docker: Es übergibt OneUptime jeden, der über IPv6 kommt, mit einer einzigen Adresse. Schalten Sie IPv6 für das Netzwerk von OneUptime ein, wie [Besucheradressen](/docs/installation/docker-compose#besucheradressen) zeigt.
+Ohne eigenen Proxy ist es Docker: Es übergibt OneUptime jeden, der über IPv6 kommt, unter einer einzigen Adresse. Schalten Sie IPv6 für das Netzwerk von OneUptime ein, wie [Besucheradressen](/docs/installation/docker-compose#besucheradressen) zeigt.
 
 Hinter einem eigenen Proxy auf diesem Server veröffentlichen Sie die Ports von OneUptime nur auf der Loopback-Adresse, damit Besucher es allein über den Proxy erreichen. Zählen Sie dann den Proxy:
 
@@ -755,7 +755,7 @@ nginx:
 
 Hinter Ihrem eigenen Ingress-Controller (`ingress.enabled`) setzen Sie stattdessen `externalTrafficPolicy: Local` am eigenen Service des Controllers. Das Chart macht den Service des Gateways intern, damit der Controller der einzige Zugang ist, und setzt `trustedProxyHops` für die Klasse des Controllers.
 
-Ein Load Balancer, der die Verbindung selbst beendet, etwa ein AWS Classic Load Balancer, zeigt unabhängig von der Richtlinie seine eigene Adresse: Stellen Sie einen Ingress-Controller davor, der das PROXY-Protokoll liest, und lassen Sie Personen über den Ingress des Charts herein. Erhöhen Sie `trustedProxyHops` nicht, um eine geteilte Adresse auszugleichen: Jenseits der Proxys, die ein Besucher tatsächlich durchläuft, liest es einen Eintrag, den der Besucher selbst schreibt.
+Ein Load Balancer, der die Verbindung selbst beendet, etwa ein AWS Classic Load Balancer, zeigt unabhängig von der Richtlinie seine eigene Adresse: Stellen Sie einen Ingress-Controller davor, der das PROXY-Protokoll liest, und lassen Sie Personen über den Ingress des Charts herein. Erhöhen Sie `trustedProxyHops` nicht, um eine geteilte Adresse auszugleichen: Jenseits der Proxys, die ein Besucher tatsächlich durchläuft, liest OneUptime einen Eintrag, den der Besucher selbst schreibt.
 :::
 
 ### Live-Aktualisierungen
@@ -871,7 +871,7 @@ Korrigieren Sie den Wert in Ihren Helm-Werten und führen Sie `helm upgrade` aus
 
 ### Zwei-Faktor-Authentifizierung für Master-Admins
 
-Ein Master-Admin kann jede Einstellung dieses Servers ändern und jedes Projekt und jeden Benutzer verwalten, daher würde ein gestohlenes Passwort genügen, um den Server zu übernehmen. Der Befund nennt jeden Master-Admin, der sich allein mit einem Passwort anmeldet. Jeder von ihnen schaltet die Zwei-Faktor-Authentifizierung in seinem eigenen Profil im Dashboard ein, wie [Die Zwei-Faktor-Authentifizierung einschalten](/docs/introduction/your-account#die-zwei-faktor-authentifizierung-einschalten) zeigt. Master-Admins, deren Konten über Single Sign-On angelegt wurden, sind ausgenommen: Ihr Identitätsanbieter verlangt den zweiten Faktor.
+Ein Master-Admin kann jede Einstellung dieses Servers ändern und jedes Projekt und jeden Benutzer verwalten, daher würde ein gestohlenes Passwort genügen, um den Server zu übernehmen. Der Befund nennt jeden Master-Admin, der sich allein mit einem Passwort anmeldet. Jeder von ihnen schaltet die Zwei-Faktor-Authentifizierung in seinem eigenen Profil im Dashboard ein, wie [Die Zwei-Faktor-Authentifizierung einschalten](/docs/introduction/your-account#die-zwei-faktor-authentifizierung-einschalten) zeigt. Master-Admins, deren Konten über Single Sign-On angelegt wurden, sind ausgenommen: Deren Identitätsanbieter verlangt den zweiten Faktor.
 
 :::tabs
 @tab Docker Compose
@@ -968,7 +968,7 @@ Führen Sie dann `helm upgrade` aus.
 
 ### Ausfallbenachrichtigungen erreichen niemanden
 
-Wenn die E-Mail dieses Servers nicht mehr funktioniert, kann OneUptime die Master-Admins nicht per E-Mail benachrichtigen. Es benachrichtigt sie per Push-Benachrichtigung auf jedem Gerät, auf dem sie sich in der OneUptime-App angemeldet haben, oder per SMS an die Nummer, die auf der Karte **Ausfallbenachrichtigungen** unter **Einstellungen > Benachrichtigungen > E-Mails** im Admin-Dashboard angegeben ist. Der Befund sagt, dass keins von beiden jemanden erreichen würde: Kein Master-Admin hat ein Gerät, das Push-Benachrichtigungen erreichen, und es ist keine Nummer für SMS angegeben. Melden Sie sich als Master-Admin in der OneUptime-App an, oder geben Sie auf dieser Karte eine Nummer für SMS an, die über die eigenen SMS-Einstellungen des Servers gesendet werden. Wählen Sie dann dort **Test senden**: Es sagt, was jeder Weg bewirkt hat. Siehe [Erfahren, wenn E-Mail oder die Sonden ausfallen](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen).
+Wenn die E-Mail dieses Servers nicht mehr funktioniert, kann OneUptime die Master-Admins nicht per E-Mail benachrichtigen. Es benachrichtigt sie per Push-Benachrichtigung auf jedem Gerät, auf dem sie sich in der OneUptime-App angemeldet haben, oder per SMS an die Nummer, die auf der Karte **Ausfallbenachrichtigungen** unter **Einstellungen > Benachrichtigungen > E-Mails** im Admin-Dashboard angegeben ist. Der Befund sagt, dass keins von beiden jemanden erreichen würde: Kein Master-Admin hat ein Gerät, das per Push-Benachrichtigung erreichbar ist, und es ist keine Nummer für SMS angegeben. Melden Sie sich als Master-Admin in der OneUptime-App an, oder geben Sie auf dieser Karte eine Nummer an, an die eine SMS geschickt wird; sie geht über die eigenen SMS-Einstellungen des Servers. Wählen Sie dann dort **Test senden**: Der Test zeigt, was jeder Weg bewirkt hat. Siehe [Erfahren, wenn E-Mail oder die Sonden ausfallen](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen).
 
 :::tabs
 @tab Docker Compose
