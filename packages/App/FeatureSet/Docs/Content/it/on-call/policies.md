@@ -210,7 +210,7 @@ OneUptime fa avanzare le policy in corso una volta al minuto, quindi un livello 
 :::details Il livello successivo è stato avvisato subito, senza attendere
 Il livello precedente non aveva nessuno da avvisare: nessun destinatario, nessuno reperibile nelle sue pianificazioni o nessuno raggiungibile. Un livello che non avvisa nessuno non ha attesa, quindi il livello successivo viene avvisato appena la policy lo raggiunge. **Visualizza cronologia** mostra perché quel livello non ha avvisato nessuno.
 
-Oppure ogni avviso inviato dal livello precedente è stato segnalato come non consegnato, ad esempio un SMS che l'operatore telefonico non è riuscito a recapitare, e alle sue persone non restava niente da inviare: nessuno poteva vedere l'avviso per confermarlo. Il feed dell'incidente o dell'avviso lo indica, dopo una riga per ogni avviso fallito, e **Chi è stato avvisato** nell'incidente o nell'avviso dice perché ognuno è fallito. Vedi [Come i livelli avvisano le persone](/docs/on-call/escalation-rules#how-the-levels-page-people).
+Oppure ogni avviso inviato dal livello precedente è stato segnalato come non consegnato, ad esempio un SMS che l'operatore telefonico non è riuscito a recapitare, e alle sue persone non restava niente da inviare: nessuno poteva vedere l'avviso per confermarlo. Il feed dell'incidente o dell'avviso lo indica, dopo una riga per ogni avviso fallito, e **Chi è stato avvisato** nell'incidente o nell'avviso dice perché ognuno è fallito. Vedi [Come i livelli avvisano le persone](/docs/on-call/escalation-rules#come-i-livelli-avvisano-le-persone).
 :::
 
 :::details Un incidente mostra una policy che non ha avvisato nessuno

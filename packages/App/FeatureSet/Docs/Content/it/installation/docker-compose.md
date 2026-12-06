@@ -619,7 +619,7 @@ sudo systemctl restart docker
 
 `docker info` ora mostra il proxy come `HTTP Proxy` e `HTTPS Proxy`. Su Docker Desktop, impostalo invece nelle impostazioni di Docker Desktop stesso, in Resources, poi Proxies.
 
-### Avvia OneUptime
+### Avvia OneUptime con il proxy
 
 ```bash
 npm start
@@ -654,7 +654,7 @@ TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 
 Un percorso che non inizia con `/` viene letto dalla cartella di OneUptime. Un `config.env` precedente a questa impostazione non ha la riga: `npm run update` la aggiunge.
 
-### Avvia OneUptime
+### Avvia OneUptime con la tua autorità di certificazione
 
 ```bash
 npm start

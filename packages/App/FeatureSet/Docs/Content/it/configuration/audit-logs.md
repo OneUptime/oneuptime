@@ -151,7 +151,7 @@ Il registro di audit è disattivato all'inizio e non registra nulla di prima del
 :::details Una modifica manca nel log di audit
 Controlla che la risorsa sia in [Che cosa viene registrato](#che-cosa-viene-registrato), e che la modifica sia stata fatta dopo l'attivazione del registro di audit. Una modifica che OneUptime ha fatto da solo viene registrata solo con **Memorizza eventi di sistema** attivo.
 
-In un'installazione self-hosted, una voce che ClickHouse non è riuscito a memorizzare viene conservata finché un amministratore principale non la riprova: la prima pagina di Integrità di OneUptime, nell'Admin Dashboard, dice quante ce ne sono e propone di riprovarle. Vedi [Quando non è stato possibile memorizzare le voci del log di audit](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
+In un'installazione self-hosted, una voce che ClickHouse non è riuscito a memorizzare viene conservata finché un amministratore principale non la riprova: la prima pagina di Integrità di OneUptime, nell'Admin Dashboard, dice quante ce ne sono e propone di riprovarle. Vedi [Quando non è stato possibile salvare le voci del log di audit](/docs/self-hosted/architecture#quando-non-è-stato-possibile-salvare-le-voci-del-log-di-audit).
 :::
 
 ## Passi successivi

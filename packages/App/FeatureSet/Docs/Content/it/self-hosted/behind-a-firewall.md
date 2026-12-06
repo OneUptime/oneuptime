@@ -82,7 +82,7 @@ Avvisi e conferme non richiedono nulla in entrata. Meta invia le ricevute di con
 
 ### Email
 
-Inviare email non richiede nulla in entrata. Per leggere le email respinte e le segnalazioni di spam, il servizio di posta del server le invia a `POST /api/notification/email/events/<mail service>`, ad esempio `/api/notification/email/events/sendgrid`; senza di esse, un'email respinta dopo che il servizio di posta l'ha presa resta **Successo** nel Log email. Ogni servizio di posta firma i suoi eventi, e OneUptime rifiuta qualsiasi evento non firmato con ciò che hai salvato: vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Inviare email non richiede nulla in entrata. Per leggere le email respinte e le segnalazioni di spam, il servizio di posta del server le invia a `POST /api/notification/email/events/<mail service>`, ad esempio `/api/notification/email/events/sendgrid`; senza di esse, un'email respinta dopo che il servizio di posta l'ha presa resta **Successo** nel Log email. Ogni servizio di posta firma i suoi eventi, e OneUptime rifiuta qualsiasi evento non firmato con ciò che hai salvato: vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#leggere-le-email-respinte-e-le-segnalazioni-di-spam).
 
 ### Slack e Microsoft Teams
 
