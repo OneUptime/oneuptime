@@ -577,7 +577,7 @@ const PAGE_WORDS: Array<string> = [
   "On their own settings: {{count}}",
   "No notifications in the last 24 hours yet.",
   "Why messages failed",
-  "The codes the providers answered with in the last 24 hours, the most in the last hour first. Server settings are the ones under Settings; a project's own are its own Twilio account, SMTP server or workspace connection.",
+  "Codes the providers answered with in the last 24 hours, the most in the last hour first. Server settings are those under Settings; a project's own are its Twilio account, SMTP server or workspace connection.",
   "Reason",
   "No failed messages in the last 24 hours yet.",
   "No error code",

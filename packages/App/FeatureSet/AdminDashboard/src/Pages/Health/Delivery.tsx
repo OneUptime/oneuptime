@@ -33,6 +33,7 @@ import {
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
+import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import Table from "Common/UI/Components/Table/Table";
@@ -611,7 +612,7 @@ const DeliveryHealth: FunctionComponent = (): ReactElement => {
                   </p>
                   <p className="text-lg font-semibold text-gray-900">
                     {success === null ? (
-                      <TableEmptyValue />
+                      <EmptyFigure />
                     ) : (
                       translator.translateTemplate("{{success}} succeeded", {
                         success: success,
@@ -689,7 +690,7 @@ const DeliveryHealth: FunctionComponent = (): ReactElement => {
 
       <Card
         title="Why messages failed"
-        description="The codes the providers answered with in the last 24 hours, the most in the last hour first. Server settings are the ones under Settings; a project's own are its own Twilio account, SMTP server or workspace connection."
+        description="Codes the providers answered with in the last 24 hours, the most in the last hour first. Server settings are those under Settings; a project's own are its Twilio account, SMTP server or workspace connection."
       >
         <Table<NotificationDeliveryReasonSummary>
           id="admin-health-delivery-reasons"
