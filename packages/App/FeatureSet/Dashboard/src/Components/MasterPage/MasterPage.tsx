@@ -14,6 +14,7 @@ import AppLink from "../AppLink/AppLink";
 import MasterPage from "Common/UI/Components/MasterPage/MasterPage";
 import TopAlert, { TopAlertType } from "Common/UI/Components/TopAlert/TopAlert";
 import ServerSendingTopAlert from "Common/UI/Components/ServerSending/ServerSendingTopAlert";
+import ServerImpactBanner from "../ServerImpact/ServerImpactBanner";
 import { DefinitionOpenedContext } from "Common/UI/Components/Glossary/DefinitionOpened";
 import { recordGlossaryDefinitionOpened } from "Common/UI/Utils/GlossaryEvents";
 import { ADMIN_DASHBOARD_URL, BILLING_ENABLED } from "Common/UI/Config";
@@ -173,6 +174,13 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         }
         openLinksInNewTab={true}
       />
+      {/*
+       * Every member of the project is told, on the pages it is about,
+       * while this server is behind on storing telemetry, sending
+       * notifications or checking monitors, and since when (#12798).
+       * Nothing anywhere else, nor on OneUptime Cloud.
+       */}
+      <ServerImpactBanner />
       {BILLING_ENABLED &&
         isSubscriptionInactiveOrOverdue &&
         !showProjectBlocked && (
