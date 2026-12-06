@@ -23,6 +23,21 @@
 # It needs helm (images and save), and one of crane, skopeo or docker to copy
 # images: it uses the first it finds, in that order, unless --tool names one.
 # save downloads diagnose.sh with curl or wget.
+#
+# For Docker Compose, add --compose (#12978): save then writes every image the
+# release's compose files run, and the release's files as a git repository,
+# with the same checksums; inside the gap, `load` checks them, loads every
+# image into the server's Docker and, with --install, checks the files out
+# into a new folder, ready for npm start. npm run update reads the next
+# release's bundle itself (ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update),
+# and `push` puts a bundle's images into a registry IMAGE_REGISTRY names.
+#
+#   bash air-gap.sh save --compose --version 14.0.102     # on the connected side
+#   bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 \
+#                        --install oneuptime              # inside the gap
+#
+# save --compose needs git rather than helm; load needs docker, and git for
+# --install.
 # Docs: https://oneuptime.com/docs/installation/air-gapped
 
 set -euo pipefail
@@ -34,6 +49,9 @@ CHART_NAME="oneuptime"
 # Inside the gap nothing can download it; once OneUptime runs there, it serves
 # its own at /install/diagnose.
 DIAGNOSE_URL="https://oneuptime.com/install/diagnose"
+# Where save --compose takes a release's files: its tag, as the Docker Compose
+# guide's git clone takes the release branch.
+GIT_REPOSITORY="https://github.com/OneUptime/oneuptime.git"
 
 COMMAND=""
 VERSION=""
@@ -47,21 +65,30 @@ CHART=""
 INSECURE="false"
 VALUES_FILES=()
 WORK_DIR=""
+COMPOSE="false"
+SOURCE=""
+INSTALL_DIR=""
 
 usage() {
     cat <<'USAGE'
 Usage:
-  air-gap.sh images --version VERSION [options]
-  air-gap.sh save   --version VERSION [options]
+  air-gap.sh images --version VERSION [--compose] [options]
+  air-gap.sh save   --version VERSION [--compose] [options]
   air-gap.sh push   --bundle FOLDER --registry REGISTRY [options]
+  air-gap.sh load   --bundle FOLDER [--install FOLDER]
 
 Commands:
-  images   Print every image the release's chart runs, one per line.
+  images   Print every image the release's chart runs, one per line; with
+           --compose, every image its Docker Compose install runs.
   save     Write those images, the signed chart and diagnose.sh, which
-           checks the install, into one folder, with SHA256SUMS. Run it
-           where the internet is reachable.
+           checks the install, into one folder, with SHA256SUMS; with
+           --compose, the images and the release's files. Run it where the
+           internet is reachable.
   push     Check a saved folder's checksums and load every image into
            REGISTRY, keeping names and tags. Run it inside the gap.
+  load     Check a folder save --compose wrote and load every image into
+           this server's Docker; with --install, check the release's files
+           out into a new folder too. Run it on the server, inside the gap.
 
 Options:
   --version VERSION     The OneUptime release, such as 14.0.102.
@@ -75,11 +102,18 @@ Options:
   --output FOLDER       Where save writes. Default: oneuptime-air-gap-VERSION.
   --chart PATH          A chart folder or .tgz to read instead of
                         downloading the release's chart.
-  --bundle FOLDER       The folder save wrote (push).
+  --bundle FOLDER       The folder save wrote (push, load).
   --registry REGISTRY   Your registry, such as registry.example.com or
                         registry.example.com/mirror (push).
   --insecure            Let crane or skopeo reach a registry over HTTP or
                         with a certificate they do not trust (push).
+  --compose             For Docker Compose rather than the Helm chart
+                        (images, save).
+  --source REPOSITORY   A git repository, a folder or an address, to take
+                        the release's files from (its tag VERSION) instead
+                        of GitHub (images and save, with --compose).
+  --install FOLDER      A new folder load checks the release's files out
+                        into, with config.env pinned to the release (load).
   -h, --help            Show this help.
 USAGE
 }
@@ -112,7 +146,7 @@ parse_args() {
             usage
             exit 0
             ;;
-        images | save | push)
+        images | save | push | load)
             COMMAND="$1"
             shift
             ;;
@@ -124,7 +158,7 @@ parse_args() {
 
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --version | --edition | --values | --platform | --tool | --output | --chart | --bundle | --registry)
+            --version | --edition | --values | --platform | --tool | --output | --chart | --bundle | --registry | --source | --install)
                 [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"
                 case "$1" in
                     --version) VERSION="$2" ;;
@@ -136,11 +170,17 @@ parse_args() {
                     --chart) CHART="$2" ;;
                     --bundle) BUNDLE="$2" ;;
                     --registry) REGISTRY="${2%/}" ;;
+                    --source) SOURCE="$2" ;;
+                    --install) INSTALL_DIR="$2" ;;
                 esac
                 shift 2
                 ;;
             --insecure)
                 INSECURE="true"
+                shift
+                ;;
+            --compose)
+                COMPOSE="true"
                 shift
                 ;;
             -h | --help)
@@ -171,6 +211,15 @@ parse_args() {
     for file in ${VALUES_FILES[@]+"${VALUES_FILES[@]}"}; do
         [ -f "$file" ] || die "--values $file: no such file"
     done
+
+    # The compose files name every image they run: no chart, nor its values.
+    if [ "$COMPOSE" = "true" ]; then
+        if [ -n "$CHART" ] || [ "${#VALUES_FILES[@]}" -gt 0 ]; then
+            die "--chart and --values are for the Helm chart: --compose saves what the compose files run"
+        fi
+    elif [ -n "$SOURCE" ]; then
+        die "--source is for --compose: the Helm chart comes from --chart"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -410,12 +459,163 @@ sha256_check() {
     fi
 }
 
+# Every file of <folder> but SHA256SUMS, with its checksum, into SHA256SUMS.
+write_checksums() {
+    (
+        cd "$1"
+        find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort | while IFS= read -r path; do
+            sha256_of "$path"
+        done >SHA256SUMS
+    )
+}
+
+# Each image of <images>, one a line, into <output>/images, listed in
+# <output>/images.txt as "<file> <reference>".
+save_images() {
+    local output="$1" images="$2" count=0 total reference file
+    total="$(printf '%s\n' "$images" | wc -l | tr -d ' ')"
+
+    : >"$output/images.txt"
+    while IFS= read -r reference; do
+        count=$((count + 1))
+        file="$(image_file "$reference")"
+        log "[${count}/${total}] ${reference}"
+        save_image "$reference" "$output/$file" </dev/null || die "could not save ${reference}"
+        printf '%s %s\n' "$file" "$reference" >>"$output/images.txt"
+    done <<<"$images"
+}
+
+# A value of <bundle>/bundle.env, or nothing.
+bundle_value() {
+    sed -n "s/^$2=//p" "$1/bundle.env" | head -n 1
+}
+
+# The folder save wrote, with its checksums checked, or a stop that says why.
+check_bundle() {
+    [ -d "$BUNDLE" ] || die "--bundle $BUNDLE: no such folder"
+    [ -f "$BUNDLE/images.txt" ] && [ -f "$BUNDLE/SHA256SUMS" ] && [ -f "$BUNDLE/bundle.env" ] ||
+        die "$BUNDLE is not a folder save wrote: images.txt, SHA256SUMS or bundle.env is missing"
+
+    log "Checking every file against SHA256SUMS."
+    (cd "$BUNDLE" && sha256_check SHA256SUMS) ||
+        die "a file in $BUNDLE does not match SHA256SUMS: copy the folder across again"
+}
+
+# ---------------------------------------------------------------------------
+# Docker Compose (#12978): the images its compose files run, and the release's
+# files, which an install is a git checkout of.
+# ---------------------------------------------------------------------------
+
+# The tag of OneUptime's own images at this release and edition, as APP_TAG
+# writes it in config.env: 14.0.102, or enterprise-14.0.102.
+compose_app_tag() {
+    if [ "$EDITION" = "enterprise" ]; then
+        printf 'enterprise-%s\n' "$VERSION"
+    else
+        printf '%s\n' "$VERSION"
+    fi
+}
+
+# The release's files: its tag alone - one commit, no history - fetched into
+# a bare git repository at <repository>. load --install clones it, and npm
+# run update moves an install's checkout to its tag, as git pull does from
+# GitHub (ONEUPTIME_UPDATE_BUNDLE).
+fetch_release_files() {
+    local repository="$1" source="${SOURCE:-$GIT_REPOSITORY}"
+
+    log "Fetching the files of OneUptime ${VERSION} from ${source}."
+    git -c init.defaultBranch=release init --quiet --bare "$repository" </dev/null >/dev/null ||
+        die "git could not make a repository in ${repository}"
+    # Sample hooks, and where the fetch came from: none of it is the release.
+    rm -rf "$repository/hooks"
+    # One pack file, however small the release.
+    git --git-dir="$repository" -c fetch.unpackLimit=1 fetch --quiet --depth 1 --no-tags \
+        "$source" "+refs/tags/${VERSION}:refs/tags/${VERSION}" </dev/null ||
+        die "git could not fetch the tag ${VERSION} from ${source}: is ${VERSION} a OneUptime release?"
+    rm -f "$repository/FETCH_HEAD"
+}
+
+# Every image the release's Docker Compose install runs, once each: what its
+# compose files name, without the ${IMAGE_REGISTRY:+...} in front of each
+# (load and push put a registry back) and with APP_TAG at the release, and
+# the images the off-site backup copy runs (Scripts/Install/BackupOffsite.sh).
+list_compose_images() {
+    local repository="$1" app_tag="$2" file text listed="" image
+    for file in docker-compose.base.yml docker-compose.yml docker-compose.scale.yml docker-compose.low-ram.yml; do
+        text="$(git --git-dir="$repository" show "refs/tags/${VERSION}:${file}" 2>/dev/null)" || continue
+        listed="${listed}$(printf '%s\n' "$text" | sed -n -E 's/^[[:space:]]+image:[[:space:]]*//p')
+"
+    done
+    text="$(git --git-dir="$repository" show "refs/tags/${VERSION}:Scripts/Install/BackupOffsite.sh" 2>/dev/null)" || text=""
+    listed="${listed}$(printf '%s\n' "$text" | sed -n -E 's/^BACKUP_OFFSITE(_OPENSSL)?_IMAGE="([^"]+)"$/\2/p')
+"
+
+    listed="$(printf '%s' "$listed" |
+        tr -d "\"'" |
+        sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' |
+        sed -E 's/\$\{IMAGE_REGISTRY:\+\$\{IMAGE_REGISTRY\}\/\}//' |
+        sed -E "s/\\\$\{APP_TAG(:-[^}]*)?\}/${app_tag}/g" |
+        sed -E '/^$/d' |
+        sort -u)"
+
+    while IFS= read -r image; do
+        [ -n "$image" ] || continue
+        printf '%s' "$image" | grep -Eq '^[a-z0-9][A-Za-z0-9._/:@-]*$' ||
+            die "the compose files of ${VERSION} name an image this script cannot read: ${image}"
+    done <<<"$listed"
+    printf '%s\n' "$listed" | sed -E '/^$/d'
+}
+
+# <file>, saved by save, into this server's Docker as <reference>: docker
+# load names it as the archive does, which crane may write as
+# index.docker.io/library/postgres:15 for postgres:15.
+load_image() {
+    local file="$1" reference="$2" output loaded
+    output="$(docker load --input "$file")" || return 1
+    loaded="$(printf '%s\n' "$output" | sed -n -E 's/^Loaded image( ID)?: //p' | head -n 1)"
+    if [ -n "$loaded" ] && [ "$loaded" != "$reference" ]; then
+        docker tag "$loaded" "$reference" >/dev/null || return 1
+    fi
+}
+
+# The release's files, cloned from the bundle into the new folder <folder>,
+# with config.env made from config.example.env and APP_TAG at the release, so
+# npm start runs the images load put in Docker (as npm run update pins it).
+install_files() {
+    local repository="$1" version="$2" app_tag="$3" folder="$4" trusted
+    # A bundle carried across belongs to whoever copied it: git reads it all the same.
+    trusted="$(cd "$repository" && pwd)"
+    git -c safe.directory="$trusted" -c advice.detachedHead=false clone --quiet \
+        --branch "$version" "$repository" "$folder" </dev/null ||
+        die "git could not check the files of ${version} out into ${folder}"
+    # The next release comes from GitHub, should the server ever reach it, or
+    # from its own bundle: ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update.
+    git -C "$folder" remote set-url origin "$GIT_REPOSITORY" </dev/null ||
+        die "git could not point ${folder} at ${GIT_REPOSITORY}"
+    [ -f "$folder/config.example.env" ] ||
+        die "the files of ${version} have no config.example.env: is it a OneUptime release?"
+    (
+        umask 077
+        sed -E "s/^APP_TAG=.*/APP_TAG=${app_tag}/" "$folder/config.example.env" >"$folder/config.env"
+    ) || die "could not write ${folder}/config.env"
+}
+
 # ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
 
 cmd_images() {
     [ -n "$VERSION" ] || die "images needs --version, such as --version 14.0.102"
+
+    if [ "$COMPOSE" = "true" ]; then
+        need git "Install git: the release's files, which name its images, come with it."
+        WORK_DIR="$(mktemp -d)"
+        trap 'rm -rf "$WORK_DIR"' EXIT
+        fetch_release_files "$WORK_DIR/oneuptime.git"
+        list_compose_images "$WORK_DIR/oneuptime.git" "$(compose_app_tag)"
+        return
+    fi
+
     need helm "Install Helm 3: https://helm.sh/docs/intro/install/"
 
     WORK_DIR="$(mktemp -d)"
@@ -428,6 +628,10 @@ cmd_images() {
 
 cmd_save() {
     [ -n "$VERSION" ] || die "save needs --version, such as --version 14.0.102"
+    if [ "$COMPOSE" = "true" ]; then
+        save_compose
+        return
+    fi
     need helm "Install Helm 3: https://helm.sh/docs/intro/install/"
     pick_tool
 
@@ -437,21 +641,13 @@ cmd_save() {
     fi
     mkdir -p "$output/images" "$output/chart"
 
-    local chart_file images count=0 total
+    local chart_file images total
     chart_file="$(fetch_chart "$output/chart")"
     images="$(list_images "$chart_file")"
     [ -n "$images" ] || die "the chart renders no images"
     total="$(printf '%s\n' "$images" | wc -l | tr -d ' ')"
 
-    : >"$output/images.txt"
-    local reference file
-    while IFS= read -r reference; do
-        count=$((count + 1))
-        file="$(image_file "$reference")"
-        log "[${count}/${total}] ${reference}"
-        save_image "$reference" "$output/$file" </dev/null || die "could not save ${reference}"
-        printf '%s %s\n' "$file" "$reference" >>"$output/images.txt"
-    done <<<"$images"
+    save_images "$output" "$images"
 
     local diagnose="no"
     if save_diagnose "$output/diagnose.sh"; then
@@ -465,12 +661,7 @@ cmd_save() {
         printf 'CHART=chart/%s\n' "$(basename "$chart_file")"
     } >"$output/bundle.env"
 
-    (
-        cd "$output"
-        find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort | while IFS= read -r path; do
-            sha256_of "$path"
-        done >SHA256SUMS
-    )
+    write_checksums "$output"
 
     log ""
     log "Saved ${total} images and the chart in ${output}/ ($(du -sh "$output" | cut -f1))."
@@ -482,6 +673,94 @@ cmd_save() {
     fi
     if [ ! -f "$output/chart/$(basename "$chart_file").prov" ]; then
         log "This chart has no signature file, so helm verify cannot check it."
+    fi
+}
+
+# What save --compose writes: the images the release's compose files run,
+# and its files, with SHA256SUMS; bundle.env says TARGET=compose.
+save_compose() {
+    need git "Install git: the release's files go in the bundle as a git repository."
+    pick_tool
+
+    local output="${OUTPUT:-oneuptime-air-gap-${VERSION}}"
+    if [ -e "$output" ] && [ -n "$(ls -A "$output" 2>/dev/null)" ]; then
+        die "$output already exists and is not empty: name another with --output"
+    fi
+    mkdir -p "$output/images" "$output/files"
+
+    local app_tag images total files="files/oneuptime.git"
+    app_tag="$(compose_app_tag)"
+    fetch_release_files "$output/$files"
+    images="$(list_compose_images "$output/$files" "$app_tag")"
+    [ -n "$images" ] || die "the compose files of ${VERSION} name no images"
+    total="$(printf '%s\n' "$images" | wc -l | tr -d ' ')"
+    save_images "$output" "$images"
+
+    {
+        printf 'VERSION=%s\n' "$VERSION"
+        printf 'EDITION=%s\n' "$EDITION"
+        printf 'PLATFORM=%s\n' "$PLATFORM"
+        printf 'TARGET=compose\n'
+        printf 'APP_TAG=%s\n' "$app_tag"
+        printf 'FILES=%s\n' "$files"
+    } >"$output/bundle.env"
+
+    write_checksums "$output"
+
+    log ""
+    log "Saved ${total} images and the files of OneUptime ${VERSION} in ${output}/ ($(du -sh "$output" | cut -f1))."
+    log "Carry the whole folder across. Then, on the server, with Docker and git:"
+    log "  a new install:  bash air-gap.sh load --bundle ${output} --install oneuptime"
+    log "  an update, in the install's folder:"
+    log "                  ONEUPTIME_UPDATE_BUNDLE=/path/to/${output} npm run update"
+    log "To run the images from your own registry instead, push them there and set"
+    log "IMAGE_REGISTRY in config.env:"
+    log "  bash air-gap.sh push --bundle ${output} --registry registry.example.com"
+}
+
+# A Docker Compose bundle into this server's Docker, and with --install its
+# files into a new folder.
+cmd_load() {
+    [ -n "$BUNDLE" ] || die "load needs --bundle, the folder save --compose wrote"
+    [ -d "$BUNDLE" ] || die "--bundle $BUNDLE: no such folder"
+    [ -f "$BUNDLE/bundle.env" ] ||
+        die "$BUNDLE is not a folder save wrote: images.txt, SHA256SUMS or bundle.env is missing"
+    [ "$(bundle_value "$BUNDLE" TARGET)" = "compose" ] ||
+        die "$BUNDLE holds what the Helm chart runs, not Docker Compose: push its images into your registry with push, or save the release with save --compose"
+    need docker "load puts the images into this server's Docker."
+    if [ -n "$INSTALL_DIR" ]; then
+        need git "Install git: load --install checks the release's files out with it."
+        if [ -e "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
+            die "$INSTALL_DIR already exists and is not empty: name a new folder with --install. To update the install in it, run ONEUPTIME_UPDATE_BUNDLE=<this bundle> npm run update there."
+        fi
+    fi
+    check_bundle
+
+    local version app_tag files total count=0 file reference
+    version="$(bundle_value "$BUNDLE" VERSION)"
+    app_tag="$(bundle_value "$BUNDLE" APP_TAG)"
+    files="$(bundle_value "$BUNDLE" FILES)"
+    total="$(grep -c . "$BUNDLE/images.txt" || true)"
+    while IFS=' ' read -r file reference; do
+        [ -n "$file" ] || continue
+        count=$((count + 1))
+        log "[${count}/${total}] ${reference}"
+        load_image "$BUNDLE/$file" "$reference" </dev/null ||
+            die "Docker could not load ${reference} from ${BUNDLE}/${file}"
+    done <"$BUNDLE/images.txt"
+
+    log ""
+    log "Loaded ${count} images of OneUptime ${version} into Docker."
+    if [ -n "$INSTALL_DIR" ]; then
+        [ -n "$files" ] && [ -d "$BUNDLE/$files" ] ||
+            die "$BUNDLE has no release files to install: save it again with save --compose"
+        install_files "$BUNDLE/$files" "$version" "$app_tag" "$INSTALL_DIR"
+        log "The files of OneUptime ${version} are in ${INSTALL_DIR}/, with APP_TAG=${app_tag} in its config.env."
+        log "Set HOST there, then start OneUptime:"
+        log "  cd ${INSTALL_DIR} && npm start"
+    else
+        log "To update an install to it, run in the install's folder:"
+        log "  ONEUPTIME_UPDATE_BUNDLE=$(cd "$BUNDLE" && pwd) npm run update"
     fi
 }
 
@@ -517,6 +796,12 @@ cmd_push() {
     done <"$BUNDLE/images.txt"
 
     log ""
+    # Docker Compose reads the registry from config.env (#12978).
+    if [ "$(bundle_value "$BUNDLE" TARGET)" = "compose" ]; then
+        log "Pushed ${count} images to ${REGISTRY}. Point Docker Compose at it in config.env:"
+        printf 'IMAGE_REGISTRY=%s\n' "$REGISTRY"
+        return
+    fi
     log "Pushed ${count} images to ${REGISTRY}. Point the chart at it with:"
     printf '%s\n' "global:"
     printf '  imageRegistry: %s\n' "$REGISTRY"
@@ -539,6 +824,7 @@ main() {
         images) cmd_images ;;
         save) cmd_save ;;
         push) cmd_push ;;
+        load) cmd_load ;;
     esac
 }
 
