@@ -47,7 +47,7 @@ Two containers start as root, on purpose:
 ## Encrypt traffic in transit
 
 - Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead.
+- `ssl.skipVerification` はオフのままにしてください。インストールが行うすべての呼び出しで証明書の確認がオフになります。代わりに、`ssl.trustedCaBundle` で社内の認証局を信頼してください。[独自の認証局を信頼する](/docs/self-hosted/private-network-access#独自の認証局を信頼する) を参照してください。
 - Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#ssl-証明書).
 
 ## Hold up under a crowd
@@ -77,40 +77,40 @@ A status page draws its biggest crowd while something is down, when the app is b
 
 ## Keep secrets in your secret store
 
-Give the chart the passwords and keys it needs as Kubernetes secrets you create, through the chart's `existingSecret` values and `externalSecrets`, rather than in `values.yaml`. [Secrets](/docs/self-hosted/secrets) lists each of them, what changing it breaks, and how to rotate it. Rotate `encryptionSecret` only with the rotation Job it describes: a new value alone makes every stored credential unreadable. Keep a copy of `ENCRYPTION_SECRET` with your backups: a backup restored without it reads every credential it holds as empty.
+チャートが必要とするパスワードとキーは、`values.yaml` に書くのではなく、チャートの `existingSecret` の値と `externalSecrets` を通して、自分で作成した Kubernetes シークレットとして渡してください。[シークレット](/docs/self-hosted/secrets) には、それぞれについて、変更すると何が壊れるか、どうローテーションするかが載っています。`encryptionSecret` のローテーションは、そこで説明しているローテーションの Job でだけ行ってください: 新しい値だけを設定すると、保存されているすべての認証情報が読めなくなります。`ENCRYPTION_SECRET` のコピーはバックアップと一緒に保管してください: それなしで復元したバックアップでは、含まれるすべての認証情報が空として読み取られます。
 
-### Read secrets from files
+### ファイルからシークレットを読み取る
 
-Each of these settings can come from a file instead. Set `NAME_FILE` to the file's path, such as `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, and OneUptime reads `NAME` from the file, without the spaces and line breaks around it:
+これらの設定はそれぞれ、代わりにファイルから読み取ることもできます。`ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret` のように `NAME_FILE` にファイルのパスを設定すると、OneUptime は `NAME` をそのファイルから、前後の空白と改行を除いて読み取ります:
 
-- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` and `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` and `VALKEY_QUEUE_SENTINEL_PASSWORD`
-- The server's email secrets: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` and `GLOBAL_EMAIL_RESEND_API_KEY`
-- `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` and `LETS_ENCRYPT_ACCOUNT_KEY`
-- `DATABASE_PASSWORD`, as before
+- `ENCRYPTION_SECRET`、`ONEUPTIME_SECRET`、`REGISTER_PROBE_KEY`
+- `CLICKHOUSE_PASSWORD` と Valkey のパスワード: `VALKEY_PASSWORD`、`VALKEY_SENTINEL_PASSWORD`、`VALKEY_QUEUE_PASSWORD`、`VALKEY_QUEUE_SENTINEL_PASSWORD`
+- サーバーのメールのシークレット: `GLOBAL_EMAIL_SMTP_PASSWORD`、`GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`、`GLOBAL_EMAIL_SENDGRID_API_KEY`、`GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`、`GLOBAL_EMAIL_MAILGUN_API_KEY`、`GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN`、`GLOBAL_EMAIL_RESEND_API_KEY`
+- `GLOBAL_TWILIO_AUTH_TOKEN`、`VAPID_PRIVATE_KEY`、`LETS_ENCRYPT_ACCOUNT_KEY`
+- これまでどおり `DATABASE_PASSWORD`
 
-When both `NAME` and `NAME_FILE` are set, the file wins. As it starts, OneUptime's log names each setting it read from a file, and says when `NAME` held another value. It never logs what a file holds. A file it cannot read, or an empty one, stops it, and the log names the setting and the file.
+`NAME` と `NAME_FILE` の両方が設定されている場合は、ファイルが優先されます。起動時に、OneUptime のログはファイルから読み取った各設定の名前を示し、`NAME` に別の値が入っていた場合はそう伝えます。ファイルの内容をログに書くことは決してありません。読み取れないファイルや空のファイルがあると OneUptime は止まり、ログはその設定とファイルを示します。
 
 ### Docker Compose
 
-`config.env` holds every password and key of a Docker Compose install, so only its owner should read it:
+`config.env` には Docker Compose のインストールのすべてのパスワードとキーが入るため、所有者だけが読めるようにしてください:
 
-- `npm start` and the installer create `config.env` readable and writable by its owner alone (mode `600`). So does `npm start` with a `config.env` you copied from `config.example.env` yourself, before it writes the secrets into it.
-- `npm start` and `npm run doctor` warn about an older `config.env` that other users of the server can read or change. Make it private with `npm run doctor -- --fix`, or with:
+- `npm start` とインストーラーは、`config.env` を所有者だけが読み書きできるように作成します (モード `600`)。`config.example.env` から自分でコピーした `config.env` でも、`npm start` はシークレットを書き込む前に同じようにします。
+- `npm start` と `npm run doctor` は、サーバーのほかのユーザーが読んだり変更したりできる古い `config.env` について警告します。`npm run doctor -- --fix` で、または次のコマンドで非公開にします:
 
 ```bash
 chmod 600 config.env
 ```
 
-- Run `npm start`, `npm run update`, `npm run doctor` and `npm run backup` as the user who owns `config.env`, or as root. Another user cannot read a private `config.env`: `npm start` and `npm run doctor` stop, and say whose it is and what to run. To hand the install to another user, give them the file with `sudo chown <user> config.env`.
-- No container reads `config.env`: `npm start` hands its settings to Docker Compose. A private `config.env` changes nothing for OneUptime itself.
+- `npm start`、`npm run update`、`npm run doctor`、`npm run backup` は、`config.env` を所有するユーザーか root として実行してください。ほかのユーザーは非公開の `config.env` を読めません: `npm start` と `npm run doctor` は止まり、誰のファイルか、何を実行すべきかを伝えます。インストールを別のユーザーに引き渡すには、`sudo chown <user> config.env` でファイルを渡します。
+- `config.env` を読むコンテナーはありません: `npm start` がその設定を Docker Compose に渡します。`config.env` を非公開にしても、OneUptime 自体には何も変わりません。
 
-To keep a secret out of `config.env` altogether, give it to the app as a Docker secret. For `ENCRYPTION_SECRET`:
+シークレットを `config.env` から完全に外すには、Docker シークレットとしてアプリに渡します。`ENCRYPTION_SECRET` の場合:
 
 :::steps
-### Put the key in a file
+### キーをファイルに入れる
 
-Write the key OneUptime runs with into a file that only the app can read. The app runs as UID 1000. Keep the same key: a new one cannot read what OneUptime has encrypted.
+OneUptime が使っているキーを、アプリだけが読めるファイルに書き込みます。アプリは UID 1000 で動きます。同じキーを使い続けてください: 新しいキーでは、OneUptime が暗号化したものを読めません。
 
 ```bash
 sudo install -d -m 700 /etc/oneuptime
@@ -119,9 +119,9 @@ sudo chown 1000 /etc/oneuptime/encryption_secret
 sudo chmod 400 /etc/oneuptime/encryption_secret
 ```
 
-### Give the file to the app
+### ファイルをアプリに渡す
 
-Create `docker-compose.override.yml` next to `docker-compose.yml`, or add this to yours:
+`docker-compose.yml` の隣に `docker-compose.override.yml` を作成するか、既存のファイルに次を追加します:
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -138,41 +138,41 @@ secrets:
     file: /etc/oneuptime/encryption_secret
 ```
 
-The ingress reads the key only when it cannot ask the app for its certificates.
+ingress がキーを読み取るのは、アプリに証明書を問い合わせられないときだけです。
 
-### Point OneUptime at the file
+### OneUptime にファイルを指定する
 
-In `config.env`, empty `ENCRYPTION_SECRET` and name the file:
+`config.env` で `ENCRYPTION_SECRET` を空にし、ファイルを指定します:
 
 ```ini title="config.env"
 ENCRYPTION_SECRET=
 ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret
 ```
 
-### Start OneUptime again
+### OneUptime をもう一度起動する
 
 ```bash
 npm start
 ```
 
-The app says where it read the key:
+アプリは、キーをどこから読み取ったかを示します:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRET_FILE
 ```
 
-It prints `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.`
+`ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.` と出力されます。
 :::
 
-Keep a copy of the key with your backups: `npm run backup` saves the database, and a restored database needs the same `ENCRYPTION_SECRET`.
+キーのコピーはバックアップと一緒に保管してください: `npm run backup` はデータベースを保存し、復元したデータベースには同じ `ENCRYPTION_SECRET` が必要です。
 
-`VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` and the `GLOBAL_EMAIL_` secrets move the same way, without the ingress: only the app reads them. Keep `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` and `VALKEY_PASSWORD` in `config.env`: the ingress, the probes, and the ClickHouse and Valkey that Docker Compose runs read them from there too.
+`VAPID_PRIVATE_KEY`、`LETS_ENCRYPT_ACCOUNT_KEY`、`GLOBAL_TWILIO_AUTH_TOKEN`、`GLOBAL_EMAIL_` のシークレットも、ingress を除いて同じように移せます: これらを読むのはアプリだけです。`ONEUPTIME_SECRET`、`REGISTER_PROBE_KEY`、`CLICKHOUSE_PASSWORD`、`VALKEY_PASSWORD` は `config.env` に残してください: ingress、プローブ、そして Docker Compose が動かす ClickHouse と Valkey も、そこからそれらを読み取ります。
 
 ### Kubernetes
 
-The chart gives each pod its secrets from Kubernetes Secrets. To read them from your secret store instead, mount them as files with the [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) and its provider for your store: HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or Google Secret Manager. Then point `NAME_FILE` at each file.
+チャートは、各ポッドにシークレットを Kubernetes Secret から渡します。代わりにシークレットストアから読み取るには、[Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) と、ストアに対応するそのプロバイダー (HashiCorp Vault、AWS Secrets Manager、Azure Key Vault、Google Secret Manager) で、それらをファイルとしてマウントします。その後、各ファイルを `NAME_FILE` で指定します。
 
-Create a `SecretProviderClass` named `oneuptime-secrets` in the release's namespace that puts the key in a file named `encryption-secret`. Then add to `values.yaml`:
+リリースの名前空間に、キーを `encryption-secret` という名前のファイルに入れる、`oneuptime-secrets` という名前の `SecretProviderClass` を作成します。その後、`values.yaml` に次を追加します:
 
 ```yaml title="values.yaml"
 extraVolumes:
@@ -191,15 +191,15 @@ extraEnv:
     value: /mnt/secrets/encryption-secret
 ```
 
-The top-level `extraVolumes`, `extraVolumeMounts` and `extraEnv` reach every service that reads these secrets, so each one reads the same key. The chart still sets `ENCRYPTION_SECRET` from its Secret: the file wins, and each pod's log names the file as it starts.
+最上位の `extraVolumes`、`extraVolumeMounts`、`extraEnv` は、これらのシークレットを読むすべてのサービスに届くため、どのサービスも同じキーを読み取ります。チャートは引き続きその Secret から `ENCRYPTION_SECRET` を設定しますが、ファイルが優先され、各ポッドのログは起動時にそのファイルを示します。
 
-Put the key the install runs with in your store. A new key cannot read what OneUptime has encrypted. This prints the key the chart made:
+インストールが使っているキーをストアに入れてください。新しいキーでは、OneUptime が暗号化したものを読めません。チャートが作成したキーは次で表示できます:
 
 ```bash
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
-With HashiCorp Vault, use its CSI provider. The Vault Agent Injector needs annotations on each pod, which the chart does not let you add. The passwords of the databases the chart runs stay in the chart's Secrets: the databases read them from there.
+HashiCorp Vault では、その CSI プロバイダーを使ってください。Vault Agent Injector には各ポッドへのアノテーションが必要ですが、チャートではそれを追加できません。チャートが動かすデータベースのパスワードはチャートの Secret に残ります: データベースはそこからそれらを読み取ります。
 
 ## Protect data at rest
 
@@ -286,7 +286,7 @@ Where FIPS 140-validated cryptography is required:
 | Session limits | Session Length |
 | Tamper-proof audit trail, kept centrally | Audit Logs and Audit Log Export |
 | Software from a known source | Image and chart signatures, SBOMs, vulnerability reports |
-| Secrets kept out of readable files | `config.env` readable by its owner alone; `NAME_FILE` settings with Docker secrets or a CSI secrets volume |
+| 読み取れるファイルにシークレットを置かない | 所有者だけが読める `config.env`、Docker シークレットや CSI シークレットボリュームを使う `NAME_FILE` 設定 |
 | FIPS 140-validated cryptography | Your load balancer, ingress and storage, as above |
 
 ## Next steps
