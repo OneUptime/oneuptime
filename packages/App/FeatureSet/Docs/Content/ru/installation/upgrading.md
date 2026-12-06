@@ -219,7 +219,7 @@ Redis или управляемый кэш на месте Valkey не сооб�
 
 Чтобы перевести PostgreSQL на более новую основную версию, что требует дампа и восстановления:
 
-- В Docker Compose `npm run upgrade-postgres` переводит собственный PostgreSQL OneUptime с 15 на 17 и сохраняет старые данные, как описано в разделе [Перенесите PostgreSQL на новую основную версию](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version). Новая установка с самого начала работает на 17: `npm start` задаёт `POSTGRES_VERSION=17` в `config.env` до первого запуска PostgreSQL.
+- В Docker Compose `npm run upgrade-postgres` переводит собственный PostgreSQL OneUptime с 15 на 17 и сохраняет старые данные, как описано в разделе [Перенесите PostgreSQL на новую основную версию](/docs/installation/docker-compose#перенесите-postgresql-на-новую-основную-версию). Новая установка с самого начала работает на 17: `npm start` задаёт `POSTGRES_VERSION=17` в `config.env` до первого запуска PostgreSQL.
 - В Kubernetes собственный PostgreSQL чарта остаётся на 15 для установки, в которой есть данные, так как PostgreSQL 17 на них не запускается. Перенос на CloudNativePG, который работает на 17, с `postgresOperator.cnpg.migrateFrom: standalone` копирует данные дампом и восстановлением, а значит, и между основными версиями, как описано в [руководстве чарта](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md). Новая установка может задать `postgresql.image.tag: "17"` до первого запуска.
 - Собственный PostgreSQL переводится так, как описывает его поставщик. Сначала сделайте резервную копию.
 
