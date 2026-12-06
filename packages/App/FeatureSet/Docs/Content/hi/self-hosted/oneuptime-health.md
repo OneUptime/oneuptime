@@ -475,7 +475,7 @@ Valkey अपनी `maxmemory` के करीब है। भरने क�
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`config.env` में `VALKEY_MAX_MEMORY` बढ़ाएँ (खाली होने पर `2gb`), फिर `npm start` चलाएँ। अगर क्यू बढ़ती रहती हैं, तो वर्कर पीछे हैं: [जब कोई सर्वर क्यू पर काम नहीं करता](/docs/self-hosted/architecture) देखें।
+`config.env` में `VALKEY_MAX_MEMORY` बढ़ाएँ (खाली होने पर `2gb`), फिर `npm start` चलाएँ। अगर क्यू बढ़ती रहती हैं, तो वर्कर पीछे हैं: [जब कोई सर्वर क्यू पर काम नहीं करता](/docs/self-hosted/architecture#जब-कोई-सर्वर-क्यू-पर-काम-नहीं-करता) देखें।
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -667,7 +667,7 @@ echo "SELECT database, table, name, type FROM system.columns WHERE table = '<tab
 
 ### ऑडिट लॉग प्रविष्टियाँ जो सहेजी नहीं गईं
 
-एक वर्कर हर ऑडिट लॉग प्रविष्टि को ClickHouse में सहेजता है, और जब ClickHouse उसे अस्वीकार करता है, तो लगभग एक दिन तक फिर से प्रयास करता है। निष्कर्ष बताता है कि कम से कम कितनी प्रविष्टियाँ अब भी सहेजी नहीं गई हैं: ऑडिट लॉग की क्यू उन्हें रखने वाले जॉब रखती है, नवीनतम 10,000 जॉब, जब तक कोई मास्टर एडमिन उनका फिर से प्रयास न करे या उन्हें छोड़ न दे, और प्रविष्टियाँ कहीं और सहेजी नहीं जातीं। पहले पता करें कि ClickHouse इंसर्ट क्यों अस्वीकार करता है, जैसे बिना जगह वाली डिस्क: [जब ClickHouse टेलीमेट्री अस्वीकार करता है](/docs/self-hosted/clickhouse-disk#जब-clickhouse-टेलीमेट्री-अस्वीकार-करता-है) देखें। जब वह उन्हें स्वीकार करने लगे, तो Admin Dashboard में **OneUptime स्वास्थ्य** के पहले पेज पर इस निष्कर्ष के नीचे **फिर से प्रयास करें** चुनें। **छोड़ें** उन्हें हमेशा के लिए हटा देता है। [जब ऑडिट लॉग प्रविष्टियाँ सहेजी नहीं जा सकीं](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored) देखें।
+एक वर्कर हर ऑडिट लॉग प्रविष्टि को ClickHouse में सहेजता है, और जब ClickHouse उसे अस्वीकार करता है, तो लगभग एक दिन तक फिर से प्रयास करता है। निष्कर्ष बताता है कि कम से कम कितनी प्रविष्टियाँ अब भी सहेजी नहीं गई हैं: ऑडिट लॉग की क्यू उन्हें रखने वाले जॉब रखती है, नवीनतम 10,000 जॉब, जब तक कोई मास्टर एडमिन उनका फिर से प्रयास न करे या उन्हें छोड़ न दे, और प्रविष्टियाँ कहीं और सहेजी नहीं जातीं। पहले पता करें कि ClickHouse इंसर्ट क्यों अस्वीकार करता है, जैसे बिना जगह वाली डिस्क: [जब ClickHouse टेलीमेट्री अस्वीकार करता है](/docs/self-hosted/clickhouse-disk#जब-clickhouse-टेलीमेट्री-अस्वीकार-करता-है) देखें। जब वह उन्हें स्वीकार करने लगे, तो Admin Dashboard में **OneUptime स्वास्थ्य** के पहले पेज पर इस निष्कर्ष के नीचे **फिर से प्रयास करें** चुनें। **छोड़ें** उन्हें हमेशा के लिए हटा देता है। [जब ऑडिट लॉग प्रविष्टियाँ सहेजी नहीं जा सकीं](/docs/self-hosted/architecture#जब-ऑडिट-लॉग-प्रविष्टियाँ-सहेजी-नहीं-जा-सकीं) देखें।
 
 :::tabs
 @tab Docker Compose
@@ -1247,11 +1247,11 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | निष्कर्ष | गाइड |
 | --- | --- |
 | डेटाबेस माइग्रेशन विफल या अब भी चल रहे, और रुका हुआ अपग्रेड | [माइग्रेशन फिर से चलाएँ](/docs/installation/upgrading#run-the-migrations-again) |
-| बैकग्राउंड जॉब, क्यू वर्कर, शेड्यूल किए गए जॉब और OneUptime की अपनी जाँचें | [जब कोई सर्वर क्यू पर काम नहीं करता](/docs/self-hosted/architecture) |
-| बार-बार विफल होने वाले बैकग्राउंड जॉब | [जब बैकग्राउंड जॉब बार-बार विफल होते हैं](/docs/self-hosted/architecture) |
-| शेड्यूल किए गए जॉब जो नहीं चलते, बार-बार विफल होते हैं या छोड़ दिए जाते हैं | [जब कोई शेड्यूल किया गया जॉब रुक जाता है या बार-बार विफल होता है](/docs/self-hosted/architecture) |
-| प्रक्रिया पुनरारंभ, मेमोरी, इवेंट लूप और गायब प्रक्रियाएँ | [जब कोई प्रक्रिया बार-बार फिर से शुरू होती है](/docs/self-hosted/architecture) |
-| मिले-जुले संस्करण, पॉड के बीच अलग-अलग सेटिंग्स, और किसी ग्लोबल प्रोब की रिलीज़ | [जब OneUptime के हिस्से अलग-अलग रिलीज़ या सेटिंग्स चलाते हैं](/docs/self-hosted/architecture) |
+| बैकग्राउंड जॉब, क्यू वर्कर, शेड्यूल किए गए जॉब और OneUptime की अपनी जाँचें | [जब कोई सर्वर क्यू पर काम नहीं करता](/docs/self-hosted/architecture#जब-कोई-सर्वर-क्यू-पर-काम-नहीं-करता) |
+| बार-बार विफल होने वाले बैकग्राउंड जॉब | [जब बैकग्राउंड जॉब बार-बार विफल होते हैं](/docs/self-hosted/architecture#जब-बैकग्राउंड-जॉब-बार-बार-विफल-होते-हैं) |
+| शेड्यूल किए गए जॉब जो नहीं चलते, बार-बार विफल होते हैं या छोड़ दिए जाते हैं | [जब कोई शेड्यूल किया गया जॉब रुक जाता है या बार-बार विफल होता है](/docs/self-hosted/architecture#जब-कोई-शेड्यूल-किया-गया-जॉब-रुक-जाता-है-या-बार-बार-विफल-होता-है) |
+| प्रक्रिया पुनरारंभ, मेमोरी, इवेंट लूप और गायब प्रक्रियाएँ | [जब कोई प्रक्रिया बार-बार फिर से शुरू होती है](/docs/self-hosted/architecture#जब-कोई-प्रक्रिया-बार-बार-फिर-से-शुरू-होती-है) |
+| मिले-जुले संस्करण, पॉड के बीच अलग-अलग सेटिंग्स, और किसी ग्लोबल प्रोब की रिलीज़ | [जब OneUptime के हिस्से अलग-अलग रिलीज़ या सेटिंग्स चलाते हैं](/docs/self-hosted/architecture#जब-oneuptime-के-हिस्से-अलग-अलग-रिलीज़-या-सेटिंग्स-चलाते-हैं) |
 | ग्लोबल Runner | [जब कोई ग्लोबल Runner हार्टबीट भेजना बंद कर देता है](/docs/runbooks/agents#जब-कोई-ग्लोबल-runner-हार्टबीट-भेजना-बंद-कर-दे) |
 | ClickHouse के अस्वीकार किए गए इंसर्ट, केवल-पढ़ने वाली टेबल, Keeper और डिस्ट्रीब्यूटेड इंसर्ट | [जब ClickHouse टेलीमेट्री अस्वीकार करता है](/docs/self-hosted/clickhouse-disk#जब-clickhouse-टेलीमेट्री-अस्वीकार-करता-है) |
 | प्रतिधारण अवधि पार कर चुकी टेलीमेट्री | [प्रतिधारण अवधि पार कर चुकी टेलीमेट्री](/docs/self-hosted/clickhouse-disk#प्रतिधारण-अवधि-पार-कर-चुकी-टेलीमेट्री) |
@@ -1261,10 +1261,10 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | पीछे चल रहे ग्लोबल प्रोब, और प्रोब को काम बाँटना | [कोई प्रोब पीछे चल रहा है](/docs/probe/custom-probe#कोई-प्रोब-पीछे-चल-रहा-है) |
 | पता, और उस पर लोगों को मिलने वाला प्रमाणपत्र | [HTTPS चालू करें](/docs/installation/self-hosting-guide#https-चालू-करें) |
 | DNS और नेटवर्क | [अन्य आउटबाउंड कनेक्शन](/docs/self-hosted/private-network-access#अन्य-आउटबाउंड-कनेक्शन) |
-| एन्क्रिप्शन सीक्रेट | [जब ENCRYPTION_SECRET डेटाबेस से मेल नहीं खाता](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), और OneUptime के साथ आए सीक्रेट के लिए [ENCRYPTION_SECRET रोटेट करें](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| एन्क्रिप्शन सीक्रेट | [जब ENCRYPTION_SECRET डेटाबेस से मेल नहीं खाता](/docs/self-hosted/secrets#जब-encryption_secret-डेटाबेस-से-मेल-नहीं-खाता), और OneUptime के साथ आए सीक्रेट के लिए [ENCRYPTION_SECRET रोटेट करें](/docs/self-hosted/secrets#encryption_secret-रोटेट-करें) |
 | ग्लोबल प्रोब पंजीकरण | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
 | क्लस्टर कुंजी | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
-| डेटास्टोर पासवर्ड | [डेटास्टोर पासवर्ड](/docs/self-hosted/secrets#datastore-passwords) |
+| डेटास्टोर पासवर्ड | [डेटास्टोर पासवर्ड](/docs/self-hosted/secrets#डेटास्टोर-पासवर्ड) |
 | इनकमिंग ईमेल | [OneUptime कॉन्फ़िगर करें](/docs/self-hosted/sendgrid-inbound-email#oneuptime-कॉन्फ़िगर-करें) |
 | Twilio कॉलबैक अस्वीकार | [नेटवर्क एक्सेस कॉन्फ़िगर करें](/docs/self-hosted/twilio-integration#3-नेटवर्क-एक्सेस-कॉन्फ़िगर-करें) |
 | Twilio कॉलबैक जो इस सर्वर तक नहीं पहुँचते | [निजी डिप्लॉयमेंट से कॉलबैक प्रकाशित करें](/docs/self-hosted/twilio-integration#निजी-डिप्लॉयमेंट-से-कॉलबैक-प्रकाशित-करें) |

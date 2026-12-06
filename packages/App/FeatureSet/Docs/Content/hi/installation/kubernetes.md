@@ -268,7 +268,7 @@ kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[जब कोई सर्वर क्यू का काम नहीं करता](/docs/self-hosted/architecture#when-no-server-works-the-queues) बताता है कि उन्हें फिर से कैसे लिया जाए।
+[जब कोई सर्वर क्यू पर काम नहीं करता](/docs/self-hosted/architecture#जब-कोई-सर्वर-क्यू-पर-काम-नहीं-करता) बताता है कि उन्हें फिर से कैसे लिया जाए।
 
 ### लाइव अपडेट ब्राउज़र तक नहीं पहुँचते
 
