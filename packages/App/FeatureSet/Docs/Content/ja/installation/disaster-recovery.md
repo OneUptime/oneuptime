@@ -157,7 +157,7 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 サーバー自身のディスクにあるコピーは、そのディスクと一緒に失われます。次のものは、別のリージョンや別のクラウドアカウントなど、ほかの場所に保管してください:
 
 - **バックアップ。** Docker Compose では、`BACKUP_OFFSITE_DESTINATION` が各バックアップをサーバーの外にコピーします。 [バックアップをサーバーの外にコピーする](/docs/installation/docker-compose#バックアップをサーバーの外にコピーする) を参照してください。Enterprise Edition は、選んだストレージにバックアップを書き込みます。同じサーバーやクラスターにはないストレージを選んでください。クラウドが許す場合は、クラウドのスナップショットを別のリージョンやアカウントに保管してください。
-- **キー。** Docker Compose では `config.env` です。`BACKUP_OFFSITE_INCLUDE_CONFIG=true` を設定すると、パスワードマネージャーなど別の場所に保管するパスフレーズで暗号化して、各バックアップの隣にコピーします。OneUptime がファイルから読み取るキー ( [Read secrets from files](/docs/self-hosted/hardening#read-secrets-from-files) を参照) はそのコピーに含まれないため、そのファイルも保管してください。Kubernetes では、values と `<release>-secrets` Secret です。 [値とキーをコピーする](/docs/installation/move#値とキーをコピーする) を参照してください。`ENCRYPTION_SECRET` がないと、OneUptime は復元したデータベースでは起動しません。
+- **キー。** Docker Compose では `config.env` です。`BACKUP_OFFSITE_INCLUDE_CONFIG=true` を設定すると、パスワードマネージャーなど別の場所に保管するパスフレーズで暗号化して、各バックアップの隣にコピーします。OneUptime がファイルから読み取るキー ( [ファイルからシークレットを読み取る](/docs/self-hosted/hardening#ファイルからシークレットを読み取る) を参照) はそのコピーに含まれないため、そのファイルも保管してください。Kubernetes では、values と `<release>-secrets` Secret です。 [値とキーをコピーする](/docs/installation/move#値とキーをコピーする) を参照してください。`ENCRYPTION_SECRET` がないと、OneUptime は復元したデータベースでは起動しません。
 - **バックアップの送信先。** Enterprise Edition では、バケット、そのリージョンまたはエンドポイント、それを読み取れるキーです。OneUptime はこれらを、バックアップが復元するデータベースに保存しているため、新しいインストールがバックアップを見つけるには、ほかの場所からこれらを得る必要があります。
 - **ライセンス。** ライセンスキーを保管してください。復元したデータベースはライセンスも戻しますが、新しい空のデータベースを有効化するにはキーが必要です。オフラインのライセンストークンは、発行されたインストールでしか使えません。 [ライセンス](/docs/self-hosted/enterprise#ライセンス) を参照してください。
 

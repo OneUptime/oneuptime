@@ -42,7 +42,7 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-まだ `npm start` は実行しないでください。最初の起動で、`config.env` のパスワードを使ってデータベースが作成されます。`HOST` はそのままにします。メール、ステータスページ、プローブ、エージェントのリンクはすべてこれを使います。OneUptime がファイルから読み取るキー ( [Read secrets from files](/docs/self-hosted/hardening#read-secrets-from-files) を参照) は `config.env` にはないため、そのファイルと `docker-compose.override.yml` も同じパスにコピーしてください。
+まだ `npm start` は実行しないでください。最初の起動で、`config.env` のパスワードを使ってデータベースが作成されます。`HOST` はそのままにします。メール、ステータスページ、プローブ、エージェントのリンクはすべてこれを使います。OneUptime がファイルから読み取るキー ( [ファイルからシークレットを読み取る](/docs/self-hosted/hardening#ファイルからシークレットを読み取る) を参照) は `config.env` にはないため、そのファイルと `docker-compose.override.yml` も同じパスにコピーしてください。
 
 ### 古いサーバーをアップデートする
 
