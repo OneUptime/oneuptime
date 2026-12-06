@@ -109,7 +109,7 @@ Der Schnellstart führt OneUptime aus einer einzigen Datei aus, zum Ausprobieren
 
 - `npm run update`, das neue Einstellungen ergänzt, geänderte Standardwerte setzt und anhält, bevor ein Update eine Hauptversion überspringt: [Den Schnellstart aktualisieren](#den-schnellstart-aktualisieren) lädt stattdessen die Datei erneut herunter.
 - `npm run backup` und `npm run restore` sowie das, was Server-Einrichtung im Admin Dashboard von ihren Backups zeigt: [Den Schnellstart sichern](#den-schnellstart-sichern) erledigt das von Hand.
-- `npm run doctor` und die Prüfungen, die `npm start` vor und nach dem Start von OneUptime ausführt.
+- `npm run doctor` und die Prüfungen, die `npm start` vor und nach dem Start von OneUptime ausführt: Der Schnellstart hat einen eigenen Doctor, siehe unten.
 - Auf den Server zugeschnittene Speicherlimits: Bei weniger als 16 GB Arbeitsspeicher legen Sie sie selbst in `.env` fest, wie der Kopf der Datei zeigt.
 - Die Low-RAM- und Scale-Overlays, das mitgelieferte ClamAV und die Append-only-Datei von Valkey (`VALKEY_APPEND_ONLY`).
 
@@ -128,6 +128,18 @@ Legen Sie dann das Admin-Konto mit dem Registrierungslink an, den die App in ihr
 
 ```bash
 docker compose -f compose.quickstart.yml logs app | grep "Create the admin account at"
+```
+
+Wenn etwas nicht funktioniert, führen Sie den Doctor des Schnellstarts neben `compose.quickstart.yml` aus. Er läuft auf dem eigenen Image von OneUptime, im Netzwerk des Schnellstarts, und braucht daher weder das Repository noch Node.js:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm doctor
+```
+
+Er prüft, ob PostgreSQL, Valkey und ClickHouse antworten und die App bereit ist, fragt OneUptime, was es von sich selbst sieht, wie es `npm run doctor` tut, und listet auf, was nicht stimmt, das Schlimmste zuerst, jeweils mit der Lösung. Er endet mit `1`, wenn etwas mit ✗ Markiertes behoben werden muss, und nimmt `--json` und `--quiet` wie `npm run doctor`. Die Container selbst sieht er nicht und sagt, dass Sie für sie `docker compose -f compose.quickstart.yml ps` ausführen sollen, es sei denn, Sie geben ihm für diesen Lauf den Docker-Socket, schreibgeschützt:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
 ### Vollständige Repository-Installation
@@ -472,6 +484,8 @@ Es ruft Docker direkt ohne `sudo` auf und schreibt `Backups/db-<date>T<time>Z-v<
 
 Jeder Lauf teilt OneUptime mit, wie er ausgegangen ist: Server-Einrichtung im Admin Dashboard zeigt dann, wann das letzte Backup fertig wurde, und sagt es, wenn ein Backup fehlgeschlagen ist oder das letzte älter als eine Woche ist. Ein Lauf, dessen Dump fehlgeschlagen ist, sagt das und endet mit einem Fehler, sodass ein Cron-Job es bemerkt.
 
+Ein Backup, das fehlschlägt, oder eine Woche ohne Backup ist etwas, das in „OneUptime-Zustand“ zu beheben ist, und Master-Admins erfahren es über ihre [Ausfallbenachrichtigungen](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen), und noch einmal, sobald Backups wieder funktionieren.
+
 ### Das nächtliche Backup prüfen
 
 `npm start` plant `npm run backup` für jeden Tag um 03:00 Uhr Serverzeit ein: mit einem systemd-Timer, `oneuptime-backup.timer`, wenn es als root läuft, sonst in `/etc/cron.d/oneuptime-backup`, sonst in Ihrer crontab. Jeder geplante Lauf schreibt, was er getan hat, in `Backups/backup.log` und lässt neben seinem Dump 2 GB auf dem Datenträger frei (ein Zehntel bei einem Datenträger unter 20 GB): Ist weniger Platz da, erstellt er keinen Dump, und Server-Einrichtung meldet, dass das Backup aus Mangel an Speicherplatz fehlgeschlagen ist. Wo es ein systemd-Timer ist, zeigt dieser Befehl, wann er das nächste Mal läuft:
@@ -796,6 +810,8 @@ Die neuen Einstellungen kommen ans Ende von `config.env`, unter eine Zeile, die 
 
 Beim Neustart gibt Docker der App eine Minute zum Beenden. Die App nutzt sie, um die Hintergrundjobs abzuschließen, die sie ausführt, und die Daten zu speichern, die sie hält. Ein Job, der gegen Ende dieser Minute noch läuft, wird angehalten, und die Warteschlange startet ihn nach einigen Minuten erneut.
 
+Die Datenbankmigrationen des neuen Releases laufen beim Start der App, bevor sie antwortet. Die meisten dauern Sekunden. Eine, die einen Index auf einer großen Tabelle aufbaut oder auf eine Sperre wartet, kann viele Minuten dauern. Docker gibt der App 20 Minuten, um bereit zu werden, und startet `ingress`, `probe-1` und `global-runner`, sobald sie es ist. In der Zwischenzeit nennt `npm run doctor` die Migration, die läuft, mit den letzten Zeilen der App, und `/status/ready` der App antwortet mit `503`, ihrem Namen und seit wann. Lassen Sie sie fertig laufen: Ein Neustart der App macht die Migration rückgängig, und der nächste Start führt sie erneut aus. Dauern die Migrationen länger als 20 Minuten, hält `npm run update` mit `dependency failed to start` an, und der Doctor sagt, welche noch läuft. Wenn sie fertig ist, führen Sie `npm start` aus, um den Rest zu starten.
+
 Der Wechsel auf eine neue Hauptversion (von 13 auf 14, zum Beispiel) kann mehr erfordern: Lesen Sie [OneUptime upgraden](/docs/installation/upgrading), bevor Sie beginnen.
 
 `APP_TAG=release` in `config.env` lädt immer das neueste Release der Community Edition. Um auf einer Version zu bleiben, setzen Sie `APP_TAG` auf ihre Nummer, etwa `14.0.22`. Für die Enterprise Edition lauten die Tags `enterprise-release` und `enterprise-14.0.22`.
@@ -838,6 +854,8 @@ docker compose -f compose.quickstart.yml up -d
 ```
 
 Laden Sie die Datei jedes Mal herunter: Sie enthält die Einstellungen jedes Releases und ihre Standardwerte, die die neuen Images brauchen. Bevor Sie auf eine neue Hauptversion wechseln, lesen Sie [Aktualisierung](/docs/installation/upgrading).
+
+Wie bei `npm run update` laufen die Datenbankmigrationen des neuen Releases beim Start der App: `up -d` wartet bis zu 20 Minuten auf sie und startet `ingress`, `probe-1` und `global-runner`, sobald die App bereit ist. Hält es mit `dependency failed to start` an, während `docker compose -f compose.quickstart.yml logs app` noch `Still applying` sagt, lassen Sie die Migration fertig laufen und führen Sie dann `docker compose -f compose.quickstart.yml up -d` erneut aus.
 
 ### Den Schnellstart sichern
 
@@ -911,6 +929,38 @@ Zuerst korrigiert er `config.env` so, wie es `npm start` tun würde: Ein Schlüs
 In einem Skript nimmt `npm run doctor -- --fix --yes` sie alle ohne Nachfrage vor. `--fix` ändert nie `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` oder `SERVER_PRODUCTS`, entfernt nie ein Volume oder irgendwelche Daten, führt nie eine Migration aus, überspringt keine und macht keine rückgängig, bringt OneUptime nie auf eine ältere Version und wechselt nie zum Low-RAM-Override oder von ihm weg. Für diese Fälle sagt er, was zu tun ist.
 
 Er endet mit dem Exit-Code `1`, wenn etwas mit ✗ Markiertes behoben werden muss, sodass ein Skript ihn ausführen kann. Das Admin Dashboard zeigt oben auf der Seite **OneUptime-Zustand**, was OneUptime über sich selbst sieht, und auf Kubernetes gibt `HelmChart/Public/diagnose.sh` es aus und prüft danach die Adresse, die Ihre Nutzer öffnen, und ihr Zertifikat. Jede Zeile, die OneUptime in seine Logs schreibt, beginnt mit dem Zeitpunkt, zu dem sie geschrieben wurde, in UTC, und ihrer Protokollstufe. Eine Zeile, die beim Beantworten einer Anfrage geschrieben wird, trägt außerdem die Referenz dieser Anfrage, dieselbe, die eine Fehlermeldung der Person zeigt, deren Anfrage fehlschlug: Suchen Sie in den Logs danach, um jede Zeile dieser Anfrage zu finden.
+
+### Aus einem Skript lesen
+
+Für ein Skript, eine geplante Prüfung oder ein Support-Ticket gibt der Doctor seinen Lauf als ein JSON-Dokument aus und endet mit demselben Code wie ohne diese Option:
+
+```bash
+npm run --silent doctor -- --json
+```
+
+`--silent` hält die eigenen ersten Zeilen von npm aus der Ausgabe heraus. Das Dokument folgt `Scripts/Install/DoctorReport.schema.json` im Ordner `oneuptime`:
+
+| Feld | Was es enthält |
+| --- | --- |
+| `schemaVersion` | `1`. |
+| `tool` | `npm-run-doctor`, `diagnose-sh` für `diagnose.sh` auf Kubernetes oder `quickstart-doctor` für den Doctor des eigenständigen Schnellstarts. |
+| `version` | Die Version, die OneUptime nach eigener Angabe ausführt, oder `null`, wenn es nicht geantwortet hat. |
+| `checkedAt` | Wann der Doctor lief, in UTC. |
+| `target` | Was er geprüft hat: `kind` (`docker-compose`, `docker-compose-quickstart` oder `kubernetes`), mit dem Ordner und `HOST`, oder dem Kontext, Namespace, Release und Host. |
+| `findings` | Jeder Befund: seine `id`, sein `level` (`fix`, `warn`, `note` oder `ok`), seine `source` (`server` für das, was OneUptime an sich selbst gefunden hat, `host` für die eigenen Prüfungen des Doctors), seine `component`, sein `title`, sein `fix` (oder `null`) und seine `details`. |
+| `skipped` | Jede Prüfung, die nicht laufen konnte, mit dem Grund: ihre `id`, `source`, `component`, `title` und `fix`. |
+| `summary` | Die Zeile, mit der der Doctor endet. |
+| `exitCode` | `0`, `1` oder `2`: der Code, mit dem er endet. |
+
+Die `id` jedes Befunds, etwa `disk-low` oder `setup-email`, bleibt von Version zu Version gleich, was auch immer seine Worte sagen, prüfen Sie also auf sie, nie auf `title`. Die eigenen Befunde von OneUptime behalten die ID, die OneUptime ihnen gibt. Solange `schemaVersion` `1` ist, können Felder und IDs hinzukommen, und keines wird umbenannt oder entfernt.
+
+Für einen Cron-Job, der nur dann eine E-Mail senden soll, wenn etwas nicht stimmt:
+
+```bash
+npm run --silent doctor -- --quiet
+```
+
+Er gibt nichts aus, wenn alles in Ordnung ist, und sonst, was Aufmerksamkeit braucht, das Schlimmste zuerst, jeweils mit der Lösung. `--fix` läuft nicht mit `--json` oder `--quiet`, da es vor jeder Korrektur nachfragt. Auf Kubernetes tun `diagnose.sh --json` und `diagnose.sh --quiet` dasselbe, und beim eigenständigen Schnellstart tut es sein Doctor, mit `-T`, damit Docker Compose ihm kein Terminal gibt: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## OneUptime von außen überwachen
 
