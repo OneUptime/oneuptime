@@ -132,6 +132,8 @@ const { finding } = require("./DoctorFinding");
 const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
 // How every doctor prints a finding, and the line it ends with (#12819).
 const { NOTE_MARK, linesOf, summaryOf } = require("./DoctorOutput");
+// Run by ./oneuptime, the commands it names are its own (#12840).
+const { operatorLogOf } = require("./OneUptimeCommand");
 // What every doctor says of the server's own answer (#12819).
 const {
   answerOf,
@@ -2311,7 +2313,8 @@ const run = async (options) => {
    */
   const asJson = argv.indexOf("--json") !== -1;
   const quiet = !asJson && argv.indexOf("--quiet") !== -1;
-  const say = given.log || console.log;
+  // Its fix lines name ./oneuptime's commands when ./oneuptime runs it, npm's when npm does (#12840).
+  const say = operatorLogOf(given.log || console.log, env);
   // What it says, kept for --bundle's report.txt (SupportBundle.js, #12797).
   const said = [];
   const log = asJson || quiet ? () => {} : keepWhatIsSaid(say, said);
