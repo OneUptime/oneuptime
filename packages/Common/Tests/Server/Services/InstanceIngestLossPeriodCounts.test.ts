@@ -24,9 +24,12 @@ jest.mock("../../../Server/Infrastructure/Redis", () => {
 jest.mock("../../../Server/Utils/Logger");
 
 import InstanceIngestLossPeriodService, {
+  IngestLossCounts,
   IngestLossStretch,
 } from "../../../Server/Services/InstanceIngestLossPeriodService";
+import logger from "../../../Server/Utils/Logger";
 import { TelemetryIngestLossReason } from "../../../Types/Telemetry/TelemetryIngestLossReason";
+import { RECEIVING_GAP_THRESHOLD_MS } from "../../../Utils/Telemetry/ReceivingGaps";
 
 /*
  * What the ingest-loss ledger is handed and reads back of what was lost in
@@ -157,6 +160,117 @@ describe("recording a loss with what was lost", () => {
   });
 });
 
+/*
+ * #12773: a loss of the queue's Valkey names the queues that held jobs then,
+ * on the stretch just recorded, in a statement of its own after the
+ * stretch's - which never fails the recording.
+ */
+describe("recording the queues a loss took jobs from", () => {
+  const lost: IngestLossCounts = {
+    lostBatches: 1,
+    reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+    lostQueues: { WorkerNotifications: 42, Workflow: 3 },
+  };
+
+  test("names them on the most recent stretch, after the stretch is recorded", async () => {
+    const arrivedAt: Date = new Date("2026-12-04T10:00:00.000Z");
+
+    expect(
+      await InstanceIngestLossPeriodService.recordLoss(arrivedAt, lost),
+    ).toBe(true);
+
+    expect(query).toHaveBeenCalledTimes(2);
+
+    // The stretch's own statement is as it was.
+    expect(query.mock.calls[0]![0]).not.toContain('"lostQueues"');
+    expect(query.mock.calls[0]![1]).toHaveLength(5);
+
+    const [sql, parameters] = query.mock.calls[1]!;
+
+    expect(sql).toContain('UPDATE "InstanceIngestLossPeriod"');
+    expect(sql).toContain('"lostQueues"');
+    expect(parameters).toEqual([
+      JSON.stringify({ WorkerNotifications: 42, Workflow: 3 }),
+      1_000_000_000_000_000,
+      RECEIVING_GAP_THRESHOLD_MS / 1000,
+    ]);
+  });
+
+  test("only counts that are counts, of names that are queue names, are handed on", async () => {
+    await InstanceIngestLossPeriodService.recordLoss(new Date(), {
+      ...lost,
+      lostQueues: {
+        Workflow: 2.9,
+        Worker: 0,
+        Runbook: -3,
+        "bull:Worker:wait": 7,
+      },
+    });
+
+    expect(query.mock.calls[1]![1]![0]).toBe(JSON.stringify({ Workflow: 2 }));
+  });
+
+  test("a loss that names no queue sends no second statement", async () => {
+    await InstanceIngestLossPeriodService.recordLoss(new Date(), {
+      ...lost,
+      lostQueues: {},
+    });
+    await InstanceIngestLossPeriodService.recordLoss(new Date(), {
+      lostBatches: 1,
+      reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+    });
+    await InstanceIngestLossPeriodService.recordLoss(new Date());
+
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+
+  test("on a database whose migrations have not added the queues, the stretch is recorded and names none", async () => {
+    const warn: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(logger, "warn")
+      .mockImplementation((): void => {});
+
+    query
+      .mockResolvedValueOnce([{ startedCount: 1 }])
+      .mockRejectedValueOnce(postgresError("42703"));
+
+    expect(
+      await InstanceIngestLossPeriodService.recordLoss(new Date(), lost),
+    ).toBe(true);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  test("on a database whose migrations have added neither the counts nor the queues, the stretch is still recorded", async () => {
+    jest.spyOn(logger, "warn").mockImplementation((): void => {});
+
+    query
+      .mockRejectedValueOnce(postgresError("42703"))
+      .mockResolvedValueOnce([{ startedCount: 1 }])
+      .mockRejectedValueOnce(postgresError("42703"));
+
+    expect(
+      await InstanceIngestLossPeriodService.recordLoss(new Date(), lost),
+    ).toBe(true);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[1]![0]).not.toContain('"lostBatches"');
+  });
+
+  test("any other error naming them is logged, never thrown: a recording tried again would count its batches twice", async () => {
+    const error: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(logger, "error")
+      .mockImplementation((): void => {});
+
+    query
+      .mockResolvedValueOnce([{ startedCount: 0 }])
+      .mockRejectedValueOnce(postgresError("57P01"));
+
+    expect(
+      await InstanceIngestLossPeriodService.recordLoss(new Date(), lost),
+    ).toBe(false);
+    expect(error).toHaveBeenCalled();
+  });
+});
+
 describe("reading the stretches with what was lost in them", () => {
   const window: { startsAt: Date; endsAt: Date } = {
     startsAt: new Date("2026-11-27T12:00:00.000Z"),
@@ -223,17 +337,21 @@ describe("reading the stretches with what was lost in them", () => {
   });
 
   test("on a database whose migrations have not added the counts, reads the stretches without them", async () => {
-    query.mockRejectedValueOnce(postgresError("42703")).mockResolvedValueOnce([
-      {
-        startedAt: "2026-12-04T10:00:00.000Z",
-        lastLostAt: "2026-12-04T10:30:00.000Z",
-      },
-    ]);
+    query
+      .mockRejectedValueOnce(postgresError("42703"))
+      .mockRejectedValueOnce(postgresError("42703"))
+      .mockResolvedValueOnce([
+        {
+          startedAt: "2026-12-04T10:00:00.000Z",
+          lastLostAt: "2026-12-04T10:30:00.000Z",
+        },
+      ]);
 
     const stretches: Array<IngestLossStretch> =
       await InstanceIngestLossPeriodService.readLossStretches(window);
 
-    expect(query.mock.calls[1]![0]).not.toContain('"lostBatches"');
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[2]![0]).not.toContain('"lostBatches"');
     expect(stretches).toEqual([
       {
         startedAt: new Date("2026-12-04T10:00:00.000Z"),
@@ -242,5 +360,74 @@ describe("reading the stretches with what was lost in them", () => {
         reasons: null,
       },
     ]);
+  });
+
+  test("reads the queues a loss took jobs from, and only those that are queues with jobs (#12773)", async () => {
+    query.mockResolvedValueOnce([
+      {
+        startedAt: "2026-12-04T10:00:00.000Z",
+        lastLostAt: "2026-12-04T10:00:30.000Z",
+        lostBatches: 0,
+        reasons: { "queue-lost": 1 },
+        lostQueues: {
+          WorkerNotifications: "42",
+          Workflow: 3,
+          Worker: 0,
+          "not a queue": 5,
+        },
+      },
+      {
+        startedAt: "2026-12-01T08:00:00.000Z",
+        lastLostAt: "2026-12-01T08:05:00.000Z",
+        lostBatches: 4,
+        reasons: { "storage-refused": 4 },
+        lostQueues: null,
+      },
+    ]);
+
+    const stretches: Array<IngestLossStretch> =
+      await InstanceIngestLossPeriodService.readLossStretches(window);
+
+    expect(query.mock.calls[0]![0]).toContain('"lostQueues"');
+    expect(stretches[0]).not.toHaveProperty("lostQueues");
+    expect(stretches[1]!.lostQueues).toEqual({
+      WorkerNotifications: 42,
+      Workflow: 3,
+    });
+  });
+
+  test("on a database whose migrations have added the counts but not the queues, reads the counts", async () => {
+    query.mockRejectedValueOnce(postgresError("42703")).mockResolvedValueOnce([
+      {
+        startedAt: "2026-12-04T10:00:00.000Z",
+        lastLostAt: "2026-12-04T10:30:00.000Z",
+        lostBatches: "7",
+        reasons: { "queue-lost": 1 },
+      },
+    ]);
+
+    const stretches: Array<IngestLossStretch> =
+      await InstanceIngestLossPeriodService.readLossStretches(window);
+
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1]![0]).not.toContain('"lostQueues"');
+    expect(query.mock.calls[1]![0]).toContain('"lostBatches"');
+    expect(stretches).toEqual([
+      {
+        startedAt: new Date("2026-12-04T10:00:00.000Z"),
+        lastLostAt: new Date("2026-12-04T10:30:00.000Z"),
+        lostBatches: 7,
+        reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+      },
+    ]);
+  });
+
+  test("any other error reading them is the caller's", async () => {
+    query.mockRejectedValueOnce(postgresError("57P01"));
+
+    await expect(
+      InstanceIngestLossPeriodService.readLossStretches(window),
+    ).rejects.toThrow("column error 57P01");
+    expect(query).toHaveBeenCalledTimes(1);
   });
 });

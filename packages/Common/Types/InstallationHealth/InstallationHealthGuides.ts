@@ -46,6 +46,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   valkeyEvictions: string;
   valkeyRejectedConnections: string;
   valkeyPersistence: string;
+  valkeyRestarted: string;
   clickhouseInsertBackpressure: string;
   clickhouseMutations: string;
   clickhouseActiveParts: string;
@@ -100,6 +101,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   valkeyEvictions: sectionOf("valkey-key-evictions"),
   valkeyRejectedConnections: sectionOf("valkey-rejected-connections"),
   valkeyPersistence: sectionOf("valkey-persistence"),
+  // The Valkey that holds the queues restarted, and whether it kept them (#12773).
+  valkeyRestarted: sectionOf("valkey-restarted"),
   clickhouseInsertBackpressure: sectionOf("clickhouse-insert-backpressure"),
   clickhouseMutations: sectionOf("clickhouse-mutations"),
   clickhouseActiveParts: sectionOf("clickhouse-active-parts"),

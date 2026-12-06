@@ -5,9 +5,11 @@ import logger from "../Utils/Logger";
 import { RECEIVING_PERIOD_RETENTION_IN_DAYS } from "./InstanceReceivingPeriodService";
 import { RECEIVING_GAP_THRESHOLD_MS } from "../../Utils/Telemetry/ReceivingGaps";
 import {
+  LostQueueJobs,
   TelemetryIngestLossReason,
   TelemetryIngestLossReasonCounts,
   isTelemetryIngestLossReason,
+  readLostQueueJobs,
 } from "../../Types/Telemetry/TelemetryIngestLossReason";
 
 // A window that is read never returns more rows than this.
@@ -39,16 +41,36 @@ export interface IngestLossPeriod {
 export interface IngestLossCounts {
   lostBatches: number;
   reasons: TelemetryIngestLossReasonCounts;
+  /*
+   * The queues the queue's Valkey held jobs in when it lost what it held,
+   * with how many each held at the last look before (#12773). Left out
+   * when it held none, or they were not counted.
+   */
+  lostQueues?: LostQueueJobs | undefined;
 }
 
 /*
  * A stretch as OneUptime Health reads it: with how many batches were lost in
- * it, and why. Both null on a stretch recorded before they were kept.
+ * it, and why. Both null on a stretch recorded before they were kept. And
+ * the queues that held jobs when the queue's Valkey lost them, when it
+ * names any (#12773).
  */
 export interface IngestLossStretch extends IngestLossPeriod {
   lostBatches: number | null;
   reasons: TelemetryIngestLossReasonCounts | null;
+  lostQueues?: LostQueueJobs | undefined;
 }
+
+/*
+ * What a read of the stretches asks for: all of it, then, on a database
+ * whose migrations have not added a column yet, less what they add, newest
+ * first.
+ */
+const STRETCH_COLUMNS: ReadonlyArray<string> = [
+  `"startedAt", "lastLostAt", "lostBatches", "reasons", "lostQueues"`,
+  `"startedAt", "lastLostAt", "lostBatches", "reasons"`,
+  `"startedAt", "lastLostAt"`,
+];
 
 /*
  * The ledger of telemetry OneUptime answered 2xx and then lost
@@ -161,7 +183,78 @@ export class Service extends DatabaseService<Model> {
       rows = await this.recordLossWithoutCounts(earliestReceivedAt);
     }
 
+    await this.recordLostQueues(counts?.lostQueues);
+
     return Number(rows?.[0]?.startedCount || 0) > 0;
+  }
+
+  /*
+   * Names, on the stretch just recorded, the queues the queue's Valkey held
+   * jobs in when it lost what it held (#12773): the most each was seen to
+   * hold, joined with what the stretch names already - every process that
+   * saw the loss names the same jobs. A statement of its own, after the
+   * stretch's, which never fails the recording: the stretch is what keeps
+   * monitors from paging, and a recording tried again would count its
+   * batches twice. On a database whose migrations have not added the column
+   * yet, the stretch names none.
+   */
+  private async recordLostQueues(
+    lostQueues: LostQueueJobs | null | undefined,
+  ): Promise<void> {
+    const jobs: LostQueueJobs | null = readLostQueueJobs(lostQueues);
+
+    if (!jobs) {
+      return;
+    }
+
+    try {
+      await this.getRepository().manager.query(
+        `UPDATE "InstanceIngestLossPeriod" AS "period"
+        SET "lostQueues" = (
+            SELECT jsonb_object_agg("kept"."queue", "kept"."jobs")
+            FROM (
+              SELECT "each"."key" AS "queue",
+                LEAST(MAX("each"."value"), $2::numeric)::bigint AS "jobs"
+              FROM (
+                SELECT "key", "value"::numeric AS "value"
+                FROM jsonb_each_text(
+                  CASE WHEN jsonb_typeof("period"."lostQueues") = 'object'
+                    THEN "period"."lostQueues"
+                    ELSE '{}'::jsonb
+                  END
+                )
+                WHERE "value" ~ '^[0-9]{1,16}$'
+                UNION ALL
+                SELECT "key", "value"::numeric AS "value"
+                FROM jsonb_each_text($1::jsonb)
+                WHERE "value" ~ '^[0-9]{1,16}$'
+              ) AS "each"
+              GROUP BY "each"."key"
+            ) AS "kept"
+          ),
+          "updatedAt" = now()
+        WHERE "period"."_id" = (
+          SELECT "_id" FROM "InstanceIngestLossPeriod"
+          WHERE "deletedAt" IS NULL
+            AND "lastLostAt" >= now() - make_interval(secs => $3)
+          ORDER BY "lastLostAt" DESC
+          LIMIT 1
+        )`,
+        [JSON.stringify(jobs), MAX_COUNT, RECEIVING_GAP_THRESHOLD_MS / 1000],
+      );
+    } catch (err) {
+      if (isUndefinedColumn(err)) {
+        logger.warn(
+          "InstanceIngestLossPeriod: the queues a loss took jobs from are not in the database yet (its migrations have not run), so this stretch does not name them.",
+        );
+        return;
+      }
+
+      logger.error(
+        "InstanceIngestLossPeriod: could not name the queues this stretch lost jobs from; the stretch itself is recorded.",
+      );
+      logger.error(err);
+    }
   }
 
   // recordLoss as it was before the counts were kept.
@@ -227,10 +320,11 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * The stretches that overlap [startsAt, endsAt], oldest first, with what
-   * was lost in each: what OneUptime Health shows (#12761). Past the limit,
-   * the newest are kept. On a database
-   * whose migrations have not added the counts yet, the stretches without
-   * them. ReceivingCoverage reads readLossPeriods, which never asks for them.
+   * was lost in each: what OneUptime Health shows (#12761), and the queues
+   * a loss of the queue's Valkey took jobs from (#12773). Past the limit,
+   * the newest are kept. On a database whose migrations have not added
+   * those yet, the stretches without them (STRETCH_COLUMNS).
+   * ReceivingCoverage reads readLossPeriods, which never asks for them.
    */
   @CaptureSpan()
   public async readLossStretches(data: {
@@ -242,28 +336,24 @@ export class Service extends DatabaseService<Model> {
       lastLostAt: Date | string;
       lostBatches?: number | string | null;
       reasons?: unknown;
-    }>;
+      lostQueues?: unknown;
+    }> = [];
 
-    try {
-      rows = await this.getRepository().manager.query(
-        `SELECT "startedAt", "lastLostAt", "lostBatches", "reasons" FROM "InstanceIngestLossPeriod"
-          WHERE "deletedAt" IS NULL AND "lastLostAt" >= $1 AND "startedAt" <= $2
-          ORDER BY "startedAt" DESC
-          LIMIT ${MAX_PERIODS_PER_READ}`,
-        [data.startsAt, data.endsAt],
-      );
-    } catch (err) {
-      if (!isUndefinedColumn(err)) {
-        throw err;
+    for (let index: number = 0; index < STRETCH_COLUMNS.length; index++) {
+      try {
+        rows = await this.getRepository().manager.query(
+          `SELECT ${STRETCH_COLUMNS[index]} FROM "InstanceIngestLossPeriod"
+            WHERE "deletedAt" IS NULL AND "lastLostAt" >= $1 AND "startedAt" <= $2
+            ORDER BY "startedAt" DESC
+            LIMIT ${MAX_PERIODS_PER_READ}`,
+          [data.startsAt, data.endsAt],
+        );
+        break;
+      } catch (err) {
+        if (!isUndefinedColumn(err) || index === STRETCH_COLUMNS.length - 1) {
+          throw err;
+        }
       }
-
-      rows = await this.getRepository().manager.query(
-        `SELECT "startedAt", "lastLostAt" FROM "InstanceIngestLossPeriod"
-          WHERE "deletedAt" IS NULL AND "lastLostAt" >= $1 AND "startedAt" <= $2
-          ORDER BY "startedAt" DESC
-          LIMIT ${MAX_PERIODS_PER_READ}`,
-        [data.startsAt, data.endsAt],
-      );
     }
 
     const stretches: Array<IngestLossStretch> = [];
@@ -272,6 +362,9 @@ export class Service extends DatabaseService<Model> {
     for (const row of [...(rows || [])].reverse()) {
       const startedAt: Date | null = toDate(row.startedAt);
       const lastLostAt: Date | null = toDate(row.lastLostAt);
+      const lostQueues: LostQueueJobs | null = readLostQueueJobs(
+        row.lostQueues,
+      );
 
       if (startedAt && lastLostAt) {
         stretches.push({
@@ -279,6 +372,7 @@ export class Service extends DatabaseService<Model> {
           lastLostAt,
           lostBatches: toCount(row.lostBatches),
           reasons: readReasonCounts(row.reasons),
+          ...(lostQueues ? { lostQueues } : {}),
         });
       }
     }

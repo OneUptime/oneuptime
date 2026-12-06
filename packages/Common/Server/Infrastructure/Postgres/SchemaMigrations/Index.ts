@@ -1334,6 +1334,7 @@ import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexData
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
 import { TurnOnClickhouseDiskNotifications1809203000000 } from "./1809203000000-TurnOnClickhouseDiskNotifications";
 import { AddInstanceCapacitySamples1809203010000 } from "./1809203010000-AddInstanceCapacitySamples";
+import { AddInstanceIngestLostQueues1809204000000 } from "./1809204000000-AddInstanceIngestLostQueues";
 import { AddInstanceIngestLossCounts1809205000000 } from "./1809205000000-AddInstanceIngestLossCounts";
 import { AddInstanceHealthFindingHistory1809210000000 } from "./1809210000000-AddInstanceHealthFindingHistory";
 import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstanceChangeEvent";
@@ -2694,6 +2695,7 @@ export default [
   AddScheduleOnCallHours1809189520000,
   TurnOnClickhouseDiskNotifications1809203000000,
   AddInstanceCapacitySamples1809203010000,
+  AddInstanceIngestLostQueues1809204000000,
   AddInstanceIngestLossCounts1809205000000,
   AddInstanceHealthFindingHistory1809210000000,
   AddInstanceChangeEvent1809210010000,

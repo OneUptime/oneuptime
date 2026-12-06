@@ -13,7 +13,9 @@ import { translationKey } from "../Translator";
  *     #12768), and a Valkey with no maxmemory, which Health > Capacity
  *     calls near its limit too;
  *   - the keys it evicted and the connections it refused lately, not
- *     since it started (ValkeyCounters, #12769).
+ *     since it started (ValkeyCounters, #12769);
+ *   - the Valkey that holds the queues restarting, and whether it kept
+ *     the jobs queued in it (ValkeyRestart, #12773).
  *
  * Pure, with no Node or browser APIs.
  */
@@ -50,5 +52,30 @@ export const INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS: Readonly<{
   ),
   refused: translationKey(
     "{{instance}} rejected {{count}} client connections in the last {{window}} because it reached its client limit ({{total}} since it started).",
+  ),
+};
+
+/*
+ * The Valkey that holds the queues restarted (#12773), beside its
+ * catalogue's words, which say it came back empty:
+ *
+ *   - kept: it keeps an append-only file, and no process saw the queues
+ *     lose what they held since;
+ *   - withFileFix: it came back empty though it keeps an append-only file
+ *     now, as when that restart turned it on: the fix is not to turn it on.
+ */
+export const INSTALLATION_HEALTH_VALKEY_RESTARTED: Readonly<{
+  kept: string;
+  keptFix: string;
+  withFileFix: string;
+}> = {
+  kept: translationKey(
+    "{{instance}} restarted at {{restartedAt}}. It keeps an append-only file, so the jobs queued in it were kept, but for at most the last second of writes.",
+  ),
+  keptFix: translationKey(
+    "Nothing queued was lost. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
+  ),
+  withFileFix: translationKey(
+    "{{instance}} keeps an append-only file now, so a restart from here on keeps its queued jobs: one that turned it on starts empty once. If it kept one before that restart too, read its log from then for why it did not load it.",
   ),
 };

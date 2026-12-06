@@ -53,10 +53,14 @@ import ReceivingHistoryUtil, {
   NotReceivingVerdict,
   RECEIVING_HISTORY_GUIDE,
   ReceivingHistory,
+  TELEMETRY_LOST_QUEUES_WORDS,
   TELEMETRY_LOST_WORDS,
   TelemetryLostVerdict,
 } from "./ReceivingHistory";
-import { TelemetryIngestLossReason } from "../Telemetry/TelemetryIngestLossReason";
+import {
+  TelemetryIngestLossReason,
+  describeLostQueueJobs,
+} from "../Telemetry/TelemetryIngestLossReason";
 import TelemetryRefusalsUtil, {
   TELEMETRY_REFUSED_BATCHES,
   TELEMETRY_REFUSED_LIMIT,
@@ -258,11 +262,13 @@ import {
 import {
   INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
   INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
+  INSTALLATION_HEALTH_VALKEY_RESTARTED,
 } from "./ValkeyFindings";
 import ValkeyCountersUtil, {
   ValkeyCounterWindow,
   ValkeyRecentCount,
 } from "../InstanceHealth/ValkeyCounters";
+import ValkeyRestartUtil, { ValkeyRestart } from "./ValkeyRestart";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_POSTGRES_POOL_FIX,
@@ -399,6 +405,8 @@ export enum InstallationHealthFindingId {
   ValkeyEvictions = "valkey-evictions",
   ValkeyRejectedConnections = "valkey-rejected-connections",
   ValkeyPersistenceFailed = "valkey-persistence-failed",
+  // The Valkey that holds the queues restarted in the last day (#12773).
+  ValkeyRestarted = "valkey-restarted",
   PostgresConnections = "postgres-connections",
   PostgresBlockedQueries = "postgres-blocked-queries",
   // A transaction held open, and a table vacuum has not cleaned (#12771).
@@ -1333,6 +1341,30 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Check disk space, permissions and memory overcommit on the Valkey host, and read its log for the save error.",
     ),
+  },
+  /*
+   * The Valkey that holds the queues restarted, and came back empty
+   * (ValkeyRestart, #12773); INSTALLATION_HEALTH_VALKEY_RESTARTED says it
+   * kept them. Never that the schedules stopped: they come back by
+   * themselves.
+   */
+  [InstallationHealthFindingId.ValkeyRestarted]: {
+    title: translationKey("Valkey restarted"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkeyRestarted,
+    words: translationKey(
+      "{{instance}} restarted at {{restartedAt}} and came back empty, so the jobs queued in it then were lost, such as notifications not yet sent, workflow runs and retries. Scheduled jobs came back by themselves.",
+    ),
+    fix: translationKey(
+      "Have Valkey keep its queued jobs across a restart: on Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start; on Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. It then writes every change to disk, which takes disk space and a little latency. Read its log for why it restarted.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Set VALKEY_APPEND_ONLY=yes in config.env and run npm start, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (npm run logs --services=valkey) for why it restarted.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade, so Valkey keeps its queued jobs across a restart. It then writes every change to a volume, which wants a fast disk and adds a little latency, and its memory limit is set lower. Read the Valkey pod's events and log for why it restarted.",
+      ),
+    },
   },
   [InstallationHealthFindingId.PostgresConnections]: {
     title: translationKey("PostgreSQL connections"),
@@ -4587,6 +4619,59 @@ export default class InstallationHealthUtil {
         telemetryRefusePercent: facts.isQueueValkeySeparate
           ? telemetryRefusePercent
           : undefined,
+      }),
+      ...InstallationHealthUtil.valkeyRestartFindings(facts),
+    ];
+  }
+
+  /*
+   * The Valkey that holds the queues - a separate queue Valkey's, else the
+   * one - restarted in the last day (ValkeyRestart, #12773): when, and
+   * whether it kept the jobs queued in it. Worth a look either way: a
+   * restart no one made has a reason, such as running out of memory.
+   */
+  private static valkeyRestartFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const isSeparate: boolean = Boolean(facts.isQueueValkeySeparate);
+    const snapshot: InstallationHealthValkeySnapshot | null | undefined =
+      isSeparate ? facts.queueValkeyHealth : facts.valkeyHealth;
+    const restart: ValkeyRestart | null = ValkeyRestartUtil.getRestart({
+      uptimeInSeconds: snapshot?.uptimeInSeconds,
+      isAofEnabled: snapshot?.isAofEnabled,
+      history: facts.receivingHistory,
+    });
+
+    if (!restart) {
+      return [];
+    }
+
+    const id: string = isSeparate
+      ? `${InstallationHealthFindingId.ValkeyRestarted}-queue`
+      : InstallationHealthFindingId.ValkeyRestarted;
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyRestarted];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: id,
+        level: InstallationHealthLevel.Warn,
+        title: words.title,
+        words: restart.isKept
+          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.kept
+          : words.words,
+        fix: restart.isKept
+          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix
+          : snapshot?.isAofEnabled
+            ? INSTALLATION_HEALTH_VALKEY_RESTARTED.withFileFix
+            : InstallationHealthUtil.getFix(
+                InstallationHealthFindingId.ValkeyRestarted,
+                facts.installKind,
+              ),
+        values: { instance: isSeparate ? "Queue Valkey" : "Valkey" },
+        times: { restartedAt: restart.restartedAt.toISOString() },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        guidePath: InstallationHealthUtil.getGuide(id, facts.installKind),
       }),
     ];
   }
@@ -8117,6 +8202,12 @@ export default class InstallationHealthUtil {
     const words: { words: string; fix: string } = verdict.reason
       ? TELEMETRY_LOST_WORDS[verdict.reason]
       : catalogue;
+    // The queues the queue's Valkey held jobs in when it lost them (#12773).
+    const lostQueues: string | null =
+      verdict.reason === TelemetryIngestLossReason.QueueLost &&
+      verdict.lostQueues
+        ? describeLostQueueJobs(verdict.lostQueues)
+        : null;
 
     return InstallationHealthUtil.finding({
       id: verdict.reason
@@ -8126,8 +8217,9 @@ export default class InstallationHealthUtil {
         ? InstallationHealthLevel.Fix
         : InstallationHealthLevel.Warn,
       title: catalogue.title,
-      words: words.words,
+      words: lostQueues ? TELEMETRY_LOST_QUEUES_WORDS : words.words,
       fix: words.fix,
+      ...(lostQueues ? { values: { queues: lostQueues } } : {}),
       times: {
         from: verdict.startsAt.toISOString(),
         to: verdict.endsAt.toISOString(),

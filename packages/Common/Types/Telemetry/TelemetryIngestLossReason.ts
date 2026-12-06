@@ -71,3 +71,111 @@ export function isTelemetryIngestLossReason(
     (Object.values(TelemetryIngestLossReason) as Array<string>).includes(value)
   );
 }
+
+/*
+ * The jobs a loss of the queue's Valkey took with it, by queue: how many
+ * waited in each queue that held any at the last look before it
+ * (TelemetryQueueLossWatch, #12773), so the record names the notifications
+ * and workflow runs lost with the telemetry. Only queues that held jobs.
+ */
+export type LostQueueJobs = Record<string, number>;
+
+// The most queues one record names: far more than OneUptime has.
+export const LOST_QUEUES_MAX: number = 50;
+
+// A queue's name as BullMQ keys it: letters, digits, "-" and "_".
+const QUEUE_NAME: RegExp = /^[A-Za-z0-9_-]{1,100}$/;
+
+/*
+ * The jobs by queue, read back from the ledger, a route or a process: each
+ * queue named as one is, with a whole count of at least 1. Null when there
+ * is none.
+ */
+export function readLostQueueJobs(value: unknown): LostQueueJobs | null {
+  let object: unknown = value;
+
+  if (typeof value === "string") {
+    try {
+      object = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!object || typeof object !== "object" || Array.isArray(object)) {
+    return null;
+  }
+
+  const jobs: LostQueueJobs = {};
+
+  for (const [queue, count] of Object.entries(
+    object as Record<string, unknown>,
+  ).slice(0, LOST_QUEUES_MAX)) {
+    const jobCount: number =
+      typeof count === "number"
+        ? count
+        : typeof count === "string"
+          ? Number(count)
+          : NaN;
+
+    if (QUEUE_NAME.test(queue) && Number.isFinite(jobCount) && jobCount >= 1) {
+      jobs[queue] = Math.floor(jobCount);
+    }
+  }
+
+  return Object.keys(jobs).length > 0 ? jobs : null;
+}
+
+/*
+ * Two counts of the jobs a loss took, joined: the most each queue was seen
+ * to hold. Every process that saw the loss counted the same queues, so
+ * adding their counts up would count the same jobs again.
+ */
+export function joinLostQueueJobs(
+  first: LostQueueJobs | null | undefined,
+  second: LostQueueJobs | null | undefined,
+): LostQueueJobs | null {
+  const joined: LostQueueJobs = { ...(readLostQueueJobs(first) || {}) };
+
+  for (const [queue, count] of Object.entries(
+    readLostQueueJobs(second) || {},
+  )) {
+    joined[queue] = Math.max(joined[queue] || 0, count);
+  }
+
+  return readLostQueueJobs(joined);
+}
+
+/*
+ * The jobs two separate losses took, added up: each loss of the queue's
+ * Valkey took the jobs that waited in it then, which no other loss took.
+ */
+export function addLostQueueJobs(
+  first: LostQueueJobs | null | undefined,
+  second: LostQueueJobs | null | undefined,
+): LostQueueJobs | null {
+  const added: LostQueueJobs = { ...(readLostQueueJobs(first) || {}) };
+
+  for (const [queue, count] of Object.entries(
+    readLostQueueJobs(second) || {},
+  )) {
+    added[queue] = Math.min(
+      (added[queue] || 0) + count,
+      Number.MAX_SAFE_INTEGER,
+    );
+  }
+
+  return readLostQueueJobs(added);
+}
+
+// The queues, the most jobs first: "WorkerNotifications (42), Workflow (3)".
+export function describeLostQueueJobs(jobs: LostQueueJobs): string {
+  return Object.entries(jobs)
+    .sort((a: [string, number], b: [string, number]): number => {
+      return b[1] - a[1] || a[0].localeCompare(b[0]);
+    })
+    .map(([queue, count]: [string, number]): string => {
+      return `${queue} (${count})`;
+    })
+    .join(", ");
+}
