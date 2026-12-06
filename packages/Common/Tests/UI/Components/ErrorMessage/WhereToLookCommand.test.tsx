@@ -12,6 +12,7 @@ import {
   WHERE_TO_LOOK_ON_QUICKSTART,
 } from "../../../../Types/Exception/UnexplainedError";
 import { ServerInstallKind } from "../../../../Types/ServerSetup/ServerSetupChecklist";
+import { getInlineSeparator } from "../../../../Types/Translator";
 import { withoutIsolateMarks } from "../../../Helpers/IsolateMarks";
 import {
   logsCommandWithReference,
@@ -401,8 +402,16 @@ describe.each(["en", "de", "fa", "ar"])("in %s", (language: string) => {
     expect(box).toHaveClass("inline-flex");
     // An icon: its name is heard, not read in the line.
     expect(button.textContent).toBe("");
+    /*
+     * After the sentence, a master admin's two links (#12827): the failure's
+     * log lines on Diagnostic Logs, and OneUptime Health, set apart as the
+     * reader's language sets two facts apart on one line.
+     */
+    expect(within(line).getByTestId("error-open-log-lines")).toHaveTextContent(
+      translated(UnexplainedErrorWords.openMatchingLogLines),
+    );
     expect(withoutIsolateMarks(line.textContent || "")).toBe(
-      `${withReferenceInCommand(translated(UnexplainedErrorWords.adminWhereToLookWithReference), REFERENCE)} ${translated(UnexplainedErrorWords.openHealth)}`,
+      `${withReferenceInCommand(translated(UnexplainedErrorWords.adminWhereToLookWithReference), REFERENCE)} ${translated(UnexplainedErrorWords.openMatchingLogLines)}${getInlineSeparator(language)}${translated(UnexplainedErrorWords.openHealth)}`,
     );
   });
 

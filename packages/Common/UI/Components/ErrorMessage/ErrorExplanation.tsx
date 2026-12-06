@@ -189,14 +189,13 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
               </Link>
             </>
           )}
-          {/*
-           * Two links, two actions: set apart, so they never read as one
-           * sentence.
-           */}
-          {logLinesReference && showHealthLink && <InlineSeparator />}
           {showHealthLink && (
             <>
-              {" "}
+              {/*
+               * Two links, two actions: set apart, so they never read as
+               * one sentence. The separator brings the spaces around it.
+               */}
+              {logLinesReference ? <InlineSeparator /> : " "}
               <Link
                 className="underline"
                 to={getOneUptimeHealthUrl()}
