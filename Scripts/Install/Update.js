@@ -764,24 +764,27 @@ const planChannelSwitch = (options) => {
   const tracked = `${options.remote}/${options.branch}`;
   const isShallow =
     gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) === "true";
+  const fetched = runGit(
+    [
+      "fetch",
+      ...(isShallow ? ["--depth=1"] : []),
+      options.remote,
+      `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
+    ],
+    { cwd: cwd, inherit: true, keepErrors: true },
+  );
 
-  if (
-    !succeeded(
-      runGit(
-        [
-          "fetch",
-          ...(isShallow ? ["--depth=1"] : []),
-          options.remote,
-          `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
-        ],
-        { cwd: cwd, inherit: true },
-      ),
-    )
-  ) {
+  if (!succeeded(fetched)) {
+    // No way to the remote: the network, not a channel with no release yet (#12978).
     log(
-      stop(
-        `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
-      ),
+      isNetworkFailure(fetched && fetched.stderr)
+        ? unreachableMessage({
+            what: "git fetch",
+            host: remoteHostAt(runGit, cwd, options.remote),
+          })
+        : stop(
+            `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
+          ),
     );
     return { stopped: true };
   }

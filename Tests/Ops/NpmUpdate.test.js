@@ -1412,6 +1412,50 @@ describe("the release channel APP_TAG names (#12895)", () => {
     );
   });
 
+  test("a fetch of the channel's branch with no way to GitHub says so, and how to update from a bundle, not that the channel has no release yet (#12978)", () => {
+    const git = gitScript(
+      onReleaseForStable("18.2.1", [
+        [
+          "fetch --depth=1 origin",
+          {
+            status: 128,
+            stdout: "",
+            stderr:
+              "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Could not resolve host: github.com\n",
+          },
+        ],
+        [
+          "remote get-url origin",
+          answer("https://github.com/OneUptime/oneuptime.git\n"),
+        ],
+      ]),
+    );
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "18.1.0",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not reach GitHub (github.com), so nothing was updated or restarted: this server has no route to it, or not now. To update a server without internet access, bring the release across in a bundle: on a machine that reaches GitHub and Docker Hub, run bash air-gap.sh save --compose --version <version>, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update. https://oneuptime.com/docs/installation/air-gapped#docker-compose",
+    ]);
+    // git's own words still reach the terminal, once git is done.
+    expect(
+      git.calls.find((call) => {
+        return call.command.startsWith("fetch --depth=1 origin");
+      }),
+    ).toEqual({
+      command:
+        "fetch --depth=1 origin +refs/heads/stable:refs/remotes/origin/stable",
+      inherit: true,
+    });
+  });
+
   test("at a fixed commit, APP_TAG=stable: how to follow the stable channel is said", () => {
     const git = gitScript([["symbolic-ref", failure()]]);
     const out = logger();
