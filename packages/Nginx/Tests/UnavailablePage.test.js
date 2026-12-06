@@ -7,8 +7,11 @@
  * primary server sends nginx's own errors (502, 503, 504) to a page that
  * says OneUptime is temporarily unavailable and tries again by itself every
  * 10 seconds, as the App's own page does while it starts (StartupGate), and
- * an API client, a probe or a collector gets JSON with Retry-After, which
- * they wait for before they send again.
+ * an API client, a probe or a collector gets JSON that says so, with
+ * Retry-After. Each keeps nginx's own status - 502, 503 or 504 - as
+ * error_page without "=" does, which the tests that run a real nginx read
+ * (FrontendFilesRevalidate, RequestIdPropagation, StaticAssetCache and
+ * others); its Cache-Control is the frontends' no-store.
  *
  * Only nginx's own errors: proxy_intercept_errors stays off, so an answer of
  * the App - its 503 with Retry-After while ClickHouse is away among them -
@@ -38,7 +41,10 @@ function getNamedLocation(name) {
   });
 }
 
-// The text a location's `return 503 '...';` sends, read whole.
+/*
+ * The text a location's `return 503 '...';` sends, read whole. nginx sends it
+ * with the error's own status: error_page without "=" keeps it.
+ */
 function getReturnedText(location) {
   const match = stripComments(location.body).match(/return\s+503\s+'([^']*)';/);
 
@@ -47,7 +53,8 @@ function getReturnedText(location) {
   return match[1];
 }
 
-test("nginx's own 502, 503 and 504 go where the caller's Accept says", () => {
+test("nginx's own 502, 503 and 504 go where the caller's Accept says, each keeping its status", () => {
+  // No "=": the answer keeps nginx's own status.
   assert.deepEqual(getDirectives(primaryServerBlock.body, "error_page"), [
     "error_page 502 503 504 $oneuptime_unavailable_answer;",
   ]);
@@ -84,7 +91,7 @@ test("a person's browser: a page that says so and tries again every 10 seconds",
   ]);
   assert.deepEqual(getDirectives(location.body, "add_header"), [
     "add_header Retry-After 10 always;",
-    'add_header Cache-Control "no-store" always;',
+    'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
   ]);
 
   const page = getReturnedText(location);
@@ -108,7 +115,7 @@ test("everything else: JSON that says so, with Retry-After", () => {
   ]);
   assert.deepEqual(getDirectives(location.body, "add_header"), [
     "add_header Retry-After 10 always;",
-    'add_header Cache-Control "no-store" always;',
+    'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
   ]);
   assert.deepEqual(JSON.parse(getReturnedText(location)), {
     error: "OneUptime is temporarily unavailable. Try again in a few seconds.",

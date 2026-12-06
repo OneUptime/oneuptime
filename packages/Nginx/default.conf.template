@@ -1491,24 +1491,27 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # nginx sent its own bare 502 page. Now a person's browser gets a page
     # that says so and tries again by itself every 10 seconds, as the App's
     # own page does while it starts (StartupGate), and an API client, a
-    # probe or a collector gets JSON with Retry-After, which they wait for
-    # before they send again. Only nginx's own errors: an answer of the App,
-    # its 503 with Retry-After among them, reaches the caller as the App
-    # sent it (proxy_intercept_errors stays off).
+    # probe or a collector gets JSON that says so, with Retry-After. Each
+    # keeps nginx's own status, 502, 503 or 504: error_page without "="
+    # keeps it, so the 503 the two locations below return is never sent.
+    # No browser or cache keeps either (the frontends' no-store). Only
+    # nginx's own errors: an answer of the App, its 503 with Retry-After
+    # among them, reaches the caller as the App sent it
+    # (proxy_intercept_errors stays off).
     error_page 502 503 504 $oneuptime_unavailable_answer;
 
     location @oneuptime_unavailable_page {
         default_type text/html;
         charset utf-8;
         add_header Retry-After 10 always;
-        add_header Cache-Control "no-store" always;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
         return 503 '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><meta http-equiv="refresh" content="10"><title>OneUptime is temporarily unavailable</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif"><p style="margin:0 16px;font-size:15px;text-align:center">OneUptime is temporarily unavailable. This page tries again by itself every 10 seconds.</p></body></html>';
     }
 
     location @oneuptime_unavailable_json {
         default_type application/json;
         add_header Retry-After 10 always;
-        add_header Cache-Control "no-store" always;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
         return 503 '{"error":"OneUptime is temporarily unavailable. Try again in a few seconds."}';
     }
 
