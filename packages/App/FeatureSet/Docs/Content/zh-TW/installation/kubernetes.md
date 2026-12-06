@@ -268,7 +268,7 @@ kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[沒有伺服器處理佇列時](/docs/self-hosted/architecture#when-no-server-works-the-queues) 說明如何讓它們再次被接手。
+[沒有伺服器處理佇列時](/docs/self-hosted/architecture#沒有伺服器處理佇列時) 說明如何讓它們再次被接手。
 
 ### 即時更新無法到達瀏覽器
 
