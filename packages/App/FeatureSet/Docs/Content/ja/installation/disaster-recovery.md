@@ -21,7 +21,7 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 | ボリューム | 保持するもの | 失ったときの損失 | 復旧の方法 | OneUptime は知らせるか |
 | --- | --- | --- | --- | --- |
 | `oneuptime_postgres` | 設定したものすべて。プロジェクト、モニター、インシデント、オンコールポリシー、ステータスページ、ユーザー、アップロードしたファイル、サーバー自身の設定です。 | すべて。OneUptime はアカウントのない新しいサーバーとして起動し直します。 | `npm run restore` で最後のバックアップを復元するか ( [バックアップと復元](/docs/installation/docker-compose#バックアップと復元) を参照)、Enterprise Edition のバックアップを復元します ( [バックアップを復元する](/docs/installation/backups#バックアップを復元する) を参照)。 | いいえ。新しいサーバーと同じようにサインアップのページが表示されます。PostgreSQL が応答しない間は、 **OneUptime のヘルス** に **PostgreSQL** (`postgres`) が表示されます。 |
-| `oneuptime_clickhouse` | ログ、メトリクス、トレース、例外、モニターのログ、そして ClickHouse がテーブルに書き込むために必要な、ClickHouse Keeper のテーブルの記録。 | テレメトリの履歴。OneUptime は起動時に空のテーブルを作り、それ以降の新しいテレメトリを保持します。 | ClickHouse のバックアップを復元するか ( [新しいサーバーで ClickHouse を復元する](/docs/installation/move#restore-clickhouse-on-the-new-server) を参照)、空のテーブルで始めます。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。ディスクがいっぱいになると **ClickHouseディスク** (`clickhouse-disk`)。 |
+| `oneuptime_clickhouse` | ログ、メトリクス、トレース、例外、モニターのログ、そして ClickHouse がテーブルに書き込むために必要な、ClickHouse Keeper のテーブルの記録。 | テレメトリの履歴。OneUptime は起動時に空のテーブルを作り、それ以降の新しいテレメトリを保持します。 | ClickHouse のバックアップを復元するか ( [新しいサーバーで ClickHouse を復元する](/docs/installation/move#新しいサーバーで-clickhouse-を復元する) を参照)、空のテーブルで始めます。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。ディスクがいっぱいになると **ClickHouseディスク** (`clickhouse-disk`)。 |
 | `oneuptime_valkey` | `VALKEY_APPEND_ONLY=yes` でない限り何もありません。その場合は、実行を待っているジョブと、それが読むもの (受け付けたがまだ保存していないテレメトリなど)。 | それらのジョブとテレメトリ。`VALKEY_APPEND_ONLY=yes` なしでの Valkey の再起動と同じです。 | 復元するものはありません。OneUptime はキャッシュを埋め直し、繰り返しのジョブは自然に戻ります。 | いいえ。Valkey が応答しない間は **Valkey** (`valkey`)。ボリュームに書き込めないときは **Valkey 永続化** (`valkey-persistence-failed`)。 |
 | `oneuptime_clamav` | `COMPOSE_PROFILES=clamav` で ClamAV を動かしているときの、ClamAV のマルウェアのシグネチャ。 | シグネチャの再ダウンロード。ClamAV が応答するまで、アップロードは拒否されます。 | 復元するものはありません。ClamAV は起動時にシグネチャをダウンロードします。 | いいえ。 |
 
@@ -37,7 +37,7 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 | ボリューム | 保持するもの | 失ったときの損失 | 復旧の方法 | OneUptime は知らせるか |
 | --- | --- | --- | --- | --- |
 | `data-<release>-postgresql-0` | 組み込みの PostgreSQL。Docker Compose と同じく、設定したものすべて。 | すべて。OneUptime はアカウントのない新しいサーバーとして起動し直します。 | 最後のバックアップを復元します。クラウドのボリュームのスナップショット、ダンプ ( [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) を参照)、または Enterprise Edition のバックアップ ( [バックアップを復元する](/docs/installation/backups#バックアップを復元する) を参照) です。 | いいえ。Docker Compose と同じです。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
-| `data-<release>-clickhouse-shard0-0` | 組み込みの ClickHouse。テレメトリと、その Keeper のテーブルの記録。 | テレメトリの履歴。 | ClickHouse のバックアップを復元します。Enterprise Edition のもの、または ClickHouse 自身のもの ( [Kubernetes で ClickHouse を復元する](/docs/installation/move#restore-clickhouse-on-kubernetes) を参照) です。または空のテーブルで始めます。空のテーブルは次の `helm upgrade` で migrate Job が作ります。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。ディスクがいっぱいになると **ClickHouseディスク** (`clickhouse-disk`)。 |
+| `data-<release>-clickhouse-shard0-0` | 組み込みの ClickHouse。テレメトリと、その Keeper のテーブルの記録。 | テレメトリの履歴。 | ClickHouse のバックアップを復元します。Enterprise Edition のもの、または ClickHouse 自身のもの ( [Kubernetes で ClickHouse を復元する](/docs/installation/move#kubernetes-で-clickhouse-を復元する) を参照) です。または空のテーブルで始めます。空のテーブルは次の `helm upgrade` で migrate Job が作ります。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。ディスクがいっぱいになると **ClickHouseディスク** (`clickhouse-disk`)。 |
 | `data-<release>-valkey-queue-0` | `valkey.queue.enabled` のとき、追記専用ファイルに入ったキュー。 | 実行を待っているジョブと、受け付けたがまだ保存していないテレメトリ。 | 復元するものはありません。 | いいえ。応答しない間は **キュー用 Valkey** (`queue-valkey`)。ファイルに書き込めないときは **Valkey 永続化** (`valkey-persistence-failed`)。 |
 | `data-<release>-valkey-0` | `valkey.master.persistence.enabled` のときだけ、キャッシュと、キュー用 Valkey が動いていなければキュー。 | 保持しているキューの作業。上と同じです。 | 復元するものはありません。 | いいえ。応答しない間は **Valkey** (`valkey`)。 |
 | `<release>-postgresql-cnpg-1`、`-2`、`-3` | CloudNativePG の場合、インスタンスごとの PostgreSQL のコピー。 | 一つなら何も失いません。ほかのインスタンスが同じデータを保持しているからです。プライマリのものを失うと、スタンバイがまだ受け取っていなかった最後の書き込みを失うことがあります。すべてなら、すべて。 | 一つなら、CloudNativePG がほかのインスタンスからそのインスタンスを作り直します。すべてなら、ボリュームのスナップショットを復元します ( [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) を参照)。 | いいえ。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
@@ -65,7 +65,7 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 OneUptime のどのエディションにも、ポイントインタイムリカバリーはありません。上記のどの方法でも戻せるのは、バックアップやスナップショットを取った時点であり、その間の時点ではありません。PostgreSQL を任意の時点に復元するには、先行書き込みログを書き込みと同時にアーカイブする必要がありますが、OneUptime はそれを設定しません:
 
 - **自分の PostgreSQL** で、[pgBackRest](https://pgbackrest.org) や [WAL-G](https://github.com/wal-g/wal-g) を使い、先行書き込みログをサーバーの外のストレージにアーカイブします。
-- **マネージドの PostgreSQL** (Amazon RDS、Google Cloud SQL、Azure Database for PostgreSQL など) は、選んだ日数分のポイントインタイムリカバリーを保持します。 [マネージドの PostgreSQL へ](/docs/installation/move#onto-a-managed-postgresql) を参照してください。
+- **マネージドの PostgreSQL** (Amazon RDS、Google Cloud SQL、Azure Database for PostgreSQL など) は、選んだ日数分のポイントインタイムリカバリーを保持します。 [マネージドの PostgreSQL へ](/docs/installation/move#マネージドの-postgresql-へ) を参照してください。
 - **[Barman Cloud プラグイン](https://cloudnative-pg.io/plugin-barman-cloud/)を使う CloudNativePG** は、先行書き込みログをオブジェクトストレージにアーカイブします。チャートはこれを設定しません。
 
 ClickHouse にもポイントインタイムリカバリーはありません。ClickHouse のバックアップは、それを取った時点のものです。
@@ -118,7 +118,7 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 その後、`config.env` の `DATABASE_RESTORE_NAME` を `oneuptimedb` に戻します。`DATABASE_NAME` を変更している場合は、その値に戻します。
 :::
 
-年に一度は、サーバー全体を失う場合のリハーサルをしてください。別のサーバーで、サーバーの外に保管しているものだけを使って [Docker Compose から Docker Compose へ](/docs/installation/move#docker-compose-to-docker-compose) の手順に従います。
+年に一度は、サーバー全体を失う場合のリハーサルをしてください。別のサーバーで、サーバーの外に保管しているものだけを使って [Docker Compose から Docker Compose へ](/docs/installation/move#docker-compose-から-docker-compose-へ) の手順に従います。
 
 ### Enterprise Edition のバックアップでリハーサルする
 
@@ -156,7 +156,7 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 サーバー自身のディスクにあるコピーは、そのディスクと一緒に失われます。次のものは、別のリージョンや別のクラウドアカウントなど、ほかの場所に保管してください:
 
 - **バックアップ。** Docker Compose では、`BACKUP_OFFSITE_DESTINATION` が各バックアップをサーバーの外にコピーします。 [バックアップをサーバーの外にコピーする](/docs/installation/docker-compose#バックアップをサーバーの外にコピーする) を参照してください。Enterprise Edition は、選んだストレージにバックアップを書き込みます。同じサーバーやクラスターにはないストレージを選んでください。クラウドが許す場合は、クラウドのスナップショットを別のリージョンやアカウントに保管してください。
-- **キー。** Docker Compose では `config.env` です。`BACKUP_OFFSITE_INCLUDE_CONFIG=true` を設定すると、パスワードマネージャーなど別の場所に保管するパスフレーズで暗号化して、各バックアップの隣にコピーします。OneUptime がファイルから読み取るキー ( [Read secrets from files](/docs/self-hosted/hardening#read-secrets-from-files) を参照) はそのコピーに含まれないため、そのファイルも保管してください。Kubernetes では、values と `<release>-secrets` Secret です。 [値とキーをコピーする](/docs/installation/move#copy-the-values-and-keys) を参照してください。`ENCRYPTION_SECRET` がないと、OneUptime は復元したデータベースでは起動しません。
+- **キー。** Docker Compose では `config.env` です。`BACKUP_OFFSITE_INCLUDE_CONFIG=true` を設定すると、パスワードマネージャーなど別の場所に保管するパスフレーズで暗号化して、各バックアップの隣にコピーします。OneUptime がファイルから読み取るキー ( [Read secrets from files](/docs/self-hosted/hardening#read-secrets-from-files) を参照) はそのコピーに含まれないため、そのファイルも保管してください。Kubernetes では、values と `<release>-secrets` Secret です。 [値とキーをコピーする](/docs/installation/move#値とキーをコピーする) を参照してください。`ENCRYPTION_SECRET` がないと、OneUptime は復元したデータベースでは起動しません。
 - **バックアップの送信先。** Enterprise Edition では、バケット、そのリージョンまたはエンドポイント、それを読み取れるキーです。OneUptime はこれらを、バックアップが復元するデータベースに保存しているため、新しいインストールがバックアップを見つけるには、ほかの場所からこれらを得る必要があります。
 - **ライセンス。** ライセンスキーを保管してください。復元したデータベースはライセンスも戻しますが、新しい空のデータベースを有効化するにはキーが必要です。オフラインのライセンストークンは、発行されたインストールでしか使えません。 [ライセンス](/docs/self-hosted/enterprise#ライセンス) を参照してください。
 
