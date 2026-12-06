@@ -47,7 +47,7 @@ flowchart TB
 | ステータスページ、公開ダッシュボード、フォームの IP 許可リスト | なし | あり | Scale プラン以上 |
 | ステータスページのアクセス制御: プライベートなステータスページの閲覧者がサインインしたままでいられる時間と、購読できる人 | なし | あり | Scale プラン以上 |
 | ステータスページの「Powered by OneUptime」を非表示にする | なし | あり | Scale プラン以上 |
-| 管理画面の **Health** ダッシュボード: インスタンスの概要、バックグラウンドキュー、PostgreSQL、Valkey、ClickHouse クラスター、診断ログ、テレメトリの取り込み | なし | あり | 該当なし |
+| 管理画面の **Health** ダッシュボード: インスタンスの概要、バックグラウンドキュー、PostgreSQL、Valkey、ClickHouse クラスター、テレメトリの取り込み | なし | あり | 該当なし |
 | 管理画面の **Query Console** | なし | あり | 利用不可 |
 | PostgreSQL と Valkey (Redis) のヘルスアラート | なし | あり | 該当なし |
 | PostgreSQL と ClickHouse の自分のストレージへのスケジュール[バックアップ](/docs/installation/backups)と復元 | なし | あり | 該当なし |
