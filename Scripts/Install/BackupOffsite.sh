@@ -66,7 +66,9 @@
 # backup.sh sources Scripts/Install/BackupDumps.sh before this file, for the
 # names of dumps and their times.
 
-# The rclone that copies: pinned, as every image OneUptime runs is.
+# The rclone that copies: pinned, as every image OneUptime runs is. Pulled
+# from IMAGE_REGISTRY when config.env names one, as the compose files' images
+# are (#12978), so air-gap.sh save --compose carries it across too.
 BACKUP_OFFSITE_IMAGE="rclone/rclone:1.68.2"
 
 # What encrypts config.env: openssl, in the image backup.sh dumps PostgreSQL
@@ -384,7 +386,7 @@ backup_offsite_docker() {
             ${names[@]+"${names[@]}"} \
             ${BACKUP_OFFSITE_OPTIONS[@]+"${BACKUP_OFFSITE_OPTIONS[@]}"} \
             ${options[@]+"${options[@]}"} \
-            "$BACKUP_OFFSITE_IMAGE" --config=/dev/null "$@"
+            "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_OFFSITE_IMAGE" --config=/dev/null "$@"
     )
 }
 
@@ -453,7 +455,7 @@ backup_offsite_encrypted_config() {
     {
         said="$(BACKUP_OFFSITE_PASSPHRASE="$BACKUP_OFFSITE_PASSPHRASE" docker run --rm -i \
             -e BACKUP_OFFSITE_PASSPHRASE \
-            "$BACKUP_OFFSITE_OPENSSL_IMAGE" openssl enc "${BACKUP_OFFSITE_CIPHER[@]}" -salt \
+            "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_OFFSITE_OPENSSL_IMAGE" openssl enc "${BACKUP_OFFSITE_CIPHER[@]}" -salt \
             -pass env:BACKUP_OFFSITE_PASSPHRASE <./config.env 2>&1 1>&3 3>&-)" || status=$?
     } 3>&1
 

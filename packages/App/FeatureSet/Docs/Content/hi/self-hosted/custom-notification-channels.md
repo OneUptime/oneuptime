@@ -187,13 +187,13 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 हर कोशिश का नतीजा व्यक्ति के ऑन-कॉल लॉग में होता है, चैनल के नाम और आपकी सेवा के दिए स्टेटस के साथ, URL कभी नहीं। जो पेज डिलीवर नहीं होता, वह ऑन-कॉल नीति को नहीं रोकता: अगर कोई स्वीकार नहीं करता, तो वह हमेशा की तरह एस्केलेट होती है। अगर आपकी सेवा ही लोगों तक पहुँचने का अकेला तरीका है, तो अपने नियमों में आगे कोई ईमेल या SMS नियम रखें।
 
-### When a Channel Stops Delivering
+### जब कोई चैनल डिलीवर करना बंद कर दे
 
-On the **कस्टम चैनल** page, each channel's **स्थिति** says how its pages go. **विफल** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+**कस्टम चैनल** पेज पर, हर चैनल की **स्थिति** बताती है कि उसके पेज कैसे जा रहे हैं। **विफल** बताता है कि वे कब से नहीं पहुँचे, और क्यों: आपकी सेवा ने कौन-सा स्टेटस लौटाया, जैसे HTTP 503, या यह कि उसने समय पर जवाब नहीं दिया, कनेक्शन अस्वीकार कर दिया, उसका होस्ट नाम नहीं मिला, या उसका TLS प्रमाणपत्र OneUptime अस्वीकार करता है। **काम कर रहा है** बताता है कि आख़िरी पेज कब पहुँचा, और **अपरीक्षित** यह कि अभी तक कोई पेज या टेस्ट उससे होकर नहीं गया। यह कभी URL नहीं बताता।
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#ईमेल-या-प्रोब-रुकने-पर-जानकारी-पाएँ), and once more when the channels deliver again.
+जब तक कोई चालू चैनल विफल हो रहा है, Admin Dashboard में OneUptime स्वास्थ्य उसे सूचीबद्ध करता है, और अगर वह सबको पेज करता है तो ठीक करने वाली चीज़ के रूप में। मास्टर एडमिन को उनकी [आउटेज सूचनाएँ](/docs/emails/email-providers#ईमेल-या-प्रोब-रुकने-पर-जानकारी-पाएँ) बताती हैं, और चैनलों के फिर से डिलीवर करने पर एक बार और।
 
-The next page or **टेस्ट भेजें** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+अगला पेज या **टेस्ट भेजें** जो पहुँच जाए, इसे साफ़ कर देता है। कोई दूसरा URL या साइनिंग सीक्रेट सहेजने से चैनल फिर से **अपरीक्षित** हो जाता है।
 
 ## परीक्षण अनुरोध
 

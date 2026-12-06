@@ -1,62 +1,62 @@
-# Monitor OneUptime
+# Overvåg OneUptime
 
-OneUptime records how it is doing as it runs: the requests it answers, the jobs it queues and runs, its databases, its event loop, the telemetry it takes in and the notifications it sends, with traces and logs of the same work. Send them to a OneUptime project, an OpenTelemetry Collector, Datadog, or Prometheus and Grafana, and you see a slow queue or a failing job before the people who rely on OneUptime do.
+OneUptime registrerer, hvordan det går, mens den kører: de anmodninger, den besvarer, de job, den sætter i kø og kører, dens databaser, dens event loop, den telemetri, den tager imod, og de notifikationer, den sender, med traces og logs af det samme arbejde. Send dem til et OneUptime-projekt, en OpenTelemetry Collector, Datadog eller Prometheus og Grafana, så ser du en langsom kø eller et job, der fejler, før de mennesker, der er afhængige af OneUptime, gør det.
 
 :::cards
-- [Send it to this OneUptime](#send-it-to-this-oneuptime): One switch in the Admin Dashboard, with a project, a dashboard and alerts.
-- [Turn it on](#turn-it-on): The exporter's settings, and each Docker Compose service's switch.
-- [Where to send it](#where-to-send-it): A OneUptime project, a collector, Datadog, Prometheus.
-- [Alerts to start from](#alerts-to-start-from): Seven alerts, each with its query.
-- [The metrics](#the-metrics): Every metric, with its unit and attributes.
+- [Send den til denne OneUptime](#send-den-til-denne-oneuptime): Én kontakt i Admin-dashboardet, med et projekt, et dashboard og advarsler.
+- [Slå den til](#slå-den-til): Eksportørens indstillinger og hver Docker Compose-tjenestes kontakt.
+- [Hvor den skal sendes hen](#hvor-den-skal-sendes-hen): Et OneUptime-projekt, en collector, Datadog, Prometheus.
+- [Advarsler at starte med](#advarsler-at-starte-med): Syv advarsler, hver med sin forespørgsel.
+- [Metrikkerne](#metrikkerne): Hver metrik med dens enhed og attributter.
 :::
 
-## How it works
+## Sådan virker det
 
-```mermaid title="Two ways out"
+```mermaid title="To veje ud"
 flowchart TB
-    oneuptime["OneUptime's services:<br/>app, worker, probes, runner"]
-    otlp["OTLP over HTTP:<br/>traces, metrics, logs"]
-    scrape["/metrics on a port<br/>of each service"]
-    backend["A OneUptime project,<br/>a collector, Datadog,<br/>Prometheus"]
-    prometheus["Prometheus,<br/>then Grafana"]
-    oneuptime -->|"sends"| otlp
+    oneuptime["OneUptimes tjenester:<br/>app, worker, sonder, runner"]
+    otlp["OTLP over HTTP:<br/>traces, metrikker, logs"]
+    scrape["/metrics på en port<br/>i hver tjeneste"]
+    backend["Et OneUptime-projekt,<br/>en collector, Datadog,<br/>Prometheus"]
+    prometheus["Prometheus,<br/>derefter Grafana"]
+    oneuptime -->|"sender"| otlp
     otlp --> backend
-    oneuptime -->|"serves"| scrape
-    prometheus -->|"scrapes"| scrape
+    oneuptime -->|"udstiller"| scrape
+    prometheus -->|"scraper"| scrape
 ```
 
-OneUptime sends its traces, metrics and logs over OTLP to the endpoint you set, and can also serve the same metrics in Prometheus's format for a Prometheus to scrape. Use either, or both: they read the same metrics.
+OneUptime sender sine traces, metrikker og logs over OTLP til det endpoint, du angiver, og kan også udstille de samme metrikker i Prometheus' format, så en Prometheus kan scrape dem. Brug den ene måde, eller begge: de læser de samme metrikker.
 
-## Before you start
+## Før du starter
 
-- **Send it to another OneUptime where you can.** OneUptime Cloud, or a second installation, keeps telling you while this one is slow or down. An installation that watches itself, as [Send it to this OneUptime](#send-it-to-this-oneuptime) sets up, stops telling anyone when it stops, and while it is overloaded, its own telemetry adds to the load.
-- **Keep the log level at INFO when it sends to itself.** At DEBUG, OneUptime logs as it takes telemetry in, so the logs it sends itself make more logs, and those more again. The Admin Dashboard's switch keeps the logs it sends at INFO and above. With an endpoint of your own that is this OneUptime, leave `LOG_LEVEL` in `config.env`, or `logLevel` in the Helm chart, at `INFO` or above.
-- **Watch it from outside as well.** Its own telemetry stops when it does. Have it send a heartbeat to OneUptime Cloud, with `SELF_HEARTBEAT_URL` in Docker Compose or `selfMonitoring.heartbeatUrl` in the Helm chart, and you hear when it stops. The [Docker Compose](/docs/installation/docker-compose) and [Kubernetes and Helm](/docs/installation/kubernetes) guides say how, under Watch OneUptime from outside.
+- **Send den til en anden OneUptime, hvor du kan.** OneUptime Cloud, eller en anden installation, bliver ved med at give dig besked, mens denne er langsom eller nede. En installation, der overvåger sig selv, som [Send den til denne OneUptime](#send-den-til-denne-oneuptime) sætter op, holder op med at give nogen besked, når den stopper, og mens den er overbelastet, lægger dens egen telemetri sig oven i belastningen.
+- **Hold logniveauet på INFO, når den sender til sig selv.** På DEBUG logger OneUptime, mens den tager imod telemetri, så de logs, den sender til sig selv, giver flere logs, og de giver flere igen. Admin-dashboardets kontakt holder de logs, den sender, på INFO og derover. Med dit eget endpoint, der er denne OneUptime, skal du lade `LOG_LEVEL` i `config.env`, eller `logLevel` i Helm-chartet, stå på `INFO` eller derover.
+- **Overvåg den også udefra.** Dens egen telemetri stopper, når den selv gør. Lad den sende et heartbeat til OneUptime Cloud, med `SELF_HEARTBEAT_URL` i Docker Compose eller `selfMonitoring.heartbeatUrl` i Helm-chartet, så hører du det, når den stopper. Vejledningerne [Docker Compose](/docs/installation/docker-compose) og [Kubernetes og Helm](/docs/installation/kubernetes) fortæller hvordan i afsnittet om at overvåge OneUptime udefra.
 
-## Send it to this OneUptime
+## Send den til denne OneUptime
 
-On a self-hosted OneUptime, one switch sends its telemetry to a project of its own, with no change to `config.env` or the Helm values, and no restart. A master admin opens **Admin Dashboard → Settings → Server → Monitor This OneUptime**, which the **Monitor OneUptime** card of **OneUptime Health** opens too, and turns on **Send OneUptime's Own Telemetry**. It makes these, or finds again the ones it made before:
+På en selvhostet OneUptime sender én kontakt dens telemetri til et projekt for sig, uden ændringer i `config.env` eller Helm-værdierne og uden genstart. En masteradministrator åbner **Admin-dashboard → Indstillinger → Server → Overvåg denne OneUptime**, som kortet **Overvåg OneUptime** i **OneUptime-tilstand** også åbner, og slår **Send OneUptimes egen telemetri** til. Den opretter disse, eller finder dem, den oprettede før, igen:
 
-- A project, **OneUptime (this instance)**, owned by the master admin who turned it on.
-- A Server [ingestion key](/docs/telemetry/ingestion-keys) in it, which OneUptime's services send with.
-- A dashboard, **OneUptime**: requests and 5xx answers by route, the jobs waiting in each queue, the database's connections, what ingestion took and refused, each service's event loop and memory, and the notifications sent and failed.
-- A [Metrics Monitor](/docs/monitor/metrics-monitor) for each of the [alerts below](#alerts-to-start-from) but `OneUptimeMetricsDown`, which reads a series only Prometheus records. Each opens an alert.
+- Et projekt, **OneUptime (this instance)**, som ejes af den masteradministrator, der slog den til.
+- En Server-[indtagelsesnøgle](/docs/telemetry/ingestion-keys) i det, som OneUptimes tjenester sender med.
+- Et dashboard, **OneUptime**: anmodninger og 5xx-svar pr. rute, de job, der venter i hver kø, databasens forbindelser, hvad indtagelsen tog imod og afviste, hver tjenestes event loop og hukommelse, og de notifikationer, der blev sendt og fejlede.
+- En [metrik-monitor](/docs/monitor/metrics-monitor) for hver af [advarslerne nedenfor](#advarsler-at-starte-med) undtagen `OneUptimeMetricsDown`, som læser en serie, kun Prometheus registrerer. Hver åbner en advarsel.
 
-Within a minute, every OneUptime server process starts sending its metrics, traces and logs there, as the service `api`, and each global probe does too at its next check-in, as `probe`. The page lists each service as it arrives, with when it was last heard from. The probes of a project, the runner and the ingress send nothing there.
+Inden for et minut begynder hver OneUptime-serverproces at sende sine metrikker, traces og logs dertil, som tjenesten `api`, og hver global sonde gør det samme ved sin næste indtjekning, som `probe`. Siden viser hver tjeneste, efterhånden som den kommer, med hvornår der sidst blev hørt fra den. Et projekts sonder, Runneren og ingressen sender intet dertil.
 
-While it is on:
+Mens den er slået til:
 
-- **The services' own switches give way.** A `DISABLE_TELEMETRY_FOR_APP` or `DISABLE_TELEMETRY_FOR_PROBE` of `true`, or a `disableTelemetryCollection` of `true` in the Helm chart, no longer keeps the telemetry of the server and the global probes off.
-- **An endpoint of your own comes first.** A service whose environment names one, with `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` or `openTelemetryExporter.endpoint`, sends there as before, and not to this project. The page says so.
-- **It does not feed on itself.** The logs it sends stop at INFO, whatever `LOG_LEVEL` says. The requests that bring its own telemetry in are neither traced nor logged at DEBUG, and all it sends carries the resource attribute `oneuptime.self`, set to `true`.
+- **Tjenesternes egne kontakter viger.** En `DISABLE_TELEMETRY_FOR_APP` eller `DISABLE_TELEMETRY_FOR_PROBE` på `true`, eller en `disableTelemetryCollection` på `true` i Helm-chartet, holder ikke længere telemetrien fra serveren og de globale sonder slået fra.
+- **Dit eget endpoint går forud.** En tjeneste, hvis miljø nævner et, med `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` eller `openTelemetryExporter.endpoint`, sender dertil som før og ikke til dette projekt. Siden siger det.
+- **Den forstærker ikke sig selv.** De logs, den sender, stopper ved INFO, uanset hvad `LOG_LEVEL` siger. De anmodninger, der bringer dens egen telemetri ind, bliver hverken sporet eller logget på DEBUG, og alt, hvad den sender, har ressourceattributten `oneuptime.self` sat til `true`.
 
-Turn the switch off, and every service stops sending within a minute. The project, its dashboard, its monitors and their data stay, and turning it on again sends to the same project. A dashboard or monitor you deleted is not made again. A project that was deleted is made again, with all of it, and a key that was deleted, turned off or has expired is replaced.
+Slå kontakten fra, så holder hver tjeneste op med at sende inden for et minut. Projektet, dets dashboard, dets monitorer og deres data bliver, og når du slår den til igen, sendes der til det samme projekt. Et dashboard eller en monitor, du har slettet, oprettes ikke igen. Et projekt, der er blevet slettet, oprettes igen med det hele, og en nøgle, der er blevet slettet, slået fra eller er udløbet, erstattes.
 
-The project is on the OneUptime it watches, so it goes quiet when OneUptime stops. Keep a heartbeat going to another OneUptime as well, as [Before you start](#before-you-start) says: the page shows whether that heartbeat is answered. OneUptime Cloud has no such switch, as its own team watches it.
+Projektet ligger på den OneUptime, det overvåger, så det bliver stille, når OneUptime stopper. Hold også et heartbeat kørende til en anden OneUptime, som [Før du starter](#før-du-starter) siger: siden viser, om det heartbeat bliver besvaret. OneUptime Cloud har ingen sådan kontakt, da dens eget team overvåger den.
 
-## Turn it on
+## Slå den til
 
-Point OneUptime at an endpoint that takes OTLP over HTTP:
+Peg OneUptime mod et endpoint, der tager imod OTLP over HTTP:
 
 :::tabs
 @tab Kubernetes
@@ -65,7 +65,7 @@ openTelemetryExporter:
   endpoint: https://oneuptime.example.com/otlp
   headers: x-oneuptime-token=YOUR_INGESTION_KEY
 ```
-Every pod that runs OneUptime's code sends it: `app`, `worker`, the probes, `nginx`, the global runner and the rest. A workload whose `disableTelemetryCollection` is `true` sends nothing; each is `false` by default.
+Hver pod, der kører OneUptimes kode, sender den: `app`, `worker`, sonderne, `nginx`, den globale Runner og resten. En workload, hvis `disableTelemetryCollection` er `true`, sender intet; hver er `false` som standard.
 @tab Docker Compose
 ```bash
 OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT=https://oneuptime.example.com/otlp
@@ -76,41 +76,41 @@ DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
 DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
-Set them in `config.env`, then run `npm start`. Each service has a switch of its own, and each is `true` in `config.example.env`, so a service sends nothing until its switch is `false`.
+Sæt dem i `config.env`, og kør derefter `npm start`. Hver tjeneste har sin egen kontakt, og hver er `true` i `config.example.env`, så en tjeneste sender intet, før dens kontakt er `false`.
 :::
 
-| Switch | The Docker Compose services it covers |
+| Kontakt | De Docker Compose-tjenester, den dækker |
 | --- | --- |
-| `DISABLE_TELEMETRY_FOR_APP` | `app`, and the `worker`, `critical-worker` and `telemetry-writer` that `docker-compose.scale.yml` adds |
-| `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` and `probe-2` |
-| `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, which runs runbooks and code fixes |
-| `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, the nginx in front of OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, which only development setups run |
+| `DISABLE_TELEMETRY_FOR_APP` | `app` og de `worker`, `critical-worker` og `telemetry-writer`, som `docker-compose.scale.yml` tilføjer |
+| `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` og `probe-2` |
+| `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, som kører runbooks og koderettelser |
+| `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, den nginx, der står foran OneUptime |
+| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, som kun udviklingsopsætninger kører |
 
-OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` to the endpoint itself. It sends nothing without a header: write each as `name=value`, and separate several with `;`. For a collector that asks for no header, such as an OpenTelemetry Collector, the Datadog Agent or Prometheus, set the headers to `none`. At startup, OneUptime logs a warning when it sends nothing, and says why.
+OneUptime tilføjer selv `/v1/traces`, `/v1/metrics` og `/v1/logs` til endpointet. Den sender intet uden en header: skriv hver som `name=value`, og adskil flere med `;`. For en collector, der ikke beder om nogen header, f.eks. en OpenTelemetry Collector, Datadog Agent eller Prometheus, skal du sætte headerne til `none`. Ved opstart logger OneUptime en advarsel, når den intet sender, og siger hvorfor.
 
-### The settings
+### Indstillingerne
 
-| Docker Compose (`config.env`) | Helm chart | What it does |
+| Docker Compose (`config.env`) | Helm-chart | Hvad den gør |
 | --- | --- | --- |
-| `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | `openTelemetryExporter.endpoint` | Where to send traces, metrics and logs, over OTLP and HTTP |
-| `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` | `openTelemetryExporter.headers` | The headers to send them with, or `none` |
-| — | `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, so no pod spec does |
-| `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` for a OneUptime project; empty, running totals, for Prometheus and most other backends |
-| `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | The share of requests, jobs and scheduled runs whose traces are sent, from `0` to `1` |
-| `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | The port of the Prometheus endpoint: see [Prometheus and Grafana](#prometheus-and-grafana) |
+| `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | `openTelemetryExporter.endpoint` | Hvor traces, metrikker og logs skal sendes hen, over OTLP og HTTP |
+| `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` | `openTelemetryExporter.headers` | De headere, de skal sendes med, eller `none` |
+| — | `openTelemetryExporter.existingSecret.name` | Et Secret, du ejer, der indeholder headerne, så ingen pod-spec gør det |
+| `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` til et OneUptime-projekt; tom, løbende totaler, til Prometheus og de fleste andre backends |
+| `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | Den andel af anmodninger, job og planlagte kørsler, hvis traces sendes, fra `0` til `1` |
+| `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus-endpointets port: se [Prometheus og Grafana](#prometheus-og-grafana) |
 
-## Where to send it
+## Hvor den skal sendes hen
 
-### A OneUptime project
+### Et OneUptime-projekt
 
-Send it to a project on OneUptime Cloud, with `https://oneuptime.com/otlp` as the endpoint, or on a second installation of your own. Create a Server [ingestion key](/docs/telemetry/ingestion-keys) in that project, and send it as `x-oneuptime-token=YOUR_INGESTION_KEY`. For a project on this OneUptime, the Admin Dashboard's switch makes the project and its key for you: see [Send it to this OneUptime](#send-it-to-this-oneuptime).
+Send den til et projekt på OneUptime Cloud, med `https://oneuptime.com/otlp` som endpoint, eller på en anden installation, du selv har. Opret en Server-[indtagelsesnøgle](/docs/telemetry/ingestion-keys) i det projekt, og send den som `x-oneuptime-token=YOUR_INGESTION_KEY`. For et projekt på denne OneUptime opretter Admin-dashboardets kontakt projektet og dets nøgle for dig: se [Send den til denne OneUptime](#send-den-til-denne-oneuptime).
 
-Set the metrics temporality to `delta`: the project's charts add up the points of each step, so they read the counts and percentiles of a time range exactly only from deltas. The services appear under **Telemetry**, each under its own name. Chart any metric in the [Metrics Explorer](/docs/telemetry/metrics-explorer), or query it with [PromQL](/docs/telemetry/promql), where the names of the [alerts below](#alerts-to-start-from) work as they are. To be told, create a [Metrics Monitor](/docs/monitor/metrics-monitor) that watches a PromQL expression.
+Sæt metrikkernes temporalitet til `delta`: projektets diagrammer lægger punkterne i hvert trin sammen, så de læser kun antal og percentiler for et tidsrum præcist ud fra deltaer. Tjenesterne vises under **Telemetri**, hver under sit eget navn. Vis en hvilken som helst metrik i et diagram i [Metrikudforskeren](/docs/telemetry/metrics-explorer), eller forespørg den med [PromQL](/docs/telemetry/promql), hvor navnene i [advarslerne nedenfor](#advarsler-at-starte-med) virker, som de er. For at få besked skal du oprette en [metrik-monitor](/docs/monitor/metrics-monitor), der overvåger et PromQL-udtryk.
 
-### An OpenTelemetry Collector
+### En OpenTelemetry Collector
 
-A collector takes OTLP over HTTP on port 4318, and sends it on to any backend its exporters reach:
+En collector tager imod OTLP over HTTP på port 4318 og sender det videre til enhver backend, dens exportere når:
 
 ```yaml title="otel-collector.yaml"
 receivers:
@@ -120,26 +120,26 @@ receivers:
         endpoint: 0.0.0.0:4318
 ```
 
-Set OneUptime's endpoint to the collector, such as `http://otel-collector:4318`, and its headers to `none`.
+Sæt OneUptimes endpoint til collectoren, f.eks. `http://otel-collector:4318`, og dens headere til `none`.
 
 ### Datadog
 
-The Datadog Agent takes OTLP once its receiver is on. Start the Agent with `DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT=0.0.0.0:4318`, and with `DD_LOGS_ENABLED=true` and `DD_OTLP_CONFIG_LOGS_ENABLED=true` for the logs. Then set OneUptime's endpoint to the Agent, such as `http://datadog-agent:4318`, and its headers to `none`.
+Datadog Agent tager imod OTLP, når dens receiver er slået til. Start agenten med `DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT=0.0.0.0:4318`, og med `DD_LOGS_ENABLED=true` og `DD_OTLP_CONFIG_LOGS_ENABLED=true` for logs. Sæt derefter OneUptimes endpoint til agenten, f.eks. `http://datadog-agent:4318`, og dens headere til `none`.
 
-### Prometheus and Grafana
+### Prometheus og Grafana
 
-Prometheus reads OneUptime's metrics in one of two ways:
+Prometheus læser OneUptimes metrikker på en af to måder:
 
-- **It scrapes them.** Each OneUptime service serves its metrics in Prometheus's format at `/metrics`, on the port `OPENTELEMETRY_PROMETHEUS_PORT` names (`metrics.prometheus` in the Helm chart). The chart can add a ServiceMonitor, the alerts below and a Grafana dashboard. This needs no OTLP endpoint.
-- **OneUptime sends them.** Start Prometheus 3 with `--web.enable-otlp-receiver`, and set OneUptime's endpoint to `http://prometheus:9090/api/v1/otlp`, its headers to `none`, and the metrics temporality empty. Prometheus then adds each metric's unit to its name, `http_server_request_duration_milliseconds_bucket` for `http.server.request.duration`, and a gauge in `1` ends in `_ratio`. Its `job` label is the service's name. The alerts and the dashboard below read the scraped names: add the unit to each name to read them this way.
+- **Den scraper dem.** Hver OneUptime-tjeneste udstiller sine metrikker i Prometheus' format på `/metrics`, på den port, `OPENTELEMETRY_PROMETHEUS_PORT` nævner (`metrics.prometheus` i Helm-chartet). Chartet kan tilføje en ServiceMonitor, advarslerne nedenfor og et Grafana-dashboard. Det kræver intet OTLP-endpoint.
+- **OneUptime sender dem.** Start Prometheus 3 med `--web.enable-otlp-receiver`, og sæt OneUptimes endpoint til `http://prometheus:9090/api/v1/otlp`, dens headere til `none` og metrikkernes temporalitet til tom. Prometheus tilføjer så hver metriks enhed til dens navn, `http_server_request_duration_milliseconds_bucket` for `http.server.request.duration`, og en måler i `1` ender på `_ratio`. Dens `job`-label er tjenestens navn. Advarslerne og dashboardet nedenfor læser de scrapede navne: tilføj enheden til hvert navn for at læse dem på denne måde.
 
-The scraped names are the metrics' names with `_` for every `.`. A counter ends in `_total`, a histogram is `_bucket`, `_sum` and `_count`, and the unit is not in the name: `worker.job.count` is `worker_job_count_total`, and `http.server.request.duration` is `http_server_request_duration_bucket`. Each metric's attributes are its labels, with `_` for `.` as well. `target_info` holds the service's own attributes, such as `service_name`. Counters and histograms are running totals, whatever the metrics temporality says. Each metric keeps at most 5,000 series in each service, as the OTLP export does.
+De scrapede navne er metrikkernes navne med `_` for hvert `.`. En tæller ender på `_total`, et histogram er `_bucket`, `_sum` og `_count`, og enheden er ikke med i navnet: `worker.job.count` er `worker_job_count_total`, og `http.server.request.duration` er `http_server_request_duration_bucket`. Hver metriks attributter er dens labels, også med `_` for `.`. `target_info` indeholder tjenestens egne attributter, f.eks. `service_name`. Tællere og histogrammer er løbende totaler, uanset hvad metrikkernes temporalitet siger. Hver metrik beholder højst 5.000 serier i hver tjeneste, ligesom OTLP-eksporten gør.
 
-The port is never public. The Helm chart serves it through a ClusterIP Service of each workload's own, `<release>-<workload>-metrics`, which no ingress, Gateway route or LoadBalancer serves. Docker Compose publishes no port for it.
+Porten er aldrig offentlig. Helm-chartet udstiller den gennem en ClusterIP-Service for hver workload, `<release>-<workload>-metrics`, som ingen ingress, Gateway-rute eller LoadBalancer udstiller. Docker Compose publicerer ingen port til den.
 
-#### On Kubernetes
+#### På Kubernetes
 
-With kube-prometheus-stack, whose Prometheus and Grafana find what is labelled with its release's name:
+Med kube-prometheus-stack, hvis Prometheus og Grafana finder det, der er mærket med dens releases navn:
 
 ```yaml
 metrics:
@@ -155,22 +155,22 @@ metrics:
     enabled: true
 ```
 
-- `serviceMonitor` adds a ServiceMonitor, `<release>-metrics`, that scrapes the `app`, `worker`, `critical-worker`, `telemetry-writer`, `ingest` and probe pods, each workload that is on and sends telemetry. It turns the metrics port on too.
-- `prometheusRule` adds the [alerts below](#alerts-to-start-from) as a PrometheusRule, `<release>-metrics`.
-- `grafanaDashboard` adds a ConfigMap, `<release>-grafana-dashboard`, labelled `grafana_dashboard: "1"`, which Grafana's sidecar loads. `metrics.grafanaDashboard.namespace` puts it in Grafana's namespace instead of the release's.
+- `serviceMonitor` tilføjer en ServiceMonitor, `<release>-metrics`, der scraper pods for `app`, `worker`, `critical-worker`, `telemetry-writer`, `ingest` og sonderne, hver workload, der er slået til og sender telemetri. Den slår også metrikporten til.
+- `prometheusRule` tilføjer [advarslerne nedenfor](#advarsler-at-starte-med) som en PrometheusRule, `<release>-metrics`.
+- `grafanaDashboard` tilføjer et ConfigMap, `<release>-grafana-dashboard`, mærket `grafana_dashboard: "1"`, som Grafanas sidecar indlæser. `metrics.grafanaDashboard.namespace` lægger det i Grafanas namespace i stedet for releasens.
 
-Each is off by default. The ServiceMonitor and the PrometheusRule are made only where the cluster has the Prometheus Operator's CRDs; elsewhere, `helm install` still succeeds, and its notes say what was left out. With your own scrape configuration instead, set only `metrics.prometheus.enabled: true`, and scrape port `metrics` of the `<release>-<workload>-metrics` Services.
+Hver er slået fra som standard. ServiceMonitor og PrometheusRule oprettes kun, hvor klyngen har Prometheus Operators CRD'er; andre steder lykkes `helm install` stadig, og dens noter siger, hvad der blev udeladt. Med din egen scrape-konfiguration i stedet skal du kun sætte `metrics.prometheus.enabled: true` og scrape porten `metrics` på Services `<release>-<workload>-metrics`.
 
-#### On Docker Compose
+#### På Docker Compose
 
-Choose the port, then turn the app's telemetry on, in `config.env`:
+Vælg porten, og slå derefter appens telemetri til, i `config.env`:
 
 ```bash
 OPENTELEMETRY_PROMETHEUS_PORT=9464
 DISABLE_TELEMETRY_FOR_APP=false
 ```
 
-Run `npm start`. The port is not published: run Prometheus on OneUptime's Docker network, and scrape the service by its name. The `worker`, `critical-worker` and `telemetry-writer` of `docker-compose.scale.yml` serve theirs on the same port.
+Kør `npm start`. Porten er ikke publiceret: kør Prometheus på OneUptimes Docker-netværk, og scrape tjenesten ved dens navn. `worker`, `critical-worker` og `telemetry-writer` fra `docker-compose.scale.yml` udstiller deres på den samme port.
 
 ```yaml title="prometheus.yml"
 scrape_configs:
@@ -184,11 +184,11 @@ scrape_configs:
         port: 9464
 ```
 
-The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and turn on `DISABLE_TELEMETRY_FOR_PROBE=false`. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
+The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
 
-#### The Grafana dashboard
+#### Grafana-dashboardet
 
-The chart's dashboard, `HelmChart/Public/oneuptime/files/grafana-dashboard.json` in the OneUptime repository, imports into any Grafana: open **Dashboards**, click **New** and then **Import**, and paste it. It asks for the Prometheus data source that scrapes OneUptime, and has a row for requests, jobs and queues, processes, the database, telemetry ingest and notifications. Its panels start from these queries:
+Chartets dashboard, `HelmChart/Public/oneuptime/files/grafana-dashboard.json` i OneUptimes repository, kan importeres i enhver Grafana: åbn **Dashboards**, klik på **New** og derefter **Import**, og indsæt det. Det beder om den Prometheus-datakilde, der scraper OneUptime, og har en række for anmodninger, job og køer, processer, databasen, telemetriindtagelse og notifikationer. Dets paneler tager udgangspunkt i disse forespørgsler:
 
 ```text title="PromQL"
 # Requests per second
@@ -222,15 +222,15 @@ sum by (telemetry_signal) (rate(telemetry_ingest_records_total[5m]))
 sum by (notification_channel, notification_provider) (increase(notification_send_count_total{outcome="failure"}[5m])) > 0
 ```
 
-## Alerts to start from
+## Advarsler at starte med
 
-Seven alerts most installations want, with the thresholds the Helm chart's PrometheusRule uses. Each query reads the scraped names. The chart puts `namespace="oneuptime", job=~"oneuptime-.+-metrics"` in each selector, for a release named `oneuptime` in the namespace `oneuptime`, so that they read only that release's pods. With a Prometheus of your own, put the selector of your OneUptime scrape jobs in its place, such as `job=~"oneuptime-.+"`.
+Syv advarsler, som de fleste installationer vil have, med de tærskler, Helm-chartets PrometheusRule bruger. Hver forespørgsel læser de scrapede navne. Chartet sætter `namespace="oneuptime", job=~"oneuptime-.+-metrics"` i hver selector, for en release ved navn `oneuptime` i namespacet `oneuptime`, så de kun læser den releases pods. Med din egen Prometheus skal du i stedet sætte selectoren for dine OneUptime-scrape-job, f.eks. `job=~"oneuptime-.+"`.
 
-In a OneUptime project, create a [Metrics Monitor](/docs/monitor/metrics-monitor) that watches the expression, with the selector left out, and its comparison moved to **When to alert**.
+I et OneUptime-projekt skal du oprette en [metrik-monitor](/docs/monitor/metrics-monitor), der overvåger udtrykket, uden selectoren og med dens sammenligning flyttet til **Hvornår der advares**.
 
 ### OneUptimeCriticalJobFailing
 
-A job of the `WorkerCritical` queue failed or timed out 3 times or more in 15 minutes. That queue runs on-call paging, escalations, and the heartbeat, online-status and SLA checks, so pages and incidents may not go out. It fires after 5 minutes, as critical.
+Et job i køen `WorkerCritical` fejlede eller fik timeout 3 gange eller mere på 15 minutter. Den kø kører vagttilkald, eskaleringer og tjek af heartbeats, onlinestatus og SLA'er, så tilkald og hændelser går måske ikke ud. Den udløses efter 5 minutter, som kritisk.
 
 ```text title="PromQL"
 sum by (namespace, messaging_operation_name) (
@@ -238,11 +238,11 @@ sum by (namespace, messaging_operation_name) (
 ) >= 3
 ```
 
-The job's errors are in the worker's logs, under the job's name, or in the critical workers' logs where they take the queue.
+Jobbets fejl står i workerens logs under jobbets navn, eller i de kritiske workers' logs, hvor de tager køen.
 
 ### OneUptimeCronFailing
 
-A scheduled job failed 3 times or more in 15 minutes. In a probe, these jobs fetch the monitors it checks and report that it is alive. It fires after 5 minutes.
+Et planlagt job fejlede 3 gange eller mere på 15 minutter. I en sonde henter disse job de monitorer, den tjekker, og melder, at den er i live. Den udløses efter 5 minutter.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -250,11 +250,11 @@ sum by (namespace, job, cron_job) (
 ) >= 3
 ```
 
-The job's errors are in the logs of the service that runs it.
+Jobbets fejl står i logs for den tjeneste, der kører det.
 
 ### OneUptimeQueueBacklogGrowing
 
-More than 1,000 jobs wait in a queue, and more than 30 minutes ago: the workers take them more slowly than they come. It fires after 15 minutes.
+Mere end 1.000 job venter i en kø, og flere end for 30 minutter siden: workerne tager dem langsommere, end de kommer. Den udløses efter 15 minutter.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -272,11 +272,11 @@ and
 ) > 0
 ```
 
-Add workers, or find the slow job in the worker's traces: `worker.job.duration` and `worker.job.wait.duration` show which queue it is in.
+Tilføj workers, eller find det langsomme job i workerens traces: `worker.job.duration` og `worker.job.wait.duration` viser, hvilken kø det ligger i.
 
 ### OneUptimeEventLoopLagHigh
 
-The event loop of a process was more than 500 ms late (p99) for 10 minutes: every request, job and timer in that process waits as long. A CPU limit that throttles the pod, or one long task that never yields, does this.
+En proces' event loop var mere end 500 ms forsinket (p99) i 10 minutter: hver anmodning, hvert job og hver timer i den proces venter lige så længe. En CPU-grænse, der drosler poden, eller én lang opgave, der aldrig giver slip, gør dette.
 
 ```text title="PromQL"
 max by (namespace, job, pod) (
@@ -284,11 +284,11 @@ max by (namespace, job, pod) (
 ) > 500
 ```
 
-Each reading of the lag covers the time since the one before. With both the OTLP export and the Prometheus endpoint on, they take turns, so each sees part of the time, and a short spike may show in one of them only.
+Hver måling af forsinkelsen dækker tiden siden den forrige. Med både OTLP-eksporten og Prometheus-endpointet slået til skiftes de, så hver ser en del af tiden, og en kort spids viser sig måske kun i den ene af dem.
 
 ### OneUptimeDatabaseConnectionsWaiting
 
-Queries in a process waited for a PostgreSQL connection for 10 minutes: its pool is full.
+Forespørgsler i en proces ventede på en PostgreSQL-forbindelse i 10 minutter: dens pool er fuld.
 
 ```text title="PromQL"
 max by (namespace, job, pod, db_pool_role) (
@@ -296,11 +296,11 @@ max by (namespace, job, pod, db_pool_role) (
 ) > 0
 ```
 
-Look for slow queries in `db.client.operation.duration` and the traces, or give the pool more connections, within what PostgreSQL allows.
+Se efter langsomme forespørgsler i `db.client.operation.duration` og i traces, eller giv poolen flere forbindelser, inden for hvad PostgreSQL tillader.
 
 ### OneUptimeServerErrors
 
-More than 5% of the requests a service answered in 5 minutes were 5xx errors, while it answered more than one request every 10 seconds, for 10 minutes.
+Mere end 5 % af de anmodninger, en tjeneste besvarede på 5 minutter, var 5xx-fejl, mens den besvarede mere end én anmodning hvert 10. sekund, i 10 minutter.
 
 ```text title="PromQL"
 (
@@ -318,328 +318,328 @@ sum by (namespace, job) (
 ) > 0.1
 ```
 
-The errors' causes are in the service's logs and traces. `http.route` tells which route answers them.
+Fejlenes årsager står i tjenestens logs og traces. `http.route` fortæller, hvilken rute der svarer med dem.
 
 ### OneUptimeMetricsDown
 
-Prometheus could not scrape a OneUptime pod for 5 minutes: it is down, restarting, or not serving its metrics, and the other alerts cannot see it meanwhile.
+Prometheus kunne ikke scrape en OneUptime-pod i 5 minutter: den er nede, genstarter eller udstiller ikke sine metrikker, og de andre advarsler kan ikke se den imens.
 
 ```text title="PromQL"
 up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 ```
 
-It reads `up`, which Prometheus records for each scrape, so a OneUptime project has no such series. There, have a monitor alert when the metrics stop arriving, and watch OneUptime from outside with a heartbeat.
+Den læser `up`, som Prometheus registrerer for hver scrape, så et OneUptime-projekt har ingen sådan serie. Der skal du lade en monitor advare, når metrikkerne holder op med at komme, og overvåge OneUptime udefra med et heartbeat.
 
-## The metrics
+## Metrikkerne
 
-Every metric OneUptime records about itself, by what it measures. The names are OpenTelemetry's; scraped, a `.` is a `_`, as in [Prometheus and Grafana](#prometheus-and-grafana). A counter only grows: read its rate. A histogram counts values in buckets: read its percentiles. A gauge, and an up-down counter, is a value as it is now; in Prometheus's format, an up-down counter is a gauge.
+Hver metrik, OneUptime registrerer om sig selv, efter hvad den måler. Navnene er OpenTelemetrys; scrapet er et `.` et `_`, som i [Prometheus og Grafana](#prometheus-og-grafana). En tæller vokser kun: læs dens rate. Et histogram tæller værdier i buckets: læs dets percentiler. En måler, og en op-ned-tæller, er en værdi, som den er nu; i Prometheus' format er en op-ned-tæller en måler.
 
-Each attribute holds one of a few values, such as a queue's name or a route's pattern, never a person or a record. The exceptions are `oneuptime.telemetry.ingest.dropped.count`, which names the project and the drop filter, and the notification metrics, which name a custom channel. Every metric also carries the service's own attributes: `service.name`, and on Kubernetes its pod, namespace and node.
+Hver attribut har en af nogle få værdier, f.eks. en køs navn eller en rutes mønster, aldrig en person eller en post. Undtagelserne er `oneuptime.telemetry.ingest.dropped.count`, som nævner projektet og drop-filteret, og notifikationsmetrikkerne, som nævner en brugerdefineret kanal. Hver metrik har også tjenestens egne attributter: `service.name` og på Kubernetes dens pod, namespace og node.
 
-A metric appears once OneUptime first records it: a probe's in the probes only, and a job's once a job runs.
+En metrik dukker op, så snart OneUptime registrerer den første gang: en sondes kun i sonderne, og et jobs, så snart et job kører.
 
-### HTTP requests
+### HTTP-anmodninger
 
-Every request a OneUptime server answers, and every request it makes to another server. `http.route` is the route's pattern, such as `/api/monitor/:id`, or `unmatched` for a request no route took: never the address itself.
+Hver anmodning, en OneUptime-server besvarer, og hver anmodning, den sender til en anden server. `http.route` er rutens mønster, f.eks. `/api/monitor/:id`, eller `unmatched` for en anmodning, ingen rute tog: aldrig selve adressen.
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `http.server.request.count` | Counter | `1` | `http.request.method`, `http.route`, `http.response.status_code`, `status_class` | Requests answered |
-| `http.server.request.duration` | Histogram | `ms` | `http.request.method`, `http.route`, `http.response.status_code`, `status_class` | How long each request took to answer |
-| `http.server.active_requests` | Up-down counter | `1` | `http.request.method` | Requests being answered now |
-| `http.server.request.body.size` | Histogram | `By` | `http.request.method`, `http.route` | The size of each request's body |
-| `http.server.response.body.size` | Histogram | `By` | `http.request.method`, `http.route`, `status_class` | The size of each answer's body |
-| `http.client.request.count` | Counter | `1` | `http.request.method`, `http.response.status_code`, `http.response.status_class`, `http.client.target`, `http.client.library` | Requests OneUptime made to other servers: `http.client.target` is `internal` for its own services, `external` for the rest |
-| `http.client.request.duration` | Histogram | `ms` | `http.request.method`, `http.response.status_class`, `http.client.target`, `http.client.library` | How long each of those requests took |
+| `http.server.request.count` | Tæller | `1` | `http.request.method`, `http.route`, `http.response.status_code`, `status_class` | Besvarede anmodninger |
+| `http.server.request.duration` | Histogram | `ms` | `http.request.method`, `http.route`, `http.response.status_code`, `status_class` | Hvor lang tid det tog at besvare hver anmodning |
+| `http.server.active_requests` | Op-ned-tæller | `1` | `http.request.method` | Anmodninger, der besvares nu |
+| `http.server.request.body.size` | Histogram | `By` | `http.request.method`, `http.route` | Størrelsen af hver anmodnings body |
+| `http.server.response.body.size` | Histogram | `By` | `http.request.method`, `http.route`, `status_class` | Størrelsen af hvert svars body |
+| `http.client.request.count` | Tæller | `1` | `http.request.method`, `http.response.status_code`, `http.response.status_class`, `http.client.target`, `http.client.library` | Anmodninger, OneUptime sendte til andre servere: `http.client.target` er `internal` for dens egne tjenester, `external` for resten |
+| `http.client.request.duration` | Histogram | `ms` | `http.request.method`, `http.response.status_class`, `http.client.target`, `http.client.library` | Hvor lang tid hver af de anmodninger tog |
 
-### Background jobs and queues
+### Baggrundsjob og køer
 
-The jobs OneUptime queues in Valkey and runs in the background: telemetry ingestion, notifications, on-call paging, monitors' results and the rest. `messaging.destination.name` is the queue, and `messaging.operation.name` the job.
+De job, OneUptime sætter i kø i Valkey og kører i baggrunden: telemetriindtagelse, notifikationer, vagttilkald, monitorers resultater og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobbet.
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `worker.job.count` | Counter | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name`, `outcome` | Jobs run, by `outcome`: `success`, `failure`, `timeout`, or `delayed` for a job put back in its queue to run later |
-| `worker.job.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name`, `outcome` | How long each job ran |
-| `worker.job.active` | Up-down counter | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobs running now |
-| `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | How long each job waited in its queue before a worker started it |
-| `worker.job.retry.count` | Counter | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobs started again after a failed attempt |
-| `worker.job.stalled.count` | Counter | `1` | `messaging.system`, `messaging.destination.name` | Jobs whose worker stopped renewing their lock before they finished |
-| `worker.error.count` | Counter | `1` | `messaging.system`, `messaging.destination.name` | Errors of a queue's worker itself, such as a lost connection to Valkey |
-| `queue.enqueue.count` | Counter | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobs added to a queue |
-| `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobs in each queue now, by `state`: `waiting`, `active`, `delayed`, `failed` and the rest |
+| `worker.job.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name`, `outcome` | Kørte job, efter `outcome`: `success`, `failure`, `timeout`, eller `delayed` for et job, der er lagt tilbage i sin kø for at køre senere |
+| `worker.job.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name`, `outcome` | Hvor længe hvert job kørte |
+| `worker.job.active` | Op-ned-tæller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Job, der kører nu |
+| `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Hvor længe hvert job ventede i sin kø, før en worker startede det |
+| `worker.job.retry.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Job, der blev startet igen efter et mislykket forsøg |
+| `worker.job.stalled.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name` | Job, hvis worker holdt op med at forny deres lås, før de var færdige |
+| `worker.error.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name` | Fejl i selve en køs worker, f.eks. en tabt forbindelse til Valkey |
+| `queue.enqueue.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Job, der blev lagt i en kø, efter `outcome`: `enqueued`, `deduplicated`, eller `error` for et, der ikke kunne lægges i kø, f.eks. et, der blev afvist, mens køens Valkey er væk |
+| `queue.size` | Måler | `1` | `messaging.system`, `messaging.destination.name`, `state` | Job i hver kø nu, efter `state`: `waiting`, `active`, `delayed`, `failed` og resten |
 
-### Scheduled jobs
+### Planlagte job
 
-The jobs OneUptime runs on a schedule, such as the probes' fetch of their monitors, or the cleanup of old data. `cron.job` is the job's name.
+De job, OneUptime kører efter en tidsplan, f.eks. sondernes hentning af deres monitorer eller oprydningen i gamle data. `cron.job` er jobbets navn.
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.cron.run.count` | Counter | `1` | `cron.job`, `cron.runner`, `outcome` | Runs, by `outcome`: `success`, `error` or `skipped` |
-| `oneuptime.cron.run.duration` | Histogram | `ms` | `cron.job`, `cron.runner`, `outcome` | How long each run took |
-| `oneuptime.cron.skipped.count` | Counter | `1` | `cron.job`, `reason` | Runs skipped, such as when the previous run still held the job's lock |
+| `oneuptime.cron.run.count` | Tæller | `1` | `cron.job`, `cron.runner`, `outcome` | Kørsler, efter `outcome`: `success`, `error` eller `skipped` |
+| `oneuptime.cron.run.duration` | Histogram | `ms` | `cron.job`, `cron.runner`, `outcome` | Hvor lang tid hver kørsel tog |
+| `oneuptime.cron.skipped.count` | Tæller | `1` | `cron.job`, `reason` | Oversprungne kørsler, f.eks. når den forrige kørsel stadig holdt jobbets lås |
 
-### Databases
+### Databaser
 
-OneUptime's own PostgreSQL, ClickHouse and Valkey. `db.system.name` names the database, and `db.pool.role` the PostgreSQL pool: `primary` or `replica`.
+OneUptimes egen PostgreSQL, ClickHouse og Valkey. `db.system.name` nævner databasen, og `db.pool.role` PostgreSQL-poolen: `primary` eller `replica`.
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `db.client.operation.count` | Counter | `1` | `db.system.name`, `db.operation.name`, `db.pool.role`, `outcome` | Queries and commands run |
-| `db.client.operation.duration` | Histogram | `ms` | `db.system.name`, `db.operation.name`, `db.pool.role`, `outcome` | How long each took |
-| `db.client.error.count` | Counter | `1` | `db.system.name`, `db.operation.name`, `db.pool.role`, `error.type` | Queries and pool operations that failed, by `error.type` |
-| `db.client.slow_query.count` | Counter | `1` | `db.system.name`, `cause` | Queries slower than the slow query threshold, by `cause`: the `database`, or the process's own `event_loop` |
-| `db.client.lock_contention.count` | Counter | `1` | `db.system.name`, `db.response.status_code` | PostgreSQL lock timeouts (55P03) and deadlocks (40P01) |
-| `db.client.timeout.count` | Counter | `1` | `db.system.name`, `reason` | Queries, and waits for a connection, that timed out |
-| `db.client.connection.count` | Gauge | `1` | `db.system.name`, `db.pool.role`, `state` | PostgreSQL connections of each pool, by `state`: `used`, `idle`, or `pending` for a query waiting for one |
-| `oneuptime.db.read_replica.read.count` | Counter | `1` | `db.system.name`, `outcome` | Reads the read replica served, or that stayed on the primary, by `outcome` |
-| `oneuptime.db.queue_job_connections.running` | Gauge | `1` | — | PostgreSQL connections background jobs hold now, under their share of the pool |
-| `oneuptime.db.queue_job_connections.waiting` | Gauge | `1` | — | Background jobs waiting now for a PostgreSQL connection of their share |
+| `db.client.operation.count` | Tæller | `1` | `db.system.name`, `db.operation.name`, `db.pool.role`, `outcome` | Kørte forespørgsler og kommandoer |
+| `db.client.operation.duration` | Histogram | `ms` | `db.system.name`, `db.operation.name`, `db.pool.role`, `outcome` | Hvor lang tid hver tog |
+| `db.client.error.count` | Tæller | `1` | `db.system.name`, `db.operation.name`, `db.pool.role`, `error.type` | Forespørgsler og pool-operationer, der fejlede, efter `error.type` |
+| `db.client.slow_query.count` | Tæller | `1` | `db.system.name`, `cause` | Forespørgsler, der var langsommere end tærsklen for langsomme forespørgsler, efter `cause`: `database` eller processens egen `event_loop` |
+| `db.client.lock_contention.count` | Tæller | `1` | `db.system.name`, `db.response.status_code` | PostgreSQL-låsetimeouts (55P03) og deadlocks (40P01) |
+| `db.client.timeout.count` | Tæller | `1` | `db.system.name`, `reason` | Forespørgsler, og ventetider på en forbindelse, der fik timeout |
+| `db.client.connection.count` | Måler | `1` | `db.system.name`, `db.pool.role`, `state` | Hver pools PostgreSQL-forbindelser, efter `state`: `used`, `idle`, eller `pending` for en forespørgsel, der venter på en |
+| `oneuptime.db.read_replica.read.count` | Tæller | `1` | `db.system.name`, `outcome` | Læsninger, som læsekopien betjente, eller som blev på den primære, efter `outcome` |
+| `oneuptime.db.queue_job_connections.running` | Måler | `1` | — | PostgreSQL-forbindelser, som baggrundsjob holder nu, inden for deres andel af poolen |
+| `oneuptime.db.queue_job_connections.waiting` | Måler | `1` | — | Baggrundsjob, der nu venter på en PostgreSQL-forbindelse fra deres andel |
 
-### Valkey, caches and locks
+### Valkey, cacher og låse
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, or `bullmq` for the queues' |
-| `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` while the client is connected to Valkey, `0` while it is not |
-| `oneuptime.cache.request.count` | Counter | `1` | `cache.tier`, `outcome` | Cache lookups, by `cache.tier` and `outcome`: `hit`, `miss` or `error` |
-| `oneuptime.cache.eviction.count` | Counter | `1` | `cache.tier`, `reason` | Entries an in-memory cache dropped or refused, by `reason` |
-| `oneuptime.cache.rule_set.generation.count` | Counter | `1` | `scope`, `cause` | Times the projects' kept rules changed, so every process read them again |
-| `oneuptime.semaphore.acquire.count` | Counter | `1` | `semaphore.kind`, `semaphore.namespace`, `outcome` | Attempts to take a lock or a permit shared through Valkey, by `outcome` |
-| `oneuptime.semaphore.acquire.duration` | Histogram | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | How long each attempt took |
-| `oneuptime.semaphore.lock_lost.count` | Counter | `1` | `semaphore.kind`, `semaphore.namespace` | Locks and permits lost before they were released |
+| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
+| `oneuptime.redis.connected` | Måler | `1` | `redis.client` | `1`, mens klienten er forbundet til Valkey, `0`, mens den ikke er |
+| `oneuptime.cache.request.count` | Tæller | `1` | `cache.tier`, `outcome` | Opslag i cachen, efter `cache.tier` og `outcome`: `hit`, `miss` eller `error` |
+| `oneuptime.cache.eviction.count` | Tæller | `1` | `cache.tier`, `reason` | Poster, som en cache i hukommelsen smed ud eller afviste, efter `reason` |
+| `oneuptime.cache.rule_set.generation.count` | Tæller | `1` | `scope`, `cause` | Gange, projekternes gemte regler ændrede sig, så hver proces læste dem igen |
+| `oneuptime.semaphore.acquire.count` | Tæller | `1` | `semaphore.kind`, `semaphore.namespace`, `outcome` | Forsøg på at tage en lås eller en tilladelse, der deles gennem Valkey, efter `outcome` |
+| `oneuptime.semaphore.acquire.duration` | Histogram | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | Hvor lang tid hvert forsøg tog |
+| `oneuptime.semaphore.lock_lost.count` | Tæller | `1` | `semaphore.kind`, `semaphore.namespace` | Låse og tilladelser, der gik tabt, før de blev frigivet |
 
-### Node.js processes
+### Node.js-processer
 
-Every OneUptime process records these. In the Prometheus format, `process.runtime.nodejs.eventloop.lag` has a `quantile` label instead of an attribute of its own: `mean`, `p99` or `max`.
+Hver OneUptime-proces registrerer disse. I Prometheus-formatet har `process.runtime.nodejs.eventloop.lag` en `quantile`-label i stedet for en egen attribut: `mean`, `p99` eller `max`.
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | How late the event loop ran what was due, since the last reading: the first number to read when OneUptime is slow |
-| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | The share of the time the event loop was busy since the last reading, from 0 to 1 |
-| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | The share of one CPU core the process used since the last reading; above 1 on several cores |
-| `process.runtime.nodejs.memory.heap.used` | Gauge | `By` | — | JavaScript heap in use |
-| `process.runtime.nodejs.memory.heap.total` | Gauge | `By` | — | JavaScript heap allocated |
-| `process.runtime.nodejs.memory.heap.limit` | Gauge | `By` | — | The most heap the process may use |
-| `process.runtime.nodejs.memory.heap.utilization` | Gauge | `1` | — | Heap in use, as a share of that limit, from 0 to 1 |
-| `process.runtime.nodejs.memory.rss` | Gauge | `By` | — | All the memory the process holds |
-| `process.runtime.nodejs.memory.external` | Gauge | `By` | — | Memory of objects outside the heap that JavaScript objects hold |
-| `process.runtime.nodejs.memory.array_buffers` | Gauge | `By` | — | Memory of buffers, Node.js's own included |
-| `process.runtime.nodejs.gc.duration` | Histogram | `ms` | `gc.type` | How long each garbage collection paused the process, by `gc.type` |
-| `process.runtime.nodejs.active_resources` | Gauge | `1` | — | Handles and requests keeping the process running: sockets, timers, files |
-| `process.runtime.nodejs.uptime` | Gauge | `s` | — | How long the process has run |
+| `process.runtime.nodejs.eventloop.lag` | Måler | `ms` | `quantile` | Hvor sent event loopet kørte det, der skulle køres, siden den seneste måling: det første tal at læse, når OneUptime er langsom |
+| `process.runtime.nodejs.eventloop.utilization` | Måler | `1` | — | Den andel af tiden, event loopet var optaget siden den seneste måling, fra 0 til 1 |
+| `process.runtime.nodejs.cpu.utilization` | Måler | `1` | — | Den andel af én CPU-kerne, processen brugte siden den seneste måling; over 1 på flere kerner |
+| `process.runtime.nodejs.memory.heap.used` | Måler | `By` | — | JavaScript-heap i brug |
+| `process.runtime.nodejs.memory.heap.total` | Måler | `By` | — | Allokeret JavaScript-heap |
+| `process.runtime.nodejs.memory.heap.limit` | Måler | `By` | — | Den største heap, processen må bruge |
+| `process.runtime.nodejs.memory.heap.utilization` | Måler | `1` | — | Heap i brug, som en andel af den grænse, fra 0 til 1 |
+| `process.runtime.nodejs.memory.rss` | Måler | `By` | — | Al den hukommelse, processen holder |
+| `process.runtime.nodejs.memory.external` | Måler | `By` | — | Hukommelse til objekter uden for heapen, som JavaScript-objekter holder |
+| `process.runtime.nodejs.memory.array_buffers` | Måler | `By` | — | Hukommelse til buffere, Node.js' egne medregnet |
+| `process.runtime.nodejs.gc.duration` | Histogram | `ms` | `gc.type` | Hvor længe hver garbage collection satte processen på pause, efter `gc.type` |
+| `process.runtime.nodejs.active_resources` | Måler | `1` | — | Handles og anmodninger, der holder processen kørende: sockets, timere, filer |
+| `process.runtime.nodejs.uptime` | Måler | `s` | — | Hvor længe processen har kørt |
 
-### Health checks, logs and faults
+### Sundhedstjek, logs og fejl
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `status.check.success` | Counter | `1` | — | Answers to `/status` |
-| `status.ready.success` | Counter | `1` | — | Answers to `/status/ready` that said ready |
-| `status.ready.failed` | Counter | `1` | — | Answers to `/status/ready` that said not ready |
-| `status.live.success` | Counter | `1` | — | Answers to `/status/live` that said alive |
-| `status.live.failed` | Counter | `1` | — | Answers to `/status/live` that said not alive |
-| `status.dependency.check.count` | Counter | `1` | `dependency`, `outcome` | Answers to `/status/database`, `/status/analytics-database` and `/status/global-cache`, by `dependency` and `outcome` |
-| `oneuptime.log.count` | Counter | `1` | `severity` | Lines OneUptime logged, by `severity` |
-| `oneuptime.fault.count` | Counter | `1` | `error.class`, `error.type` | Errors OneUptime met, by `error.class` and `error.type`, including the ones kept out of its Issues list |
-| `oneuptime.process.uncaught_exception.count` | Counter | `1` | `outcome` | Errors nothing caught, by `outcome`: `exit` when the process ends so that it is restarted, `kept_running` when `EXIT_ON_UNCAUGHT_EXCEPTION=false` or the error is a socket's, `shutting_down` when it was already stopping |
-| `oneuptime.process.unhandled_rejection.count` | Counter | `1` | — | Promise rejections nothing handled; the process keeps running unless `EXIT_ON_UNHANDLED_REJECTION=true` |
-| `otel.sdk.processor.log.processed` | Counter | `1` | `error.type` | Log lines sent over OTLP; `error.type` says `queue_full` or `export_failed` for those lost |
-| `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Log lines waiting to be sent |
-| `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | The most lines that queue holds before it drops new ones |
+| `status.check.success` | Tæller | `1` | — | Svar på `/status` |
+| `status.ready.success` | Tæller | `1` | — | Svar på `/status/ready`, der sagde klar |
+| `status.ready.failed` | Tæller | `1` | — | Svar på `/status/ready`, der sagde ikke klar |
+| `status.live.success` | Tæller | `1` | — | Svar på `/status/live`, der sagde i live |
+| `status.live.failed` | Tæller | `1` | — | Svar på `/status/live`, der sagde ikke i live |
+| `status.dependency.check.count` | Tæller | `1` | `dependency`, `outcome` | Svar på `/status/database`, `/status/analytics-database` og `/status/global-cache`, efter `dependency` og `outcome` |
+| `oneuptime.log.count` | Tæller | `1` | `severity` | Linjer, OneUptime loggede, efter `severity` |
+| `oneuptime.fault.count` | Tæller | `1` | `error.class`, `error.type` | Fejl, OneUptime stødte på, efter `error.class` og `error.type`, også dem, der holdes uden for dens Problemer-liste |
+| `oneuptime.process.uncaught_exception.count` | Tæller | `1` | `outcome` | Fejl, som intet fangede, efter `outcome`: `exit`, når processen afsluttes, så den bliver genstartet, `kept_running`, når `EXIT_ON_UNCAUGHT_EXCEPTION=false`, eller fejlen er en sockets, `shutting_down`, når den allerede var ved at stoppe |
+| `oneuptime.process.unhandled_rejection.count` | Tæller | `1` | — | Promise-afvisninger, som intet håndterede; processen kører videre, medmindre `EXIT_ON_UNHANDLED_REJECTION=true` |
+| `otel.sdk.processor.log.processed` | Tæller | `1` | `error.type` | Loglinjer, der blev sendt over OTLP; `error.type` siger `queue_full` eller `export_failed` for dem, der gik tabt |
+| `otel.sdk.processor.log.queue.size` | Måler | `1` | — | Loglinjer, der venter på at blive sendt |
+| `otel.sdk.processor.log.queue.capacity` | Måler | `1` | — | Det største antal linjer, den kø rummer, før den smider nye væk |
 
-### Telemetry ingestion
+### Telemetriindtagelse
 
-The logs, metrics, traces and the rest that OneUptime takes in for its projects. `telemetry.signal` is the kind, such as `logs` or `traces`, and `telemetry.surface` how it came: OTLP, a compatible endpoint, an upload.
+De logs, metrikker, traces og resten, som OneUptime tager imod for sine projekter. `telemetry.signal` er typen, f.eks. `logs` eller `traces`, og `telemetry.surface`, hvordan det kom: OTLP, et kompatibelt endpoint, en upload.
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Counter | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Ingestion requests, by `outcome`: `accepted`, `rejected` or `error` |
-| `telemetry.ingest.request.duration` | Histogram | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | How long each request took to answer |
-| `telemetry.ingest.request.payload.size` | Histogram | `By` | `telemetry.signal`, `telemetry.surface` | The size of each request's body as it came, before it is decompressed |
-| `telemetry.ingest.bytes` | Counter | `By` | `telemetry.signal`, `telemetry.surface` | Bytes received, before they are decompressed |
-| `telemetry.ingest.decoded.bytes` | Counter | `By` | `telemetry.signal` | Bytes read, once decompressed and decoded |
-| `telemetry.ingest.decoded.size` | Histogram | `By` | `telemetry.signal` | The size of each payload, once decompressed and decoded |
-| `telemetry.ingest.records` | Counter | `1` | `telemetry.signal` | Records taken in: log lines, spans, metric points and the rest |
-| `telemetry.ingest.persisted.rows` | Counter | `1` | `db.collection.name` | Rows written to ClickHouse, by `db.collection.name`, the table |
-| `telemetry.ingest.persisted.bytes` | Counter | `By` | `db.collection.name` | Bytes written to ClickHouse |
-| `telemetry.ingest.rejected.count` | Counter | `1` | `telemetry.signal`, `telemetry.surface`, `reason` | Requests and batches refused, shed or dropped before they were stored, by `reason` |
-| `oneuptime.telemetry.ingest.dropped.count` | Counter | `1` | `telemetry.signal`, `oneuptime.drop_filter.action`, `oneuptime.project.id`, `oneuptime.drop_filter.id` | Records a project's drop filters discarded, by project and filter: one series for each filter that drops |
-| `oneuptime.telemetry.mqtt.active_connections` | Up-down counter | `1` | — | MQTT clients connected now |
-| `oneuptime.telemetry.fanin.flush.count` | Counter | `1` | `db.collection.name`, `outcome` | Batches written to ClickHouse, or handed to the telemetry writer, by `outcome` |
-| `oneuptime.telemetry.fanin.flush.duration` | Histogram | `ms` | `db.collection.name`, `outcome` | How long each batch took to write |
-| `oneuptime.telemetry.fanin.batch.rows` | Histogram | `1` | `db.collection.name` | Rows in each batch |
-| `oneuptime.telemetry.fanin.batch.bytes` | Histogram | `By` | `db.collection.name` | The size of each batch |
-| `oneuptime.telemetry.fanin.retry.count` | Counter | `1` | `db.collection.name`, `oneuptime.fanin.held` | Batches written again after a failure that passes |
-| `oneuptime.telemetry.fanin.too_many_partitions.rows` | Counter | `1` | `db.collection.name` | Rows ClickHouse refused for falling in too many partitions, written again one by one |
-| `oneuptime.telemetry.fanin.buffered_rows` | Gauge | `1` | `db.collection.name` | Rows waiting now to be written |
-| `oneuptime.telemetry.fanin.pending_bytes` | Gauge | `By` | — | Bytes waiting now, or being written |
-| `oneuptime.telemetry.fanin.active_inserts` | Gauge | `1` | — | Batches being written now |
-| `oneuptime.telemetry.fanin.capacity_waiters` | Gauge | `1` | — | Writes waiting now for room in the buffer |
-| `oneuptime.telemetry.writer.request.count` | Counter | `1` | `db.collection.name`, `outcome` | Batches the telemetry writer took, by `outcome` |
-| `oneuptime.telemetry.writer.request.duration` | Histogram | `ms` | `db.collection.name`, `outcome` | How long it took with each |
-| `oneuptime.telemetry.writer.shed.count` | Counter | `1` | — | Batches the telemetry writer turned away with 429, being full |
-| `oneuptime.telemetry.writer.forward.bytes` | Counter | `By` | `db.collection.name`, `encoding` | Bytes the other pods sent to the telemetry writer, by `encoding`: `raw` or `gzip` |
-| `oneuptime.telemetry.writer.forward.splits.count` | Counter | `1` | `db.collection.name` | Batches too large for the telemetry writer, split in two |
-| `oneuptime.telemetry.writer.inflight` | Gauge | `1` | — | Batches the telemetry writer is writing now |
-| `oneuptime.telemetry.writer.inflight_bytes` | Gauge | `By` | — | Bytes it is writing now |
-| `oneuptime.telemetry.body_store.operation.count` | Counter | `1` | `operation`, `outcome` | Payloads stored, read and deleted while they wait in a queue, by `operation` and `outcome` |
-| `oneuptime.telemetry.body_store.operation.duration` | Histogram | `ms` | `operation` | How long each took |
-| `oneuptime.telemetry.body_store.bytes` | Counter | `By` | `operation` | Bytes stored and read, by `operation` |
-| `oneuptime.telemetry.decode_budget.wait.duration` | Histogram | `ms` | — | How long a job waited for memory to decode its payload |
-| `oneuptime.telemetry.decode_budget.inflight_bytes` | Gauge | `By` | — | Memory payloads being decoded hold now |
-| `oneuptime.telemetry.decode_budget.waiting` | Gauge | `1` | — | Jobs waiting now for that memory |
-| `oneuptime.security.address_vault.write.count` | Counter | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | Addresses a scrub rule hid that were kept for Security Events, by outcome |
-| `oneuptime.security.user_vault.write.count` | Counter | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | Users a scrub rule hid that were kept for Security Events, by outcome |
+| `telemetry.ingest.request.count` | Tæller | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Indtagelsesanmodninger, efter `outcome`: `accepted`, `rejected` eller `error` |
+| `telemetry.ingest.request.duration` | Histogram | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Hvor lang tid det tog at besvare hver anmodning |
+| `telemetry.ingest.request.payload.size` | Histogram | `By` | `telemetry.signal`, `telemetry.surface` | Størrelsen af hver anmodnings body, som den kom, før den bliver dekomprimeret |
+| `telemetry.ingest.bytes` | Tæller | `By` | `telemetry.signal`, `telemetry.surface` | Modtagne bytes, før de bliver dekomprimeret |
+| `telemetry.ingest.decoded.bytes` | Tæller | `By` | `telemetry.signal` | Læste bytes, når de er dekomprimeret og afkodet |
+| `telemetry.ingest.decoded.size` | Histogram | `By` | `telemetry.signal` | Størrelsen af hver payload, når den er dekomprimeret og afkodet |
+| `telemetry.ingest.records` | Tæller | `1` | `telemetry.signal` | Modtagne poster: loglinjer, spans, metrikpunkter og resten |
+| `telemetry.ingest.persisted.rows` | Tæller | `1` | `db.collection.name` | Rækker skrevet til ClickHouse, efter `db.collection.name`, tabellen |
+| `telemetry.ingest.persisted.bytes` | Tæller | `By` | `db.collection.name` | Bytes skrevet til ClickHouse |
+| `telemetry.ingest.rejected.count` | Tæller | `1` | `telemetry.signal`, `telemetry.surface`, `reason` | Anmodninger og batches, der blev afvist, kasseret ved overbelastning eller droppet, før de blev gemt, efter `reason` |
+| `oneuptime.telemetry.ingest.dropped.count` | Tæller | `1` | `telemetry.signal`, `oneuptime.drop_filter.action`, `oneuptime.project.id`, `oneuptime.drop_filter.id` | Poster, som et projekts drop-filtre kasserede, efter projekt og filter: én serie for hvert filter, der dropper |
+| `oneuptime.telemetry.mqtt.active_connections` | Op-ned-tæller | `1` | — | MQTT-klienter, der er forbundet nu |
+| `oneuptime.telemetry.fanin.flush.count` | Tæller | `1` | `db.collection.name`, `outcome` | Batches skrevet til ClickHouse eller givet videre til den telemetry writer, efter `outcome` |
+| `oneuptime.telemetry.fanin.flush.duration` | Histogram | `ms` | `db.collection.name`, `outcome` | Hvor lang tid det tog at skrive hver batch |
+| `oneuptime.telemetry.fanin.batch.rows` | Histogram | `1` | `db.collection.name` | Rækker i hver batch |
+| `oneuptime.telemetry.fanin.batch.bytes` | Histogram | `By` | `db.collection.name` | Størrelsen af hver batch |
+| `oneuptime.telemetry.fanin.retry.count` | Tæller | `1` | `db.collection.name`, `oneuptime.fanin.held` | Batches, der blev skrevet igen efter en fejl, der går over |
+| `oneuptime.telemetry.fanin.too_many_partitions.rows` | Tæller | `1` | `db.collection.name` | Rækker, ClickHouse afviste, fordi de faldt i for mange partitioner, og som blev skrevet igen én ad gangen |
+| `oneuptime.telemetry.fanin.buffered_rows` | Måler | `1` | `db.collection.name` | Rækker, der venter nu på at blive skrevet |
+| `oneuptime.telemetry.fanin.pending_bytes` | Måler | `By` | — | Bytes, der venter nu eller er ved at blive skrevet |
+| `oneuptime.telemetry.fanin.active_inserts` | Måler | `1` | — | Batches, der skrives nu |
+| `oneuptime.telemetry.fanin.capacity_waiters` | Måler | `1` | — | Skrivninger, der venter nu på plads i bufferen |
+| `oneuptime.telemetry.writer.request.count` | Tæller | `1` | `db.collection.name`, `outcome` | Batches, den telemetry writer tog imod, efter `outcome` |
+| `oneuptime.telemetry.writer.request.duration` | Histogram | `ms` | `db.collection.name`, `outcome` | Hvor lang tid den tog med hver |
+| `oneuptime.telemetry.writer.shed.count` | Tæller | `1` | — | Batches, den telemetry writer afviste med 429, fordi den var fuld |
+| `oneuptime.telemetry.writer.forward.bytes` | Tæller | `By` | `db.collection.name`, `encoding` | Bytes, de andre pods sendte til den telemetry writer, efter `encoding`: `raw` eller `gzip` |
+| `oneuptime.telemetry.writer.forward.splits.count` | Tæller | `1` | `db.collection.name` | Batches, der var for store til den telemetry writer, delt i to |
+| `oneuptime.telemetry.writer.inflight` | Måler | `1` | — | Batches, den telemetry writer skriver nu |
+| `oneuptime.telemetry.writer.inflight_bytes` | Måler | `By` | — | Bytes, den skriver nu |
+| `oneuptime.telemetry.body_store.operation.count` | Tæller | `1` | `operation`, `outcome` | Payloads, der gemmes, læses og slettes, mens de venter i en kø, efter `operation` og `outcome` |
+| `oneuptime.telemetry.body_store.operation.duration` | Histogram | `ms` | `operation` | Hvor lang tid hver tog |
+| `oneuptime.telemetry.body_store.bytes` | Tæller | `By` | `operation` | Gemte og læste bytes, efter `operation` |
+| `oneuptime.telemetry.decode_budget.wait.duration` | Histogram | `ms` | — | Hvor længe et job ventede på hukommelse til at afkode sin payload |
+| `oneuptime.telemetry.decode_budget.inflight_bytes` | Måler | `By` | — | Hukommelse, som payloads, der afkodes, holder nu |
+| `oneuptime.telemetry.decode_budget.waiting` | Måler | `1` | — | Job, der venter nu på den hukommelse |
+| `oneuptime.security.address_vault.write.count` | Tæller | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | Adresser, en scrub-regel skjulte, som blev gemt til Sikkerhedshændelser, efter udfald |
+| `oneuptime.security.user_vault.write.count` | Tæller | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | Brugere, en scrub-regel skjulte, som blev gemt til Sikkerhedshændelser, efter udfald |
 
-### Probes
+### Sonder
 
-The probes record these, but for the `probe.scheduling.*`, `probe.dispatch.lag` and `probe.monitor_test.wait` metrics, which the `app` servers that hand the probes their work record.
+Sonderne registrerer disse, bortset fra metrikkerne `probe.scheduling.*`, `probe.dispatch.lag` og `probe.monitor_test.wait`, som de `app`-servere, der giver sonderne deres arbejde, registrerer.
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `probe.monitor.check.count` | Counter | `1` | `monitor.type`, `outcome` | Monitor checks run, by `monitor.type` and `outcome` |
-| `probe.monitor.check.duration` | Histogram | `ms` | `monitor.type`, `outcome` | How long each check took |
-| `probe.monitor.check.overlap.count` | Counter | `1` | `monitor.type`, `outcome` | Monitors handed out again while a check of them still ran, by `outcome`: `deferred` or `superseded` |
-| `probe.network_device.poll.count` | Counter | `1` | `poll_mode`, `outcome` | Network device polls, by `poll_mode` (`ping` or `snmp`) and `outcome` |
-| `probe.network_device.poll.duration` | Histogram | `ms` | `poll_mode`, `outcome` | How long each poll took |
-| `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Network device polls running now |
-| `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | The most that may run at once (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
-| `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | Polls waiting now for a slot |
-| `probe.certificate_revocation.cache.lookup.count` | Counter | `1` | `cache`, `result` | Lookups of the certificate revocation caches, by `cache` (`ocsp` or `crl`) and `result` |
-| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | Certificate revocation lists kept now |
-| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | The memory they take, held to `PROBE_CRL_CACHE_MAX_MB` |
-| `probe.ingest.batch.count` | Counter | `1` | `outcome` | Batches of check results sent to OneUptime, by `outcome` |
-| `probe.ingest.batch.duration` | Histogram | `ms` | `outcome` | How long each batch took to send |
-| `probe.ingest.batch.size` | Histogram | `1` | `outcome` | Check results in each batch |
-| `probe.ingest.batch.bytes` | Counter | `By` | `outcome` | Bytes sent |
-| `probe.ingest.dropped.count` | Counter | `1` | `reason` | Check results refused or never delivered, by `reason` |
-| `probe.ingest.queue.size` | Gauge | `1` | — | Check results waiting now to be sent |
-| `probe.ingest.queue.bytes` | Gauge | `By` | — | Bytes waiting now |
-| `probe.network_device.ingest.batch.count` | Counter | `1` | `outcome` | Batches of poll results sent to OneUptime, by `outcome` |
-| `probe.network_device.ingest.batch.duration` | Histogram | `ms` | `outcome` | How long each batch took to send |
-| `probe.network_device.ingest.batch.size` | Histogram | `1` | `outcome` | Poll results in each batch |
-| `probe.network_device.ingest.batch.bytes` | Counter | `By` | `outcome` | Bytes sent |
-| `probe.network_device.ingest.dropped.count` | Counter | `1` | `reason` | Poll results refused or never delivered, by `reason` |
-| `probe.network_device.ingest.queue.size` | Gauge | `1` | — | Poll results waiting now to be sent |
-| `probe.network_device.ingest.queue.bytes` | Gauge | `By` | — | Bytes waiting now |
-| `probe.synthetic.slots.running` | Gauge | `1` | — | Synthetic monitor checks running now |
-| `probe.synthetic.slots.waiting` | Gauge | `1` | — | Synthetic monitor checks waiting now for a slot |
-| `probe.synthetic.rejected.count` | Counter | `1` | `reason` | Synthetic monitor checks turned away, the queue being full |
-| `probe.traceroute.skipped.count` | Counter | `1` | — | Traceroutes after a failed check skipped, too many running already |
-| `probe.scheduling.waiting` | Gauge | `1` | `lane` | Probe requests for work waiting now for a slot on this `app` server, by `lane`: `work` or `monitor-tests` |
-| `probe.scheduling.running` | Gauge | `1` | `lane` | Probe requests for work running now on this `app` server |
-| `probe.scheduling.slot_wait` | Histogram | `ms` | `lane` | How long each probe request waited for a slot |
-| `probe.scheduling.refused.count` | Counter | `1` | `lane`, `reason` | Probe requests answered busy, by `reason`: `queue-full` or `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect, requests waiting for a slot |
-| `probe.dispatch.lag` | Histogram | `ms` | — | How late each monitor was handed to its probe, past when it was due: a whole interval or more is a check skipped |
-| `probe.monitor_test.wait` | Histogram | `ms` | — | How long each Test Monitor run waited for a probe |
+| `probe.monitor.check.count` | Tæller | `1` | `monitor.type`, `outcome` | Kørte monitortjek, efter `monitor.type` og `outcome` |
+| `probe.monitor.check.duration` | Histogram | `ms` | `monitor.type`, `outcome` | Hvor lang tid hvert tjek tog |
+| `probe.monitor.check.overlap.count` | Tæller | `1` | `monitor.type`, `outcome` | Monitorer, der blev givet ud igen, mens et tjek af dem stadig kørte, efter `outcome`: `deferred` eller `superseded` |
+| `probe.network_device.poll.count` | Tæller | `1` | `poll_mode`, `outcome` | Polls af netværksenheder, efter `poll_mode` (`ping` eller `snmp`) og `outcome` |
+| `probe.network_device.poll.duration` | Histogram | `ms` | `poll_mode`, `outcome` | Hvor lang tid hver poll tog |
+| `probe.network_device.poll.slots.in_use` | Måler | `1` | — | Polls af netværksenheder, der kører nu |
+| `probe.network_device.poll.slots.capacity` | Måler | `1` | — | Det største antal, der må køre på én gang (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
+| `probe.network_device.poll.slots.waiting` | Måler | `1` | — | Polls, der venter nu på en plads |
+| `probe.certificate_revocation.cache.lookup.count` | Tæller | `1` | `cache`, `result` | Opslag i cacherne for certifikattilbagekaldelse, efter `cache` (`ocsp` eller `crl`) og `result` |
+| `probe.certificate_revocation.crl_cache.size` | Måler | `1` | — | Lister over tilbagekaldte certifikater, der gemmes nu |
+| `probe.certificate_revocation.crl_cache.bytes` | Måler | `By` | — | Den hukommelse, de fylder, holdt under `PROBE_CRL_CACHE_MAX_MB` |
+| `probe.ingest.batch.count` | Tæller | `1` | `outcome` | Batches af tjekresultater sendt til OneUptime, efter `outcome` |
+| `probe.ingest.batch.duration` | Histogram | `ms` | `outcome` | Hvor lang tid det tog at sende hver batch |
+| `probe.ingest.batch.size` | Histogram | `1` | `outcome` | Tjekresultater i hver batch |
+| `probe.ingest.batch.bytes` | Tæller | `By` | `outcome` | Sendte bytes |
+| `probe.ingest.dropped.count` | Tæller | `1` | `reason` | Tjekresultater, der blev afvist eller aldrig leveret, efter `reason` |
+| `probe.ingest.queue.size` | Måler | `1` | — | Tjekresultater, der venter nu på at blive sendt |
+| `probe.ingest.queue.bytes` | Måler | `By` | — | Bytes, der venter nu |
+| `probe.network_device.ingest.batch.count` | Tæller | `1` | `outcome` | Batches af pollresultater sendt til OneUptime, efter `outcome` |
+| `probe.network_device.ingest.batch.duration` | Histogram | `ms` | `outcome` | Hvor lang tid det tog at sende hver batch |
+| `probe.network_device.ingest.batch.size` | Histogram | `1` | `outcome` | Pollresultater i hver batch |
+| `probe.network_device.ingest.batch.bytes` | Tæller | `By` | `outcome` | Sendte bytes |
+| `probe.network_device.ingest.dropped.count` | Tæller | `1` | `reason` | Pollresultater, der blev afvist eller aldrig leveret, efter `reason` |
+| `probe.network_device.ingest.queue.size` | Måler | `1` | — | Pollresultater, der venter nu på at blive sendt |
+| `probe.network_device.ingest.queue.bytes` | Måler | `By` | — | Bytes, der venter nu |
+| `probe.synthetic.slots.running` | Måler | `1` | — | Tjek af syntetiske monitorer, der kører nu |
+| `probe.synthetic.slots.waiting` | Måler | `1` | — | Tjek af syntetiske monitorer, der venter nu på en plads |
+| `probe.synthetic.rejected.count` | Tæller | `1` | `reason` | Tjek af syntetiske monitorer, der blev afvist, fordi køen var fuld |
+| `probe.traceroute.skipped.count` | Tæller | `1` | — | Traceroutes efter et mislykket tjek, der blev sprunget over, fordi for mange allerede kørte |
+| `probe.scheduling.waiting` | Måler | `1` | `lane` | Anmodninger om arbejde fra sonder, der venter nu på en plads på denne `app`-server, efter `lane`: `work` eller `monitor-tests` |
+| `probe.scheduling.running` | Måler | `1` | `lane` | Anmodninger om arbejde fra sonder, der kører nu på denne `app`-server |
+| `probe.scheduling.slot_wait` | Histogram | `ms` | `lane` | Hvor længe hver anmodning fra en sonde ventede på en plads |
+| `probe.scheduling.refused.count` | Tæller | `1` | `lane`, `reason` | Anmodninger fra sonder, der blev besvaret med optaget, efter `reason`: `queue-full` eller `waited-too-long` |
+| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
+| `probe.dispatch.lag` | Histogram | `ms` | — | Hvor sent hver monitor blev givet til sin sonde, efter det tidspunkt, den skulle: et helt interval eller mere er et tjek, der blev sprunget over |
+| `probe.monitor_test.wait` | Histogram | `ms` | — | Hvor længe hver kørsel af Test monitor ventede på en sonde |
 
-### Notifications and on-call
+### Notifikationer og vagt
 
-What each `notification.*` metric counts, and the values of its attributes, are on [Notification Delivery Metrics](/docs/self-hosted/notification-delivery-metrics).
+Hvad hver `notification.*`-metrik tæller, og værdierne af dens attributter, står på [Metrikker for notifikationslevering](/docs/self-hosted/notification-delivery-metrics).
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `notification.trigger.count` | Counter | `1` | `notification.trigger.type`, `notification.trigger.source`, `monitor.type` | Incidents, alerts and episodes created that notify people |
-| `notification.send.count` | Counter | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome`, `notification.destination`, `notification.custom_channel.id`, `notification.custom_channel.name` | Notifications handed to a provider, by `outcome`: `success`, `failure` or `not_sent` |
-| `notification.send.duration` | Histogram | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome`, `notification.destination`, `notification.custom_channel.id`, `notification.custom_channel.name` | How long the provider took to take each |
-| `notification.time_to_send` | Histogram | `ms` | `notification.channel`, `notification.page.start`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | How long after its trigger an on-call page reached its provider |
-| `notification.send.lag` | Histogram | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | How long after it was due a notification sent later reached its provider |
-| `notification.delivery.count` | Counter | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | How the notifications providers accepted ended, as they report it |
-| `notification.delivery.duration` | Histogram | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | How long after its provider accepted it each one ended |
-| `oneuptime.on_call.policy_start.failure.count` | Counter | `1` | `on_call.page.role` | On-call policies a new incident, alert or episode was to page that could not start, so nobody was paged |
-| `oneuptime.create_chain.unfinished_at_shutdown.count` | Counter | `1` | `notification.trigger.type` | Incidents, alerts and episodes whose rules, pages and channels were still running when a server stopped |
-| `oneuptime.scheduled_maintenance.state_change.failure.count` | Counter | `1` | `scheduled_maintenance.state_change` | Maintenance events that could not start or end on time; each is tried again |
-| `oncall_shift_reminders` | Counter | `1` | `oneuptime.oncall_shift_reminder.outcome` | On-call shift reminders and change notices, by outcome |
-| `oncall_calendar_render_duration_ms` | Histogram | `ms` | `oneuptime.oncall_calendar.feed_kind` | How long an on-call calendar feed took to build |
-| `oncall_calendar_render_events` | Histogram | `1` | `oneuptime.oncall_calendar.feed_kind` | Events in each calendar feed built |
+| `notification.trigger.count` | Tæller | `1` | `notification.trigger.type`, `notification.trigger.source`, `monitor.type` | Oprettede hændelser, advarsler og episoder, der giver folk besked |
+| `notification.send.count` | Tæller | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome`, `notification.destination`, `notification.custom_channel.id`, `notification.custom_channel.name` | Notifikationer givet til en udbyder, efter `outcome`: `success`, `failure` eller `not_sent` |
+| `notification.send.duration` | Histogram | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome`, `notification.destination`, `notification.custom_channel.id`, `notification.custom_channel.name` | Hvor lang tid udbyderen tog om at tage imod hver |
+| `notification.time_to_send` | Histogram | `ms` | `notification.channel`, `notification.page.start`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | Hvor længe efter sin udløser et vagttilkald nåede sin udbyder |
+| `notification.send.lag` | Histogram | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | Hvor længe efter forfaldstidspunktet en senere sendt notifikation nåede sin udbyder |
+| `notification.delivery.count` | Tæller | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Hvordan de notifikationer, udbyderne tog imod, endte, sådan som de melder det |
+| `notification.delivery.duration` | Histogram | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Hvor længe efter at dens udbyder tog imod den, hver af dem endte |
+| `oneuptime.on_call.policy_start.failure.count` | Tæller | `1` | `on_call.page.role` | Vagtpolitikker, som en ny hændelse, advarsel eller episode skulle tilkalde, og som ikke kunne starte, så ingen blev tilkaldt |
+| `oneuptime.create_chain.unfinished_at_shutdown.count` | Tæller | `1` | `notification.trigger.type` | Hændelser, advarsler og episoder, hvis regler, tilkald og kanaler stadig kørte, da en server stoppede |
+| `oneuptime.scheduled_maintenance.state_change.failure.count` | Tæller | `1` | `scheduled_maintenance.state_change` | Vedligeholdelseshændelser, der ikke kunne starte eller slutte til tiden; hver prøves igen |
+| `oncall_shift_reminders` | Tæller | `1` | `oneuptime.oncall_shift_reminder.outcome` | Påmindelser om vagter og meddelelser om ændringer, efter udfald |
+| `oncall_calendar_render_duration_ms` | Histogram | `ms` | `oneuptime.oncall_calendar.feed_kind` | Hvor lang tid det tog at bygge et vagtkalenderfeed |
+| `oncall_calendar_render_events` | Histogram | `1` | `oneuptime.oncall_calendar.feed_kind` | Begivenheder i hvert bygget kalenderfeed |
 
-### Live updates
+### Liveopdateringer
 
-The pages people have open follow the records they show through live updates.
+De sider, folk har åbne, følger de poster, de viser, gennem liveopdateringer.
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.realtime.connections.active` | Gauge | `1` | — | Browsers connected now |
-| `oneuptime.realtime.rooms.active` | Gauge | `1` | — | Kinds of records they follow now |
-| `oneuptime.realtime.pending_events` | Gauge | `1` | — | Changes waiting now to be sent |
-| `oneuptime.realtime.join.count` | Counter | `1` | `oneuptime.realtime.outcome` | Requests to follow records, by outcome |
+| `oneuptime.realtime.connections.active` | Måler | `1` | — | Browsere, der er forbundet nu |
+| `oneuptime.realtime.rooms.active` | Måler | `1` | — | Typer af poster, de følger nu |
+| `oneuptime.realtime.pending_events` | Måler | `1` | — | Ændringer, der venter nu på at blive sendt |
+| `oneuptime.realtime.join.count` | Tæller | `1` | `oneuptime.realtime.outcome` | Anmodninger om at følge poster, efter udfald |
 | `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
-| `oneuptime.realtime.event.count` | Counter | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Changes queued, sent or dropped, by table, kind of change and outcome |
-| `oneuptime.realtime.cluster.rpc.duration` | Histogram | `ms` | `oneuptime.realtime.outcome` | How long servers took to learn from each other who follows a change |
-| `oneuptime.realtime.cluster.rpc.timeout.count` | Counter | `1` | — | Of those, the ones that timed out |
-| `oneuptime.realtime.before_write.decision.duration` | Histogram | `ms` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | How long a change waited to learn who may read the records it touches |
-| `oneuptime.realtime.before_write.decision.skipped.count` | Counter | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Changes for which nobody's reading needed to be checked |
+| `oneuptime.realtime.event.count` | Tæller | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Ændringer, der blev sat i kø, sendt eller droppet, efter tabel, type ændring og udfald |
+| `oneuptime.realtime.cluster.rpc.duration` | Histogram | `ms` | `oneuptime.realtime.outcome` | Hvor lang tid serverne tog om at få at vide fra hinanden, hvem der følger en ændring |
+| `oneuptime.realtime.cluster.rpc.timeout.count` | Tæller | `1` | — | Af dem, dem der fik timeout |
+| `oneuptime.realtime.before_write.decision.duration` | Histogram | `ms` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Hvor længe en ændring ventede på at få at vide, hvem der må læse de poster, den berører |
+| `oneuptime.realtime.before_write.decision.skipped.count` | Tæller | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Ændringer, hvor ingens læseadgang skulle tjekkes |
 
-### Workflows, runbooks, the runner and AI
+### Arbejdsgange, runbooks, Runneren og AI
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Counter | `1` | `outcome`, `mode` | Workflow runs, by `outcome` and `mode` |
-| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode` | How long each run took |
-| `oneuptime.workflow.component.count` | Counter | `1` | `workflow.component.id`, `outcome` | Workflow components run, by `workflow.component.id` and `outcome` |
-| `oneuptime.workflow.component.duration` | Histogram | `ms` | `workflow.component.id`, `outcome` | How long each took |
-| `oneuptime.runbook.execution.count` | Counter | `1` | `outcome` | Runbook runs, by `outcome` |
-| `oneuptime.runbook.execution.duration` | Histogram | `ms` | `outcome` | How long each took |
-| `oneuptime.runbook.step.count` | Counter | `1` | `runbook.step.type`, `outcome` | Runbook steps run, by `runbook.step.type` and `outcome` |
-| `oneuptime.runbook.step.duration` | Histogram | `ms` | `runbook.step.type`, `outcome` | How long each step took |
-| `oneuptime.runner.job.count` | Counter | `1` | `job.kind`, `job.subtype`, `outcome` | Jobs a runner ran, by `job.kind` (`runbook` or `code_fix`) and `outcome` |
-| `oneuptime.runner.job.duration` | Histogram | `ms` | `job.kind`, `job.subtype`, `outcome` | How long each job took |
-| `oneuptime.runner.job.active` | Up-down counter | `1` | `job.kind` | Jobs running now on a runner |
-| `gen_ai.client.operation.count` | Counter | `1` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.operation.name`, `outcome` | Calls to an AI model, by provider, model and `outcome` |
-| `gen_ai.client.operation.duration` | Histogram | `ms` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.operation.name`, `outcome` | How long each call took |
-| `gen_ai.client.token.usage` | Counter | `1` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.token.type` | Tokens used, by provider, model and `gen_ai.token.type` |
-| `oneuptime.ai.tool.call.count` | Counter | `1` | `ai.tool.name`, `outcome` | Tools OneUptime AI ran, by `ai.tool.name` and `outcome` |
-| `oneuptime.ai.tool.call.duration` | Histogram | `ms` | `ai.tool.name`, `outcome` | How long each took |
-| `oneuptime.mcp.tool.call.count` | Counter | `1` | `mcp.tool.name`, `outcome` | Tool calls OneUptime's MCP server answered, by `mcp.tool.name` and `outcome` |
-| `oneuptime.mcp.tool.call.duration` | Histogram | `ms` | `mcp.tool.name`, `outcome` | How long each took |
+| `oneuptime.workflow.run.count` | Tæller | `1` | `outcome`, `mode` | Kørsler af arbejdsgange, efter `outcome` og `mode` |
+| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode` | Hvor lang tid hver kørsel tog |
+| `oneuptime.workflow.component.count` | Tæller | `1` | `workflow.component.id`, `outcome` | Kørte arbejdsgangskomponenter, efter `workflow.component.id` og `outcome` |
+| `oneuptime.workflow.component.duration` | Histogram | `ms` | `workflow.component.id`, `outcome` | Hvor lang tid hver tog |
+| `oneuptime.runbook.execution.count` | Tæller | `1` | `outcome` | Runbook-kørsler, efter `outcome` |
+| `oneuptime.runbook.execution.duration` | Histogram | `ms` | `outcome` | Hvor lang tid hver tog |
+| `oneuptime.runbook.step.count` | Tæller | `1` | `runbook.step.type`, `outcome` | Kørte runbook-trin, efter `runbook.step.type` og `outcome` |
+| `oneuptime.runbook.step.duration` | Histogram | `ms` | `runbook.step.type`, `outcome` | Hvor lang tid hvert trin tog |
+| `oneuptime.runner.job.count` | Tæller | `1` | `job.kind`, `job.subtype`, `outcome` | Job, som en Runner kørte, efter `job.kind` (`runbook` eller `code_fix`) og `outcome` |
+| `oneuptime.runner.job.duration` | Histogram | `ms` | `job.kind`, `job.subtype`, `outcome` | Hvor lang tid hvert job tog |
+| `oneuptime.runner.job.active` | Op-ned-tæller | `1` | `job.kind` | Job, der kører nu på en Runner |
+| `gen_ai.client.operation.count` | Tæller | `1` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.operation.name`, `outcome` | Kald til en AI-model, efter udbyder, model og `outcome` |
+| `gen_ai.client.operation.duration` | Histogram | `ms` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.operation.name`, `outcome` | Hvor lang tid hvert kald tog |
+| `gen_ai.client.token.usage` | Tæller | `1` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.token.type` | Brugte tokens, efter udbyder, model og `gen_ai.token.type` |
+| `oneuptime.ai.tool.call.count` | Tæller | `1` | `ai.tool.name`, `outcome` | Værktøjer, OneUptime AI kørte, efter `ai.tool.name` og `outcome` |
+| `oneuptime.ai.tool.call.duration` | Histogram | `ms` | `ai.tool.name`, `outcome` | Hvor lang tid hver tog |
+| `oneuptime.mcp.tool.call.count` | Tæller | `1` | `mcp.tool.name`, `outcome` | Værktøjskald, OneUptimes MCP-server besvarede, efter `mcp.tool.name` og `outcome` |
+| `oneuptime.mcp.tool.call.duration` | Histogram | `ms` | `mcp.tool.name`, `outcome` | Hvor lang tid hver tog |
 
-### Sign-ins, limits, billing and integrations
+### Logins, grænser, fakturering og integrationer
 
-| Metric | Type | Unit | Attributes | What it measures |
+| Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.auth.attempt.count` | Counter | `1` | `auth.method`, `outcome` | Sign-in attempts, by `auth.method` and `outcome` |
-| `oneuptime.rate_limit.rejected.count` | Counter | `1` | `rate_limit.scope`, `rate_limit.granularity` | Requests refused by a rate limit, by `rate_limit.scope` |
-| `oneuptime.rate_limit.unavailable.count` | Counter | `1` | — | Rate limit checks that could not run, Valkey not answering |
-| `oneuptime.connection_read.due_unclaimed` | Histogram | `1` | `connection.kind`, `reason` | Integrations due for a scheduled read that a minute's run left for the next, by `connection.kind` and `reason` |
-| `oneuptime.license.sync.count` | Counter | `1` | `outcome` | Enterprise license checks, by `outcome` |
-| `oneuptime.billing.webhook.count` | Counter | `1` | `billing.event.type`, `outcome` | Billing provider events handled, by `billing.event.type` and `outcome` |
-| `oneuptime.billing.metered_report.count` | Counter | `1` | `billing.product`, `outcome` | Usage reports sent to billing, by `billing.product` and `outcome` |
-| `oneuptime.billing.metered_report.pass.count` | Counter | `1` | `event` | Passes of the daily usage report over every project, by `event`: `started` or `finished` |
-| `oneuptime.billing.metered_report.pass.duration` | Histogram | `s` | — | How long a pass took |
-| `oneuptime.billing.metered_report.pass.projects_left` | Gauge | `1` | — | Projects the pass under way has still to report |
-| `oneuptime.marketplace.usage_report.count` | Counter | `1` | `marketplace.provider`, `outcome` | Usage reports sent to a cloud marketplace, by `marketplace.provider` and `outcome` |
+| `oneuptime.auth.attempt.count` | Tæller | `1` | `auth.method`, `outcome` | Loginforsøg, efter `auth.method` og `outcome` |
+| `oneuptime.rate_limit.rejected.count` | Tæller | `1` | `rate_limit.scope`, `rate_limit.granularity` | Anmodninger afvist af en hastighedsgrænse, efter `rate_limit.scope` |
+| `oneuptime.rate_limit.unavailable.count` | Tæller | `1` | — | Tjek af hastighedsgrænser, der ikke kunne køre, fordi Valkey ikke svarede |
+| `oneuptime.connection_read.due_unclaimed` | Histogram | `1` | `connection.kind`, `reason` | Integrationer, der skulle have en planlagt læsning, som et minuts kørsel overlod til den næste, efter `connection.kind` og `reason` |
+| `oneuptime.license.sync.count` | Tæller | `1` | `outcome` | Tjek af Enterprise-licensen, efter `outcome` |
+| `oneuptime.billing.webhook.count` | Tæller | `1` | `billing.event.type`, `outcome` | Håndterede begivenheder fra faktureringsudbyderen, efter `billing.event.type` og `outcome` |
+| `oneuptime.billing.metered_report.count` | Tæller | `1` | `billing.product`, `outcome` | Forbrugsrapporter sendt til fakturering, efter `billing.product` og `outcome` |
+| `oneuptime.billing.metered_report.pass.count` | Tæller | `1` | `event` | Gennemløb af den daglige forbrugsrapport over alle projekter, efter `event`: `started` eller `finished` |
+| `oneuptime.billing.metered_report.pass.duration` | Histogram | `s` | — | Hvor lang tid et gennemløb tog |
+| `oneuptime.billing.metered_report.pass.projects_left` | Måler | `1` | — | Projekter, som det igangværende gennemløb endnu mangler at rapportere |
+| `oneuptime.marketplace.usage_report.count` | Tæller | `1` | `marketplace.provider`, `outcome` | Forbrugsrapporter sendt til en cloud-markedsplads, efter `marketplace.provider` og `outcome` |
 
-## Troubleshooting
+## Fejlfinding
 
-:::details Nothing arrives
-Check that the endpoint and the headers, or `none`, are both set, and on Docker Compose that each service's `DISABLE_TELEMETRY_FOR_*` switch is `false`. Then restart OneUptime. As it starts, it logs a warning when it cannot read a header, or when it sends nothing, and says why.
+:::details Intet kommer frem
+Tjek, at endpointet og headerne, eller `none`, begge er sat, og på Docker Compose, at hver tjenestes kontakt `DISABLE_TELEMETRY_FOR_*` er `false`. Genstart derefter OneUptime. Når den starter, logger den en advarsel, når den ikke kan læse en header, eller når den intet sender, og siger hvorfor.
 :::
 
-:::details Monitor This OneUptime is on, and nothing arrives
-Its page in the Admin Dashboard says why when it can tell: the environment names an endpoint of its own, which the services send to instead; `DISABLE_TELEMETRY_INGESTION` is `true`, so this server takes no telemetry in; or the project's ingestion key was deleted, turned off or has expired, and turning the switch off and on again makes a new one. A global probe starts sending at its next check-in with OneUptime, within a minute.
+:::details Overvåg denne OneUptime er slået til, og intet kommer frem
+Dens side i Admin-dashboardet siger hvorfor, når den kan se det: miljøet nævner sit eget endpoint, som tjenesterne sender til i stedet; `DISABLE_TELEMETRY_INGESTION` er `true`, så denne server tager ikke imod telemetri; eller projektets indtagelsesnøgle er blevet slettet, slået fra eller er udløbet, og når du slår kontakten fra og til igen, oprettes en ny. En global sonde begynder at sende ved sin næste indtjekning hos OneUptime, inden for et minut.
 :::
 
-:::details The metrics port does not answer
-OneUptime logs one line that says why as it starts: the setting is not a port, another process holds the port, or the service's own telemetry is turned off. On Docker Compose the port is not published: scrape it from OneUptime's Docker network, and a probe's on `127.0.0.1` of its server.
+:::details Metrikporten svarer ikke
+OneUptime logger én linje, der siger hvorfor, når den starter: indstillingen er ikke en port, en anden proces holder porten, eller tjenestens egen telemetri er slået fra. På Docker Compose er porten ikke publiceret: scrape den fra OneUptimes Docker-netværk, og en sondes på `127.0.0.1` på dens server.
 :::
 
-:::details No ServiceMonitor or PrometheusRule was made
-The cluster has no Prometheus Operator CRDs, and the notes `helm install` printed say so. Install the Prometheus Operator, which kube-prometheus-stack installs, then run `helm upgrade` again.
+:::details Der blev ikke oprettet nogen ServiceMonitor eller PrometheusRule
+Klyngen har ingen CRD'er fra Prometheus Operator, og de noter, `helm install` skrev ud, siger det. Installér Prometheus Operator, som kube-prometheus-stack installerer, og kør derefter `helm upgrade` igen.
 :::
 
-:::details Prometheus does not scrape the ServiceMonitor
-Your Prometheus picks ServiceMonitors and rules by their labels. Put its label in `metrics.serviceMonitor.labels` and `metrics.prometheusRule.labels`, such as `release: kube-prometheus-stack`.
+:::details Prometheus scraper ikke ServiceMonitoren
+Din Prometheus vælger ServiceMonitors og regler efter deres labels. Sæt dens label i `metrics.serviceMonitor.labels` og `metrics.prometheusRule.labels`, f.eks. `release: kube-prometheus-stack`.
 :::
 
-:::details A count only ever grows in a OneUptime project
-The metrics arrive as running totals. Set the metrics temporality to `delta`, as in [A OneUptime project](#a-oneuptime-project).
+:::details Et antal vokser kun i et OneUptime-projekt
+Metrikkerne kommer som løbende totaler. Sæt metrikkernes temporalitet til `delta`, som i [Et OneUptime-projekt](#et-oneuptime-projekt).
 :::
 
-## Next steps
+## Næste trin
 
 :::cards
-- [Notification Delivery Metrics](/docs/self-hosted/notification-delivery-metrics): What the notification metrics count, and SLOs to set on them.
-- [PromQL](/docs/telemetry/promql): Chart and query any of these metrics in a project.
-- [Metrics Monitor](/docs/monitor/metrics-monitor): Alert on any of them.
-- [Architecture](/docs/self-hosted/architecture): The services they come from.
+- [Metrikker for notifikationslevering](/docs/self-hosted/notification-delivery-metrics): Hvad notifikationsmetrikkerne tæller, og SLO'er, du kan sætte på dem.
+- [PromQL](/docs/telemetry/promql): Vis og forespørg enhver af disse metrikker i et projekt.
+- [Metrik-monitor](/docs/monitor/metrics-monitor): Advar på enhver af dem.
+- [Arkitektur](/docs/self-hosted/architecture): De tjenester, de kommer fra.
 :::

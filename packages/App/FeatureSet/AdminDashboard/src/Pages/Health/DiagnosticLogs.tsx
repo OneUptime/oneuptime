@@ -17,8 +17,21 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { formatDurationUnit } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import FleetLogLines, {
+  DEFAULT_FLEET_LOG_FILTERS,
+  FleetLogFilters,
+  fleetLogFiltersToQuery,
+} from "./FleetLogLines";
 import { translationKey } from "Common/Types/Translator";
-import React, { FunctionComponent, ReactElement, useState } from "react";
+import { isErrorReference } from "Common/Types/Exception/UnexplainedError";
+import { DIAGNOSTIC_LOGS_REFERENCE_PARAM } from "Common/UI/Utils/OneUptimeHealthLink";
+import Navigation from "Common/UI/Utils/Navigation";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useState,
+} from "react";
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
@@ -116,17 +129,44 @@ const SectionNote: FunctionComponent<{ text: string }> = (props: {
 };
 
 /*
+ * The filters a page opens with: an error's reference from the address
+ * ("Open the matching log lines", #12827), searched for in the last day.
+ */
+const readInitialFilters: () => FleetLogFilters = (): FleetLogFilters => {
+  let reference: string | null = null;
+
+  try {
+    reference = Navigation.getQueryStringByName(
+      DIAGNOSTIC_LOGS_REFERENCE_PARAM,
+    );
+  } catch {
+    reference = null;
+  }
+
+  const search: string = (reference || "").trim().toLowerCase();
+
+  return {
+    ...DEFAULT_FLEET_LOG_FILTERS,
+    search: isErrorReference(search) ? search : "",
+  };
+};
+
+const LOGS_ROUTE: string = "/admin/health/logs";
+
+/*
  * Diagnostic logs card for the master-admin health dashboard, on every
  * edition (#12830): the support bundle, which every edition downloads,
  * carries the same logs, so they are read here rather than in a JSON file.
- * Loads on demand (logs can be large) and shows the four reachable log
- * surfaces in tabs:
- *   - Application: this app process's own recent in-memory log lines.
+ * Loads on demand (logs can be large), or at once when the page was opened
+ * for an error's reference, and shows the four reachable log surfaces in
+ * tabs:
+ *   - Application: every OneUptime process's warnings and errors of the last
+ *     day, filtered and searched (FleetLogLines, #12827).
  *   - ClickHouse: system.errors / text_log / query_log / crash_log.
  *   - Postgres: server log tail (only when logging_collector is on).
  *   - Redis: SLOWLOG + INFO counters (server log files aren't reachable).
- * Container stdout/stderr is not reachable from the app process — see the note
- * at the foot of the card.
+ * Not every line a container printed is reachable from the app process — see
+ * the note at the foot of the card.
  */
 const DiagnosticLogs: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
@@ -135,24 +175,43 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<JSONObject | null>(null);
   const [activeTab, setActiveTab] = useState<LogTab>("application");
+  const [filters, setFilters] = useState<FleetLogFilters>(readInitialFilters);
 
-  const loadLogs: () => Promise<void> = async (): Promise<void> => {
+  /*
+   * Every surface, or - for a filter that changed - the processes' lines
+   * alone, without reading the datastores' logs again.
+   */
+  const loadLogs: (data?: {
+    filters?: FleetLogFilters | undefined;
+    onlyApplication?: boolean | undefined;
+  }) => Promise<void> = async (request?: {
+    filters?: FleetLogFilters | undefined;
+    onlyApplication?: boolean | undefined;
+  }): Promise<void> => {
     setError(null);
     setIsLoading(true);
 
     try {
+      const onlyApplication: boolean = Boolean(request?.onlyApplication);
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.get<JSONObject>({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            "/admin/health/logs",
-          ),
+          url: URL.fromString(APP_API_URL.toString())
+            .addRoute(LOGS_ROUTE)
+            .addQueryParams({
+              ...fleetLogFiltersToQuery(request?.filters || filters),
+              ...(onlyApplication ? { part: "application" } : {}),
+            }),
         });
 
       if (response instanceof HTTPErrorResponse) {
         throw response;
       }
 
-      setData(response.data);
+      setData((previous: JSONObject | null): JSONObject => {
+        return onlyApplication
+          ? { ...(previous || {}), application: response.data["application"] }
+          : response.data;
+      });
       setHasLoaded(true);
     } catch (err) {
       setError(API.getFriendlyMessage(err));
@@ -161,36 +220,33 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
     }
   };
 
+  // Opened for an error's reference: its lines, at once.
+  useEffect(() => {
+    if (filters.search) {
+      loadLogs().catch(() => {
+        // handled via setError
+      });
+    }
+  }, []);
+
+  const changeFilters: (next: FleetLogFilters) => void = (
+    next: FleetLogFilters,
+  ): void => {
+    setFilters(next);
+
+    loadLogs({ filters: next, onlyApplication: hasLoaded }).catch(() => {
+      // handled via setError
+    });
+  };
+
   const renderApplication: () => ReactElement = (): ReactElement => {
-    const section: JSONObject = (data?.["application"] || {}) as JSONObject;
-    const entries: JSONArray = (section["entries"] || []) as JSONArray;
-
     return (
-      <div>
-        <SectionNote text={String(section["note"] || "")} />
-        {entries.length === 0 ? (
-          <EmptyNote text="No recent application log lines captured." />
-        ) : (
-          <LogPanel>
-            {entries.map((entry: unknown, index: number): ReactElement => {
-              const entryObject: JSONObject = entry as JSONObject;
-              const level: string = String(entryObject["level"] || "");
-
-              return (
-                <div key={index} className="whitespace-pre-wrap break-words">
-                  <span className="text-gray-500">
-                    {String(entryObject["time"] || "")}
-                  </span>{" "}
-                  <span className={`font-semibold ${levelClass(level)}`}>
-                    {level}
-                  </span>{" "}
-                  <span>{String(entryObject["message"] || "")}</span>
-                </div>
-              );
-            })}
-          </LogPanel>
-        )}
-      </div>
+      <FleetLogLines
+        section={(data?.["application"] || {}) as JSONObject}
+        filters={filters}
+        isLoading={isLoading}
+        onFiltersChange={changeFilters}
+      />
     );
   };
 
@@ -502,7 +558,7 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
   return (
     <Card
       title="Diagnostic logs"
-      description="Recent application, ClickHouse, Postgres and Valkey logs for this instance — for debugging without shelling into the cluster. May contain customer data; credentials are scrubbed."
+      description="Every OneUptime process's recent warnings and errors, and the ClickHouse, Postgres and Valkey logs — for debugging without shelling into the cluster. May contain customer data; credentials are scrubbed."
       buttons={[
         {
           title: hasLoaded ? "Refresh" : "Load logs",
@@ -532,7 +588,7 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
         {!hasLoaded && !isLoading ? (
           <div className="rounded-lg border border-dashed border-gray-200 p-6 text-center text-sm text-gray-500">
             <TranslatedSentence
-              template="Logs are loaded on demand. Click {{button}} to fetch this instance's recent application and datastore logs."
+              template="Logs are loaded on demand. Click {{button}} to fetch every OneUptime process's recent warnings and errors, and the datastores' logs."
               slots={{
                 button: (
                   <span className="font-medium text-gray-700">

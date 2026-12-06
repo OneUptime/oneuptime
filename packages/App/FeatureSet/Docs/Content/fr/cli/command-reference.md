@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Vérifie les identifiants CLI, l'accessibilité du serveur, l'alignement des versions CLI et serveur, l'authentification et `/api/admin/health/doctor` avec une clé administrateur.
+Vérifie les identifiants CLI, l'accessibilité du serveur, l'alignement des versions CLI et serveur, l'authentification et, avec une clé API principale, ce qu'ont trouvé les propres vérifications du serveur : les constats que Santé OneUptime liste dans l'Admin Dashboard, depuis `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+Le contrôle `server-health` échoue quand le serveur liste un constat à corriger, comme PostgreSQL qui ne répond pas, et la commande se termine alors avec le code 1. Il avertit quand un constat mérite seulement un coup d'œil, ou quand l'une des vérifications du serveur n'a pas pu s'exécuter, et il ne réussit que quand le serveur n'a rien trouvé d'anormal. Chaque constat est affiché sous le contrôle avec sa correction. Avec toute autre clé API, le contrôle est ignoré.
+
+Avec `--json`, le contrôle `server-health` a une liste `findings`, chacun avec l'`id` stable du serveur (comme `postgres` ou `setup-email`), `level` (`fix` ou `warn`), `title`, `sentence`, `fix` et `link` (la page de l'Admin Dashboard ou le guide où il se corrige), et une liste `unchecked` des vérifications qui n'ont pas pu s'exécuter, chacune avec `check`, `title` et `sentence`.
 
 ### `oneuptime logs`
 

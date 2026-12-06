@@ -69142,6 +69142,7 @@
   "Newer Releases": "Newer Releases",
   "None of the releases in between lists a breaking change.": "None of the releases in between lists a breaking change.",
   "Occurred At": "Ocurrido el",
+  "Open the matching log lines": "Open the matching log lines",
   "Opened At": "Abierto el",
   "Reasons": "Motivos",
   "Slack App Health": "Salud de la aplicación de Slack",
@@ -69273,5 +69274,9 @@
   "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.": "los últimos avisos que se te enviaron por {{methods}} no se entregaron. Los avisos todavía te llegan por {{others}}.",
   "Instance VAPID Key": "Clave VAPID de la instancia",
   "Instance VAPID Keys": "Claves VAPID de la instancia",
-  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Interno: el par de claves con el que esta instalación envía notificaciones push a los navegadores cuando VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY no están definidas."
+  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Interno: el par de claves con el que esta instalación envía notificaciones push a los navegadores cuando VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY no están definidas.",
+  "Message Template": "Message Template",
+  "Message Values": "Message Values",
+  "Host Checks": "Host Checks",
+  "Lost Queues": "Lost Queues"
 }

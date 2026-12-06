@@ -593,16 +593,36 @@ describe("Valkey memory", () => {
     ).toBe(InstanceCapacityState.NearLimit);
   });
 
-  test("is critical only once ingest already refuses bulk telemetry", () => {
+  /*
+   * Where OneUptime Health calls it something to fix (HealthThresholds,
+   * #12768): from 85%, where ingest refuses telemetry, or from the refusal
+   * when it is set lower. It used to be critical only once ingest refused,
+   * so with shedding off a full Valkey never was.
+   */
+  test("is critical from 85%, or once ingest already refuses bulk telemetry", () => {
     expect(InstanceCapacityUtil.isCritical(valkeyAt(84.9, false))).toBe(false);
     expect(InstanceCapacityUtil.isCritical(valkeyAt(85, false))).toBe(true);
-    // Never critical while shedding is off, or while healthy.
+    // Shedding off: critical from 85% all the same.
     expect(
       InstanceCapacityUtil.isCritical({
         ...valkeyAt(95, false),
         refusePercent: 0,
       }),
+    ).toBe(true);
+    expect(
+      InstanceCapacityUtil.isCritical({
+        ...valkeyAt(84, false),
+        refusePercent: 0,
+      }),
     ).toBe(false);
+    // Refusing from 75%: critical from there.
+    expect(
+      InstanceCapacityUtil.isCritical({
+        ...valkeyAt(76, false),
+        refusePercent: 75,
+      }),
+    ).toBe(true);
+    // Never while healthy.
     expect(InstanceCapacityUtil.isCritical(valkeyAt(10, false))).toBe(false);
   });
 
@@ -643,7 +663,8 @@ describe("Valkey memory", () => {
     expect(cacheNear.state).toBe(InstanceCapacityState.NearLimit);
     expect(cacheNear.valkey?.instance).toBe(InstanceCapacityValkey.Valkey);
     expect(cacheNear.refusePercent).toBe(0);
-    expect(InstanceCapacityUtil.isCritical(cacheNear)).toBe(false);
+    // Critical from 85% all the same: a full cache fails writes (#12768).
+    expect(InstanceCapacityUtil.isCritical(cacheNear)).toBe(true);
 
     // The queue Valkey already refusing is named before a fuller cache.
     const queueRefusing: InstanceCapacityResult =
@@ -1229,9 +1250,11 @@ describe("what a check says, in English", () => {
     expect(said.measure).toBe(
       "Queue Valkey uses 72.5% of its 4\u00A0GB memory limit.",
     );
+    // And where it turns critical: OneUptime Health's one rule (#12768).
     expect(said.limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
       "Bulk telemetry is refused from 85%.",
+      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
     ]);
     expect(said.setting.template).toBe(
       INSTANCE_CAPACITY_SETTINGS[InstanceCapacitySetting.ValkeyMemory].template,
@@ -1277,11 +1300,22 @@ describe("what a check says, in English", () => {
     // Ingest has no share of a missing maxmemory to refuse telemetry at.
     expect(noLimit.limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
+      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
     ]);
 
     expect(words({ ...valkeyAt(50, false), refusePercent: 0 }).limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
+      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
     ]);
+
+    // Refusing from lower down: critical from there (#12768).
+    expect(words({ ...valkeyAt(50, false), refusePercent: 75 }).limits).toEqual(
+      [
+        "Near the limit from 70%, healthy again below 60%.",
+        "Bulk telemetry is refused from 75%.",
+        "Critical from 75%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      ],
+    );
   });
 
   test("a share is never shown at a line it has not reached", () => {
@@ -1304,8 +1338,10 @@ describe("what a check says, in English", () => {
     expect(words(queueWaiting(30 * 1000, false)).measure).toBe(
       INSTANCE_CAPACITY_MEASURES.queueNoneWaiting,
     );
+    // And where every queue turns critical (#12768).
     expect(words(queueWaiting(0, false)).limits).toEqual([
       "Near the limit from 10 minutes, healthy again below 2 minutes.",
+      "Critical once its oldest job has waited 1 hour: master admins are emailed again.",
     ]);
   });
 
@@ -1326,6 +1362,7 @@ describe("what a check says, in English", () => {
     );
     expect(words(critical).limits).toEqual([
       "Near the limit from 2 minutes, healthy again below 30 seconds.",
+      "Critical once its oldest job has waited 1 hour: master admins are emailed again.",
     ]);
     expect(
       words(
@@ -1337,7 +1374,10 @@ describe("what a check says, in English", () => {
           wasNearLimit: false,
         }),
       ).limits,
-    ).toEqual(["Near the limit from 5 minutes, healthy again below 1 minute."]);
+    ).toEqual([
+      "Near the limit from 5 minutes, healthy again below 1 minute.",
+      "Critical once its oldest job has waited 1 hour: master admins are emailed again.",
+    ]);
     expect(InstanceCapacityUtil.formatDuration(1000, ENGLISH)).toBe("1 second");
   });
 
@@ -1375,8 +1415,10 @@ describe("what a check says, in English", () => {
     expect(said.measure).toBe(
       "PostgreSQL has 82.2% of its connections in use: 1,234 of 1,500.",
     );
+    // And where the doctor and the alerts call it something to fix (#12768).
     expect(said.limits).toEqual([
       "Near the limit from 80%, healthy again below 70%.",
+      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
     ]);
     expect(said.setting.slots).toEqual({
       pgbouncer: "pgbouncer.enabled: true",

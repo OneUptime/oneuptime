@@ -22,10 +22,10 @@ flowchart TB
 
 - **Cohérente.** PostgreSQL est sauvegardé en une seule transaction : le dump est donc la base telle qu'elle était à un instant donné, pendant que OneUptime continue de fonctionner. ClickHouse sauvegarde chaque table telle qu'elle était lorsqu'il en a lu les parts.
 - **Directement vers la destination.** La sortie de `pg_dump` est envoyée en flux vers le stockage au fur et à mesure, et ClickHouse écrit lui-même sa sauvegarde dans le stockage. Rien n'est écrit sur le disque du serveur, quelle que soit la taille des données.
-- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
+- **Vérifiée.** Avant qu'une sauvegarde compte, le dump à la destination doit avoir la taille qui a été écrite, `pg_restore` doit relire la table des matières du dump depuis la destination, et l'enregistrement que ClickHouse tient de sa sauvegarde doit y être. Cela montre que le dump est une archive `pg_dump` entière, pas que ses données se restaurent : un [exercice de restauration](#exercices-de-restauration) le montre. Le SHA-256 du dump est conservé avec la sauvegarde, et une restauration le vérifie avant de remplacer quoi que ce soit. Une sauvegarde qui échoue ou est annulée supprime ce qu'elle a écrit : la destination ne contient donc que des sauvegardes entières.
 - **Chiffrée.** Les sauvegardes arrivent au stockage en HTTPS, sauf si vous saisissez un point de terminaison `http://`. Amazon S3, Google Cloud Storage, Azure Blob Storage et Cloudflare R2 chiffrent tout ce qu'ils stockent ; sur un autre stockage, activez le chiffrement au repos du bucket. Les identifiants de la destination sont stockés chiffrés, et ne sont plus jamais affichés.
-- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
-- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
+- **Une à la fois.** Une seule sauvegarde, restauration ou exercice de restauration s'exécute à la fois sur toute l'installation. Les autres attendent leur tour : une sauvegarde planifiée dont l'heure arrive pendant qu'une autre s'exécute démarre une fois celle-ci terminée.
+- **Relancée après un redémarrage.** Quand OneUptime redémarre pendant une sauvegarde planifiée, comme lors d'une mise à niveau, ce que la sauvegarde avait écrit est supprimé et la sauvegarde est relancée 10 minutes plus tard. Elle n'est relancée qu'une fois : si cette exécution est elle aussi interrompue, la sauvegarde suivante s'exécute selon le planning.
 
 Chaque sauvegarde est un dossier à part dans le dossier de la destination (`oneuptime/backups/` sauf si vous en choisissez un autre), nommé d'après son heure de début, en UTC :
 
@@ -162,7 +162,7 @@ Pour Ceph, DigitalOcean Spaces, Hetzner Object Storage et tout stockage doté d'
 | **Jour de la semaine** | Le jour où s'exécutent les sauvegardes hebdomadaires. |
 | **Conserver les sauvegardes (jours)** | De 1 à 3650 jours. 30 sauf si vous le changez. |
 | **Sauvegarder aussi ClickHouse** | Activé sauf si vous le désactivez. PostgreSQL est toujours sauvegardé. |
-| **Weekly restore drill** | Under **Plus de champs**. Off unless you turn it on. See [Restore drills](#restore-drills). |
+| **Exercice de restauration hebdomadaire** | Sous **Plus de champs**. Désactivé sauf si vous l'activez. Voir [Exercices de restauration](#exercices-de-restauration). |
 
 Après chaque sauvegarde, les sauvegardes démarrées il y a plus de **Conserver les sauvegardes (jours)** sont supprimées, à la destination et de la liste, sauf la sauvegarde réussie la plus récente, qui est conservée quel que soit son âge. Désactiver les sauvegardes, ou une licence qui expire, ne vous laisse donc jamais sans sauvegarde à restaurer.
 
@@ -207,34 +207,34 @@ Une restauration s'exécute étape par étape, et la page affiche chacune d'elle
 OneUptime continue de fonctionner sur les données actuelles jusqu'à la bascule, et rien de ce qu'il utilise ne change avant. Une restauration qui échoue ou est annulée avant la bascule laisse tout tel quel, et une qui échoue pendant la bascule remet en place ce qu'elle avait mis de côté. La télémétrie qui arrive pendant la restauration de ClickHouse n'est pas stockée. Après la restauration de PostgreSQL, vous serez peut-être déconnecté : connectez-vous avec un compte présent dans la sauvegarde.
 
 :::details La restauration indique que la sauvegarde a été créée avec un autre ENCRYPTION_SECRET
-Les identifiants que OneUptime stocke, comme la clé d'une destination, sont chiffrés avec `ENCRYPTION_SECRET`. Définissez l'`ENCRYPTION_SECRET` avec lequel la sauvegarde a été créée avant de restaurer, sinon ces identifiants ne pourront plus être lus ensuite.
+Les identifiants que OneUptime stocke, comme la clé d'une destination, sont chiffrés avec `ENCRYPTION_SECRET`. Définissez l'`ENCRYPTION_SECRET` avec lequel la sauvegarde a été créée avant de restaurer, sinon ces identifiants ne pourront plus être lus ensuite, les connexions par mot de passe échoueront, et OneUptime risque de ne pas redémarrer tant que vous ne l'aurez pas fait. Pour restaurer malgré tout, cochez la case qui le dit dans la boîte de dialogue de restauration.
 :::
 
-## Restore drills
+## Exercices de restauration
 
-A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **Plus de champs** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+Une sauvegarde écrite n'est pas encore une sauvegarde qui se restaure. Activez **Exercice de restauration hebdomadaire**, sous **Plus de champs** là où vous choisissez quand les sauvegardes s'exécutent, et une fois par semaine OneUptime restaure la sauvegarde réussie la plus récente, comme le ferait une restauration, mais dans des bases de données temporaires à côté des bases actives. Rien de ce qu'utilise OneUptime ne change, et les bases temporaires sont supprimées que l'exercice réussisse ou échoue.
 
-| Step | What happens |
+| Étape | Ce qui se passe |
 | --- | --- |
-| **Vérifier la sauvegarde** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
-| **Restaurer PostgreSQL** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
-| **Restaurer ClickHouse** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
-| **Nettoyer** | The scratch databases are dropped. |
+| **Vérifier la sauvegarde** | La sauvegarde réussie la plus récente est à la destination, inchangée, et cette installation peut la restaurer. |
+| **Restaurer PostgreSQL** | Le dump est restauré dans une base de données temporaire, son SHA-256 est vérifié, et ses projets, utilisateurs, moniteurs et pages de statut sont comptés et comparés à ceux de la sauvegarde. |
+| **Restaurer ClickHouse** | La télémétrie est restaurée dans une base de données temporaire, et ses tables et ses lignes sont comptées. |
+| **Nettoyer** | Les bases de données temporaires sont supprimées. |
 
-The drill runs at the backups' time on their **Jour de la semaine**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+L'exercice s'exécute à l'heure des sauvegardes, le **Jour de la semaine** choisi pour elles : le dimanche, sauf si vous avez réglé les sauvegardes hebdomadaires sur un autre jour. Il attend la sauvegarde qui s'exécute alors, et restaure donc cette sauvegarde. La page Sauvegardes indique quand l'exercice s'exécute, à côté du planning.
 
-A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+Un exercice a besoin de place pour une seconde copie des données. La base temporaire de PostgreSQL prend autant de disque sur le serveur PostgreSQL que la base elle-même. ClickHouse n'est restauré que lorsque son disque a environ 1.25 fois la taille de la sauvegarde de libre. Sinon, l'étape dit pourquoi, et l'exercice restaure et vérifie PostgreSQL seul.
 
-The status card shows how the last drill went, **Restore Drills** lists every drill, and **Voir les étapes** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+La carte de statut montre comment s'est passé le dernier exercice, **Exercices de restauration** liste chaque exercice, et **Voir les étapes** montre ce que chaque étape a trouvé. Un exercice qui échoue est envoyé par e-mail à chaque administrateur principal. Configuration du serveur, dans l'Admin Dashboard, montre quand un exercice a réussi pour la dernière fois et combien de temps a pris la restauration. Avec les exercices activés et aucun réussi en 30 jours, elle indique que les sauvegardes ne sont pas prouvées restaurables, et Santé OneUptime avertit.
 
-A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+Un exercice a besoin d'une licence qui inclut les sauvegardes, comme une nouvelle sauvegarde. Quand OneUptime redémarre pendant un exercice, ses bases temporaires sont supprimées, et l'exercice suivant s'exécute une semaine plus tard. Un tel exercice indique qu'il n'a pas pu s'exécuter, comme celui qui n'a trouvé aucune sauvegarde à restaurer ou n'a pas pu créer sa base temporaire : il ne dit rien de la sauvegarde, et Configuration du serveur ne le compte pas comme une restauration échouée.
 
 ## Passer sur un nouveau serveur
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### Définir d'abord ENCRYPTION_SECRET
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+Avant le tout premier démarrage du nouveau serveur, donnez-lui l'`ENCRYPTION_SECRET` de l'ancienne installation et ses autres clés : dans `config.env` sur Docker Compose, dans les valeurs du chart sur Kubernetes, comme l'indique [Déplacer OneUptime](/docs/installation/move). Une sauvegarde se restaure sur l'un comme sur l'autre : cela permet aussi de passer une installation de Docker Compose au chart Helm. Sans l'ancien `ENCRYPTION_SECRET`, les identifiants que contient la sauvegarde ne peuvent pas être lus, les connexions par mot de passe échouent, et OneUptime risque de ne pas démarrer sur les données restaurées.
 
 ### Installer OneUptime sur le nouveau serveur
 
@@ -251,7 +251,7 @@ Restaurez-la comme ci-dessus. Une sauvegarde créée par une version plus ancien
 
 ## Quand une sauvegarde échoue
 
-The status card says **La dernière sauvegarde a échoué**, with the error, and **Voir les étapes** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
+La carte de statut indique **La dernière sauvegarde a échoué**, avec l'erreur, et **Voir les étapes** montre l'étape sur laquelle elle s'est arrêtée et pourquoi. Chaque administrateur principal reçoit aussi un e-mail, au plus une fois toutes les 12 heures tant que les sauvegardes continuent d'échouer. Une restauration ou un exercice de restauration qui échoue est toujours envoyé par e-mail.
 
 ## Dépannage
 
@@ -264,7 +264,7 @@ L'image Enterprise contient `pg_dump` et `pg_restore` 16, 17 et 18, qui sauvegar
 :::
 
 :::details Restaurer PostgreSQL nécessite une modification
-A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
+Une restauration, comme un exercice de restauration, crée une base de données, ce que l'utilisateur de base de données de OneUptime doit être autorisé à faire. Exécutez ceci sur PostgreSQL en tant que superutilisateur, avec votre `DATABASE_USERNAME` à la place de `oneuptime`, puis restaurez à nouveau :
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -281,5 +281,5 @@ Après un changement de destination, les sauvegardes créées à l'ancienne rest
 - [Édition Enterprise](/docs/self-hosted/enterprise): Les licences, et ce qu'ajoute l'Édition Enterprise.
 - [Mise à niveau](/docs/installation/upgrading): Sauvegarder avant chaque mise à niveau.
 - [Docker Compose](/docs/installation/docker-compose): Faire tourner OneUptime sur un seul serveur.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [Reprise après sinistre](/docs/installation/disaster-recovery): Ce que chaque sauvegarde peut perdre, et comment répéter une restauration.
 :::

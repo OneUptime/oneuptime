@@ -46,6 +46,9 @@ const yaml = require("js-yaml");
 
 const { ancestorsOf } = require("./Utils/ReleaseWorkflow");
 const { evaluateExpressions } = require("./Utils/WorkflowExpression");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const WORKFLOWS_DIR = ".github/workflows";
@@ -239,7 +242,8 @@ function stackImages(composeFiles) {
           return !service.profiles || service.profiles.length === 0;
         })
         .map((service) => {
-          return service.image;
+          // Without the IMAGE_REGISTRY the jobs leave empty.
+          return service.image ? withoutRegistryPrefix(service.image) : "";
         })
         .filter(Boolean),
     ),

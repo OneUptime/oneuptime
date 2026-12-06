@@ -56,7 +56,10 @@ import {
   isCapacityNotificationOn,
   runEvaluateInstanceCapacityWithLock,
 } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/EvaluateInstanceCapacity";
-import { toInstanceHealthCheckResult } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
+import {
+  getCapacityEmailWords,
+  toInstanceHealthCheckResult,
+} from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
 import {
   getInstanceCapacityAnswer,
   getNearLimitBefore,
@@ -64,7 +67,12 @@ import {
   InstanceCapacityLatestLogs,
   isCapacityNotificationOpen,
 } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
-import { InstanceHealthCheckResult } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
+import {
+  InstanceHealthCheckResult,
+  InstanceHealthEmailWords,
+} from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
+import { getServerTranslator } from "Common/Server/Utils/ServerTranslation";
+import { Translator, createTranslator } from "Common/Types/Translator";
 import * as InstanceHealthLock from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthLock";
 import OwnCheckRuns, {
   OwnCheck,
@@ -211,10 +219,15 @@ function makeLog(
   return log;
 }
 
-function makeAdmin(id: string, email: string): User {
+function makeAdmin(id: string, email: string, language?: string): User {
   const admin: User = new User();
   admin.id = new ObjectID(id);
   admin.email = new Email(email);
+
+  if (language) {
+    admin.language = language;
+  }
+
   return admin;
 }
 
@@ -325,17 +338,18 @@ describe("a capacity check as the state machine takes it", () => {
       "ACTION REQUIRED: Valkey is near its memory limit (72.5% used)",
     );
     expect(check!.details).toEqual([
-      { title: "What is running out: ", text: "Valkey memory" },
+      { title: "What is running out:", text: "Valkey memory" },
       {
-        title: "How close it is: ",
+        title: "How close it is:",
         text: "Valkey uses 72.5% of its 4\u00A0GB memory limit.",
       },
       {
-        title: "Its limit: ",
-        text: "Near the limit from 70%, healthy again below 60%. Bulk telemetry is refused from 85%.",
+        title: "Its limit:",
+        // And where OneUptime Health calls it something to fix (#12768).
+        text: "Near the limit from 70%, healthy again below 60%. Bulk telemetry is refused from 85%. Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
       },
       {
-        title: "The setting to change: ",
+        title: "The setting to change:",
         text: "Give Valkey more memory: raise valkey.master.resources.limits.memory, of which Valkey uses 75% (60% with persistence), or set valkey.maxmemory. On Docker Compose, raise VALKEY_MAX_MEMORY. On an external Valkey, raise its maxmemory.",
       },
     ]);
@@ -402,6 +416,32 @@ describe("a capacity check as the state machine takes it", () => {
     );
     expect(check!.observedPercent).toBeUndefined();
     expect(check!.thresholdPercent).toBeUndefined();
+  });
+
+  /*
+   * Critical where OneUptime Health calls a queue something to fix, its
+   * oldest job an hour old (HealthThresholds, #12768): the email is marked
+   * so, and told once more when a queue already told of gets there.
+   */
+  test("a queue whose oldest job has waited an hour is critical", () => {
+    const behind: (minutes: number) => InstanceHealthCheckResult | null = (
+      minutes: number,
+    ): InstanceHealthCheckResult | null => {
+      return evaluateWith(
+        healthyFacts({
+          queues: [{ queue: "Telemetry", oldestWaitingMs: minutes * MINUTE }],
+        }),
+        InstanceCapacityCheck.QueueBacklog,
+      );
+    };
+
+    expect(behind(59)!.isCritical).toBe(false);
+    expect(behind(59)!.badgeText).toBe("Capacity Warning");
+    expect(behind(70)!.isCritical).toBe(true);
+    expect(behind(70)!.badgeText).toBe("Capacity Critical");
+    expect(behind(70)!.details[2]!.text).toBe(
+      "Near the limit from 10\u00A0minutes, healthy again below 2\u00A0minutes. Critical once its oldest job has waited 1\u00A0hour: master admins are emailed again.",
+    );
   });
 
   test("the Telemetry queue behind while the writers shed asks for more writers", () => {
@@ -656,12 +696,12 @@ describe("a capacity check as the state machine takes it", () => {
     );
 
     expect(filling!.details[2]).toEqual({
-      title: "When it runs out: ",
+      title: "When it runs out:",
       text: `At 10\u00A0GB a day, it fills in about 6\u00A0days, around ${fillsAround}.`,
     });
     // Its limit and its setting follow, as without a forecast.
-    expect(filling!.details[3]!.title).toBe("Its limit: ");
-    expect(filling!.details[4]!.title).toBe("The setting to change: ");
+    expect(filling!.details[3]!.title).toBe("Its limit:");
+    expect(filling!.details[4]!.title).toBe("The setting to change:");
     expect(filling!.remediation).toBe(filling!.details[4]!.text);
     // The log's record keeps English's plain spaces, as stored records do.
     expect(filling!.breachMessage).toBe(
@@ -904,6 +944,98 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
     expect(mailSpy).not.toHaveBeenCalled();
   });
 
+  /*
+   * Each master admin in the language on their account (#12803): the
+   * email's words are written in it, and the email is sent in it, so its
+   * template's own sentences are too.
+   */
+  test("each master admin is emailed in the language on their account", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(2.9 * GB, 4 * GB));
+    useLatestLogs();
+    userSpy.mockResolvedValue([
+      makeAdmin("admin-1", "admin@example.com"),
+      makeAdmin("admin-2", "admin-de@example.com", "de"),
+    ] as never);
+
+    await evaluateInstanceCapacity();
+
+    expect(mailSpy).toHaveBeenCalledTimes(2);
+
+    const mails: Array<{
+      toEmail: Email;
+      subject: string;
+      language?: string;
+      vars: Record<string, string>;
+    }> = mailSpy.mock.calls.map(
+      (
+        call: Array<unknown>,
+      ): {
+        toEmail: Email;
+        subject: string;
+        language?: string;
+        vars: Record<string, string>;
+      } => {
+        return call[0] as {
+          toEmail: Email;
+          subject: string;
+          language?: string;
+          vars: Record<string, string>;
+        };
+      },
+    );
+
+    expect(
+      mails.map((mail: { toEmail: Email; language?: string }): unknown => {
+        return [mail.toEmail.toString(), mail.language];
+      }),
+    ).toEqual([
+      ["admin@example.com", "en"],
+      ["admin-de@example.com", "de"],
+    ]);
+
+    const result: InstanceCapacityResult = InstanceCapacityUtil.evaluate({
+      facts: valkeyUsing(2.9 * GB, 4 * GB),
+    }).find((candidate: InstanceCapacityResult): boolean => {
+      return candidate.check === InstanceCapacityCheck.ValkeyMemory;
+    })!;
+    const german: InstanceHealthEmailWords = getCapacityEmailWords(
+      result,
+      getServerTranslator("de", { readByAPerson: true }),
+    );
+
+    expect(mails[1]!.subject).toBe(german.subject);
+    expect(mails[1]!.vars["badgeText"]).toBe(german.badgeText);
+    expect(mails[1]!.vars["detail1Title"]).toBe(german.details[0]!.title);
+    expect(mails[1]!.vars["remediation"]).toBe(german.remediation);
+  });
+
+  test("its every word goes through the reader's translator", () => {
+    const result: InstanceCapacityResult = InstanceCapacityUtil.evaluate({
+      facts: valkeyUsing(2.9 * GB, 4 * GB),
+    }).find((candidate: InstanceCapacityResult): boolean => {
+      return candidate.check === InstanceCapacityCheck.ValkeyMemory;
+    })!;
+    // A language that words every sentence, marked so none can pass unread.
+    const marked: Translator = createTranslator((text: string): string => {
+      return `[${text}]`;
+    }, "de");
+    const words: InstanceHealthEmailWords = getCapacityEmailWords(
+      result,
+      marked,
+    );
+
+    // The subject, and the "on <host>" around it where the server has a host.
+    expect(words.subject.startsWith("[")).toBe(true);
+    expect(words.subject).toContain("[ACTION REQUIRED: ");
+    expect(words.badgeText).toBe("[Capacity Warning]");
+    expect(words.healthPageButtonText).toBe("[View Capacity]");
+
+    for (const detail of words.details) {
+      expect(detail.title.startsWith("[")).toBe(true);
+      expect(detail.text.startsWith("[")).toBe(true);
+    }
+  });
+
   test("a limit getting near is told once: a pending row, the email, then active", async () => {
     readFactsMock.mockResolvedValue(valkeyUsing(2.9 * GB, 4 * GB));
     useLatestLogs();
@@ -928,7 +1060,7 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
     expect(mail.templateType).toBe(EmailTemplateType.InstanceCapacityWarning);
     expect(mail.toEmail.toString()).toBe("admin@example.com");
     expect(mail.subject).toContain("Valkey is near its memory limit");
-    expect(mail.vars["detail1Title"]).toBe("What is running out: ");
+    expect(mail.vars["detail1Title"]).toBe("What is running out:");
     expect(mail.vars["detail1Text"]).toBe("Valkey memory");
     expect(mail.vars["detail2Text"]).toContain("72.5%");
     expect(mail.vars["remediation"]).toContain(
@@ -1024,8 +1156,9 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
     await evaluateInstanceCapacity();
 
     expect(mailSpy).toHaveBeenCalledTimes(1);
+    // Its figure held to its unit, as a mail client shows it (#12803).
     expect(mailSpy.mock.calls[0][0].vars["message"]).toContain(
-      "It lasted 3 hours.",
+      "It lasted 3\u00A0hours.",
     );
     // What the Resolved row says: the master admins were told it is over.
     expect(updateSpy).toHaveBeenCalledTimes(1);
@@ -1185,7 +1318,7 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
     expect(mail.subject).toContain(
       "ClickHouse's disk fills in about 6\u00A0days (40% used)",
     );
-    expect(mail.vars["detail3Title"]).toBe("When it runs out: ");
+    expect(mail.vars["detail3Title"]).toBe("When it runs out:");
     expect(mail.vars["detail3Text"]).toContain("it fills in about 6\u00A0days");
     expect(mail.vars["badgeType"]).toBe("warning");
   });

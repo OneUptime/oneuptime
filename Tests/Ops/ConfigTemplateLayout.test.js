@@ -104,6 +104,8 @@ const SCRIPT_READERS = [
   // The nightly backup npm start schedules (#12897), and where each backup is copied off the server (#12899).
   "Scripts/Install/BackupSchedule.js",
   "Scripts/Install/BackupOffsite.sh",
+  // DOCTOR_SCHEDULE: how often npm start has the doctor report to OneUptime Health (#12820).
+  "Scripts/Install/DoctorSchedule.js",
 ];
 
 /*

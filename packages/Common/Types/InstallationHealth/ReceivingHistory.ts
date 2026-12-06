@@ -1,9 +1,13 @@
 import { JSONObject } from "../JSON";
 import { translationKey } from "../Translator";
 import {
+  LostQueueJobs,
   TelemetryIngestLossReason,
   TelemetryIngestLossReasonCounts,
+  addLostQueueJobs,
   isTelemetryIngestLossReason,
+  joinLostQueueJobs,
+  readLostQueueJobs,
 } from "../Telemetry/TelemetryIngestLossReason";
 import ReceivingGapsUtil, {
   RECEIVING_GAP_THRESHOLD_MS,
@@ -91,6 +95,11 @@ export interface ReceivingHistoryLoss {
   lostBatches: number | null;
   // How many times each reason was recorded; null when not known.
   reasons: TelemetryIngestLossReasonCounts | null;
+  /*
+   * The queues the queue's Valkey held jobs in when it lost them, with how
+   * many each held (#12773); left out when it names none.
+   */
+  lostQueues?: LostQueueJobs | undefined;
 }
 
 export interface ReceivingHistory {
@@ -125,6 +134,7 @@ export interface ReceivingHistoryLossRecord {
   lastLostAt: Date;
   lostBatches: number | null;
   reasons: TelemetryIngestLossReasonCounts | null;
+  lostQueues?: LostQueueJobs | null | undefined;
 }
 
 /*
@@ -139,6 +149,11 @@ export interface TelemetryLostVerdict {
   stretchCount: number;
   // The latest loss is within TELEMETRY_LOST_FIX_WITHIN_MS: it may still be going on.
   isRecent: boolean;
+  /*
+   * For the queue's Valkey losing what it held: the queues it held jobs in,
+   * with the most each held (#12773). Left out when its stretches name none.
+   */
+  lostQueues?: LostQueueJobs | undefined;
 }
 
 /*
@@ -191,6 +206,15 @@ export const TELEMETRY_LOST_WORDS: Readonly<
     ),
   },
 };
+
+/*
+ * What a loss of the queue's Valkey says when it names the queues that held
+ * jobs then (#12773): those jobs - notifications not yet sent, workflow
+ * runs, retries - were lost with the telemetry. Its fix is the reason's.
+ */
+export const TELEMETRY_LOST_QUEUES_WORDS: string = translationKey(
+  "The queue's Valkey lost what it held between {{from}} and {{to}}, as when it restarts without keeping its data: the jobs waiting then were lost, by queue {{queues}}, and so was any telemetry OneUptime had accepted and not yet stored.",
+);
 
 /*
  * What the not-receiving finding says beside its catalogue words (one time
@@ -339,6 +363,11 @@ export default class ReceivingHistoryUtil {
 
       for (const reason of reasons.length > 0 ? reasons : [null]) {
         const verdict: TelemetryLostVerdict | undefined = byReason.get(reason);
+        // The queues the queue's Valkey took jobs from, on its own verdict (#12773).
+        const lostQueues: LostQueueJobs | null =
+          reason === TelemetryIngestLossReason.QueueLost
+            ? readLostQueueJobs(loss.lostQueues)
+            : null;
 
         if (!verdict) {
           byReason.set(reason, {
@@ -347,11 +376,21 @@ export default class ReceivingHistoryUtil {
             endsAt: loss.endsAt,
             stretchCount: 1,
             isRecent: false,
+            ...(lostQueues ? { lostQueues: lostQueues } : {}),
           });
           continue;
         }
 
         verdict.stretchCount++;
+
+        /*
+         * Stretches of one loss are joined already (joinLosses): these are
+         * separate losses, each of the jobs that waited then.
+         */
+        if (lostQueues) {
+          verdict.lostQueues =
+            addLostQueueJobs(verdict.lostQueues, lostQueues) || undefined;
+        }
 
         if (loss.startsAt.getTime() < verdict.startsAt.getTime()) {
           verdict.startsAt = loss.startsAt;
@@ -486,6 +525,7 @@ export default class ReceivingHistoryUtil {
           durationMs: loss.endsAt.getTime() - loss.startsAt.getTime(),
           lostBatches: loss.lostBatches,
           reasons: loss.reasons ? { ...loss.reasons } : null,
+          ...(loss.lostQueues ? { lostQueues: { ...loss.lostQueues } } : {}),
         };
       }),
     };
@@ -563,6 +603,10 @@ export default class ReceivingHistoryUtil {
         lossEndsAt &&
         lossEndsAt.getTime() >= lossStartsAt.getTime()
       ) {
+        const lostQueues: LostQueueJobs | null = readLostQueueJobs(
+          entry["lostQueues"],
+        );
+
         losses.push({
           startsAt: lossStartsAt,
           endsAt: lossEndsAt,
@@ -570,6 +614,7 @@ export default class ReceivingHistoryUtil {
             ? Math.floor(entry["lostBatches"])
             : null,
           reasons: ReceivingHistoryUtil.readReasonCounts(entry["reasons"]),
+          ...(lostQueues ? { lostQueues: lostQueues } : {}),
         });
       }
     }
@@ -714,6 +759,10 @@ export default class ReceivingHistoryUtil {
         continue;
       }
 
+      const lostQueues: LostQueueJobs | null = readLostQueueJobs(
+        record.lostQueues,
+      );
+
       valid.push({
         startsAt: new Date(startMs),
         endsAt: new Date(endsAtMs),
@@ -723,6 +772,7 @@ export default class ReceivingHistoryUtil {
         reasons: record.reasons
           ? ReceivingHistoryUtil.readReasonCounts(record.reasons)
           : null,
+        ...(lostQueues ? { lostQueues: lostQueues } : {}),
       });
     }
 
@@ -765,6 +815,12 @@ export default class ReceivingHistoryUtil {
         }
 
         previous.reasons = reasons;
+      }
+
+      // The most each queue was seen to hold: overlapping stretches say one loss.
+      if (loss.lostQueues) {
+        previous.lostQueues =
+          joinLostQueueJobs(previous.lostQueues, loss.lostQueues) || undefined;
       }
     }
 

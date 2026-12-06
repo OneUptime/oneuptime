@@ -45,7 +45,7 @@ const CustomDomainsSettings: SettingGroupDefinition = {
       name: "CUSTOM_DOMAIN_CERTIFICATE_EMAILS",
       type: SettingType.Boolean,
       description:
-        "Whether a project's owners are emailed when a custom domain's certificate is about to stop working.",
+        "Whether the Project Owners are emailed when a custom domain's certificate is about to stop working.",
       defaultValue: "true",
       isSecret: false,
       helm: "letsEncrypt.customDomainCertificateEmails",

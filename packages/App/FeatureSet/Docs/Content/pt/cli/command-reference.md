@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Verifica credenciais da CLI, acessibilidade do servidor, alinhamento de versão entre CLI e servidor, autenticação e `/api/admin/health/doctor` ao usar uma chave de administrador.
+Verifica as credenciais da CLI, a acessibilidade do servidor, o alinhamento de versão entre a CLI e o servidor, a autenticação e, com uma chave de API mestra, o que as próprias verificações do servidor encontraram: as descobertas que a Integridade do OneUptime lista no Admin Dashboard, de `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+A verificação `server-health` falha quando o servidor lista uma descoberta a corrigir, como o PostgreSQL não respondendo, e o comando então sai com o código 1. Ela avisa quando uma descoberta só merece uma olhada, ou quando uma das verificações do servidor não pôde rodar, e só passa quando o servidor não encontrou nada errado. Cada descoberta é impressa abaixo da verificação, com a sua correção. Com qualquer outra chave de API, a verificação é pulada.
+
+Com `--json`, a verificação `server-health` tem uma lista `findings`, cada item com o `id` estável do servidor (como `postgres` ou `setup-email`), `level` (`fix` ou `warn`), `title`, `sentence`, `fix` e `link` (a página do Admin Dashboard ou o guia onde ela é corrigida), e uma lista `unchecked` das verificações que não puderam rodar, cada uma com `check`, `title` e `sentence`.
 
 ### `oneuptime logs`
 

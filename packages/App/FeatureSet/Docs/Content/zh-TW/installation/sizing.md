@@ -3,13 +3,13 @@
 為使用 [Helm Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) 在 Kubernetes 上自行託管的 OneUptime 規劃 CPU、記憶體和磁碟。分別為三個資料儲存（**ClickHouse**、**PostgreSQL** 和 **Valkey**）以及應用程式決定規模，從下面的某個級別開始，取得真實數據後再調整。
 
 > [!IMPORTANT]
-> Chart 的預設值不是正式環境的規模。沒有 `scale` 設定檔時，它執行的服務只 **要求少量 CPU 和記憶體**，總共約 2 個 CPU 和 4 GiB，PostgreSQL 和 ClickHouse 沒有記憶體限制，只有 **25 Gi** 的小磁碟區，這樣 Chart 才能安裝到任何叢集上。只要不是試用，就請依照本頁的數字自行設定資源和儲存空間。
+> Chart 的預設值不是正式環境的規模。沒有 `scale` 設定檔時，它執行的服務只 **要求少量 CPU 和記憶體**，總共約 2 個 CPU 和 4 GiB，PostgreSQL 和 ClickHouse 沒有記憶體限制，只有 **25 Gi** 的小磁碟區，這樣 Chart 才能安裝到任何叢集上。只要不是試用，就請依照您的遙測資料，設定 [起步級別](#起步級別) 所列的 `scale` 設定檔和磁碟區。
 
 如果您改用單台伺服器上的 Docker Compose 安裝，決定規模會更簡單：請參閱[需求](/docs/installation/docker-compose#需求)（建議 16 GB 記憶體、8 核心和 400 GB 磁碟）。
 
 :::cards
 - [每個資料儲存的成長因素](#每個資料儲存的成長因素): 三個儲存隨三種不同的東西成長。
-- [起步級別](#起步級別): 小、中、大三種起點。
+- [起步級別](#起步級別): 依您的遙測資料選擇 `scale` 設定檔和磁碟區。
 - [高可用性](#高可用性): 每個資料儲存的複本與容錯移轉。
 - [保留期](#保留期及其對儲存空間的影響): 讓磁碟成倍成長的設定。
 :::
@@ -20,7 +20,7 @@
 1. 弄清楚您傳送多少遙測資料：每天多少 GB 的記錄、指標和追蹤。如果可以，在小型安裝上測量。
 2. 決定保留多少天。保留期會讓 ClickHouse 的磁碟成倍成長（請參閱[保留期](#保留期及其對儲存空間的影響)）。
 3. 用[儲存公式](#儲存公式)算出 ClickHouse 的磁碟，再依各自的章節算出 PostgreSQL 和 Valkey 的磁碟。
-4. 選擇最接近您數據的[起步級別](#起步級別)，在 Helm values 中設定它的 CPU、記憶體和儲存空間。
+4. 在 [起步級別](#起步級別) 中找到您的遙測資料量和保留期，然後在 Helm values 中設定它給出的 `scale` 設定檔和磁碟區。
 5. 為需要的資料儲存開啟[高可用性](#高可用性)，然後觀察實際用量並調整。
 :::
 
@@ -41,7 +41,7 @@ flowchart TB
 | **PostgreSQL** | 設定和狀態（監測器、事件、警示、使用者、團隊、專案、工作流程、狀態頁面、儀表板） | **實體數量和歷史**，而不是遙測資料量。成長緩慢。 |
 | **Valkey** | 快取、工作佇列和工作階段 | **佇列深度和使用中的工作階段**。受記憶體限制，規模不大。不是權威資料來源。 |
 
-OneUptime 執行時從不需要物件儲存（S3、MinIO），也不會把較舊的遙測資料移到物件儲存。只有當您選擇備份到物件儲存時才需要它：CloudNativePG 的 Barman Cloud 外掛，或 ClickHouse 的 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)。Chart 自帶的 CloudNativePG 備份（`postgresOperator.cnpg.backup`）會建立磁碟區快照，不需要物件儲存。CloudNativePG 從不刪除舊快照：請自行清理，否則它們會不斷增加。
+OneUptime 執行時從不需要物件儲存（S3、MinIO）。使用 Helm chart 時，ClickHouse 可以把較舊的遙測資料保存在您自己的 S3、GCS 或 Azure 儲存貯體中，作為其冷層：請參閱 [S3 / GCS / Azure 冷層分級](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。備份到物件儲存同樣需要儲存貯體：CloudNativePG 的 Barman Cloud 外掛，或 ClickHouse 的 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)。Chart 自帶的 CloudNativePG 備份（`postgresOperator.cnpg.backup`）會建立磁碟區快照，不需要物件儲存。CloudNativePG 從不刪除舊快照：請自行清理，否則它們會不斷增加。
 
 ## ClickHouse：最主要的因素
 
@@ -50,10 +50,10 @@ OneUptime 執行時從不需要物件儲存（S3、MinIO），也不會把較舊
 ### 儲存公式
 
 ```text
-ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days × replicas × 1.3 (headroom)
+ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days + 1) × replicas × 1.3 (headroom)
 ```
 
-壓縮率取決於訊號類型：
+每次午夜刪除之前，磁碟上會多出一天的資料（請參閱 [保留期](#保留期及其對儲存空間的影響)）。壓縮率取決於訊號類型；[起步級別](#起步級別) 採用 3，即日誌與指標混合時的壓縮率：
 
 | 訊號 | 典型壓縮率 | 影響因素 |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 儲存空間 **與保留期成正比** 成長：90 天的時間範圍成本約為 30 天的三倍。
 
-Once the server runs, **Admin Dashboard → OneUptime 健康狀態 → 容量** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+伺服器執行後，**Admin Dashboard → OneUptime 健康狀態 → 容量** 會顯示 ClickHouse 的磁碟用了多滿、最近 30 天的情況以及何時會填滿；當用量達到 80%，或預測將在 14 天內填滿時，主要管理員會收到電子郵件，到 90% 時會再收到一次。請參閱 [ClickHouse 磁碟](/docs/self-hosted/clickhouse-disk)。
 
 ### 記憶體與磁碟類型
 
@@ -106,7 +106,7 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 
 它們都執行 Node.js，Node.js 依容器的記憶體上限（`resources.limits.memory`）決定堆積的大小：上限的 75%，最少 256 MB，最多 8096 MB。沒有上限時，堆積最多可成長到 8096 MB。上限的其餘部分留給 Node.js 在堆積之外使用的記憶體。若要自行選擇堆積的大小，請將 `NODE_OPTIONS` 設為 `--max-old-space-size=` 加上以 MB 為單位的大小，寫在服務的 `extraEnv` 中（使用 Docker Compose 時，寫在覆寫檔案裡服務的 `environment` 中）。它優先於由上限得出的大小。
 
-Chart 內建 **KEDA**，因此應用程式、worker、探測器和全域 Runner 可以依佇列積壓自動調整規模。請同時開啟 `keda.enabled` 和每個服務自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 設定檔時，對於該設定檔執行的 worker、遙測寫入器和擷取層，只開啟 `keda.enabled` 就夠了：它們自己的 `keda.enabled` 預設不設定，設為 `false` 可讓其中任何一個不使用 KEDA。在尚未安裝 KEDA 的叢集上，同一次安裝會把 KEDA 一起裝好：請參閱 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服務可以改用以 CPU 或記憶體為依據的自動調整器（`autoscaling`）。
+Chart 內建 **KEDA**，因此應用程式、worker、探測器和全域 Runner 可以依佇列積壓自動調整規模。請同時開啟 `keda.enabled` 和每個服務自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 設定檔時，對於該設定檔執行的 worker、關鍵 worker、遙測寫入器和擷取層，只開啟 `keda.enabled` 就夠了：它們自己的 `keda.enabled` 預設不設定，設為 `false` 可讓其中任何一個不使用 KEDA。在尚未安裝 KEDA 的叢集上，同一次安裝會把 KEDA 一起裝好：請參閱 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服務可以改用以 CPU 或記憶體為依據的自動調整器（`autoscaling`）。
 
 您不需要為應用程式的複本設定黏性工作階段（sticky sessions）。頁面透過一個 WebSocket 開啟即時更新：只需要一次請求，之後連線會一直留在回應它的應用程式 Pod 上。在封鎖 WebSocket 的網路中，瀏覽器會改用 HTTP 長輪詢，長輪詢的所有請求都必須到達同一個應用程式 Pod，而輸入閘道會把它們留在同一個 Pod 上：閘道對第一個請求的回應會設定 `oneuptime_realtime_route` Cookie，指出回應的應用程式 Pod，之後頁面的請求只要該 Pod 仍在執行，就會送往該 Pod。閘道透過它到應用程式的連線池做到這一點：設定 `nginx.upstreamKeepalive.enabled: false` 時，閘道會把每個請求送往任意一個應用程式 Pod，長輪詢只有在應用程式只有一個複本時才能運作。如果由您自己的 Ingress 控制器代替閘道把請求送往應用程式（`nginx.enabled: false`），請在那裡為 `/realtime` 設定以 Cookie 為基礎的親和性。
 
@@ -158,33 +158,39 @@ app:
 
 ## 起步級別
 
-選擇最接近您環境的級別作為起點，然後觀察實際用量（`kubectl top pods`、ClickHouse 和 PostgreSQL 的磁碟成長）並調整。
+找出您每天傳送的遙測資料量和保留時間，然後在 Helm values 中設定該列的 `scale` 設定檔和磁碟區。標示為「設定檔預設」的磁碟區，是設定檔為新安裝提供的大小；其他的請自行設定，即 `clickhouse.persistence.size` 和 `postgresql.primary.persistence.size`。Helm chart 的 [規模估算頁面](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) 有相同的表格，並列出每個設定檔執行的所有內容。
 
-- **小型 / PoC**：1–3 個叢集，≤30 個節點，每天 ≤5 GB 原始遙測資料，保留 30 天。
-- **中型 / 正式叢集群**：約 10 個叢集，約 100 個節點，每天 10–30 GB 原始遙測資料，保留 30–90 天。
-- **大型 / 多叢集群**：50 個以上叢集，500 個以上節點，每天 100 GB 以上原始遙測資料，保留 90 天。
+| 每天的遙測資料（壓縮前） | 保留時間 | `scale` | ClickHouse 磁碟區 | PostgreSQL 磁碟區 | Pod 至少要求 | Docker Compose |
+| --- | --- | --- | --- | --- | --- | --- |
+| 最多 7 GB | 15 天 | `small` | 50Gi，設定檔預設 | 25Gi，設定檔預設 | 1.9 個 CPU、3.9 GiB | `docker-compose.yml` |
+| 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，設定檔預設 | 1.9 個 CPU、3.9 GiB | `docker-compose.yml` |
+| 最多 30 GB | 15 天 | `medium` | 200Gi，設定檔預設 | 100Gi，設定檔預設 | 10.2 個 CPU、20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，設定檔預設 | 10.2 個 CPU、20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，設定檔預設 | 10.2 個 CPU、20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 100 GB | 30 天 | `large` | 2 個分片各 1Ti，設定檔預設 | 500Gi，設定檔預設 | 45.3 個 CPU、147.3 GiB | 無 |
+| 最多 100 GB | 90 天 | `large` | 2 個分片各 2Ti | 500Gi，設定檔預設 | 45.3 個 CPU、147.3 GiB | 無 |
+| 最多 400 GB | 90 天 | `petabyte` | 4 個分片各 4Ti，設定檔預設 | 2Ti，設定檔預設 | 121.0 個 CPU、380.0 GiB | 無 |
 
-| | 小型 / PoC | 中型 / 正式叢集群 | 大型 / 多叢集群 |
-| --- | --- | --- | --- |
-| **ClickHouse** | 4 vCPU / 16 GB / 200 GB NVMe | 8 vCPU / 32 GB / 1–3 TB NVMe | 16+ vCPU / 64–128 GB / 5–15 TB NVMe，**分片** |
-| **PostgreSQL** | 2 vCPU / 4 GB / 50 GB SSD | 4 vCPU / 8 GB / 100 GB SSD | 8 vCPU / 16–32 GB / 250 GB SSD (+ PgBouncer) |
-| **Valkey** | 1 vCPU / 2 GB | 2 vCPU / 4 GB | 4 vCPU / 8–16 GB |
-| **假設的保留期** | 30 天 | 30–90 天 | 90 天 |
+ClickHouse 的磁碟區大小來自 [儲存公式](#儲存公式)，而非實際測量的安裝：請觀察您自己的磁碟並調整，如 [先測量再決定](#先測量再決定) 所述。`large` 和 `petabyte` 列在新安裝上需要 `highAvailability: true`：它會在 Altinity operator 上執行 ClickHouse，使用設定檔的分片數，每個分片兩個副本。表中的磁碟區是每個副本的大小，以 `clickhouseOperator.altinity.persistence.size` 設定，PostgreSQL 的則以 `postgresOperator.cnpg.persistence.size` 設定。
+
+這些要求是 OneUptime 的 Pod 和內建資料庫在 Pod 數量最少時（自動擴縮新增任何 Pod 之前）的要求。使用 `highAvailability` 時，operator 會以更多 Pod 執行資料庫，每個 Pod 有自己的要求：三個 PostgreSQL 執行個體、每個 ClickHouse 分片兩個副本，以及三個 ClickHouse Keeper 節點。Docker Compose 在一台伺服器上執行所有內容，因此最多到 `medium`，並使用該列所列的檔案（請參閱 [Docker Compose](/docs/installation/docker-compose)）。
+
+設定檔只決定新磁碟區的大小。對於已有磁碟區的安裝，請設定較大的大小並執行 `helm upgrade`：在儲存類別允許的情況下，Chart 會就地擴充每個磁碟區。
 
 這些級別用於決定 OneUptime 後端的規模。在每個受監控叢集上安裝的代理程式請參閱 [Kubernetes 代理程式](/docs/telemetry/kubernetes-agent)頁面，那裡也介紹如何減少它傳送的資料量。
 
 ## 高可用性
 
-Chart 內建的資料儲存預設以 **單一執行個體** 執行。要在正式環境實現高可用性：
+Chart 內建的資料儲存預設以 **單一執行個體** 執行，在每個 `scale` 設定檔下都是如此。在新安裝上，`highAvailability: true` 只需一項設定，就能讓 PostgreSQL 和 ClickHouse 具備高可用性：
 
 | 資料儲存 | 實現高可用性 |
 | --- | --- |
-| **PostgreSQL** | 開啟內建的 [CloudNativePG](https://cloudnative-pg.io) operator（`postgresOperator.cnpg.enabled`），使用 **3 個執行個體**（`postgresOperator.cnpg.instances`）：一個主要執行個體和兩個熱待命執行個體，並自動容錯移轉。 |
-| **ClickHouse** | 開啟內建的 [Altinity](https://github.com/Altinity/clickhouse-operator) operator（`clickhouseOperator.altinity.enabled`），使用 **每個分片 2 個或更多複本**（`clickhouseOperator.altinity.cluster.replicasCount`）。它內建的 ClickHouse Keeper 執行 **3 個節點** 以形成仲裁。當單一節點的磁碟或記憶體成為瓶頸時，再新增分片（`shardsCount`）。 |
-| **Valkey** | Chart 不會複寫它。請讓 OneUptime 指向具備自動容錯移轉的外部代管 Redis 或 Valkey（`externalValkey`）。OneUptime 只連線到單一主機和連接埠，因此請使用服務的主要端點，而不是叢集模式的端點。 |
+| **PostgreSQL** | `highAvailability: true` 會在內建的 [CloudNativePG](https://cloudnative-pg.io) operator（`postgresOperator.cnpg.enabled`）上執行它，使用 **3 個執行個體**（`postgresOperator.cnpg.instances`）：一個主要執行個體和兩個熱待命執行個體，並自動容錯移轉。 |
+| **ClickHouse** | `highAvailability: true` 會在內建的 [Altinity](https://github.com/Altinity/clickhouse-operator) operator（`clickhouseOperator.altinity.enabled`）上執行它，使用 **每個分片 2 個或更多副本**（`clickhouseOperator.altinity.cluster.replicasCount`）。它內建的 ClickHouse Keeper 執行 **3 個節點** 以形成仲裁。當單一節點的磁碟或記憶體成為瓶頸時，再新增分片（`shardsCount`）。 |
+| **Valkey** | `highAvailability: true` 會為佇列提供一個專屬的 Valkey，放在磁碟區上，但 Chart 不會複寫 Valkey：快取仍是 **單一 Pod**。若要讓快取能夠容錯移轉，請讓 OneUptime 指向您自己的、搭配 Sentinel 的 Redis 或 Valkey（`externalValkey.sentinel`），或指向代管服務的主要端點（`externalValkey`），而不是叢集模式的端點。 |
 
 > [!WARNING]
-> 為現有安裝開啟任一 operator 都會啟動一個新的空白資料庫：兩者都不會複製被取代的單一執行個體資料庫中的資料。請依照 Chart 指南移轉資料：[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 和 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)。
+> `highAvailability: true` 不會搬移任何資料。在現有安裝上，單一執行個體資料庫會留在原處，安裝說明會輸出把每個資料庫搬到其 operator 上的升級步驟，如 Chart 指南所述：[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 和 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)。自行開啟任一 operator 都會啟動一個新的空白資料庫，因此在資料搬移之前，Chart 會拒絕這麼做。
 
 ## 保留期及其對儲存空間的影響
 
@@ -192,11 +198,13 @@ Chart 內建的資料儲存預設以 **單一執行個體** 執行。要在正�
 
 記錄、指標、追蹤、例外和效能分析資料在保留期結束後的第一個午夜（ClickHouse 伺服器時間）按天刪除，這樣 ClickHouse 不必在資料到期期間每隔幾小時重寫每一天的資料。每種保留期各自到期：保留 90 天的錯誤追蹤不會讓同一天的其餘追蹤繼續留在磁碟上。在午夜之前，磁碟上最多還會多保留一天的資料：請按 **保留天數 + 1** 為記錄、指標、追蹤、例外和效能分析資料決定規模。
 
-由於保留期會讓 ClickHouse 的儲存空間成倍成長，請在決定磁碟規模之前先決定保留期。OneUptime **不會** 封存舊的遙測資料，也不會把它們移到物件儲存。如果出於合規需要保留多年，請延長保留時間範圍並相應地決定 ClickHouse 儲存規模，或匯出到您選擇的外部封存。
+由於保留期會讓 ClickHouse 的儲存空間成倍成長，請在決定磁碟規模之前先決定保留期。若要把較舊的遙測資料保存在較便宜的儲存空間，Helm chart 可以在 ClickHouse 填滿其磁碟區時，把它們移到您自己的 S3、GCS 或 Azure 儲存貯體：請參閱 [S3 / GCS / Azure 冷層分級](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。如果出於合規需要保留多年，請延長保留時間範圍，並相應地決定 ClickHouse 儲存空間或其儲存貯體的規模，或匯出到您選擇的外部封存。
 
 ## 先測量再決定
 
 遙測資料量會因應用程式記錄的詳細程度、命名空間數量、擷取間隔以及是否在某處開啟了 DEBUG 記錄而相差極大。請把上面的級別當作起點：**從您的環境中至少收集四週的資料**，測量每種訊號每天的實際 GB 數，再根據真實資料決定保留期和儲存規模。
+
+Once OneUptime runs, **Admin Dashboard → OneUptime Health → Capacity** measures this for you, under **Capacity plan**. It adds up the telemetry each of the last 30 days took, works out what ClickHouse's disk settles at, and holds both, with the capacity checks, to the starting tiers above. It names the `scale` profile that fits, says what it measured and over which days, and prints the change: on Kubernetes, a `helm upgrade` that sets `scale` and, when ClickHouse's volume has no room for half again as much as its data settles at, the volume's size; on Docker Compose, the `config.env` lines to add before `npm start`.
 
 ## 後續步驟
 

@@ -21,6 +21,7 @@
 | کسی حساب Telegram خود را وصل می‌کند | Telegram | بله، یا Telegram را سرکشی کنید و هیچ چیز را مجاز نکنید |
 | کسی روی دکمه‌ای در پیام Slack یا Microsoft Teams کلیک می‌کند | Slack یا Microsoft | نه: هیچ‌کدام نشانی ثابتی منتشر نمی‌کند |
 | WhatsApp گزارش می‌دهد که پیامی تحویل داده یا خوانده شد | Meta | نه: Meta هیچ نشانی ثابتی منتشر نمی‌کند |
+| The server's mail service reports that an email bounced, was marked as spam or was delivered | Amazon SNS, SendGrid, Mailgun, Postmark or Resend | Only where the mail service publishes the addresses it posts from |
 
 سرور خودمیزبان مستقیماً با این ارائه‌دهندگان ارتباط می‌گیرد و هرگز از راه سرورهای خودِ OneUptime نمی‌گذرد، پس هیچ فهرستی از نشانی‌های OneUptime وجود ندارد که لازم باشد مجازشان کنید.
 

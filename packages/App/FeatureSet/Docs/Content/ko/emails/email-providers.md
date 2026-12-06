@@ -232,28 +232,28 @@ OneUptime은 시작할 때 변수를 읽습니다. 숫자가 아닌 포트나 �
 - 비밀번호 재설정이나 로그인 링크는 가진 사람 누구나 들어오게 하므로, 로그는 메시지 본문을 저장하지 않습니다. 제목에 있는 링크는 `[link]` 로 저장됩니다.
 - 마스터 관리자만 읽을 수 있습니다. 각 메일은 30일 동안 보관됩니다.
 
-## Read bounces and spam complaints
+## 반송과 스팸 신고 읽기
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+메일 서비스가 이메일을 받았다고 해서 이메일이 도착한 것은 아닙니다. 주인이 떠난 뒤 삭제된 메일함은 나중에 이메일을 반송하고, 더 이상 상태 페이지 이메일을 원하지 않는 구독자는 이메일을 스팸으로 표시합니다. 서버의 메일 서비스가 OneUptime을 가리키게 하면 OneUptime이 둘 다 읽습니다:
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- 프로젝트의 **이메일 로그** 에 있는 그 이메일의 행이 **성공** 에서 **전달됨**, 받는 사람의 메일 서버가 답한 내용과 함께 **반송됨**, 또는 **스팸으로 표시됨** 으로 바뀝니다.
+- 반송된 주소는 **설정 > 알림 > 이메일** 의 **메일 서버가 거부한 주소** 에 추가되고, 그 주소로 보낸 이메일이 전달되면 빠집니다.
+- **OneUptime 상태 > 전달** 은 각 반송을 SMTP 응답 코드와 함께 전달되지 않은 이메일로 셉니다.
+- **설정 > 알림 > 이메일** 의 **반송 및 스팸 신고** 카드에는 지난 24시간의 반송률과 신고율이 표시됩니다. OneUptime 상태는 Amazon SES가 계정을 검토하는 비율인 신고율 0.1% 초과나 반송률 5%(반송 5건 이상)에서 경고하고, SES가 계정을 일시 중지해 모든 이메일이 실패할 수 있는 0.5%와 10%에서는 고치라고 알려 줍니다.
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+서버 자체의 메일 서비스만 읽습니다. 프로젝트 자체의 메일 서버나 Microsoft Graph를 통해 보냈거나, 이 설정을 하기 전에 보낸 이메일은 **성공** 으로 남습니다. 메일함이 가득 찬 경우 같은 일시적 반송은 읽지 않습니다. 메일 서비스가 다시 시도하기 때문입니다.
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+설정하려면 카드의 **이벤트 URL** 에서 `https://oneuptime.example.com/api/notification/email/events/sendgrid` 같은 메일 서비스의 주소를 복사한 다음:
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| 메일 서비스 | 메일 서비스에서 할 일 | **이메일 이벤트 편집** 에 저장할 것 |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | SNS 주제를 만들고, 자격 증명이나 구성 세트의 반송, 신고, 전달 알림을 그 주제로 보내세요. 먼저 여기에 주제의 ARN을 저장한 다음, HTTPS로 주소를 주제에 구독하세요. OneUptime이 구독을 확인합니다. | **Amazon SNS 주제 ARN** 에 넣는 주제의 ARN. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: 주소를 Post URL로 넣고 Delivered, Bounced, Spam Reports를 고른 뒤 **Signed Event Webhook Requests** 를 켜세요. | SendGrid가 보여 주는 **Verification Key**. |
+| Mailgun | **Sending > Webhooks**: Delivered Messages, Permanent Failure, Spam Complaints에 주소를 넣으세요. | **HTTP webhook signing key**. |
+| Postmark | 서버의 **Webhooks**: Delivery, Bounce, Spam Complaint에 `https://name:password@oneuptime.example.com/...`처럼 직접 정한 사용자 이름과 비밀번호를 넣은 주소를 넣으세요. | 같은 사용자 이름과 비밀번호. |
+| Resend | **Webhooks**: `email.delivered`, `email.bounced`, `email.complained`에 주소를 넣으세요. | `whsec_`로 시작하는 웹훅의 **Signing Secret**. |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+저장한 값으로 서명되지 않은 이벤트는 거부되며, 아무것도 저장하지 않은 메일 서비스의 이벤트도 모두 거부됩니다. 서버 로그에 1분에 한 번 그 이유가 나옵니다. Mailgun의 서명 키, Resend의 서명 시크릿, Postmark 비밀번호는 암호화되어 저장됩니다. SendGrid의 확인 키는 공개 키이고, 주제의 ARN은 비밀이 아닙니다.
 
 ## 이메일이나 프로브가 멈추면 알림 받기
 
@@ -261,24 +261,24 @@ An event that is not signed with what you saved is refused, and so is every even
 
 - **마스터 관리자 기기로 푸시** 는 마스터 관리자가 OneUptime 앱에 로그인한 모든 기기로 푸시 알림을 보냅니다. 끄기 전까지 켜져 있습니다.
 - **이 번호로 SMS 보내기** 는 서버 자체 SMS 설정으로 SMS를 보냅니다.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- **관리자 알림 이메일**은 이메일 자체에 관한 것을 제외한 모든 것을 받습니다.
+- 이 중 어느 것도 메시지를 받지 않으면(예: 푸시가 아직 어떤 기기에도 닿지 않는 새 서버), 이메일에 관한 것이 아닌 한 각 마스터 관리자 자신의 이메일 주소로 보냅니다.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+메시지는 멈춘 채널로는 절대 보내지 않으므로, 이메일에 관한 메시지는 이메일로 보내지 않으며 서버가 지금 보낼 수 없는 채널로도 보내지 않습니다. 변경은 각각 한 시간에 한 번까지 알리고, 계속 고장 난 상태인 것은 얼마나 오래되었는지와 함께 하루에 한 번 알립니다. 프로젝트 멤버에게는 절대 알리지 않습니다.
 
 App 레플리카에 대한 알림은 레플리카의 이름, 프로브에 작업을 넘기지 않은 지 얼마나 되었는지, 몇 개의 프로브에 넘기지 않았는지를 알려 줍니다. 다시 작업을 나눠 준다는 알림은 30분 동안 어떤 레플리카도 작업을 거절하지 않았을 때만 보내므로, 멈췄다 다시 시작하기를 되풀이하는 레플리카는 한 번만 알립니다. 관리자 대시보드의 OneUptime 상태는 그 레플리카들을 **프로브 작업 분배**에 시작된 시각과 함께, 사용자의 시간대와 시간 형식으로 보여 줍니다.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **관리자 알림 이메일** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+켜져 있는 [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels#채널이-전달을-멈추면)이 호출 전달을 멈출 때도 **관리자 알림 이메일**을 포함해 알리며, 채널이 다시 전달하면 한 번 더 알립니다. 메시지에는 채널과 그 이유(예: HTTP 503)가 나오며, URL은 절대 나오지 않습니다.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+글로벌 Runner가 하트비트를 멈출 때도 OneUptime은 같은 방식으로 알립니다. 메시지에는 오프라인이 된 Runner의 이름이나 오프라인이 된 Runner의 수, 그리고 런북 단계가 다른 글로벌 Runner에서 계속 실행되는지가 나옵니다. 글로벌 Runner는 5분 동안 하트비트가 없으면 오프라인으로 간주되며, OneUptime 자체가 중단된 시간은 세지 않습니다. 다시 하트비트를 보내면 돌아온 것으로 간주하는데, 빨라도 오프라인이 된 지 6분 뒤이므로 멈췄다 다시 시작하기를 되풀이하는 Runner는 한 번만 알립니다. [글로벌 Runner가 하트비트를 멈추면](/docs/runbooks/agents#글로벌-runner가-하트비트를-멈추면)을 참고하세요.
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#연결이-끊긴-프로브-진단).
+다른 글로벌 프로브는 아직 보고하는데 한 글로벌 프로브가 보고를 멈출 때도 OneUptime은 같은 방식으로 알리고, 모두 다시 보고하면 한 번 더 알립니다. 메시지에는 프로브의 이름, 보고하지 않은 지 얼마나 되었는지, 그 프로브의 모니터 중 다른 프로브가 검사하지 않는 모니터가 몇 개인지가 나옵니다. 글로벌 프로브는 3분 동안 보고하지 않으면 멈춘 것으로 간주되며, OneUptime 자체가 중단된 시간은 세지 않습니다. 각 프로브는 멈출 때 한 번, 멈춘 상태가 이어지는 동안 하루에 한 번 알립니다. 어떤 모니터도 쓰지 않으면서 30일 넘게 멈춰 있는 프로브는 아예 알리지 않습니다. Admin Dashboard의 OneUptime 상태에는 각 프로브가 마지막으로 보고한 시각이 사용자의 시간대와 시간 형식으로 나옵니다. [연결이 끊긴 프로브 진단](/docs/probe/custom-probe#연결이-끊긴-프로브-진단)를 참고하세요.
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+서버 자체의 SMS, 전화, 푸시 알림, WhatsApp, Telegram이 나가지 않게 될 때도 알리며, 멈춘 채널로는 알리지 않습니다. SMS나 전화에 관한 메시지에는 Twilio의 오류 코드와 그 의미가 나옵니다.
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+백업이 실패하거나 일주일 동안 백업이 만들어지지 않은 경우에도 Admin Dashboard의 **서버 설정**에 표시되는 대로 알리며, OneUptime 상태가 찾아낸 다른 수정할 항목도 알립니다. 두 번의 확인에서 발견되면 한 번, 계속되는 동안 하루에 한 번, 해결되면 얼마나 지속되었는지와 함께 한 번 알립니다. 용량 이메일이 이미 모든 마스터 관리자에게 알린 내용은 다시 이메일로 보내지 않습니다.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+카드의 선택 항목 아래에는 알리는 모든 것, 마지막으로 알린 시각, 다음 메시지가 갈 곳이 나열됩니다. 푸시가 닿는 기기 수를 알려 주며, 이메일이 멈췄을 때 아무도 알림을 받지 못하게 되면 경고합니다. **테스트 보내기**는 고른 모든 방법으로 테스트를 보내고 각 방법의 결과를 알려 줍니다.
 
 ## 문제 해결
 

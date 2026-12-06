@@ -40,6 +40,9 @@ const {
   matrixPlatforms,
   stepCommand,
 } = require("./Utils/ReleaseWorkflow");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const TEST_RELEASE = ".github/workflows/test-release.yaml";
@@ -106,7 +109,8 @@ function stackImages(composeFiles) {
           return !service.profiles || service.profiles.length === 0;
         })
         .map((service) => {
-          return service.image;
+          // Without the IMAGE_REGISTRY the jobs leave empty.
+          return withoutRegistryPrefix(service.image);
         })
         .filter((image) => {
           return /^(?:ghcr\.io\/)?oneuptime\/[a-z0-9-]+:\$\{APP_TAG\}$/.test(

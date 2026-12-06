@@ -77,6 +77,8 @@ const NOT_LOOKED_UP: Readonly<Record<string, string>> = {
     "a Helm value VisitorAddressesSummary draws as code, in a <code> element of its own (Setting): never looked up",
   "externalTrafficPolicy: Local":
     "an ingress controller's Service setting VisitorAddressesSummary draws as code, in a <code> element of its own (Setting): never looked up",
+  "nginx.proxyProtocol.enabled: true":
+    "a Helm value VisitorAddressesSummary draws as code, in a <code> element of its own (Setting), for a load balancer that sends the PROXY protocol (#12980): never looked up",
 };
 
 /*
@@ -95,6 +97,7 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   // The apps a OneUptime Health finding is about (#12944).
   Slack: "a product name",
   "Microsoft Teams": "a product name",
+  Mattermost: "a product name",
   SMTP: "a protocol",
   "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321":
     "an example Telegram bot token, typed over",
@@ -116,6 +119,9 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   "0 USD": "an amount in a currency's code, typed over",
   "OpenID Connect (OIDC)": "a protocol's name",
   "2FA": "a security abbreviation (two-factor authentication)",
+  // Settings > Email's field for the topics Amazon SES reports to (#12950).
+  "arn:aws:sns:us-east-1:123456789012:ses-events":
+    "an example Amazon SNS topic ARN, typed over",
 };
 
 /*
@@ -251,7 +257,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Feedback",
     "Version",
     "Status",
-    "Datastores",
     "{{count}} people_one",
     "Team",
     "Twilio Account SID",

@@ -115,8 +115,9 @@ DATABASE_BACKUP_USERNAME="${DATABASE_BACKUP_USERNAME:-postgres}"
 
 # The image pg_dump and psql run from: the PostgreSQL docker-compose.base.yml
 # runs (POSTGRES_VERSION in config.env, 15 on an install made before it), as
-# pg_dump stops on a server of a newer major version than its own (#12893).
-POSTGRES_IMAGE="postgres:${POSTGRES_VERSION:-15}"
+# pg_dump stops on a server of a newer major version than its own (#12893),
+# and from IMAGE_REGISTRY when config.env names one, as Compose's (#12978).
+POSTGRES_IMAGE="${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}"
 
 # How many days of dumps to keep: 14 when empty, 0 keeps them all.
 BACKUP_KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"
@@ -223,7 +224,8 @@ echo "Starting backup...."
 # leaves them out, so what it restores belongs to the user OneUptime connects as.
 #
 # POSTGRES_IMAGE is the image of docker-compose.base.yml's PostgreSQL server
-# so pg_dump never fails on a major-version mismatch. The password rides in
+# so pg_dump never fails on a major-version mismatch, and comes from
+# IMAGE_REGISTRY when config.env names one, as Compose's does. The password rides in
 # PGPASSWORD via `-e PGPASSWORD` (never in argv or --dbname) so special
 # characters work without URL-encoding and `ps` never exposes credentials.
 #

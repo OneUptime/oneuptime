@@ -46,6 +46,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   valkeyEvictions: string;
   valkeyRejectedConnections: string;
   valkeyPersistence: string;
+  valkeyRestarted: string;
   clickhouseInsertBackpressure: string;
   clickhouseMutations: string;
   clickhouseActiveParts: string;
@@ -80,6 +81,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   onCallPolicyRunsNotStarted: string;
   emailBouncesAndSpamComplaints: string;
   workspaceApps: string;
+  seenFromTheHostOrTheCluster: string;
+  scheduledDoctorStopped: string;
   checksThatCouldNotRun: string;
 } = {
   postgres: sectionOf("postgresql-does-not-answer"),
@@ -106,6 +109,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   valkeyEvictions: sectionOf("valkey-key-evictions"),
   valkeyRejectedConnections: sectionOf("valkey-rejected-connections"),
   valkeyPersistence: sectionOf("valkey-persistence"),
+  // The Valkey that holds the queues restarted, and whether it kept them (#12773).
+  valkeyRestarted: sectionOf("valkey-restarted"),
   clickhouseInsertBackpressure: sectionOf("clickhouse-insert-backpressure"),
   clickhouseMutations: sectionOf("clickhouse-mutations"),
   clickhouseActiveParts: sectionOf("clickhouse-active-parts"),
@@ -158,6 +163,9 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   emailBouncesAndSpamComplaints: sectionOf("email-bounces-and-spam-complaints"),
   // The Slack and Microsoft Teams apps; each app's own guide is the one each finding links (#12944).
   workspaceApps: sectionOf("slack-and-microsoft-teams"),
+  // What the scheduled doctor saw from the host or the cluster, and when its reports stop (#12820).
+  seenFromTheHostOrTheCluster: sectionOf("seen-from-the-host-or-the-cluster"),
+  scheduledDoctorStopped: sectionOf("no-report-from-the-scheduled-doctor"),
   // The checks OneUptime could not run: clocks, refusals, the key check.
   checksThatCouldNotRun: sectionOf("checks-that-could-not-run"),
 };

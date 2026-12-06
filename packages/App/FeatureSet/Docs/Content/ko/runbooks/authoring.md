@@ -121,7 +121,7 @@ OneUptime Worker가 보내는 아웃바운드 HTTP 호출입니다. Runner가 �
 많은 단계가 자체 CA가 서명한 서비스를 호출한다면, 그 인증서를 [Runbook 변수](/docs/runbooks/variables)에 보관하고 **CA 인증서**에는 `{{global.variables.INTERNAL_CA}}`만 쓰세요. 단계는 실행될 때마다 변수를 읽으므로, CA가 바뀌면 변수를 한 번만 바꾸면 됩니다. 인증서는 시크릿이 아니므로 일반 변수로 충분하며, 시크릿 변수도 동작하고 단계가 기록하는 내용에서는 숨겨집니다. 존재하지 않거나 인증서가 들어 있지 않은 변수는 무엇이든 전송되기 전에 단계를 실패시키고, 오류에는 그 변수의 이름이 나옵니다. **자체 서명된 인증서 허용**이 켜져 있는 동안에는 단계가 변수를 읽지 않습니다.
 
 > [!TIP]
-> 대신 모니터를 포함한 모든 요청에서 자체 CA를 한 번에 신뢰하려면, 자체 호스팅 설치에서 컨테이너에 `NODE_EXTRA_CA_CERTS`를 설정합니다.
+> 대신 모니터를 포함한 모든 요청에서 자체 CA를 한 번에 신뢰하려면, 자체 호스팅 설치는 Docker Compose에서는 `TRUSTED_CA_CERTIFICATES_FILE`을, Kubernetes에서는 `ssl.trustedCaBundle`을 설정합니다. [자체 인증 기관 신뢰하기](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기)를 참고하세요.
 
 API와 Terraform에서 스위치는 단계 설정의 `allowSelfSignedCertificates`(`true` 또는 `false`)이고, CA 인증서는 그 `caCertificate`(텍스트로 된 PEM, 또는 단독으로 쓴 변수 참조 하나)입니다. `caCertificate`가 둘 다 아니거나 개인 키를 포함하면 저장이 거부됩니다.
 

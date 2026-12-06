@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-پراب‌ها از شبکهٔ خود سرور استفاده می‌کنند، پس هر کدام متریک‌هایش را فقط روی `127.0.0.1` و روی پورت خودش ارائه می‌دهد: `GLOBAL_PROBE_1_PROMETHEUS_PORT` را، و برای پراب دوم `GLOBAL_PROBE_2_PROMETHEUS_PORT` را، تنظیم کنید، و تله‌متری پراب‌ها را با `DISABLE_TELEMETRY_FOR_PROBE=false` روشن کنید. یک Prometheus روی همان سرور، `127.0.0.1` را روی آن پورت‌ها اسکرپ می‌کند.
+The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
 
 #### داشبورد Grafana
 
@@ -399,7 +399,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | شمارنده | `1` | `redis.client` | اتصال‌های دوباره به Valkey، بر اساس `redis.client`: `primary`، `bullmq` برای اتصال صف‌ها، `bullmq-fail-fast` برای کارهایی که بیرون از یک کار صف اضافه می‌شوند و وقتی Valkey صف‌ها در دسترس نیست رد می‌شوند، یا `job-data` برای داده‌ای که کارهای در صف از یک Valkey صف جداگانه می‌خوانند |
+| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
 | `oneuptime.redis.connected` | گِیج | `1` | `redis.client` | `1` تا وقتی کلاینت به Valkey وصل است، `0` تا وقتی وصل نیست |
 | `oneuptime.cache.request.count` | شمارنده | `1` | `cache.tier`، `outcome` | جستجوهای کش، بر اساس `cache.tier` و `outcome`: `hit`، `miss` یا `error` |
 | `oneuptime.cache.eviction.count` | شمارنده | `1` | `cache.tier`، `reason` | ورودی‌هایی که یک کش درون‌حافظه‌ای کنار گذاشت یا نپذیرفت، بر اساس `reason` |
@@ -529,7 +529,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `probe.scheduling.running` | گِیج | `1` | `lane` | درخواست‌های پراب‌ها برای کار که اکنون روی این سرور `app` در حال اجرایند |
 | `probe.scheduling.slot_wait` | هیستوگرام | `ms` | `lane` | هر درخواست پراب چقدر منتظر یک اسلات ماند |
 | `probe.scheduling.refused.count` | شمارنده | `1` | `lane`، `reason` | درخواست‌های پراب که پاسخ «مشغول» گرفتند، بر اساس `reason`: `queue-full` یا `waited-too-long` |
-| `probe.scheduling.reconnect.count` | شمارنده | `1` | `lane` | پاسخ‌هایی که از یک پراب خواستند دوباره وصل شود، چون درخواست‌ها منتظر اسلات بودند |
+| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
 | `probe.dispatch.lag` | هیستوگرام | `ms` | — | هر مانیتور چقدر دیرتر از موعدش به پرابش سپرده شد: یک بازهٔ کامل یا بیشتر یعنی یک بررسی جا افتاده است |
 | `probe.monitor_test.wait` | هیستوگرام | `ms` | — | هر اجرای آزمایش مانیتور چقدر منتظر یک پراب ماند |
 

@@ -434,8 +434,12 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
                 className="block rounded-lg border border-gray-200 bg-white p-4 transition-shadow hover:shadow-md"
               >
                 <div className="flex items-start justify-between gap-2">
+                  {/*
+                   * Its title in the reader's language (#12803): "Background
+                   * queues" is "Hintergrund-Warteschlangen" on a German page.
+                   */}
                   <div className="text-sm font-semibold text-gray-900">
-                    {tile.title}
+                    {translator.translateText(tile.title) || tile.title}
                   </div>
                   <Statusbubble
                     text={tile.status.text}

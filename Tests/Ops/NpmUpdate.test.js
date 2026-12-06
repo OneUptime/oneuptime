@@ -13,8 +13,13 @@
  * of the branch the install follows, or the release ONEUPTIME_UPDATE_TO
  * picks) and merges config.env - then pulls the images and runs npm start,
  * as before.
+ *
+ * With no way to GitHub, a fetch says so and names the release bundle to
+ * update from; ONEUPTIME_UPDATE_BUNDLE takes the release from one, files and
+ * images (#12978). NpmUpdateBundle.test.js runs that with git and npm.
  */
 
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -230,6 +235,16 @@ async function runUpdate(directory, options) {
     },
     argv: given.argv || [],
     env: given.env || {},
+    // A release bundle's (#12978): this server's processor, and Docker's load.
+    arch: given.arch || "x64",
+    loadBundleImages: (options) => {
+      backups.loaded = (backups.loaded || []).concat({
+        at: git.calls.length,
+        version: options.bundle.version,
+        registry: options.registry,
+      });
+      return !given.loadFails;
+    },
   });
 
   return { code: code, git: git, out: out, backups: backups };
@@ -1397,6 +1412,50 @@ describe("the release channel APP_TAG names (#12895)", () => {
     );
   });
 
+  test("a fetch of the channel's branch with no way to GitHub says so, and how to update from a bundle, not that the channel has no release yet (#12978)", () => {
+    const git = gitScript(
+      onReleaseForStable("18.2.1", [
+        [
+          "fetch --depth=1 origin",
+          {
+            status: 128,
+            stdout: "",
+            stderr:
+              "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Could not resolve host: github.com\n",
+          },
+        ],
+        [
+          "remote get-url origin",
+          answer("https://github.com/OneUptime/oneuptime.git\n"),
+        ],
+      ]),
+    );
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "18.1.0",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not reach GitHub (github.com), so nothing was updated or restarted: this server has no route to it, or not now. To update a server without internet access, bring the release across in a bundle: on a machine that reaches GitHub and Docker Hub, run bash air-gap.sh save --compose --version <version>, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update. https://oneuptime.com/docs/installation/air-gapped#docker-compose",
+    ]);
+    // git's own words still reach the terminal, once git is done.
+    expect(
+      git.calls.find((call) => {
+        return call.command.startsWith("fetch --depth=1 origin");
+      }),
+    ).toEqual({
+      command:
+        "fetch --depth=1 origin +refs/heads/stable:refs/remotes/origin/stable",
+      inherit: true,
+    });
+  });
+
   test("at a fixed commit, APP_TAG=stable: how to follow the stable channel is said", () => {
     const git = gitScript([["symbolic-ref", failure()]]);
     const out = logger();
@@ -2258,8 +2317,9 @@ describe("npm run update", () => {
   test("pulls, merges and starts, as the user who runs it: no sudo, no developer setup", () => {
     const update = ROOT_PACKAGE.scripts.update;
 
+    // No docker compose pull with a release bundle, whose images Update.js loads (#12978).
     expect(update).toBe(
-      "node ./Scripts/Install/Update.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start && node ./Scripts/Install/OldImages.js --after-update",
+      'node ./Scripts/Install/Update.js && { [ -n "$ONEUPTIME_UPDATE_BUNDLE" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update',
     );
     expect(update).not.toContain("prerun");
     expect(update).not.toContain("configure.sh");
@@ -2834,6 +2894,457 @@ describe("the documented sequence, with git: git pull, then npm run update (#128
     expect(result.calls.slice(-5)).toEqual(
       ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
     );
+  });
+});
+
+describe("a fetch that cannot reach GitHub (#12978)", () => {
+  const OFFLINE =
+    "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Could not resolve host: github.com\n";
+  const offline = { status: 128, stdout: "", stderr: OFFLINE };
+  const ORIGIN = [
+    "remote get-url origin",
+    answer("https://github.com/OneUptime/oneuptime.git\n"),
+  ];
+
+  test("says GitHub could not be reached, and how to update from a bundle, not that files were changed by hand", () => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [["fetch", offline], ORIGIN]),
+    );
+    const out = logger();
+
+    expect(
+      planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit }),
+    ).toEqual({ stopped: true });
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not reach GitHub (github.com), so nothing was updated or restarted: this server has no route to it, or not now. To update a server without internet access, bring the release across in a bundle: on a machine that reaches GitHub and Docker Hub, run bash air-gap.sh save --compose --version <version>, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update. https://oneuptime.com/docs/installation/air-gapped#docker-compose",
+    ]);
+    // git's own words still reach the terminal, once git is done.
+    expect(git.calls[3]).toEqual({ command: "fetch", inherit: true });
+    expect(git.commands()).not.toContain("rev-parse HEAD");
+  });
+
+  test.each([
+    [
+      "ssh: Could not resolve hostname github.com: Temporary failure in name resolution",
+    ],
+    [
+      "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Failed to connect to github.com port 443 after 129996 ms: Couldn't connect to server",
+    ],
+    ["ssh: connect to host github.com port 22: Network is unreachable"],
+    [
+      "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Received HTTP code 403 from proxy after CONNECT",
+    ],
+  ])("reads %j as no way to the network", (stderr) => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [
+        ["fetch", { status: 128, stdout: "", stderr: stderr }],
+        ORIGIN,
+      ]),
+    );
+    const out = logger();
+
+    planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit });
+
+    expect(out.lines[0]).toContain("could not reach GitHub (github.com)");
+  });
+
+  test("names the host of a remote that is not GitHub, such as a mirror", () => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [
+        ["fetch", offline],
+        [
+          "remote get-url origin",
+          answer("git@git.example.com:ops/oneuptime.git\n"),
+        ],
+      ]),
+    );
+    const out = logger();
+
+    planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit });
+
+    expect(out.lines[0]).toContain(
+      "  ✗ git fetch could not reach git.example.com, so nothing was updated or restarted",
+    );
+  });
+
+  test("any other failure keeps git's own words, as before", () => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [
+        [
+          "fetch",
+          {
+            status: 128,
+            stdout: "",
+            stderr: "fatal: couldn't find remote ref refs/heads/release\n",
+          },
+        ],
+      ]),
+    );
+    const out = logger();
+
+    planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit });
+
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not get origin/release, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.",
+    ]);
+  });
+
+  test("ONEUPTIME_UPDATE_TO, with no way to GitHub and no such release here: says so, and how to bring it across", () => {
+    const git = gitScript([
+      ["fetch --tags", offline],
+      ["config --get branch.release.remote", answer("origin\n")],
+      ["symbolic-ref", answer("release\n")],
+      ORIGIN,
+      ["rev-parse --verify --quiet", failure()],
+    ]);
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        updateTo: "18.4.0",
+      }),
+    ).toEqual({ stopped: true });
+    expect(out.lines).toEqual([
+      "  ! git fetch --tags could not reach GitHub (github.com), so only the releases this checkout already has can be picked.",
+      "  ✗ This checkout has no release 18.4.0 (git tag --list lists the ones it has), so nothing was updated or restarted.",
+      "    To update a server without internet access, bring 18.4.0 across in a bundle: on a machine that reaches GitHub and Docker Hub, run bash air-gap.sh save --compose --version 18.4.0, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update. https://oneuptime.com/docs/installation/air-gapped#docker-compose",
+    ]);
+  });
+});
+
+// The sha256 of a file, as sha256sum writes it.
+function sha256(file) {
+  return crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(file))
+    .digest("hex");
+}
+
+/*
+ * A release bundle as `bash air-gap.sh save --compose` writes it, in a
+ * folder of its own: bundle.env (with `settings` over it), images.txt, an
+ * archive for each image, the release's files and SHA256SUMS.
+ */
+function bundleFolder(options) {
+  const given = options || {};
+  const version = given.version || "18.4.0";
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-bundle-"));
+  const images = [`oneuptime/app:${version}`, "postgres:15"];
+
+  fs.mkdirSync(path.join(folder, "images"));
+  fs.mkdirSync(path.join(folder, "files", "oneuptime.git"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(folder, "files", "oneuptime.git", "HEAD"),
+    "ref: refs/heads/release\n",
+  );
+  fs.writeFileSync(
+    path.join(folder, "images.txt"),
+    images
+      .map((image) => {
+        const file = `images/${image.replace(/[/:@]/g, "_")}.tar`;
+
+        fs.writeFileSync(path.join(folder, file), `image ${image}`);
+        return `${file} ${image}\n`;
+      })
+      .join(""),
+  );
+
+  const settings = Object.assign(
+    {
+      VERSION: version,
+      EDITION: "community",
+      PLATFORM: "linux/amd64",
+      TARGET: "compose",
+      APP_TAG: version,
+      FILES: "files/oneuptime.git",
+    },
+    given.settings || {},
+  );
+
+  fs.writeFileSync(
+    path.join(folder, "bundle.env"),
+    Object.keys(settings)
+      .filter((key) => {
+        return settings[key] !== null;
+      })
+      .map((key) => {
+        return `${key}=${settings[key]}\n`;
+      })
+      .join(""),
+  );
+
+  const files = ["bundle.env", "images.txt", "files/oneuptime.git/HEAD"].concat(
+    images.map((image) => {
+      return `images/${image.replace(/[/:@]/g, "_")}.tar`;
+    }),
+  );
+
+  fs.writeFileSync(
+    path.join(folder, "SHA256SUMS"),
+    files
+      .sort()
+      .map((file) => {
+        return `${sha256(path.join(folder, file))}  ${file}\n`;
+      })
+      .join(""),
+  );
+
+  return folder;
+}
+
+describe("ONEUPTIME_UPDATE_BUNDLE: a release from a bundle, with no network (#12978)", () => {
+  const BUNDLE_COMMIT = "d".repeat(40);
+  let bundles = [];
+
+  afterEach(() => {
+    for (const folder of bundles) {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+    bundles = [];
+  });
+
+  const bundleOf = (options) => {
+    const folder = bundleFolder(options);
+
+    bundles.push(folder);
+    return folder;
+  };
+
+  // A checkout on the release branch, and the bundle's tag once it is fetched.
+  const fromBundle = (version, extra) => {
+    return (extra || []).concat([
+      ["symbolic-ref", answer("release\n")],
+      ["rev-parse --verify --quiet", answer(`${BUNDLE_COMMIT}\n`)],
+      [
+        `show ${BUNDLE_COMMIT}:package.json`,
+        answer(JSON.stringify({ version })),
+      ],
+      ["tag --list", tagList],
+    ]);
+  };
+
+  test("is an environment variable, as npm hands Update.js no arguments", () => {
+    expect(
+      parseUpdateFlags([], {
+        ONEUPTIME_UPDATE_BUNDLE: "/srv/oneuptime-air-gap-18.4.0",
+      }).bundle,
+    ).toBe("/srv/oneuptime-air-gap-18.4.0");
+    expect(parseUpdateFlags([], {}).bundle).toBeNull();
+    expect(
+      parseUpdateFlags([], { ONEUPTIME_UPDATE_BUNDLE: "" }).bundle,
+    ).toBeNull();
+  });
+
+  test("checks every file, takes the release's tag from the bundle, loads its images before the checkout moves, and pins APP_TAG to it", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace(
+      "18.3.0",
+      "HOST=oneuptime.example.com\nAPP_TAG=18.3.0\nIMAGE_REGISTRY=registry.example.com\n",
+      async (directory) => {
+        const result = await runUpdate(directory, {
+          running: "18.3.0",
+          rules: fromBundle("18.4.0"),
+          env: {
+            ONEUPTIME_UPDATE_BUNDLE: bundle,
+            ONEUPTIME_SKIP_BACKUP: "true",
+          },
+        });
+        const commands = result.git.commands();
+        const fetch = commands.findIndex((command) => {
+          return / fetch /.test(` ${command} `);
+        });
+        const checkout = commands.indexOf(
+          "-c advice.detachedHead=false checkout --quiet 18.4.0",
+        );
+
+        expect(result.code).toBe(0);
+        expect(result.out.lines.slice(0, 2)).toEqual([
+          "Updating OneUptime:",
+          `  ✓ The bundle in ${bundle} holds OneUptime 18.4.0, and each of its 5 files matches SHA256SUMS.`,
+        ]);
+        // From the bundle's own repository: no fetch from GitHub.
+        expect(commands[fetch]).toBe(
+          `-c safe.directory=${path.join(bundle, "files", "oneuptime.git")} fetch --quiet --no-tags --update-shallow ${path.join(bundle, "files", "oneuptime.git")} +refs/tags/18.4.0:refs/tags/18.4.0`,
+        );
+        expect(
+          commands.filter((command) => {
+            return command === "fetch" || command === "fetch --tags";
+          }),
+        ).toEqual([]);
+        // The images, under IMAGE_REGISTRY too, before the checkout moves.
+        expect(result.backups.loaded).toEqual([
+          {
+            at: expect.any(Number),
+            version: "18.4.0",
+            registry: "registry.example.com",
+          },
+        ]);
+        expect(result.backups.loaded[0].at).toBeGreaterThan(fetch);
+        expect(checkout).toBeGreaterThanOrEqual(result.backups.loaded[0].at);
+        expect(result.out.text()).toContain(
+          "  ✓ Updating OneUptime 18.3.0 to 18.4.0.",
+        );
+        expect(
+          readSettings(
+            fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+          ).get("APP_TAG"),
+        ).toBe("18.4.0");
+      },
+    );
+  });
+
+  test("an image Docker cannot load stops the update with the checkout where it was", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: fromBundle("18.4.0"),
+        env: { ONEUPTIME_UPDATE_BUNDLE: bundle, ONEUPTIME_SKIP_BACKUP: "true" },
+        loadFails: true,
+      });
+
+      expect(result.code).toBe(1);
+      expect(moved(result.git)).toEqual([]);
+    });
+  });
+
+  test("a file that no longer matches SHA256SUMS stops it before anything runs or moves", () => {
+    const bundle = bundleOf();
+
+    fs.appendFileSync(
+      path.join(bundle, "images", "postgres_15.tar"),
+      "changed",
+    );
+
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: fromBundle("18.4.0"),
+        env: { ONEUPTIME_UPDATE_BUNDLE: bundle },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines).toEqual([
+        "Updating OneUptime:",
+        "  ✗ A file of the bundle does not match SHA256SUMS (images/postgres_15.tar), so nothing was updated or restarted. Copy the folder across again.",
+      ]);
+      expect(result.git.calls).toEqual([]);
+      expect(result.backups.loaded).toBeUndefined();
+    });
+  });
+
+  test.each([
+    [
+      "a bundle of the Helm chart's images",
+      { settings: { TARGET: null } },
+      {},
+      (bundle) => {
+        return `  ✗ ${bundle} holds what the Helm chart runs, not Docker Compose, so nothing was updated or restarted. Save the release for Docker Compose: bash air-gap.sh save --compose --version 18.4.0`;
+      },
+    ],
+    [
+      "the Community Edition's images, for an install that runs the Enterprise Edition",
+      {},
+      { config: "APP_TAG=enterprise-release\n" },
+      () => {
+        return "  ✗ The bundle holds the Community Edition of OneUptime 18.4.0, and this install runs the Enterprise Edition (APP_TAG in config.env), so nothing was updated or restarted. Save the release again with --edition enterprise.";
+      },
+    ],
+    [
+      "images for another processor",
+      { settings: { PLATFORM: "linux/arm64" } },
+      {},
+      () => {
+        return "  ✗ The bundle holds images for linux/arm64, and this server is linux/amd64, where none of them would run, so nothing was updated or restarted. Save the release again with --platform linux/amd64.";
+      },
+    ],
+    [
+      "another release than ONEUPTIME_UPDATE_TO names",
+      {},
+      { env: { ONEUPTIME_UPDATE_TO: "18.5.0" } },
+      () => {
+        return "  ✗ ONEUPTIME_UPDATE_TO is 18.5.0, and the bundle holds 18.4.0, so nothing was updated or restarted. The bundle picks the release: leave ONEUPTIME_UPDATE_TO out, or bring 18.5.0 across in a bundle of its own.";
+      },
+    ],
+  ])(
+    "%s stops it before anything moves",
+    (_case, bundleOptions, extra, said) => {
+      const bundle = bundleOf(bundleOptions);
+
+      return inWorkspace("18.3.0", extra.config, async (directory) => {
+        const result = await runUpdate(directory, {
+          running: "18.3.0",
+          rules: fromBundle("18.4.0"),
+          env: Object.assign(
+            { ONEUPTIME_UPDATE_BUNDLE: bundle },
+            extra.env || {},
+          ),
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.lines).toContain(said(bundle));
+        expect(result.git.calls).toEqual([]);
+      });
+    },
+  );
+
+  test("a folder that is not a bundle stops it, saying what is missing", () => {
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        env: { ONEUPTIME_UPDATE_BUNDLE: directory },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines[1]).toBe(
+        `  ✗ ${directory} is not a folder air-gap.sh save wrote (bundle.env, images.txt and SHA256SUMS are missing), so nothing was updated or restarted.`,
+      );
+    });
+  });
+
+  test("a folder that is not a git checkout cannot take the bundle's files", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: [["rev-parse --is-inside-work-tree", failure(128)]],
+        env: { ONEUPTIME_UPDATE_BUNDLE: bundle },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.text()).toContain(
+        "This folder is not a git checkout, so the files of 18.4.0 in the bundle cannot replace its own, and nothing was updated or restarted.",
+      );
+      expect(result.backups.loaded).toBeUndefined();
+    });
+  });
+
+  test("a jump across major versions is stopped as from GitHub, with a bundle for each one in turn", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace("16.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "16.0.0",
+        rules: fromBundle("18.4.0"),
+        env: { ONEUPTIME_UPDATE_BUNDLE: bundle },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.text()).toContain("skipping 17");
+      expect(result.out.lines).toContain(
+        "    Without internet access, bring each one across in a bundle of its own (bash air-gap.sh save --compose --version <version>) and update from each in turn: ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update",
+      );
+      expect(moved(result.git)).toEqual([]);
+      expect(result.backups.loaded).toBeUndefined();
+    });
   });
 });
 

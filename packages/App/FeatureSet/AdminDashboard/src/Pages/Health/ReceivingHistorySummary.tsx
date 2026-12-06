@@ -15,7 +15,10 @@ import ReceivingHistoryUtil, {
 } from "Common/Types/InstallationHealth/ReceivingHistory";
 import { JSONObject } from "Common/Types/JSON";
 import ProbeBehindUtil, { ProbeBehindBy } from "Common/Types/Probe/ProbeBehind";
-import { TelemetryIngestLossReason } from "Common/Types/Telemetry/TelemetryIngestLossReason";
+import {
+  TelemetryIngestLossReason,
+  describeLostQueueJobs,
+} from "Common/Types/Telemetry/TelemetryIngestLossReason";
 import { translationKey } from "Common/Types/Translator";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -70,6 +73,7 @@ export const RECEIVING_HISTORY_COPY: {
   notReceivingCause: string;
   unknownCause: string;
   causes: Record<TelemetryIngestLossReason, string>;
+  lostQueues: string;
 } = {
   title: translationKey("Downtime and lost telemetry"),
   description: translationKey(
@@ -116,6 +120,10 @@ export const RECEIVING_HISTORY_COPY: {
       "Its project's scrub rules could not be read.",
     ),
   },
+  // The queues the queue's Valkey held jobs in when it lost them (#12773).
+  lostQueues: translationKey(
+    "The jobs waiting then were lost too, by queue: {{queues}}.",
+  ),
 };
 
 // The newest this many are listed; the rest open with "N more".
@@ -366,6 +374,13 @@ const ItemRow: FunctionComponent<{ item: ReceivingHistoryItem }> = (props: {
             return RECEIVING_HISTORY_COPY.causes[reason];
           },
         );
+  // The queues the queue's Valkey took jobs from, after the causes (#12773).
+  const lostQueues: string | null =
+    item.kind === "loss" && item.loss.lostQueues
+      ? translator.translateTemplate(RECEIVING_HISTORY_COPY.lostQueues, {
+          queues: describeLostQueueJobs(item.loss.lostQueues),
+        })
+      : null;
 
   return (
     <li
@@ -392,6 +407,7 @@ const ItemRow: FunctionComponent<{ item: ReceivingHistoryItem }> = (props: {
             .map((cause: string): string => {
               return translator.translateTemplate(cause);
             })
+            .concat(lostQueues ? [lostQueues] : [])
             .join(" ")}
         </p>
       </div>

@@ -18,7 +18,10 @@ flowchart TB
     member -->|"Nein"| unreachable["Nicht erreichbar"]
     member -->|"Ja"| usable{"Eine verifizierte Methode<br/>auf einem aktiven Kanal?"}
     usable -->|"Nein"| unreachable
-    usable -->|"Ja"| rules{"Eine Regel für jeden<br/>Schweregrad?"}
+    usable -->|Yes| delivered{"Were their last pages<br/>delivered?"}
+    delivered -->|"Not on any method"| unreachable
+    delivered -->|"Not on one method"| setup
+    delivered -->|Yes| rules{"A rule for every<br/>severity?"}
     rules -->|"Nein"| setup["Einrichtung erforderlich"]
     rules -->|"Ja"| ready["Bereit"]
 ```
@@ -28,10 +31,12 @@ Ein Bearbeiter ist jede Person, die eine Bereitschaftsrichtlinie alarmieren kann
 | Status | Was er bedeutet |
 | --- | --- |
 | **Bereit** | Die Person hat eine verifizierte Methode auf einem Kanal, den das Projekt eingeschaltet hat, und eine Regel für jeden Schweregrad, auf jedem Tab ihrer Bereitschaftsregeln. |
-| **Einrichtung erforderlich** | Die Person ist erreichbar, aber für einige Schweregrade fehlt eine Regel. Die Zeile zählt diese Lücken. |
-| **Nicht erreichbar** | Nichts erreicht die Person: keine verifizierte Methode, jede verifizierte Methode liegt auf einem Kanal, den das Projekt ausgeschaltet hat, oder sie ist kein Mitglied des Projekts. |
+| **Needs setup** | They can be reached, but some severities have no rule, or the last pages sent to one of their methods were not delivered. The row counts the gaps, or says **Not delivered**. |
+| **Unreachable** | Nothing reaches them: no verified method, each verified method is on a channel the project has turned off or its last pages were not delivered, or they are not a member of the project. |
 
 Eine Lücke ist ein Schweregrad ohne Regel, auf dem Tab für Vorfälle, Vorfallepisoden, Warnungen oder Warnungsepisoden. Eine Regel, die einen Schweregrad bewusst abschaltet, ist keine Lücke. Eine Warnung, der auf eine Lücke trifft, erreicht die Person trotzdem über ihre verifizierten Methoden, es sei denn, das Projekt hat diesen Rückfall ausgeschaltet: siehe [Wenn keine Regel passt](/docs/notifications/index#wenn-keine-regel-passt).
+
+Readiness also looks at what became of the last pages sent to each SMS and WhatsApp number. When the last 3 in the past 30 days all failed for a reason that is the number's, such as Twilio error 30003 (the phone is off or out of reach), 30005 (the number is unknown) or 21610 (they replied STOP), that number no longer counts as reaching them. **Coverage** on their row marks it **Not delivered**, and says why, with the error code. Pages are still sent to it, and the next one that is delivered makes it count again. A failure that is not the number's, such as one of your Twilio account's, does not count. Calls, emails and push notifications are not judged this way.
 
 Verlangt das Projekt unter **Telefon für Personen im Bereitschaftsdienst** von allen im Bereitschaftsdienst eine Telefonmethode, wird ein Bearbeiter ohne verifizierte Nummer für SMS, Telefonanrufe oder WhatsApp außerdem mit **Keine Telefonmethode** markiert, unabhängig von seinem Status, und der Einrichtungsstatus nennt ihn. Niemand wird ausgesperrt: Ein Alarm erreicht ihn weiterhin über die Methoden, die er hat.
 
@@ -46,7 +51,7 @@ Wo ein selbst gehosteter Server Alarme schon vor der Verifizierung an eine Numme
 | Spalte | Was sie zeigt |
 | --- | --- |
 | **Bearbeiter** | Die Person, mit ihrer E-Mail-Adresse. |
-| **Status** | **Bereit**, **Nicht erreichbar** oder wie viele Lücken die Person hat. |
+| **Status** | **Ready**, **Unreachable**, how many gaps they have, or **Not delivered**. |
 | **Kanäle** | Ein Segment pro Kanal: gefüllt für eine verifizierte Methode, hohl für eine, die noch nicht verifiziert ist. |
 | **Abdeckung** | Wie viele Schweregrade eine Regel haben, auf jedem Tab, von allen. |
 | **Erreicht über** | Wie die Richtlinien die Person erreichen: jedes Team, das sie über eine Eskalationsregel alarmiert, mit seinem Namen, oder **Direkt**, **Zeitplan** oder **Vertretung**. |
@@ -87,7 +92,7 @@ Ein Weg, den jemand nicht verifiziert hat, wird ausgelassen, und an seiner Stell
 
 ## Die wöchentliche E-Mail zur Einsatzbereitschaft
 
-Einmal pro Woche prüft OneUptime jedes Projekt, das eine Bereitschaftsrichtlinie hat. Ist darin jemand **Nicht erreichbar** oder **Einrichtung erforderlich**, bekommen die Projektinhaber eine E-Mail, die diese Personen in zwei Gruppen auflistet, wer gar nicht alarmiert werden kann und wer mit Lücken erreichbar ist, bis zu 20 Namen je Gruppe, mit einem Link zur Seite Einsatzbereitschaft.
+Once a week, OneUptime checks every project that has an on-call policy. When anyone in it is **Unreachable** or **Needs setup**, the Project Owners get one email that lists them in groups, who cannot be paged at all, who can be reached with gaps, and who can be reached but whose last pages to one method were not delivered, up to 20 names each, with a link to the Readiness page.
 
 Eine Woche, in der alle bereit sind, verschickt nichts, also bedeutet die E-Mail immer, dass etwas zu beheben ist. Kann jemand gar nicht alarmiert werden, beginnt ihr Betreff mit `[Action Required]`.
 
@@ -111,6 +116,8 @@ Die **Zeitachse der Bereitschaftspläne** und die Kalender-Feeds zeigen vergange
 
 :::details Jemand ist nicht erreichbar, hat aber eine verifizierte Telefonnummer
 Die Methoden der Person liegen vielleicht alle auf Kanälen, die das Projekt ausgeschaltet hat: SMS, Anrufe, WhatsApp und Telegram sind in einem neuen Projekt aus. Siehe [Einen Kanal für Ihr Projekt einschalten](/docs/notifications/notification-methods#einen-kanal-für-ihr-projekt-einschalten).
+
+Or the last pages sent to the number were not delivered: **Coverage** on their row then says so, with the error code. The number may have changed hands, the phone may be off, or they may have replied STOP. Ask them to check it under **User Settings → Notification Methods**, or to add another method. The next page delivered to it makes it count again.
 :::
 
 :::details Jemand fehlt in der Liste

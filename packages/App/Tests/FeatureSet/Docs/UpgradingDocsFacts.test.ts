@@ -1396,7 +1396,9 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
       "services",
     );
 
-    expect(compose).toContain("image: valkey/valkey:9.1-alpine");
+    expect(compose).toContain(
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine",
+    );
     expect(services["redis"]).toBeUndefined();
     expect(objectAt(services, "valkey")["volumes"]).toEqual(["valkey:/data"]);
     expect(

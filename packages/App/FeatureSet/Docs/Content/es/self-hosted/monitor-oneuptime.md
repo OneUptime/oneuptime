@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-Las sondas comparten la red del propio servidor, así que cada una sirve sus métricas solo en `127.0.0.1`, en un puerto propio: define `GLOBAL_PROBE_1_PROMETHEUS_PORT`, y `GLOBAL_PROBE_2_PROMETHEUS_PORT` para una segunda sonda, y activa su telemetría con `DISABLE_TELEMETRY_FOR_PROBE=false`. Un Prometheus en el mismo servidor recoge por scrape `127.0.0.1` en esos puertos.
+The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
 
 #### El panel de Grafana
 
@@ -399,7 +399,7 @@ Los PostgreSQL, ClickHouse y Valkey propios de OneUptime. `db.system.name` nombr
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Contador | `1` | `redis.client` | Reconexiones a Valkey, por `redis.client`: `primary`, `bullmq` para la de las colas, `bullmq-fail-fast` para los trabajos añadidos fuera de un trabajo de cola, que se rechazan mientras el Valkey de las colas no está disponible, o `job-data` para los datos que los trabajos encolados leen de un Valkey de colas aparte |
+| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
 | `oneuptime.redis.connected` | Indicador | `1` | `redis.client` | `1` mientras el cliente está conectado a Valkey, `0` mientras no lo está |
 | `oneuptime.cache.request.count` | Contador | `1` | `cache.tier`, `outcome` | Búsquedas en caché, por `cache.tier` y `outcome`: `hit`, `miss` o `error` |
 | `oneuptime.cache.eviction.count` | Contador | `1` | `cache.tier`, `reason` | Entradas que una caché en memoria descartó o rechazó, por `reason` |
@@ -529,7 +529,7 @@ Las sondas registran estas métricas, salvo `probe.scheduling.*`, `probe.dispatc
 | `probe.scheduling.running` | Indicador | `1` | `lane` | Solicitudes de trabajo de las sondas en ejecución ahora en este servidor `app` |
 | `probe.scheduling.slot_wait` | Histograma | `ms` | `lane` | Cuánto esperó cada solicitud de una sonda a tener un hueco |
 | `probe.scheduling.refused.count` | Contador | `1` | `lane`, `reason` | Solicitudes de sondas respondidas como ocupado, por `reason`: `queue-full` o `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Contador | `1` | `lane` | Respuestas que pidieron a una sonda que volviera a conectarse porque había solicitudes esperando un hueco |
+| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
 | `probe.dispatch.lag` | Histograma | `ms` | — | Con cuánto retraso se entregó cada monitor a su sonda respecto a cuándo tocaba: un intervalo entero o más es una comprobación omitida |
 | `probe.monitor_test.wait` | Histograma | `ms` | — | Cuánto esperó a una sonda cada ejecución de «Probar monitor» |
 

@@ -284,6 +284,10 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
     route("packages/App/API/AdminHealth.ts", "POST", '"/doctor"', [
       "/api/admin/health/doctor",
     ]),
+    // The support bundle the doctor's and diagnose.sh's --bundle put in their archive (#12797).
+    route("packages/App/API/AdminHealth.ts", "POST", '"/support-bundle"', [
+      "/api/admin/health/support-bundle",
+    ]),
     // What the proxy in front lets through, for `npm run doctor` and diagnose.sh (#12976).
     route("packages/App/API/AdminHealth.ts", "POST", '"/address-check"', [
       "/api/admin/health/address-check",
@@ -291,6 +295,10 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
     // `npm run backup` says it ran (#7026).
     route("packages/App/API/AdminHealth.ts", "POST", '"/backup-run"', [
       "/api/admin/health/backup-run",
+    ]),
+    // The scheduled doctor says what it saw on the host or in the cluster (#12820).
+    route("packages/App/API/AdminHealth.ts", "POST", '"/host-checks"', [
+      "/api/admin/health/host-checks",
     ]),
     // The ingress asks for the TLS certificates nginx serves (#12140).
     route(

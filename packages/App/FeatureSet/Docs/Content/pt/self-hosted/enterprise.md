@@ -54,8 +54,8 @@ Esta página explica o que cada edição inclui, como executar a Enterprise Edit
 | [Canais de notificação personalizados](/docs/self-hosted/custom-notification-channels): acionar as pessoas pelo seu próprio serviço, como o app da sua empresa | Não | Sim | Não se aplica |
 | [Duração da sessão](/docs/self-hosted/session-length): por quanto tempo as pessoas permanecem conectadas, e por quanto tempo sem usar o OneUptime | Não | Sim | Não se aplica |
 | Visão de capacidade do ClickHouse, alertas de capacidade e limpeza automática de disco | Sim | Sim | Não se aplica |
-| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | Sim | Sim | Não se aplica |
-| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | Sim | Sim | Não se aplica |
+| Integridade do OneUptime: o que requer atenção, capacidade com alertas por e-mail, notificações de interrupção e o log de integridade | Sim | Sim | Não se aplica |
+| Status das migrações, pacote de suporte, logs de diagnóstico, sondas globais, esperas por bloqueio do PostgreSQL, por que as tarefas em segundo plano falharam, o que precisou de atenção e quando, e o que mudou no servidor, no Admin Dashboard | Sim | Sim | Não se aplica |
 | Gestão da licença Enterprise, de assentos e de instâncias | Não | Sim | Não se aplica |
 
 O login único inclui «Require SSO to sign in» para projetos, páginas de status privadas e a instância inteira, nas duas edições.

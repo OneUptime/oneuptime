@@ -2661,6 +2661,79 @@ describe("why a datastore does not answer (#12767)", () => {
 
     expect(DEFAULT_INSTALLATION_HEALTH_READERS.postgresPool!()).toBeNull();
   });
+
+  /*
+   * Valkey's counters count from its start (#12769): the default reader
+   * keeps a reading of them in Valkey, and says what they grew by since
+   * the last, with Valkey's uptime and run, so the findings speak of what
+   * it evicted and refused lately.
+   */
+  test("the default readers: Valkey's evictions and refused connections, with what they grew by since its last reading", async () => {
+    const stored: Map<string, string> = new Map<string, string>();
+    let info: string = "";
+    const valkey: Record<string, unknown> = {
+      status: "ready",
+      info: async (): Promise<string> => {
+        return info;
+      },
+      call: async (): Promise<Array<string>> => {
+        return ["maxclients", "10000"];
+      },
+      get: async (key: string): Promise<string | null> => {
+        return stored.get(key) ?? null;
+      },
+      set: async (key: string, value: string): Promise<string> => {
+        stored.set(key, value);
+        return "OK";
+      },
+      expire: async (): Promise<number> => {
+        return 1;
+      },
+    };
+    const infoAt: (uptime: number, evicted: number) => string = (
+      uptime: number,
+      evicted: number,
+    ): string => {
+      return [
+        "run_id:run-1",
+        `uptime_in_seconds:${uptime}`,
+        "maxmemory_policy:noeviction",
+        `evicted_keys:${evicted}`,
+        "rejected_connections:4",
+      ].join("\r\n");
+    };
+
+    jest
+      .spyOn(Redis, "getClient")
+      .mockReturnValue(valkey as unknown as ReturnType<typeof Redis.getClient>);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+
+    info = infoAt(86400, 8000);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.valkeyHealth!(),
+    ).toMatchObject({
+      evictedKeys: 8000,
+      rejectedConnections: 4,
+      uptimeInSeconds: 86400,
+      runId: "run-1",
+      // The first reading: nothing to measure from.
+      counterWindow: null,
+    });
+
+    info = infoAt(86400 + 300, 8120);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.valkeyHealth!(),
+    ).toMatchObject({
+      evictedKeys: 8120,
+      counterWindow: {
+        seconds: 300,
+        evictedKeys: 120,
+        rejectedConnections: 0,
+      },
+    });
+  });
 });
 
 // The router's layers for /doctor, in the order they were registered.
@@ -2705,6 +2778,43 @@ describe("who may ask", () => {
     expect(layer?.route?.stack[0]?.handle).toBe(
       ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
     );
+  });
+
+  /*
+   * The support bundle (#12797): the Admin Dashboard's download, and the
+   * same bundle for `npm run doctor -- --bundle` and `diagnose.sh --bundle`,
+   * with the cluster key, as the doctor's POST takes it.
+   */
+  test("the support bundle answers the Admin Dashboard's GET and the command-line bundles' POST, each behind its one check", () => {
+    const layers: Array<RouteLayer> = (
+      AdminHealthRouter as unknown as { stack: Array<RouteLayer> }
+    ).stack.filter((layer: RouteLayer): boolean => {
+      return layer.route?.path === "/support-bundle";
+    });
+
+    expect(
+      layers.map((layer: RouteLayer): Record<string, boolean> => {
+        return layer.route?.methods || {};
+      }),
+    ).toEqual([{ get: true }, { post: true }]);
+    expect(
+      layers.map((layer: RouteLayer): Array<unknown> => {
+        return (layer.route?.stack || []).map(
+          (handler: { handle: unknown }): unknown => {
+            return handler.handle;
+          },
+        );
+      }),
+    ).toEqual([
+      [
+        MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+        expect.any(Function),
+      ],
+      [
+        ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+        expect.any(Function),
+      ],
+    ]);
   });
 });
 
@@ -3425,6 +3535,71 @@ describe("over HTTP", () => {
       ]);
       expect(findUsers).not.toHaveBeenCalled();
     });
+  });
+
+  // `npm run doctor -- --bundle` and `diagnose.sh --bundle` (#12797).
+  test("POST /support-bundle, with the cluster key: the same bundle, with the doctor's findings", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
+      waiting: 0,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      delayed: 0,
+      repeatable: 0,
+      total: 0,
+    });
+    jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
+
+    const response: globalThis.Response = await fetch(
+      `${baseUrl}/api/admin/health/support-bundle`,
+      {
+        method: "POST",
+        headers: ClusterKeyAuthorization.getClusterKeyHeaders(),
+      },
+    );
+    const body: JSONObject = (await response.json()) as JSONObject;
+
+    expect(response.status).toBe(200);
+    expect(
+      InstallationHealthUtil.parseAnswer(body["doctor"])!.findings.map(
+        (finding: { id: string }): string => {
+          return finding.id;
+        },
+      ),
+    ).toEqual(EVERY_DATASTORE_DOWN);
+    expect(body).toHaveProperty("configWarnings");
+    expect(body).toHaveProperty("postgresSessionDiagnostics");
+  });
+
+  test("POST /support-bundle without the key, or with a wrong one, is refused, a master admin's session and the master API key too", async () => {
+    signInAs(session(true));
+
+    const refusals: Array<{ status: number; message: unknown }> = [];
+
+    for (const headers of [
+      {},
+      { apikey: MASTER_API_KEY },
+      { clusterkey: "not-the-key" },
+      { clusterkey: "please-change-this-to-random-value" },
+    ] as Array<Record<string, string>>) {
+      const response: globalThis.Response = await fetch(
+        `${baseUrl}/api/admin/health/support-bundle`,
+        { method: "POST", headers },
+      );
+
+      refusals.push({
+        status: response.status,
+        message: ((await response.json()) as JSONObject)["message"],
+      });
+    }
+
+    expect(refusals).toEqual([
+      { status: 400, message: CLUSTER_KEY_NOT_FOUND_MESSAGE },
+      { status: 400, message: CLUSTER_KEY_NOT_FOUND_MESSAGE },
+      { status: 400, message: INVALID_CLUSTER_KEY_MESSAGE },
+      { status: 400, message: SHIPPED_CLUSTER_KEY_MESSAGE },
+    ]);
   });
 });
 

@@ -82,6 +82,7 @@ const {
   ADDRESS_CHECK_PATH,
 } = require("../../Scripts/Install/DoctorAddressCheck");
 const { installModulesRequiredBy } = require("./Utils/InstallModules");
+const { loadCommonModule } = require("./Utils/AgentLogSeverityConfigs");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -646,6 +647,8 @@ const runDoctor = async (options) => {
       host: given.host,
       backupSchedule: given.backupSchedule,
       offsiteCheck: given.offsiteCheck,
+      doctorSchedule: given.doctorSchedule,
+      sendHostChecks: given.sendHostChecks,
     });
 
     // config.env's mode as the doctor left it (#12881), read before `files` reads it.
@@ -1401,6 +1404,45 @@ describe("the scale overlay's tiers", () => {
         return call.startsWith("docker ps ");
       }),
     ).toEqual([]);
+  });
+
+  /*
+   * The config.env lines OneUptime Health > Capacity > Plan prints to move
+   * a stock install to the medium profile (#12915,
+   * packages/Common/Types/Capacity/CapacityPlanChange.ts): once npm start
+   * runs the tiers they hand work to, the doctor has nothing to say.
+   */
+  test("the lines OneUptime Health > Capacity > Plan prints for medium look right once npm start runs their tiers (#12915)", async () => {
+    const { getComposeLines, STOCK_COMPOSE_INSTALL } = loadCommonModule(
+      "Types/Capacity/CapacityPlanChange.ts",
+    );
+    const lines = getComposeLines({
+      compose: STOCK_COMPOSE_INSTALL,
+      profile: "medium",
+    });
+    const services = SERVICES.concat([
+      "worker",
+      "critical-worker",
+      "telemetry-writer",
+      "pgbouncer",
+    ]);
+    const result = await runDoctor({
+      config: healthyConfig(lines),
+      docker: {
+        services: services,
+        containers: services.map((service) => {
+          return running(service);
+        }),
+      },
+    });
+
+    expect(lines).toContain(
+      "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+    );
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      ["Checking this OneUptime:", "", "Everything looks right."].join("\n"),
+    );
   });
 });
 
@@ -6083,6 +6125,297 @@ describe("the copy of each backup off the server", () => {
 
     expect(result.output).not.toContain("off this server");
     expect(result.output).not.toContain("BACKUP_OFFSITE_DESTINATION");
+  });
+});
+
+/*
+ * #12820: npm start schedules `npm run doctor -- --report` (DoctorSchedule.js,
+ * tested in DoctorSchedule.test.js), and --report tells OneUptime Health what
+ * the run found (HostChecksReport.js, tested in HostChecksReport.test.js).
+ * Here: what the doctor hands them, and does with their answers.
+ */
+describe("the scheduled doctor", () => {
+  const HOST_CHECKS_URL = "http://localhost/api/admin/health/host-checks";
+
+  const scheduleThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      doctorSchedule: (given) => {
+        calls.push(given);
+        return answer || { lines: [], findings: [], mode: "scheduled" };
+      },
+    };
+  };
+
+  const tellThat = (told) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      sendHostChecks: (given) => {
+        calls.push(given);
+        return Promise.resolve(
+          told || { told: true, message: null, fix: null },
+        );
+      },
+    };
+  };
+
+  // The server's answer while it has the last report of this server's doctor.
+  const awaitingAnswer = () => {
+    const answer = serverAnswer([], {
+      hostChecks: [
+        {
+          source: "host",
+          receivedAt: NOW.toISOString(),
+          everyMinutes: 15,
+          isOverdue: false,
+          skipped: [],
+        },
+      ],
+    });
+
+    return { status: 200, json: answer, body: JSON.stringify(answer) };
+  };
+
+  test("after npm start it is put in place, and what changed is said before the summary", async () => {
+    const schedule = scheduleThat({
+      lines: [
+        "  ✓ Checks: npm run doctor -- --report now runs every 15 minutes.",
+      ],
+      findings: [
+        finding("ok", "npm run doctor -- --report runs every 15 minutes."),
+      ],
+      mode: "scheduled",
+    });
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      doctorSchedule: schedule.doctorSchedule,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      "  ✓ Checks: npm run doctor -- --report now runs every 15 minutes.\n✓ Everything looks right.",
+    );
+    expect(schedule.calls).toHaveLength(1);
+    expect(schedule.calls[0].apply).toBe(true);
+    expect(schedule.calls[0].settings.get("HOST")).toBe(
+      "oneuptime.example.com",
+    );
+    // The folder npm start ran in, where config.env is.
+    expect(path.basename(schedule.calls[0].folder)).toMatch(/^doctor-/);
+  });
+
+  test("npm run doctor only checks it, and --fix puts it in place", async () => {
+    const checked = scheduleThat();
+
+    await runDoctor({ doctorSchedule: checked.doctorSchedule });
+
+    expect(checked.calls[0].apply).toBe(false);
+
+    const fixed = scheduleThat();
+
+    await runDoctor({ argv: ["--fix"], doctorSchedule: fixed.doctorSchedule });
+
+    expect(fixed.calls[0].apply).toBe(true);
+  });
+
+  test("a folder without docker-compose.yml, as these tests' are, is left alone by the real schedule", async () => {
+    const result = await runDoctor({ argv: ["--after-start"] });
+
+    expect(result.output).toBe("✓ Everything looks right.");
+    expect(
+      result.network.requests.filter((entry) => {
+        return entry.url === HOST_CHECKS_URL;
+      }),
+    ).toEqual([]);
+  });
+
+  test("--report tells OneUptime Health the doctor's own findings, without their details, and says it did", async () => {
+    const tell = tellThat();
+    const result = await runDoctor({
+      argv: ["--report"],
+      certificate: { error: "ECONNREFUSED" },
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(tell.calls).toHaveLength(1);
+    expect(tell.calls[0].settings.get("ONEUPTIME_SECRET")).toBe(SECRET);
+
+    const body = tell.calls[0].body;
+
+    // A run by hand: no schedule.
+    expect(body.everyMinutes).toBe(null);
+    expect(body.report.tool).toBe("npm-run-doctor");
+    expect(
+      body.report.findings.map((entry) => {
+        return entry.id;
+      }),
+    ).toContain("https-not-answering");
+
+    for (const entry of body.report.findings) {
+      expect(entry.source).toBe("host");
+      expect(["fix", "warn"]).toContain(entry.level);
+      expect(entry.details).toEqual([]);
+    }
+
+    expect(body.report.target.folder).toBe(null);
+    expect(result.output).toContain(
+      "OneUptime Health was told what this run found, and lists it under Seen from the host.",
+    );
+  });
+
+  test("with the doctor's own request: a POST to the ingress on this server, with the cluster key", async () => {
+    const result = await runDoctor({ argv: ["--report"] });
+
+    expect(
+      result.network.requests.filter((entry) => {
+        return entry.url === HOST_CHECKS_URL;
+      }),
+    ).toEqual([
+      {
+        url: HOST_CHECKS_URL,
+        method: "POST",
+        headers: { Host: "localhost", clusterkey: encodeURIComponent(SECRET) },
+      },
+    ]);
+    // The fake ingress takes nothing there: said, worth a look.
+    expect(result.output).toContain(
+      "OneUptime did not answer at http://localhost (ECONNREFUSED), so OneUptime Health was not told what this run found.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("a scheduled run says how often it runs, tries no backup destination, and is quiet when all is well", async () => {
+    const tell = tellThat();
+    const offsite = [];
+    const result = await runDoctor({
+      argv: ["--report", "--every", "15m", "--quiet"],
+      config: healthyConfig([
+        "BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime",
+      ]),
+      offsiteCheck: (given) => {
+        offsite.push(given);
+        return { findings: [] };
+      },
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(tell.calls[0].body.everyMinutes).toBe(15);
+    expect(offsite).toEqual([]);
+    expect(result.output).toBe("");
+    expect(result.code).toBe(0);
+  });
+
+  test("a report OneUptime did not take is worth a look, with why", async () => {
+    const tell = tellThat({
+      told: false,
+      message:
+        "This OneUptime does not take the doctor's reports yet, so OneUptime Health does not show what this server sees.",
+      fix: "Update it with npm run update: the next run tells it.",
+    });
+    const result = await runDoctor({
+      argv: ["--report", "--every", "15m", "--quiet"],
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(result.output).toContain(
+      "This OneUptime does not take the doctor's reports yet",
+    );
+    expect(result.output).toContain(
+      "Update it with npm run update: the next run tells it.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("a finding that says one of the server's own in its place is not sent: the server says it itself", async () => {
+    const tell = tellThat();
+    const result = await runDoctor({
+      argv: ["--report"],
+      config: healthyConfig([
+        "DATABASE_PASSWORD=please-change-this-to-random-value",
+      ]),
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(result.output).toContain(
+      "DATABASE_PASSWORD in config.env is still the placeholder",
+    );
+    expect(JSON.stringify(tell.calls[0].body)).not.toContain(
+      "DATABASE_PASSWORD",
+    );
+  });
+
+  test.each([
+    [
+      ["--every", "15m"],
+      "--every says how often a schedule runs --report, so it goes with --report.",
+    ],
+    [
+      ["--report", "--every", "7m"],
+      "--every 7m is not how often the doctor may run.",
+    ],
+    [["--report", "--every"], "--every needs how often the doctor runs."],
+  ])("%j is refused before any check", async (argv, message) => {
+    const tell = tellThat();
+    const result = await runDoctor({
+      argv: argv,
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(result.code).toBe(2);
+    expect(result.output).toContain(message);
+    expect(result.docker.calls).toEqual([]);
+    expect(tell.calls).toEqual([]);
+  });
+
+  test("DOCTOR_SCHEDULE=off: npm start says so while the server still awaits this server's reports", async () => {
+    const tell = tellThat();
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      network: { doctor: awaitingAnswer() },
+      doctorSchedule: scheduleThat({ lines: [], findings: [], mode: "off" })
+        .doctorSchedule,
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(
+      tell.calls.map((entry) => {
+        return entry.body;
+      }),
+    ).toEqual([{ stopped: true, tool: "npm-run-doctor" }]);
+    expect(result.output).toBe(
+      "  ✓ Checks: OneUptime Health no longer awaits the reports of npm run doctor -- --report: DOCTOR_SCHEDULE=off in config.env.\n✓ Everything looks right.",
+    );
+  });
+
+  test("...and says nothing when the server awaits none, when the schedule is on, or in a run that only checks", async () => {
+    for (const run of [
+      { argv: ["--after-start"], mode: "off", network: {} },
+      {
+        argv: ["--after-start"],
+        mode: "scheduled",
+        network: { doctor: awaitingAnswer() },
+      },
+      { argv: [], mode: "off", network: { doctor: awaitingAnswer() } },
+    ]) {
+      const tell = tellThat();
+
+      await runDoctor({
+        argv: run.argv,
+        network: run.network,
+        doctorSchedule: scheduleThat({
+          lines: [],
+          findings: [],
+          mode: run.mode,
+        }).doctorSchedule,
+        sendHostChecks: tell.sendHostChecks,
+      });
+
+      expect(tell.calls).toEqual([]);
+    }
   });
 });
 
