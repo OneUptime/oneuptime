@@ -123,6 +123,16 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.Signal}
         />
+        {/* Every global probe and global Runner on one page (#12966). */}
+        <SideMenuItem
+          link={{
+            title: "Fleet",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_FLEET] as Route,
+            ),
+          }}
+          icon={IconProp.ServerStack}
+        />
       </SideMenuSection>
 
       <SideMenuSection title="Datastores">

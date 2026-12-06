@@ -878,6 +878,31 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 :::
 
+### A global probe stopped reporting
+
+A global probe has not reported since the time the finding names, while another global probe still reports. Its monitors are checked by their other probes only, and a monitor no other probe checks is not checked at all: the finding says how many of each. The usual causes: its container or pod stopped or keeps restarting, it cannot reach OneUptime's address, or the server no longer knows its key. If you no longer run it, move its monitors to another global probe with **Move Monitors** under **Settings > Global Probes**, then delete it there.
+
+:::tabs
+@tab Docker Compose
+See whether it runs, and read why it stopped:
+
+```bash
+npm run ps
+npm run logs --services=probe-1
+```
+
+Then run `npm start` to start it again. For the second probe, use `probe-2`.
+@tab Kubernetes
+See whether it runs, and read why it stopped:
+
+```bash
+kubectl get pods | grep probe
+kubectl logs deploy/my-oneuptime-probe-one --tail=200
+```
+
+Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`. Each probe of the Helm values' `probes` runs as `my-oneuptime-probe-<key>`.
+:::
+
 ## نشانی و گواهی‌ها
 
 ### نشانی مشترک بازدیدکنندگان

@@ -40,6 +40,8 @@ sequenceDiagram
 
 **모니터 → 설정 → 프로브** 를 열고 **프로브 만들기** 를 클릭합니다. **이름** 과 **설명** 을 입력하세요. 둘 다 필수입니다. **추가 필드** 에는 **프로브 로고** , 새 모니터마다 이 프로브가 선택된 상태로 시작하게 하는 **새 모니터에 추가** , 그리고 **레이블** 이 있습니다.
 
+On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+
 ### ID와 키 복사
 
 프로브는 연결하려면 ID와 키가 필요합니다. 복사하려면 **사용자 지정 프로브** 표에서 프로브의 메뉴를 열고 **ID 및 키 표시** 를 선택합니다. 표를 볼 수 있는 사람은 누구나 프로브의 ID를 복사할 수 있지만, 키는 프로젝트 소유자와 프로젝트 관리자에게만 표시됩니다. 이들에게는 **ID 및 키 표시** 가 보이고, 다른 사람에게는 **ID 표시** 가 보입니다.

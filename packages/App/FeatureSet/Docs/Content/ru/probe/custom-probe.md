@@ -40,6 +40,8 @@ sequenceDiagram
 
 Откройте **Мониторы → Настройки → Зонды** и нажмите **Создать: Зонд**. Задайте ему **Имя** и **Описание**: оба поля обязательны. В **Дополнительные поля** находятся **Логотип зонда**, **Добавлять к новым мониторам**, благодаря чему каждый новый монитор создаётся с уже выбранным этим зондом, и **Метки**.
 
+On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+
 ### Скопируйте его ID и ключ
 
 Зонду для подключения нужны его ID и ключ. Чтобы скопировать их, откройте меню зонда в таблице **Пользовательские зонды** и выберите **Показать ID и ключ**. Любой, кто видит таблицу, может скопировать ID зонда; его ключ показывается только Владельцам проекта и Администраторам проекта, которые видят **Показать ID и ключ** там, где остальные видят **Показать ID**.

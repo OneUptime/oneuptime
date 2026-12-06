@@ -62,6 +62,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeClock: string;
   probeInternetAccess: string;
   probeAgreement: string;
+  globalProbeDisconnected: string;
   sharedVisitorAddress: string;
   liveUpdates: string;
   tlsCertificate: string;
@@ -123,6 +124,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeClock: sectionOf("probe-clock"),
   probeInternetAccess: sectionOf("probe-internet-access"),
   probeAgreement: sectionOf("probe-agreement"),
+  // A global probe that stopped reporting while another still reports (#12953).
+  globalProbeDisconnected: sectionOf("a-global-probe-stopped-reporting"),
   sharedVisitorAddress: sectionOf("shared-visitor-address"),
   // Both installs' proxies; each install has its own guide too (below).
   liveUpdates: sectionOf("live-updates"),
