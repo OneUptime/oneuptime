@@ -111,8 +111,28 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
     },
   });
 
+  // The release channel it follows, per test (UPDATE_CHANNEL, #12895).
+  Object.defineProperty(mocked, "UpdateChannel", {
+    enumerable: true,
+    get: (): unknown => {
+      return (
+        (globalThis as unknown as Record<string, unknown>)[
+          "__updateStatusTestChannel"
+        ] || "release"
+      );
+    },
+  });
+
   return mocked;
 });
+
+const setChannel: (channel: string | undefined) => void = (
+  channel: string | undefined,
+): void => {
+  (globalThis as unknown as Record<string, unknown>)[
+    "__updateStatusTestChannel"
+  ] = channel;
+};
 
 const setAppVersion: (version: string) => void = (version: string): void => {
   (globalThis as unknown as Record<string, unknown>)[
@@ -292,9 +312,11 @@ describe("GET /global-config/update-status", () => {
       });
       expect(Object.keys(UPDATE_STATUS_CONFIG_SELECT).sort()).toEqual(
         [
+          "latestReleaseChannel",
           "latestReleaseCheckedAt",
           "latestReleasePublishedAt",
           "latestReleaseVersion",
+          "newerReleases",
           "securityAdvisories",
           "securityAdvisoriesCheckedAt",
           "updateCheckLastAttemptAt",
@@ -315,6 +337,9 @@ describe("GET /global-config/update-status", () => {
         [
           "advisories",
           "advisoriesCheckedAt",
+          "areBreakingChangesKnown",
+          "breakingChangeCount",
+          "breakingChanges",
           "currentVersion",
           "isMajorUpgrade",
           "isUpdateAvailable",
@@ -325,6 +350,7 @@ describe("GET /global-config/update-status", () => {
           "latestVersion",
           "latestVersionCheckedAt",
           "latestVersionPublishedAt",
+          "newerReleaseSince",
           "recommendedVersion",
           "state",
         ].sort(),
@@ -343,6 +369,55 @@ describe("GET /global-config/update-status", () => {
         }),
       ).toEqual(["GHSA-aaaa-bbbb-cccc"]);
       expect(status.advisoriesCheckedAt).toBe("2026-10-30T08:00:01.000Z");
+    });
+
+    // #12885: 18.0.0 runs and 18.4.0 is out.
+    it("hands out the breaking changes between the version that runs and the latest", async () => {
+      setAppVersion("18.0.0");
+      (GlobalConfigService.findOneById as jest.Mock).mockResolvedValue(
+        storedConfig({
+          latestReleaseVersion: "18.4.0",
+          securityAdvisories: [],
+          newerReleases: {
+            readAbove: "18.0.0",
+            newestRead: "18.4.0",
+            isComplete: true,
+            releases: [
+              {
+                version: "18.4.0",
+                publishedAt: "2026-12-05T00:00:00.000Z",
+                breakingChanges: [
+                  "Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+                ],
+              },
+              {
+                version: "18.1.0",
+                publishedAt: "2026-11-20T00:00:00.000Z",
+                breakingChanges: ["Helm: The chart needs Helm 3.14 (#12300)"],
+              },
+            ],
+          },
+        }) as never,
+      );
+
+      const status: UpdateStatus = await callHandler();
+
+      expect(status.state).toBe(UpdateState.UpdateAvailable);
+      expect(status.breakingChanges).toEqual([
+        {
+          version: "18.4.0",
+          breakingChanges: [
+            "Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+          ],
+        },
+        {
+          version: "18.1.0",
+          breakingChanges: ["Helm: The chart needs Helm 3.14 (#12300)"],
+        },
+      ]);
+      expect(status.breakingChangeCount).toBe(2);
+      expect(status.areBreakingChangesKnown).toBe(true);
+      expect(status.newerReleaseSince).toBe("2026-11-20T00:00:00.000Z");
     });
 
     it("says why the last check failed, with the last good answer", async () => {
@@ -424,6 +499,60 @@ describe("GET /global-config/update-status", () => {
 describe("buildUpdateStatusResponse", () => {
   afterEach(() => {
     setTestBillingEnabled(false);
+    setChannel(undefined);
+  });
+
+  // #12895: the release the check stored for the channel UPDATE_CHANNEL names.
+  it("on the stable channel, offers the stable release stored for it and names the channel; one stored for the release channel is none", () => {
+    setTestBillingEnabled(false);
+    setAppVersion("14.0.60");
+    setChannel("stable");
+
+    const stable: JSONObject = GlobalConfigAPI.buildUpdateStatusResponse(
+      storedConfig({
+        latestReleaseVersion: "14.0.70",
+        latestReleaseChannel: "stable",
+        securityAdvisories: [],
+      }),
+    );
+
+    expect(stable["latestVersion"]).toBe("14.0.70");
+    expect(stable["channel"]).toBe("stable");
+    expect(stable["state"]).toBe(UpdateState.UpdateAvailable);
+
+    const releaseChannels: JSONObject =
+      GlobalConfigAPI.buildUpdateStatusResponse(
+        storedConfig({
+          latestReleaseVersion: "14.0.80",
+          securityAdvisories: [],
+        }),
+      );
+
+    expect(releaseChannels["latestVersion"]).toBeNull();
+
+    // And back: a stable release stored is none on the release channel.
+    setChannel("release");
+
+    expect(
+      GlobalConfigAPI.buildUpdateStatusResponse(
+        storedConfig({
+          latestReleaseVersion: "14.0.70",
+          latestReleaseChannel: "stable",
+          securityAdvisories: [],
+        }),
+      )["latestVersion"],
+    ).toBeNull();
+  });
+
+  it("OneUptime Cloud follows the release channel, whatever UPDATE_CHANNEL says", () => {
+    setTestBillingEnabled(true);
+    setChannel("stable");
+
+    expect(GlobalConfigAPI.getUpdateChannel()).toBe("release");
+
+    setTestBillingEnabled(false);
+
+    expect(GlobalConfigAPI.getUpdateChannel()).toBe("stable");
   });
 
   it("follows the version that runs now, not the one that ran when the check stored the advisories", () => {

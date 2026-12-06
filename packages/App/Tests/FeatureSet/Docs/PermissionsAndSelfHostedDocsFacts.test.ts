@@ -1296,9 +1296,15 @@ describe("Push Notifications, against the server, the chart and the mobile app",
     expect(environment).toMatch(
       /process\.env\["PUSH_NOTIFICATION_RELAY_URL"\] \|\|\s*"https:\/\/oneuptime\.com\/api\/notification\/push-relay\/send"/,
     );
-    expect(environment).toMatch(
-      /process\.env\["VAPID_SUBJECT"\] \|\| "mailto:support@oneuptime\.com"/,
+    /*
+     * Empty, the server's own address (#12843), as the table says - never
+     * OneUptime's support desk, which every server gave the push services.
+     */
+    expect(environment).toContain(
+      'process.env["VAPID_SUBJECT"]?.trim() || `https://${Host || "localhost"}`',
     );
+    expect(page).toContain("Empty means `https://` and your `HOST`.");
+    expect(environment).not.toContain("support@oneuptime.com");
     expect(environment).toMatch(
       /process\.env\["EXPO_ACCESS_TOKEN"\] \|\| undefined/,
     );
@@ -2398,7 +2404,9 @@ describe("Architecture, against the compose file and the chart", () => {
   it("runs one app image for every role, and keeps pending push receipts in Valkey", () => {
     const compose: string = readSource("compose");
 
-    expect(compose).toContain("image: oneuptime/app:${APP_TAG}");
+    expect(compose).toContain(
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
+    );
     expect(page).toContain(
       "All of the app's roles are the same image: Docker Compose runs them in one `app` container",
     );

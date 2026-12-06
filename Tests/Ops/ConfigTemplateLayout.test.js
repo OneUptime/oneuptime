@@ -17,14 +17,16 @@
  *
  * then "Change these only if you need to" (ports, a proxy of your own, custom
  * domains, the version, backups, update checks, the AI provider), and
- * everything else under one ADVANCED banner, grouped, with OneUptime Cloud's
- * and the tests' settings last.
+ * everything else under one ADVANCED banner, grouped. OneUptime Cloud's
+ * settings and the tests' are not a self-hoster's: they are in
+ * config.cloud.example.env (#12851), which Cloud's tooling and CI add.
  *
  * Regrouping moved settings and changed none: no name is renamed or removed
  * and no default changes, so a config.env made from an older copy keeps
  * working. Fixtures/config.env.14.0.108 holds every setting of the file as
  * 14.0.108 shipped it, before the regrouping; these tests hold the template
- * to it and run `npm run update`'s merge over it.
+ * (with config.cloud.example.env, for the settings it took) to it and run
+ * `npm run update`'s merge over it.
  */
 
 const fs = require("fs");
@@ -52,6 +54,8 @@ const { mergeConfig } = require("../../Scripts/Install/Update");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const TEMPLATE_PATH = "config.example.env";
+// OneUptime Cloud's settings and the tests', out of config.example.env (#12851).
+const CLOUD_TEMPLATE_PATH = "config.cloud.example.env";
 const FIXTURE_PATH = "Tests/Ops/Fixtures/config.env.14.0.108";
 const GUIDE_URL = "https://oneuptime.com/docs/installation/self-hosting-guide";
 const GUIDE_PAGE =
@@ -100,12 +104,15 @@ const SCRIPT_READERS = [
   // The nightly backup npm start schedules (#12897), and where each backup is copied off the server (#12899).
   "Scripts/Install/BackupSchedule.js",
   "Scripts/Install/BackupOffsite.sh",
+  // DOCTOR_SCHEDULE: how often npm start has the doctor report to OneUptime Health (#12820).
+  "Scripts/Install/DoctorSchedule.js",
 ];
 
 /*
- * The settings of config.example.env no compose file hands a container and
- * no script of SCRIPT_READERS reads, each with what reads it instead. Any
- * other such setting fails the test that reads the whole file (#12877).
+ * The settings of config.example.env and config.cloud.example.env no
+ * compose file hands a container and no script of SCRIPT_READERS reads,
+ * each with what reads it instead. Any other such setting fails the test
+ * that reads the whole file (#12877).
  */
 const READ_ELSEWHERE = {
   COMPOSE_PROJECT_NAME: "Docker Compose itself, as the name of the stack",
@@ -148,6 +155,7 @@ function keysOf(text) {
 const TEMPLATE = read(TEMPLATE_PATH);
 const LINES = TEMPLATE.split("\n");
 const FIXTURE = read(FIXTURE_PATH);
+const CLOUD_TEMPLATE = read(CLOUD_TEMPLATE_PATH);
 
 function lineOf(heading) {
   return LINES.indexOf(heading);
@@ -173,8 +181,6 @@ describe("config.example.env opens on what a self-hoster needs", () => {
       SECRETS_SECTION,
       SOMETIMES_SECTION,
       ADVANCED_BANNER,
-      CLOUD_GROUP,
-      TESTS_GROUP,
     ].map(lineOf);
 
     expect(
@@ -306,8 +312,28 @@ describe("config.example.env opens on what a self-hoster needs", () => {
     expect(unread).toEqual([]);
   });
 
-  test("OneUptime Cloud's settings are under ADVANCED, in their own group", () => {
-    const cloud = keysBetween(CLOUD_GROUP, TESTS_GROUP);
+  test("OneUptime Cloud's settings and the tests' are not here: config.cloud.example.env holds them, in their own groups (#12851)", () => {
+    const cloudLines = CLOUD_TEMPLATE.split("\n");
+    const cloudKeys = keysOf(CLOUD_TEMPLATE);
+    const between = (from, to) => {
+      return assignmentsOf(CLOUD_TEMPLATE)
+        .filter((assignment) => {
+          return (
+            assignment.line > cloudLines.indexOf(from) &&
+            (to === null || assignment.line < cloudLines.indexOf(to))
+          );
+        })
+        .map((assignment) => {
+          return assignment.key;
+        });
+    };
+
+    expect(lineOf(CLOUD_GROUP)).toBe(-1);
+    expect(lineOf(TESTS_GROUP)).toBe(-1);
+    expect(cloudLines.indexOf(CLOUD_GROUP)).toBeGreaterThan(0);
+    expect(cloudLines.indexOf(TESTS_GROUP)).toBeGreaterThan(
+      cloudLines.indexOf(CLOUD_GROUP),
+    );
 
     for (const key of [
       "BILLING_ENABLED",
@@ -316,22 +342,25 @@ describe("config.example.env opens on what a self-hoster needs", () => {
       "GOOGLE_TAG_MANAGER_ENABLED",
       "MARKETING_WEBHOOK_URL",
     ]) {
-      expect({ key, cloud: cloud.includes(key) }).toEqual({ key, cloud: true });
+      expect({
+        key,
+        cloud: between(CLOUD_GROUP, TESTS_GROUP).includes(key),
+        here: keysOf(TEMPLATE).includes(key),
+      }).toEqual({ key, cloud: true, here: false });
     }
-    const testsOnly = assignmentsOf(TEMPLATE)
-      .filter((assignment) => {
-        return assignment.line > lineOf(TESTS_GROUP);
-      })
-      .map((assignment) => {
-        return assignment.key;
-      });
 
-    expect(testsOnly).toEqual(
+    expect(between(TESTS_GROUP, null)).toEqual(
       expect.arrayContaining([
         "E2E_TEST_IS_USER_REGISTERED",
         "E2E_TESTS_FAILED_WEBHOOK_URL",
       ]),
     );
+    // No setting is in both.
+    expect(
+      cloudKeys.filter((key) => {
+        return keysOf(TEMPLATE).includes(key);
+      }),
+    ).toEqual([]);
   });
 
   test("every setting is set once", () => {
@@ -372,8 +401,11 @@ describe("every setting of config.example.env is read by something (#12877)", ()
   };
 
   test("by a compose file, by a backup script, or by what READ_ELSEWHERE names", () => {
-    expect(keysOf(TEMPLATE).length).toBeGreaterThan(350);
+    expect(keysOf(TEMPLATE).length).toBeGreaterThan(300);
     expect(unreadSettings(TEMPLATE)).toEqual([]);
+    // And config.cloud.example.env's, which Cloud's tooling adds to config.env (#12851).
+    expect(keysOf(CLOUD_TEMPLATE).length).toBeGreaterThan(50);
+    expect(unreadSettings(CLOUD_TEMPLATE)).toEqual([]);
   });
 
   test("a setting none of them names fails it", () => {
@@ -382,8 +414,8 @@ describe("every setting of config.example.env is read by something (#12877)", ()
     expect(unreadSettings(withMadeUp)).toEqual(["MADE_UP_SETTING"]);
   });
 
-  test("each name READ_ELSEWHERE lists is in the template, and no compose file hands it on", () => {
-    const keys = keysOf(TEMPLATE);
+  test("each name READ_ELSEWHERE lists is in a template, and no compose file hands it on", () => {
+    const keys = keysOf(TEMPLATE).concat(keysOf(CLOUD_TEMPLATE));
     const composeText = COMPOSE_READERS.map(read).join("\n");
 
     for (const name of Object.keys(READ_ELSEWHERE)) {
@@ -425,10 +457,13 @@ describe("every setting of config.example.env is read by something (#12877)", ()
 
 describe("a config.env made from an older copy keeps working", () => {
   const before = assignmentsOf(FIXTURE);
+  // config.example.env, and config.cloud.example.env for the settings it took (#12851).
   const now = new Map(
-    assignmentsOf(TEMPLATE).map((assignment) => {
-      return [assignment.key, assignment.value];
-    }),
+    assignmentsOf(TEMPLATE)
+      .concat(assignmentsOf(CLOUD_TEMPLATE))
+      .map((assignment) => {
+        return [assignment.key, assignment.value];
+      }),
   );
 
   test("the fixture is the file as 14.0.108 shipped it: 278 settings, HOST first", () => {
@@ -438,7 +473,7 @@ describe("a config.env made from an older copy keeps working", () => {
     );
   });
 
-  test("every name it holds is still in the template, renamed with its old name kept, or removed with a reason npm run update says", () => {
+  test("every name it holds is still in a template, renamed with its old name kept, or removed with a reason npm run update says", () => {
     const renamedFrom = new Set(Object.values(RENAMED_FROM));
     const removed = new Set(
       REMOVED_SETTINGS.map((entry) => {

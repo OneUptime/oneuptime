@@ -5,18 +5,16 @@ import GlobalSsoService from "../../Services/GlobalSsoService";
 import LlmProviderService from "../../Services/LlmProviderService";
 import UserService from "../../Services/UserService";
 import EnterpriseEdition from "../../Enterprise/EnterpriseEdition";
-import {
-  DisableUpdateCheck,
-  HttpProtocol,
-  VapidPrivateKey,
-  VapidPublicKey,
-} from "../../EnvironmentConfig";
+import { DisableUpdateCheck, HttpProtocol } from "../../EnvironmentConfig";
 import { SERVER_CHANNEL_SETUP_SELECT } from "../ServerSending/ServerChannelSetup";
+import VapidKeys from "../VapidKeys";
 import {
   getServerTwilioCallVoice,
   getServerTwilioProjectCallVoices,
 } from "../ServerTwilioConfig";
 import { getServerInstallKind } from "./ServerInstallKind";
+import EnterpriseBackupSchedule from "../Backup/EnterpriseBackupSchedule";
+import EnterpriseRestoreDrills from "../Backup/EnterpriseRestoreDrills";
 import ServerAlertReachReader, {
   SERVER_ALERT_SETTINGS_SELECT,
 } from "../ServerAlerts/ServerAlertReachReader";
@@ -363,6 +361,8 @@ export default class ServerSetupChecklist {
     const [
       globalProbes,
       lastBackup,
+      backupSchedule,
+      restoreDrills,
       hasAiProvider,
       hasSingleSignOn,
       servedCertificate,
@@ -382,6 +382,24 @@ export default class ServerSetupChecklist {
         },
         null,
         "the last backup",
+        unreadable,
+      ),
+      // The schedule the last backup is judged by (#12900).
+      ServerSetupChecklist.orDefault<ServerSetupFacts["backupSchedule"]>(
+        () => {
+          return EnterpriseBackupSchedule.read();
+        },
+        null,
+        "the backup schedule",
+        unreadable,
+      ),
+      // What the restore drills proved (#12907).
+      ServerSetupChecklist.orDefault<ServerSetupFacts["restoreDrills"]>(
+        () => {
+          return EnterpriseRestoreDrills.read();
+        },
+        null,
+        "the restore drills",
         unreadable,
       ),
       ServerSetupChecklist.orDefault<boolean>(
@@ -463,11 +481,14 @@ export default class ServerSetupChecklist {
         lastFailure: config?.updateCheckLastFailure || null,
       },
       lastBackup: lastBackup,
+      backupSchedule: backupSchedule,
+      restoreDrills: restoreDrills,
       lastScriptBackup: readBackupScriptRun(config?.backupScriptLastRun),
       hasScheduledBackups: EnterpriseEdition.isLoaded(),
       installKind: getServerInstallKind(process.env),
       outageNotifications: outageNotifications,
-      isBrowserPushSetUp: Boolean(VapidPublicKey && VapidPrivateKey),
+      // Both VAPID keys, or neither and the installation's own pair (#12843).
+      isBrowserPushSetUp: VapidKeys.isSetUp(),
       push: statusOf(ServerSendingChannel.Push),
       // The Slack and Microsoft Teams apps the server runs with (#12944).
       workspaceApps: WorkspaceAppHealthStatus.getStatusesFrom(config),

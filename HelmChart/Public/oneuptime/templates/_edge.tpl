@@ -18,15 +18,17 @@ open, so every template and the notes agree:
     what the routes say, and whether two of them can meet on a listener.
 
 tests/ingress-fronted-gateway_test.yaml and tests/gateway-api-routes_test.yaml
-hold them to it.
+hold them to it. exposure (_exposure.tpl, #12868) says the same in one word:
+ingress turns the Ingress on, gateway the routes, and loadBalancer or
+nodePort names the gateway Service's type.
 */}}
 
 {{- define "oneuptime.ingress.rendered" -}}
-{{- if and (.Values.ingress).enabled (not (.Values.deployment).disableDeployments) -}}true{{- end -}}
+{{- if and (or (.Values.ingress).enabled (eq (include "oneuptime.exposure" .) "ingress")) (not (.Values.deployment).disableDeployments) -}}true{{- end -}}
 {{- end -}}
 
 {{- define "oneuptime.gatewayApi.rendered" -}}
-{{- if and (.Values.gatewayApi).enabled (not (.Values.deployment).disableDeployments) -}}true{{- end -}}
+{{- if and (or (.Values.gatewayApi).enabled (eq (include "oneuptime.exposure" .) "gateway")) (not (.Values.deployment).disableDeployments) -}}true{{- end -}}
 {{- end -}}
 
 {{- define "oneuptime.edge.fronted" -}}
@@ -87,11 +89,27 @@ Ingress Controller, which takes the same class name), Traefik and the AWS
 Load Balancer Controller's ALB; the visitor's address and the load balancer's
 own for Google's Application Load Balancers (GKE's gce and gce-internal).
 */}}
-{{- define "oneuptime.ingress.appendedEntries" -}}
+{{- define "oneuptime.ingress.knownEntries" -}}
 {{- $appended := dict "nginx" 1 "traefik" 1 "alb" 1 "gce" 2 "gce-internal" 2 -}}
 {{- $class := include "oneuptime.ingress.class" . -}}
 {{- if hasKey $appended $class -}}
 {{- get $appended $class -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The entries the Ingress's controller appends, as the chart counts them: its
+known class's (oneuptime.ingress.knownEntries), or with exposure: ingress,
+the one entry most controllers add - the visitor's address - for a class the
+chart does not know, or none named (the cluster's default). Otherwise
+nothing: the chart cannot tell.
+*/}}
+{{- define "oneuptime.ingress.appendedEntries" -}}
+{{- $known := include "oneuptime.ingress.knownEntries" . -}}
+{{- if $known -}}
+{{- $known -}}
+{{- else if eq (include "oneuptime.exposure" .) "ingress" -}}
+1
 {{- end -}}
 {{- end -}}
 
@@ -176,6 +194,9 @@ people come in, as YAML:
             one that whoever comes in that way writes, and they would choose
             the address it sees. The notes say how to close that way in.
   exposed   whether that is why hops is 1.
+  assumed   whether the controller's entries are the one most controllers
+            add, which exposure: ingress counts for a class the chart does
+            not know (oneuptime.ingress.appendedEntries).
   reason    instead of hops, why the chart cannot tell: the sentence
             oneuptime.trustedProxyHops fails with.
 */}}
@@ -185,11 +206,13 @@ people come in, as YAML:
 {{- if or $ingressOn $routesOn -}}
 {{- $external := (include "oneuptime.gateway.service" . | fromYaml).external -}}
 {{- $exposed := false -}}
+{{- $assumed := false -}}
 {{- $needs := list -}}
 {{- $reason := "" -}}
 {{- if $ingressOn -}}
 {{- $class := include "oneuptime.ingress.class" . -}}
 {{- $appended := include "oneuptime.ingress.appendedEntries" . -}}
+{{- $assumed = and (ne $appended "") (eq (include "oneuptime.ingress.knownEntries" .) "") -}}
 {{- $backend := include "oneuptime.ingress.backend" . | fromYaml -}}
 {{- $throughGateway := ternary 1 0 (eq $backend.via "gateway") -}}
 {{- $inFront := int ((.Values.ingress).extraProxyHops | default 0) -}}
@@ -216,6 +239,9 @@ people come in, as YAML:
 {{- $agreed := and (not $reason) (eq (len (uniq $needs)) 1) -}}
 {{- if $agreed }}
 needs: {{ first $needs }}
+{{- end }}
+{{- if $assumed }}
+assumed: true
 {{- end }}
 {{- if $exposed }}
 hops: 1
@@ -253,14 +279,16 @@ looks like your proxy, too high and visitors choose the address OneUptime sees.
 
 {{/*
 The gateway Service (<release>-nginx), as YAML:
-  type      nginx.service.type when set. Otherwise LoadBalancer, or ClusterIP
+  type      nginx.service.type when set, or the type exposure names
+            (loadBalancer, nodePort). Otherwise LoadBalancer, or ClusterIP
             when people come in through an ingress controller of yours
             (oneuptime.edge.fronted), so the gateway is no second way in around
             it - on a new install: an upgrade keeps a LoadBalancer or NodePort
             Service as it is, since a change releases its external address
             and whatever still uses that address stops working. Only setting
-            nginx.service.type changes it.
-  explicit  whether nginx.service.type set it.
+            nginx.service.type, or exposure loadBalancer or nodePort, changes
+            it.
+  explicit  whether nginx.service.type, or exposure, set it.
   kept      whether an upgrade kept the live Service's type where a new install
             would get ClusterIP (NOTES.txt says how to switch).
   external  whether visitors reach it from outside the cluster: a LoadBalancer
@@ -269,7 +297,7 @@ lookup reads nothing under helm template, which renders as a new install does.
 */}}
 {{- define "oneuptime.gateway.service" -}}
 {{- $service := (.Values.nginx).service | default dict -}}
-{{- $explicit := toString ($service.type | default "") -}}
+{{- $explicit := toString ($service.type | default "") | default (include "oneuptime.exposure.serviceType" .) -}}
 {{- $fronted := eq (include "oneuptime.edge.fronted" .) "true" -}}
 {{- $type := $explicit | default (ternary "ClusterIP" "LoadBalancer" $fronted) -}}
 {{- $kept := false -}}

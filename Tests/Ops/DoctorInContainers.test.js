@@ -52,6 +52,10 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
+const ROOT_PACKAGE = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8"),
+);
+
 const KEY = "a+b/c=d@e&f%g-ä-0123456789abcdef";
 const PASSWORD = "p4ss word with $ and 'quotes\" and \\ too";
 
@@ -506,6 +510,7 @@ describe("what the doctor says of PostgreSQL", () => {
     expect(postgresFindings({ outcome: "accepted" }, BUNDLED, finding)).toEqual(
       [
         finding(
+          "postgres-password-accepted",
           "note",
           "PostgreSQL accepts the DATABASE_PASSWORD in config.env, so the app can sign in to its database.",
         ),
@@ -530,6 +535,7 @@ describe("what the doctor says of PostgreSQL", () => {
       ),
     ).toEqual([
       finding(
+        "postgres-password-refused",
         "fix",
         "PostgreSQL refuses the DATABASE_PASSWORD in config.env, so OneUptime cannot use its database.",
         `PostgreSQL keeps the password it was created with: put that one back in DATABASE_PASSWORD, or change it in PostgreSQL and in config.env together, as ${CHANGE_PASSWORD_DOCS_URL} shows. Then run npm start.`,
@@ -547,18 +553,59 @@ describe("what the doctor says of PostgreSQL", () => {
     );
   });
 
+  // Each with its own id, for --json (#12821).
   test.each([
-    ["no-password", "fix", "DATABASE_PASSWORD in config.env is empty"],
-    ["too-many-clients", "fix", "already has as many as it allows"],
-    ["no-database", "fix", "has no database oneuptimedb, the DATABASE_NAME"],
-    ["no-user", "fix", "has no user postgres, the DATABASE_USERNAME"],
-    ["starting", "warn", "is still starting"],
-    ["shutting-down", "warn", "is shutting down"],
-    ["unresolved", "fix", "DATABASE_HOST in config.env, postgres, is a name"],
-    ["timeout", "fix", "does not answer within 5 seconds"],
-    ["not-listening", "fix", "Nothing takes connections at postgres:5432"],
-    ["other", "warn", "could not tell whether PostgreSQL accepts"],
-  ])("%s: %s, saying it", (reason, level, words) => {
+    [
+      "no-password",
+      "fix",
+      "DATABASE_PASSWORD in config.env is empty",
+      "postgres-password-empty",
+    ],
+    [
+      "too-many-clients",
+      "fix",
+      "already has as many as it allows",
+      "postgres-too-many-connections",
+    ],
+    [
+      "no-database",
+      "fix",
+      "has no database oneuptimedb, the DATABASE_NAME",
+      "postgres-database-missing",
+    ],
+    [
+      "no-user",
+      "fix",
+      "has no user postgres, the DATABASE_USERNAME",
+      "postgres-user-missing",
+    ],
+    ["starting", "warn", "is still starting", "postgres-starting"],
+    ["shutting-down", "warn", "is shutting down", "postgres-shutting-down"],
+    [
+      "unresolved",
+      "fix",
+      "DATABASE_HOST in config.env, postgres, is a name",
+      "postgres-host-unresolved",
+    ],
+    [
+      "timeout",
+      "fix",
+      "does not answer within 5 seconds",
+      "postgres-not-answering",
+    ],
+    [
+      "not-listening",
+      "fix",
+      "Nothing takes connections at postgres:5432",
+      "postgres-not-listening",
+    ],
+    [
+      "other",
+      "warn",
+      "could not tell whether PostgreSQL accepts",
+      "postgres-refused",
+    ],
+  ])("%s: %s, saying it", (reason, level, words, id) => {
     const said = postgresFindings(
       { outcome: "refused", reason: reason, said: "what psql said" },
       BUNDLED,
@@ -566,6 +613,7 @@ describe("what the doctor says of PostgreSQL", () => {
     );
 
     expect(said).toHaveLength(1);
+    expect(said[0].id).toBe(id);
     expect(said[0].level).toBe(level);
     expect(said[0].message).toContain(words);
     expect(said[0].fix).toBeTruthy();
@@ -608,6 +656,7 @@ describe("what the doctor says of PostgreSQL", () => {
       ),
     ).toEqual([
       finding(
+        "postgres-password-unchecked",
         "note",
         "The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in config.env: it did not finish in time.",
       ),
@@ -695,6 +744,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
 
     expect(full).toEqual([
       finding(
+        "valkey-memory",
         "fix",
         "Valkey is full: it holds 1.94G of the 2.00G it may use (VALKEY_MAX_MEMORY), so it refuses new jobs and telemetry.",
         "If the server has memory to spare, raise VALKEY_MAX_MEMORY in config.env, then run npm start.",
@@ -716,6 +766,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
       ),
     ).toEqual([
       finding(
+        "valkey-ok",
         "ok",
         "Valkey answers, and holds 976.56K of the 2.00G it may use.",
       ),
@@ -739,6 +790,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
       valkeyFindings({ outcome: "failed", said: "refused" }, finding)[0],
     ).toEqual(
       finding(
+        "valkey",
         "fix",
         "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
         "Read its log with npm run logs --services=valkey.",
@@ -749,6 +801,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
       valkeyFindings({ outcome: "unchecked", why: "it did not run" }, finding),
     ).toEqual([
       finding(
+        "valkey-unchecked",
         "note",
         "The doctor could not check Valkey from inside its container: it did not run.",
       ),
@@ -779,7 +832,7 @@ describe("the ClickHouse check, run by sh in the clickhouse container", () => {
     ).toBe(["-q", "-O", "-", "http://127.0.0.1:8123/ping"].join("\n"));
     expect(clickhouseAnswerOf(result)).toEqual({ outcome: "answered" });
     expect(clickhouseFindings({ outcome: "answered" }, finding)).toEqual([
-      finding("ok", "ClickHouse answers."),
+      finding("clickhouse-ok", "ok", "ClickHouse answers."),
     ]);
   });
 
@@ -891,6 +944,7 @@ describe("which datastores are checked", () => {
       ),
     ).toEqual([
       finding(
+        "postgres-password-unchecked",
         "note",
         "The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in config.env: this install runs no postgres container to check it from.",
       ),
@@ -1001,7 +1055,10 @@ describe("the disk each datastore's volume is on", () => {
       // Its named volume's target, not the configuration files it mounts.
       const targets = compose.services[service].volumes
         .map((volume) => {
-          return String(volume).split(":");
+          // ${POSTGRES_VOLUME:-postgres}: the volume an install without the setting uses (#12893).
+          return String(volume)
+            .replace(/\$\{[A-Z0-9_]+:?-([^}]*)\}/g, "$1")
+            .split(":");
         })
         .filter((parts) => {
           return Object.keys(compose.volumes).indexOf(parts[0]) !== -1;
@@ -1046,6 +1103,7 @@ describe("the disk each datastore's volume is on", () => {
       ]),
     ).toEqual([
       finding(
+        { id: "disk-low", component: "postgres, clickhouse" },
         "fix",
         "The disk the postgres and clickhouse volumes are on is nearly full: 1500 MB free. The databases stop when it fills.",
         FREE_DISK_FIX,
@@ -1056,7 +1114,11 @@ describe("the disk each datastore's volume is on", () => {
         { service: "postgres", disk: disk("/dev/sdb1", 100 * GB, 60 * GB) },
       ]),
     ).toEqual([
-      finding("ok", "60 GB free on the disk the postgres volume is on."),
+      finding(
+        { id: "disk-ok", component: "postgres" },
+        "ok",
+        "60 GB free on the disk the postgres volume is on.",
+      ),
     ]);
   });
 
@@ -1071,6 +1133,7 @@ describe("the disk each datastore's volume is on", () => {
       ]),
     ).toEqual([
       finding(
+        { id: "disk-low", component: "postgres, clickhouse" },
         "fix",
         "The disk the postgres and clickhouse volumes are on is nearly full: 1000 MB free. The databases stop when it fills.",
         `${FREE_DISK_FIX} On Docker Desktop, Settings > Resources sets how much disk Docker may use.`,
@@ -1082,6 +1145,7 @@ describe("the disk each datastore's volume is on", () => {
     for (const volumeDisks of [[], [{ service: "postgres", disk: null }]]) {
       expect(findingsOf(null, volumeDisks)).toEqual([
         finding(
+          "disk-unchecked",
           "note",
           "Free disk could not be checked: Docker keeps its images and data at /var/lib/docker this computer cannot read, as Docker Desktop does inside its virtual machine, and no OneUptime database runs to read it from. On Docker Desktop, Settings > Resources shows how much disk Docker may use.",
         ),
@@ -1089,12 +1153,16 @@ describe("the disk each datastore's volume is on", () => {
     }
   });
 
-  test("the fix removes images no container uses, not only untagged ones, and never a volume", () => {
+  test("the fix removes the images of earlier releases no container uses, of this install alone, and never a volume (#12845)", () => {
     expect(FREE_DISK_FIX).toContain(
-      "docker image prune -a --filter until=168h",
+      "npm run cleanup removes the images of earlier OneUptime releases that no container uses",
     );
-    expect(FREE_DISK_FIX).toContain("docker system prune -a");
-    expect(FREE_DISK_FIX).not.toMatch(/prune[^.:]*--volumes/);
-    expect(FREE_DISK_FIX).toContain("never add --volumes");
+    expect(ROOT_PACKAGE.scripts.cleanup).toBe(
+      "node ./Scripts/Install/OldImages.js",
+    );
+    // Not the commands that act on every project on the server.
+    expect(FREE_DISK_FIX).not.toContain("prune");
+    expect(FREE_DISK_FIX).not.toContain("--volumes");
+    expect(FREE_DISK_FIX).toContain("Never remove a volume");
   });
 });

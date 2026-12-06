@@ -11,6 +11,11 @@ migrations are written against the state the one before it leaves, and
 `helm upgrade` and the migration Job refuse a skip. Before each one, do what
 [its notes](#major-versions) ask.
 
+Breaking changes ship in minor releases too, and `helm upgrade` lists the ones
+between the release the app ran and the one it brings at the end of its notes,
+from a list the chart ships. `helm upgrade --dry-run=server` shows them before
+anything changes.
+
 See [Installation & Upgrades](installation.md#upgrading) for the upgrade command.
 
 ## Major versions
@@ -70,6 +75,24 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   up first.
 
 ## Upgrade notes
+
+- **Unreleased (after 18.3.0)** — **The bundled ClickHouse restarts once on
+  this upgrade**, and with `clickhouseOperator.altinity` its pods and
+  ClickHouse Keeper's do. Their pods now carry `appname: oneuptime`, as
+  OneUptime's other pods do, so `kubectl get pods -l appname=oneuptime`,
+  `kubectl logs -l appname=oneuptime` and `diagnose.sh` (its pod listing, CPU
+  and memory against limits, and `--logs`) include them. Only the pods'
+  labels change: the StatefulSets' selectors stay as they are. See
+  [Errors in the logs](troubleshooting.md#errors-in-the-logs).
+- **Unreleased (after 18.3.0)** — **Browser notifications work without keys
+  you make.** With `vapid.publicKey` and `vapid.privateKey` empty, as the
+  chart ships them, OneUptime makes a VAPID key pair on its first start and
+  keeps it in Postgres, the private key encrypted, so people can register
+  their browsers for notifications with no `npx web-push` step. A pair set in
+  your values keeps winning. `vapid.subject` is now empty by default, which
+  means `https://` and `host`, where it was OneUptime's own
+  `mailto:support@oneuptime.com`; a subject you set stays. See
+  [Web push notifications](configuration.md#web-push-notifications).
 
 - **Unreleased (after 18.3.0)** — ClickHouse's disk tells the master admins
   when it is filling, on every install, **existing ones too**: the upgrade

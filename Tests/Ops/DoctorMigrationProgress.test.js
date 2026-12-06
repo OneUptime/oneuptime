@@ -139,6 +139,7 @@ describe("what the doctor says", () => {
 
     expect(findings).toEqual([
       finding(
+        { id: "service-migrating", component: "app" },
         "warn",
         "The app service is applying schema migration AddFooIndex1809230000000 (3 of 12), and answers once the migrations are done. Its last lines:",
         "Let it finish: stopping or restarting app now rolls this migration back, and the next start runs it again from the beginning. Run npm run doctor again in a minute.",
@@ -189,6 +190,7 @@ describe("what the doctor says", () => {
 
     expect(findings).toEqual([
       finding(
+        { id: "service-starting", component: "clickhouse" },
         "warn",
         "The clickhouse service is still starting.",
         "Wait a minute, then run npm run doctor again.",

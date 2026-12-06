@@ -22,9 +22,10 @@ flowchart TB
 
 - **سازگار.** PostgreSQL در یک تراکنش دامپ می‌شود، پس دامپ همان پایگاه داده است که در یک لحظه بود، در حالی که OneUptime به کار خود ادامه می‌دهد. ClickHouse از هر جدول به همان صورتی پشتیبان می‌گیرد که هنگام خواندن بخش‌هایش بود.
 - **مستقیم به مقصد.** خروجی `pg_dump` همزمان با نوشته شدن به فضای ذخیره‌سازی جریان می‌یابد، و ClickHouse نسخهٔ پشتیبان خودش را خودش در فضای ذخیره‌سازی می‌نویسد. هر قدر هم داده‌ها بزرگ باشند، چیزی روی دیسک سرور نوشته نمی‌شود.
-- **بررسی‌شده.** پیش از آنکه نسخهٔ پشتیبان حساب شود، `pg_restore` دامپ را از مقصد دوباره می‌خواند، و رکوردی که ClickHouse از نسخهٔ پشتیبان خود نگه می‌دارد آنجا پیدا می‌شود. SHA-256 دامپ همراه نسخهٔ پشتیبان نگه داشته می‌شود، و بازیابی پیش از جایگزین کردن هر چیزی آن را بررسی می‌کند. نسخهٔ پشتیبانی که ناموفق شود یا لغو شود، آنچه نوشته را حذف می‌کند، پس مقصد فقط نسخه‌های پشتیبان کامل را نگه می‌دارد.
+- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
 - **رمزگذاری‌شده.** نسخه‌های پشتیبان از طریق HTTPS به فضای ذخیره‌سازی می‌روند، مگر اینکه یک نقطهٔ پایانی `http://` وارد کنید. Amazon S3، Google Cloud Storage، Azure Blob Storage و Cloudflare R2 هر چیزی را که ذخیره می‌کنند رمزگذاری می‌کنند؛ در فضای ذخیره‌سازی دیگر، رمزگذاری در حالت سکون را برای باکت روشن کنید. اطلاعات ورود مقصد رمزگذاری‌شده نگه داشته می‌شوند و دیگر هرگز نشان داده نمی‌شوند.
-- **یکی در هر زمان.** در کل نصب، در هر زمان فقط یک پشتیبان‌گیری یا بازیابی اجرا می‌شود. بقیه منتظر نوبت خود می‌مانند.
+- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
+- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
 
 هر نسخهٔ پشتیبان پوشهٔ جداگانه‌ای درون پوشهٔ مقصد است (`oneuptime/backups/` مگر اینکه پوشهٔ دیگری انتخاب کنید)، که به نام زمان شروعش به UTC نام‌گذاری می‌شود:
 
@@ -161,6 +162,7 @@ Amazon S3 هر فایلی را که نگه می‌دارد رمزنگاری می
 | **روز هفته** | روزی که پشتیبان‌گیری هفتگی اجرا می‌شود. |
 | **نگهداری نسخه‌های پشتیبان (روز)** | از 1 تا 3650 روز. 30 مگر اینکه تغییرش دهید. |
 | **از ClickHouse هم پشتیبان بگیر** | روشن، مگر اینکه خاموشش کنید. از PostgreSQL همیشه پشتیبان گرفته می‌شود. |
+| **Weekly restore drill** | Under **فیلدهای بیشتر**. Off unless you turn it on. See [Restore drills](#restore-drills). |
 
 پس از هر پشتیبان‌گیری، نسخه‌های پشتیبانی که بیش از **نگهداری نسخه‌های پشتیبان (روز)** پیش شروع شده‌اند، از مقصد و از فهرست حذف می‌شوند، به‌جز جدیدترین نسخهٔ پشتیبان موفق که هر قدر هم قدیمی باشد نگه داشته می‌شود. پس خاموش کردن پشتیبان‌گیری یا منقضی شدن پروانه، هرگز شما را بدون نسخهٔ پشتیبانی برای بازیابی نمی‌گذارد.
 
@@ -205,15 +207,34 @@ Amazon S3 هر فایلی را که نگه می‌دارد رمزنگاری می
 OneUptime تا لحظهٔ جابه‌جایی با داده‌های فعلی کار می‌کند و پیش از آن هیچ چیزی که استفاده می‌کند تغییر نمی‌کند. بازیابی‌ای که پیش از جابه‌جایی ناموفق شود یا لغو شود همه چیز را همان‌طور که بود باقی می‌گذارد، و بازیابی‌ای که در حین جابه‌جایی ناموفق شود آنچه را کنار گذاشته بود سر جایش برمی‌گرداند. تله‌متری‌ای که در طول بازیابی ClickHouse می‌رسد ذخیره نمی‌شود. پس از بازیابی PostgreSQL ممکن است از حساب خارج شوید: با حسابی وارد شوید که در نسخهٔ پشتیبان وجود دارد.
 
 :::details بازیابی می‌گوید نسخهٔ پشتیبان با ENCRYPTION_SECRET دیگری ساخته شده است
-اطلاعات ورودی که OneUptime ذخیره می‌کند، مانند کلید یک مقصد، با `ENCRYPTION_SECRET` رمزنگاری شده‌اند. پیش از بازیابی، همان `ENCRYPTION_SECRET` را که نسخهٔ پشتیبان با آن ساخته شده تنظیم کنید، وگرنه آن اطلاعات ورود بعداً قابل خواندن نیستند.
+اطلاعات ورودی که OneUptime ذخیره می‌کند، مانند کلید یک مقصد، با `ENCRYPTION_SECRET` رمزنگاری شده‌اند. پیش از بازیابی، همان `ENCRYPTION_SECRET` را که نسخهٔ پشتیبان با آن ساخته شده تنظیم کنید، وگرنه آن اطلاعات ورود بعداً قابل خواندن نیستند، ورود با رمز عبور ناموفق می‌شود، و ممکن است OneUptime تا وقتی این کار را نکنید دوباره راه نیفتد. برای اینکه با این حال بازیابی‌اش کنید، در پنجرهٔ بازیابی کادری را که همین را می‌گوید تیک بزنید.
 :::
+
+## Restore drills
+
+A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **فیلدهای بیشتر** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+
+| Step | What happens |
+| --- | --- |
+| **بررسی نسخهٔ پشتیبان** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
+| **بازیابی PostgreSQL** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
+| **بازیابی ClickHouse** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
+| **پاک‌سازی** | The scratch databases are dropped. |
+
+The drill runs at the backups' time on their **روز هفته**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+
+A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+
+The status card shows how the last drill went, **Restore Drills** lists every drill, and **مشاهدهٔ مراحل** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+
+A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
 
 ## انتقال به سرور جدید
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### اول ENCRYPTION_SECRET را تنظیم کنید
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+پیش از آنکه سرور جدید برای نخستین بار راه بیفتد، `ENCRYPTION_SECRET` و کلیدهای دیگر نصب قدیمی را به آن بدهید: در Docker Compose در `config.env`، در Kubernetes در مقادیر چارت، همان‌طور که [انتقال OneUptime](/docs/installation/move) می‌گوید. یک نسخهٔ پشتیبان روی هر دو بازیابی می‌شود، پس این کار یک نصب را از Docker Compose به چارت Helm هم منتقل می‌کند. بدون `ENCRYPTION_SECRET` قدیمی، اطلاعات ورودی که نسخهٔ پشتیبان در خود دارد قابل خواندن نیستند، ورود با رمز عبور ناموفق می‌شود، و ممکن است OneUptime روی داده‌های بازیابی‌شده راه نیفتد.
 
 ### OneUptime را روی سرور جدید نصب کنید
 
@@ -230,7 +251,7 @@ Before the new server starts for the first time, give it the old installation's 
 
 ## وقتی پشتیبان‌گیری ناموفق است
 
-کارت وضعیت **آخرین پشتیبان‌گیری ناموفق بود** را همراه با خطا نشان می‌دهد، و **مشاهدهٔ مراحل** مرحله‌ای را که در آن متوقف شد و دلیلش را نشان می‌دهد. هر مدیر ارشد هم یک ایمیل دریافت می‌کند، تا زمانی که پشتیبان‌گیری‌ها همچنان ناموفق باشند حداکثر هر 12 ساعت یک‌بار. بازیابی ناموفق همیشه با ایمیل اطلاع داده می‌شود.
+The status card says **آخرین پشتیبان‌گیری ناموفق بود**, with the error, and **مشاهدهٔ مراحل** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
 
 ## عیب‌یابی
 
@@ -243,7 +264,7 @@ ClickHouse خودش به فضای ذخیره‌سازی وصل می‌شود. ا
 :::
 
 :::details بازیابی PostgreSQL به یک تغییر نیاز دارد
-بازیابی یک پایگاه داده می‌سازد، و کاربر پایگاه دادهٔ OneUptime باید اجازهٔ این کار را داشته باشد. این را به‌عنوان ابرکاربر روی PostgreSQL اجرا کنید، با `DATABASE_USERNAME` خودتان به جای `oneuptime`، سپس دوباره بازیابی کنید:
+A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -260,5 +281,5 @@ ALTER USER oneuptime CREATEDB;
 - [نسخه سازمانی](/docs/self-hosted/enterprise): پروانه‌ها، و آنچه نسخه سازمانی اضافه می‌کند.
 - [ارتقا](/docs/installation/upgrading): پیش از هر ارتقا پشتیبان بگیرید.
 - [Docker Compose](/docs/installation/docker-compose): OneUptime را روی یک سرور اجرا کنید.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [بازیابی از فاجعه](/docs/installation/disaster-recovery): هر نسخهٔ پشتیبان چه چیزی را ممکن است از دست بدهد، و چگونه یک بازیابی را تمرین کنید.
 :::

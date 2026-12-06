@@ -22,11 +22,16 @@ import {
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
+import {
+  PostgresConnectionCounts,
+  readPostgresConnectionCounts,
+} from "Common/Server/Utils/InstanceHealth/PostgresReadings";
 import OwnCheckRuns, {
   OwnCheck,
 } from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
+import GlobalProbesDisconnectedReader from "Common/Server/Utils/Probe/GlobalProbesDisconnectedReader";
 import ProbeAlarmLog, {
   ProbeAlarm,
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
@@ -53,6 +58,7 @@ import PartialEntity from "Common/Types/Database/PartialEntity";
 import Email from "Common/Types/Email";
 import { InstallationHealthProbeBehind } from "Common/Types/InstallationHealth/InstallationHealth";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import { GlobalProbesDisconnected } from "Common/Types/Probe/GlobalProbesDisconnected";
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnersOutage,
 } from "Common/Types/Runner/GlobalRunnerHeartbeats";
@@ -128,6 +134,11 @@ import TellDestinations, {
  * How the custom notification channels' pages go (#12943) is read as
  * OneUptime Health reads it (CustomChannelHealthReader): a channel that is
  * on and failing is told, and all of them delivering again.
+ *
+ * Which global probes stopped reporting while another still reports
+ * (#12953) is read as OneUptime Health reads it
+ * (GlobalProbesDisconnectedReader): each one is named once, and all of
+ * them reporting again is told too.
  *
  * The server's own SMS, calls and push are read with the rest of where it
  * stands (ServerSendingStatus), and WhatsApp and Telegram from their own
@@ -504,7 +515,11 @@ const readValkeyPressure: () => Promise<ServerAlertValkeySignal | null> =
     }
   };
 
-// PostgreSQL active vs max_connections, or null when Postgres could not be read.
+/*
+ * PostgreSQL's connections in use against what OneUptime's role can open,
+ * as the doctor and Health > Capacity count them (PostgresReadings,
+ * #12770), or null when Postgres could not be read.
+ */
 const readPostgresConnections: () => Promise<ServerAlertPostgresConnectionsSignal | null> =
   async (): Promise<ServerAlertPostgresConnectionsSignal | null> => {
     try {
@@ -519,32 +534,17 @@ const readPostgresConnections: () => Promise<ServerAlertPostgresConnectionsSigna
         return null;
       }
 
-      const rows: Array<{
-        active_connections?: string | number | null;
-        max_connections?: string | number | null;
-      }> = await dataSource.query(`
-        SELECT
-          (SELECT count(*)::int FROM pg_stat_activity) AS active_connections,
-          current_setting('max_connections')::int AS max_connections
-      `);
+      const counts: PostgresConnectionCounts =
+        await readPostgresConnectionCounts((sql: string): Promise<unknown> => {
+          return dataSource.query(sql);
+        });
 
-      const row:
-        | {
-            active_connections?: string | number | null;
-            max_connections?: string | number | null;
-          }
-        | undefined = rows[0];
-
-      if (!row) {
-        return null;
-      }
-
-      const activeConnections: number = Number(row.active_connections);
-      const maxConnections: number = Number(row.max_connections);
+      const activeConnections: number | null = counts.backends;
+      const maxConnections: number | null = counts.usableConnections;
 
       if (
-        !Number.isFinite(activeConnections) ||
-        !Number.isFinite(maxConnections) ||
+        activeConnections === null ||
+        maxConnections === null ||
         maxConnections <= 0
       ) {
         return null;
@@ -681,6 +681,28 @@ export const readGlobalRunnersOutage: () => Promise<GlobalRunnersOutage | null> 
     } catch (err) {
       logger.warn(
         "Could not read the global Runners; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
+/*
+ * The global probes, those that stopped reporting and those that report
+ * (#12953), as OneUptime Health reads them (GlobalProbesDisconnectedReader).
+ * Null - nothing said of them - when PostgreSQL cannot be read.
+ */
+export const readGlobalProbesDisconnected: () => Promise<GlobalProbesDisconnected | null> =
+  async (): Promise<GlobalProbesDisconnected | null> => {
+    try {
+      if (!PostgresAppInstance.isConnected()) {
+        return null;
+      }
+
+      return await GlobalProbesDisconnectedReader.read();
+    } catch (err) {
+      logger.warn(
+        "Could not read which global probes stopped reporting; master admins are told nothing of them this time.",
       );
       logger.warn(err);
       return null;
@@ -835,6 +857,10 @@ export const tellMasterAdmins: (options?: {
 
     // A global Runner offline (#12963).
     clusterSignals.globalRunners = await readGlobalRunnersOutage();
+
+    // A global probe that stopped while another reports (#12953).
+    clusterSignals.globalProbesDisconnected =
+      await readGlobalProbesDisconnected();
   }
 
   const plan: ServerAlertPlan = ServerAlertsUtil.plan({

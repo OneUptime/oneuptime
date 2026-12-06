@@ -232,28 +232,53 @@ OneUptime متغیرها را هنگام شروع می‌خواند. اگر یک
 - این گزارش هرگز خود پیام را نگه نمی‌دارد، چون بازنشانی گذرواژه یا پیوند ورود هر کسی را که آن را داشته باشد راه می‌دهد. پیوندی که در موضوع باشد به شکل `[link]` نگه داشته می‌شود.
 - فقط مدیران اصلی می‌توانند آن را بخوانند. هر ایمیل ۳۰ روز نگه داشته می‌شود.
 
+## Read bounces and spam complaints
+
+A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+
+- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
+- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
+- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+
+To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+
+| Mail service | In the mail service | Save under **Edit Email Events** |
+| --- | --- | --- |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
+| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+
+An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+
 ## باخبر شدن وقتی ایمیل یا پراب‌ها از کار می‌افتند
 
 وقتی ایمیل سرور از کار بیفتد، هیچ پراب سراسری گزارش ندهد، یک پراب سراسری عقب بماند (مانیتورهایش کمتر از مقدار تنظیم‌شده بررسی یا دستگاه‌های شبکه‌اش کمتر سرکشی شوند)، یا رونوشت‌های App دیگر کار پراب‌ها را به آن‌ها ندهند (چند دقیقه به بیشتر درخواست‌های کار آن‌ها پاسخ «مشغول» بدهند)، OneUptime به مدیران اصلی خبر می‌دهد، و یک بار دیگر وقتی همه‌چیز درست شود. سروری که همهٔ پراب‌هایش سفارشی‌اند هم از رونوشت‌های App باخبر می‌شود. جای آن را در کارت **اعلان‌های قطعی** در همین صفحه برگزینید:
 
 - **پوش به دستگاه‌های مدیران ارشد** یک اعلان پوش به هر دستگاهی می‌فرستد که مدیر اصلی‌ای در آن وارد اپ OneUptime شده است. تا وقتی خاموشش نکنید روشن است.
 - **پیامک به این شماره** از راه تنظیمات پیامک خود سرور یک پیامک می‌فرستد.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- **ایمیل اعلان مدیریت** از همه‌چیز جز خود ایمیل باخبر می‌شود.
+- وقتی هیچ‌کدام از این‌ها پیامی را نمی‌گیرد، مانند سرور تازه‌ای که پوشش هنوز به هیچ دستگاهی نمی‌رسد، نشانی ایمیل خود هر مدیر ارشد آن را می‌گیرد، مگر آنکه دربارهٔ ایمیل باشد.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+پیام هرگز از راه کانالی که از کار افتاده نمی‌رود، پس پیامی دربارهٔ ایمیل هرگز با ایمیل فرستاده نمی‌شود، و هرگز از راه کانالی که سرور همین حالا نمی‌تواند از آن بفرستد. هر تغییر برای هر کدام حداکثر ساعتی یک بار گزارش می‌شود، و چیزی که خراب می‌ماند روزی یک بار، همراه با اینکه چه مدت است خراب است. هرگز به اعضای پروژه خبر داده نمی‌شود.
 
 پیامی دربارهٔ رونوشت‌های App نام آن‌ها را می‌برد، می‌گوید چه مدت است که کار پراب‌ها را به آن‌ها نمی‌دهند، و به چند پراب. اینکه دوباره کار را پخش می‌کنند فقط وقتی گزارش می‌شود که نیم ساعت هیچ‌کدام درخواستی را رد نکرده باشد، پس رونوشتی که پیوسته می‌ایستد و دوباره راه می‌افتد فقط یک بار گزارش می‌شود. سلامت OneUptime در داشبورد مدیریت آن‌ها را زیر **تقسیم کار بین پراب‌ها** نشان می‌دهد، با زمان شروعش، در منطقه زمانی و قالب ساعت خودتان.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **ایمیل اعلان مدیریت** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+وقتی یک [کانال اعلان سفارشی](/docs/self-hosted/custom-notification-channels#وقتی-یک-کانال-دیگر-نمیرساند) که روشن است دیگر فراخوان‌ها را نمی‌رساند، این هم به همین شیوه خبر داده می‌شود، به **ایمیل اعلان مدیریت** هم، و یک بار دیگر وقتی کانال‌ها دوباره می‌رسانند. پیام نام کانال و دلیل را می‌گوید، مانند HTTP 503، و هرگز نشانی آن را نمی‌گوید.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+OneUptime وقتی یک Runner سراسری دیگر ضربان نمی‌فرستد هم به همین شیوه به آن‌ها خبر می‌دهد. پیام نام Runnerی را که آفلاین شد می‌برد، یا می‌گوید چند تا آفلاین شدند، و اینکه آیا گام‌های رانبوک هنوز روی Runner سراسری دیگری اجرا می‌شوند. یک Runner سراسری وقتی ۵ دقیقه ضربانی نفرستد آفلاین به شمار می‌آید، و هرگز برای دقیقه‌هایی که خود OneUptime از کار افتاده بود، و وقتی دوباره ضربان بفرستد، که زودتر از ۶ دقیقه پس از آفلاین شدنش نیست، برگشته به شمار می‌آید؛ پس از Runnerی که مدام می‌ایستد و دوباره راه می‌افتد فقط یک بار خبر داده می‌شود. [وقتی یک Runner سراسری دیگر ضربان نمی‌فرستد](/docs/runbooks/agents#وقتی-یک-runner-سراسری-دیگر-ضربان-نمیفرستد) را ببینید.
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#بررسی-پراب-قطعشده).
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+وقتی پیامک، تماس‌های تلفنی، اعلان‌های پوش، WhatsApp و Telegram خود سرور دیگر فرستاده نشوند هم خبر داده می‌شود، هرگز از راه همانی که از کار افتاده است. پیامی دربارهٔ پیامک یا تماس‌ها کد خطای Twilio و معنای آن را می‌گوید.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+پشتیبانی که ناموفق شود، یا اینکه یک هفته هیچ پشتیبانی گرفته نشده باشد، هم خبر داده می‌شود، همان‌طور که **راه‌اندازی سرور** در داشبورد مدیریت آن را می‌گوید، و هر چیز دیگری هم که سلامت OneUptime برای رفع پیدا کند: وقتی دو بررسی آن را دیده باشند، تا وقتی می‌ماند روزی یک بار، و وقتی رفع شود، همراه با اینکه چه مدت طول کشید. آنچه یک ایمیل ظرفیت پیش‌تر به همهٔ مدیران ارشد گفته است دوباره برایشان ایمیل نمی‌شود.
+
+کارت زیر گزینه‌هایش هر چیزی را که خبر می‌دهد، آخرین باری که خبر داد، و جایی که پیام بعدی‌اش می‌رود فهرست می‌کند. می‌گوید پوش به چند دستگاه می‌رسد، و وقتی هیچ‌کس از از کار افتادن ایمیل باخبر نمی‌شد هشدار می‌دهد. **ارسال آزمایشی** از راه هر راهی که برگزیده شده یک آزمایش می‌فرستد، و می‌گوید هر کدام چه کرد.
 
 ### A weekly summary
 

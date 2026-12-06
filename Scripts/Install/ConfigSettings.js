@@ -17,10 +17,13 @@
  *
  * The names a setting can reach OneUptime by are read from the compose
  * files themselves, so a setting added to them, or to the operator's own
- * docker-compose.override.yml, is known without a change here. This file
- * keeps only what the compose files cannot say: the names scripts read and
- * the names that never reach a container on purpose. Renamed and removed
- * settings are MergeEnvTemplate.js's (RENAMED_FROM, REMOVED_SETTINGS).
+ * docker-compose.override.yml, is known without a change here. What the
+ * compose files cannot say - the names scripts read, and the names that
+ * never reach a container on purpose - comes from the list of every
+ * setting (SettingRegistry.json, made from packages/Common/Server/Config/
+ * Settings.ts by npm run generate-settings, #12879): a setting's owner and
+ * what reads it. Renamed and removed settings are MergeEnvTemplate.js's
+ * (RENAMED_FROM, REMOVED_SETTINGS).
  *
  * CommonJS with no dependencies, like the rest of Scripts/Install: npm start
  * runs it before anything is installed.
@@ -30,125 +33,111 @@ const fs = require("fs");
 const path = require("path");
 // Renamed settings' old names, and settings a release removed.
 const { RENAMED_FROM, REMOVED_SETTINGS } = require("./MergeEnvTemplate");
+// The list of every setting, as SettingRegistry.json holds it.
+const { readSettingRegistry } = require("./SettingValues");
 
 const CONFIG_FILE = "config.env";
 const TEMPLATE_FILE = "config.example.env";
+// Every setting OneUptime reads: config.example.env leaves OneUptime Cloud's out (#12851).
+const SETTINGS_REFERENCE_URL =
+  "https://oneuptime.com/docs/self-hosted/settings-reference";
 const BASE_COMPOSE_FILE = "docker-compose.base.yml";
 
 // The block of docker-compose.base.yml that lists settings by name alone.
 const BY_NAME_BLOCK = "x-settings-by-name";
 
 /*
- * Names read outside OneUptime's containers, so no compose file names them:
- * by npm start, npm run update, npm run doctor and the backup scripts, by
- * Docker Compose itself (COMPOSE_*) or by the docker command (DOCKER_*).
- * Most are set in the shell for one run; config.env may hold them too.
+ * The list's settings (SettingRegistry.json), [] when it cannot be read:
+ * then nothing is said about names, rather than every name said to be
+ * unknown (knownSettingNames).
  */
-const READ_OUTSIDE_CONTAINERS = [
-  "ONEUPTIME_ALLOW_MAJOR_SKIP",
-  "ONEUPTIME_CONFIG_FILE",
-  "ONEUPTIME_KEEP_OLD_DEFAULTS",
-  "ONEUPTIME_RUN_BACKUP",
-  "ONEUPTIME_SETUP_TOKEN",
-  "ONEUPTIME_SKIP_BACKUP",
-  "ONEUPTIME_SKIP_PREFLIGHT",
-  "ONEUPTIME_TIERS_ON_OTHER_HOSTS",
-  "ONEUPTIME_UPDATE_TO",
-  // npm run doctor checks its value (Doctor.js).
-  "NODE_TLS_REJECT_UNAUTHORIZED",
-];
+const registeredSettings = () => {
+  const registry = readSettingRegistry();
 
-const READ_OUTSIDE_CONTAINERS_PATTERNS = [/^COMPOSE_/, /^DOCKER_/];
+  return registry ? registry.settings : [];
+};
+
+const registeredFamilies = () => {
+  const registry = readSettingRegistry();
+
+  return registry ? registry.prefixes : [];
+};
+
+const isReadBy = (entry, reader) => {
+  return Array.isArray(entry.readBy) && entry.readBy.indexOf(reader) !== -1;
+};
+
+/*
+ * Names read outside OneUptime's containers, so no compose file names them:
+ * by npm start, npm run update, npm run doctor and the backup scripts (the
+ * list's settings read by "scripts"), by Docker Compose itself (COMPOSE_*)
+ * or by the docker command (DOCKER_*). Most are set in the shell for one
+ * run; config.env may hold them too.
+ */
+const READ_OUTSIDE_CONTAINERS = registeredSettings()
+  .filter((setting) => {
+    return isReadBy(setting, "scripts");
+  })
+  .map((setting) => {
+    return setting.name;
+  });
+
+const READ_OUTSIDE_CONTAINERS_PATTERNS = registeredFamilies()
+  .filter((family) => {
+    return isReadBy(family, "compose");
+  })
+  .map((family) => {
+    return new RegExp(`^${family.prefix}`);
+  });
 
 /*
  * Names OneUptime's code reads that Docker Compose does not take from
- * config.env, on purpose, and what to say when config.env sets one:
+ * config.env, on purpose, and what to say when config.env sets one - the
+ * list's settings and families by their owner:
  *
  *   - platform: set by the operating system, Node.js, the container image,
  *     a cloud provider or Kubernetes. A value from the shell npm start runs
  *     in must not leak into the containers: a host's PATH, TZ or proxy, or
- *     an operator's own AWS credentials.
- *   - internal: OneUptime's compose files set it for each container.
+ *     an operator's own AWS credentials. The outbound proxy reaches the app
+ *     and the global Runner from config.env's HTTPS_PROXY, HTTP_PROXY and
+ *     NO_PROXY alone (#12973), OneUptime's own settings; the other
+ *     spellings stay out.
+ *   - internal: OneUptime's compose files set it for each container:
+ *     NODE_EXTRA_CA_CERTS from TRUSTED_CA_CERTIFICATES_FILE (#12974).
  *   - probe and runner: the probes and the runner Compose starts take their
  *     own GLOBAL_PROBE_1_..., GLOBAL_PROBE_2_... and GLOBAL_RUNNER_...
  *     settings.
  *
  * Tests/Ops/ComposeSettingsByName.test.js holds every name the server reads
  * to this: listed in the app's environment in docker-compose.base.yml, or
- * here.
+ * kept out here.
  */
 const NOT_PASSED = {
-  platform: [
-    "ALL_PROXY",
-    "APP_VERSION",
-    "BACKUP_POSTGRES_BIN_DIR",
-    // Where the Helm chart mounts what it found in its values, for OneUptime Health (#12860).
-    "CHART_FINDINGS_FILE",
-    "GIT_SHA",
-    // The Helm chart's release, for the app to find its migrate Job (#12889).
-    "HELM_RELEASE_NAME",
-    "HOME",
-    "HOSTNAME",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "JEST_WORKER_ID",
-    "K8S_CLUSTER_NAME",
-    "K8S_DEPLOYMENT_NAME",
-    "KUBERNETES_SERVICE_HOST",
-    "KUBERNETES_SERVICE_PORT",
-    "LD_LIBRARY_PATH",
-    "NODE_EXTRA_CA_CERTS",
-    "NODE_NAME",
-    "NODE_OPTIONS",
-    "NODE_TLS_REJECT_UNAUTHORIZED",
-    "NO_PROXY",
-    "ONEUPTIME_EDITION",
-    "ONEUPTIME_EE_DIR",
-    "PATH",
-    "PGOPTIONS",
-    "PGSSLMODE",
-    "PLAYWRIGHT_BROWSERS_PATH",
-    "POD_NAME",
-    "POD_NAMESPACE",
-    "POD_UID",
-    "TZ",
-    "UV_THREADPOOL_SIZE",
-    "all_proxy",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    // Read only by the tools that generate code, migrations and evaluations.
-    "AI_EVAL_JUDGE_API_KEY",
-    "AI_EVAL_JUDGE_BASE_URL",
-    "AI_EVAL_LLM_API_KEY",
-    "AI_EVAL_LLM_BASE_URL",
-    "DATABASE_MIGRATIONS_HOST",
-    "DATABASE_MIGRATIONS_PORT",
-    "DATABASE_PUBLISHED_PORT",
-    "DATA_SECURITY_MODEL_DIRECTORY",
-  ],
-  internal: [
-    "APP_ROLE",
-    "ENABLED_FEATURES",
-    // Given to each container as NODE_ENV.
-    "ENVIRONMENT",
-    "ONEUPTIME_URL",
-    "PROBE_INGEST_URL",
-    "RECEIVES_INGRESS_TRAFFIC",
-    "RUN_DATABASE_MIGRATIONS_ON_BOOT",
-  ],
+  platform: [],
+  internal: [],
 };
 
-const NOT_PASSED_PATTERNS = [
-  // The AWS SDK's own names, and OpenTelemetry's: OneUptime's are the
-  // OPENTELEMETRY_EXPORTER_OTLP_... settings.
-  { pattern: /^AWS_/, kind: "platform" },
-  { pattern: /^OTEL_/, kind: "platform" },
-  // Kubernetes marketplace installs only: the Helm chart sets them.
-  { pattern: /^ENTERPRISE_MARKETPLACE/, kind: "internal" },
-  { pattern: /^PROBE_/, kind: "probe" },
-  { pattern: /^ONEUPTIME_RUNNER_/, kind: "runner" },
-];
+for (const setting of registeredSettings()) {
+  if (setting.owner === "platform" || setting.owner === "internal") {
+    NOT_PASSED[setting.owner].push(setting.name);
+  }
+}
+
+const NOT_PASSED_PATTERNS = registeredFamilies()
+  .filter((family) => {
+    return family.owner !== "oneuptime";
+  })
+  .map((family) => {
+    let kind = family.owner === "platform" ? "platform" : "internal";
+
+    if (family.owner !== "platform" && isReadBy(family, "probe")) {
+      kind = "probe";
+    } else if (family.owner !== "platform" && isReadBy(family, "runner")) {
+      kind = "runner";
+    }
+
+    return { pattern: new RegExp(`^${family.prefix}`), kind: kind };
+  });
 
 /*
  * Names people guess, and the setting they are after. A name close to a
@@ -317,6 +306,13 @@ const knownSettingNames = (cwd, settings) => {
     known.add(name);
   }
 
+  // Every setting of OneUptime's own the list holds: each reaches what reads it.
+  for (const setting of registeredSettings()) {
+    if (setting.owner === "oneuptime") {
+      known.add(setting.name);
+    }
+  }
+
   return known;
 };
 
@@ -387,11 +383,32 @@ const closestName = (name, known) => {
   return best;
 };
 
+// What runs inside OneUptime's containers, as the list names it.
+const CONTAINER_READERS = ["app", "probe", "runner", "ingress", "datastore"];
+
+/*
+ * Why Docker Compose keeps a name out of OneUptime's containers: platform,
+ * internal, probe or runner; outside for a setting of OneUptime's that only
+ * Docker Compose itself or the scripts on this server read
+ * (DATABASE_PUBLISHED_PORT, or ENVIRONMENT, which each container gets as
+ * NODE_ENV); null for a name it does not keep out. A name the list holds
+ * is that setting, even where it begins as a family does:
+ * PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS is the app's.
+ */
 const notPassedKindOf = (name) => {
-  for (const kind of Object.keys(NOT_PASSED)) {
-    if (NOT_PASSED[kind].indexOf(name) !== -1) {
-      return kind;
+  const registry = readSettingRegistry();
+  const setting = registry ? registry.byName.get(name) : null;
+
+  if (setting) {
+    if (setting.owner === "platform" || setting.owner === "internal") {
+      return setting.owner;
     }
+
+    return CONTAINER_READERS.some((reader) => {
+      return isReadBy(setting, reader);
+    })
+      ? null
+      : "outside";
   }
 
   for (const entry of NOT_PASSED_PATTERNS) {
@@ -465,10 +482,16 @@ const settingNameFindings = (settings, known) => {
     const kind = notPassedKindOf(name);
     const closest = closestName(name, known);
 
-    if (kind !== null && !closest) {
+    // A setting of OneUptime's read outside the containers is known: never here.
+    if (kind !== null && NOT_PASSED_SAYS[kind] && !closest) {
       findings.push(
         Object.assign(
-          { level: "warn", name: name },
+          {
+            id: "setting-not-passed",
+            component: name,
+            level: "warn",
+            name: name,
+          },
           NOT_PASSED_SAYS[kind](name),
         ),
       );
@@ -476,6 +499,8 @@ const settingNameFindings = (settings, known) => {
     }
 
     findings.push({
+      id: "setting-unknown",
+      component: name,
       level: "warn",
       name: name,
       message: closest
@@ -483,7 +508,7 @@ const settingNameFindings = (settings, known) => {
         : `${name} in ${CONFIG_FILE} is not a setting OneUptime reads, so it does nothing.`,
       fix: closest
         ? `Rename ${name} to ${closest} in ${CONFIG_FILE}, then run npm start.`
-        : `Check the name against ${TEMPLATE_FILE}, which lists every setting, or delete the line.`,
+        : `Check the name against ${SETTINGS_REFERENCE_URL}, which lists every setting, or delete the line.`,
     });
   }
 
@@ -493,7 +518,9 @@ const settingNameFindings = (settings, known) => {
 module.exports = {
   BY_NAME_BLOCK,
   READ_OUTSIDE_CONTAINERS,
+  READ_OUTSIDE_CONTAINERS_PATTERNS,
   NOT_PASSED,
+  NOT_PASSED_PATTERNS,
   NAME_HINTS,
   byNameSettingsOf,
   settingsComposeReads,

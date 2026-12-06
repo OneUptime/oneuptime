@@ -79,6 +79,8 @@ const {
   FREE_DISK_FIX,
 } = require("../../Scripts/Install/DoctorInContainers");
 const { installModulesRequiredBy } = require("./Utils/InstallModules");
+const { loadCommonModule } = require("./Utils/AgentLogSeverityConfigs");
+const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const ROOT_PACKAGE = JSON.parse(
@@ -398,6 +400,49 @@ const EMAIL_NOT_SET_UP = {
   fixSentence: "Finish it on the Server setup page.",
 };
 
+// A newer release, as a server that reads the releases in between says it (#12885).
+const NEWER_RELEASE = {
+  current: "18.0.0",
+  latest: "18.4.0",
+  isUpdateAvailable: true,
+  isUpdateCheckDisabled: false,
+};
+
+const UPDATE_WITH_NOTHING_TO_READ = {
+  id: "update-available",
+  level: "info",
+  title: "Version",
+  words:
+    "This server runs OneUptime {{current}}. {{latest}} is out, and no release in between lists a breaking change.",
+  fix: "Back up, then update with npm run update.",
+  values: { current: "18.0.0", latest: "18.4.0" },
+  adminPath: null,
+  guidePath: "/docs/installation/upgrading",
+  sentence:
+    "This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+  fixSentence: "Back up, then update with npm run update.",
+};
+
+const UPDATE_WITH_BREAKING_CHANGES = {
+  ...UPDATE_WITH_NOTHING_TO_READ,
+  level: "warn",
+  words:
+    "This server runs OneUptime {{current}}. {{latest}} is out, with {{changes}} in between. Read them before you update.",
+  values: {
+    current: "18.0.0",
+    latest: "18.4.0",
+    changes: "2 breaking changes",
+  },
+  details: [
+    "18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+    "18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+    7,
+    "  ",
+  ],
+  sentence:
+    "This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+};
+
 const PROBES_NOT_REPORTING = {
   id: "setup-probes",
   level: "warn",
@@ -562,6 +607,13 @@ const runDoctor = async (options) => {
           },
       fileSystem: given.fileSystem,
       request: network.request,
+      // The ingest's answer to a call without a key, unless the test gives
+      // its own: no test calls this machine's own port 4317 (#12977).
+      askOtlpGrpc:
+        given.askOtlpGrpc ||
+        (() => {
+          return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+        }),
       certificate: (hostname, port) => {
         certificates.push(`${hostname}:${port}`);
 
@@ -576,6 +628,8 @@ const runDoctor = async (options) => {
       host: given.host,
       backupSchedule: given.backupSchedule,
       offsiteCheck: given.offsiteCheck,
+      doctorSchedule: given.doctorSchedule,
+      sendHostChecks: given.sendHostChecks,
     });
 
     // config.env's mode as the doctor left it (#12881), read before `files` reads it.
@@ -653,6 +707,7 @@ describe("config.env", () => {
 
       expect(findings).toEqual([
         finding(
+          "provision-ssl-invalid",
           "warn",
           `PROVISION_SSL in config.env is ${value}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
         ),
@@ -690,6 +745,7 @@ describe("config.env", () => {
       ),
     ).toEqual([
       finding(
+        "host-invalid",
         "fix",
         "HOST in config.env is 2001:db8::1, an IPv6 address without the brackets a web address needs around one, so no browser can open OneUptime at it. Write HOST=[2001:db8::1].",
       ),
@@ -716,6 +772,7 @@ describe("config.env", () => {
       ),
     ).toEqual([
       finding(
+        "host-invalid",
         "fix",
         'HOST in config.env is oneuptime,example.com, which is not a domain name: a domain name has the letters a to z, digits, hyphens and dots only, and "," is none of them.',
       ),
@@ -791,6 +848,7 @@ describe("config.env", () => {
     expect(findings).toEqual([
       Object.assign(
         finding(
+          "database-password-placeholder",
           "warn",
           "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships, which everybody knows.",
           "Change it in PostgreSQL and in config.env together: https://oneuptime.com/docs/installation/docker-compose#change-the-database-password",
@@ -807,11 +865,9 @@ describe("config.env", () => {
    * finding (withoutFindingsSaid), so one thing is said once.
    */
   test("the placeholders say OneUptime Health's findings on the same secrets in their place", () => {
-    const secrets = configFindings(readSettings(TEMPLATE), {}).find(
-      (entry) => {
-        return entry.message.indexOf("GLOBAL_PROBE_1_KEY") !== -1;
-      },
-    );
+    const secrets = configFindings(readSettings(TEMPLATE), {}).find((entry) => {
+      return entry.message.indexOf("GLOBAL_PROBE_1_KEY") !== -1;
+    });
 
     expect(secrets.covers).toEqual([
       "shipped-probe-key",
@@ -851,6 +907,7 @@ describe("config.env", () => {
 
     expect(findings).toEqual([
       finding(
+        "shipped-encryption-secret",
         "warn",
         "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
         "On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. On an install that already stores credentials, rotate it with npm run rotate-encryption-secret: changing the value alone makes stored credentials unreadable. https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret",
@@ -1068,7 +1125,11 @@ describe("the services", () => {
     );
 
     expect(findings).toEqual([
-      finding("ok", `Every service is running: ${SERVICES.join(", ")}.`),
+      finding(
+        "services-running",
+        "ok",
+        `Every service is running: ${SERVICES.join(", ")}.`,
+      ),
     ]);
   });
 
@@ -1081,6 +1142,7 @@ describe("the services", () => {
 
     expect(findings).toEqual([
       finding(
+        { id: "service-no-container", component: "probe-1" },
         "fix",
         "The probe-1 service is not running: it has no container.",
         "Run npm start to start every service.",
@@ -1130,6 +1192,7 @@ describe("the services", () => {
 
     expect(findings).toEqual([
       finding(
+        { id: "service-starting", component: "clickhouse" },
         "warn",
         "The clickhouse service is still starting.",
         "Wait a minute, then run npm run doctor again.",
@@ -1322,6 +1385,45 @@ describe("the scale overlay's tiers", () => {
         return call.startsWith("docker ps ");
       }),
     ).toEqual([]);
+  });
+
+  /*
+   * The config.env lines OneUptime Health > Capacity > Plan prints to move
+   * a stock install to the medium profile (#12915,
+   * packages/Common/Types/Capacity/CapacityPlanChange.ts): once npm start
+   * runs the tiers they hand work to, the doctor has nothing to say.
+   */
+  test("the lines OneUptime Health > Capacity > Plan prints for medium look right once npm start runs their tiers (#12915)", async () => {
+    const { getComposeLines, STOCK_COMPOSE_INSTALL } = loadCommonModule(
+      "Types/Capacity/CapacityPlanChange.ts",
+    );
+    const lines = getComposeLines({
+      compose: STOCK_COMPOSE_INSTALL,
+      profile: "medium",
+    });
+    const services = SERVICES.concat([
+      "worker",
+      "critical-worker",
+      "telemetry-writer",
+      "pgbouncer",
+    ]);
+    const result = await runDoctor({
+      config: healthyConfig(lines),
+      docker: {
+        services: services,
+        containers: services.map((service) => {
+          return running(service);
+        }),
+      },
+    });
+
+    expect(lines).toContain(
+      "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+    );
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      ["Checking this OneUptime:", "", "Everything looks right."].join("\n"),
+    );
   });
 });
 
@@ -1952,7 +2054,7 @@ describe("--logs: each error's time, a window, and the lines of a reference (#12
 describe("OneUptime at the ingress", () => {
   test("ready is one passing line", () => {
     expect(ingressFindings("http://localhost", { status: 200 })).toEqual([
-      finding("ok", "OneUptime answers at http://localhost."),
+      finding("ingress-ready", "ok", "OneUptime answers at http://localhost."),
     ]);
   });
 
@@ -2457,10 +2559,15 @@ describe("what the server says of itself", () => {
   test("a healthy server: datastores, migrations, queues and setup in one passing line, and the version", () => {
     expect(serverFindings(ok([]), "https://oneuptime.example.com")).toEqual([
       finding(
+        "server-healthy",
         "ok",
         "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.",
       ),
-      finding("ok", "OneUptime 14.0.108, the latest release."),
+      finding(
+        "version-current",
+        "ok",
+        "OneUptime 14.0.108, the latest release.",
+      ),
     ]);
   });
 
@@ -2474,14 +2581,20 @@ describe("what the server says of itself", () => {
   test("the queues are moving only where the server read who works them", () => {
     const unread = [
       finding(
+        "server-healthy",
         "ok",
         "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up.",
       ),
       finding(
+        "queue-workers-unchecked",
         "note",
         "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check.",
       ),
-      finding("ok", "OneUptime 14.0.108, the latest release."),
+      finding(
+        "version-current",
+        "ok",
+        "OneUptime 14.0.108, the latest release.",
+      ),
     ];
 
     expect(
@@ -2602,13 +2715,23 @@ describe("what the server says of itself", () => {
       "https://oneuptime.example.com",
     );
 
+    // With the server's own id, and its title as what it is about, for --json (#12821).
     expect(findings[0]).toEqual(
-      finding(
-        "fix",
-        "Email: Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
-        "Set it up at https://oneuptime.example.com/admin/settings/smtp",
+      Object.assign(
+        finding(
+          { id: "setup-email", component: "Email" },
+          "fix",
+          "Email: Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
+          "Set it up at https://oneuptime.example.com/admin/settings/smtp",
+        ),
+        {
+          source: "server",
+          sentence:
+            "Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
+        },
       ),
     );
+    expect(findings[1].id).toBe("setup-probes");
     expect(findings[1].level).toBe("warn");
     expect(findings[1].fix).toBe(
       "Set it up at https://oneuptime.example.com/admin/settings/probes",
@@ -2722,10 +2845,119 @@ describe("what the server says of itself", () => {
   test("a row that is not a finding is left out", () => {
     expect(
       serverFindings(
-        ok([null, { level: "fix" }, { level: "info", sentence: "x" }]),
+        ok([null, { level: "fix" }, { level: "panic", sentence: "x" }]),
         null,
       ).map((entry) => entry.level),
     ).toEqual(["ok", "ok"]);
+  });
+
+  /*
+   * #12885: a newer release with nothing to read before taking it is
+   * worth knowing, never a warning - a note after the rest, and the passing
+   * line still says all is right. One whose releases in between list
+   * breaking changes is worth a look, with each under it as its notes
+   * title it.
+   */
+  test("a newer release with nothing to read first is a note after the rest, with no fix", () => {
+    const findings = serverFindings(
+      ok([UPDATE_WITH_NOTHING_TO_READ], { version: NEWER_RELEASE }),
+      "https://oneuptime.example.com",
+    );
+
+    // With the server's own id, its title and its guide (#12821, #12794).
+    expect(findings).toEqual([
+      finding(
+        "server-healthy",
+        "ok",
+        "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.",
+      ),
+      Object.assign(
+        finding(
+          { id: "update-available", component: "Version" },
+          "note",
+          "Version: This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+        ),
+        {
+          source: "server",
+          sentence:
+            "This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+          guide: "https://oneuptime.com/docs/installation/upgrading",
+        },
+      ),
+    ]);
+  });
+
+  test("breaking changes in between are worth a look, each under it as its notes title it", () => {
+    expect(
+      serverFindings(
+        ok([UPDATE_WITH_BREAKING_CHANGES], { version: NEWER_RELEASE }),
+        null,
+      ),
+    ).toEqual([
+      // Its guide is in its fix already, so it is not said twice (#12794).
+      Object.assign(
+        finding(
+          { id: "update-available", component: "Version" },
+          "warn",
+          "Version: This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+          "Back up, then update with npm run update. https://oneuptime.com/docs/installation/upgrading",
+          [
+            "- 18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+            "- 18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+          ],
+        ),
+        {
+          source: "server",
+          sentence:
+            "This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+        },
+      ),
+    ]);
+  });
+
+  // #12885: a newer release with nothing to read before taking it.
+  test("npm run doctor says a routine newer release as a note, counts it as nothing, and exits 0", async () => {
+    const answer = serverAnswer([UPDATE_WITH_NOTHING_TO_READ], {
+      version: NEWER_RELEASE,
+    });
+    const result = await runDoctor({
+      network: {
+        doctor: { status: 200, body: JSON.stringify(answer), json: answer },
+      },
+    });
+
+    expect(result.output).toBe(
+      [
+        "Checking this OneUptime:",
+        "  • Version: This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+        // Where updating is explained (#12794).
+        "      Guide: https://oneuptime.com/docs/installation/upgrading",
+        "",
+        "Everything looks right.",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("npm run doctor prints each breaking change in between under the warning", async () => {
+    const answer = serverAnswer([UPDATE_WITH_BREAKING_CHANGES], {
+      version: NEWER_RELEASE,
+    });
+    const result = await runDoctor({
+      network: {
+        doctor: { status: 200, body: JSON.stringify(answer), json: answer },
+      },
+    });
+
+    expect(result.output).toContain(
+      [
+        "  ! Version: This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+        "        - 18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+        "        - 18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+        "      Fix: Back up, then update with npm run update. https://oneuptime.com/docs/installation/upgrading",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
   });
 
   test("an update is not called the latest release", () => {
@@ -2857,13 +3089,18 @@ describe("the products switched off on the server", () => {
 
   test("every product on is one passing line", () => {
     expect(productsFindings(products(), PUBLIC_URL)).toEqual([
-      finding("ok", "Products: every product is switched on."),
+      finding(
+        "products-all-on",
+        "ok",
+        "Products: every product is switched on.",
+      ),
     ]);
   });
 
   test("a preset an admin saved: its name, how many are on, and where to change it", () => {
     expect(productsFindings(MONITORING_ONLY, PUBLIC_URL)).toEqual([
       finding(
+        "products-switched-off",
         "note",
         "Products: Monitoring and status pages (5 of 44 on), set in the Admin Dashboard at https://oneuptime.example.com/admin/settings/products.",
       ),
@@ -2927,8 +3164,13 @@ describe("the products switched off on the server", () => {
     );
 
     expect(found).toEqual([
-      finding("ok", "Products: every product is switched on."),
       finding(
+        "products-all-on",
+        "ok",
+        "Products: every product is switched on.",
+      ),
+      finding(
+        "products-unknown-names",
         "warn",
         "SERVER_PRODUCTS in config.env names what OneUptime does not know, so it left them out: monitor, statuspages.",
         "Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See https://oneuptime.com/docs/installation/docker-compose#run-only-what-you-need",
@@ -2964,8 +3206,13 @@ describe("the products switched off on the server", () => {
         PUBLIC_URL,
       ),
     ).toEqual([
-      finding("ok", "Products: every product is switched on."),
       finding(
+        "products-all-on",
+        "ok",
+        "Products: every product is switched on.",
+      ),
+      finding(
+        "telemetry-ingestion-stopped",
         "note",
         "Telemetry ingestion is stopped (DISABLE_TELEMETRY_INGESTION=true), so Logs, Metrics, Traces, Profiles and Exceptions are off for every project.",
       ),
@@ -2982,6 +3229,7 @@ describe("the products switched off on the server", () => {
 
     expect(found[1]).toEqual(
       finding(
+        "telemetry-ingestion-unneeded",
         "note",
         "Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: set DISABLE_TELEMETRY_INGESTION=true in config.env, then run npm start.",
       ),
@@ -3117,7 +3365,11 @@ describe("HOST, from outside the containers", () => {
     expect(
       addressFindings("https://oneuptime.example.com", { status: 200 }),
     ).toEqual([
-      finding("ok", "https://oneuptime.example.com reaches this OneUptime."),
+      finding(
+        "address-reaches",
+        "ok",
+        "https://oneuptime.example.com reaches this OneUptime.",
+      ),
     ]);
   });
 
@@ -3165,6 +3417,7 @@ describe("a proxy in front of OneUptime", () => {
       ),
     ).toEqual([
       finding(
+        "proxy-passes-host",
         "ok",
         "Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.",
       ),
@@ -3297,6 +3550,7 @@ describe("a proxy in front of OneUptime", () => {
       ),
     ).toEqual([
       finding(
+        "proxy-passes-host",
         "ok",
         "Requests to http://oneuptime.example.com reach OneUptime with their host name.",
       ),
@@ -3327,6 +3581,7 @@ describe("the certificate, when PROVISION_SSL is on", () => {
       certificateFindings("oneuptime.example.com", VALID_CERTIFICATE, NOW, []),
     ).toEqual([
       finding(
+        "certificate-valid",
         "ok",
         "The certificate for oneuptime.example.com, from Let's Encrypt, is valid until 2027-02-10.",
       ),
@@ -3662,6 +3917,7 @@ describe("HTTP/2 turned off for HOST (#9973)", () => {
 
       expect(found).toEqual([
         reminder(
+          "http2-off",
           REMINDER.replace("NGINX_HTTP2=off in", `NGINX_HTTP2=${written} in`),
         ),
       ]);
@@ -3760,6 +4016,7 @@ describe("HTTP/2 turned off for HOST (#9973)", () => {
         ]),
       ).toEqual([
         finding(
+          "http2-setting-unknown",
           "warn",
           `NGINX_HTTP2 in config.env is ${value}, which the ingress reads as neither on nor off, so HTTP/2 stays on for oneuptime.example.com.`,
           "To turn it off, set NGINX_HTTP2=off, then run npm start. To keep it on, set NGINX_HTTP2=on.",
@@ -3774,7 +4031,7 @@ describe("HTTP/2 turned off for HOST (#9973)", () => {
         settingsOf(healthyConfig(["NGINX_HTTP2=off"]).split("\n")),
         {},
       ),
-    ).toEqual([reminder(REMINDER)]);
+    ).toEqual([reminder("http2-off", REMINDER)]);
   });
 
   test("config.example.env ships it on, so a new install is reminded of nothing", () => {
@@ -3982,7 +4239,7 @@ describe("HTTP/2 turned off for HOST (#9973)", () => {
 describe("disk", () => {
   test("plenty free is a passing line", () => {
     expect(diskFindings(200 * 1000 * 1000 * 1000, "/var/lib/docker")).toEqual([
-      finding("ok", "200 GB free for Docker's images and data."),
+      finding("disk-ok", "ok", "200 GB free for Docker's images and data."),
     ]);
   });
 
@@ -3996,30 +4253,30 @@ describe("disk", () => {
     expect(short.level).toBe("warn");
     expect(full.level).toBe("fix");
     expect(full.message).toContain("is nearly full");
-    expect(full.fix).toContain("docker system prune");
+    expect(full.fix).toContain("npm run cleanup");
   });
 
   /*
    * #12825: `docker system prune` without -a removes only the images no tag
    * names, so earlier OneUptime versions' images, which fill the disk after
-   * updates, stayed. The fix names commands that remove every image no
-   * container uses, and never a volume.
+   * updates, stayed. #12845: with -a it, and docker image prune -a, remove
+   * every other project's unused images too. The fix is npm run cleanup,
+   * which removes the images of earlier OneUptime releases no container
+   * uses, and never a volume.
    */
-  test("nearly full: the fix removes the images no container uses, not only untagged ones, and never a volume", () => {
+  test("nearly full: the fix removes the images of earlier releases no container uses, of this install alone, and never a volume", () => {
     const full = diskFindings(
       MINIMUM_FREE_DISK_TO_RUN_BYTES - 1,
       "/var/lib/docker",
     )[0];
-    const commands = full.fix.match(/docker [a-z]+ prune[^,:.]*/g);
 
-    expect(commands).toEqual([
-      "docker image prune -a --filter until=168h removes the images no container uses that are more than a week old",
-      "docker system prune -a removes every image",
-    ]);
     expect(full.fix).toContain(
-      "Neither removes a volume, where OneUptime keeps its data: never add --volumes.",
+      "npm run cleanup removes the images of earlier OneUptime releases that no container uses, and nothing of another project on this server.",
     );
-    expect(full.fix.split("--volumes").length - 1).toBe(1);
+    expect(full.fix).not.toContain("prune");
+    expect(full.fix).toContain(
+      "Never remove a volume: OneUptime keeps its data in its volumes.",
+    );
   });
 
   test("a disk it cannot measure says nothing", () => {
@@ -4033,13 +4290,16 @@ describe("disk", () => {
       diskFindings(60 * gigabytes, "/var/lib/docker", 400 * gigabytes),
     ).toEqual([
       finding(
+        "disk-share-low",
         "warn",
         `Only 60 GB free at /var/lib/docker, 15% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
       ),
     ]);
     expect(
       diskFindings(80 * gigabytes, "/var/lib/docker", 400 * gigabytes),
-    ).toEqual([finding("ok", "80 GB free for Docker's images and data.")]);
+    ).toEqual([
+      finding("disk-ok", "ok", "80 GB free for Docker's images and data."),
+    ]);
   });
 
   test("npm run doctor reads the size of the disk with what is free on it (#12919)", async () => {
@@ -4961,8 +5221,10 @@ describe("when a step of npm start fails (#12806)", () => {
     expect(steps[steps.length - 1]).toBe(
       "node ./Scripts/Install/Doctor.js --after-start",
     );
-    // npm run update ends with npm start, so its start runs the doctor too.
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    // npm run update runs npm start, so its start runs the doctor too.
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
     for (const [name, command] of Object.entries(ROOT_PACKAGE.scripts)) {
       expect({
         name,
@@ -5497,6 +5759,297 @@ describe("the copy of each backup off the server", () => {
   });
 });
 
+/*
+ * #12820: npm start schedules `npm run doctor -- --report` (DoctorSchedule.js,
+ * tested in DoctorSchedule.test.js), and --report tells OneUptime Health what
+ * the run found (HostChecksReport.js, tested in HostChecksReport.test.js).
+ * Here: what the doctor hands them, and does with their answers.
+ */
+describe("the scheduled doctor", () => {
+  const HOST_CHECKS_URL = "http://localhost/api/admin/health/host-checks";
+
+  const scheduleThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      doctorSchedule: (given) => {
+        calls.push(given);
+        return answer || { lines: [], findings: [], mode: "scheduled" };
+      },
+    };
+  };
+
+  const tellThat = (told) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      sendHostChecks: (given) => {
+        calls.push(given);
+        return Promise.resolve(
+          told || { told: true, message: null, fix: null },
+        );
+      },
+    };
+  };
+
+  // The server's answer while it has the last report of this server's doctor.
+  const awaitingAnswer = () => {
+    const answer = serverAnswer([], {
+      hostChecks: [
+        {
+          source: "host",
+          receivedAt: NOW.toISOString(),
+          everyMinutes: 15,
+          isOverdue: false,
+          skipped: [],
+        },
+      ],
+    });
+
+    return { status: 200, json: answer, body: JSON.stringify(answer) };
+  };
+
+  test("after npm start it is put in place, and what changed is said before the summary", async () => {
+    const schedule = scheduleThat({
+      lines: [
+        "  ✓ Checks: npm run doctor -- --report now runs every 15 minutes.",
+      ],
+      findings: [
+        finding("ok", "npm run doctor -- --report runs every 15 minutes."),
+      ],
+      mode: "scheduled",
+    });
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      doctorSchedule: schedule.doctorSchedule,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      "  ✓ Checks: npm run doctor -- --report now runs every 15 minutes.\n✓ Everything looks right.",
+    );
+    expect(schedule.calls).toHaveLength(1);
+    expect(schedule.calls[0].apply).toBe(true);
+    expect(schedule.calls[0].settings.get("HOST")).toBe(
+      "oneuptime.example.com",
+    );
+    // The folder npm start ran in, where config.env is.
+    expect(path.basename(schedule.calls[0].folder)).toMatch(/^doctor-/);
+  });
+
+  test("npm run doctor only checks it, and --fix puts it in place", async () => {
+    const checked = scheduleThat();
+
+    await runDoctor({ doctorSchedule: checked.doctorSchedule });
+
+    expect(checked.calls[0].apply).toBe(false);
+
+    const fixed = scheduleThat();
+
+    await runDoctor({ argv: ["--fix"], doctorSchedule: fixed.doctorSchedule });
+
+    expect(fixed.calls[0].apply).toBe(true);
+  });
+
+  test("a folder without docker-compose.yml, as these tests' are, is left alone by the real schedule", async () => {
+    const result = await runDoctor({ argv: ["--after-start"] });
+
+    expect(result.output).toBe("✓ Everything looks right.");
+    expect(
+      result.network.requests.filter((entry) => {
+        return entry.url === HOST_CHECKS_URL;
+      }),
+    ).toEqual([]);
+  });
+
+  test("--report tells OneUptime Health the doctor's own findings, without their details, and says it did", async () => {
+    const tell = tellThat();
+    const result = await runDoctor({
+      argv: ["--report"],
+      certificate: { error: "ECONNREFUSED" },
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(tell.calls).toHaveLength(1);
+    expect(tell.calls[0].settings.get("ONEUPTIME_SECRET")).toBe(SECRET);
+
+    const body = tell.calls[0].body;
+
+    // A run by hand: no schedule.
+    expect(body.everyMinutes).toBe(null);
+    expect(body.report.tool).toBe("npm-run-doctor");
+    expect(
+      body.report.findings.map((entry) => {
+        return entry.id;
+      }),
+    ).toContain("https-not-answering");
+
+    for (const entry of body.report.findings) {
+      expect(entry.source).toBe("host");
+      expect(["fix", "warn"]).toContain(entry.level);
+      expect(entry.details).toEqual([]);
+    }
+
+    expect(body.report.target.folder).toBe(null);
+    expect(result.output).toContain(
+      "OneUptime Health was told what this run found, and lists it under Seen from the host.",
+    );
+  });
+
+  test("with the doctor's own request: a POST to the ingress on this server, with the cluster key", async () => {
+    const result = await runDoctor({ argv: ["--report"] });
+
+    expect(
+      result.network.requests.filter((entry) => {
+        return entry.url === HOST_CHECKS_URL;
+      }),
+    ).toEqual([
+      {
+        url: HOST_CHECKS_URL,
+        method: "POST",
+        headers: { Host: "localhost", clusterkey: encodeURIComponent(SECRET) },
+      },
+    ]);
+    // The fake ingress takes nothing there: said, worth a look.
+    expect(result.output).toContain(
+      "OneUptime did not answer at http://localhost (ECONNREFUSED), so OneUptime Health was not told what this run found.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("a scheduled run says how often it runs, tries no backup destination, and is quiet when all is well", async () => {
+    const tell = tellThat();
+    const offsite = [];
+    const result = await runDoctor({
+      argv: ["--report", "--every", "15m", "--quiet"],
+      config: healthyConfig([
+        "BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime",
+      ]),
+      offsiteCheck: (given) => {
+        offsite.push(given);
+        return { findings: [] };
+      },
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(tell.calls[0].body.everyMinutes).toBe(15);
+    expect(offsite).toEqual([]);
+    expect(result.output).toBe("");
+    expect(result.code).toBe(0);
+  });
+
+  test("a report OneUptime did not take is worth a look, with why", async () => {
+    const tell = tellThat({
+      told: false,
+      message:
+        "This OneUptime does not take the doctor's reports yet, so OneUptime Health does not show what this server sees.",
+      fix: "Update it with npm run update: the next run tells it.",
+    });
+    const result = await runDoctor({
+      argv: ["--report", "--every", "15m", "--quiet"],
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(result.output).toContain(
+      "This OneUptime does not take the doctor's reports yet",
+    );
+    expect(result.output).toContain(
+      "Update it with npm run update: the next run tells it.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("a finding that says one of the server's own in its place is not sent: the server says it itself", async () => {
+    const tell = tellThat();
+    const result = await runDoctor({
+      argv: ["--report"],
+      config: healthyConfig([
+        "DATABASE_PASSWORD=please-change-this-to-random-value",
+      ]),
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(result.output).toContain(
+      "DATABASE_PASSWORD in config.env is still the placeholder",
+    );
+    expect(JSON.stringify(tell.calls[0].body)).not.toContain(
+      "DATABASE_PASSWORD",
+    );
+  });
+
+  test.each([
+    [
+      ["--every", "15m"],
+      "--every says how often a schedule runs --report, so it goes with --report.",
+    ],
+    [
+      ["--report", "--every", "7m"],
+      "--every 7m is not how often the doctor may run.",
+    ],
+    [["--report", "--every"], "--every needs how often the doctor runs."],
+  ])("%j is refused before any check", async (argv, message) => {
+    const tell = tellThat();
+    const result = await runDoctor({
+      argv: argv,
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(result.code).toBe(2);
+    expect(result.output).toContain(message);
+    expect(result.docker.calls).toEqual([]);
+    expect(tell.calls).toEqual([]);
+  });
+
+  test("DOCTOR_SCHEDULE=off: npm start says so while the server still awaits this server's reports", async () => {
+    const tell = tellThat();
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      network: { doctor: awaitingAnswer() },
+      doctorSchedule: scheduleThat({ lines: [], findings: [], mode: "off" })
+        .doctorSchedule,
+      sendHostChecks: tell.sendHostChecks,
+    });
+
+    expect(
+      tell.calls.map((entry) => {
+        return entry.body;
+      }),
+    ).toEqual([{ stopped: true, tool: "npm-run-doctor" }]);
+    expect(result.output).toBe(
+      "  ✓ Checks: OneUptime Health no longer awaits the reports of npm run doctor -- --report: DOCTOR_SCHEDULE=off in config.env.\n✓ Everything looks right.",
+    );
+  });
+
+  test("...and says nothing when the server awaits none, when the schedule is on, or in a run that only checks", async () => {
+    for (const run of [
+      { argv: ["--after-start"], mode: "off", network: {} },
+      {
+        argv: ["--after-start"],
+        mode: "scheduled",
+        network: { doctor: awaitingAnswer() },
+      },
+      { argv: [], mode: "off", network: { doctor: awaitingAnswer() } },
+    ]) {
+      const tell = tellThat();
+
+      await runDoctor({
+        argv: run.argv,
+        network: run.network,
+        doctorSchedule: scheduleThat({
+          lines: [],
+          findings: [],
+          mode: run.mode,
+        }).doctorSchedule,
+        sendHostChecks: tell.sendHostChecks,
+      });
+
+      expect(tell.calls).toEqual([]);
+    }
+  });
+});
+
 describe("tidied", () => {
   test("npm run run-probes starts only the probe the stock compose file defines", () => {
     const compose = fs.readFileSync(
@@ -5833,6 +6386,10 @@ describe("the Docker Compose guide", () => {
     ),
     "utf8",
   );
+  // The English page's sections, in order: every copy has its own words for them, in the same places.
+  const englishSections = guide.split("\n").filter((line) => {
+    return line.startsWith("## ");
+  });
 
   test("every entry of its troubleshooting list is detected, partly, or not, with the reason", () => {
     const troubleshooting = guide.slice(
@@ -5902,7 +6459,7 @@ describe("the Docker Compose guide", () => {
       "Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on",
     );
     expect(check).toContain(
-      "the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.",
+      "the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.",
     );
     // Each error's time, the window and a reference's lines (#12824).
     expect(check).toContain(
@@ -5978,10 +6535,14 @@ describe("the Docker Compose guide", () => {
       const headings = page.split("\n").filter((line) => {
         return line.startsWith("## ");
       });
-      // Check your installation, Troubleshooting, Next steps: the last three.
+      const checkAt = englishSections.indexOf("## Check your installation");
+      const troubleshootingAt = englishSections.indexOf("## Troubleshooting");
+
+      expect(headings).toHaveLength(englishSections.length);
+
       const check = page.slice(
-        page.indexOf(`\n${headings[headings.length - 3]}\n`),
-        page.indexOf(`\n${headings[headings.length - 2]}\n`),
+        page.indexOf(`\n${headings[checkAt]}\n`),
+        page.indexOf(`\n${headings[checkAt + 1]}\n`),
       );
 
       expect(check).toContain("```bash\nnpm run doctor\n```");
@@ -5990,7 +6551,8 @@ describe("the Docker Compose guide", () => {
         "```bash\nnpm run doctor -- --logs --reference 1a2b3c4d\n```",
       );
       expect(check).toContain("`--since 6h`");
-      expect(check).toContain("from inside each database's container");
+      // The free disk paragraph, by its command: its words are each language's own.
+      expect(check).toContain("`npm run cleanup`");
       expect(check).toContain("npm run doctor -- --fix --yes");
       expect(check).toContain("`config.env.bak-<date>-<time>`");
       expect(check).toContain("`1`");
@@ -6002,11 +6564,15 @@ describe("the Docker Compose guide", () => {
       expect(check).toContain("`SERVER_PRODUCTS`");
       expect(
         page
-          .slice(page.indexOf(`\n${headings[headings.length - 2]}\n`))
+          .slice(page.indexOf(`\n${headings[troubleshootingAt]}\n`))
           .split("\n")[3],
       ).toContain("`npm run doctor`");
-      // npm start runs it when a start fails, and "Maximum retries reached" names it first (#12806).
-      expect(check).toContain("`npm start` runs the doctor before it stops");
+      /*
+       * npm start runs it when a start fails, and "Maximum retries reached"
+       * names it first (#12806): the paragraph by its commands, `npm start`
+       * then `npm run update`, as its words are each language's own.
+       */
+      expect(check).toMatch(/`npm start`[^\n]*`npm run update`/);
       const retries = retriesEntryOf(page);
       const doctor = retries.indexOf("```bash\nnpm run doctor\n```");
 
@@ -6423,6 +6989,27 @@ describe("npm run doctor -- --fix: a copy of config.env, whole writes, and fixes
       expect(result.files["config.env"]).toBe(MOVED);
     });
 
+    // While the ingress takes the PROXY protocol, at 7848 (#12980).
+    test("a probe calling where the ingress takes only the PROXY protocol is pointed at 7848", async () => {
+      const config = healthyConfig([
+        "INGRESS_PROXY_PROTOCOL=true",
+        "INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8",
+        "GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost",
+      ]);
+      const result = await runDoctor({
+        argv: ["--fix", "--yes"],
+        config: config,
+        docker: { containers: ingressOn(80) },
+      });
+
+      expect(result.output).toContain(
+        "  ✗ The bundled probe calls OneUptime where the ingress is not (GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost in config.env): with INGRESS_PROXY_PROTOCOL=true, the ingress takes this server's own requests at http://localhost:7848 alone. It reaches nothing there, so it shows Disconnected and runs no monitor.",
+      );
+      expect(
+        lineOf(result.files["config.env"], "GLOBAL_PROBE_1_ONEUPTIME_URL"),
+      ).toBe("GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost:7848");
+    });
+
     test("a probe npm start pointed at the ingress says nothing", async () => {
       const result = await runDoctor({
         config: healthyConfig([
@@ -6567,9 +7154,17 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       },
     );
 
+    /*
+     * probe-1's own settings in config.env, which docker-compose.base.yml
+     * hands it: PROBE_SYSLOG_RECEIVER_ENABLED there would change nothing
+     * (#12979, ProbeReceiverPorts.test.js).
+     */
     expect(collision[0].level).toBe("fix");
-    expect(collision[0].fix).toContain("PROBE_SYSLOG_RECEIVER_ENABLED=false");
-    expect(collision[0].fix).toContain("PROBE_NETFLOW_RECEIVER_ENABLED=false");
+    expect(collision[0].fix).toContain(
+      "GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED=false",
+    );
+    expect(collision[0].fix).toContain("GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT");
+    expect(collision[0].fix).not.toMatch(/(?<!GLOBAL_)PROBE_SYSLOG_RECEIVER/);
   });
 
   /*
@@ -6603,6 +7198,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
 
     expect(found).toEqual([
       finding(
+        "encryption-secret-mismatch",
         "fix",
         "ENCRYPTION_SECRET in config.env is not the key this database was encrypted with, so app, worker stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
         "Set ENCRYPTION_SECRET in config.env back to the value it had when the data was written (your config.env backup or your secret store), then run npm start. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
@@ -6622,6 +7218,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       ),
     ).toEqual([
       finding(
+        "encryption-secret-mismatch",
         "fix",
         "ENCRYPTION_SECRET, read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE in config.env), is not the key this database was encrypted with, so app stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
         "Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
@@ -6962,19 +7559,49 @@ describe("day2ConfigFindings", () => {
     ).toEqual([]);
   });
 
-  test("warns when NODE_TLS_REJECT_UNAUTHORIZED=0 disables global TLS verification", () => {
+  /*
+   * Docker Compose passes neither to a container, and the doctor's old fix
+   * sent people to NODE_EXTRA_CA_CERTS in config.env, which did nothing
+   * either (#12974).
+   */
+  test("NODE_TLS_REJECT_UNAUTHORIZED=0 in config.env: says it has no effect there, and names TRUSTED_CA_CERTIFICATES_FILE", () => {
     const findings = day2ConfigFindings(
       settingsOf(["NODE_TLS_REJECT_UNAUTHORIZED=0"]),
     );
 
     expect(findings.length).toBe(1);
+    // The id it had before, the server's for TLS verification turned off (#12821).
+    expect(findings[0].id).toBe("insecure-tls-bypass");
     expect(findings[0].level).toBe("warn");
-    expect(findings[0].message).toContain("NODE_TLS_REJECT_UNAUTHORIZED=0");
-    expect(findings[0].fix).toContain("NODE_EXTRA_CA_CERTS");
+    expect(findings[0].message).toContain(
+      "NODE_TLS_REJECT_UNAUTHORIZED=0 in config.env has no effect",
+    );
+    expect(findings[0].fix).toContain("TRUSTED_CA_CERTIFICATES_FILE");
+    expect(findings[0].fix).not.toContain("NODE_EXTRA_CA_CERTS");
 
     expect(
       day2ConfigFindings(settingsOf(["NODE_TLS_REJECT_UNAUTHORIZED=1"])),
     ).toEqual([]);
+  });
+
+  test("NODE_EXTRA_CA_CERTS in config.env: says it has no effect there, and to rename it TRUSTED_CA_CERTIFICATES_FILE", () => {
+    const findings = day2ConfigFindings(
+      settingsOf(["NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem"]),
+    );
+
+    expect(findings.length).toBe(1);
+    expect(findings[0].id).toBe("node-extra-ca-certs-in-config");
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].message).toContain(
+      "NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem in config.env has no effect",
+    );
+    expect(findings[0].fix).toContain(
+      "Rename NODE_EXTRA_CA_CERTS to TRUSTED_CA_CERTIFICATES_FILE in config.env",
+    );
+
+    expect(day2ConfigFindings(settingsOf(["NODE_EXTRA_CA_CERTS="]))).toEqual(
+      [],
+    );
   });
 
   test.each([
@@ -7676,5 +8303,540 @@ describe("a name in config.env that reaches no part of OneUptime (#12878)", () =
     const result = await runDoctor({ files: CHECKOUT });
 
     expect(result.output).not.toContain("is not a setting OneUptime reads");
+  });
+});
+
+/*
+ * OTLP over gRPC without TLS, on the port ONEUPTIME_OTLP_GRPC_PORT publishes
+ * (#12977): asked once the ingress answers, as an exporter with TLS off
+ * asks it (OtlpGrpcCheck.test.js has the call itself).
+ */
+describe("OTLP over gRPC", () => {
+  const asking = (answer) => {
+    const asked = [];
+
+    return {
+      asked: asked,
+      askOtlpGrpc: (target) => {
+        asked.push(`${target.address}:${target.port}`);
+        return Promise.resolve(answer);
+      },
+    };
+  };
+
+  test("the port config.env publishes is asked, and an answer with a grpc-status is ok", async () => {
+    const grpc = asking({ httpStatus: 200, grpcStatus: "16" });
+    const result = await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+      argv: ["--all"],
+    });
+
+    expect(grpc.asked).toEqual(["127.0.0.1:4317"]);
+    expect(result.output).toContain(
+      "OneUptime takes OTLP over gRPC without TLS at 127.0.0.1:4317 (ONEUPTIME_OTLP_GRPC_PORT): its telemetry ingest answered a call there with grpc-status 16 UNAUTHENTICATED.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("nothing answering there is a warning, with the fix", async () => {
+    const grpc = asking({ error: "ECONNREFUSED" });
+    const result = await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+    });
+
+    expect(result.output).toContain(
+      "Nothing answers OTLP over gRPC at 127.0.0.1:4317, which ONEUPTIME_OTLP_GRPC_PORT publishes (ECONNREFUSED)",
+    );
+    expect(result.output).toContain(
+      "To close the port instead, leave ONEUPTIME_OTLP_GRPC_PORT empty in config.env.",
+    );
+  });
+
+  test("a closed port, and a config.env from before the setting, are not asked", async () => {
+    for (const config of [
+      healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT="]),
+      healthyConfig(),
+    ]) {
+      const grpc = asking({ error: "ECONNREFUSED" });
+      const result = await runDoctor({
+        config: config,
+        askOtlpGrpc: grpc.askOtlpGrpc,
+        argv: ["--all"],
+      });
+
+      expect(grpc.asked).toEqual([]);
+      expect(result.output).not.toContain("OTLP over gRPC");
+    }
+  });
+
+  test("nor is it asked while the ingress does not answer: that is said first", async () => {
+    const grpc = asking({ error: "ECONNREFUSED" });
+
+    await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+      network: { ready: { error: "ECONNREFUSED" } },
+    });
+
+    expect(grpc.asked).toEqual([]);
+  });
+});
+
+/*
+ * The PROXY protocol from a load balancer in front (#12980): the ingress
+ * drops a connection that does not open with it where config.env publishes
+ * it, so the doctor asks it at 127.0.0.1:7848, where it takes this server's
+ * own requests without it, and opens its OTLP over gRPC call with it.
+ */
+describe("the PROXY protocol", () => {
+  const PROXY_PROTOCOL_ON = [
+    "INGRESS_PROXY_PROTOCOL=true",
+    "INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8",
+  ];
+  const ingressRequestsOf = (result) => {
+    return result.network.requests.filter((entry) => {
+      return entry.url.endsWith(READY_PATH) || entry.url.endsWith(DOCTOR_PATH);
+    });
+  };
+  const askingWith = () => {
+    const asked = [];
+
+    return {
+      asked: asked,
+      askOtlpGrpc: (target, options) => {
+        asked.push(options);
+        return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+      },
+    };
+  };
+
+  test("while it is on, the ingress is asked at 127.0.0.1:7848, under localhost:7848", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(PROXY_PROTOCOL_ON),
+      argv: ["--all"],
+    });
+    const asked = ingressRequestsOf(result);
+
+    expect(asked.length).toBeGreaterThan(0);
+    for (const entry of asked) {
+      expect(entry.url.startsWith("http://127.0.0.1:7848/")).toBe(true);
+      expect(entry.headers.Host).toBe("localhost:7848");
+    }
+    expect(result.output).toContain(
+      "OneUptime answers at http://127.0.0.1:7848.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("while it is on, the OTLP over gRPC call opens with it; off, it does not", async () => {
+    const on = askingWith();
+
+    await runDoctor({
+      config: healthyConfig(
+        PROXY_PROTOCOL_ON.concat(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      ),
+      askOtlpGrpc: on.askOtlpGrpc,
+    });
+    expect(on.asked).toEqual([{ proxyProtocol: true }]);
+
+    for (const value of ["", "false", "TRUE"]) {
+      const off = askingWith();
+      const result = await runDoctor({
+        config: healthyConfig([
+          `INGRESS_PROXY_PROTOCOL=${value}`,
+          "ONEUPTIME_OTLP_GRPC_PORT=4317",
+        ]),
+        askOtlpGrpc: off.askOtlpGrpc,
+      });
+
+      expect(off.asked).toEqual([{ proxyProtocol: false }]);
+      for (const entry of ingressRequestsOf(result)) {
+        expect(entry.url.startsWith("http://localhost/")).toBe(true);
+      }
+    }
+  });
+
+  test("on without an address to trust is something to fix, as npm start stops on it", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["INGRESS_PROXY_PROTOCOL=true"]),
+    });
+
+    expect(result.output).toContain(
+      "INGRESS_PROXY_PROTOCOL=true in config.env, but INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address to take visitors' addresses from",
+    );
+    expect(result.code).toBe(1);
+  });
+});
+
+/*
+ * --json and --quiet (#12821): the run as one JSON document, of the shape
+ * Scripts/Install/DoctorReport.schema.json gives, each finding with its
+ * stable id and the server's with their own; or, with --quiet, nothing on
+ * a healthy install. Either way the exit code is the one the run ends with
+ * without them.
+ */
+describe("npm run doctor -- --json and --quiet (#12821)", () => {
+  // The server of the issue in the whole run's tests: HOST at localhost, no email, a stopped probe.
+  const issuesServer = () => {
+    const answer = serverAnswer([EMAIL_NOT_SET_UP, PROBES_NOT_REPORTING]);
+
+    return {
+      config: healthyConfig(["HOST=localhost", "PROVISION_SSL=true"]),
+      docker: {
+        containers: SERVICES.map((service) => {
+          return service === "probe-1"
+            ? running(service, { State: "exited", ExitCode: 1 })
+            : running(service);
+        }),
+        logs: {
+          "probe-1": "probe-1-1  | Error: cannot reach http://localhost:8080\n",
+        },
+      },
+      network: {
+        doctor: { status: 200, json: answer, body: JSON.stringify(answer) },
+      },
+    };
+  };
+
+  // A healthy server whose check of who works the queues could not run.
+  const uncheckedServer = () => {
+    const answer = serverAnswer([], {
+      checked: ["postgres", "clickhouse", "valkey"],
+      unchecked: [
+        {
+          check: "queue-workers",
+          title: "Queue workers",
+          sentence: UNLISTED_CONNECTIONS,
+        },
+      ],
+    });
+
+    return { network: { doctor: { status: 200, json: answer } } };
+  };
+
+  // The run with --json, its report held to the schema, and the code of the run without it.
+  const reportOfRun = async (options) => {
+    const given = options || {};
+    const plain = await runDoctor(given);
+    const result = await runDoctor(
+      Object.assign({}, given, {
+        argv: ["--json"].concat(given.argv || []),
+      }),
+    );
+    const report = JSON.parse(result.output);
+
+    expect(reportProblemsOf(report)).toEqual([]);
+    expect(result.code).toBe(plain.code);
+    expect(report.exitCode).toBe(result.code);
+
+    return { report: report, code: result.code, result: result };
+  };
+
+  const idsOf = (report) => {
+    return report.findings.map((entry) => {
+      return entry.id;
+    });
+  };
+
+  test("on a healthy server: one JSON document, what passed with its id, and exit 0", async () => {
+    const { report, code, result } = await reportOfRun();
+
+    expect(code).toBe(0);
+    expect(report).toEqual(
+      expect.objectContaining({
+        schemaVersion: 1,
+        tool: "npm-run-doctor",
+        version: "14.0.108",
+        checkedAt: NOW.toISOString(),
+        skipped: [],
+        summary: "Everything looks right.",
+        exitCode: 0,
+      }),
+    );
+    expect(report.target).toEqual({
+      kind: "docker-compose",
+      context: null,
+      namespace: null,
+      release: null,
+      folder: result.cwd,
+      host: "oneuptime.example.com",
+    });
+    expect(
+      report.findings.filter((entry) => {
+        return entry.level !== "ok";
+      }),
+    ).toEqual([]);
+    expect(idsOf(report)).toEqual(
+      expect.arrayContaining([
+        "docker-ok",
+        "services-running",
+        "disk-ok",
+        "ingress-ready",
+        "server-healthy",
+        "version-current",
+        "address-reaches",
+        "certificate-valid",
+      ]),
+    );
+  });
+
+  test("on the server of the issue: exit 1, the server's findings with their own ids, and this host's with theirs", async () => {
+    const { report, code } = await reportOfRun(issuesServer());
+
+    expect(code).toBe(1);
+    expect(
+      report.findings.filter((entry) => {
+        return entry.source === "server";
+      }),
+    ).toEqual([
+      {
+        id: "setup-email",
+        level: "fix",
+        source: "server",
+        component: "Email",
+        title: EMAIL_NOT_SET_UP.sentence,
+        fix: "Set it up at https://localhost/admin/settings/smtp",
+        details: [],
+      },
+      {
+        id: "setup-probes",
+        level: "warn",
+        source: "server",
+        component: "Probes",
+        title: PROBES_NOT_REPORTING.sentence,
+        fix: "Set it up at https://localhost/admin/settings/probes",
+        details: [],
+      },
+    ]);
+    expect(
+      report.findings.filter((entry) => {
+        return entry.id === "service-stopped";
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        level: "fix",
+        source: "host",
+        component: "probe-1",
+        details: expect.arrayContaining([
+          expect.stringContaining("Error: cannot reach http://localhost:8080"),
+        ]),
+      }),
+    ]);
+    expect(idsOf(report)).toContain("host-loopback");
+    expect(report.target.host).toBe("localhost");
+    expect(report.summary).toMatch(
+      /^\d+ things to fix, and \d+ worth a look\.$/,
+    );
+  });
+
+  test("the server asked inside the app's container is reported the same way", async () => {
+    const { report } = await reportOfRun({
+      network: { ready: { error: "ECONNREFUSED" } },
+      docker: {
+        exec: { app: appAnswered(200, serverAnswer([EMAIL_NOT_SET_UP])) },
+      },
+    });
+
+    expect(report.version).toBe("14.0.108");
+    expect(idsOf(report)).toEqual(
+      expect.arrayContaining(["ingress-not-ready", "setup-email"]),
+    );
+  });
+
+  test("checks of the server's that could not run are skipped, each with its id, and it never says everything looks right", async () => {
+    const { report, code } = await reportOfRun(uncheckedServer());
+
+    expect(code).toBe(0);
+    expect(report.skipped).toEqual([
+      {
+        id: "queue-workers",
+        source: "server",
+        component: "Queue workers",
+        title: UNLISTED_CONNECTIONS,
+        fix: null,
+      },
+    ]);
+    expect(idsOf(report)).not.toContain("server-checks-not-run");
+    expect(report.summary).toBe(
+      "Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
+    );
+  });
+
+  test.each([
+    [
+      "a --since it cannot read",
+      { argv: ["--since", "soon"] },
+      2,
+      "doctor-option-invalid",
+    ],
+    [
+      "--reference with no reference",
+      { argv: ["--reference"] },
+      2,
+      "doctor-option-invalid",
+    ],
+    ["no config.env", { config: null }, 1, "config-missing"],
+  ])(
+    "a run that stops at its start, on %s, is one document too, with the code it stops with",
+    async (_label, options, exitCode, id) => {
+      const { report } = await reportOfRun(options);
+
+      expect(report.exitCode).toBe(exitCode);
+      expect(idsOf(report)).toEqual([id]);
+      expect(report.version).toBeNull();
+    },
+  );
+
+  test.each([["--json"], ["--quiet"]])(
+    "--fix does not run with %s: it asks before each fix it makes",
+    async (flag) => {
+      const result = await runDoctor({ argv: ["--fix", flag, "--yes"] });
+
+      expect(result.code).toBe(2);
+      expect(result.docker.calls).toEqual([]);
+      expect(result.files["config.env"]).toBe(healthyConfig());
+      expect(
+        flag === "--json"
+          ? JSON.parse(result.output).findings[0].title
+          : result.output,
+      ).toContain(
+        `--fix asks before each fix it makes, and says what it changed, so it does not run with ${flag}.`,
+      );
+    },
+  );
+
+  test("--quiet prints nothing on a healthy server, and exits 0", async () => {
+    const result = await runDoctor({ argv: ["--quiet"] });
+
+    expect(result.output).toBe("");
+    expect(result.code).toBe(0);
+  });
+
+  test("--quiet on the server of the issue: what needs attention and the summary, nothing that passed, and exit 1", async () => {
+    const plain = await runDoctor(issuesServer());
+    const result = await runDoctor(
+      Object.assign(issuesServer(), { argv: ["--quiet"] }),
+    );
+    const lines = result.output.split("\n");
+    const summary = plain.output.split("\n").find((line) => {
+      return /things to fix/.test(line);
+    });
+
+    expect(plain.code).toBe(1);
+    expect(result.code).toBe(1);
+    expect(lines[0]).toBe("What needs attention on this server:");
+    expect(result.output).toContain("Email: Not set up yet");
+    expect(result.output).toContain(
+      "The probe-1 service stopped (exit code 1).",
+    );
+    expect(result.output).not.toContain("Checking this OneUptime:");
+    expect(result.output).not.toContain("✓");
+    expect(lines[lines.length - 1]).toBe(summary);
+  });
+
+  test("--quiet while a check of the server's could not run says so: not all is well", async () => {
+    const result = await runDoctor(
+      Object.assign(uncheckedServer(), { argv: ["--quiet"] }),
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      [
+        "What needs attention on this server:",
+        `  • Queue workers: ${UNLISTED_CONNECTIONS}`,
+        "",
+        "Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
+      ].join("\n"),
+    );
+  });
+
+  test("every finding of a run has its id: healthy, broken, and in trouble everywhere", async () => {
+    const seen = new Set();
+
+    for (const options of [
+      {},
+      issuesServer(),
+      uncheckedServer(),
+      { config: TEMPLATE },
+      { docker: { dockerFails: true } },
+      { docker: { free: 500 * 1000 * 1000 } },
+      { network: { ready: { error: "ECONNREFUSED" } } },
+      {
+        config: healthyConfig(["NGINX_HTTP2=off", "LOG_LEVEL=ERROR"]),
+        certificate: { error: "ECONNREFUSED" },
+      },
+      // A Docker that does not start at boot, and one it cannot tell of (#12846).
+      ...[
+        "ActiveState=active\nUnitFileState=disabled\n",
+        "ActiveState=inactive\nUnitFileState=\n",
+      ].map((dockerUnit) => {
+        return {
+          docker: { dockerName: "server-1", dockerUnit: dockerUnit },
+          host: { platform: "linux", hostname: "server-1", systemd: true },
+        };
+      }),
+    ]) {
+      const result = await runDoctor(
+        Object.assign({}, options, { argv: ["--json"] }),
+      );
+      const report = JSON.parse(result.output);
+
+      expect(reportProblemsOf(report)).toEqual([]);
+      expect(idsOf(report)).not.toContain("unidentified");
+
+      for (const id of idsOf(report)) {
+        seen.add(id);
+      }
+    }
+
+    expect(seen.size).toBeGreaterThan(25);
+    expect(Array.from(seen)).toEqual(
+      expect.arrayContaining(["docker-boot-disabled", "docker-boot-unknown"]),
+    );
+  });
+
+  /*
+   * Your own certificate authority's (#12974), OTLP over gRPC's (#12977) and
+   * the PROXY protocol's (#12980), merged in with the ids: each has its own.
+   */
+  test("the findings of your own certificate authority, OTLP over gRPC and the PROXY protocol have their ids", async () => {
+    const runs = [
+      {
+        options: {
+          config: healthyConfig([
+            "TRUSTED_CA_CERTIFICATES_FILE=certs/missing.pem",
+            "NODE_TLS_REJECT_UNAUTHORIZED=0",
+            "NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem",
+          ]),
+        },
+        ids: [
+          "trusted-ca-file-missing",
+          "insecure-tls-bypass",
+          "node-extra-ca-certs-in-config",
+        ],
+      },
+      {
+        options: {
+          config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+          askOtlpGrpc: () => {
+            return Promise.resolve({ error: "ECONNREFUSED" });
+          },
+        },
+        ids: ["otlp-grpc-unreachable"],
+      },
+      {
+        options: { config: healthyConfig(["INGRESS_PROXY_PROTOCOL=true"]) },
+        ids: ["proxy-protocol-trusted-addresses-empty"],
+      },
+    ];
+
+    for (const run of runs) {
+      const { report } = await reportOfRun(run.options);
+
+      expect(idsOf(report)).not.toContain("unidentified");
+      expect(idsOf(report)).toEqual(expect.arrayContaining(run.ids));
+    }
   });
 });

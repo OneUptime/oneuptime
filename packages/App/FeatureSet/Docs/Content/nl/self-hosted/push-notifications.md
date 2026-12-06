@@ -39,7 +39,7 @@ Web Push-meldingen gebruiken nog steeds VAPID-sleutels en het Web Push-protocol.
 
 ## Zelf gehoste inrichting
 
-Met de officiële mobiele app en de standaardrelay heeft de server geen Expo-inloggegevens nodig. Voor rechtstreekse aflevering via Expo stelt u `EXPO_ACCESS_TOKEN` in met inloggegevens die passen bij het Expo-project van uw app. Web Push vereist `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` en `VAPID_SUBJECT`.
+Met de officiële mobiele app en de standaardrelay heeft de server geen Expo-inloggegevens nodig. Voor rechtstreekse aflevering via Expo stelt u `EXPO_ACCESS_TOKEN` in met inloggegevens die passen bij het Expo-project van uw app. Web Push vereist een VAPID-sleutelpaar, en OneUptime maakt er zelf een.
 
 | Variabele | Helm-waarde | Standaard | Wat het doet |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Met de officiële mobiele app en de standaardrelay heeft de server geen Expo-inl
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Leeg | Stuurt mobiele pushes van andere OneUptime-servers door, met het `EXPO_ACCESS_TOKEN` van deze server. Leeg betekent uit, tenzij `BILLING_ENABLED` `true` is. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Leeg | De openbare helft van het sleutelpaar waarmee browsers zich abonneren. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Leeg | De privéhelft, die elke Web Push ondertekent. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Een contactadres waarop de pushdiensten van browsers u kunnen bereiken. |
+| `VAPID_SUBJECT` | `vapid.subject` | Leeg | Een contactadres waarop de pushdiensten van browsers u kunnen bereiken: een `https://`-adres, of `mailto:` en een e-mailadres. Leeg betekent `https://` en uw `HOST`. |
 
-Genereer één keer een VAPID-sleutelpaar met `npx web-push generate-vapid-keys`, en bewaar het: browsers die zich met een sleutelpaar hebben geabonneerd, ontvangen geen pushes meer wanneer het verandert.
+Zolang beide sleutels leeg zijn, maakt OneUptime het paar zelf: `npm start` schrijft er een in `config.env`, en overal elders, zoals op Kubernetes, maakt OneUptime er een bij de eerste start en bewaart het in zijn database, met de privésleutel versleuteld. Wilt u een eigen paar gebruiken, stel dan beide sleutels in. Bewaar het paar: browsers die zich met een sleutelpaar hebben geabonneerd, ontvangen geen pushes meer wanneer het verandert.
 
 :::tabs
 @tab Docker Compose

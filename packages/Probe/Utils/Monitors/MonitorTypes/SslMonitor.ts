@@ -933,10 +933,19 @@ export default class SSLMonitor {
 
     // Use proxy agent if proxy is configured
     if (ProxyConfig.isProxyConfigured()) {
+      /*
+       * NO_PROXY is read for the address the check connects to, as it is for
+       * a Website monitor of https://<host>:<port>: the bare host read as
+       * http://<host>, port 80, so "example.com:443" never matched (#12965).
+       */
+      const proxyTarget: string = `https://${HostAddressUtil.formatHostAndPort({
+        host: url,
+        port,
+      })}`;
       const httpsProxyAgent: HttpsProxyAgent<string> | null =
-        ProxyConfig.getHttpsProxyAgent(url);
+        ProxyConfig.getHttpsProxyAgent(proxyTarget);
       const httpProxyAgent: HttpProxyAgent<string> | null =
-        ProxyConfig.getHttpProxyAgent(url);
+        ProxyConfig.getHttpProxyAgent(proxyTarget);
 
       // Prefer HTTPS proxy agent, fall back to HTTP proxy agent
       const proxyAgent:

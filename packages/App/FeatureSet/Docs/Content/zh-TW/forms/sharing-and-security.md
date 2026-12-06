@@ -84,7 +84,7 @@
 點選 **新增自訂網域**。對話方塊只需要填寫一項：
 
 - **網域**：訪客將開啟的完整位址，預留位置文字為 `report.example.com`。也可以貼上連結：只會保留其中的主機名稱。若要使用某個網域的根，直接輸入該網域本身。
-- **更多欄位**：已收合。只有在使用您自己的憑證時才開啟它：開啟 **上傳自訂憑證**，然後貼上 **憑證** 和它的 **憑證私密金鑰**。金鑰會加密儲存，且不會再次顯示。不相符的憑證與金鑰會遭到拒絕，原因會顯示在出錯的欄位下方。
+- **更多欄位**：已收合。只有在使用您自己的憑證時才開啟它：開啟 **上傳自訂憑證**，然後貼上 **憑證** 和它的 **憑證私密金鑰**。金鑰會加密儲存，且不會再次顯示。不相符的憑證與金鑰會遭到拒絕，原因會顯示在出錯的欄位下方。已過期或尚未生效的憑證，以及名稱未涵蓋該網域的憑證，也會遭到拒絕：萬用字元憑證涵蓋比它自己低一層的名稱。
 
 點選 **繼續**。如果專案已在 **專案設定** > **進階** > **網域** 中驗證了該位址所在的網域，網域就會新增完成，並開啟它的 **DNS 設定**。如果尚未驗證，OneUptime 會把該網域新增到專案中，開啟的 **DNS 設定** 也會包含它的 TXT 記錄，讓您當場完成驗證。網域的名稱和它的表單在新增後即固定，因此 **編輯** 只能變更它的憑證：要變更其中任何一項，請新增新的網域並刪除舊的網域。對於使用您自己憑證的網域， **編輯** 對話方塊中的 **憑證私密金鑰** 為空白：留空即保留已儲存的金鑰，以同一金鑰續約的憑證只需如此；也可以貼上新的金鑰。對於使用免費憑證的網域，開啟 **上傳自訂憑證** 後會要求提供金鑰。
 
@@ -96,7 +96,7 @@
 
 OneUptime 會檢查每個未驗證的網域，找到記錄後，會在同一次檢查中為該網域訂購免費的 Let's Encrypt 憑證。新增網域後的第一個小時內每 15 分鐘檢查一次，第一天內每小時一次，前 30 天內每天一次，之後每週一次。編輯網域，或 **立即檢查** 沒有找到記錄時，這個節奏會從頭開始。要立即檢查，請點選 **立即檢查**。在網域生效之前，它的列上有一個開啟同一對話方塊的 **DNS 設定** 動作，其中的 **立即檢查** 也會重新訂購失敗或已過期的憑證，每個網域每 15 分鐘最多一次。續約是自動的，會在憑證到期之前很久完成。
 
-**狀態** 欄顯示每個網域在通往 HTTPS 的路上走到了哪一步，狀態與狀態頁的網域相同，共八種：請參閱 [解讀網域的狀態欄](/docs/status-pages/branding-and-domains#解讀網域的狀態欄)。訂購失敗時，原因會顯示在下面一行：通常是您網域上不允許 `letsencrypt.org` 的 CAA 記錄，或者在自行託管的安裝中，Let's Encrypt 無法透過 80 連接埠連到的伺服器。
+**狀態** 欄顯示每個網域在通往 HTTPS 的路上走到了哪一步，狀態與狀態頁的網域相同，共十種：請參閱 [解讀網域的狀態欄](/docs/status-pages/branding-and-domains#解讀網域的狀態欄)。訂購失敗時，原因會顯示在下面一行：通常是您網域上不允許 `letsencrypt.org` 的 CAA 記錄，或者在自行託管的安裝中，Let's Encrypt 無法透過 80 連接埠連到的伺服器。在網域因只有您的專案才能修正的原因而無法再透過 HTTPS 開啟之前，專案擁有者會收到一封關於它的電子郵件，就像狀態頁的網域一樣。
 
 為某個網域訂購免費憑證後，它的列上會顯示 **Reissue SSL**，它會在自動續約之前向 Let's Encrypt 申請一個全新的憑證，每個網域每 24 小時一次。在此期間，表單繼續使用目前的憑證上線。您上傳的憑證需要您自己續約：編輯該網域並貼上新憑證。
 
@@ -112,7 +112,7 @@ OneUptime 會檢查每個未驗證的網域，找到記錄後，會在同一次�
 
 表單使用狀態頁的 CNAME 記錄：`config.env` 中的 `STATUS_PAGE_CNAME_RECORD`，或 Helm chart 中的 `statusPage.cnameRecord`。要為表單的網域設定單獨的目標，請設定 `FORM_CNAME_RECORD`：Docker Compose 在 `config.env` 中設定，Helm chart 則用整個 chart 的 `extraEnv` 設定。兩者都沒有時，**自訂網域** 頁面不會顯示記錄，而是提示未啟用自訂網域，OneUptime 也不會驗證表單的網域或為其訂購憑證。
 
-伺服器必須在 80 連接埠回應，Let's Encrypt 在那裡檢查每個網域。沒有 Let's Encrypt 帳戶金鑰 `LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中為 `letsEncrypt.accountKey`）的安裝不會訂購憑證：表單的網域在其記錄驗證後即可生效，並透過您自己代理伺服器的 HTTPS 或您上傳的憑證提供服務。開啟驗證碼時，如果網站金鑰列出了它可用的主機名稱，也必須列出表單的網域。
+伺服器必須在 80 連接埠回應，Let's Encrypt 在那裡檢查每個網域。設定 `PROVISION_SSL=true`（Helm chart 中為 `ssl.provision`），或在您自己的代理伺服器後方設定 `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`（`letsEncrypt.enabled: true`），即可開啟免費憑證：OneUptime 會自行建立並保存它的 Let's Encrypt 帳戶金鑰，除非您在 `LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中為 `letsEncrypt.accountKey`）中設定自己的金鑰。以上都未設定的安裝不會訂購憑證：表單的網域在其記錄驗證後即可生效，並透過您自己代理伺服器的 HTTPS 或您上傳的憑證提供服務。開啟驗證碼時，如果網站金鑰列出了它可用的主機名稱，也必須列出表單的網域。
 
 ### 誰可以管理網域
 
@@ -200,7 +200,7 @@ IPv4 位址必須依 IPv4 的方式書寫：如果依 IPv6 的方式書寫，例
 | `FORM_SUBMIT_FILE_RATE_LIMIT_WINDOW_SECONDS` | `3600` | 依表單的檔案限制的時間視窗，以秒為單位。 |
 | `FORM_SUBMIT_FILE_RATE_LIMIT_MEGABYTES_PER_FORM_PER_WINDOW` | `200` | 一個表單每個時間視窗可以接收的檔案 MB 數，所有地址合計。 |
 
-每個變數也會讀取其舊名稱，也就是前綴為 `INCIDENT_FORM_` 而不是 `FORM_` 的名稱——例如 `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_PER_WINDOW` ——因此調整過事件表單的安裝會保留其限制；兩者都設定時以新名稱為準。 `config.env` 和 Helm chart 的值都不會傳遞它們：請自行將它們加入 `app` 容器的環境中——在 Helm chart 中使用 `app.extraEnv` 或 chart 層級的 `extraEnv`，對於 Docker Compose 則使用 `docker-compose.override.yml`。 `TRUSTED_PROXY_HOPS` 決定依地址的限制計算的是哪個地址。
+每個變數也會讀取其舊名稱，也就是前綴為 `INCIDENT_FORM_` 而不是 `FORM_` 的名稱——例如 `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_PER_WINDOW` ——因此調整過事件表單的安裝會保留其限制；兩者都設定時以新名稱為準。在 Docker Compose 上，請在 `config.env` 中設定它們，然後再次執行 `npm start`。Helm chart 的值不會傳遞它們：請自行將它們加入 `app` 容器的環境中，使用 `app.extraEnv` 或 chart 層級的 `extraEnv`。 `TRUSTED_PROXY_HOPS` 決定依地址的限制計算的是哪個地址。
 
 ### 驗證碼
 

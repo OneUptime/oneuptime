@@ -54,7 +54,12 @@ import {
   ServerExtendedSendingChannel,
   ServerSendingFailureScope,
 } from "Common/Types/ServerSending/ServerSendingStatus";
-import WhatsAppSendFailure from "Common/Types/WhatsApp/WhatsAppSendFailure";
+import WhatsAppSendFailure, {
+  readWhatsAppCode,
+} from "Common/Types/WhatsApp/WhatsAppSendFailure";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 
 const SENSITIVE_MESSAGE_PLACEHOLDER: string =
   "This message is sensitive and is not logged";
@@ -91,6 +96,8 @@ export default class WhatsAppService {
         channel: NotificationDeliveryChannel.WhatsApp,
         provider: NotificationDeliveryProvider.MetaWhatsApp,
         isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options.projectId,
       },
       (dispatch: NotificationDispatch): Promise<void> => {
         return this.sendWhatsAppMessage(message, options, dispatch);
@@ -589,6 +596,14 @@ export default class WhatsAppService {
         const errorMessage: string =
           error && error.message ? error.message.toString() : `${error}`;
         whatsAppLog.statusMessage = errorMessage;
+
+        // Why, as OneUptime Health > Delivery counts it: Meta's code (#12948).
+        dispatch.setFailureReason(
+          NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Meta,
+            readWhatsAppCode(providerErrorCode),
+          ),
+        );
 
         /*
          * Whose it is, by Meta's code: one number's is kept with that number,

@@ -104,7 +104,13 @@ import {
   BackupScriptClickhouseOutcome,
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
+  BackupScriptRunSource,
 } from "../../../Types/Backup/BackupScriptRun";
+import { BackupFrequency } from "../../../Types/Backup/BackupSchedule";
+import { BackupRestoreChecks } from "../../../Types/Backup/BackupRestoreChecks";
+import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "../../../Types/ServerSetup/ServerSetupBackupSchedule";
+import { SERVER_SETUP_RESTORE_CHECK_WORDS } from "../../../Types/ServerSetup/ServerSetupRestoreChecks";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "../../../Types/ServerSetup/ServerSetupKubernetesBackups";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -1047,6 +1053,120 @@ describe("what done was checked against", () => {
       "route | Set up backups | /admin/settings/backups",
     );
   });
+
+  // #12900: when the schedule runs the next backup; a schedule turned off is not "Backed up on a schedule.".
+  test("a backup on time: when the next one runs; a schedule turned off: out of date, and where to turn it on", () => {
+    const finishedAt: string = new Date(
+      Date.now() - 3 * 60 * 60 * 1000,
+    ).toISOString();
+    const next: string = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const onSchedule: (isEnabled: boolean) => ServerSetupRow = (
+      isEnabled: boolean,
+    ): ServerSetupRow => {
+      return row(
+        rowsFor(
+          answerFor({
+            lastBackup: { succeeded: true, finishedAt, error: null },
+            backupSchedule: {
+              isEnabled,
+              frequency: BackupFrequency.Daily,
+              nextBackupAt: next,
+              isLicensed: true,
+            },
+            hasScheduledBackups: true,
+          }),
+        ),
+        ServerSetupCheckId.Backups,
+      );
+    };
+
+    const onTime: ServerSetupRow = onSchedule(true);
+
+    expect(words(onTime.status)).toBe("Backed up on a schedule.");
+    expect(onTime.checked.map(words)).toEqual([
+      `The last backup finished on [${finishedAt}].`,
+      `The next backup runs on [${next}].`,
+    ]);
+
+    const off: ServerSetupRow = onSchedule(false);
+
+    expect(off.isFinished).toBe(false);
+    expect(words(off.status)).toBe(
+      `Scheduled backups are off; the last one finished on [${finishedAt}].`,
+    );
+    expect(actionsOf(off)[0]).toBe(
+      "route | Set up backups | /admin/settings/backups",
+    );
+  });
+});
+
+/*
+ * #12907: a restore drill, or `npm run backup -- --verify`, restores a
+ * backup into a scratch database. The row says when one last passed and how
+ * long the restore took, and a check since that did not pass; with checks
+ * on a schedule and none passed in 30 days, it is out of date and says why.
+ */
+describe("what restoring the backups proved", () => {
+  const DAY: number = 24 * 60 * 60 * 1000;
+  const HOURS_AGO: string = new Date(
+    Date.now() - 2 * 60 * 60 * 1000,
+  ).toISOString();
+  const PASSED: string = new Date(Date.now() - 2 * DAY).toISOString();
+  const NOT_PASSED: string = new Date(Date.now() - DAY).toISOString();
+  const LONG_AGO: string = new Date(Date.now() - 40 * DAY).toISOString();
+
+  function backupsWith(restoreChecks: BackupRestoreChecks): ServerSetupRow {
+    return row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.DockerCompose,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: 52428800,
+            restoreChecks: restoreChecks,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+  }
+
+  test("a pass: when, and how long the restore took, then a check since that could not run", () => {
+    const backups: ServerSetupRow = backupsWith({
+      isScheduled: true,
+      firstAt: LONG_AGO,
+      passed: { at: PASSED, restoreSeconds: 412 },
+      notPassed: { at: NOT_PASSED, couldNotRun: true },
+    });
+
+    expect(backups.isFinished).toBe(true);
+    expect(words(backups.status)).toBe("Backed up with npm run backup.");
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      `Restorable: checked on [${PASSED}], the restore took 7 min.`,
+      `The last restore check could not run on [${NOT_PASSED}].`,
+    ]);
+  });
+
+  test("checks on a schedule and none passed in 30 days: out of date, and why", () => {
+    const backups: ServerSetupRow = backupsWith({
+      isScheduled: true,
+      firstAt: LONG_AGO,
+      passed: { at: LONG_AGO, restoreSeconds: 30 },
+      notPassed: { at: NOT_PASSED, couldNotRun: false },
+    });
+
+    expect(backups.isFinished).toBe(false);
+    expect(words(backups.status)).toBe(
+      "Not proven restorable: no restore check has passed in 30 days.",
+    );
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      `Restorable: checked on [${LONG_AGO}], the restore took under a minute.`,
+      `The last restore check failed on [${NOT_PASSED}]: the backup did not restore.`,
+    ]);
+  });
 });
 
 /*
@@ -1264,6 +1384,75 @@ describe("backups npm run backup reported", () => {
       `Out of date: the last backup finished on [${WEEKS_AGO}], more than a week ago.`,
     );
     expect(actionsOf(backups)).toEqual(DOCKER_COMPOSE_STEPS);
+  });
+});
+
+/*
+ * #12904: a Kubernetes install's own backups tell the server they ran -
+ * the chart's CronJob for CloudNativePG's, or any tool with the request the
+ * docs give - and the row is measured from them, with no admin's click:
+ * done in their words, or failing with where to look in the cluster, and
+ * the Kubernetes steps.
+ */
+describe("backups a Kubernetes install's own backups reported", () => {
+  const HOURS_AGO: string = new Date(
+    Date.now() - 2 * 60 * 60 * 1000,
+  ).toISOString();
+  const KUBERNETES_STEPS: Array<string> = [
+    "guide | How to back up | /docs/installation/kubernetes#back-up-your-data",
+    "choose | This server is backed up | secondary",
+  ];
+
+  test("a backup that completed: done, in their words, when it finished, nothing to do", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.Kubernetes,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: null,
+            source: BackupScriptRunSource.Kubernetes,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFinished).toBe(true);
+    expect(words(backups.status)).toBe(
+      "Backed up, as your Kubernetes backups reported.",
+    );
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+    ]);
+    expect(backups.actions).toEqual([]);
+  });
+
+  test("a backup that failed: failing, where to look in the cluster, the Kubernetes steps, or the operator's word", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.Kubernetes,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: false,
+            sizeInBytes: null,
+            source: BackupScriptRunSource.Kubernetes,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFailing).toBe(true);
+    expect(words(backups.status)).toBe(
+      `Failing: the last backup failed on [${HOURS_AGO}].`,
+    );
+    expect(backups.checked.map(words)).toEqual([
+      SERVER_SETUP_KUBERNETES_BACKUP_WORDS.failed,
+    ]);
+    expect(actionsOf(backups)).toEqual(KUBERNETES_STEPS);
   });
 });
 
@@ -2288,6 +2477,12 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_TEST_SEND_WORDS),
     ...Object.values(SERVER_TEST_CARD_COPY),
     ...Object.values(SERVER_SETUP_BACKUP_SCRIPT_WORDS),
+    // What the Backups item says of the Enterprise Edition's schedule (#12900).
+    ...Object.values(SERVER_SETUP_BACKUP_SCHEDULE_WORDS),
+    // What it says of restoring the backups (#12907).
+    ...Object.values(SERVER_SETUP_RESTORE_CHECK_WORDS),
+    // What it says of a Kubernetes install's own backups (#12904).
+    ...Object.values(SERVER_SETUP_KUBERNETES_BACKUP_WORDS),
     // Where each install's VAPID keys go (#12793).
     ...Object.values(SERVER_SETUP_BROWSER_PUSH_WORDS),
     ...Object.values(SERVER_TEST_PUSH_REASONS),

@@ -978,7 +978,7 @@ El receptor está activado por defecto y escucha en UDP 162. Configúralo en la 
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Cuántos traps reenvía por minuto antes de descartar el resto. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | El ID de motor SNMPv3 de la sonda, en hexadecimal (de 5 a 32 octetos). Defínelo solo para conservar el ID de motor de un receptor al que esta sonda sustituye. | Derivado del ID de la sonda |
 
-With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
+Con la red del host, que usan todas las configuraciones de la página [Sondas personalizadas](/docs/probe/custom-probe), la sonda recibe los traps en la propia dirección del host. Sin ella, publica el puerto UDP para que los traps puedan llegar a la sonda:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe

@@ -1,3 +1,4 @@
+import GlobalProbeReplicaFacts from "./GlobalProbeReplicaFacts";
 import { formatHealthDateTime } from "./HealthTime";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
@@ -38,7 +39,9 @@ import React, {
  * checks waiting, one stalls. The list above shows each probe's name,
  * status and version only. This card lists each copy of each connected
  * probe that reported in the last 5 minutes: its hostname, the version it
- * runs, when it last reported, and what is wrong with it.
+ * runs, when it last reported, and what is wrong with it - and under it,
+ * what it reported, the number a finding is about marked
+ * (GlobalProbeReplicaFacts, #12956).
  */
 
 export const PROBE_REPLICAS_API_ROUTE: string = "/admin/health/probe-replicas";
@@ -160,6 +163,14 @@ const ReplicaRow: FunctionComponent<{ replica: ProbeReplicaRow }> = (props: {
           </li>
         )}
       </ul>
+      {/* What it reported, on a line of its own (#12956). */}
+      {replica.facts ? (
+        <div className="basis-full pt-1">
+          <GlobalProbeReplicaFacts facts={replica.facts} />
+        </div>
+      ) : (
+        <></>
+      )}
     </li>
   );
 };

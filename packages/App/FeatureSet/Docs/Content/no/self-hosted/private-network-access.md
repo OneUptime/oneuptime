@@ -144,6 +144,54 @@ Når den er på, rapporteres et avvist vertsnavn uten å si hva det ble slått o
 
 Bak en utgående proxy går tilkoblingene over HTTP gjennom den, slik webhooks gjør: datakilder og tilkoblinger for sikkerhetshendelser som leses over HTTP, threat intel-feeder, LLM-leverandører, OAuth-token-URL-er, enkel pålogging med OIDC, eksterne kalendere, MCP-servere, sikkerhetskopier, verifisering av egne domener, HTTP-trinn i runbooks og Grafana OnCall-importen bruker proxyen satt i `HTTPS_PROXY`, `HTTP_PROXY` eller `ALL_PROXY`, enten den er oppgitt med en adresse eller et vertsnavn. Et brukernavn eller passord med et tegn som en URL reserverer, for eksempel `@`, `:` eller `%`, skrives prosentkodet, som i `http://user:p%40ss@proxy.internal:3128` for passordet `p@ss`, og OneUptime logger på med den dekodede verdien. OneUptime kontrollerer fortsatt adressen først og følger aldri en omdirigering, men det er proxyen som slår opp navnet og kobler til, så avvis link-local-mål på selve proxyen, særlig `169.254.169.254`. Serverens egne forespørsler til tjenestene den jobber med går også gjennom proxyen: e-post via Amazon SES, Mailgun, Postmark, Resend, SendGrid og Microsoft Graph, SMS og anrop via Twilio, push-varsler til mobilappen og til nettlesere, pålogging med Google og med Microsoft, møter i Zoom, Google Meet og Microsoft Teams, Google SecOps, skymarkedsplassene og AWS STS for serverens egen AWS-rolle. Microsoft Teams-boten går også gjennom proxyen: når den henter nøklene den kontrollerer hver melding fra Teams med, når den får tokenene sine fra Microsoft, og når den svarer. Når proxyen avviser en forespørsel, sier feilen det, med svaret fra proxyen (`407` når den ikke godtok brukernavnet og passordet), og nevner aldri proxyen. En vert i `NO_PROXY` kobles til direkte, på adressen OneUptime kontrollerte der den kontrollerer en: før opp de interne vertene dine der, med navn, med et suffiks som `.corp.example` eller med et adresseområde som `10.0.0.0/8`. Twilios egen klient leste bare `HTTP_PROXY`: når det er den eneste proxyen som er satt, går SMS og anrop fortsatt gjennom den, og serveren logger én gang at de andre HTTPS-forespørslene går direkte. Tjenesten for instansmetadata i EC2 og agentene for ECS og EKS Pod Identity, som gir serveren dens egne AWS-legitimasjoner, svarer bare denne maskinen, så de blir alltid spurt direkte. Database- og SMTP-tilkoblinger og Git-servere kobler alltid til direkte, uten proxy.
 
+## Behind an outbound proxy
+
+Set the proxy in one place:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+On Docker Compose, the app and the global Runner take them, and so do the worker, the critical worker and the telemetry writer of the scale overlay. The probe takes `GLOBAL_PROBE_1_HTTPS_PROXY_URL` and the settings beside it, and the Docker daemon a proxy of its own: see [Behind an outbound proxy](/docs/installation/docker-compose#behind-an-outbound-proxy). Run `npm start` after you change them. On Kubernetes, the chart sets them on every pod that runs OneUptime's code, the global Runner and the probes included: see [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in the chart's reference.
+
+OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
+
+## Trust your own certificate authority
+
+OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+
+`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+
 ## Sonder og monitorer
 
 Fire monitortyper berøres: **API**, **Nettsted**, **Ekstern statusside** og **Egendefinert JavaScript-kode**. På en standardsonde kan de nå offentlige HTTP(S)-mål, men avviser privat adresserom. Monitorer av typen API, Website og Ekstern statusside validerer og fester DNS-resultater for hver tilkobling og validerer hver omdirigering på nytt; Egendefinert JavaScript-kode bruker den samme adressepolicyen i broen til sandkassen sin.
@@ -179,6 +227,8 @@ Hver sonde logger ved oppstart sin gjeldende policy for private nettverk: om ove
 
 > [!WARNING]
 > La den være av på sonder du drifter på vegne av andre.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#koble-til-gjennom-en-proxy).
 
 ## Kontroller at det virker
 

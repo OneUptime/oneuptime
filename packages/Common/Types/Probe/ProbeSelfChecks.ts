@@ -1,4 +1,7 @@
 import { JSONObject } from "../JSON";
+import ProbeClockSkewUtil, { ProbeClockSkewVerdict } from "./ProbeClockSkew";
+import ProbeDisagreementUtil, { ProbeDisagreement } from "./ProbeDisagreement";
+import ProbeEgressUtil, { ProbeEgress, ProbeEgressLoss } from "./ProbeEgress";
 import {
   MAX_REPLICA_DIAGNOSTICS_ERROR_LENGTH,
   PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
@@ -28,6 +31,16 @@ import {
  * A self-check fails as OneUptime Health's finding says it does
  * (InstallationHealth ProbeIcmpUnavailable, ProbePlaywrightUnavailable),
  * with the same reason.
+ *
+ * Beside them, how far each replica's clock was off OneUptime's when it
+ * checked in (#12967): OneUptime measures that, not the probe, and it is off
+ * as Health's ProbeClockSkew finding says, past 30 seconds.
+ *
+ * And whether it reaches the internet (#12957, ProbeEgress): lost, as
+ * Health's ProbeEgressLost finding says, with when, why and what it holds
+ * meanwhile. With them, when it failed most of its checks of monitors
+ * other probes saw up in the last ten minutes (ProbeDisagreement), as
+ * OneUptime counted them.
  */
 
 export const PROBE_SELF_CHECKS_ROUTE: string = "/self-checks";
@@ -40,11 +53,26 @@ export interface ProbeReplicaSelfChecks {
   playwrightReady: boolean;
   playwrightError: string | null;
   devShmFreeBytes: number | null;
+  /*
+   * How far its clock was behind OneUptime's when it last checked in,
+   * negative when ahead (ProbeClockSkew); null when that was not noted.
+   */
+  clockSkewMs: number | null;
+  /*
+   * Whether it reaches the internet (ProbeEgress); left out when it did
+   * not say - it has not asked yet, or is from before #12957.
+   */
+  egress?: ProbeEgress | undefined;
 }
 
 export interface ProbeSelfChecks {
   // The replicas that checked in within the last five minutes.
   replicas: Array<ProbeReplicaSelfChecks>;
+  /*
+   * When it failed most of its checks of monitors another probe saw up in
+   * the last ten minutes (ProbeDisagreement); left out otherwise.
+   */
+  disagreement?: ProbeDisagreement | undefined;
 }
 
 export enum ProbeSelfCheckState {
@@ -76,6 +104,33 @@ export interface ProbeBrowserSelfCheck {
   replicaCount: number;
 }
 
+export interface ProbeClockSelfCheck {
+  /*
+   * Not reported when no replica's clock was compared: snapshots kept
+   * before OneUptime compared them, for five minutes after it is upgraded.
+   */
+  state: ProbeSelfCheckState;
+  // The replica furthest off, past PROBE_CLOCK_SKEW_WARN_MS.
+  verdict: ProbeClockSkewVerdict | null;
+  failingReplicaCount: number;
+  replicaCount: number;
+}
+
+export interface ProbeInternetAccessSelfCheck {
+  /*
+   * Not reported when no replica said: a probe from before #12957, or one
+   * that has not asked yet. Passing is a probe that reaches the internet,
+   * or that has not reached it since it started (hasReached false).
+   */
+  state: ProbeSelfCheckState;
+  // Whether one of its replicas reached it since it started.
+  hasReached: boolean;
+  // When one of its replicas lost the access it had: when, why, what it holds.
+  loss: ProbeEgressLoss | null;
+  failingReplicaCount: number;
+  replicaCount: number;
+}
+
 const readText: (value: unknown) => string | null = (
   value: unknown,
 ): string | null => {
@@ -102,11 +157,16 @@ export default class ProbeSelfChecksUtil {
   // Of each replica's diagnostics, only its self-checks.
   public static fromReplicaDiagnostics(
     replicas: Array<ProbeReplicaDiagnostics>,
+    disagreement?: ProbeDisagreement | null | undefined,
   ): ProbeSelfChecks {
     return {
       replicas: replicas
         .slice(0, PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE)
         .map((replica: ProbeReplicaDiagnostics): ProbeReplicaSelfChecks => {
+          const egress: ProbeEgress | null = ProbeEgressUtil.read(
+            replica.egress,
+          );
+
           return {
             icmpCapable: replica.icmpCapable,
             icmpFallbackActive: replica.icmpFallbackActive,
@@ -114,8 +174,11 @@ export default class ProbeSelfChecksUtil {
             playwrightReady: replica.playwrightReady,
             playwrightError: readText(replica.playwrightError),
             devShmFreeBytes: readBytes(replica.devShmFreeBytes),
+            clockSkewMs: ProbeClockSkewUtil.readSkewMs(replica.clockSkewMs),
+            ...(egress ? { egress: egress } : {}),
           };
         }),
+      ...(disagreement ? { disagreement: disagreement } : {}),
     };
   }
 
@@ -130,9 +193,18 @@ export default class ProbeSelfChecksUtil {
             playwrightReady: replica.playwrightReady,
             playwrightError: replica.playwrightError,
             devShmFreeBytes: replica.devShmFreeBytes,
+            clockSkewMs: replica.clockSkewMs,
+            ...(replica.egress
+              ? { egress: ProbeEgressUtil.toJSON(replica.egress) }
+              : {}),
           };
         },
       ),
+      ...(selfChecks.disagreement
+        ? {
+            disagreement: ProbeDisagreementUtil.toJSON(selfChecks.disagreement),
+          }
+        : {}),
     };
   }
 
@@ -166,6 +238,10 @@ export default class ProbeSelfChecksUtil {
         continue;
       }
 
+      const egress: ProbeEgress | null = ProbeEgressUtil.read(
+        replica["egress"],
+      );
+
       read.push({
         icmpCapable: replica["icmpCapable"],
         icmpFallbackActive: replica["icmpFallbackActive"] === true,
@@ -173,10 +249,19 @@ export default class ProbeSelfChecksUtil {
         playwrightReady: replica["playwrightReady"],
         playwrightError: readText(replica["playwrightError"]),
         devShmFreeBytes: readBytes(replica["devShmFreeBytes"]),
+        clockSkewMs: ProbeClockSkewUtil.readSkewMs(replica["clockSkewMs"]),
+        ...(egress ? { egress: egress } : {}),
       });
     }
 
-    return { replicas: read };
+    const disagreement: ProbeDisagreement | null = ProbeDisagreementUtil.read(
+      (json as JSONObject)["disagreement"],
+    );
+
+    return {
+      replicas: read,
+      ...(disagreement ? { disagreement: disagreement } : {}),
+    };
   }
 
   public static isIcmpFailing(replica: ProbeReplicaSelfChecks): boolean {
@@ -243,6 +328,72 @@ export default class ProbeSelfChecksUtil {
         : reported.length > 0
           ? Math.min(...reported)
           : null,
+      failingReplicaCount: failing.length,
+      replicaCount: selfChecks.replicas.length,
+    };
+  }
+
+  public static isClockFailing(replica: ProbeReplicaSelfChecks): boolean {
+    return ProbeClockSkewUtil.getVerdict([replica.clockSkewMs]) !== null;
+  }
+
+  public static getClock(selfChecks: ProbeSelfChecks): ProbeClockSelfCheck {
+    const failing: Array<ProbeReplicaSelfChecks> = selfChecks.replicas.filter(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return ProbeSelfChecksUtil.isClockFailing(replica);
+      },
+    );
+    const isCompared: boolean = selfChecks.replicas.some(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return replica.clockSkewMs !== null;
+      },
+    );
+
+    return {
+      state: isCompared
+        ? ProbeSelfChecksUtil.getState(selfChecks, failing)
+        : ProbeSelfCheckState.NotReported,
+      verdict: ProbeClockSkewUtil.getVerdict(
+        selfChecks.replicas.map(
+          (replica: ProbeReplicaSelfChecks): number | null => {
+            return replica.clockSkewMs;
+          },
+        ),
+      ),
+      failingReplicaCount: failing.length,
+      replicaCount: selfChecks.replicas.length,
+    };
+  }
+
+  public static getInternetAccess(
+    selfChecks: ProbeSelfChecks,
+  ): ProbeInternetAccessSelfCheck {
+    const reported: Array<ProbeReplicaSelfChecks> = selfChecks.replicas.filter(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return Boolean(replica.egress);
+      },
+    );
+    const failing: Array<ProbeReplicaSelfChecks> = reported.filter(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return ProbeEgressUtil.isLost(replica.egress);
+      },
+    );
+
+    return {
+      state:
+        reported.length === 0
+          ? ProbeSelfCheckState.NotReported
+          : ProbeSelfChecksUtil.getState(selfChecks, failing),
+      hasReached: reported.some((replica: ProbeReplicaSelfChecks): boolean => {
+        return Boolean(replica.egress?.hasReached);
+      }),
+      loss: ProbeEgressUtil.getLoss(
+        reported.map(
+          (replica: ProbeReplicaSelfChecks): ProbeEgress | undefined => {
+            return replica.egress;
+          },
+        ),
+      ),
       failingReplicaCount: failing.length,
       replicaCount: selfChecks.replicas.length,
     };

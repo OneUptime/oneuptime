@@ -461,6 +461,11 @@ function serializeMethod(method: ReadinessMethod): JSONObject {
     // Masked upstream. Never widened here, for any caller, including self.
     maskedIdentifier: method.maskedIdentifier,
     isVerified: method.isVerified,
+    /*
+     * The last pages sent to it were not delivered (#12946): a fact about the pages, not
+     * the number, sent only when it is so - so every other method reads as it always did.
+     */
+    ...(method.isUndelivered === true ? { isUndelivered: true } : {}),
   };
 }
 

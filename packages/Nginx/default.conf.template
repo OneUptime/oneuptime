@@ -126,6 +126,18 @@ proxy_cache_path /var/cache/nginx/status-page levels=1:2 keys_zone=status_page_c
 # BEGIN edge-rate-limit
 limit_req_zone $binary_remote_addr zone=edge_public_limit:20m rate=${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}r/s;
 # END edge-rate-limit
+# BEGIN proxy-protocol-realip
+## The PROXY protocol (#12980), with NGINX_PROXY_PROTOCOL "true": for a
+## connection from one of NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES, which
+## envsubst-on-templates.sh writes here, the visitor a load balancer in front
+## names in it is the connection's address ($remote_addr), and so the last
+## address of X-Forwarded-For and the edge rate limit's key. A connection
+## that sends none, on 7848, keeps its own. The script keeps this only while
+## the protocol is on with an address to trust, and says which listens take
+## the protocol.
+${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}
+real_ip_header proxy_protocol;
+# END proxy-protocol-realip
 
 ## The frontends' content-hashed chunks and versioned assets (the Tailwind
 ## runtime, WOFF2 fonts), kept at the ingress after their first visitor
@@ -1447,6 +1459,15 @@ server {
 
     listen ${NGINX_LISTEN_ADDRESS}7849;
 ${NGINX_IPV6_LISTEN_DIRECTIVE}
+    # BEGIN proxy-protocol-local
+    # While 7849 takes only connections that open with the PROXY protocol
+    # (NGINX_PROXY_PROTOCOL, #12980), this server's own requests come in on
+    # 7848, which Docker Compose publishes on 127.0.0.1 alone: the bundled
+    # probes, npm start's check, npm run doctor. This server is the only one
+    # there, so it takes them whatever their Host. Kept by the script only
+    # while the protocol is on.
+    listen ${NGINX_LISTEN_ADDRESS}7848;
+    # END proxy-protocol-local
 ${PROVISION_SSL_LISTEN_DIRECTIVE}
 ${PROVISION_SSL_IPV6_LISTEN_DIRECTIVE}
 ${PROVISION_SSL_CERTIFICATE_DIRECTIVE}
@@ -2145,6 +2166,8 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # HTTP/1.x request and refused with a 400. Over TLS, ALPN is settled
         # by the server the SNI names, which is this one for the primary host
         # when PROVISION_SSL is on, and offers h2 unless NGINX_HTTP2 is off.
+        # Without TLS, OTLP/gRPC has a port of its own: 4317, the server at
+        # the end of this file (#12977).
         client_max_body_size 4M;
 
         grpc_pass ${BACKEND_INGEST_GRPC_TARGET};
@@ -3291,3 +3314,54 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 }
+# BEGIN otlp-grpc
+#
+# OTLP over gRPC without TLS, on a port of its own (#12977).
+#
+# gRPC runs over HTTP/2 only. Without TLS, nginx decides whether a connection
+# may speak it from the default server of its address and port, before it
+# reads a Host: on 7849 that is the status-page server at the top of this
+# file, which leaves HTTP/2 off, so an exporter's cleartext (h2c) preface is
+# refused with a 400 there. Over TLS, gRPC reaches OneUptime only where this
+# ingress ends TLS itself (PROVISION_SSL). So an exporter set to insecure,
+# and a proxy of yours that ends TLS and passes gRPC on without it (Caddy's
+# h2c transport, nginx's grpc_pass grpc://, Traefik's h2c, ingress-nginx's
+# backend-protocol GRPC), had nowhere to send it.
+#
+# This server speaks HTTP/2 without TLS to a client that opens with the
+# HTTP/2 preface, and passes the OTLP gRPC services on as the primary server
+# does over TLS: the same ingest, 4M cap, timeouts and access-log switch.
+# Every other path is a 404, which an HTTP/1.x request gets too: nginx tells
+# the two apart by a connection's first bytes. NGINX_HTTP2=off turns HTTP/2,
+# and with it gRPC, off here as well.
+#
+# Kept only when NGINX_OTLP_GRPC is "true" (envsubst-on-templates.sh), which
+# Docker Compose passes while ONEUPTIME_OTLP_GRPC_PORT publishes a port, and
+# the Helm chart while nginx.ports.otlpGrpc names one.
+server {
+    listen ${NGINX_LISTEN_ADDRESS}4317 default_server ${NGINX_LISTEN_OPTIONS};
+${NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE}
+    http2  ${NGINX_HTTP2};
+
+    server_name  _;
+
+    location ^~ /opentelemetry.proto.collector. {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_ingest_grpc grpc://${SERVER_INGEST_HOSTNAME}:4317;
+
+        # As on the primary server, whose location says why each is so.
+        access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
+
+        grpc_read_timeout 120s;
+        grpc_send_timeout 120s;
+
+        client_max_body_size 4M;
+
+        grpc_pass ${BACKEND_INGEST_GRPC_TARGET};
+    }
+
+    location / {
+        return 404;
+    }
+}
+# END otlp-grpc

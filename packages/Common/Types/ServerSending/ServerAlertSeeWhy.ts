@@ -2,7 +2,8 @@
  * WHERE AN OUTAGE NOTIFICATION SAYS TO LOOK (#12790).
  *
  * Every outage notification about something OneUptime Health explains ends
- * with this sentence (ServerAlerts, FindingAlerts, GlobalRunnerHeartbeats).
+ * with this sentence (ServerAlerts, FindingAlerts, GlobalRunnerHeartbeats,
+ * GlobalProbesDisconnected).
  * The job that sends them puts OneUptime Health's own address in its place
  * (linkServerAlertSeeWhy), so an SMS, a push or an email opens it in one
  * tap; without an address - a server with no HOST - the sentence stays.

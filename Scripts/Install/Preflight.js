@@ -22,6 +22,17 @@ const {
 } = require("./MemoryBudget");
 const { startFindings } = require("./ScaleTiers");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+// What OneUptime makes of each value in config.env (#12879).
+const {
+  readSettingRegistry,
+  settingValueFindings,
+} = require("./SettingValues");
+const { outboundProxyFindings } = require("./OutboundProxyPreflight");
+const { proxyProtocolFindings } = require("./ProxyProtocolCheck");
+const {
+  tlsSettingInConfigFindings,
+  trustedCaFileFindings,
+} = require("./TrustedCaCertificates");
 const {
   makePrivate,
   sharedFindingOf,
@@ -47,6 +58,8 @@ const {
   isUndecided,
   offerLowRamProfile,
 } = require("./LowRamProfile");
+const { imageRegistryFindings } = require("./ImageRegistry");
+const { postgresDataFindings } = require("./PostgresDataVersion");
 
 /*
  * WHY
@@ -80,6 +93,9 @@ const {
  *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
  *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
  *     config.env make it (Scripts/Install/ScaleTiers.js says why).
+ *   - PostgreSQL: the major version POSTGRES_VERSION runs is the one its
+ *     data was made by, or config.env is set to that one
+ *     (Scripts/Install/PostgresDataVersion.js says why).
  *   - The override files: Compose reads one, the one COMPOSE_FILE names or
  *     else the first it finds, and WithConfig.sh adds it to a COMPOSE_FILE
  *     that leaves it out (Scripts/Install/ComposeFiles.js says why). One it
@@ -168,6 +184,36 @@ const PUBLISHED_PORTS = [
     setting: "STATUS_PAGE_HTTPS_PORT",
     example: "8443",
     purpose: "OneUptime's ingress serves HTTPS on it",
+  },
+  /*
+   * OTLP over gRPC without TLS (#12977). Port 4317 is the OpenTelemetry
+   * default, so an OpenTelemetry Collector on this server most likely has
+   * it: closing OneUptime's is a fix too, where exporters send OTLP over
+   * HTTP.
+   */
+  {
+    service: "ingress",
+    target: 4317,
+    setting: "ONEUPTIME_OTLP_GRPC_PORT",
+    example: "14317",
+    purpose: "OneUptime's ingress takes OTLP over gRPC on it",
+    orElse:
+      "Or leave ONEUPTIME_OTLP_GRPC_PORT empty to close OneUptime's, if your exporters send OTLP over HTTP.",
+  },
+  /*
+   * This server's own requests while the ingress takes the PROXY protocol
+   * from a load balancer in front (#12980): on 127.0.0.1, while
+   * INGRESS_PROXY_PROTOCOL is set (docker-compose.base.yml), whatever it says.
+   */
+  {
+    service: "ingress",
+    target: 7848,
+    setting: null,
+    example: null,
+    purpose:
+      "OneUptime's ingress takes this server's own requests on it while INGRESS_PROXY_PROTOCOL is set",
+    orElse:
+      "Or, with no load balancer in front that sends the PROXY protocol, leave INGRESS_PROXY_PROTOCOL empty in config.env.",
   },
   {
     service: "postgres",
@@ -530,12 +576,14 @@ const hostShapeFinding = (host) => {
       }
 
       return {
+        id: "host-invalid",
         level: "stop",
         message: `${fromLine}, but ${match[2] ? `${match[2]} is not a port` : "no port follows its last colon"}. A port is a number from 1 to 65535, such as HOST=[${match[1]}]:8080; without one, write HOST=[${match[1]}].`,
       };
     }
 
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}. Brackets hold an IPv6 address and nothing else, with any port after the closing one, such as HOST=[2001:db8::1] or HOST=[2001:db8::1]:8080. A domain name or an IPv4 address goes without them.`,
     };
@@ -548,6 +596,7 @@ const hostShapeFinding = (host) => {
 
     if (readings.length === 0) {
       return {
+        id: "host-invalid",
         level: "stop",
         message: `${fromLine}, which is not an address: a domain name or an IPv4 address has one colon at most, before its port, and an IPv6 address goes in brackets, such as HOST=[2001:db8::1].`,
       };
@@ -559,6 +608,7 @@ const hostShapeFinding = (host) => {
         : "an IPv6 address without the brackets a web address needs around one";
 
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, ${what}, so no browser can open OneUptime at it. Write ${hostLinesFor(host)}.`,
     };
@@ -571,6 +621,7 @@ const hostShapeFinding = (host) => {
 
   if (port !== null && !name) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, a port with no address before it. Write the domain name or IP address people open OneUptime at before the colon, such as HOST=oneuptime.example.com:${isPort(port) ? port : "8080"}.`,
     };
@@ -578,6 +629,7 @@ const hostShapeFinding = (host) => {
 
   if (port !== null && !isPort(port)) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, but ${port ? `${port} is not a port` : "no port follows its colon"}. A port is a number from 1 to 65535, such as HOST=${name}:8080; without one, write HOST=${name}.`,
     };
@@ -593,12 +645,14 @@ const hostShapeFinding = (host) => {
 
   if (ascii) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, a domain name with letters beyond a to z, which OneUptime takes only in the ASCII form DNS writes it in. Write HOST=${ascii}${port === null ? "" : `:${port}`}.`,
     };
   }
 
   return {
+    id: "host-invalid",
     level: "stop",
     message: `${port === null ? `${fromLine}, which` : `${fromLine}, and ${name}`} is not a domain name: ${problem}.`,
   };
@@ -645,6 +699,9 @@ const cleanedHost = (host) => {
   return text.replace(/\s+/g, "");
 };
 
+// The settings hostFindings says each value of in its own words (#12879: never twice).
+const HOST_SETTING_NAMES = ["HOST", "HTTP_PROTOCOL", "PROVISION_SSL"];
+
 /*
  * Pure: config.env's settings in, what to say about HOST, HTTP_PROTOCOL and
  * PROVISION_SSL out, as [{ level, message }]. `interfaces` are this
@@ -661,6 +718,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (!host) {
     findings.push({
+      id: "host-empty",
       level: "stop",
       message: `HOST in config.env is empty. Set it to the domain name or IP address people will use to reach OneUptime, without http://, such as HOST=${exampleHost}.`,
     });
@@ -674,6 +732,7 @@ const hostFindings = (settings, interfaces) => {
    */
   if (/[<>]/.test(host)) {
     findings.push({
+      id: "host-placeholder",
       level: "stop",
       message: `HOST in config.env is ${host}, which is not an address yet. Replace it with the domain name or IP address people will use to reach OneUptime, without http://, such as HOST=${exampleHost}.`,
     });
@@ -684,6 +743,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (cleaned !== host) {
     findings.push({
+      id: "host-has-scheme-or-path",
       level: "stop",
       message: `HOST in config.env is ${host}. Write the address alone, without http:// or a path: ${hostLinesFor(cleaned || exampleHost)}. HTTP_PROTOCOL says whether people use http or https.`,
     });
@@ -694,6 +754,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (EVERY_ADDRESS.indexOf(hostname) !== -1) {
     findings.push({
+      id: "host-listen-address",
       level: "stop",
       message: `HOST in config.env is ${host}, an address servers listen on rather than one people open. Set it to this server's domain name or IP address, such as HOST=${exampleHost}${port ? `:${port}` : ""}.`,
     });
@@ -709,6 +770,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (protocol !== "http" && protocol !== "https") {
     findings.push({
+      id: "http-protocol-invalid",
       level: "warn",
       message: `HTTP_PROTOCOL in config.env is ${protocol || "empty"}, which OneUptime reads as http. It takes http or https, in lowercase: set HTTP_PROTOCOL=https once people reach OneUptime over HTTPS, and HTTP_PROTOCOL=http until then.`,
     });
@@ -720,6 +782,7 @@ const hostFindings = (settings, interfaces) => {
     provisionSslValue !== "false"
   ) {
     findings.push({
+      id: "provision-ssl-invalid",
       level: "warn",
       message: `PROVISION_SSL in config.env is ${provisionSslValue}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
     });
@@ -727,6 +790,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (isLoopbackHost(hostname)) {
     findings.push({
+      id: "host-loopback",
       level: "warn",
       message: `HOST is ${host}, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address${example ? `, such as HOST=${example}` : ""}, then run npm start again.`,
     });
@@ -734,6 +798,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (provisionSsl && (isLoopbackHost(hostname) || isIpAddress(hostname))) {
     findings.push({
+      id: "provision-ssl-without-domain",
       level: "warn",
       message: `PROVISION_SSL=true, but HOST is ${host}: Let's Encrypt issues certificates for domain names only. Set HOST to a domain name that points at this server, or PROVISION_SSL=false.`,
     });
@@ -741,6 +806,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (provisionSsl && protocol === "http") {
     findings.push({
+      id: "provision-ssl-with-http",
       level: "warn",
       message:
         "PROVISION_SSL=true, but HTTP_PROTOCOL=http: set HTTP_PROTOCOL=https too, so OneUptime's links, sign-in and status pages use the certificate.",
@@ -764,6 +830,7 @@ const hostFindings = (settings, interfaces) => {
     port === null
   ) {
     findings.push({
+      id: "host-missing-ingress-port",
       level: "warn",
       message: `OneUptime's ingress is on port ${ingress.port} (ONEUPTIME_HTTP_PORT=${settings.get("ONEUPTIME_HTTP_PORT")}), but HOST has no port, so its pages call port 80 and signing in fails. If people open it at http://${hostname}:${ingress.port}, set HOST=${hostname}:${ingress.port}. If a proxy of yours on port 80 or 443 is in front of it, see ${DOCS_URL}#use-your-own-reverse-proxy.`,
     });
@@ -876,6 +943,13 @@ const PICKED_PORT_SETTINGS = [
     defaultPort: 443,
     what: "OneUptime's HTTPS",
   },
+  // Empty closes this one rather than take a default (#12977).
+  {
+    setting: "ONEUPTIME_OTLP_GRPC_PORT",
+    defaultPort: 4317,
+    what: "OneUptime's OTLP over gRPC",
+    orElse: ", or leave it empty to close it",
+  },
 ];
 
 /*
@@ -906,8 +980,10 @@ const pickedPortFindings = (settings) => {
     const address = isIpv6Address(bare) ? `[${bare}]:` : bare ? `${bare}:` : "";
 
     findings.push({
+      id: "port-left-to-docker",
+      component: entry.setting,
       level: "stop",
-      message: `${entry.setting} in config.env is ${value}, which leaves the port to Docker: it would publish ${entry.what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ${entry.setting}=${address}${entry.defaultPort}.`,
+      message: `${entry.setting} in config.env is ${value}, which leaves the port to Docker: it would publish ${entry.what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ${entry.setting}=${address}${entry.defaultPort}${entry.orElse || ""}.`,
     });
   }
 
@@ -1020,6 +1096,8 @@ const dockerBootFindings = (runCommand, daemon, host) => {
     return given.untold
       ? [
           {
+            // The doctor's findings each have their id (#12821).
+            id: "docker-boot-unknown",
             level: "note",
             message: `Could not tell whether Docker starts at boot: ${reason}. OneUptime comes back after a reboot only if Docker does, so make sure it starts at every boot.`,
           },
@@ -1073,6 +1151,7 @@ const dockerBootFindings = (runCommand, daemon, host) => {
   if (OFF_AT_BOOT.indexOf(state.UnitFileState) !== -1) {
     return [
       {
+        id: "docker-boot-disabled",
         level: "warn",
         message: `${off}: run sudo systemctl enable docker.`,
       },
@@ -1082,6 +1161,7 @@ const dockerBootFindings = (runCommand, daemon, host) => {
   if (MASKED_AT_BOOT.indexOf(state.UnitFileState) !== -1) {
     return [
       {
+        id: "docker-boot-masked",
         level: "warn",
         message: `${off}: run sudo systemctl unmask docker, then sudo systemctl enable docker.`,
       },
@@ -1110,6 +1190,7 @@ const dockerFindings = (runCommand, host) => {
     const failure = dockerFailureOf(info);
 
     findings.push({
+      id: "docker-unavailable",
       level: "stop",
       message:
         DOCKER_MESSAGES[failure] ||
@@ -1137,6 +1218,7 @@ const dockerFindings = (runCommand, host) => {
 
   if (!composeNumbers || composeNumbers[0] < 2) {
     findings.push({
+      id: "docker-compose-missing",
       level: "stop",
       message: `Docker Compose v2 is missing: Docker cannot run the docker compose command. Install the Docker Compose plugin (${COMPOSE_INSTALL_URL}), then run npm start again. The older docker-compose command is not enough.`,
     });
@@ -1147,11 +1229,13 @@ const dockerFindings = (runCommand, host) => {
 
   if (dockerNumbers && isOlderThan(dockerNumbers, MINIMUM_DOCKER_VERSION)) {
     findings.push({
+      id: "docker-outdated",
       level: "warn",
       message: `Docker ${docker.version} is older than OneUptime is tested with (${MINIMUM_DOCKER_VERSION.join(".")} and later). Update Docker if anything fails to start.`,
     });
   } else {
     findings.push({
+      id: "docker-ok",
       level: "ok",
       message: `Docker ${docker.version} with Docker Compose ${composeVersion.replace(/^v/, "")}.`,
     });
@@ -1214,11 +1298,13 @@ const resourceFindings = (
       const lowRam = given.offering && !on ? "" : ` ${belowMinimumAdvice(on)}`;
 
       findings.push({
+        id: "memory-low",
         level: "warn",
         message: `Docker has ${gigabytes(memoryBytes)} of memory. OneUptime needs at least ${MINIMUM_MEMORY_GB} GB, and without it may run slowly or stop.${lowRam}`,
       });
     } else {
       findings.push({
+        id: "memory-ok",
         level: "ok",
         message: `${gigabytes(memoryBytes)} of memory.`,
       });
@@ -1231,16 +1317,19 @@ const resourceFindings = (
 
     if (freeBytes < MINIMUM_FREE_DISK_BYTES) {
       findings.push({
+        id: "disk-below-recommended",
         level: "warn",
         message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, where Docker keeps its images and data. OneUptime's images take about ${IMAGES_SIZE_GB} GB and its databases grow with your data: ${makeRoom}`,
       });
     } else if (freeShare !== null && freeShare < LOW_FREE_SHARE) {
       findings.push({
+        id: "disk-share-low",
         level: "warn",
         message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, ${Math.floor(freeShare * 100)}% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: ${makeRoom}`,
       });
     } else {
       findings.push({
+        id: "disk-ok",
         level: "ok",
         message: `${gigabytes(freeBytes)} free for Docker's images and data.`,
       });
@@ -1459,9 +1548,10 @@ const portInUseMessage = (published, holders) => {
         ? "that container"
         : "those containers";
   const entry = published.entry;
+  const orElse = entry.orElse ? ` ${entry.orElse}` : "";
   const fix = entry.setting
-    ? `Stop ${that}, or set ${entry.setting} in config.env to a free port, such as ${entry.setting}=${entry.example}.`
-    : `Stop ${that}, then run npm start again.`;
+    ? `Stop ${that}, or set ${entry.setting} in config.env to a free port, such as ${entry.setting}=${entry.example}.${orElse}`
+    : `Stop ${that}, then run npm start again.${orElse}`;
 
   return `${where} is already in use by ${holder}, and ${entry.purpose}. ${fix}`;
 };
@@ -1911,6 +2001,17 @@ const run = async (options) => {
     );
   }
 
+  /*
+   * Behind an outbound proxy: the Docker daemon's own, for the pulls that
+   * follow, and config.env's, for the containers (OutboundProxyPreflight).
+   */
+  report(
+    outboundProxyFindings({
+      env: env,
+      settings: settings,
+      runCommand: dockerWorks ? runInCwd : null,
+    }),
+  );
   // An overlay setting that names no overlay, and an override file Compose would leave out (ComposeFiles.js).
   const composeFiles = composeFilesOf(composeEnv, isFileIn(cwd));
 
@@ -1933,12 +2034,48 @@ const run = async (options) => {
     if (composeConfig) {
       report(startFindings(composeEnv, composeConfig));
     }
+
+    /*
+     * The PostgreSQL about to run, against the major version of its data
+     * (#12893), with the files Compose is handed, as its other commands are.
+     */
+    report(
+      postgresDataFindings({
+        runCommand: runInCwd,
+        env: filesEnv,
+        config: composeConfig,
+        settings: settings,
+        fileSystem: fs,
+        configPath: path.join(cwd, CONFIG_FILE),
+      }),
+    );
   }
 
   if (settings.size > 0) {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
+    // The registry the images come from instead of Docker Hub (ImageRegistry.js).
+    report(imageRegistryFindings(settings));
     report(sslFindings(settings));
+    // The PROXY protocol from a load balancer in front (ProxyProtocolCheck.js, #12980).
+    report(proxyProtocolFindings(settings));
+    /*
+     * Your own certificate authorities: the file TRUSTED_CA_CERTIFICATES_FILE
+     * names, before Docker Compose mounts it, and the TLS settings in
+     * config.env that reach no container (TrustedCaCertificates.js, #12974).
+     */
+    report(
+      trustedCaFileFindings({ settings: settings, cwd: cwd })
+        .concat(tlsSettingInConfigFindings(settings))
+        .map((finding) => {
+          return {
+            level: finding.level,
+            message: finding.fix
+              ? `${finding.message} ${finding.fix}`
+              : finding.message,
+          };
+        }),
+    );
     // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
     report(
       settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
@@ -1946,6 +2083,19 @@ const run = async (options) => {
           return { level: finding.level, message: finding.message };
         },
       ),
+    );
+    // A value OneUptime cannot read, which leaves its default (SettingValues.js).
+    report(
+      settingValueFindings(settings, readSettingRegistry())
+        .filter((finding) => {
+          return (
+            finding.level === "warn" &&
+            HOST_SETTING_NAMES.indexOf(finding.name) === -1
+          );
+        })
+        .map((finding) => {
+          return { level: finding.level, message: finding.message };
+        }),
     );
     report(await dnsFindings(settings, given.lookupHost));
   }
@@ -2015,6 +2165,7 @@ module.exports = {
   asciiNameOf,
   hostShapeFinding,
   exampleAddress,
+  HOST_SETTING_NAMES,
   hostFindings,
   isValidLetsEncryptEmail,
   sslFindings,

@@ -21,6 +21,7 @@ Sending never needs inbound access: OneUptime connects out to your mail server, 
 | Someone links their Telegram account | Telegram | Yes, or poll Telegram and allow nothing |
 | Someone clicks a button on a Slack or Microsoft Teams message | Slack or Microsoft | No: neither publishes fixed addresses |
 | WhatsApp reports that a message was delivered or read | Meta | No: Meta publishes no fixed addresses |
+| The server's mail service reports that an email bounced, was marked as spam or was delivered | Amazon SNS, SendGrid, Mailgun, Postmark or Resend | Only where the mail service publishes the addresses it posts from |
 
 A self-hosted server talks to these providers directly, never through OneUptime's own servers, so there is no list of OneUptime addresses to allow.
 
@@ -78,6 +79,10 @@ When a responder presses 1 to acknowledge a call, Twilio posts the key to `POST 
 ### WhatsApp
 
 Alerts and acknowledgements need nothing inbound. Meta posts delivery and read receipts to `/api/notification/whatsapp/webhook`; without them, OneUptime's WhatsApp log cannot show whether a message was delivered, read or failed after Meta accepted it. Meta signs every request, and publishes no fixed addresses.
+
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
 
 ### Slack and Microsoft Teams
 

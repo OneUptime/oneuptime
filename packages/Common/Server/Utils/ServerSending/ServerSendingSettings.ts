@@ -3,9 +3,8 @@ import {
   EncryptionSecret,
   ExpoAccessToken,
   PushNotificationRelayUrl,
-  VapidPrivateKey,
-  VapidPublicKey,
 } from "../../EnvironmentConfig";
+import VapidKeys, { VapidKeyPair } from "../VapidKeys";
 import {
   getServerEmailEnvironment,
   toServerEmailSettings,
@@ -220,8 +219,10 @@ const asList: (value: unknown) => string = (value: unknown): string => {
 /*
  * The way push goes (#6881), as the push senders take it: through this
  * server's own Expo access token, else the push relay's address; and the
- * VAPID keys browsers are pushed with. All set by environment variables, so
- * changed only by a restart - never by a save.
+ * VAPID keys browsers are pushed with - the environment's, or the
+ * installation's own when it sets neither (VapidKeys, #12843). All set by
+ * environment variables or at start, so changed only by a restart - never by
+ * a save.
  */
 export interface ServerPushRoute {
   expoAccessToken?: string | undefined;
@@ -232,11 +233,13 @@ export interface ServerPushRoute {
 
 export const getServerPushRoute: () => ServerPushRoute =
   (): ServerPushRoute => {
+    const vapidKeyPair: VapidKeyPair | null = VapidKeys.get();
+
     return {
       expoAccessToken: ExpoAccessToken,
       relayUrl: PushNotificationRelayUrl,
-      vapidPublicKey: VapidPublicKey,
-      vapidPrivateKey: VapidPrivateKey,
+      vapidPublicKey: vapidKeyPair?.publicKey,
+      vapidPrivateKey: vapidKeyPair?.privateKey,
     };
   };
 

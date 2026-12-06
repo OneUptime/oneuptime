@@ -21,6 +21,9 @@ import {
   WatchedTablePricing,
 } from "../Types/Billing/PayAsYouGoPricing";
 import SubscriptionPlan from "../Types/Billing/SubscriptionPlan";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "../Types/UpdateCheck/ReleaseChannel";
 import Email from "../Types/Email";
 import { JSONObject } from "../Types/JSON";
 import LIMIT_MAX from "../Types/Database/LimitMax";
@@ -44,6 +47,10 @@ import {
   recordEnvironmentConfigWarningOnce,
 } from "./Utils/EnvParse";
 import { formatPlainLogLine } from "./Utils/LogLine";
+import PortSetting, {
+  PortSettingReading,
+  PortSettingValue,
+} from "./Utils/PortSetting";
 import {
   SecretFileRead,
   describeSecretFileRead,
@@ -390,6 +397,54 @@ export function parseIntEnvVar(
   return parsedValue;
 }
 
+export interface ParsePortEnvVarOptions {
+  // What a warning calls the default when "the default <n>" would not say it.
+  defaultDescription?: string | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  recordWarning?: boolean | undefined;
+  logWarning?: boolean | undefined;
+}
+
+function readPortSetting<T extends number | undefined>(
+  values: ReadonlyArray<PortSettingValue>,
+  defaultValue: T,
+  options?: ParsePortEnvVarOptions,
+): number | T {
+  const reading: PortSettingReading<T> = PortSetting.read({
+    values,
+    defaultValue,
+    defaultDescription: options?.defaultDescription,
+  });
+
+  for (const warning of reading.warnings) {
+    recordEnvironmentConfigWarning(warning, options);
+  }
+
+  return reading.port;
+}
+
+/*
+ * A port setting (#12961): the port `envKey` holds, else `defaultValue`. A
+ * value that is not a port is ignored with a warning naming the variable, as
+ * parseIntEnvVar's are, instead of stopping the process with "Invalid
+ * number: NaN" (#1720): a word, or the REDIS_PORT=tcp://10.96.12.7:6379 that
+ * Kubernetes gives every pod in a namespace with a Service called redis.
+ * Utils/PortSetting says how a value is read.
+ */
+export function parsePortEnvVar<T extends number | undefined>(
+  envKey: string,
+  defaultValue: T,
+  options?: ParsePortEnvVarOptions,
+): number | T {
+  const envSource: NodeJS.ProcessEnv = options?.env || process.env;
+
+  return readPortSetting(
+    [{ envVar: envKey, rawValue: envSource[envKey] }],
+    defaultValue,
+    options,
+  );
+}
+
 /*
  * A switch (true or false, in any case), one of a few words, and a number
  * that need not be whole: read as strictly as parseIntEnvVar reads an
@@ -486,7 +541,7 @@ export const CustomDomainCertificateEmails: boolean = parseBooleanEnvVar(
 );
 
 export const DatabasePort: Port = new Port(
-  process.env["DATABASE_PORT"] || "5432",
+  parsePortEnvVar("DATABASE_PORT", 5432),
 );
 
 export const DatabaseUsername: string =
@@ -522,7 +577,9 @@ export const DatabaseReadReplicaHost: Hostname | null = process.env[
   : null;
 
 export const DatabaseReadReplicaPort: Port = new Port(
-  process.env["DATABASE_READ_REPLICA_PORT"]?.trim() || DatabasePort.toString(),
+  parsePortEnvVar("DATABASE_READ_REPLICA_PORT", DatabasePort.toNumber(), {
+    defaultDescription: `the primary's port, ${DatabasePort.toString()}`,
+  }),
 );
 
 export const DatabaseReadReplicaUsername: string =
@@ -1087,24 +1144,28 @@ export const RegisterProbeKeyWarning: string | null = IsRegisterProbeKeyShipped
   ? 'REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository ("secret", or a "please-change-this-to-random-value" placeholder from config.example.env). OneUptime refuses that value, so no probe can register as a global probe until REGISTER_PROBE_KEY is a long random value, the same on the app and on every global probe. npm start and npm run update put one in config.env for Docker Compose; with Helm, leave registerProbeKey empty to have the chart generate one, or set it to one.'
   : null;
 
+/*
+ * Read once for the two hostnames below, so a value that is not a port is
+ * said once (parsePortEnvVar): a Service called app gives every pod in its
+ * namespace APP_PORT=tcp://<address>:<port>.
+ */
+const AppPort: number = parsePortEnvVar("APP_PORT", 80);
+
 export const AppApiHostname: Hostname = Hostname.fromString(
-  `${process.env["SERVER_APP_HOSTNAME"] || "localhost"}:${
-    process.env["APP_PORT"] || 80
-  }`,
+  `${process.env["SERVER_APP_HOSTNAME"] || "localhost"}:${AppPort}`,
 );
 
 export const WorkerHostname: Hostname = Hostname.fromString(
-  `${process.env["SERVER_APP_HOSTNAME"] || "localhost"}:${
-    process.env["APP_PORT"] || 80
-  }`,
+  `${process.env["SERVER_APP_HOSTNAME"] || "localhost"}:${AppPort}`,
 );
 
 export const WorkflowHostname: Hostname = WorkerHostname;
 
 export const HomeHostname: Hostname = Hostname.fromString(
-  `${process.env["SERVER_HOME_HOSTNAME"] || "localhost"}:${
-    process.env["HOME_PORT"] || 80
-  }`,
+  `${process.env["SERVER_HOME_HOSTNAME"] || "localhost"}:${parsePortEnvVar(
+    "HOME_PORT",
+    80,
+  )}`,
 );
 
 export const Env: string = process.env["NODE_ENV"] || "production";
@@ -1132,6 +1193,35 @@ export function getCacheEnvVar(suffix: string): string | undefined {
     process.env[`VALKEY_${suffix}`] ||
     process.env[`REDIS_${suffix}`] ||
     undefined
+  );
+}
+
+/*
+ * parsePortEnvVar for a cache setting, read as getCacheEnvVar reads it:
+ * VALKEY_<suffix>, else REDIS_<suffix>. A value of the first that is not a
+ * port, such as the VALKEY_PORT=tcp://... of a Service called valkey, does
+ * not hide a port the second holds.
+ */
+export function parseCachePortEnvVar<T extends number | undefined>(
+  suffix: string,
+  defaultValue: T,
+  options?: ParsePortEnvVarOptions,
+): number | T {
+  const envSource: NodeJS.ProcessEnv = options?.env || process.env;
+
+  return readPortSetting(
+    [
+      {
+        envVar: `VALKEY_${suffix}`,
+        rawValue: envSource[`VALKEY_${suffix}`],
+      },
+      {
+        envVar: `REDIS_${suffix}`,
+        rawValue: envSource[`REDIS_${suffix}`],
+      },
+    ],
+    defaultValue,
+    options,
   );
 }
 
@@ -1258,7 +1348,7 @@ const parseNonNegativeCacheInt: (suffix: string, fallback: number) => number = (
 };
 
 export const RedisHostname: string = getCacheEnvVar("HOST") || "redis";
-export const RedisPort: Port = new Port(getCacheEnvVar("PORT") || "6379");
+export const RedisPort: Port = new Port(parseCachePortEnvVar("PORT", 6379));
 export const RedisDb: number = parseNumberEnvVar(getCacheEnvVarName("DB"), 0, {
   min: 0,
   isInteger: true,
@@ -1298,11 +1388,15 @@ export const RedisCommandTimeoutMs: number = parseNonNegativeCacheInt(
  */
 export const RedisQueueHostname: string | undefined =
   getCacheEnvVar("QUEUE_HOST")?.trim() || undefined;
-export const RedisQueuePort: Port | undefined = getCacheEnvVar(
-  "QUEUE_PORT",
-)?.trim()
-  ? new Port(getCacheEnvVar("QUEUE_PORT")!.trim())
-  : undefined;
+export const RedisQueuePort: Port | undefined = ((): Port | undefined => {
+  const port: number | undefined = parseCachePortEnvVar(
+    "QUEUE_PORT",
+    undefined,
+    { defaultDescription: "the cache's port" },
+  );
+
+  return port === undefined ? undefined : new Port(port);
+})();
 export const RedisQueueDb: number | undefined = (() => {
   const raw: string | undefined = getCacheEnvVar("QUEUE_DB")?.trim();
 
@@ -1347,8 +1441,10 @@ export const RedisTlsSentinelMode: boolean = parseBooleanEnvVar(
  * CAs Node.js trusts, which sign ElastiCache's and Azure Cache for Redis'
  * certificates. The Helm chart sets it from externalValkey.tls.enabled.
  */
-export const RedisTlsEnabled: boolean =
-  getCacheEnvVar("TLS_ENABLED") === "true";
+export const RedisTlsEnabled: boolean = parseBooleanEnvVar(
+  getCacheEnvVarName("TLS_ENABLED"),
+  false,
+);
 
 export const ShouldRedisTlsEnable: boolean = Boolean(
   RedisTlsEnabled || RedisTlsCa || (RedisTlsCert && RedisTlsKey),
@@ -1581,7 +1677,7 @@ export const FormCNameRecord: string =
   process.env["FORM_CNAME_RECORD"] || StatusPageCNameRecord;
 
 export const ClickhousePort: Port = new Port(
-  process.env["CLICKHOUSE_PORT"] || "8123",
+  parsePortEnvVar("CLICKHOUSE_PORT", 8123),
 );
 
 export const ClickhouseUsername: string =
@@ -1606,8 +1702,9 @@ export const ClickhouseReadHost: Hostname | null = clickhouseReadHostRaw
   : null;
 
 export const ClickhouseReadPort: Port = new Port(
-  (process.env["CLICKHOUSE_READ_PORT"] || "").trim() ||
-    ClickhousePort.toString(),
+  parsePortEnvVar("CLICKHOUSE_READ_PORT", ClickhousePort.toNumber(), {
+    defaultDescription: `the primary's port, ${ClickhousePort.toString()}`,
+  }),
 );
 
 export const ClickhouseReadUsername: string =
@@ -1753,8 +1850,10 @@ export const ClickHouseIsHostHttps: boolean = parseBooleanEnvVar(
  * public CAs Node.js trusts, which sign ClickHouse Cloud's certificate. The
  * Helm chart sets it from externalClickhouse.tls.enabled.
  */
-export const ClickhouseTlsEnabled: boolean =
-  process.env["CLICKHOUSE_TLS_ENABLED"] === "true";
+export const ClickhouseTlsEnabled: boolean = parseBooleanEnvVar(
+  "CLICKHOUSE_TLS_ENABLED",
+  false,
+);
 
 export const ShouldClickhouseSslEnable: boolean = Boolean(
   ClickhouseTlsEnabled ||
@@ -2842,8 +2941,13 @@ export const VapidPublicKey: string | undefined =
 export const VapidPrivateKey: string | undefined =
   process.env["VAPID_PRIVATE_KEY"]?.trim() || undefined;
 
+/*
+ * Who a browser's push service can reach about this server's pushes
+ * (#12843): VAPID_SUBJECT, or this server's own address - never OneUptime's
+ * support desk, which it was for every server.
+ */
 export const VapidSubject: string =
-  process.env["VAPID_SUBJECT"] || "mailto:support@oneuptime.com";
+  process.env["VAPID_SUBJECT"]?.trim() || `https://${Host || "localhost"}`;
 
 export const ExpoAccessToken: string | undefined =
   process.env["EXPO_ACCESS_TOKEN"] || undefined;
@@ -2982,6 +3086,17 @@ export const LatestReleaseCheckUrl: URL = URL.fromString(
 export const SecurityAdvisoriesCheckUrl: URL = URL.fromString(
   process.env["SECURITY_ADVISORIES_CHECK_URL"] ||
     "https://api.github.com/repos/OneUptime/oneuptime/security-advisories",
+);
+
+/*
+ * The release channel the update check offers releases of (#12895):
+ * release, every release, or stable, the newest release that has been out
+ * a week with no fix release. Docker Compose sets UPDATE_CHANNEL to APP_TAG
+ * - stable and enterprise-stable are the stable channel's - and the chart
+ * to updateCheck.channel. Anything else is the release channel.
+ */
+export const UpdateChannel: ReleaseChannel = ReleaseChannelUtil.fromSetting(
+  process.env["UPDATE_CHANNEL"],
 );
 
 // Inbound Email Configuration for Incoming Email Monitor

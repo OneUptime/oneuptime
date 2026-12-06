@@ -48,8 +48,11 @@ const {
   generateLetsEncryptAccountKey,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
+// config.example.env, and config.cloud.example.env for OneUptime Cloud's settings and the tests' (#12851).
 const TEMPLATE = readSettings(
-  fs.readFileSync(path.join(REPO_ROOT, "config.example.env"), "utf8"),
+  fs.readFileSync(path.join(REPO_ROOT, "config.example.env"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(REPO_ROOT, "config.cloud.example.env"), "utf8"),
 );
 const CHART_VALUES = yaml.load(
   fs.readFileSync(path.join(CHART, "values.yaml"), "utf8"),
@@ -333,7 +336,8 @@ describe("what the export carries", () => {
   test("names a key still at its placeholder, a setting emptied and one config.example.env does not have", () => {
     const settings = installedConfig({
       ENCRYPTION_SECRET: TEMPLATE.get("ENCRYPTION_SECRET"),
-      VAPID_SUBJECT: "",
+      // One config.example.env sets: VAPID_SUBJECT ships empty since #12843.
+      PUSH_NOTIFICATION_RELAY_URL: "",
       SOMETHING_OF_MY_OWN: "1",
       ENCRYPTION_SECRET_PREVIOUS: "the-old-key",
     });
@@ -341,13 +345,32 @@ describe("what the export carries", () => {
 
     expect(reasonFor(result, "ENCRYPTION_SECRET")).toMatch(/placeholder/);
     expect(result.values.encryptionSecret).toBeUndefined();
-    expect(reasonFor(result, "VAPID_SUBJECT")).toMatch(/^empty in config.env/);
+    expect(reasonFor(result, "PUSH_NOTIFICATION_RELAY_URL")).toMatch(
+      /^empty in config.env/,
+    );
+    expect(hasPath(result.values, "pushNotification.relayUrl")).toBe(false);
     expect(reasonFor(result, "SOMETHING_OF_MY_OWN")).toBe(
       "config.example.env has no such setting",
     );
     expect(reasonFor(result, "ENCRYPTION_SECRET_PREVIOUS")).toMatch(
       /npm run rotate-encryption-secret -- --apply/,
     );
+  });
+
+  /*
+   * #12843: VAPID_SUBJECT ships empty, which OneUptime reads as https:// and
+   * HOST, as the chart's vapid.subject does: an install that kept it as
+   * shipped has nothing to carry over, and nothing to be told about it.
+   */
+  test("VAPID_SUBJECT as config.example.env ships it, empty, is the chart's default too", () => {
+    const result = exportHelmValues(
+      installedConfig({ VAPID_SUBJECT: "" }),
+      TEMPLATE,
+    );
+
+    expect(TEMPLATE.get("VAPID_SUBJECT")).toBe("");
+    expect(reasonFor(result, "VAPID_SUBJECT")).toBeUndefined();
+    expect(hasPath(result.values, "vapid.subject")).toBe(false);
   });
 
   test("a PostgreSQL, ClickHouse and Valkey of your own go to the chart's external values, every setting of them, with the chart's own off", () => {
@@ -428,6 +451,44 @@ describe("what the export carries", () => {
 
     expect(older.values.externalValkey.tls).toEqual({ enabled: true });
     expect(reasonFor(older, "REDIS_TLS_ENABLED")).toBeUndefined();
+  });
+
+  // The size of PostgreSQL's disk, for OneUptime Health (#12766).
+  test("a PostgreSQL disk's size goes to externalPostgres.volumeSize as written; the chart tells its own PostgreSQL's", () => {
+    const yours = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        POSTGRES_VOLUME_SIZE_BYTES: "500Gi",
+      }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(yours.values, "externalPostgres.volumeSize")).toBe("500Gi");
+
+    const own = exportHelmValues(
+      installedConfig({ POSTGRES_VOLUME_SIZE_BYTES: "500G" }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(own.values, "externalPostgres.volumeSize")).toBeUndefined();
+    expect(reasonFor(own, "POSTGRES_VOLUME_SIZE_BYTES")).toContain(
+      "postgresql.primary.persistence.size",
+    );
+
+    const unread = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        POSTGRES_VOLUME_SIZE_BYTES: "500 GB",
+      }),
+      TEMPLATE,
+    );
+
+    expect(
+      valueAt(unread.values, "externalPostgres.volumeSize"),
+    ).toBeUndefined();
+    expect(reasonFor(unread, "POSTGRES_VOLUME_SIZE_BYTES")).toContain(
+      "is not a size the chart reads",
+    );
   });
 
   test("the scale overlay's PgBouncer turns on the chart's, in front of the database behind it", () => {
@@ -678,6 +739,7 @@ const OWN_VALUES = {
   HTTP_PROTOCOL: "https",
   LETS_ENCRYPT_NOTIFICATION_EMAIL: "ops@example.com",
   APP_TAG: "enterprise-release",
+  IMAGE_REGISTRY: "registry.example.com:5000/mirror",
   STATUS_PAGE_CNAME_RECORD: "status-cname.example.com",
   DASHBOARD_CNAME_RECORD: "dashboard-cname.example.com",
   // The chart writes letsencrypt for letsEncrypt.enabled, and "true" unless false.
@@ -793,6 +855,8 @@ function sampleConfig(external) {
       asOnOff: "off",
       asYesNo: "yes",
       asSize: "768m",
+      // In bytes: the pods are told the size in bytes (#12766).
+      asDiskSize: String(1000 + count),
       asEdition: "true",
     }[as];
 
@@ -809,6 +873,8 @@ function sampleConfig(external) {
 const WHERE = {
   GLOBAL_PROBE_1_KEY: { env: "PROBE_KEY", workload: "probe-one" },
   APP_TAG: { env: "IS_ENTERPRISE_EDITION", value: "true" },
+  // In front of every image, as the compose files put it (#12978).
+  IMAGE_REGISTRY: { text: (value) => `image: ${value}/oneuptime/app:` },
   DISABLE_TELEMETRY_FOR_APP: { env: "DISABLE_TELEMETRY", workload: "app" },
   DISABLE_TELEMETRY_FOR_TEST_SERVER: {
     env: "DISABLE_TELEMETRY",

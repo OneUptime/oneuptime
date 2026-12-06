@@ -6,15 +6,22 @@ OneUptime را با چارت Helm روی خوشهٔ Kubernetes خودتان اج
 - [چارت را نصب کنید](#چارت-را-نصب-کنید): یک فایل مقادیر و دو فرمان.
 - [از داده‌هایتان پشتیبان بگیرید](#از-دادههایتان-پشتیبان-بگیرید): PostgreSQL و ClickHouse، در فضای ذخیره‌سازی بیرون از خوشه.
 - [کلیدهایتان را نگه دارید](#کلیدهایتان-را-نگه-دارید): آنچه نسخه‌های پشتیبان بدون آن خواندنی نیستند.
+- [OneUptime را از بیرون زیر نظر بگیرید](#oneuptime-را-از-بیرون-زیر-نظر-بگیرید): وقتی از کار می‌افتد، از جای دیگری باخبر شوید.
+- [عیب‌یابی](#عیبیابی): diagnose.sh، لاگ‌های پادها، سلامت OneUptime، و آنچه باید اول بررسی کنید.
 :::
 
 ## چارت را نصب کنید
 
-یک `values.yaml` با نام دامنه یا نشانی IP که دیگران به کار خواهند برد بسازید، بدون `http://`:
+یک `values.yaml` بسازید، با نام دامنه یا نشانی IP که دیگران به کار خواهند برد، بدون `http://`، و اندازه‌ای که می‌خواهید با آن اجرا کنید:
 
 ```yaml title="values.yaml"
 host: oneuptime.example.com
+# One team: small.
+# Production: medium.
+scale: small
 ```
+
+مقدار `scale` اندازهٔ هر پاد و هر حجم را تعیین می‌کند. `small` از هر سرویس یک پاد اجرا می‌کند، برای یک تیم یا یک نصب آزمایشی. `medium` از هر کدام دو پاد اجرا می‌کند، با مقیاس‌دهی خودکار، برای محیط عملیاتی. با `scale: auto`، چارت بر پایهٔ گره‌های خوشهٔ شما یکی از این دو را انتخاب می‌کند. [تعیین اندازه](/docs/installation/sizing) می‌گوید هر کدام چه مقدار تله‌متری نگه می‌دارد. بدون `scale`، هر سرویس یک پاد با CPU و حافظهٔ کم اجرا می‌کند، و یادداشت‌های نصب می‌گویند این کار چه چیزهایی را کنار می‌گذارد.
 
 سپس چارت را نصب کنید:
 
@@ -25,17 +32,17 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **درست کار کرده وقتی** `kubectl get pods` هر پاد را `Running` نشان دهد و آن نشانی OneUptime را باز کند. [راهنمای خودمیزبانی](/docs/installation/self-hosting-guide) از همین جا ادامه می‌دهد: HTTPS، حساب مدیر، و ایمیل، پیامک و تماس.
 
-To check it from inside the cluster, run `helm test my-oneuptime --logs`. It asks OneUptime what is wrong with itself, such as a database it cannot reach or a migration that failed, and prints each problem with its fix. The setup steps a new server still has open, such as email and HTTPS, are listed and do not fail it.
+برای بررسی آن از درون خوشه، `helm test my-oneuptime --logs` را اجرا کنید. این فرمان از OneUptime می‌پرسد چه مشکلی در خودش هست، مانند پایگاه داده‌ای که به آن نمی‌رسد یا مهاجرتی که ناموفق شده است، و هر مشکل را با راه‌حلش چاپ می‌کند. گام‌های راه‌اندازی‌ای که روی یک سرور تازه هنوز مانده‌اند، مانند ایمیل و HTTPS، فهرست می‌شوند و آزمون را ناموفق نمی‌کنند.
 
-### Create the admin account
+### حساب مدیر را بسازید
 
-The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+نخستین حساب روی یک سرور تازه مدیر ارشد آن می‌شود، و فقط پیوند ثبت‌نامی که توکن راه‌اندازی سرور را در خود دارد می‌تواند آن را بسازد. چارت این توکن را در Secret `my-oneuptime-secrets` نگه می‌دارد، و `helm install` فرمانی را چاپ می‌کند که این پیوند را چاپ می‌کند:
 
 ```bash
 echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+برای اینکه OneUptime این حساب را هنگام راه‌اندازی، بدون مرورگر، بسازد، رمز عبور آن را در یک Secret بگذارید و نام این Secret را در `values.yaml` بیاورید:
 
 ```bash
 kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
@@ -48,7 +55,18 @@ firstAdmin:
     name: oneuptime-first-admin
 ```
 
-Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+وقتی سرور حسابی داشته باشد، هیچ‌کدام به کار نمی‌روند و می‌توانید آن Secret را حذف کنید. برای اینکه ثبت‌نام از نخستین راه‌اندازی خاموش باشد، تا فقط کسانی که به یک پروژه دعوت شده‌اند بتوانند حساب بسازند، `disableSignup: true` را هم تنظیم کنید. OneUptime آن را فقط یک بار، تا وقتی سرور تازه است، می‌خواند: از آن پس **اجازه ثبت‌نام** در **تنظیمات ← احراز هویت** در داشبورد مدیریت تصمیم می‌گیرد.
+
+### نصب خود را بررسی کنید
+
+وقتی چیزی کار نمی‌کند، `diagnose.sh` را روی رایانه‌ای اجرا کنید که `kubectl` آن به خوشه می‌رسد. این اسکریپت یک نصب Helm را همان‌طور بررسی می‌کند که doctor یک نصب Docker Compose را: هر پاد و اینکه چرا پادی راه‌اندازی نمی‌شود، ارتقایی که گیر کرده است، PostgreSQL، ClickHouse و Valkey، مشکلاتی که OneUptime دربارهٔ خودش گزارش می‌دهد، نشانی‌ای که افراد باز می‌کنند و گواهی آن، و ingress. فقط می‌خواند، و با آنچه یافته است تمام می‌شود، بدترین اول، هر کدام با راه‌حلش. هر OneUptime اسکریپت نسخهٔ خودش را ارائه می‌دهد:
+
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+این اسکریپت release و فضای نام آن را خودش پیدا می‌کند؛ وقتی نمی‌تواند، آن‌ها را با `--namespace` و `--release` نام ببرید. تا وقتی OneUptime پاسخ نمی‌دهد، اسکریپت را از `https://oneuptime.com/install/diagnose` دانلود کنید، که اسکریپت آخرین نسخه است و نسخه‌های پیشین را هم بررسی می‌کند. وقتی چیزی نیاز به رفع دارد با کد `1` تمام می‌شود، و وقتی نتوانسته است بررسی‌ای را اجرا کند با کد `2`.
 
 ## از داده‌هایتان پشتیبان بگیرید
 
@@ -71,9 +89,61 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-با این زمان‌بندی، هر روز ساعت 03:00 از PostgreSQL پشتیبان گرفته می‌شود. CloudNativePG اسنپ‌شات‌های قدیمی حجم را پاک نمی‌کند، پس آن‌هایی را که دیگر لازم ندارید خودتان پاک کنید.
+با این زمان‌بندی، هر روز ساعت 03:00 از PostgreSQL پشتیبان گرفته می‌شود. CloudNativePG اسنپ‌شات‌های قدیمی حجم را پاک نمی‌کند، پس آن‌هایی را که دیگر لازم ندارید خودتان پاک کنید. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
-OneUptime پشتیبان‌هایی را که بیرون از آن گرفته می‌شوند نمی‌بیند. وقتی پشتیبان‌گیری شما راه افتاد، در صفحهٔ **راه‌اندازی سرور** در Admin Dashboard، روی **از این سرور پشتیبان گرفته می‌شود** در بخش پشتیبان‌گیری کلیک کنید. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+### به OneUptime از نسخه‌های پشتیبانتان خبر دهید
+
+OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+
+```bash
+kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+```
+
+The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+
+The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+
+آن‌گاه بخش نسخه‌های پشتیبان در صفحهٔ **راه‌اندازی سرور** در Admin Dashboard نشان می‌دهد آخرین پشتیبان‌گیری کی تمام شد. اگر آخرین آن‌ها ناموفق بوده باشد این را می‌گوید، و اگر 7 روز هیچ‌کدام تمام نشده باشد، نسخه‌های پشتیبانتان را قدیمی نشان می‌دهد.
+
+با روشن بودن پشتیبان‌گیری‌های CloudNativePG، چارت خودش از طرف شما به OneUptime خبر می‌دهد: هر ساعت یک CronJob کوچک گزارش می‌دهد که تازه‌ترین آن‌ها چطور پیش رفت. برای خاموش کردن این کار، `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false` را تنظیم کنید.
+
+با Velero، یک hook پس از پشتیبان‌گیری به Schedule خود اضافه کنید. Velero آن را در پاد app در OneUptime، که کلید خوشه را دارد، پس از پشتیبان‌گیری از همان پاد اجرا می‌کند. این hook به OneUptime می‌گوید که یک پشتیبان‌گیری انجام شد، اما نه اینکه همهٔ بخش‌هایش درست کار کرد:
+
+```yaml title="velero-schedule.yaml"
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: oneuptime
+  namespace: velero
+spec:
+  schedule: "0 3 * * *"
+  template:
+    includedNamespaces:
+      - default # OneUptime's namespace
+    hooks:
+      resources:
+        - name: tell-oneuptime
+          labelSelector:
+            matchLabels:
+              app: my-oneuptime-app
+          post:
+            - exec:
+                container: my-oneuptime-app
+                command:
+                  - node
+                  - /usr/src/app/scripts/backup-check-in.js
+                  - succeeded
+                onError: Continue
+```
+
+With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+
+```bash
+if <your backup command>; then outcome=succeeded; else outcome=failed; fi
+kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+```
+
+If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
 
 ## کلیدهایتان را نگه دارید
 
@@ -84,11 +154,137 @@ oneuptimeSecret: <random string>
 encryptionSecret: <random string>
 ```
 
+## OneUptime را از بیرون زیر نظر بگیرید
+
+OneUptime وقتی ایمیل، پراب‌ها یا پایگاه‌های داده‌اش از کار بیفتند به مدیران ارشدش خبر می‌دهد، اما این خبر را از درون می‌دهد. وقتی خوشه، PostgreSQL، Valkey یا پادهای کارگر متوقف شوند، هیچ چیز در درون آن نمی‌تواند به کسی خبر دهد. پس آن را از جای دیگری هم زیر نظر بگیرید: از OneUptime Cloud، از یک OneUptime دوم، یا از هر سرویس پایش آپ‌تایم.
+
+یک ضربان بفرستید: درخواستی که OneUptime تا وقتی سالم است هر دقیقه می‌فرستد، یعنی تا وقتی PostgreSQL، ClickHouse و Valkey پاسخ می‌دهند و سروری کارهای پس‌زمینه‌اش را برمی‌دارد. در OneUptime Cloud یا OneUptime دیگری، [یک مانیتور درخواست ورودی بسازید](/docs/monitor/incoming-request-monitor#ساخت-مانیتور-درخواست-ورودی) که وقتی درخواستی نرسد آفلاین شود، مانند [هشدار وقتی پینگ‌ها قطع می‌شوند](/docs/monitor/incoming-request-monitor#اگر-۱۰-دقیقه-ضربان-قلبی-نرسید-آفلاین-علامت-بزن-یک-کلید-مرد-مرده). نشانی ضربان آن را در `values.yaml` بگذارید، سپس تغییر را اعمال کنید:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+```
+
+```bash
+helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
+```
+
+هر درخواست یک POST است که نسخهٔ OneUptime را می‌فرستد و هیچ چیز دیگری را. بالای **سلامت OneUptime** در داشبورد مدیریت نشان می‌دهد آخرین درخواست کی فرستاده شد و آن نشانی چه پاسخی داد.
+
+هدف یک مانیتور HTTP را هم `https://<host>/status/health` بگذارید. تا وقتی در **سلامت OneUptime** چیزی به رفع نیاز ندارد `200` پاسخ می‌دهد، و تا وقتی چیزی نیاز دارد، یا OneUptime نمی‌تواند تشخیص دهد، `503`. به ورود نیازی ندارد، پس چیزی بیش از `ok`، `degraded` یا `unknown` نمی‌گوید. `/status/database`، `/status/global-cache` و `/status/analytics-database` تا وقتی PostgreSQL، Valkey و ClickHouse پاسخ می‌دهند `200` پاسخ می‌دهند.
+
+## عیب‌یابی
+
+با [`diagnose.sh`](#نصب-خود-را-بررسی-کنید) شروع کنید، روی رایانه‌ای که `kubectl` آن به خوشه می‌رسد. این اسکریپت پادها، پایگاه‌های داده، حجم‌ها، ingress و نشانی‌ای را که افراد باز می‌کنند بررسی می‌کند، سپس مشکلاتی را که OneUptime دربارهٔ خودش گزارش می‌دهد چاپ می‌کند، هر کدام با راه‌حلش و پیوندی به راهنمای آن:
+
+```bash
+bash diagnose.sh
+```
+
+داشبورد مدیریت همین یافته‌ها را بالای **سلامت OneUptime** فهرست می‌کند، و [سلامت OneUptime](/docs/self-hosted/oneuptime-health) هر کدام را همراه با فرمان‌هایی که آن را تأیید و برطرف می‌کنند توضیح می‌دهد. `helm test my-oneuptime --logs` آن‌ها را از درون خوشه از OneUptime می‌پرسد، بی‌آنکه لازم باشد چیزی دانلود کنید.
+
+برای اینکه خطاهایی را هم ببینید که هر یک از پادهای OneUptime در یک ساعت گذشته در لاگ نوشته است، هر خط با پاد و زمانش، `--logs` را اضافه کنید. `--since` دورتر را می‌خواند، و `--component` پادهای یک مؤلفه را می‌خواند، مانند پادهای nginx:
+
+```bash
+bash diagnose.sh --logs
+bash diagnose.sh --logs --since 6h --component nginx
+```
+
+هر رونوشت و هر کانتینر را می‌خواند، کانتینرهای init را هم، و برای کانتینری که دوباره راه‌اندازی شده است، اجرای پیش از راه‌اندازی دوباره را، که لاگش می‌گوید چرا متوقف شد. هر مؤلفه ۱۰ خطای آخرش را نشان می‌دهد و اینکه روی هم چند خطا بود. بدون اسکریپت، `kubectl` همان لاگ‌ها را می‌خواند، چون هر پاد OneUptime برچسب `appname=oneuptime` را دارد:
+
+```bash
+kubectl logs -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
+```
+
+وقتی پادها را با برچسب انتخاب می‌کنید، `kubectl logs` فقط ۱۰ خط آخر هر لاگ را می‌خواند، مگر اینکه `--tail=-1` چیز دیگری بگوید، و در نخستین پادی که هنوز در حال راه‌اندازی است متوقف می‌شود، مگر اینکه `--ignore-errors` چیز دیگری بگوید.
+
+### آنچه چارت دربارهٔ آن هشدار می‌دهد
+
+فرمان‌های `helm install` و `helm upgrade` با هشدارهای چارت دربارهٔ مقادیر شما تمام می‌شوند: ایمیل ورودی‌ای که رد می‌شود، تنظیماتی که دیگر به کش نمی‌رسند، راه ورود دومی که کنترلر ingress شما را دور می‌زند، مقیاس‌دهی خودکاری که نمی‌تواند کار کند، و موارد دیگر. این هشدارها در لاگ CI از دید بیرون می‌روند، و Argo CD و Flux هرگز آن‌ها را نشان نمی‌دهند. چارت آن‌ها را در ConfigMap `<release>-chart-findings` هم رندر می‌کند، که پادهای برنامه آن را مانت می‌کنند: **سلامت OneUptime** هر هشدار را با راه‌حلش فهرست می‌کند، و `diagnose.sh` آن‌ها را پیش از هر چیز دیگری چاپ می‌کند.
+
+```bash
+kubectl get configmap my-oneuptime-chart-findings -o yaml
+```
+
+مقداری را که هر هشدار نام می‌برد در مقادیر Helm خود تغییر دهید و `helm upgrade` را اجرا کنید، یا اپلیکیشن را در Argo CD همگام‌سازی کنید: هشدار وقتی از میان می‌رود که چارت بدون آن رندر شود. وقتی **سلامت OneUptime** می‌گوید نتوانست آن‌ها را بخواند، `helm upgrade` یا همگام‌سازی را دوباره اجرا کنید، تا چارت ConfigMap را دوباره بنویسد.
+
+### پادها آماده نیستند
+
+```bash
+kubectl get pods
+kubectl describe pod <pod>
+kubectl logs <pod> --previous --tail=200
+```
+
+- **Pending:** هیچ گره‌ای CPU یا حافظه‌ای را که پاد درخواست می‌کند ندارد، یا درخواست حجم آن به حجمی متصل نشده است. `kubectl describe pod` می‌گوید کدام‌یک.
+- **Running، اما آماده نیست:** هنگام راه‌اندازی، هر پاد برنامه، کارگرها، نویسنده تله‌متری و دریافت صبر می‌کند تا PostgreSQL، Valkey و ClickHouse پاسخ دهند، پس Kubernetes آن را دوباره راه‌اندازی نمی‌کند. لاگ آن می‌گوید منتظر کدام‌یک است و چرا، مانند رمز عبوری که پایگاه داده نمی‌پذیرد. آنچه را خط لاگ نام می‌برد در مقادیر Helm خود درست کنید، سپس `helm upgrade` را اجرا کنید. پس از یک ارتقا، پادهای تازه منتظر مهاجرت‌های نسخهٔ تازه هم می‌مانند: [Job مهاجرت ناموفق شد](#job-مهاجرت-ناموفق-شد) را ببینید.
+- **CrashLoopBackOff:** لاگ اجرای پیش از آخرین راه‌اندازی دوباره می‌گوید چرا متوقف شد، و `diagnose.sh` کانتینر را نام می‌برد، همراه با اینکه آخرین اجرای آن چگونه تمام شد و نخستین خط خطای لاگ آن اجرا. `OOMKilled` در `kubectl describe pod` یعنی به حافظهٔ بیشتری نیاز دارد: `resources.limits.memory` را در بخش آن در مقادیر Helm خود بالا ببرید، سپس `helm upgrade` را اجرا کنید.
+- **ImagePullBackOff:** خوشه نمی‌تواند ایمیج را بگیرد. بررسی کنید که گره‌های آن به رجیستری برسند.
+
+آنچه پادهای برنامه منتظرش هستند، در لاگ آن‌ها:
+
+```bash
+kubectl logs deployment/my-oneuptime-app | grep "Waiting for"
+```
+
+### Job مهاجرت ناموفق شد
+
+با پیش‌فرض چارت، `migrate.hook: false`، فرمان `helm upgrade` بی‌درنگ برمی‌گردد: Job مهاجرت، مهاجرت‌های پایگاه دادهٔ نسخهٔ تازه را در پس‌زمینه اعمال می‌کند، و پادهای تازه، بی‌آنکه آماده باشند، منتظر آن‌ها می‌مانند، در حالی که پادهای قدیمی به سرویس‌دهی ادامه می‌دهند. با `migrate.hook: true`، `helm upgrade` منتظر Job می‌ماند، و اگر Job ناموفق شود، خودش هم ناموفق می‌شود. وقتی Job ناموفق شده باشد، همراه با انتهای لاگش، یا بیش از ۱۵ دقیقه اجرا شده باشد، `diagnose.sh` آن را می‌گوید. لاگ Job را بخوانید:
+
+```bash
+kubectl get jobs -l app=my-oneuptime-migrate
+kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
+```
+
+آنچه را لاگ نام می‌برد درست کنید، سپس مهاجرت‌ها را دوباره اجرا کنید، همان‌طور که [مهاجرت‌ها را دوباره اجرا کنید](/docs/installation/upgrading#مهاجرتها-را-دوباره-اجرا-کنید) نشان می‌دهد.
+
+### نشانی باز نمی‌شود، یا گواهی آن مورد اعتماد نیست
+
+اسکریپت `diagnose.sh` به نشانی‌ای که افراد باز می‌کنند، از درون خوشه و از رایانهٔ شما، درخواست می‌فرستد و می‌گوید چه یافت. سپس به آنچه جلوی OneUptime قرار دارد نگاه کنید:
+
+```bash
+kubectl get ingress,service
+kubectl describe certificate -A
+```
+
+با کنترلر ingress خودتان (`ingress.enabled`)، بررسی کنید که Ingress یک نشانی داشته باشد و میزبان آن همان `host` شما باشد. با cert-manager، `kubectl describe certificate` می‌گوید چرا گواهی صادر یا تمدید نشد. [HTTPS را روشن کنید](/docs/installation/self-hosting-guide#https-را-روشن-کنید) هر روش را شرح می‌دهد.
+
+### یک حجم پر شده است
+
+```bash
+kubectl get pvc
+kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresql/data
+kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- df -h /var/lib/clickhouse
+```
+
+اندازهٔ حجم را در مقادیر Helm خود بالا ببرید، `postgresql.primary.persistence.size` یا `clickhouse.persistence.size`، سپس `helm upgrade` را اجرا کنید: وقتی کلاس ذخیره‌سازی آن اجازه دهد، چارت درخواست حجم را درجا بزرگ‌تر می‌کند. پاک‌سازی خودکار، در صفحهٔ **ClickHouse** در سلامت OneUptime، نمی‌گذارد دیسک ClickHouse پر شود.
+
+### کارهای پس‌زمینه اجرا نمی‌شوند
+
+پادهای `app` کارهای پس‌زمینه را اجرا می‌کنند، مگر اینکه `worker.enabled` آن‌ها را به پادهای `my-oneuptime-worker` ببرد. تا وقتی هیچ پادی کارهای یک صف را برنمی‌دارد، فراخوانی‌ها و اعلان‌ها منتظر می‌مانند:
+
+```bash
+kubectl get pods -l app=my-oneuptime-worker
+kubectl logs deploy/my-oneuptime-worker --tail=200
+```
+
+[وقتی هیچ سروری صف‌ها را پردازش نمی‌کند](/docs/self-hosted/architecture#وقتی-هیچ-سروری-صفها-را-پردازش-نمیکند) می‌گوید چگونه کاری کنید که کارها دوباره برداشته شوند.
+
+### به‌روزرسانی‌های زنده به مرورگر نمی‌رسند
+
+صفحه‌ها خودبه‌خود از راه یک WebSocket به `/realtime/socket` به‌روز می‌شوند، یا با long-polling، جایی که WebSocket نمی‌تواند باز شود. درگاه چارت هر دو را به برنامه می‌رساند، و درخواست‌های long-polling هر صفحه را روی یک پاد برنامه نگه می‌دارد. پشت کنترلر ingress خودتان، بررسی کنید که:
+
+- منبع Ingress به درگاه اشاره کند، که پیش‌فرض آن است مگر اینکه `ingress.serviceName` را تنظیم کنید؛
+- کنترلر سرآیندهای `Upgrade` و `Connection` را منتقل کند: ingress-nginx و Traefik به‌طور پیش‌فرض این کار را می‌کنند؛
+- کنترلر یک اتصال را بیش از یک دقیقه باز نگه دارد. با `ingress.className: nginx` چارت مهلت‌های ۳۰۰ ثانیه‌ای تنظیم می‌کند. برای کنترلری دیگر، مهلت‌های خواندن و ارسال آن را در `ingress.annotations` بیشتر از ۶۰ ثانیه تنظیم کنید، سپس `helm upgrade` را اجرا کنید.
+
+بالای **سلامت OneUptime** به‌روزرسانی‌های زنده را از مرورگر شما می‌آزماید، و می‌گوید چه چیزی جلوی آن‌ها را گرفت.
+
 ## گام‌های بعدی
 
 :::cards
 - [راهنمای خودمیزبانی](/docs/installation/self-hosting-guide): از یک خوشهٔ خالی تا سروری که شما را فرا می‌خواند.
 - [ارتقا](/docs/installation/upgrading): پیش از هر ارتقا پشتیبان بگیرید.
 - [پشتیبان‌گیری](/docs/installation/backups): پشتیبان‌گیری زمان‌بندی‌شدهٔ نسخه سازمانی.
-- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
+- [انتقال OneUptime](/docs/installation/move): از Docker Compose یا خوشه‌ای دیگر، همراه با داده‌ها و کلیدهایتان.
 :::

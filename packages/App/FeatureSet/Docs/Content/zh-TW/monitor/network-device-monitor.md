@@ -978,7 +978,7 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | 每分鐘轉送的 Trap 數量，超出的部分會被丟棄。 | `300` |
 | `PROBE_SNMP_ENGINE_ID` | 探測器的 SNMPv3 引擎 ID，十六進位（5 到 32 個八位元組）。只有在要保留此探測器所取代的接收器的引擎 ID 時才設定。 | 由探測器的 ID 衍生 |
 
-With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
+使用主機網路時（[自訂探測器](/docs/probe/custom-probe) 頁面上的每種設定都使用它），探測器會在主機自己的位址接收 trap。不使用主機網路時，請發佈 UDP 連接埠，讓 trap 能夠到達探測器：
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe

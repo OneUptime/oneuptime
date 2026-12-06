@@ -4,6 +4,7 @@ import RouteMap from "../../Utils/RouteMap";
 import HealthPage from "./HealthPage";
 import ProbeReplicas from "./ProbeReplicas";
 import GlobalProbeStatusElement from "../../Components/Probe/GlobalProbeStatus";
+import GlobalProbeRecentProblems from "../../Components/Probe/GlobalProbeRecentProblems";
 import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import ProbeReportedVersionUtil from "Common/Types/Probe/ProbeReportedVersion";
@@ -125,8 +126,17 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
         ]}
         userPreferencesKey="admin-health-probes-table"
       />
-      {/* Each probe's copies, and what is wrong with each (#12791). */}
+      {/*
+       * Each probe's copies, what is wrong with each (#12791), and what
+       * each reported (#12956).
+       */}
       <ProbeReplicas />
+
+      {/*
+       * What went wrong on each global probe in the last 24 hours, and the
+       * settings each started with (#12964), as they sent them.
+       */}
+      <GlobalProbeRecentProblems />
     </HealthPage>
   );
 };

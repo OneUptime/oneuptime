@@ -144,6 +144,54 @@ With it on, a refused host name is reported without saying what it resolved to, 
 
 Behind an outbound proxy, the connections made over HTTP go through it, as webhooks do: data sources and security event connections read over HTTP, threat intel feeds, LLM providers, OAuth token URLs, OIDC single sign-on, external calendars, MCP servers, backups, custom domain verification, Runbook HTTP steps and the Grafana OnCall import use the proxy set in `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, whether it is named by address or by host name. A user name or password with a character a URL reserves, such as `@`, `:` or `%`, is written percent-encoded, as in `http://user:p%40ss@proxy.internal:3128` for the password `p@ss`, and OneUptime signs in with it decoded. OneUptime still checks the address first and never follows a redirect, but the proxy looks the name up and makes the connection, so refuse link-local destinations on the proxy itself, `169.254.169.254` above all. The server's own requests to the services it works with take the proxy too: email through Amazon SES, Mailgun, Postmark, Resend, SendGrid and Microsoft Graph, SMS and calls through Twilio, push notifications to the mobile app and to browsers, Continue with Google and Sign in with Microsoft, Zoom, Google Meet and Microsoft Teams meetings, Google SecOps, the cloud marketplaces, and AWS STS for the server's own AWS role. The Microsoft Teams bot goes through the proxy too: when it fetches the keys it checks each message from Teams with, when it gets its tokens from Microsoft, and when it replies. When the proxy refuses a request, the error says so, with what the proxy answered (`407` when it did not take the user name and password), and never names the proxy. A host in `NO_PROXY` is connected to directly, at the address OneUptime checked where it checks one: list your internal hosts there, by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. Twilio's own client read `HTTP_PROXY` alone: when that is the only proxy set, SMS and calls still go through it, and the server logs once that its other HTTPS requests go directly. The EC2 instance metadata service and the ECS and EKS Pod Identity agents, which give the server its own AWS credentials, answer this machine alone, so they are always asked directly. Database and SMTP connections and Git servers always connect directly, without a proxy.
 
+## Behind an outbound proxy
+
+Set the proxy in one place:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+On Docker Compose, the app and the global Runner take them, and so do the worker, the critical worker and the telemetry writer of the scale overlay. The probe takes `GLOBAL_PROBE_1_HTTPS_PROXY_URL` and the settings beside it, and the Docker daemon a proxy of its own: see [Behind an outbound proxy](/docs/installation/docker-compose#behind-an-outbound-proxy). Run `npm start` after you change them. On Kubernetes, the chart sets them on every pod that runs OneUptime's code, the global Runner and the probes included: see [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in the chart's reference.
+
+OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
+
+## Trust your own certificate authority
+
+OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+
+`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+
 ## Probes and monitors
 
 Five monitor types are affected: **API**, **Website**, **External Status Page**, **Custom JavaScript Code** and **Synthetic**. On a stock probe they can reach public HTTP(S) targets, but refuse private address space. API, Website and External Status Page monitors validate and pin DNS results for every connection and revalidate each redirect; Custom JavaScript Code applies the same address policy in its sandbox bridge; a Synthetic monitor's browser and its script's HTTP requests all go out through a proxy on the probe that applies it to every page, request, WebSocket and redirect, connecting only to the address it checked; a navigation it refuses fails with the reason as the script's error, and is named in the run's log.
@@ -179,6 +227,8 @@ Turning it on does **not** open loopback, link-local or the cloud metadata endpo
 
 > [!WARNING]
 > Leave it off on probes you operate on behalf of other people.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#connecting-through-a-proxy).
 
 ## Verifying it works
 

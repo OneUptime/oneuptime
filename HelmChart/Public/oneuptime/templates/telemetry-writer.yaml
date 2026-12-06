@@ -1,11 +1,11 @@
 {{- $twEnabled := eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $twEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $twEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "telemetryWriter" "Configured" $.Values.telemetryWriter.resources) | fromYaml }}
-{{- $twExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.telemetryWriter.extraVolumes) }}
-{{- $twExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.telemetryWriter.extraVolumeMounts) }}
+{{- $twExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.telemetryWriter.extraVolumes "Root" $) }}
+{{- $twExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.telemetryWriter.extraVolumeMounts "Root" $) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
-{{- $twExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.telemetryWriter.extraEnv) }}
+{{- $twExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.telemetryWriter.extraEnv "Root" $) }}
 # OneUptime telemetry-writer Deployment
 #
 # Runs the SAME image as `app` (App/Index.ts) but as the "telemetry writer"
@@ -68,6 +68,7 @@ spec:
         appname: oneuptime
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.telemetryWriter.terminationGracePeriodSeconds "Default" 90) }}
+      enableServiceLinks: false
       {{- with (include "oneuptime.serviceAccountName" $) }}
       serviceAccountName: {{ . | quote }}
       {{- end }}
@@ -215,6 +216,7 @@ spec:
               value: {{ $.Values.telemetryWriter.clickhouseIngestMaxOpenConnections | default ($.Values.telemetryWriter.clickhouseMaxOpenConnections | default 100) | squote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.telemetryWriter.nodeMaxHeapMb "Resources" $twEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.telemetryWriter.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.telemetryWriter.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $twExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $twExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $twExtraEnv }}
             {{- $twExtraEnv | nindent 12 }}
             {{- end }}

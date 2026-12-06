@@ -80,11 +80,12 @@ import { DataSource, Logger as TypeOrmLogger } from "typeorm";
  * Postgres migrated to the current head - the Postgres Schema Drift
  * workflow's database right after its drift check (CI runs it in
  * .github/workflows/postgres-schema-drift.yaml). The three tables'
- * structure is cloned into a unique schema that is dropped afterwards, and
- * public's indexes of each are built on the clone under their own names;
- * LIKE does not copy a table's fillfactor, so each test sets the migrated
- * one. One connection, so each statement's counts are flushed before they
- * are read (pg_stat_force_next_flush). Credentials from DATABASE_USERNAME /
+ * structure is cloned into temporary tables of the suite's connection, which
+ * go with it, and public's indexes of each are built on the clone under
+ * their own names; LIKE does not copy a table's fillfactor, so each test
+ * sets the migrated one. One connection, kept open, so each statement's
+ * counts are flushed before they are read (pg_stat_force_next_flush) and
+ * the clones stay. Credentials from DATABASE_USERNAME /
  * DATABASE_PASSWORD, database from
  * INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_NAME or DATABASE_NAME, endpoint
  * from INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_HOST / _PORT (default
@@ -314,10 +315,20 @@ function nodesOf(plan: PlanNode): Array<PlanNode> {
 describePostgres(
   "what the inventory's last seen writes, and what the prune reads, on Postgres (#12217)",
   () => {
-    const schema: string = `inventory_last_seen_${ObjectID.generate()
-      .toString()
-      .replace(/-/g, "")
-      .substring(0, 12)}`;
+    /*
+     * The clones are temporary tables, which pg_temp names. A round's
+     * touches are HOT only where their pages have room for the new versions,
+     * which the old versions of the touches before them leave once pruned,
+     * and a page of a table every backend can see is pruned only of the
+     * versions no snapshot of the database may still need. Autovacuum's
+     * analyze of any of its tables holds one while it runs, and a round it
+     * met moved its rows (on CI, the OpenStack case's last three scrapes:
+     * 26, 276 and 54 of 301 HOT; and a report within the day: 130 of 180
+     * items). A temporary table's pages are pruned of whatever its own
+     * session no longer needs (Postgres 14 on), so a round measures the
+     * room the writes keep, whatever else the database runs.
+     */
+    const schema: string = "pg_temp";
     const recorder: StatementRecorder = new StatementRecorder();
     let database: DataSource;
 
@@ -401,11 +412,14 @@ describePostgres(
       table: string,
       tableSchema: string = schema,
     ): Promise<Map<string, string>> {
+      // By the table: pg_temp names the connection's own schema of them.
       const stored: Array<{ name: string; definition: string }> =
         await database.query(
-          `SELECT indexname AS "name", indexdef AS "definition"
-             FROM pg_indexes WHERE schemaname = $1 AND tablename = $2`,
-          [tableSchema, table],
+          `SELECT ic.relname AS "name", pg_get_indexdef(i.indexrelid) AS "definition"
+             FROM pg_index i
+             JOIN pg_class ic ON ic.oid = i.indexrelid
+            WHERE i.indrelid = $1::regclass`,
+          [`"${tableSchema}"."${table}"`],
         );
       return new Map<string, string>(
         stored.map((index: { name: string; definition: string }) => {
@@ -606,11 +620,17 @@ describePostgres(
         synchronize: false,
         logging: ["query"],
         logger: recorder,
-        // One connection: a statement's counts are flushed before it answers.
-        extra: { options: `-c search_path=${schema}`, max: 1 },
+        /*
+         * One connection: a statement's counts are flushed before it
+         * answers. Kept however long it idles, as the clones are its own.
+         */
+        extra: {
+          options: `-c search_path=${schema}`,
+          max: 1,
+          idleTimeoutMillis: 0,
+        },
       });
       await database.initialize();
-      await database.query(`CREATE SCHEMA "${schema}"`);
     });
 
     beforeEach(async () => {
@@ -629,22 +649,23 @@ describePostgres(
       jest.spyOn(GlobalCache, "getString").mockResolvedValue(null);
       jest.spyOn(GlobalCache, "setString").mockResolvedValue(undefined);
 
-      // Fresh tables for every test: a HOT update needs room on its page.
+      /*
+       * Fresh tables for every test: a HOT update needs room on its page.
+       * Autovacuum never takes a temporary table: vacuum, when it comes, is
+       * the test's to say.
+       */
       for (const table of TABLES) {
         await database.query(`DROP TABLE IF EXISTS "${schema}"."${table}"`);
         await database.query(
           `CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING ALL EXCLUDING INDEXES)`,
         );
         await copyIndexes(table);
-        // Vacuum, when it comes, is the test's to say.
-        await database.query(
-          `ALTER TABLE "${schema}"."${table}" SET (autovacuum_enabled = false)`,
-        );
         await setFillfactor(table, await fillfactorOf(table, "public"));
         const columns: Array<{ column_name: string }> = await database.query(
-          `SELECT column_name FROM information_schema.columns
-            WHERE table_schema = $1 AND table_name = $2 AND is_nullable = 'NO'`,
-          [schema, table],
+          `SELECT attname AS "column_name" FROM pg_attribute
+            WHERE attrelid = $1::regclass AND attnum > 0
+              AND NOT attisdropped AND attnotnull`,
+          [`"${schema}"."${table}"`],
         );
         for (const column of columns) {
           if (!KEPT_NOT_NULL.includes(column.column_name)) {
@@ -661,13 +682,10 @@ describePostgres(
       jest.restoreAllMocks();
     });
 
+    // The clones go with the connection.
     afterAll(async () => {
       if (database?.isInitialized) {
-        try {
-          await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-        } finally {
-          await database.destroy();
-        }
+        await database.destroy();
       }
     });
 
@@ -783,10 +801,9 @@ describePostgres(
 
         /*
          * A page the inserts filled moves a row or two in the first rounds,
-         * and has room from then on, as long as no snapshot older than a
-         * bump's old version keeps the page from being pruned: autovacuum's
-         * analyze of a table of the database takes one, so a round that
-         * meets it moves some rows (28 of 320 relationships, once, here).
+         * and has room from then on: nothing but the suite's own connection
+         * can keep a bump's old version from being pruned from it, as the
+         * clones are temporary tables (above).
          */
         expect(
           totalOf(migrated, table).hot / (12 * rows),
@@ -852,8 +869,7 @@ describePostgres(
        * short of the day, and the two rounds after the step (but 7 of 320
        * relationships right after it, measured: like the first bumps after
        * the inserts, each takes a new line pointer on its page, and a page
-       * with little room left moves a row). The share leaves room for a
-       * round that meets autovacuum's snapshot, as above.
+       * with little room left moves a row).
        */
       for (const [table, rows] of [
         [ITEMS, ROWS],
@@ -1318,9 +1334,8 @@ describePostgres(
         /*
          * Each page has room for a second version of every part on it, so a
          * touch stays on its page from the first scrape (300 of 301, then
-         * all, measured), as long as the page has been pruned of the last
-         * scrape's old versions: a scrape that meets autovacuum's snapshot
-         * is the one that moves its parts.
+         * all, measured), the page pruned of the last scrape's old versions,
+         * which only the suite's own connection could still need.
          */
         expect(
           sum(migrated).hot / sum(migrated).updates,

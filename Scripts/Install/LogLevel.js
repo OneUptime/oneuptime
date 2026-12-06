@@ -19,8 +19,9 @@ const { CONFIG_FILE } = require("./Preflight");
  * LOG_LEVEL is read as the server reads it (Common/Server/Types/
  * ConfigLogLevel): without the spaces around it, in any case, and WARNING
  * for WARN; empty is INFO. A value the server does not know logs at INFO,
- * and the server's own answer names it under Environment configuration, so
- * the doctor says nothing more of it.
+ * and the server's own answer names it under Environment configuration;
+ * the doctor names it with every other value it cannot read
+ * (SettingValues.js, #12879), so this says nothing more of it.
  *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts.
@@ -57,6 +58,7 @@ const logLevelFindings = (settings, finding) => {
   if (level === "ERROR") {
     return [
       finding(
+        "log-level-errors-only",
         "note",
         `OneUptime logs its errors only (LOG_LEVEL=${value} in ${CONFIG_FILE}), so its warnings, such as telemetry it could not store, are not in docker compose logs; the support bundle on OneUptime Health still keeps the latest. To see them, set LOG_LEVEL=INFO, as config.example.env and the Helm chart do, or WARN for warnings without the routine lines, then run npm start.`,
       ),
@@ -66,6 +68,7 @@ const logLevelFindings = (settings, finding) => {
   if (level === "OFF") {
     return [
       finding(
+        "log-level-off",
         "note",
         `OneUptime logs nothing at all (LOG_LEVEL=${value} in ${CONFIG_FILE}), not even a crash. To see what it does, set LOG_LEVEL=INFO, as config.example.env and the Helm chart do, then run npm start.`,
       ),

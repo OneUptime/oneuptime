@@ -31,8 +31,13 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouse: string;
   valkey: string;
   postgresConnections: string;
+  postgresConnectionPool: string;
   postgresLockWaits: string;
+  postgresLongTransactions: string;
+  postgresTableBloat: string;
   postgresTransactionIdAge: string;
+  postgresDisk: string;
+  postgresReplicationSlot: string;
   postgresReadReplica: string;
   postgresSessionSettings: string;
   postgresTlsCertificate: string;
@@ -46,6 +51,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouseActiveParts: string;
   clickhouseDisk: string;
   clickhouseSchema: string;
+  auditLogEntriesNotStored: string;
   startupMigration: string;
   telemetryRefused: string;
   clocks: string;
@@ -53,17 +59,28 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeIcmp: string;
   probeSyntheticBrowser: string;
   probeReplicaHealth: string;
+  probeClock: string;
+  probeInternetAccess: string;
+  probeAgreement: string;
+  globalProbeDisconnected: string;
   sharedVisitorAddress: string;
   liveUpdates: string;
   tlsCertificate: string;
   tlsCertificateVerification: string;
+  ownCertificateAuthority: string;
   customDomainCertificates: string;
   environmentConfiguration: string;
   masterAdminTwoFactor: string;
   enterpriseLicense: string;
   messagingChannel: string;
   customChannel: string;
+  outageNotificationsReachNobody: string;
+  onCallPagesFailing: string;
+  onCallPolicyRunsNotStarted: string;
+  emailBouncesAndSpamComplaints: string;
   workspaceApps: string;
+  seenFromTheHostOrTheCluster: string;
+  scheduledDoctorStopped: string;
   checksThatCouldNotRun: string;
 } = {
   postgres: sectionOf("postgresql-does-not-answer"),
@@ -71,8 +88,16 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   // Valkey, and the queue Valkey of VALKEY_QUEUE_HOST.
   valkey: sectionOf("valkey-does-not-answer"),
   postgresConnections: sectionOf("postgresql-connections"),
+  // OneUptime's own pool full while PostgreSQL answers (#12767).
+  postgresConnectionPool: sectionOf("postgresql-connection-pool"),
   postgresLockWaits: sectionOf("postgresql-lock-waits"),
+  // A transaction held open, and a table vacuum has not cleaned (#12771).
+  postgresLongTransactions: sectionOf("postgresql-long-transactions"),
+  postgresTableBloat: sectionOf("postgresql-table-bloat"),
   postgresTransactionIdAge: sectionOf("postgresql-transaction-id-age"),
+  // PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766).
+  postgresDisk: sectionOf("postgresql-disk"),
+  postgresReplicationSlot: sectionOf("postgresql-replication-slot"),
   postgresReadReplica: sectionOf("postgresql-read-replica"),
   postgresSessionSettings: sectionOf("postgresql-session-settings"),
   // PostgreSQL reached over TLS without checking its certificate (#12856).
@@ -88,6 +113,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouseDisk: sectionOf("clickhouse-disk"),
   // What the ClickHouse schema sync could not change, and a failed startup migration (#12891).
   clickhouseSchema: sectionOf("clickhouse-schema"),
+  // Audit log entries ClickHouse refused, kept until retried or discarded (#12933).
+  auditLogEntriesNotStored: sectionOf("audit-log-entries-not-stored"),
   startupMigration: sectionOf("startup-migration"),
   // Every project's, one project's, and the further projects'.
   telemetryRefused: sectionOf("telemetry-refused"),
@@ -96,11 +123,19 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeIcmp: sectionOf("probe-icmp-pings"),
   probeSyntheticBrowser: sectionOf("probe-synthetic-browser"),
   probeReplicaHealth: sectionOf("probe-replica-health"),
+  // A global probe's clock, its way out to the internet, and its checks that others pass (#12967, #12957).
+  probeClock: sectionOf("probe-clock"),
+  probeInternetAccess: sectionOf("probe-internet-access"),
+  probeAgreement: sectionOf("probe-agreement"),
+  // A global probe that stopped reporting while another still reports (#12953).
+  globalProbeDisconnected: sectionOf("a-global-probe-stopped-reporting"),
   sharedVisitorAddress: sectionOf("shared-visitor-address"),
   // Both installs' proxies; each install has its own guide too (below).
   liveUpdates: sectionOf("live-updates"),
   tlsCertificate: sectionOf("tls-certificate"),
   tlsCertificateVerification: sectionOf("tls-certificate-verification"),
+  // A file of your own certificate authorities, and one that expires (#12974).
+  ownCertificateAuthority: sectionOf("your-own-certificate-authority"),
   // The projects' custom domains: the certificates OneUptime orders, and those uploaded (#12969, #12972).
   customDomainCertificates: sectionOf("custom-domain-certificates"),
   environmentConfiguration: sectionOf("environment-configuration"),
@@ -111,8 +146,20 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   enterpriseLicense: sectionOf("enterprise-license"),
   messagingChannel: sectionOf("messaging-channel"),
   customChannel: sectionOf("custom-channel"),
+  // No master admin would be told that email stopped (#12787).
+  outageNotificationsReachNobody: sectionOf(
+    "outage-notifications-reach-nobody",
+  ),
+  // On-call pages that failed to deliver, and policy runs that never started (#12948).
+  onCallPagesFailing: sectionOf("on-call-pages-failing"),
+  onCallPolicyRunsNotStarted: sectionOf("on-call-policies-that-do-not-start"),
+  // The server's email bounce and spam complaint rates (#12950).
+  emailBouncesAndSpamComplaints: sectionOf("email-bounces-and-spam-complaints"),
   // The Slack and Microsoft Teams apps; each app's own guide is the one each finding links (#12944).
   workspaceApps: sectionOf("slack-and-microsoft-teams"),
+  // What the scheduled doctor saw from the host or the cluster, and when its reports stop (#12820).
+  seenFromTheHostOrTheCluster: sectionOf("seen-from-the-host-or-the-cluster"),
+  scheduledDoctorStopped: sectionOf("no-report-from-the-scheduled-doctor"),
   // The checks OneUptime could not run: clocks, refusals, the key check.
   checksThatCouldNotRun: sectionOf("checks-that-could-not-run"),
 };

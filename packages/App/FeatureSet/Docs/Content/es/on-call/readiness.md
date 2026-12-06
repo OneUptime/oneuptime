@@ -18,7 +18,10 @@ flowchart TB
     member -->|"No"| unreachable["Inaccesible"]
     member -->|"Sí"| usable{"¿Un método verificado<br/>en un canal activo?"}
     usable -->|"No"| unreachable
-    usable -->|"Sí"| rules{"¿Una regla para<br/>cada gravedad?"}
+    usable -->|"Sí"| delivered{"¿Se entregaron sus<br/>últimos avisos?"}
+    delivered -->|"En ningún método"| unreachable
+    delivered -->|"En un método, no"| setup
+    delivered -->|"Sí"| rules{"¿Una regla para<br/>cada gravedad?"}
     rules -->|"No"| setup["Necesita configuración"]
     rules -->|"Sí"| ready["Listo"]
 ```
@@ -28,10 +31,12 @@ Un respondedor es cualquiera a quien una política de guardia puede avisar: una 
 | Estado | Qué significa |
 | --- | --- |
 | **Listo** | Tiene un método verificado en un canal que el proyecto tiene activado, y una regla para cada gravedad, en cada pestaña de sus reglas de guardia. |
-| **Necesita configuración** | Se le puede localizar, pero algunas gravedades no tienen regla. La fila cuenta estos huecos. |
-| **Inaccesible** | Nada le llega: no tiene ningún método verificado, cada método verificado está en un canal que el proyecto ha desactivado, o no es miembro del proyecto. |
+| **Necesita configuración** | Se le puede localizar, pero algunas gravedades no tienen regla, o los últimos avisos enviados a uno de sus métodos no se entregaron. La fila cuenta los huecos, o dice **No entregado**. |
+| **Inaccesible** | Nada le llega: no tiene ningún método verificado, cada método verificado está en un canal que el proyecto ha desactivado o sus últimos avisos no se entregaron, o no es miembro del proyecto. |
 
 Un hueco es una gravedad sin regla, en la pestaña de incidentes, episodios de incidentes, alertas o episodios de alertas. Una regla que desactiva una gravedad a propósito no es un hueco. Un aviso que encuentra un hueco llega igualmente a la persona por sus métodos verificados, salvo que el proyecto haya desactivado esa alternativa: consulta [Cuando ninguna regla coincide](/docs/notifications/index#cuando-ninguna-regla-coincide).
+
+Preparación también mira qué pasó con los últimos avisos enviados a cada número de SMS y WhatsApp. Cuando los 3 últimos de los últimos 30 días fallaron todos por un motivo que es del número, como el error 30003 de Twilio (el teléfono está apagado o fuera de cobertura), el 30005 (el número es desconocido) o el 21610 (respondió STOP), ese número deja de contar como una forma de localizar a la persona. **Cobertura** en su fila lo marca como **No entregado** y dice por qué, con el código de error. Se le siguen enviando avisos, y el siguiente que se entregue hace que vuelva a contar. Un fallo que no es del número, como uno de tu cuenta de Twilio, no cuenta. Las llamadas, los correos y las notificaciones push no se juzgan así.
 
 Cuando el proyecto pide un método telefónico a todas las personas de guardia, en **Teléfono para las personas de guardia**, un respondedor sin un número verificado de SMS, llamada telefónica o WhatsApp también se marca como **Sin método telefónico**, sea cual sea su estado, y Salud de la configuración lo nombra. Nadie queda bloqueado: un aviso le sigue llegando por los métodos que tiene.
 
@@ -46,7 +51,7 @@ Encima de la lista, los mosaicos cuentan **Respondedores**, **Listo**, **Necesit
 | Columna | Qué muestra |
 | --- | --- |
 | **Respondedor** | La persona, con su dirección de correo. |
-| **Estado** | **Listo**, **Inaccesible** o cuántos huecos tiene. |
+| **Estado** | **Listo**, **Inaccesible**, cuántos huecos tiene o **No entregado**. |
 | **Canales** | Un segmento por canal: lleno para un método verificado, hueco para uno que aún no está verificado. |
 | **Cobertura** | Cuántas gravedades tienen regla, en cada pestaña, sobre el total. |
 | **Se llega a través de** | Cómo le llegan las políticas: cada equipo que le avisa mediante una regla de escalado, por su nombre, o **Directo**, **Programación** o **Sustitución**. |
@@ -87,7 +92,7 @@ Una forma que alguien no ha verificado queda fuera, y esa persona conserva sus p
 
 ## El correo semanal de preparación
 
-Una vez por semana, OneUptime revisa cada proyecto que tiene una política de guardia. Cuando alguien en él está **Inaccesible** o **Necesita configuración**, los Propietarios del proyecto reciben un correo que enumera a esas personas en dos grupos, quienes no pueden recibir ningún aviso y quienes son localizables con huecos, hasta 20 nombres cada uno, con un enlace a la página Preparación.
+Una vez por semana, OneUptime revisa cada proyecto que tiene una política de guardia. Cuando alguien en él está **Inaccesible** o **Necesita configuración**, los Propietarios del proyecto reciben un correo que enumera a esas personas por grupos, quienes no pueden recibir ningún aviso, quienes son localizables con huecos y quienes son localizables pero cuyos últimos avisos a un método no se entregaron, hasta 20 nombres cada uno, con un enlace a la página Preparación.
 
 Una semana en la que todos están listos no envía nada, así que el correo siempre significa que hay algo que arreglar. Cuando alguien no puede recibir ningún aviso, su asunto empieza por `[Action Required]`.
 
@@ -111,6 +116,8 @@ La **Cronología de la programación** y los feeds de calendario muestran los tu
 
 :::details Alguien está inaccesible, pero tiene un número de teléfono verificado
 Puede que todos sus métodos estén en canales que el proyecto ha desactivado: SMS, llamadas, WhatsApp y Telegram empiezan desactivados en un proyecto nuevo. Consulta [Activa un canal para tu proyecto](/docs/notifications/notification-methods#activa-un-canal-para-tu-proyecto).
+
+O los últimos avisos enviados al número no se entregaron: **Cobertura** en su fila lo indica, con el código de error. Puede que el número haya cambiado de dueño, que el teléfono esté apagado o que haya respondido STOP. Pídele que lo revise en **Ajustes de usuario → Métodos de notificación**, o que añada otro método. El siguiente aviso que se le entregue hace que vuelva a contar.
 :::
 
 :::details Falta alguien en la lista

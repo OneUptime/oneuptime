@@ -1810,8 +1810,16 @@ describe("the evidence a security review gets", () => {
 });
 
 describe("the questions buyers ask", () => {
-  test("Docker Compose names Docker Hub's images and pulls them when it updates", () => {
-    expectFileToSay("docker-compose.yml", "image: oneuptime/app:${APP_TAG}");
+  test("Docker Compose pulls every image from the registry IMAGE_REGISTRY names, and pulls them when it updates", () => {
+    expectFileToSay(
+      "docker-compose.yml",
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
+    );
+    expectFileToSay(
+      "docker-compose.base.yml",
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}",
+    );
+    expectFileToSay("config.example.env", "\nIMAGE_REGISTRY=\n");
 
     const scripts: Record<string, string> = JSON.parse(
       repoFile("package.json"),
@@ -1824,7 +1832,29 @@ describe("the questions buyers ask", () => {
     );
     expect(scripts["start"]).not.toContain("docker compose pull");
     expect(faqAnswer("Can we run it with Docker Compose?")).toContain(
-      "Docker Compose names its images as Docker Hub does and pulls them when it updates",
+      "Set IMAGE_REGISTRY in config.env and Docker Compose pulls every image, the databases' too, from your own registry",
+    );
+  });
+
+  test("a Docker Compose install takes each release across in a bundle, and npm run update takes the next one from it (#12978)", () => {
+    expectFileToSay(
+      "HelmChart/AirGap/install.sh",
+      "air-gap.sh save   --version VERSION [--compose] [options]",
+    );
+    expectFileToSay(
+      "HelmChart/AirGap/install.sh",
+      "air-gap.sh load   --bundle FOLDER [--install FOLDER]",
+    );
+    expectFileToSay(
+      "Scripts/Install/Update.js",
+      "environment.ONEUPTIME_UPDATE_BUNDLE",
+    );
+    expectFileToSay(
+      docsPagePath("installation/air-gapped"),
+      "ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update",
+    );
+    expect(faqAnswer("Can we run it with Docker Compose?")).toContain(
+      "`air-gap.sh save --compose` saves its images and files, `air-gap.sh load` installs it, and `npm run update` updates to the next release from its folder.",
     );
   });
 

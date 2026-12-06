@@ -40,8 +40,10 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     proxy the only way in first (OneUptime's ports on 127.0.0.1 when the
  *     proxy is on the same server); nginx.service.externalTrafficPolicy:
  *     Local with the Helm chart, and externalTrafficPolicy: Local on the
- *     ingress controller's own Service behind one (#12792) - and opens the
- *     guides that say how;
+ *     ingress controller's own Service behind one (#12792); and behind a
+ *     load balancer that ends the connection itself, the PROXY protocol,
+ *     INGRESS_PROXY_PROTOCOL=true or nginx.proxyProtocol.enabled: true
+ *     (#12980) - and opens the guides that say how;
  *   - reads in every language the Admin Dashboard speaks, with the settings
  *     exactly as written.
  *
@@ -326,6 +328,8 @@ describe("the card", () => {
       "127.0.0.1",
       "nginx.service.externalTrafficPolicy: Local",
       "externalTrafficPolicy: Local",
+      "INGRESS_PROXY_PROTOCOL=true",
+      "nginx.proxyProtocol.enabled: true",
     ]);
     expect(card.textContent).toContain(
       "Docker Compose: when people come over IPv6, turn IPv6 on for OneUptime's network in docker-compose.override.yml.",
@@ -339,6 +343,10 @@ describe("the card", () => {
     // Not the gateway's Service, which the chart makes internal behind one.
     expect(card.textContent).toContain(
       "Kubernetes behind your own ingress controller: set externalTrafficPolicy: Local on the controller's own Service instead.",
+    );
+    // A load balancer that ends the connection: the PROXY protocol (#12980).
+    expect(card.textContent).toContain(
+      "Behind a load balancer that ends the connection itself (DigitalOcean, Hetzner, Linode, an AWS Classic Load Balancer): have it send the PROXY protocol, and set INGRESS_PROXY_PROTOCOL=true on Docker Compose or nginx.proxyProtocol.enabled: true in the Helm chart's values.",
     );
     expect(card.textContent).toContain(VISITOR_ADDRESSES_COPY.nothingToChange);
   });
@@ -394,6 +402,7 @@ const SENTENCES: Array<string> = [
   VISITOR_ADDRESSES_COPY.composeProxy,
   VISITOR_ADDRESSES_COPY.kubernetes,
   VISITOR_ADDRESSES_COPY.kubernetesIngress,
+  VISITOR_ADDRESSES_COPY.loadBalancer,
   VISITOR_ADDRESSES_COPY.nothingToChange,
   VISITOR_ADDRESSES_COPY.composeGuide,
   VISITOR_ADDRESSES_COPY.kubernetesGuide,
@@ -506,6 +515,11 @@ describe("the card in every language", () => {
           "{{setting}}",
           "externalTrafficPolicy: Local",
         ),
+      );
+      expect(text).toContain(
+        String(entries[VISITOR_ADDRESSES_COPY.loadBalancer])
+          .replace("{{compose}}", "INGRESS_PROXY_PROTOCOL=true")
+          .replace("{{helm}}", "nginx.proxyProtocol.enabled: true"),
       );
       // No English sentence left behind.
       expect(text).not.toContain(VISITOR_ADDRESSES_COPY.cause);

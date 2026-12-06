@@ -95,6 +95,16 @@ const ALLOWED_DIFFERENCES = {
    */
   ONEUPTIME_URL: ["probe-1"],
   /*
+   * The quickstart takes OTLP over gRPC without TLS on 4317 only while .env
+   * sets ONEUPTIME_OTLP_GRPC_PORT, as its header says (#12977): it has no
+   * npm start to say that an OpenTelemetry Collector of the server's holds
+   * 4317 already, and Docker would refuse to start the ingress then. The
+   * full install's config.example.env opens it, and npm start checks the
+   * port first. ${ONEUPTIME_OTLP_GRPC_PORT:+true} takes no default of the
+   * template's (GenerateQuickstart.js).
+   */
+  NGINX_OTLP_GRPC: ["ingress"],
+  /*
    * How the server tells the quickstart from the full install (#12839):
    * Server Setup sends the quickstart's admin to its own backup steps, as
    * it has no npm run backup (ServerInstallKind).
@@ -288,6 +298,23 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
     );
   });
 
+  test("writes ${NAME:+value} as it is, with the defaults of what value reads: NAME takes none of the template's", () => {
+    expect(withDefaults("${GLOBAL_EMAIL_SMTP_HOST:+true}", template)).toBe(
+      "${GLOBAL_EMAIL_SMTP_HOST:+true}",
+    );
+    // Compose has no form for the template's value as NAME's default here.
+    expect(withDefaults("${HOST:+on}", template)).toBe("${HOST:+on}");
+    expect(withDefaults("${NOT_IN_THE_TEMPLATE+x}", template)).toBe(
+      "${NOT_IN_THE_TEMPLATE+x}",
+    );
+    expect(
+      withDefaults("${NO_PROXY:-}${NO_PROXY:+,}localhost,${HOST}", template),
+    ).toBe("${NO_PROXY:-}${NO_PROXY:+,}localhost,${HOST:-localhost}");
+    expect(withDefaults("${SMS_PRICE:+${HOST}}", template)).toBe(
+      "${SMS_PRICE:+${HOST:-localhost}}",
+    );
+  });
+
   test("refuses what it cannot write as a default, rather than write it wrong", () => {
     expect(() => {
       return withDefaults("${HOST:?HOST is required}", template);
@@ -417,8 +444,14 @@ describe("compose.quickstart.yml", () => {
       `seccomp=./${QUICKSTART_PROFILE}`,
     ]);
 
+    /*
+     * But the doctor (#12818): its profile keeps `up` from creating it, and
+     * it must run on an install whose init-secrets failed, to say so.
+     */
+    expect(quickstart.services.doctor.profiles).toEqual(["doctor"]);
+
     for (const [name, service] of Object.entries(quickstart.services)) {
-      if (name !== "init-secrets") {
+      if (name !== "init-secrets" && name !== "doctor") {
         expect({ name, waitsFor: service.depends_on["init-secrets"] }).toEqual({
           name,
           waitsFor: { condition: "service_completed_successfully" },

@@ -44,7 +44,7 @@ While Sigstore can still be reached, check that each image and the chart are the
 bash air-gap.sh save --version 14.0.102 --values values.yaml
 ```
 
-It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the chart with its signature, and `SHA256SUMS`, a checksum for every file. It saves `linux/amd64` images; add `--platform linux/arm64` for an Arm cluster.
+It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the chart with its signature, `diagnose.sh`, which checks the install once it runs, and `SHA256SUMS`, a checksum for every file. It saves `linux/amd64` images; add `--platform linux/arm64` for an Arm cluster.
 
 ### Carry the folder across
 
@@ -113,6 +113,77 @@ An Enterprise Edition install with no route out activates with a signed license 
 
 Upgrades take the same path. Save the next release's bundle with `air-gap.sh save --version`, carry it across, push it, change `image.tag`, and read that release's notes in [Upgrading](/docs/installation/upgrading) before you run `helm upgrade` with the new chart. The chart runs the database migrations in a job of its own, inside your cluster.
 
+## Docker Compose
+
+A server that runs OneUptime with [Docker Compose](/docs/installation/docker-compose) takes each release across in a bundle of its own: every image its compose files run, the databases' and the backups' among them, and the release's files, which `npm start` and `npm run update` run. The same script saves it on the connected machine and loads it on the server. On the connected machine it needs git and an image tool, not Helm; the server needs what every Docker Compose install needs: Docker with Docker Compose, git and Node.js.
+
+:::steps
+### Save the release
+
+On the connected machine:
+
+```bash
+bash air-gap.sh save --compose --version 14.0.102
+```
+
+It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the release's files as a git repository that holds that one release, and `SHA256SUMS`. Add `--edition enterprise` for the Enterprise Edition, and `--platform linux/arm64` for an Arm server. `--source` takes the release's files from your own copy of the OneUptime repository instead of GitHub.
+
+### Carry it across
+
+Copy the whole folder to the server, the way your network allows.
+
+### Install it
+
+On the server:
+
+```bash
+bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
+```
+
+It checks every file against `SHA256SUMS` first, and stops, changing nothing, if one differs. Then it loads every image into Docker under the name the compose files run it by, checks the release's files out into the new folder `oneuptime`, and writes its `config.env`, with `APP_TAG` set to the release. Set `HOST` there and the settings below, then start OneUptime: `cd oneuptime && npm start`.
+:::
+
+These settings in `config.env` turn off each connection OneUptime makes on its own, as the chart's values above do:
+
+```bash title="config.env"
+DISABLE_UPDATE_CHECK=true
+DISABLE_INSTANCE_CHECK_IN=true
+PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
+ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
+```
+
+The connections that are left are the ones under [What still reaches out](#what-still-reaches-out). Their settings are in `config.env` too: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` for MCP sign-in, and `CLAMAV_HOST` for a ClamAV daemon of your own.
+
+### Update from a bundle
+
+Save the next release the same way, carry its folder across, and run in the install's folder:
+
+```bash
+ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update
+```
+
+Before it changes anything, `npm run update` checks every file of the bundle against `SHA256SUMS`, and that the bundle holds the edition this install runs, for this server's processor. It then takes the release's files from the bundle instead of GitHub, through the checks every update makes: the major-version guard, the backup and the room on the disk. It loads the images into Docker before the files move, skips `docker compose pull`, sets `APP_TAG` to the release and starts it. Read the release's notes in [Upgrading](/docs/installation/upgrading) first, and move one major version at a time, with a bundle for each. `npm run rollback` goes back the same way, from the bundle of the release it goes back to: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.102 npm run rollback`.
+
+When `npm run update` cannot reach GitHub and has no bundle, it says so, and how to update from one, and changes nothing.
+
+### Use your own registry
+
+To pull from a registry inside the gap instead, push the bundle into it, as for the chart:
+
+```bash
+bash air-gap.sh push --bundle oneuptime-air-gap-14.0.102 --registry registry.example.com
+```
+
+Then set `IMAGE_REGISTRY` in `config.env` to the registry, as `push` prints it:
+
+```bash title="config.env"
+IMAGE_REGISTRY=registry.example.com
+```
+
+Docker Compose then pulls every image from it, the databases' too, under the names Docker Hub gives them, such as `registry.example.com/oneuptime/app:14.0.102` and `registry.example.com/postgres:15`. `backup.sh`, `restore.sh` and the off-site backup copy take theirs from it as well. A registry with a path, such as `registry.example.com:5000/oneuptime`, works the same way. Empty, the images come from Docker Hub.
+
+The release's files still come across in its bundle: `ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update` takes them from it and loads its images under your registry's names too, so nothing is pulled. With a mirror of the OneUptime repository inside the gap as the install's `origin`, `npm run update` takes the files from the mirror and pulls the images from your registry, once you have pushed the release there.
+
 ## What still reaches out
 
 With the values above, OneUptime makes no connection out of your network on its own. What is left reaches out only when someone sets it up or uses it:
@@ -137,6 +208,10 @@ A file changed on its way across. Copy the folder again; `push` pushes nothing u
 
 :::details Pods stay in ImagePullBackOff
 Check that `imagePullSecrets` names a secret that exists in the release's namespace, and that `kubectl describe pod` shows an image under your registry. An image that still names another registry is one `global.imageRegistry` leaves as written: see the note under [Install from your registry](#install-from-your-registry).
+:::
+
+:::details Something else does not work
+Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#check-your-installation).
 :::
 
 ## Next steps

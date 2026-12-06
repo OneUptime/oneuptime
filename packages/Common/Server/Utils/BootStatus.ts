@@ -2,6 +2,10 @@ import DatastoreWait, {
   Datastore,
   DatastoreWaitStatus,
 } from "../Infrastructure/DatastoreWait";
+import MigrationProgressLog, {
+  formatMigrationDuration,
+  MigrationInProgress,
+} from "./Database/MigrationProgressLog";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -29,7 +33,9 @@ import Port from "../../Types/Port";
  *   - /status/live answers 200: the process is up, and a restart cannot
  *     bring a datastore back (StatusAPIOptions.liveCheck);
  *   - /status/ready answers 503 with what it waits for:
- *     {"waitingFor":"clickhouse","reason":"connection refused","since":...};
+ *     {"waitingFor":"clickhouse","reason":"connection refused","since":...},
+ *     or the migration it applies and since when (#12924):
+ *     {"phase":"migrating","migration":"AddFooIndex1809230000000",...};
  *   - every other route answers "starting", 503 with Retry-After, as
  *     StartupGate does until every route is mounted.
  *
@@ -135,9 +141,28 @@ export default class BootStatus {
     waitingFor: string | null;
     reason?: string;
     since?: string;
+    phase?: string;
+    migration?: string;
   } {
     if (GracefulShutdown.isInProgress()) {
       return { error: "Server is shutting down.", waitingFor: null };
+    }
+
+    /*
+     * Before the datastore waited for: the schema migrations run inside the
+     * PostgreSQL connect, which waits for nothing meanwhile (#12924).
+     */
+    const migration: MigrationInProgress | null =
+      MigrationProgressLog.getInProgress();
+
+    if (migration) {
+      return {
+        error: `Applying ${migration.kind} ${migration.name}${migration.place}, ${formatMigrationDuration(migration.runningForMs)} so far. The app is ready once its migrations are done: restarting it rolls this one back, and the next start runs it again.`,
+        waitingFor: null,
+        phase: "migrating",
+        migration: migration.name,
+        since: migration.since.toISOString(),
+      };
     }
 
     const waiting: DatastoreWaitStatus | null = DatastoreWait.getWaitingFor();

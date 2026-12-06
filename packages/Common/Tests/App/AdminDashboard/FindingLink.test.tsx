@@ -332,10 +332,13 @@ describe("a finding's title in What needs attention", () => {
         name: "PostgreSQL lock waits",
       }),
     ).toHaveAttribute("href", INSTALLATION_HEALTH_ADMIN_PATHS.postgres);
-    // Its fix says where on the page to read.
+    /*
+     * Its fix says where on the page to read, and never to end a session
+     * that runs a migration (#12780).
+     */
     expect(
       screen.getByText(
-        "Under Lock waits on the PostgreSQL page of OneUptime Health, find the query that holds the lock, and end it with the statement shown there.",
+        "Under Lock waits on the PostgreSQL page of OneUptime Health, find the query that holds the lock, and end it with the statement shown there, unless it is running a migration: never end a session that runs a migration, let it finish.",
       ),
     ).toBeInTheDocument();
   });

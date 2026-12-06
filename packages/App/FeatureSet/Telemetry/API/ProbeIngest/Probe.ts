@@ -3,6 +3,8 @@ import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import ProbeRaisedLogLevel from "../../Utils/ProbeRaisedLogLevel";
+import ProbeCheckInLogLines from "../../Utils/ProbeCheckInLogLines";
+import ProbeCheckInProcess from "../../Utils/ProbeCheckInProcess";
 import ProbeSelfMonitoring from "../../Utils/ProbeSelfMonitoring";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
@@ -54,6 +56,8 @@ import {
   parseProbeReplicaDiagnostics,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import { PROBE_RECENT_PROBLEMS_FIELD } from "Common/Types/Probe/ProbeRecentProblems";
+import ProbeRecentProblemsStore from "Common/Server/Utils/Probe/ProbeRecentProblemsStore";
 import ProbeOfflineReport, {
   GLOBAL_PROBE_OFFLINE_EMAIL_REASON,
   PROJECT_PROBE_OFFLINE_EMAIL_REASON,
@@ -240,6 +244,31 @@ function recordReplicaDiagnostics(req: ProbeExpressRequest): void {
   });
 }
 
+/*
+ * What went wrong on the probe since its last check-in OneUptime answered
+ * (#12964): its warnings and errors, the times it could not reach
+ * OneUptime, and the settings it started with, kept in Valkey for 24 hours
+ * for its page (ProbeRecentProblemsStore). Read and bounded there, never
+ * awaited: /alive answers whatever Valkey does.
+ */
+function recordRecentProblems(req: ProbeExpressRequest): void {
+  const probeId: ObjectID | null = ProbeRequest.getProbeId(req);
+  const report: unknown = (req.body as JSONObject | undefined)?.[
+    PROBE_RECENT_PROBLEMS_FIELD
+  ];
+
+  if (!probeId || report === undefined || report === null) {
+    return;
+  }
+
+  ProbeRecentProblemsStore.record({ probeId, report }).catch((err: unknown) => {
+    logger.debug(
+      `Failed to keep the recent problems of probe ${probeId.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+      getLogAttributesFromRequest(req as any),
+    );
+  });
+}
+
 router.post(
   "/alive",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
@@ -262,6 +291,17 @@ router.post(
        */
       recordInterfaceAddresses(req as ProbeExpressRequest);
       recordReplicaDiagnostics(req as ProbeExpressRequest);
+      // A global probe's warnings and errors since its last check-in (#12827).
+      ProbeCheckInLogLines.keep(
+        ProbeRequest.getProbeId(req as ProbeExpressRequest),
+        req.body as JSONObject | undefined,
+      );
+      // A global probe is a running OneUptime process, with its release (#12796).
+      ProbeCheckInProcess.record(
+        ProbeRequest.getProbeId(req as ProbeExpressRequest),
+        req.body as JSONObject | undefined,
+      );
+      recordRecentProblems(req as ProbeExpressRequest);
 
       /*
        * Optionally include lightweight Redis-cached pendingWork hints so idle

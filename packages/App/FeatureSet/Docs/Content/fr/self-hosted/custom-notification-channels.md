@@ -187,13 +187,13 @@ Une requête compte comme livrée quand votre service répond avec un statut 2xx
 
 Le résultat de chaque tentative figure dans le journal d'astreinte de la personne, avec le nom du canal et le statut renvoyé par votre service, jamais l'URL. Une alerte non livrée n'arrête pas la politique d'astreinte : si personne ne la prend en compte, elle s'escalade comme d'habitude. Gardez une règle e-mail ou SMS plus loin dans vos règles si votre service est le seul moyen de joindre les personnes.
 
-### When a Channel Stops Delivering
+### Quand un canal cesse de livrer
 
-On the **Canaux personnalisés** page, each channel's **Statut** says how its pages go. **En échec** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+Sur la page **Canaux personnalisés**, le **Statut** de chaque canal indique comment se passent ses alertes. **En échec** indique depuis quand elles ne passent plus, et pourquoi : le statut qu'a répondu votre service, comme HTTP 503, ou le fait qu'il n'a pas répondu à temps, a refusé la connexion, a un nom d'hôte introuvable, ou un certificat TLS que OneUptime refuse. **Fonctionne** indique quand une alerte est passée pour la dernière fois, et **Non testé** qu'aucune alerte ni aucun test n'est encore passé par lui. Il ne nomme jamais l'URL.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#être-prévenu-quand-le-mail-ou-les-sondes-sarrêtent), and once more when the channels deliver again.
+Tant qu'un canal activé est en échec, Santé OneUptime, dans l'Admin Dashboard, le liste, comme un point à corriger quand il sert à alerter tout le monde. Les administrateurs principaux sont prévenus par leurs [Notifications de panne](/docs/emails/email-providers#être-prévenu-quand-le-mail-ou-les-sondes-sarrêtent), puis une fois de plus quand les canaux livrent de nouveau.
 
-The next page or **Envoyer un test** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+La prochaine alerte ou le prochain **Envoyer un test** qui passe l'efface. Enregistrer une autre URL ou un autre secret de signature remet le canal en **Non testé**.
 
 ## Requêtes de test
 

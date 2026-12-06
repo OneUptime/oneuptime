@@ -172,17 +172,34 @@ const withDefaults = (text, template) => {
   return written;
 };
 
-// The inside of one ${...}: NAME, NAME:-default or NAME-default.
+// The inside of one ${...}: NAME, NAME:-default, NAME-default, NAME:+value or NAME+value.
 const withDefaultInside = (inside, template) => {
-  const match = /^([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([\s\S]*))?$/.exec(inside);
+  const match = /^([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-|:\+|\+)([\s\S]*))?$/.exec(
+    inside,
+  );
 
   if (!match) {
     throw new Error(
-      `\${${inside}} is not \${NAME} or \${NAME:-default}, the only forms compose.quickstart.yml is written from.`,
+      `\${${inside}} is not \${NAME}, \${NAME:-default} or \${NAME:+value}, the only forms compose.quickstart.yml is written from.`,
     );
   }
 
   const name = match[1];
+
+  /*
+   * ${NAME:+value}, value while NAME is set (NODE_EXTRA_CA_CERTS while
+   * TRUSTED_CA_CERTIFICATES_FILE is, #12974; the ingress's OTLP over gRPC
+   * while ONEUPTIME_OTLP_GRPC_PORT is, #12977): as it is written, with the
+   * defaults of what value reads. Compose has no form for "value, unless
+   * .env empties NAME", so a value config.example.env gives NAME is no
+   * default here: the quickstart gives value only while .env sets NAME.
+   * Tests/Ops/ComposeQuickstartParity.test.js names each setting where that
+   * differs from the full install.
+   */
+  if (match[2] === ":+" || match[2] === "+") {
+    return `${name}${match[2]}${withDefaults(match[3], template)}`;
+  }
+
   const shipped = template.has(name) ? template.get(name) : undefined;
   // A public placeholder is never a default.
   const usable =

@@ -39,7 +39,7 @@ Web 推送通知仍然使用 VAPID 密钥和 Web Push 协议。
 
 ## 自托管设置
 
-使用官方移动应用和默认中继时，服务器不需要 Expo 凭据。若要通过 Expo 直接投递，请用适合你应用的 Expo 项目的凭据配置 `EXPO_ACCESS_TOKEN`。Web Push 需要 `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY` 和 `VAPID_SUBJECT`。
+使用官方移动应用和默认中继时，服务器不需要 Expo 凭据。若要通过 Expo 直接投递，请用适合你应用的 Expo 项目的凭据配置 `EXPO_ACCESS_TOKEN`。Web Push 需要 VAPID 密钥对，OneUptime 会自己生成一个。
 
 | 变量 | Helm 值 | 默认值 | 作用 |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Web 推送通知仍然使用 VAPID 密钥和 Web Push 协议。
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | 空 | 用本服务器的 `EXPO_ACCESS_TOKEN`，为其他 OneUptime 服务器中继移动推送。为空时，仅在 `BILLING_ENABLED` 为 `true` 时开启。 |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | 空 | 浏览器订阅时使用的密钥对的公钥部分。 |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | 空 | 私钥部分，用于为每条 Web 推送签名。 |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | 浏览器推送服务可以联系到你的联系地址。 |
+| `VAPID_SUBJECT` | `vapid.subject` | 空 | 浏览器推送服务可以联系到你的联系地址：一个 `https://` 地址，或 `mailto:` 加一个电子邮件地址。为空表示 `https://` 加你的 `HOST`。 |
 
-用 `npx web-push generate-vapid-keys` 生成一次 VAPID 密钥对并妥善保存：用某个密钥对订阅的浏览器，会在密钥对更改后收不到推送。
+只要两个密钥都为空，OneUptime 就会自己生成密钥对：`npm start` 会把一个密钥对写入 `config.env`；在其他任何地方，例如 Kubernetes 上，OneUptime 会在首次启动时生成一个，并把它保存在自己的数据库中，私钥经过加密。若要使用你自己的密钥对，请同时设置两个密钥。请妥善保存密钥对：用某个密钥对订阅的浏览器，会在密钥对更改后收不到推送。
 
 :::tabs
 @tab Docker Compose

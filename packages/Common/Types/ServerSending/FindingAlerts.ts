@@ -101,6 +101,8 @@ export const FINDING_KINDS_TOLD_ELSEWHERE: ReadonlyArray<string> = [
   // ServerAlertSubject.GlobalProbesBehind.
   InstallationHealthFindingId.GlobalProbeBehind,
   InstallationHealthFindingId.GlobalProbeDevicesBehind,
+  // ServerAlertSubject.GlobalProbesDisconnected (#12953).
+  InstallationHealthFindingId.GlobalProbeDisconnected,
   // ServerAlertSubject.GlobalRunners (#12963).
   InstallationHealthFindingId.GlobalRunnerSilent,
   // ServerAlertSubject.ProbeWorkRefused.

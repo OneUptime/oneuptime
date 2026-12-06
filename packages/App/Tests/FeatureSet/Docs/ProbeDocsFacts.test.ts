@@ -43,8 +43,15 @@ import {
 } from "./DocsContentSupport";
 import { tables } from "./DocsPageShape";
 import { PROBE_ON_NEW_MONITORS_COPY } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeOnNewMonitorsCopy";
+import GlobalProbesOnNewMonitorsCopy from "../../../FeatureSet/Dashboard/src/Components/Probe/GlobalProbesOnNewMonitorsCopy";
 import { PROBE_ADDRESSES_COPY } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeAddressesCopy";
 import { PROBE_INTERFACE_ADDRESSES_FIELD } from "Common/Types/Probe/ProbeInterfaceAddresses";
+import {
+  MAX_PROBE_RECENT_LOG_LINES,
+  PROBE_RECENT_PROBLEMS_FIELD,
+  PROBE_RECENT_PROBLEMS_TTL_SECONDS,
+  PROBE_STARTUP_SETTINGS_RESEND_MS,
+} from "Common/Types/Probe/ProbeRecentProblems";
 import { UPDATE_A_PROBE_DOCS_PATH } from "Common/Types/Probe/ProbeReportedVersion";
 import {
   getProbeDockerRunCommand,
@@ -83,6 +90,11 @@ const PROBE_REGISTRATION_RETRY: string = "Probe/Utils/RegistrationRetry.ts";
 const PROBE_ALIVE_JOB: string = "Probe/Jobs/Alive.ts";
 const PROBE_DIAGNOSTICS: string = "Probe/Utils/ProbeApiDiagnostics.ts";
 const PROBE_PROXY: string = "Probe/Utils/ProxyConfig.ts";
+// How every monitor of a probe reads NO_PROXY (#12965).
+const PROBE_NO_PROXY: string = "Probe/Utils/NoProxyList.ts";
+const PROBE_SYNTHETIC_EGRESS: string =
+  "Probe/Utils/Monitors/SyntheticRuntime/SyntheticEgressProxy.ts";
+const CHART_VALUES: string = "../HelmChart/Public/oneuptime/values.yaml";
 const PROBE_INGRESS: string = "Probe/API/IncomingRequestIngress.ts";
 const PROBE_SYSLOG: string = "Probe/Services/SyslogReceiver.ts";
 const PROBE_PACKET_CAPTURE: string =
@@ -119,6 +131,13 @@ const PROBE_SETUP_CARD: string =
   "App/FeatureSet/Dashboard/src/Components/Probe/CustomProbeDocumentation.tsx";
 const MONITORS_SIDE_MENU: string =
   "App/FeatureSet/Dashboard/src/Pages/Monitor/SideMenu.tsx";
+// A master admin's global probes (#12952, #12954).
+const GLOBAL_PROBES_PAGE: string =
+  "App/FeatureSet/AdminDashboard/src/Pages/Settings/Probes/Index.tsx";
+const ADMIN_LOCALE: string =
+  "App/FeatureSet/AdminDashboard/src/Locales/en.json";
+const GLOBAL_PROBE_ADD_TO_MONITORS: string =
+  "Common/Server/Utils/Probe/GlobalProbeAddToMonitors.ts";
 const NOTIFY_MAJOR_RELEASE_JOB: string =
   "App/FeatureSet/Workers/Jobs/Probe/NotifyMajorReleaseBehind.ts";
 const NOTIFICATION_SETTINGS_PAGE: string =
@@ -1071,6 +1090,49 @@ describe("the Custom Probes page: creating and installing a probe", () => {
     );
   });
 
+  /*
+   * A master admin's global probe goes on new monitors unless they turn it
+   * off, as one that registers itself does, and Add to Existing Monitors
+   * puts it on the ones there are (#12954): both leave out a project that
+   * turned global probes off, and the second the monitors made for a
+   * network device.
+   */
+  it("says a global probe created in the Admin Dashboard goes on new monitors, and how it goes on the others", () => {
+    const admin: string = readSource(GLOBAL_PROBES_PAGE);
+    const locale: {
+      pages: { settings: { probes: Record<string, string> } };
+    } = JSON.parse(readSource(ADMIN_LOCALE));
+    const statements: string = readSource(GLOBAL_PROBE_ADD_TO_MONITORS);
+    const toggle: string = admin.slice(
+      admin.indexOf("title: GLOBAL_PROBE_ON_NEW_MONITORS_COPY.switchTitle,"),
+      admin.indexOf("},", admin.indexOf("defaultValue: true,")),
+    );
+
+    expect(admin).toContain('name="Settings > Global Probes"');
+    expect(admin).toContain('switchTitle: "Add to new monitors",');
+    expect(toggle).toContain("collapsibleSection: MORE_FIELDS,");
+    expect(toggle).toContain("defaultValue: true,");
+    expect(admin).toContain("item.shouldAutoEnableProbeOnNewMonitors = true;");
+    expect(GlobalProbesOnNewMonitorsCopy.switchTitle).toBe(
+      "Add global probes to new monitors",
+    );
+    expect(locale.pages.settings.probes["addToExistingMonitors"]).toBe(
+      "Add to Existing Monitors",
+    );
+    expect(statements).toContain(
+      'p."doNotAddGlobalProbesByDefaultOnNewMonitors" = false',
+    );
+    expect(statements).toContain('m."autoProvisionedNetworkDeviceId" IS NULL');
+    expect(statements).toContain('AND mp."deletedAt" IS NULL');
+
+    expect(install).toContain(
+      "On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page.",
+    );
+    expect(install).toContain(
+      "To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.",
+    );
+  });
+
   it("says who sees a probe's key, and where it is copied from", () => {
     const form: string = readSource(PROBES_PAGE);
 
@@ -1276,18 +1338,65 @@ describe("the Custom Probes page: proxies", () => {
     );
   });
 
-  it("describes NO_PROXY entries as the probe matches them", () => {
-    const matcher: string = readSource(PROBE_PROXY);
+  it("describes NO_PROXY entries as every monitor of the probe matches them", () => {
+    const matcher: string = readSource(PROBE_NO_PROXY);
+    const proxyConfig: string = readSource(PROBE_PROXY);
+    const egress: string = readSource(PROBE_SYNTHETIC_EGRESS);
 
-    expect(matcher).toContain('if (trimmedPattern === "*") {');
+    // The probe's own reading: "*", names, "." and "*." suffixes, ports.
+    expect(matcher).toContain('if (trimmedEntry === "*") {');
     expect(matcher).toContain('if (pattern.startsWith("*.")) {');
     expect(matcher).toContain('} else if (pattern.startsWith(".")) {');
-    expect(matcher).toContain('normalizedPatternPort !== (port ?? "")');
-    // Names, never ranges: a host matches by name or by suffix only.
-    expect(matcher).toContain("return hostname === normalizedPatternHost;");
-    expect(matcher).not.toContain("CidrMatch");
+    expect(matcher).toContain('normalizedPatternPort !== (target.port ?? "")');
+    // And the server's, which reads addresses and ranges (#12965).
+    expect(matcher).toContain("OutboundProxy.isNamedByNoProxy(url, trimmed)");
+    // Website, API, SSL and Synthetic monitors all ask it.
+    expect(proxyConfig).toContain(
+      "NoProxyList.findEntry(target.url, NO_PROXY)",
+    );
+    expect(egress).toContain(
+      "NoProxyList.findEntry(url, this.upstreamNoProxy) !== null",
+    );
+    // A warning, at any LOG_LEVEL, for each entry it cannot read.
+    expect(matcher).toContain(
+      'message: `Ignoring NO_PROXY entry "${entry}": ${problem}`,',
+    );
+    expect(proxyConfig).toContain(
+      "logger.warn(notice.message, OPERATOR_NOTICE);",
+    );
     expect(proxy).toContain(
-      "A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, or `*` for everything. IP ranges are not read: list each address.",
+      "A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores.",
+    );
+  });
+
+  // The chart's comment and Private Network Access say what this page says.
+  it("describes NO_PROXY in the chart and in Private Network Access as here", () => {
+    const values: string = readSource(CHART_VALUES);
+    const privateNetwork: string = section(
+      englishPage("self-hosted/private-network-access"),
+      "## Probes and monitors",
+    );
+    const range: string =
+      "A range matches a monitor whose URL holds an address in it, not a host name that resolves into it.";
+
+    expect(proxy).toContain(range.replace(/\.$/, ""));
+    expect(privateNetwork).toContain(range);
+    expect(privateNetwork).toContain(
+      "by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`.",
+    );
+    expect(privateNetwork).toContain(
+      "[Connecting through a proxy](/docs/probe/custom-probe#connecting-through-a-proxy)",
+    );
+    expect(values).toContain(
+      [
+        "      # Example: localhost,.internal.example.com,10.0.0.0/8",
+        '      # An entry is a host name, a domain with a leading dot or "*." for every',
+        "      # name under it, either with an optional :port, an address, an address",
+        '      # range, or "*". A range matches a monitor whose URL holds an address in',
+        "      # it, not a host name that resolves into it. The probe logs a warning at",
+        "      # startup for each entry it cannot read.",
+        "      noProxy:",
+      ].join("\n"),
     );
   });
 });
@@ -1911,6 +2020,100 @@ describe("the Custom Probes page: a probe without host networking", () => {
 });
 
 /*
+ * #12961: the page's Kubernetes Deployments run as the chart's probe does.
+ * No service-link variables - a Service called redis beside the probe gave
+ * it REDIS_PORT=tcp://<address>:6379, a OneUptime setting's name (#1720) -
+ * the key from a Secret, a memory limit and the probe's own health checks.
+ */
+describe("the Custom Probes page: the Kubernetes Deployment", () => {
+  const page: string = englishPage(CUSTOM_PROBE);
+  const install: string = section(page, "## Install a probe");
+
+  function kubernetesManifests(): Array<string> {
+    return scanMarkdown(page)
+      .fences.filter((fence: DocsFence): boolean => {
+        return fence.code.includes("kind: Deployment");
+      })
+      .map((fence: DocsFence): string => {
+        return fence.code;
+      });
+  }
+
+  it("turns service links off, reads the key from the Secret, limits memory and checks the probe's health in every Deployment", () => {
+    const manifests: Array<string> = kubernetesManifests();
+    const config: string = readSource(PROBE_CONFIG);
+    const status: string = readSource(STATUS_API);
+
+    expect(manifests.length).toBe(2);
+    // The port the probe listens on unless PORT says another.
+    expect(config).toMatch(
+      /value: process\.env\["PORT"\],\s*defaultValue: 3874,/,
+    );
+    expect(status).toContain('router.get("/status/live"');
+    expect(status).toContain('router.get("/status/ready"');
+
+    for (const manifest of manifests) {
+      expect(manifest).toContain(
+        [
+          "    spec:",
+          "      enableServiceLinks: false",
+          "      containers:",
+        ].join("\n"),
+      );
+      expect(manifest).toContain(
+        [
+          "            - name: PROBE_KEY",
+          "              valueFrom:",
+          "                secretKeyRef:",
+          "                  name: oneuptime-probe",
+          "                  key: PROBE_KEY",
+        ].join("\n"),
+      );
+      expect(manifest).not.toContain("<probe-key>");
+      expect(manifest).toContain(
+        ["            limits:", "              memory: 2Gi"].join("\n"),
+      );
+      expect(manifest).toContain(
+        [
+          "          livenessProbe:",
+          "            httpGet:",
+          "              path: /status/live",
+          "              port: 3874",
+        ].join("\n"),
+      );
+      expect(manifest).toContain(
+        [
+          "          readinessProbe:",
+          "            httpGet:",
+          "              path: /status/ready",
+          "              port: 3874",
+        ].join("\n"),
+      );
+    }
+  });
+
+  it("creates the Secret the Deployments read before applying them", () => {
+    expect(install).toContain(
+      "kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>",
+    );
+    expect(install.indexOf("kubectl create secret generic")).toBeLessThan(
+      install.indexOf("kubectl apply -f oneuptime-probe.yaml"),
+    );
+  });
+
+  it("says why service links are off, and that the probe ignores a service-link value it is given", () => {
+    const portSetting: string = readSource(
+      "Common/Server/Utils/PortSetting.ts",
+    );
+
+    expect(portSetting).toContain("Ignoring ${data.envVar}=");
+    expect(install).toContain(
+      "The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log.",
+    );
+  });
+});
+
+/*
  * #10634: what a probe sends when it checks in, and why - its heartbeat's
  * field among it - and where its page shows the addresses OneUptime knows it
  * by.
@@ -1934,6 +2137,7 @@ describe("the Custom Probes page: what a probe sends when it checks in", () => {
       "`probeVersion`",
       "`probeCapabilities`",
       `\`${PROBE_INTERFACE_ADDRESSES_FIELD}\``,
+      `\`${PROBE_RECENT_PROBLEMS_FIELD}\``,
     ]);
     expect(PROBE_INTERFACE_ADDRESSES_FIELD).toBe("probeInterfaceAddresses");
     expect(alive).toContain("[PROBE_INTERFACE_ADDRESSES_FIELD]:");
@@ -1941,6 +2145,39 @@ describe("the Custom Probes page: what a probe sends when it checks in", () => {
     expect(rowFor(rows, "`probeInterfaceAddresses`")[1]).toBe("Once a minute");
     expect(rowFor(rows, "`probeVersion`")[1]).toBe("With every request");
     expect(rowFor(rows, "`probeCapabilities`")[1]).toBe("With every request");
+  });
+
+  /*
+   * #12964: what went wrong on the probe, with its check-ins, for its page:
+   * kept for 24 hours, the last 50 lines, the startup settings every hour,
+   * under the cards the page draws, and not at all with
+   * PROBE_SEND_RECENT_LOGS=false.
+   */
+  it("says what of the probe's problems a check-in carries, how long it is kept and where it is shown", () => {
+    const rows: Array<Array<string>> = tableRows(sends);
+    const alive: string = readSource(PROBE_ALIVE_JOB);
+    const cards: string = readSource(
+      "Common/UI/Components/Probe/ProbeRecentProblemsCards.tsx",
+    );
+    const row: Array<string> = rowFor(rows, "`recentProblems`");
+
+    expect(PROBE_RECENT_PROBLEMS_FIELD).toBe("recentProblems");
+    expect(alive).toContain("...readRecentProblemsForCheckIn()");
+    expect(row[1]).toBe("With a check-in, when there is something new");
+    expect(PROBE_RECENT_PROBLEMS_TTL_SECONDS).toBe(24 * 60 * 60);
+    expect(MAX_PROBE_RECENT_LOG_LINES).toBe(50);
+    expect(PROBE_STARTUP_SETTINGS_RESEND_MS).toBe(60 * 60 * 1000);
+    expect(row[2]).toContain("Keeps for 24 hours, in Valkey only,");
+    expect(row[2]).toContain("(the last 50 at most)");
+    expect(row[2]).toContain("sent once and then every hour");
+    expect(row[2]).toContain(
+      "Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins.",
+    );
+    expect(row[2]).toContain("`PROBE_SEND_RECENT_LOGS=false`");
+    expect(cards).toContain('problemsTitle: translationKey("Recent Problems")');
+    expect(cards).toContain(
+      'settingsTitle: translationKey("Startup Settings")',
+    );
   });
 
   it("says why each is sent, and that the addresses are what the probe says of itself", () => {

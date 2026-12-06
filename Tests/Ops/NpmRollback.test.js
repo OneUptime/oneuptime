@@ -292,12 +292,18 @@ async function stubbed(script, directory, options) {
   const out = logger();
   const backups = [];
   const restores = [];
+  const diskChecks = [];
   const code = await script({
     cwd: directory,
     log: out.log,
     runGit: git.runGit,
     getRunningVersion: () => {
       return given.running === undefined ? null : given.running;
+    },
+    // The disk and the images have their own suite (OldImages.test.js).
+    checkBeforeUpdate: () => {
+      diskChecks.push(git.calls.length);
+      return true;
     },
     isInteractive: false,
     runBackup: () => {
@@ -318,6 +324,7 @@ async function stubbed(script, directory, options) {
     out: out,
     backups: backups,
     restores: restores,
+    diskChecks: diskChecks,
   };
 }
 
@@ -739,6 +746,8 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
       ]);
       expect(appTagIn(directory)).toBe("17.3.0");
       expect(result.restores).toEqual([]);
+      // No stop on an estimate of the disk on the way back (#12845).
+      expect(result.diskChecks).toEqual([]);
     });
   });
 
@@ -957,8 +966,9 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
   });
 
   test("is npm run update's chain with Rollback.js first: the images and npm start of the release it went back to", () => {
+    // No docker compose pull with a release bundle, whose images Rollback.js loads (#12978).
     expect(ROOT_PACKAGE.scripts.rollback).toBe(
-      "node ./Scripts/Install/Rollback.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start",
+      'node ./Scripts/Install/Rollback.js && { [ -n "$ONEUPTIME_UPDATE_BUNDLE" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update',
     );
     expect(ROOT_PACKAGE.scripts.rollback.split(" && ").slice(1)).toEqual(
       ROOT_PACKAGE.scripts.update.split(" && ").slice(1),
@@ -1125,8 +1135,13 @@ describe("npm run rollback, with git and npm (#12887)", () => {
         .trim()
         .split("\n")
         .filter((line) => {
-          // Only what changes something, not what reads what runs.
-          return line !== "" && !/^docker (compose ps|inspect|ps) /.test(line);
+          // Only what changes something, not what reads what runs or what is on the disk.
+          return (
+            line !== "" &&
+            !/^docker (compose ps|compose config|inspect|ps|image ls|image inspect|info) /.test(
+              line,
+            )
+          );
         }),
       appTag: readSettings(
         fs.readFileSync(path.join(install, "config.env"), "utf8"),
