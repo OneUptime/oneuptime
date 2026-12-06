@@ -140,7 +140,7 @@ O início rápido executa o OneUptime a partir de um único arquivo, para experi
 - Limites de memória dimensionados para o servidor: com menos de 16 GB de memória, defina-os você mesmo no `.env`, como mostra o cabeçalho do arquivo.
 - As sobreposições de pouca RAM e de escala, o ClamAV incluído e o arquivo append-only do Valkey (`VALKEY_APPEND_ONLY`).
 - OTLP por gRPC na porta 4317, que a instalação completa abre: o início rápido só a abre enquanto o `.env` define `ONEUPTIME_OTLP_GRPC_PORT`, como mostra o cabeçalho do arquivo.
-- Uma autoridade certificadora própria (`TRUSTED_CA_CERTIFICATES_FILE`): o início rápido não monta nenhum arquivo delas.
+- Uma autoridade certificadora própria (`TRUSTED_CA_CERTIFICATES_FILE`): o início rápido não monta nenhum arquivo desse tipo.
 
 Se você já tem o Docker com o plugin Compose v2 e quer iniciar o OneUptime sem clonar o repositório nem instalar o Node.js no host, baixe o arquivo independente `compose.quickstart.yml`, com o perfil seccomp da sonda ao lado, e inicie-o nessa pasta:
 
@@ -194,6 +194,8 @@ cp config.example.env config.env
 O `config.env` vai guardar todas as senhas e chaves da sua instalação. `npm start` o torna legível e gravável só por você (modo `600`) antes de gravá-las, e avisa sobre um `config.env` que outros usuários do servidor conseguem ler. Veja [Guardar os segredos no seu cofre de segredos](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store).
 
 O `config.example.env` lista as configurações que a maioria das instalações muda. Todas as outras configurações que o servidor do OneUptime lê também funcionam no `config.env`, como `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` para o limite de tentativas de login: `npm start` as passa ao OneUptime, e uma configuração que você não define mantém o seu padrão.
+
+A [Referência de configurações](/docs/self-hosted/settings-reference) lista cada configuração, com o padrão dela e o value do chart do Helm que a define.
 
 `npm start` avisa sobre um nome no `config.env` que nenhuma parte do OneUptime lê, e indica a configuração que você provavelmente quis dizer:
 
@@ -654,7 +656,7 @@ TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 
 Um caminho que não começa com `/` é lido a partir da pasta do OneUptime. Um `config.env` de antes desta configuração não tem a linha: `npm run update` a acrescenta.
 
-### Inicie o OneUptime com os certificados
+### Inicie o OneUptime com a sua autoridade certificadora
 
 ```bash
 npm start
@@ -977,6 +979,8 @@ Com o perfil `pgbouncer`, o PostgreSQL vê só as conexões que o pool do PgBoun
 
 Para manter a sobreposição e os perfis dela ativos no `npm start` e no `npm run update`, defina-os no `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` e `COMPOSE_PROFILES` com os perfis que você roda, como `worker,pgbouncer`. O `config.example.env` lista todas as configurações que a sobreposição lê.
 
+Para saber se um servidor precisa da sobreposição, abra **Admin Dashboard → Integridade do OneUptime → Capacidade**. Em **Plano**, ela compara a telemetria que o servidor recebeu nos últimos 30 dias com as [camadas iniciais](/docs/installation/sizing#starting-tiers), e imprime as linhas do `config.env` que rodam as camadas do perfil `medium`, combinadas com os arquivos e os perfis que o `config.env` já indica, e depois `npm start`.
+
 ## Colocar os dados do OneUptime num disco próprio
 
 O PostgreSQL, o ClickHouse, o Valkey e o ClamAV guardam os dados em volumes do Docker, sob a raiz de dados do Docker: `/var/lib/docker`, a menos que você a tenha movido. Na maioria dos servidores na nuvem, ela fica no pequeno disco do sistema, mesmo quando um disco maior está conectado para os dados, então o OneUptime enche o disco do sistema e deixa o maior vazio. O `npm start` avisa quando a raiz de dados do Docker está num disco de menos de 100 GB enquanto um maior está montado, e o `npm start` e o `npm run doctor` avisam quando menos de um quinto do disco dela está livre. Para ver onde o Docker guarda os dados, e quanto espaço esse disco tem:
@@ -1082,6 +1086,8 @@ Passar para uma nova versão principal (da 13 para a 14, por exemplo) pode exigi
 Para seguir o canal estável em vez disso, defina `APP_TAG=stable` (`enterprise-stable` para a Enterprise Edition) e execute `npm run update`: esta pasta passa então a seguir o branch `stable`, que contém a versão mais nova que já está disponível há uma semana sem nenhuma versão de correção. [Canais de versão](/docs/installation/upgrading#canais-de-versão) diz mais.
 
 Para passar para uma versão e ficar nela, execute `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: ele faz checkout dos arquivos dessa versão e define `APP_TAG` com ela, para que as imagens da versão rodem com os próprios arquivos dela. O `npm run update` para antes de mudar qualquer coisa quando a atualização pularia uma versão principal, e mostra este comando para cada versão principal, uma de cada vez.
+
+Num servidor sem acesso à internet, o `npm run update` pega a release de um pacote que o `air-gap.sh` salvou numa máquina que alcança o GitHub e o Docker Hub: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` o verifica, carrega as imagens dele e passa os arquivos para essa release, sem `docker compose pull`. Quando o `npm run update` não consegue alcançar o GitHub e não tem pacote, ele diz isso e não muda nada. `IMAGE_REGISTRY` no `config.env` baixa cada imagem do seu próprio registry em vez do Docker Hub. Veja [Docker Compose sem acesso à internet](/docs/installation/air-gapped#docker-compose).
 
 Uma configuração que ainda está num padrão que uma versão posterior mudou de propósito não é um valor seu: o `npm run update` define o novo padrão, ou diz o que mudou quando o novo padrão muda o que o OneUptime faz, como lista [Configurações cujo padrão mudou](/docs/installation/upgrading#configurações-cujo-padrão-mudou). `ONEUPTIME_KEEP_OLD_DEFAULTS` no `config.env` mantém as configurações que ele indica.
 
@@ -1248,7 +1254,7 @@ Para um job do cron que só deve mandar e-mail quando algo está errado:
 npm run --silent doctor -- --quiet
 ```
 
-Ele não imprime nada quando está tudo bem, e caso contrário o que precisa de atenção, o mais grave primeiro, cada um com a correção. O `--fix` não roda com `--json` ou `--quiet`, porque pergunta antes de cada correção. No Kubernetes, `diagnose.sh --json` e `diagnose.sh --quiet` fazem o mesmo, e no início rápido independente o doctor dele também, com `-T` para que o Docker Compose não lhe dê um terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+Ele não imprime nada quando está tudo bem, e caso contrário o que precisa de atenção, o mais grave primeiro, cada um com a correção. O `--fix` não roda com `--json` ou `--quiet`, porque pergunta antes de cada correção, nem o `--bundle`, cujo arquivo contém o relatório que eles não imprimem. No Kubernetes, `diagnose.sh --json` e `diagnose.sh --quiet` fazem o mesmo, e no início rápido independente o doctor dele também, com `-T` para que o Docker Compose não lhe dê um terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## Monitorar o OneUptime de fora
 
@@ -1302,6 +1308,8 @@ Um erro que o código do app não captura para o app, e o Docker o inicia de nov
 ## Solução de problemas
 
 Comece com `npm run doctor`: ele aponta a maioria dos problemas abaixo, com a correção.
+
+Quando pedir ajuda, numa issue do GitHub ou em [oneuptime.com/support](https://oneuptime.com/support), anexe o único arquivo que o `npm run doctor -- --bundle` grava na pasta `oneuptime`, `oneuptime-support-<host>-<UTC time>.tar.gz`. Ele contém o que o doctor diz, o `docker compose ps`, o estado de cada contêiner segundo o `docker inspect`, as últimas 1.000 linhas do log de cada serviço, o `config.env` com o valor de cada segredo substituído por `[redacted]`, e as versões do OneUptime, do Docker e das imagens; quando o OneUptime responde, também o pacote de suporte e as verificações dele. Ele é gravado também enquanto o OneUptime está fora do ar, só você pode lê-lo, e ele não é enviado a lugar nenhum: você mesmo o anexa. Os logs ainda podem citar os seus usuários e o que eles monitoram, então leia-o antes de compartilhá-lo.
 
 :::details O npm start para antes de iniciar o OneUptime
 O `npm start` verifica primeiro o servidor e para diante de qualquer coisa que impediria o OneUptime de funcionar: falta o Docker ou o plugin do Compose, o Docker está parado ou fora do alcance do seu usuário, outro programa ocupa uma porta, ou o `HOST` é um endereço que nenhum navegador consegue abrir. Cada linha marcada com ✗ diz o que mudar. Corrija e execute `npm start` de novo. Se uma verificação estiver errada sobre o seu servidor, inicie sem as verificações:

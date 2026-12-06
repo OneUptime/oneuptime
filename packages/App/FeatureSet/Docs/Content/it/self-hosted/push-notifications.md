@@ -242,7 +242,7 @@ Che Expo accetti un push non significa che abbia raggiunto il dispositivo: Apple
 - `DeviceNotRegistered`: l'app mobile è stata rimossa dal dispositivo, oppure il suo token push non è più valido. Vedi la sezione successiva.
 - `MessageRateExceeded`: al dispositivo sono state inviate troppe notifiche in poco tempo. I push successivi verso di esso vengono inviati come di consueto.
 - `MessageTooBig`: la notifica era più grande di quanto accettino i servizi push. OneUptime accorcia le notifiche perché ci stiano, quindi non dovrebbe succedere; segnalalo se succede.
-- `InvalidCredentials` o `MismatchSenderId`: le credenziali push del progetto Expo che ha inviato il push non sono valide. Con `EXPO_ACCESS_TOKEN`, controlla le credenziali push del tuo progetto Expo; con il relay predefinito, contatta il supporto di OneUptime.
+- `InvalidCredentials` o `MismatchSenderId`: le credenziali push del progetto Expo che ha inviato il push non sono valide. Con `EXPO_ACCESS_TOKEN`, controlla le credenziali push del tuo progetto Expo; con il relay predefinito, contatta il supporto di OneUptime. Ogni push verso quel tipo di telefono allora non riesce, quindi anche l'Admin Dashboard dice che i push non funzionano.
 
 Quando Expo rifiuta subito un push, il log dei push ne riporta immediatamente il motivo. Tramite il relay push funziona allo stesso modo: il relay trasmette il codice di errore di Expo invece di rispondere con un errore del server.
 
@@ -258,7 +258,7 @@ Se nulla di tutto questo aiuta, scrivici a [hello@oneuptime.com](mailto:hello@on
 
 ### L'Admin Dashboard dice che i push non funzionano
 
-L'Admin Dashboard dice che i push non funzionano quando le notifiche push del server non partono più: il relay push, Expo Push o Web Push le ha rifiutate o non era raggiungibile. Indica da quando e che cosa è stato risposto. Un push rifiutato da un solo dispositivo, come uno verso un'app disinstallata, non conta. Appena un push riparte, i push risultano funzionanti. Invia un push di prova per verificarlo.
+L'Admin Dashboard dice che i push non funzionano quando le notifiche push del server non partono più: il relay push, Expo Push o Web Push le ha rifiutate o non era raggiungibile. Lo dice anche quando una ricevuta di consegna dice che Apple o Google hanno rifiutato le credenziali push, anche se Expo continua ad accettare i push. Indica da quando, e che cosa è stato risposto o cosa fare. Un push rifiutato da un solo dispositivo, come uno verso un'app disinstallata, non conta. Appena un push riparte, i push risultano funzionanti; dopo credenziali rifiutate, solo quando una ricevuta dice che un push verso quel tipo di telefono, iPhone o Android, è stato consegnato, circa 15 minuti dopo il suo invio. Invia un push di prova per verificarlo.
 
 ## Passaggi successivi
 

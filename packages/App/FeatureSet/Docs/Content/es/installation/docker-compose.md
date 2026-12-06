@@ -185,6 +185,8 @@ cp config.example.env config.env
 
 `config.example.env` lista los ajustes que más instalaciones cambian. Cualquier otro ajuste que lee el servidor de OneUptime también funciona en `config.env`, como `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` para el límite de intentos de inicio de sesión: `npm start` se lo pasa a OneUptime, y un ajuste que no defines conserva su valor predeterminado.
 
+The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
+
 `npm start` avisa de un nombre de `config.env` que ninguna parte de OneUptime lee, y nombra el ajuste que probablemente querías poner:
 
 ```text
@@ -426,7 +428,7 @@ Without TLS, anyone on the network between the exporter and OneUptime can read t
 
 ### Through your own proxy
 
-Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS. With the proxy on this server, publish the port on the loopback address only, as [Use your own reverse proxy](#use-your-own-reverse-proxy) does:
+Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS. With the proxy on this server, publish the port on the loopback address only, as [Use your own reverse proxy](#usar-tu-propio-proxy-inverso) does:
 
 ```ini title="config.env"
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
@@ -551,7 +553,7 @@ Let nothing but the load balancer reach those ports, with your cloud provider's 
 
 This server's own requests, from the bundled probes, the check that ends `npm start` and `npm run doctor`, go to `127.0.0.1:7848`, where the ingress takes them without the PROXY protocol while it is on; `npm start` points the probes there, and says so. Keep `TRUSTED_PROXY_HOPS` as it is: a load balancer that sends the PROXY protocol adds no `X-Forwarded-For`.
 
-The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) takes both settings in its `.env`. Its probe reaches the ingress by its name on the quickstart's own network, so point it at the port that takes requests without the PROXY protocol there too, with `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` in the same `.env`: otherwise it shows Disconnected and runs no monitor.
+The [standalone quickstart](#inicio-rápido-independiente-sin-clonar-sin-nodejs) takes both settings in its `.env`. Its probe reaches the ingress by its name on the quickstart's own network, so point it at the port that takes requests without the PROXY protocol there too, with `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` in the same `.env`: otherwise it shows Disconnected and runs no monitor.
 
 To turn it off, empty `INGRESS_PROXY_PROTOCOL` in `config.env`, turn it off at the load balancer, and run `npm start`.
 
@@ -563,7 +565,7 @@ When this server reaches the internet only through a proxy, three parts of OneUp
 
 | What reaches the internet | Where its proxy is set |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
 | The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
 | Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
 
@@ -607,7 +609,7 @@ sudo systemctl restart docker
 
 `docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
 
-### Start OneUptime
+### Start OneUptime with the proxy
 
 ```bash
 npm start
@@ -642,7 +644,7 @@ TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 
 A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
 
-### Start OneUptime
+### Start OneUptime with your certificate authority
 
 ```bash
 npm start
@@ -651,7 +653,7 @@ npm start
 `npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#inicio-rápido-independiente-sin-clonar-sin-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
 
 Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
 
@@ -1290,6 +1292,8 @@ Un error que el código de la aplicación no captura detiene la aplicación, y D
 ## Solución de problemas
 
 Empieza por `npm run doctor`: nombra la mayoría de los problemas de abajo, con su solución.
+
+When you ask for help, in a GitHub issue or at [oneuptime.com/support](https://oneuptime.com/support), attach the one archive `npm run doctor -- --bundle` writes in the `oneuptime` folder, `oneuptime-support-<host>-<UTC time>.tar.gz`. It holds what the doctor says, `docker compose ps`, each container's state from `docker inspect`, the last 1,000 lines of each service's log, `config.env` with each secret's value replaced by `[redacted]`, and the versions of OneUptime, Docker and the images; when OneUptime answers, its own support bundle and checks too. It is written while OneUptime is down as well, only you can read it, and it is sent nowhere: you attach it yourself. The logs can still name your users and what they monitor, so read it before you share it.
 
 :::details npm start se detiene antes de iniciar OneUptime
 `npm start` comprueba primero el servidor y se detiene ante cualquier cosa que impediría que OneUptime funcione: falta Docker o su plugin de Compose, Docker no está en marcha o tu usuario no puede usarlo, otro programa ocupa un puerto, o `HOST` es una dirección que ningún navegador puede abrir. Cada línea marcada con ✗ dice qué cambiar. Cámbialo y vuelve a ejecutar `npm start`. Si una comprobación se equivoca con tu servidor, arranca sin las comprobaciones:

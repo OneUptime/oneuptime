@@ -332,6 +332,18 @@ export const ROOT_ONLY_BACKUP_SCRIPT_COLUMNS: ReadonlyArray<keyof Model> = [
 ];
 
 /*
+ * What the scheduled doctor last reported from the host and the cluster
+ * (Types/InstallationHealth/HostChecks, #12820), written only from the
+ * route the doctors call with the server's cluster key (POST
+ * /api/admin/health/host-checks). Through the CRUD API a master admin's
+ * session - or one stolen from them - could clear what the cluster said
+ * of a pod that keeps crashing, or say all is well where it is not.
+ */
+export const ROOT_ONLY_HOST_CHECKS_COLUMNS: ReadonlyArray<keyof Model> = [
+  "hostChecks",
+];
+
+/*
  * What the server-alerts job last told the master admins (#6879, Types/
  * ServerSending/ServerAlerts), written by that job only. Through the CRUD
  * API a master admin could mark the server's email as told failing when
@@ -1776,6 +1788,38 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses a write of the scheduled doctor's reports by anyone but
+   * OneUptime itself (ROOT_ONLY_HOST_CHECKS_COLUMNS): only the doctors say
+   * what they saw, with the server's cluster key. An explicit null counts
+   * as a write.
+   */
+  public assertHostChecksWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_HOST_CHECKS_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "Only the scheduled doctor writes hostChecks, so it cannot be changed here.",
+    );
+  }
+
+  /*
    * Refuses a write of what the server-alerts job last told by anyone but
    * OneUptime itself (ROOT_ONLY_SERVER_ALERT_COLUMNS). An explicit null
    * counts as a write.
@@ -2191,6 +2235,23 @@ export class Service extends DatabaseService<Model> {
     const data: PartialEntity<Model> = {};
 
     (data as Record<string, unknown>)["backupScriptLastRun"] = run;
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: ObjectID.getZeroObjectID(),
+      data: data,
+      skipUpdateDateColumn: true,
+    });
+  }
+
+  /*
+   * Writes what the scheduled doctor last reported (HostChecksState): one
+   * statement, no hooks, updatedAt kept - what the host and the cluster
+   * said, not a change of the server's settings.
+   */
+  public async writeHostChecks(state: JSONObject): Promise<void> {
+    const data: PartialEntity<Model> = {};
+
+    (data as Record<string, unknown>)["hostChecks"] = state;
 
     await this.updateColumnsByIdWithoutHooks({
       id: ObjectID.getZeroObjectID(),
@@ -2636,6 +2697,7 @@ export class Service extends DatabaseService<Model> {
       createBy.props,
     );
     this.assertBackupScriptRunWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertHostChecksWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerAlertStateWrittenByRootOnly(createBy.data, createBy.props);
     this.assertWorkspaceAppHealthWrittenByRootOnly(
       createBy.data,
@@ -2704,6 +2766,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.props,
     );
     this.assertBackupScriptRunWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertHostChecksWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerAlertStateWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertWorkspaceAppHealthWrittenByRootOnly(
       updateBy.data,

@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Controleert CLI-inloggegevens, bereikbaarheid van de server, versiegelijkheid tussen CLI en server, authenticatie en `/api/admin/health/doctor` bij gebruik van een beheerderssleutel.
+Controleert CLI-inloggegevens, bereikbaarheid van de server, versiegelijkheid tussen CLI en server, authenticatie en, met een master API-sleutel, wat de eigen controles van de server vonden: de bevindingen die OneUptime-gezondheid in het Admin Dashboard toont, uit `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+De controle `server-health` mislukt wanneer de server een bevinding noemt die je moet oplossen, zoals PostgreSQL dat niet antwoordt, en de opdracht stopt dan met afsluitcode 1. Ze waarschuwt wanneer een bevinding alleen een blik waard is, of wanneer een van de controles van de server niet kon draaien, en ze slaagt alleen wanneer de server niets mis vond. Elke bevinding wordt onder de controle getoond, met hoe je haar oplost. Met elke andere API-sleutel wordt de controle overgeslagen.
+
+Met `--json` heeft de controle `server-health` een lijst `findings`, elke bevinding met de vaste `id` van de server (zoals `postgres` of `setup-email`), `level` (`fix` of `warn`), `title`, `sentence`, `fix` en `link` (de pagina van het Admin Dashboard of de handleiding waar je haar oplost), en een lijst `unchecked` met de controles die niet konden draaien, elk met `check`, `title` en `sentence`.
 
 ### `oneuptime logs`
 

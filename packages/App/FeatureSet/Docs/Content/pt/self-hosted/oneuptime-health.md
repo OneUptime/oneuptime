@@ -12,6 +12,7 @@ O OneUptime verifica a si mesmo a cada 5 minutos: os bancos de dados, os trabalh
 - [Sondas](#sondas): Agrupamento, pings, o navegador sintético e as réplicas.
 - [Endereço e certificados](#endereço-e-certificados): Endereços dos visitantes, atualizações ao vivo, TLS, a sua própria autoridade certificadora e os certificados dos domínios personalizados.
 - [Configurações, licença e mensagens](#configurações-licença-e-mensagens): Variáveis de ambiente, migrações de inicialização, a autenticação de dois fatores dos administradores mestres, a licença Enterprise, os canais de mensagens e os personalizados, e o Slack e o Microsoft Teams.
+- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [Verificações que não puderam ser executadas](#verificações-que-não-puderam-ser-executadas): Quando o OneUptime não conseguiu ler o que verifica.
 - [Descobertas com um guia próprio](#descobertas-com-um-guia-próprio): Migrações e atualizações, trabalhos em segundo plano e agendados, processos e versões, as inserções recusadas e a retenção do ClickHouse, os segredos, o heartbeat, a rede, os callbacks do Twilio e as atualizações.
 :::
@@ -1247,6 +1248,59 @@ npm run logs --services=app | grep -i "email event"
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
+:::
+
+## Seen from the host and the cluster
+
+OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+
+- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
+- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+
+### Seen from the host or the cluster
+
+Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Fix what it says. The next report leaves out what is fixed, and the finding goes.
+@tab Kubernetes
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+:::
+
+### No report from the scheduled doctor
+
+OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+
+:::tabs
+@tab Docker Compose
+See whether the schedule runs, and why a run did not report:
+
+```bash
+systemctl status oneuptime-doctor.timer
+journalctl -u oneuptime-doctor.service -n 50
+npm run doctor -- --report
+```
+
+Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+@tab Kubernetes
+See the CronJob's last runs, and read one's log:
+
+```bash
+kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
+kubectl logs job/<job>
+```
+
+To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
 :::
 
 ## Verificações que não puderam ser executadas

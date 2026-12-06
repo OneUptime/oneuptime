@@ -2106,6 +2106,26 @@ requests, and someone outside is told. See
 |-------------------------------|---------------------------------------------------------|---------|
 | `selfMonitoring.heartbeatUrl` | The URL to call. Leave it empty to make no call at all. | `""`    |
 
+## Scheduled doctor
+
+Every 15 minutes a CronJob checks the cluster as the diagnostic script does -
+pods that crash, wait for a node, cannot pull their image or never get ready,
+an upgrade whose rollout or migrate Job stalled, pods of one image on
+different builds, volume claims that never bound, autoscalers at their limit -
+and tells OneUptime Health, which lists what it found under "Seen from the
+cluster" and tells master admins of a new finding to fix. Its Role reads the
+pods, events, Jobs, Deployments, ReplicaSets, PersistentVolumeClaims and
+HorizontalPodAutoscalers of the release's namespace: no Secret, no `exec`, no
+pod log. So `helm install` and `helm upgrade` make a Role and a RoleBinding:
+where whoever runs them may not, set `doctor.schedule.enabled` to `false`. See
+[The scheduled doctor](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#the-scheduled-doctor).
+
+| Parameter                      | Description                                                                                                                        | Default |
+|--------------------------------|------------------------------------------------------------------------------------------------------------------------------------|---------|
+| `doctor.schedule.enabled`      | Set to `false` to run no CronJob, and make no Role or ServiceAccount for it.                                                       | `true`  |
+| `doctor.schedule.everyMinutes` | How often it runs: `5`, `10`, `15`, `30` or `60`. OneUptime Health says so when no report has come for twice that.                 | `15`    |
+| `doctor.schedule.resources`    | Its pod's resources. Empty: requests 50m CPU and 128Mi memory, a 512Mi memory limit, and under a `scale` profile a 500m CPU limit. | `{}`    |
+
 ## Trusted proxies
 
 `X-Forwarded-For` is a list, and each proxy appends the address it accepted the

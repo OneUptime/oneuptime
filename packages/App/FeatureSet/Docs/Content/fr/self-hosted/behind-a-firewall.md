@@ -21,6 +21,7 @@ L'envoi ne demande jamais d'accès entrant : OneUptime se connecte vers l'extér
 | Quelqu'un lie son compte Telegram | Telegram | Oui, ou interrogez Telegram périodiquement et n'autorisez rien |
 | Quelqu'un clique sur un bouton d'un message Slack ou Microsoft Teams | Slack ou Microsoft | Non : aucun des deux ne publie d'adresses fixes |
 | WhatsApp signale qu'un message a été livré ou lu | Meta | Non : Meta ne publie aucune adresse fixe |
+| Le service de messagerie du serveur signale qu'un e-mail a rebondi, a été signalé comme spam ou a été livré | Amazon SNS, SendGrid, Mailgun, Postmark ou Resend | Seulement là où le service de messagerie publie les adresses depuis lesquelles il envoie |
 
 Un serveur auto-hébergé communique directement avec ces fournisseurs, jamais via les serveurs de OneUptime : il n'existe donc aucune liste d'adresses OneUptime à autoriser.
 
@@ -79,9 +80,9 @@ Quand un intervenant appuie sur 1 pendant un appel pour acquitter l'alerte, Twil
 
 Les alertes et les acquittements n'ont besoin d'aucun accès entrant. Meta envoie les accusés de livraison et de lecture à `/api/notification/whatsapp/webhook` ; sans eux, le journal WhatsApp de OneUptime ne peut pas indiquer si un message a été livré, lu ou a échoué une fois accepté par Meta. Meta signe chaque requête, et ne publie aucune adresse fixe.
 
-### Email
+### E-mail
 
-Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+L'envoi d'e-mails n'a besoin d'aucun accès entrant. Pour lire les rebonds et les plaintes pour spam, le service de messagerie du serveur les envoie à `POST /api/notification/email/events/<mail service>`, par exemple `/api/notification/email/events/sendgrid` ; sans eux, un e-mail qui a rebondi après que le service de messagerie l'a pris reste **Succès** dans le Journal des e-mails. Chaque service de messagerie signe ses événements, et OneUptime refuse tout événement qui n'est pas signé avec ce que vous avez enregistré : voir [Lire les rebonds et les plaintes pour spam](/docs/emails/email-providers#lire-les-rebonds-et-les-plaintes-pour-spam).
 
 ### Slack et Microsoft Teams
 

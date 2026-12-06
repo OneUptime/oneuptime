@@ -667,7 +667,7 @@ export const AirGappedFaqs: Array<AirGappedFaq> = [
   {
     question: "Can we run it with Docker Compose?",
     answer:
-      "The Helm chart is the way to run OneUptime air-gapped: it reads every image from your own registry. Docker Compose names its images as Docker Hub does and pulls them when it updates, so it suits a single host that can reach Docker Hub, or one you load the images onto yourself.",
+      "Yes, on a single host. Set IMAGE_REGISTRY in config.env and Docker Compose pulls every image, the databases' too, from your own registry, under the names Docker Hub gives them. Or carry each release across in one folder: `air-gap.sh save --compose` saves its images and files, `air-gap.sh load` installs it, and `npm run update` updates to the next release from its folder. The Helm chart runs OneUptime across a cluster, from the same registry.",
   },
   {
     question: "How do we check what we bring across the gap?",

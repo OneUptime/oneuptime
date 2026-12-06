@@ -346,7 +346,7 @@ Als de openbare notities van uw project goedgekeurd moeten worden en u Slack aan
 
 - **Verbinding verbreken** ontkoppelt alleen je eigen Slack-account, en verwijdert daarmee ook je Slack-meldingsmethode.
 - **OneUptime verwijderen uit Slack**, op **Projectinstellingen** > **Werkruimte** > **Slack**, ontkoppelt het project. OneUptime stopt met plaatsen in Slack, en de **Werkruimte**-menu's tonen het niet meer. De meldingsregels en samenvattingen blijven bewaard voor als je opnieuw koppelt.
-- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **Werkt niet** at once, and the Projecteigenaar and Projectbeheerder are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
+- Wanneer een Slack-beheerder OneUptime uit de werkruimte verwijdert of de toegang ervan intrekt, wordt er in OneUptime niets losgekoppeld. De Slack-kaart van het project zegt meteen **Werkt niet**, en de Projecteigenaren en Projectbeheerders krijgen een e-mail. Druk op **Opnieuw verbinden** op de kaart om de app opnieuw te installeren: de meldingsregels en samenvattingen blijven behouden.
 
 > [!WARNING]
 > Verwijderen ontkoppelt ook het Slack-account van elk lid van het project, en verwijdert de Slack-meldingsmethoden en de bereikbaarheidsregels die ze gebruikten. Wie in Slack werd opgeroepen, wordt via zijn andere meldingsmethoden opgeroepen tot hij Slack opnieuw toevoegt.
@@ -369,10 +369,10 @@ Wat OneUptime ervan bewaart — de naam van de werkruimte, de kanalen, de Slack-
 Controleer de voorwaarden van de regel met **Regel testen**: komt de test aan, dan klopten de voorwaarden van de regel niet voor de gebeurtenis. Komt hij niet aan, dan zegt **Test mislukt** waarom. Nodig voor een privékanaal eerst de app van OneUptime uit in Slack. Elk bericht dat OneUptime plaatst, en elk bericht dat Slack weigerde, staat in **Projectinstellingen** > **Meldingen** > **Meldingslogboeken**, op het tabblad **Werkruimte**. Bij een bericht dat Slack weigerde, zegt **Reden** waarom en wat je kunt doen.
 :::
 
-:::details The Slack card or a rule says Not working
-The project's Slack card says **Werkt niet**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The Projecteigenaar and Projectbeheerder are emailed once each time it happens, and **Inrichtingsstatus** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+:::details De Slack-kaart of een regel zegt Werkt niet
+De Slack-kaart van het project zegt **Werkt niet**, sinds wanneer en wat Slack zei, wanneer Slack elk bericht weigert dat OneUptime voor het project plaatst: de app is verwijderd (`app_uninstalled`), het token is ingetrokken (`token_revoked`), of de werkruimte is gedeactiveerd (`account_inactive`). De Projecteigenaren en Projectbeheerders krijgen elke keer dat het gebeurt één e-mail, en **Inrichtingsstatus** noemt het. Druk op **Opnieuw verbinden** op de kaart: de meldingsregels blijven behouden, en plaatsen weer berichten zodra Slack verbonden is.
 
-A rule whose channel refuses its posts says **Werkt niet** on its card and in **Meldingsregels**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
+Een regel waarvan het kanaal de berichten weigert, zegt **Werkt niet** op zijn kaart en in **Meldingsregels**, met het kanaal en wat Slack zei: `is_archived`, `channel_not_found` of `not_in_channel`, of `team_access_not_granted` voor een werkruimte van je organisatie waaruit OneUptime is verwijderd. Haal het kanaal uit het archief, nodig de OneUptime-app er opnieuw in uit, of kies een ander kanaal in de regel. Het volgende bericht dat daar wordt geplaatst, wist dit, en het bewerken van de regel ook. Als Slack het druk heeft (`ratelimited`, `service_unavailable`), wordt er niets gemarkeerd.
 :::
 
 :::details Iemand ontbreekt in het kanaal van een regel

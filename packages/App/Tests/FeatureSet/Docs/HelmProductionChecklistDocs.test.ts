@@ -751,10 +751,16 @@ describe("the numbers the checklist quotes", () => {
     expect(release).toContain(
       "sed -i 's/^  pullPolicy: Always$/  pullPolicy: IfNotPresent/' oneuptime/values.yaml",
     );
-    expect(
-      repoFile("HelmChart/Public/oneuptime/templates/NOTES.txt"),
-    ).toContain(
-      '{{- if has (trimPrefix "enterprise-" $imageTag) (list "release" "latest") }}',
+    // The stable channel's tag moves too (#12895).
+    const notes: string = repoFile(
+      "HelmChart/Public/oneuptime/templates/NOTES.txt",
+    );
+
+    expect(notes).toContain(
+      '{{- $floating := trimPrefix "enterprise-" $imageTag }}',
+    );
+    expect(notes).toContain(
+      '{{- if has $floating (list "release" "stable" "latest") }}',
     );
     expect(text).toContain(
       "The published chart sets `image.tag` to the version it was released with, so `helm upgrade` is what moves OneUptime to a new version and `helm rollback` takes it back.",

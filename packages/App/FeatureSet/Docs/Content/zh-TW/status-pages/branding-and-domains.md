@@ -220,7 +220,7 @@ statusPage:
 
 #### 使用免費憑證，或上傳您自己的憑證
 
-**更多欄位** 預設摺疊，其標題會說明該網域將使用哪種憑證：「我們為此網域核發免費的 SSL 憑證並自動續約。」只有在使用您自己的憑證時才需要展開它：開啟 **上傳自訂憑證**，然後以 PEM 格式貼上 **憑證** 與 **憑證私密金鑰**。此時兩者都是必填項目。金鑰會加密儲存，且不會再次顯示。不相符的憑證與金鑰會遭到拒絕，原因會顯示在出錯的欄位下方。
+**更多欄位** 預設摺疊，其標題會說明該網域將使用哪種憑證：「我們為此網域核發免費的 SSL 憑證並自動續約。」只有在使用您自己的憑證時才需要展開它：開啟 **上傳自訂憑證**，然後以 PEM 格式貼上 **憑證** 與 **憑證私密金鑰**。此時兩者都是必填項目。金鑰會加密儲存，且不會再次顯示。不相符的憑證與金鑰會遭到拒絕，原因會顯示在出錯的欄位下方。已過期或尚未生效的憑證，以及名稱未涵蓋該網域的憑證，也會遭到拒絕：萬用字元憑證涵蓋比它自己低一層的名稱。
 
 #### 繼續
 
@@ -273,7 +273,9 @@ OneUptime 會檢查每個未驗證網域的 CNAME 記錄，一旦記錄生效就
 
 如果您在 **更多欄位** 下上傳了自己的憑證，OneUptime 會改為提供該憑證，在儲存後 15 分鐘內生效。請在它到期之前，透過編輯網域上傳替換憑證。
 
-沒有 Let's Encrypt 帳戶金鑰 `LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中為 `letsEncrypt.accountKey`）的自行託管安裝不核發免費憑證。在這種安裝中，網域的 CNAME 記錄一經驗證即可存取，狀態欄也會如此顯示：請透過您自己的 Proxy 或負載平衡器為其提供 HTTPS，或在 **更多欄位** 下上傳憑證。
+當網域即將因只有您的專案才能修正的原因而無法再透過 HTTPS 開啟時，專案擁有者會收到一封電子郵件，其中列出該網域、原因、它停止運作的日期及其 **自訂網域** 頁面，專案的設定健康狀況也會在頂端說明。這些原因包括：免費憑證已有一天無法續約且剩餘不到三週、CNAME 記錄在憑證仍在提供服務時不再指向 OneUptime，或您上傳的憑證將在 30 天內到期（7 天內會再通知一次）。每種情況只通知一次，每天最多一封電子郵件。伺服器端的原因（例如所有網域的 80 連接埠都已關閉）則會改為通知伺服器的管理員。自行託管的伺服器在設定 `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false`（Helm chart 中為 `letsEncrypt.customDomainCertificateEmails: false`）時不會傳送此類電子郵件。
+
+自行託管的安裝在有 Let's Encrypt 帳戶金鑰時會核發免費憑證。設定 `PROVISION_SSL=true`（Helm chart 中為 `ssl.provision`）時，OneUptime 會自行建立並保存一把金鑰。在您自己的 Proxy 後方，`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`（Helm chart 中為 `letsEncrypt.enabled: true`）也有相同效果：此時自訂網域必須能透過 80 和 443 連接埠直接連到伺服器本身。`LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中為 `letsEncrypt.accountKey`）則改為設定您自己的金鑰。以上都未設定時，安裝不會核發免費憑證。在這種安裝中，網域的 CNAME 記錄一經驗證即可存取，狀態欄也會如此顯示：請透過您自己的 Proxy 或負載平衡器為其提供 HTTPS，或在 **更多欄位** 下上傳憑證。
 
 ### 重新核發憑證
 
@@ -290,7 +292,7 @@ OneUptime 會檢查每個未驗證網域的 CNAME 記錄，一旦記錄生效就
 
 ### 解讀網域的狀態欄
 
-**狀態** 欄會以八種狀態之一，說明每個網域在通往 HTTPS 的路上走到了哪一步。訂購失敗時，原因位於下一行。
+**狀態** 欄會以十種狀態之一，說明每個網域在通往 HTTPS 的路上走到了哪一步。訂購失敗時，原因位於下一行。
 
 | 狀態欄顯示的內容 | 意義 |
 | --------------------------- | ------------- |
@@ -301,8 +303,8 @@ OneUptime 會檢查每個未驗證網域的 CNAME 記錄，一旦記錄生效就
 | 憑證已核發，將自動續約。 | 完成。網域透過 HTTPS 提供其憑證，由 OneUptime 負責續約。 |
 | 憑證已核發，但續約失敗。我們會繼續嘗試。 | 網域仍在提供有效的憑證，但上一次續約失敗了，原因見下一行。OneUptime 會在憑證到期前很早再次嘗試。 |
 | 正在使用您上傳的憑證。 | 記錄已驗證，網域使用您上傳的憑證提供服務。 |
-| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
-| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
+| 上傳的憑證即將到期。請上傳續約後的憑證。 | 您上傳的憑證將在 30 天內到期，到期日顯示在下面一行。請在那之前編輯網域，並貼上續約後的憑證。專案的設定健康狀況也會顯示這一點。 |
+| 上傳的憑證已到期。請上傳續約後的憑證。 | 您上傳的憑證已在下面一行所示的日期到期，因此瀏覽器會拒絕該網域。請編輯網域，並貼上續約後的憑證。 |
 | 已驗證。正在使用您自己的 Proxy 提供的 HTTPS。 | 在沒有 Let's Encrypt 帳戶金鑰的自行託管安裝上，記錄已驗證，網域可以存取。除非您上傳憑證，否則其 HTTPS 由您自己的 Proxy 負責。 |
 
 :::details 新增記錄很久之後，網域仍停留在「等待 DNS」
@@ -310,7 +312,7 @@ OneUptime 會檢查每個未驗證網域的 CNAME 記錄，一旦記錄生效就
 :::
 
 :::details 狀態欄顯示無法核發免費憑證
-在您的網域上尋找沒有包含 `letsencrypt.org` 的 CAA 記錄；在自行託管的安裝中，檢查您的伺服器是否在 80 連接埠上回應。修正原因後，在 **DNS 設定** 中點選 **立即檢查** 重新訂購。
+狀態欄會列出 Let's Encrypt 自己給出的原因以及處理方式：通常是您網域上沒有包含 `letsencrypt.org` 的 CAA 記錄，或者在自行託管的安裝中，伺服器沒有在 80 連接埠上回應。修正原因後，在 **DNS 設定** 中點選 **立即檢查** 重新訂購。
 :::
 
 ### 誰可以檢查與重新核發

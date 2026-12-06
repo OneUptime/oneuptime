@@ -78,6 +78,13 @@ tests:
         equal:
           path: metadata.labels.appname
           value: oneuptime
+      - template: templates/doctor-cron-job.yaml
+        documentSelector:
+          path: kind
+          value: CronJob
+        equal:
+          path: spec.jobTemplate.spec.template.metadata.labels.appname
+          value: oneuptime
 
   - it: names ClickHouse's pods as the other components' are named, and keeps its selector
     templates:

@@ -220,7 +220,7 @@ Typ in **Domein** (plaatshouder `status.example.com`) het volledige adres dat me
 
 #### Het gratis certificaat houden, of uw eigen uploaden
 
-**Meer velden** is ingeklapt, en de kop zegt welk certificaat het domein gaat gebruiken: "We geven een gratis SSL-certificaat uit voor dit domein en verlengen het automatisch." Open het alleen om een eigen certificaat te gebruiken: zet **Aangepast certificaat uploaden** aan en plak dan het **Certificaat** en de **Privésleutel van certificaat** in PEM-formaat. Beide zijn dan verplicht. De sleutel wordt versleuteld opgeslagen en nooit meer getoond. Een certificaat en een sleutel die niet bij elkaar horen, worden geweigerd, met de reden onder het veld dat niet klopt.
+**Meer velden** is ingeklapt, en de kop zegt welk certificaat het domein gaat gebruiken: "We geven een gratis SSL-certificaat uit voor dit domein en verlengen het automatisch." Open het alleen om een eigen certificaat te gebruiken: zet **Aangepast certificaat uploaden** aan en plak dan het **Certificaat** en de **Privésleutel van certificaat** in PEM-formaat. Beide zijn dan verplicht. De sleutel wordt versleuteld opgeslagen en nooit meer getoond. Een certificaat en een sleutel die niet bij elkaar horen, worden geweigerd, met de reden onder het veld dat niet klopt. Dat geldt ook voor een certificaat dat is verlopen of nog niet geldig is, en voor een certificaat waarvan de namen het domein niet dekken: een wildcardcertificaat dekt de namen één niveau onder zijn eigen naam.
 
 #### Doorgaan
 
@@ -273,7 +273,9 @@ Mislukt een bestelling, dan zegt de kolom Status van het domein dat, met de rede
 
 Hebt u onder **Meer velden** uw eigen certificaat geüpload, dan serveert OneUptime dat, binnen 15 minuten na het opslaan. Upload de vervanger ervan voordat het verloopt, door het domein te bewerken.
 
-Een zelfgehoste installatie zonder Let's Encrypt-accountsleutel, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in de Helm-chart), geeft geen gratis certificaten uit. Daar is een domein bereikbaar zodra het CNAME-record is geverifieerd, en de kolom Status zegt dat: lever het HTTPS via uw eigen proxy of load balancer, of upload een certificaat onder **Meer velden**.
+Staat een domein op het punt niet meer via HTTPS te openen door een oorzaak die alleen uw project kan verhelpen, dan krijgen de Projecteigenaren een e-mail met het domein, de reden, de datum waarop het niet meer werkt en de pagina **Aangepaste domeinen** ervan, en de Inrichtingsstatus van het project zegt het bovenaan. Dat is een gratis certificaat dat al een dag niet kon worden verlengd terwijl het nog minder dan drie weken geldig is, een CNAME-record dat niet meer naar OneUptime wijst terwijl het certificaat nog wordt geserveerd, of een certificaat dat u hebt geüpload en dat binnen 30 dagen verloopt, en nog eens binnen 7. Elk wordt één keer gemeld, in hoogstens één e-mail per dag. Een oorzaak aan de kant van de server, zoals poort 80 die voor elk domein dicht is, wordt in plaats daarvan aan de beheerders van de server gemeld. Een zelfgehoste server verstuurt zo'n e-mail niet met `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` in de Helm-chart).
+
+Een zelfgehoste installatie geeft gratis certificaten uit wanneer ze een Let's Encrypt-accountsleutel heeft. Met `PROVISION_SSL=true` (`ssl.provision` in de Helm-chart) maakt OneUptime er een en bewaart die. Achter een eigen proxy doet `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` in de Helm-chart) hetzelfde: aangepaste domeinen moeten de server dan zelf bereiken op de poorten 80 en 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in de Helm-chart) stelt in plaats daarvan een eigen sleutel in. Zonder een van deze geeft ze geen gratis certificaten uit. Daar is een domein bereikbaar zodra het CNAME-record is geverifieerd, en de kolom Status zegt dat: lever het HTTPS via uw eigen proxy of load balancer, of upload een certificaat onder **Meer velden**.
 
 ### Een certificaat opnieuw uitgeven
 
@@ -290,7 +292,7 @@ Dezelfde knop, met dezelfde limiet van 24 uur, staat bij de aangepaste domeinen 
 
 ### De kolom Status van het domein lezen
 
-De kolom **Status** zegt hoe ver elk domein op weg is naar HTTPS, in een van acht toestanden. Wanneer een bestelling mislukte, staat de reden op de regel eronder.
+De kolom **Status** zegt hoe ver elk domein op weg is naar HTTPS, in een van tien toestanden. Wanneer een bestelling mislukte, staat de reden op de regel eronder.
 
 | Wat de kolom Status zegt | Wat het betekent |
 | --------------------------- | ------------- |
@@ -301,8 +303,8 @@ De kolom **Status** zegt hoe ver elk domein op weg is naar HTTPS, in een van ach
 | Certificaat uitgegeven, wordt automatisch verlengd. | Klaar. Het domein serveert zijn certificaat via HTTPS, en OneUptime verlengt het. |
 | Certificaat uitgegeven, maar verlengen is mislukt. We blijven het proberen. | Het domein serveert nog een geldig certificaat, maar de laatste verlenging is mislukt, om de reden op de regel eronder. OneUptime probeert het ruim voordat het certificaat verloopt opnieuw. |
 | Gebruikt uw geüploade certificaat. | Het record is geverifieerd, en het domein wordt geserveerd met het certificaat dat u hebt geüpload. |
-| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
-| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
+| Het geüploade certificaat verloopt binnenkort. Upload een vernieuwd certificaat. | Het certificaat dat u hebt geüpload, verloopt binnen 30 dagen, op de datum op de regel eronder. Bewerk het domein en plak het vernieuwde certificaat ervan voor die tijd. De Inrichtingsstatus van het project zegt het ook. |
+| Het geüploade certificaat is verlopen. Upload een vernieuwd certificaat. | Het certificaat dat u hebt geüpload, is verlopen op de datum op de regel eronder, dus browsers weigeren het domein. Bewerk het domein en plak het vernieuwde certificaat ervan. |
 | Geverifieerd. Gebruikt de HTTPS van uw eigen proxy. | Op een zelfgehoste installatie zonder Let's Encrypt-accountsleutel is het record geverifieerd en is het domein bereikbaar. Het HTTPS ervan is aan uw eigen proxy, tenzij u een certificaat uploadt. |
 
 :::details Een domein blijft lang na het toevoegen van het record op "Wachten op DNS" staan
@@ -310,7 +312,7 @@ Open **DNS-instelling** en klik op **Nu controleren**: onder het record staat wa
 :::
 
 :::details De kolom Status zegt dat er geen gratis certificaat kon worden uitgegeven
-Zoek op uw domein naar een CAA-record dat `letsencrypt.org` buitensluit, en controleer bij een zelfgehoste installatie of uw server op poort 80 antwoordt. Verhelp de oorzaak en klik dan op **Nu controleren** in **DNS-instelling** om opnieuw te bestellen.
+De kolom Status geeft de eigen reden van Let's Encrypt en wat u eraan kunt doen: vaak een CAA-record op uw domein dat `letsencrypt.org` buitensluit, of, bij een zelfgehoste installatie, een server die niet op poort 80 antwoordt. Verhelp de oorzaak en klik dan op **Nu controleren** in **DNS-instelling** om opnieuw te bestellen.
 :::
 
 ### Wie mag controleren en opnieuw uitgeven

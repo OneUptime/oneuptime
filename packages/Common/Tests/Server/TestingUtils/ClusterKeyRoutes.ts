@@ -214,15 +214,19 @@ export const CLUSTER_KEY_ROUTE_CALLERS: Array<ClusterKeyRouteCaller> = [
  * container or pod's environment, the file ONEUPTIME_SECRET_FILE names, the
  * quickstart's server-secrets volume - and ask the app at an address of
  * that server alone, never at HOST, so the key never leaves it. They call
- * three routes: the doctor's POST (`npm run doctor` at the ingress and
+ * five routes: the doctor's POST (`npm run doctor` at the ingress and
  * inside the app's container, diagnose.sh inside the app pod, `helm test`
  * at the release's own Service, the quickstart's doctor at the app's name
- * on its network), the one `npm run backup` tells the server it ran with
- * (#7026), and the one the ingress's certificate fetch asks for the TLS
+ * on its network), the support bundle's POST, for the archive `npm run
+ * doctor -- --bundle` and `diagnose.sh --bundle` write (#12797, asked where
+ * the doctor's is), the one `npm run backup` tells the server it ran with
+ * (#7026), the one the ingress's certificate fetch asks for the TLS
  * certificates nginx serves (#12140), at the app's address where the
- * ingress proxies to it. ClusterKeyGuard holds each to how it is listed
- * here, and fails on any other file outside the product's own code that
- * names the key's header.
+ * ingress proxies to it, and the one the scheduled doctor reports what it
+ * saw to (#12820). ClusterKeyGuard holds each to how it is listed here, and
+ * fails on any other file outside the product's own code that names the
+ * key's header. A tool with two scripts that present the key is listed
+ * once for each.
  */
 export interface ClusterKeyRouteToolCaller {
   route: {
@@ -310,11 +314,25 @@ export const BACKUP_RUN_ROUTE: ClusterKeyRouteToolCaller["route"] = {
   path: '"/backup-run"',
 };
 
+// The support bundle the doctor and diagnose.sh put in their archive (#12797).
+export const SUPPORT_BUNDLE_ROUTE: ClusterKeyRouteToolCaller["route"] = {
+  file: "packages/App/API/AdminHealth.ts",
+  method: "POST",
+  path: '"/support-bundle"',
+};
+
 // The TLS certificates nginx serves, which the ingress asks the app for (#12140).
 export const INGRESS_CERTIFICATES_ROUTE: ClusterKeyRouteToolCaller["route"] = {
   file: "packages/App/API/IngressCertificates.ts",
   method: "POST",
   path: '"/certificates"',
+};
+
+// What the scheduled doctor saw on the host or in the cluster (#12820), beside the doctor's POST.
+export const HOST_CHECKS_ROUTE: ClusterKeyRouteToolCaller["route"] = {
+  file: "packages/App/API/AdminHealth.ts",
+  method: "POST",
+  path: '"/host-checks"',
 };
 
 export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
@@ -333,6 +351,21 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       check: "isShippedSecretValue",
       checkDeclaration:
         'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1; };',
+    },
+    // `diagnose.sh --bundle`: inside the app pod too, for the bundle it puts in its archive (#12797).
+    {
+      route: SUPPORT_BUNDLE_ROUTE,
+      tool: "HelmChart/Public/diagnose.sh",
+      script: "SUPPORT_BUNDLE_SCRIPT",
+      calls: '"http://127.0.0.1:" + port + "/api/admin/health/support-bundle"',
+      address: ['const port = process.env.PORT || "3002";'],
+      path: "/api/admin/health/support-bundle",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(key)",
+      client: "fetch",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const text = String(value || "").trim(); return text === "" || text === "secret" || text.indexOf("please-change-this") !== -1; };',
     },
     /*
      * `helm test` (#12858): its pod, with the key the chart gives every pod,
@@ -388,6 +421,30 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
         ],
       },
     },
+    // `npm run doctor -- --bundle`: the same ingress, for the bundle it puts in its archive (#12797).
+    {
+      route: SUPPORT_BUNDLE_ROUTE,
+      tool: "Scripts/Install/SupportBundle.js",
+      script: null,
+      calls: "`${ingressUrl}${SUPPORT_BUNDLE_PATH}`",
+      address: [
+        'const SUPPORT_BUNDLE_PATH = "/api/admin/health/support-bundle";',
+        'const { ingressRequestOf } = require("./FollowIngressPort");',
+        'const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));',
+        'const ingressUrl = ingress ? ingress.url : "http://localhost";',
+      ],
+      path: "/api/admin/health/support-bundle",
+      key: 'String(settings.get("ONEUPTIME_SECRET") || "").trim()',
+      presents: "encodeURIComponent(secret)",
+      client: "node-http",
+      check: "isPlaceholderValue",
+      host: {
+        value: "ingressHost",
+        declarations: [
+          'const ingressHost = ingress ? ingress.host : "localhost";',
+        ],
+      },
+    },
     /*
      * `npm run doctor` when OneUptime is not ready at the ingress (#12808):
      * DoctorInContainers.js runs it inside the app's container, with the
@@ -400,6 +457,25 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: '"http://127.0.0.1:" + port + "/api/admin/health/doctor"',
       address: ['const port = process.env.PORT || "3002";'],
       path: "/api/admin/health/doctor",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
+    },
+    /*
+     * `npm run doctor -- --bundle` when OneUptime does not answer at the
+     * ingress (#12797): SupportBundle.js asks for the bundle inside the
+     * app's container, as the doctor asks for its checks there.
+     */
+    {
+      route: SUPPORT_BUNDLE_ROUTE,
+      tool: "Scripts/Install/SupportBundleInAppContainer.js",
+      script: null,
+      calls: '"http://127.0.0.1:" + port + "/api/admin/health/support-bundle"',
+      address: ['const port = process.env.PORT || "3002";'],
+      path: "/api/admin/health/support-bundle",
       key: 'process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
@@ -461,6 +537,61 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
           'const ingressHost = ingress ? ingress.host : "localhost";',
         ],
       },
+    },
+    /*
+     * `npm run doctor -- --report` (#12820), which npm start schedules: it
+     * tells the ingress on this host what the doctor saw, with the key in
+     * its config.env, at 127.0.0.1:7848 while the ingress takes the PROXY
+     * protocol (#12980), as the doctor does.
+     */
+    {
+      route: HOST_CHECKS_ROUTE,
+      tool: "Scripts/Install/HostChecksReport.js",
+      script: null,
+      calls: "`${ingressUrl}${HOST_CHECKS_PATH}`",
+      address: [
+        'const HOST_CHECKS_PATH = "/api/admin/health/host-checks";',
+        'const { PROXY_PROTOCOL_SETTING, ingressRequestOf, readsProxyProtocol, } = require("./FollowIngressPort");',
+        "const proxyProtocol = readsProxyProtocol( settings.get(PROXY_PROTOCOL_SETTING), );",
+        'const ingress = ingressRequestOf( settings.get("ONEUPTIME_HTTP_PORT"), proxyProtocol, );',
+        'const ingressUrl = ingress ? ingress.url : "http://localhost";',
+      ],
+      path: "/api/admin/health/host-checks",
+      key: 'String(settings.get("ONEUPTIME_SECRET") || "").trim()',
+      presents: "encodeURIComponent(secret)",
+      client: "node-http",
+      body: "body",
+      check: "isPlaceholderValue",
+      host: {
+        value: "ingressHost",
+        declarations: [
+          'const ingressHost = ingress ? ingress.host : "localhost";',
+        ],
+      },
+    },
+    /*
+     * The chart's doctor CronJob (#12820): its pod, with the key the chart
+     * gives every pod, tells the release's app Service
+     * (ONEUPTIME_DOCTOR_APP_URL) what diagnose.sh --scheduled saw in the
+     * cluster.
+     */
+    {
+      route: HOST_CHECKS_ROUTE,
+      tool: "HelmChart/Public/oneuptime/files/scheduled-doctor.js",
+      script: null,
+      calls: "hostChecksUrl",
+      address: [
+        'const HOST_CHECKS_PATH = "/api/admin/health/host-checks";',
+        "const hostChecksUrl = `${settings.appUrl}${HOST_CHECKS_PATH}`;",
+      ],
+      path: "/api/admin/health/host-checks",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      body: "body",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
     },
     /*
      * The ingress's certificate fetch (#12140): in the ingress's container,

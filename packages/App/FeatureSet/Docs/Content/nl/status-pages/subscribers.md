@@ -118,7 +118,7 @@ Op een zelf gehoste installatie wijzigen deze omgevingsvariabelen van de OneUpti
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Uitnodigingen vanuit één project naar één adres per venster, voor zijn privéstatuspagina's en teams samen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Uitnodigingen naar één adres per venster, vanuit alle projecten samen. |
 
-Noch `config.env` noch de waarden van de Helm-chart geven ze door: voeg ze zelf toe aan de omgeving van de container `app`, met `app.extraEnv`, of de chartbrede `extraEnv`, in de Helm-chart, of in een `docker-compose.override.yml` voor Docker Compose. `TRUSTED_PROXY_HOPS` bepaalt welk adres de limieten per netwerk tellen.
+Stel ze bij Docker Compose in `config.env` in en voer `npm start` opnieuw uit. De waarden van de Helm-chart geven ze niet door: voeg ze zelf toe aan de omgeving van de container `app`, met `app.extraEnv`, of de chartbrede `extraEnv`. `TRUSTED_PROXY_HOPS` bepaalt welk adres de limieten per netwerk tellen.
 
 ## Abonnees zelf resources en gebeurtenistypen laten kiezen
 
@@ -467,7 +467,7 @@ Nog vier secties, onder **Meer instellingen** onderaan **Abonneeinstellingen**, 
 - **Aangepaste SMTP** — **Aangepaste SMTP-configuratie** verstuurt e-mail aan abonnees via uw eigen mailserver in plaats van de standaardserver.
 - **Twilio-configuratie** — **Twilio-configuratie** is het Twilio-account dat voor sms-abonnees wordt gebruikt.
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Status** column of its table, under **Meer instellingen** in **Projectinstellingen > Meldingen > Meldingskanalen**, then says **Mislukt** and since when, with what the mail server or Twilio said under **Details**; **Inrichtingsstatus** lists it under **Oproepen komen niet aan**; and the Projecteigenaar get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+Wanneer de aangepaste SMTP-configuratie of Twilio-configuratie van een pagina niet meer verstuurt, bijvoorbeeld omdat het wachtwoord of het Auth Token is gewijzigd, komen de berichten aan haar abonnees niet aan. De kolom **Status** van de tabel ervan, onder **Meer instellingen** in **Projectinstellingen > Meldingen > Meldingskanalen**, zegt dan **Mislukt** en sinds wanneer, met wat de mailserver of Twilio zei onder **Details**; **Inrichtingsstatus** noemt het onder **Oproepen komen niet aan**; en de Projecteigenaren krijgen één e-mail telkens wanneer het begint te mislukken. Een weigering van één adres of nummer laat de configuratie zoals ze is. Het volgende bericht dat erdoor wordt verstuurd, of het opslaan van de instellingen, wist dit.
 
 Aangepaste SMTP is de moeite waard om vroeg in te stellen als u e-mailabonnees hebt: mail die van uw eigen domein komt, wordt veel minder snel weggefilterd en veel eerder vertrouwd door de klant die hem om 2 uur 's nachts leest.
 

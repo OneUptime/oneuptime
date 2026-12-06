@@ -107,7 +107,7 @@ Om te testen zonder een incident te openen, klik je op **Workflow uitvoeren** en
 - **Let op de grens van 15 regels.** Elke regel van **Berichttekst** is een eigen IRC-bericht, een lange regel wordt passend opgesplitst en lege regels vallen weg. Een bericht gaat als hoogstens 15 IRC-regels de deur uit: een langer bericht wordt ingekort, en de laatste regel zegt dat. De eerste vier regels gaan meteen weg en de rest één per seconde, het tempo van IRC-clients, dus 15 regels duren ongeveer 11 seconden.
 - **Bundel pieken in één bericht.** Elke run is een eigen verbinding, en IRC-netwerken beperken hoe vaak één adres verbinding mag maken. Een piek van runs kan worden geweigerd met een reden als `Reconnecting too fast`, en neemt **Fout** zoals elke andere weigering. Voor een workflow die vele keren per minuut kan afgaan, bundel je wat hij te zeggen heeft in één bericht, of stuur je het via een eigen server.
 - **Opmaken met de codes van IRC.** IRC heeft geen Markdown, dus de tekst gaat de deur uit zoals hij is getypt. De opmaakcodes van IRC, zoals vet en kleuren, werken.
-- **Een server zonder TLS.** Zet **TLS uitschakelen** alleen aan voor een server die geen TLS aanbiedt: de stap maakt dan verbinding op poort `6667`, en elk wachtwoord wordt onversleuteld verstuurd. Om het certificaat van een server van je eigen certificaatautoriteit te vertrouwen, stelt een zelf gehoste installatie in plaats daarvan `NODE_EXTRA_CA_CERTS` in.
+- **Een server zonder TLS.** Zet **TLS uitschakelen** alleen aan voor een server die geen TLS aanbiedt: de stap maakt dan verbinding op poort `6667`, en elk wachtwoord wordt onversleuteld verstuurd. Om het certificaat van een server van je eigen certificeringsinstantie te vertrouwen, stelt een zelf gehoste installatie in plaats daarvan `TRUSTED_CA_CERTIFICATES_FILE` in op Docker Compose, of `ssl.trustedCaBundle` op Kubernetes. Elk van beide stelt `NODE_EXTRA_CA_CERTS` in voor OneUptime.
 - **Een andere nickname.** Berichten komen van `OneUptime`, tenzij je **Bijnaam** instelt. Is de nickname bezet, dan voegt de stap een underscore of een getal toe.
 
 ## Problemen oplossen
@@ -131,7 +131,7 @@ De server heeft het bericht geweigerd, om de reden die de melding geeft. Met **S
 :::
 
 :::details "The TLS certificate of the IRC server … is not trusted"
-Het certificaat van de server is er geen dat OneUptime vertrouwt. Een zelf gehoste installatie kan haar eigen certificaatautoriteit vertrouwen met `NODE_EXTRA_CA_CERTS`. Zet **TLS uitschakelen** alleen aan voor een server die geen TLS aanbiedt.
+Het certificaat van de server is er geen dat OneUptime vertrouwt. Een zelf gehoste installatie kan haar eigen certificeringsinstantie vertrouwen met `TRUSTED_CA_CERTIFICATES_FILE` op Docker Compose, of `ssl.trustedCaBundle` op Kubernetes. Elk van beide stelt `NODE_EXTRA_CA_CERTS` in voor OneUptime. Zet **TLS uitschakelen** alleen aan voor een server die geen TLS aanbiedt.
 :::
 
 ## Volgende stappen

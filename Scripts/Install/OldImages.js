@@ -13,6 +13,7 @@ const {
   renderedComposeConfig,
 } = require("./Preflight");
 const { ok, warn, stop, listed, gigabytes } = require("./StartOutput");
+const { ownImageFilterArgs } = require("./ImageRegistry");
 
 /*
  * WHY
@@ -554,15 +555,13 @@ const removeOldImages = (options) => {
   }
 
   const recorded = readOldImages(context.cwd, context.fileSystem);
-  const listedOwn = context.run("docker", [
-    "image",
-    "ls",
-    "--no-trunc",
-    "--filter",
-    `reference=${ONEUPTIME_REPOSITORY_PREFIX}*`,
-    "--format",
-    "{{.ID}}",
-  ]);
+  const listedOwn = context.run(
+    "docker",
+    ["image", "ls", "--no-trunc"].concat(ownImageFilterArgs(context.settings), [
+      "--format",
+      "{{.ID}}",
+    ]),
+  );
   const candidates = unique(
     recorded.concat(
       succeeded(listedOwn)

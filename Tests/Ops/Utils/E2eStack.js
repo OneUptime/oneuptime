@@ -19,6 +19,9 @@ const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
 const { callsFor, flagValue, stepCommand } = require("./ReleaseWorkflow");
+const {
+  withoutRegistryPrefix,
+} = require("../../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 const BUILD_SCRIPT = "Scripts/GHA/build_docker_images.sh";
@@ -65,8 +68,9 @@ function startedStack(job) {
 
 /**
  * The OneUptime images a stack runs, as written in the compose files
- * ("oneuptime/app:${APP_TAG}"), each file's services over the last's, none
- * behind a profile, each image once.
+ * ("oneuptime/app:${APP_TAG}", without the IMAGE_REGISTRY the jobs leave
+ * empty), each file's services over the last's, none behind a profile, each
+ * image once.
  * @param {Array<string>} composeFiles
  * @returns {Array<string>}
  */
@@ -86,7 +90,7 @@ function stackImages(composeFiles) {
           return !service.profiles || service.profiles.length === 0;
         })
         .map((service) => {
-          return service.image;
+          return withoutRegistryPrefix(service.image);
         })
         .filter((image) => {
           return /^(?:ghcr\.io\/)?oneuptime\/[a-z0-9-]+:\$\{APP_TAG\}$/.test(

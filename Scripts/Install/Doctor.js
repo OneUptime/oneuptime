@@ -41,6 +41,7 @@ const {
   volumeDiskFindings,
   volumeDisksOf,
 } = require("./DoctorInContainers");
+const { keepWhatIsSaid, writeSupportBundle } = require("./SupportBundle");
 const {
   DEFAULT_REFERENCE_SINCE,
   DEFAULT_SINCE,
@@ -77,6 +78,7 @@ const {
   resourceFindings,
   splitHost,
 } = require("./Preflight");
+const { imageRegistryFindings } = require("./ImageRegistry");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { probeReceiverPortHint } = require("./ProbeReceiverPorts");
@@ -122,6 +124,14 @@ const {
 } = require("./UncheckedChecks");
 const { scheduleBackups } = require("./BackupSchedule");
 const { checkOffsite } = require("./BackupOffsiteCheck");
+const { scheduleDoctor } = require("./DoctorSchedule");
+const {
+  awaitsHostReports,
+  everyMinutesOf,
+  hostChecksBodyOf,
+  sendHostChecks,
+  stoppedBodyOf,
+} = require("./HostChecksReport");
 const { finding } = require("./DoctorFinding");
 const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
 
@@ -220,6 +230,14 @@ const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
  *                                it whole or not at all), then offers each
  *                                fix it can make, made on a yes: --yes says
  *                                yes to all (DoctorFixes.js, #12826)
+ *   npm run doctor -- --bundle   and writes what it said, the containers,
+ *                                their logs, config.env without its secrets,
+ *                                the versions and OneUptime's own support
+ *                                bundle into oneuptime-support-<host>-<UTC
+ *                                time>.tar.gz, here, to attach to a support
+ *                                request; it sends nothing anywhere, and
+ *                                does not run with --json or --quiet
+ *                                (SupportBundle.js, #12797)
  *   npm run --silent doctor -- --json
  *                                the run as one JSON document, each finding
  *                                with its stable id, for scripts and
@@ -228,6 +246,12 @@ const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
  *                                nothing when all is well, else what needs
  *                                attention: for cron (--silent keeps npm's
  *                                own lines out of both)
+ *   npm run doctor -- --report   and tells OneUptime Health what it found,
+ *                                which lists it under "Seen from the host"
+ *                                (HostChecksReport.js, #12820): npm start
+ *                                schedules it as DOCTOR_SCHEDULE says, with
+ *                                --every 15m, how often it runs
+ *                                (DoctorSchedule.js)
  *
  * `npm start` ends with `--after-start`: the configuration checks and the
  * server's answer (its preflight checked Docker and the disk, and the
@@ -716,15 +740,16 @@ const sslConfigFindings = (settings) => {
 /*
  * Pure: config.env's settings in, what to say about them out. Preflight's
  * checks of HOST, HTTP_PROTOCOL and PROVISION_SSL, of the ingress's ports
- * and of the PROXY protocol (ProxyProtocolCheck.js), every generated secret
- * that still holds config.example.env's placeholder, Let's Encrypt
- * account/contact configuration, and HTTP/2 turned off for HOST.
+ * and of the PROXY protocol (ProxyProtocolCheck.js), IMAGE_REGISTRY's, every
+ * generated secret that still holds config.example.env's placeholder, Let's
+ * Encrypt account/contact configuration, and HTTP/2 turned off for HOST.
  */
 const configFindings = (settings, interfaces) => {
   const findings = fromPreflight(
     pickedPortFindings(settings).concat(
       hostFindings(settings, interfaces),
       proxyProtocolFindings(settings),
+      imageRegistryFindings(settings),
     ),
   ).concat(sslConfigFindings(settings));
 
@@ -2642,10 +2667,12 @@ const askTheServer = (given, settings, ready) => {
  * request(url, { method, headers }), certificate(hostname, port),
  * askOtlpGrpc(target, { proxyProtocol }) (OtlpGrpcCheck.js's), interfaces,
  * now, backupSchedule (BackupSchedule.js's scheduleBackups' signature),
- * offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and for --fix:
- * ask(question) (resolves the answer, or null when no one can answer),
- * fileSystem (config.env's writes), host (this machine, as Preflight.js's
- * dockerBootFindings takes it).
+ * offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), doctorSchedule
+ * (DoctorSchedule.js's scheduleDoctor's), sendHostChecks
+ * (HostChecksReport.js's, handed `request` when one is given), and for
+ * --fix: ask(question) (resolves the answer, or null when no one can
+ * answer), fileSystem (config.env's writes), host (this machine, as
+ * Preflight.js's dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2661,7 +2688,9 @@ const run = async (options) => {
   const asJson = argv.indexOf("--json") !== -1;
   const quiet = !asJson && argv.indexOf("--quiet") !== -1;
   const say = given.log || console.log;
-  const log = asJson || quiet ? () => {} : say;
+  // What it says, kept for --bundle's report.txt (SupportBundle.js, #12797).
+  const said = [];
+  const log = asJson || quiet ? () => {} : keepWhatIsSaid(say, said);
   const request = given.request || defaultRequest;
   const certificate = given.certificate || defaultCertificate;
   const askOtlpGrpc = given.askOtlpGrpc || defaultAskOtlpGrpc;
@@ -2676,6 +2705,8 @@ const run = async (options) => {
   const shouldFix = argv.indexOf("--fix") !== -1;
   // Yes to every fix --fix offers, without asking: for scripts (#12826).
   const answerYes = argv.indexOf("--yes") !== -1;
+  // Everything support asks for, in one archive to attach (#12797).
+  const writeBundle = argv.indexOf("--bundle") !== -1;
   // --since and --reference read the logs too, as --logs does (#12824).
   const givenSince = optionValueOf(argv, "--since");
   const givenReference = optionValueOf(argv, "--reference");
@@ -2691,6 +2722,15 @@ const run = async (options) => {
         ? DEFAULT_REFERENCE_SINCE
         : DEFAULT_SINCE
       : sinceOf(givenSince);
+  /*
+   * --report: what this run found told to OneUptime Health (#12820,
+   * HostChecksReport.js); --every: how often the schedule that runs it does
+   * (DoctorSchedule.js), none for a run by hand.
+   */
+  const shouldReport = argv.indexOf("--report") !== -1;
+  const givenEvery = optionValueOf(argv, "--every");
+  const everyMinutes =
+    givenEvery === undefined ? null : everyMinutesOf(givenEvery);
   // HOST, and the server's answer to the doctor, for --json's report, once read.
   let reportHost = null;
   let serverAnswer = null;
@@ -2759,6 +2799,22 @@ const run = async (options) => {
     );
   }
 
+  if (givenEvery !== undefined && (!shouldReport || everyMinutes === null)) {
+    return stop(
+      2,
+      finding(
+        "doctor-option-invalid",
+        "fix",
+        !shouldReport
+          ? "--every says how often a schedule runs --report, so it goes with --report."
+          : givenEvery
+            ? `--every ${givenEvery} is not how often the doctor may run.`
+            : "--every needs how often the doctor runs.",
+        "Give 5m, 10m, 15m, 30m or 1h, such as --report --every 15m, or leave --every out for a run by hand.",
+      ),
+    );
+  }
+
   // --fix asks before each fix it makes, and says what it did: no report (#12821).
   if (shouldFix && (asJson || quiet)) {
     return stop(
@@ -2768,6 +2824,23 @@ const run = async (options) => {
         "fix",
         `--fix asks before each fix it makes, and says what it changed, so it does not run with ${asJson ? "--json" : "--quiet"}.`,
         "Run npm run doctor -- --fix on its own, then check again.",
+      ),
+    );
+  }
+
+  /*
+   * --bundle puts the report it prints in its archive, as report.txt, and
+   * --json and --quiet print no report: refused, as --fix is, rather than
+   * an archive without it (#12797).
+   */
+  if (writeBundle && (asJson || quiet)) {
+    return stop(
+      2,
+      finding(
+        "doctor-option-invalid",
+        "fix",
+        `--bundle puts the report it prints in the archive it writes, so it does not run with ${asJson ? "--json" : "--quiet"}.`,
+        "Run npm run doctor -- --bundle on its own, and attach the archive it writes.",
       ),
     );
   }
@@ -3237,6 +3310,8 @@ const run = async (options) => {
   });
   const publicUrl = hostIsAnAddress ? publicUrlOf(settings) : null;
   let addressProof = null;
+  // The app's answer to its checks, whole - its status and JSON - for --bundle's doctor.json.
+  let bundleAnswer = null;
   // Whether the Enterprise Edition's scheduled backups are on (#12897); undefined when not asked.
   let areScheduledBackupsOn;
   // What the server says of itself, with config.env's key: null when it was not asked (askTheServer).
@@ -3244,6 +3319,7 @@ const run = async (options) => {
 
   if (answer !== null) {
     add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
+    bundleAnswer = answer;
 
     if (answer && answer.status === 200 && answer.json) {
       serverAnswer = answer.json;
@@ -3264,6 +3340,8 @@ const run = async (options) => {
      */
     const inside =
       runningServices.indexOf(APP_SERVICE) !== -1 ? askTheApp(runInCwd) : null;
+
+    bundleAnswer = inside;
 
     if (inside && inside.status === 200 && inside.json) {
       serverAnswer = inside.json;
@@ -3308,12 +3386,31 @@ const run = async (options) => {
   add(backups.findings);
 
   /*
+   * The scheduled doctor (#12820, DoctorSchedule.js): npm start and --fix
+   * schedule `npm run doctor -- --report` as DOCTOR_SCHEDULE says; the
+   * doctor says what is missing. What it changed is said at once.
+   */
+  const doctorSchedule = (given.doctorSchedule || scheduleDoctor)({
+    folder: cwd,
+    settings: settings,
+    env: composeEnv,
+    apply: afterStart || shouldFix,
+  });
+
+  for (const line of doctorSchedule.lines) {
+    log(line);
+  }
+
+  add(doctorSchedule.findings);
+
+  /*
    * The copy of each backup off this server (#12899, BackupOffsiteCheck.js):
    * a test file written, read, listed and deleted at
    * BACKUP_OFFSITE_DESTINATION. Only while Docker works, and not after
-   * `npm start`, which does not wait on the destination.
+   * `npm start`, which does not wait on the destination, nor in a scheduled
+   * run (--every), which would write there every few minutes.
    */
-  if (!afterStart && dockerWorks) {
+  if (!afterStart && dockerWorks && givenEvery === undefined) {
     add(
       (given.offsiteCheck || checkOffsite)({
         folder: cwd,
@@ -3375,6 +3472,63 @@ const run = async (options) => {
         : [];
 
     add(certificateFindings(hostname, presented, now, sslLog));
+  }
+
+  /*
+   * What this run found on this server, told to OneUptime Health with
+   * --report (#12820, HostChecksReport.js): the doctor's own findings, but
+   * not those that stand in for the server's (their `covers`), which it
+   * says itself. With DOCTOR_SCHEDULE=off, npm start and --fix say so while
+   * the server still has this server's reports, so it no longer awaits them.
+   */
+  const hostChecksBody = shouldReport
+    ? hostChecksBodyOf(
+        composeReportOf({
+          folder: cwd,
+          host: reportHost,
+          now: now,
+          findings: findings.filter((entry) => {
+            return !(Array.isArray(entry.covers) && entry.covers.length > 0);
+          }),
+          answer: serverAnswer,
+          exitCode: findings.some((entry) => {
+            return entry.level === "fix";
+          })
+            ? 1
+            : 0,
+        }),
+        everyMinutes,
+      )
+    : doctorSchedule.mode === "off" &&
+        (afterStart || shouldFix) &&
+        awaitsHostReports(serverAnswer)
+      ? stoppedBodyOf()
+      : null;
+
+  if (hostChecksBody) {
+    const told = await (given.sendHostChecks || sendHostChecks)({
+      settings: settings,
+      body: hostChecksBody,
+      request: given.request,
+    });
+
+    if (!told.told) {
+      add([
+        finding("host-checks-not-reported", "warn", told.message, told.fix),
+      ]);
+    } else if (shouldReport) {
+      add([
+        finding(
+          "host-checks-reported",
+          "note",
+          "OneUptime Health was told what this run found, and lists it under Seen from the host.",
+        ),
+      ]);
+    } else {
+      log(
+        `  ${MARKS.ok} Checks: OneUptime Health no longer awaits the reports of npm run doctor -- --report: DOCTOR_SCHEDULE=off in config.env.`,
+      );
+    }
   }
 
   /*
@@ -3487,6 +3641,27 @@ const run = async (options) => {
         log: log,
       },
     );
+  }
+
+  // --bundle: what it said, and what support asks for next, in one archive (SupportBundle.js).
+  if (
+    writeBundle &&
+    !(await writeSupportBundle({
+      cwd: cwd,
+      settings: settings,
+      rawConfig: rawConfig,
+      run: runInCwd,
+      request: given.request,
+      dockerWorks: dockerWorks,
+      serviceNames: serviceNames,
+      runningServices: runningServices,
+      serverAnswer: bundleAnswer,
+      said: said,
+      now: now,
+      log: log,
+    }))
+  ) {
+    return 2;
   }
 
   return problems.some((entry) => {

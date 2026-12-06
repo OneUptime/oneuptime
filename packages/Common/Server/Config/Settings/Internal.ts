@@ -135,6 +135,36 @@ const InternalSettings: SettingGroupDefinition = {
       owner: SettingOwner.Internal,
     },
     {
+      // How npm start ran Docker Compose, for OneUptime Health > Capacity > Plan (#12915).
+      name: "ONEUPTIME_COMPOSE_FILE",
+      type: SettingType.String,
+      description:
+        "The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines OneUptime Health > Capacity > Plan prints.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ONEUPTIME_COMPOSE_PATH_SEPARATOR",
+      type: SettingType.String,
+      description:
+        "The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for OneUptime Health > Capacity > Plan.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ONEUPTIME_COMPOSE_PROFILES",
+      type: SettingType.String,
+      description:
+        "The COMPOSE_PROFILES npm start ran Docker Compose with, for OneUptime Health > Capacity > Plan.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ONEUPTIME_COMPOSE_SCALE_OVERLAY",
+      type: SettingType.Boolean,
+      description:
+        "Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for OneUptime Health > Capacity > Plan.",
+      defaultValue: "false",
+      owner: SettingOwner.Internal,
+    },
+    {
       name: "ONEUPTIME_URL",
       type: SettingType.String,
       owner: SettingOwner.Internal,

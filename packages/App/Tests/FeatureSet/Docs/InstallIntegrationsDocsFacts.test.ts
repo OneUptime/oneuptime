@@ -1539,12 +1539,21 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "valkey",
     ]);
 
+    // Each image under the registry IMAGE_REGISTRY names, when it names one (#12978).
+    const withoutRegistry: (image: unknown) => unknown = (
+      image: unknown,
+    ): unknown => {
+      return typeof image === "string"
+        ? image.split("${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}").join("")
+        : image;
+    };
+
     for (const row of rows) {
       const service: string = unwrap(row[0] as string);
-      const releaseImage: string | undefined = release[service]?.["image"] as
-        | string
-        | undefined;
-      let image: unknown = base[service]?.["image"];
+      const releaseImage: string | undefined = withoutRegistry(
+        release[service]?.["image"],
+      ) as string | undefined;
+      let image: unknown = withoutRegistry(base[service]?.["image"]);
 
       if (releaseImage) {
         expect(releaseImage.endsWith(":${APP_TAG}")).toBe(true);
@@ -2763,7 +2772,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(configExample().get("APP_TAG")).toBe("release");
     expect(mergeEnvScript.ENTERPRISE_TAG_PREFIX).toBe("enterprise-");
     expect(composeServices("compose")["app"]?.["image"]).toBe(
-      "oneuptime/app:${APP_TAG}",
+      "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
     );
     expect(page).toContain(
       "`APP_TAG=release` in `config.env` always pulls the latest release of the Community Edition.",

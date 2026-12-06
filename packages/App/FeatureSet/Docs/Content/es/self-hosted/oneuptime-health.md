@@ -12,6 +12,7 @@ OneUptime se comprueba a sí mismo cada 5 minutos: sus bases de datos, sus traba
 - [Sondas](#sondas): El agrupamiento, los pings, el navegador sintético y las réplicas.
 - [Dirección y certificados](#dirección-y-certificados): Las direcciones de los visitantes, las actualizaciones en vivo, TLS y los certificados de los dominios personalizados.
 - [Ajustes, licencia y mensajería](#ajustes-licencia-y-mensajería): Las variables de entorno, las migraciones de arranque, la autenticación de dos factores de los administradores maestros, la licencia Enterprise, los canales de mensajería y los personalizados, y Slack y Microsoft Teams.
+- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [Comprobaciones que no se pudieron ejecutar](#comprobaciones-que-no-se-pudieron-ejecutar): Cuando OneUptime no pudo leer lo que comprueba.
 - [Hallazgos con una guía propia](#hallazgos-con-una-guía-propia): Las migraciones y las actualizaciones, los trabajos en segundo plano y programados, los procesos y las versiones, las inserciones rechazadas y la retención de ClickHouse, los secretos, el latido, la red, los callbacks de Twilio y las actualizaciones.
 :::
@@ -1249,6 +1250,59 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
 :::
 
+## Seen from the host and the cluster
+
+OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+
+- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
+- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+
+### Seen from the host or the cluster
+
+Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Fix what it says. The next report leaves out what is fixed, and the finding goes.
+@tab Kubernetes
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+:::
+
+### No report from the scheduled doctor
+
+OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+
+:::tabs
+@tab Docker Compose
+See whether the schedule runs, and why a run did not report:
+
+```bash
+systemctl status oneuptime-doctor.timer
+journalctl -u oneuptime-doctor.service -n 50
+npm run doctor -- --report
+```
+
+Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+@tab Kubernetes
+See the CronJob's last runs, and read one's log:
+
+```bash
+kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
+kubectl logs job/<job>
+```
+
+To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
+:::
+
 ## Comprobaciones que no se pudieron ejecutar
 
 OneUptime dice cuándo no pudo leer lo que comprueba, en lugar de darlo por bueno: los relojes de sus almacenes de datos, si rechaza telemetría o si `ENCRYPTION_SECRET` es la clave con la que se cifró la base de datos. El motivo está en el registro de la aplicación, en una línea que nombra `AdminHealth`. Casi siempre, un almacén de datos no respondió: corrige primero ese hallazgo. Luego elige **Volver a comprobar**.
@@ -1295,4 +1349,4 @@ Estos hallazgos enlazan con la guía que los trata, para Docker Compose y Kubern
 | Chart de Helm, en Kubernetes | [Sobre qué avisa el chart](/docs/installation/kubernetes#de-qué-avisa-el-chart) |
 | Escrituras de telemetría | [Ajustes cuyo valor predeterminado cambió](/docs/installation/upgrading#ajustes-cuyo-valor-predeterminado-cambió) |
 | Versión, una actualización en curso y una base de datos que migró una versión más reciente | [Actualización](/docs/installation/upgrading) |
-| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#versiones-de-los-almacenes-de-datos) |

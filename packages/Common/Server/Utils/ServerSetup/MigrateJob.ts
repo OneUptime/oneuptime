@@ -21,9 +21,10 @@ export const HELM_RELEASE_NAME_ENVIRONMENT_KEY: string = "HELM_RELEASE_NAME";
  */
 const KUBERNETES_NAME: RegExp = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
 
-const readKubernetesName: (value: string | undefined) => string | null = (
+// The capacity plan's helm upgrade names the release and namespace too (#12915).
+export const readKubernetesName: (
   value: string | undefined,
-): string | null => {
+) => string | null = (value: string | undefined): string | null => {
   const name: string = (value || "").trim();
 
   return KUBERNETES_NAME.test(name) ? name : null;

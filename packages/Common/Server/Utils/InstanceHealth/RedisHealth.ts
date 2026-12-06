@@ -31,6 +31,49 @@ export interface RedisInfoSnapshot {
   aofLastWriteStatus: string;
   aofLastBgrewriteStatus: string;
   uptimeInSeconds: number;
+  /*
+   * The server's own release, and which server it is: "valkey", or "redis"
+   * where a Redis server stands in (#12796). Valkey keeps redis_version at
+   * the Redis release it forked from (7.2.4), so its own is valkey_version.
+   * Absent when INFO says no release.
+   */
+  engine?: string;
+  version?: string;
+}
+
+// The longest release, or server name, kept from INFO.
+const MAX_RELEASE_LENGTH: number = 64;
+
+const releaseField: (value: string | undefined) => string | null = (
+  value: string | undefined,
+): string | null => {
+  const text: string = (value || "").trim();
+
+  return text ? text.substring(0, MAX_RELEASE_LENGTH) : null;
+};
+
+// INFO's server section: which server answers, and its own release.
+function readServerRelease(
+  info: Dictionary<string>,
+): { engine: string; version: string } | null {
+  const valkeyVersion: string | null = releaseField(info["valkey_version"]);
+  const version: string | null =
+    valkeyVersion || releaseField(info["redis_version"]);
+
+  if (!version) {
+    return null;
+  }
+
+  const serverName: string | null = releaseField(info["server_name"]);
+
+  return {
+    engine: serverName
+      ? serverName.toLowerCase()
+      : valkeyVersion
+        ? "valkey"
+        : "redis",
+    version,
+  };
 }
 
 /*
@@ -83,6 +126,9 @@ export function buildRedisInfoSnapshot(data: {
   const maxMemoryInBytes: number = toNumber(data.info["maxmemory"]);
   const usedMemoryInBytes: number = toNumber(data.info["used_memory"]);
   const connectedClients: number = toNumber(data.info["connected_clients"]);
+  const release: { engine: string; version: string } | null = readServerRelease(
+    data.info,
+  );
 
   return {
     usedMemoryInBytes,
@@ -106,6 +152,7 @@ export function buildRedisInfoSnapshot(data: {
     aofLastWriteStatus: data.info["aof_last_write_status"] || "unknown",
     aofLastBgrewriteStatus: data.info["aof_last_bgrewrite_status"] || "unknown",
     uptimeInSeconds: toNumber(data.info["uptime_in_seconds"]),
+    ...(release ? { engine: release.engine, version: release.version } : {}),
   };
 }
 

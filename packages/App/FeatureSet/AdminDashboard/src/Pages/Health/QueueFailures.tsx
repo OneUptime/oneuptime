@@ -1,4 +1,5 @@
 import { formatHealthDateTime } from "./HealthTime";
+import { QueueFailedJobsActions } from "../../Components/FailedJobs/FailedJobActions";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -33,7 +34,8 @@ import React, {
  * the reasons were in the support bundle. This card lists each queue with
  * failed jobs, how many failed and wait, and the reasons its latest failed
  * jobs gave, the most frequent first (Common/Types/InstallationHealth/
- * QueueFailures). Never a job's data.
+ * QueueFailures). Never a job's data. Each queue's failed jobs are
+ * retried or discarded from its row, as on Background Queues (#12802).
  */
 
 export const QUEUE_FAILURES_API_ROUTE: string = "/admin/health/queue-failures";
@@ -151,7 +153,12 @@ const ReasonRow: FunctionComponent<{
 
 const QueueRow: FunctionComponent<{
   queue: QueueFailuresOfQueue;
-}> = (props: { queue: QueueFailuresOfQueue }): ReactElement => {
+  // Once its failed jobs were retried or discarded: the card reads them again.
+  onActed?: (() => void) | undefined;
+}> = (props: {
+  queue: QueueFailuresOfQueue;
+  onActed?: (() => void) | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const queue: QueueFailuresOfQueue = props.queue;
   const counts: Array<string> = [
@@ -192,13 +199,26 @@ const QueueRow: FunctionComponent<{
       ) : (
         <></>
       )}
+      {queue.failed !== null && queue.failed > 0 ? (
+        <QueueFailedJobsActions
+          queue={queue.queueName}
+          count={queue.failed}
+          onDone={props.onActed}
+        />
+      ) : (
+        <></>
+      )}
     </li>
   );
 };
 
 export const QueueFailuresBody: FunctionComponent<{
   answer: QueueFailuresAnswer;
-}> = (props: { answer: QueueFailuresAnswer }): ReactElement => {
+  onActed?: (() => void) | undefined;
+}> = (props: {
+  answer: QueueFailuresAnswer;
+  onActed?: (() => void) | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const answer: QueueFailuresAnswer = props.answer;
 
@@ -218,7 +238,13 @@ export const QueueFailuresBody: FunctionComponent<{
       {answer.queues.length > 0 ? (
         <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
           {answer.queues.map((queue: QueueFailuresOfQueue): ReactElement => {
-            return <QueueRow key={queue.queueName} queue={queue} />;
+            return (
+              <QueueRow
+                key={queue.queueName}
+                queue={queue}
+                onActed={props.onActed}
+              />
+            );
           })}
         </ul>
       ) : answer.unreadQueues.length === 0 ? (
@@ -300,7 +326,16 @@ const QueueFailures: FunctionComponent = (): ReactElement => {
       );
     }
 
-    return <QueueFailuresBody answer={state.answer} />;
+    return (
+      <QueueFailuresBody
+        answer={state.answer}
+        onActed={() => {
+          setAttempt((count: number): number => {
+            return count + 1;
+          });
+        }}
+      />
+    );
   };
 
   return (

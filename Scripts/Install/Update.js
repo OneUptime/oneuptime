@@ -35,6 +35,17 @@ const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
 const { PRIVATE_MODE } = require("./ConfigFileAccess");
 const { checkBeforeUpdate } = require("./OldImages");
+const {
+  AIR_GAPPED_COMPOSE_URL,
+  BUNDLE_COMMAND,
+  SAVE_COMMAND,
+  isNetworkFailure,
+  remoteHostOf,
+  placeOf,
+  unreachableMessage,
+  checkedBundle,
+  loadBundleImages,
+} = require("./ReleaseBundle");
 
 /*
  * WHY
@@ -117,6 +128,16 @@ const { checkBeforeUpdate } = require("./OldImages");
  * npm run update then pulls the images and runs npm start, which checks the
  * server and gives every new placeholder secret its own value, and ends with
  * OldImages.js, which removes the images of the release it left.
+ *
+ * A server with no internet access reaches neither GitHub nor Docker Hub
+ * (#12978). ONEUPTIME_UPDATE_BUNDLE=<folder> takes the release from a
+ * bundle `bash air-gap.sh save --compose` wrote instead (ReleaseBundle.js):
+ * checked against its checksums first, its tag fetched from the bundle as
+ * ONEUPTIME_UPDATE_TO's is from GitHub, through the same guards and backup,
+ * and its images loaded into Docker before the checkout moves; npm run
+ * update then skips docker compose pull. A git fetch that cannot reach
+ * GitHub says so, and names the bundle, rather than leaving git's words to
+ * explain it.
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
@@ -186,6 +207,16 @@ const parseUpdateFlags = (argv, env) => {
         : String(environment.ONEUPTIME_KEEP_OLD_DEFAULTS || "").trim(),
     // The release to move to, instead of the newest on the branch followed.
     updateTo: String(environment.ONEUPTIME_UPDATE_TO || "").trim(),
+    /*
+     * The folder of a release bundle to update from, with no network
+     * (ReleaseBundle.js, #12978): null when ONEUPTIME_UPDATE_BUNDLE is not
+     * set, as written when it is.
+     */
+    bundle:
+      environment.ONEUPTIME_UPDATE_BUNDLE === undefined ||
+      environment.ONEUPTIME_UPDATE_BUNDLE === ""
+        ? null
+        : String(environment.ONEUPTIME_UPDATE_BUNDLE),
   };
 };
 
@@ -459,7 +490,26 @@ const describeUpgradeSteps = (steps, isCheckout) => {
   return lines;
 };
 
+/*
+ * `inherit`: git's output on the terminal. `keepErrors` too: what git writes
+ * to stderr is read as well, to tell a network that failed from anything
+ * else (#12978), and written to the terminal once git is done.
+ */
 const runGitCommand = (args, options) => {
+  if (options.inherit && options.keepErrors) {
+    const result = spawnSync("git", args, {
+      cwd: options.cwd,
+      encoding: "utf8",
+      stdio: ["inherit", "inherit", "pipe"],
+    });
+
+    if (result.stderr) {
+      process.stderr.write(result.stderr);
+    }
+
+    return result;
+  }
+
   return spawnSync("git", args, {
     cwd: options.cwd,
     encoding: "utf8",
@@ -547,6 +597,31 @@ const versionAt = (runGit, cwd, commit) => {
   }
 };
 
+/*
+ * The host of the remote `remote` names (origin), or of the one the checked
+ * out branch follows when it names none: github.com, for the line that says
+ * it could not be reached. null when git cannot say.
+ */
+const remoteHostAt = (runGit, cwd, remote) => {
+  let name = remote;
+
+  if (!name) {
+    const branch = gitText(runGit, cwd, [
+      "symbolic-ref",
+      "--quiet",
+      "--short",
+      "HEAD",
+    ]);
+
+    name =
+      (branch &&
+        gitText(runGit, cwd, ["config", "--get", `branch.${branch}.remote`])) ||
+      "origin";
+  }
+
+  return remoteHostOf(gitText(runGit, cwd, ["remote", "get-url", name]));
+};
+
 // Whether a release's npm run update reads ONEUPTIME_UPDATE_TO.
 const understandsUpdateTo = (runGit, cwd, version) => {
   const source = gitText(runGit, cwd, [
@@ -585,10 +660,22 @@ const planRelease = (options) => {
     return { stopped: true };
   }
 
-  if (!succeeded(runGit(["fetch", "--tags"], { cwd: cwd, inherit: true }))) {
+  const fetched = runGit(["fetch", "--tags"], {
+    cwd: cwd,
+    inherit: true,
+    keepErrors: true,
+  });
+  const unreachable =
+    !succeeded(fetched) && isNetworkFailure(fetched && fetched.stderr);
+
+  if (!succeeded(fetched)) {
+    const host = unreachable ? remoteHostAt(runGit, cwd, null) : null;
+
     log(
       warn(
-        "git fetch --tags failed, so only the releases this checkout already has can be picked.",
+        unreachable
+          ? `git fetch --tags could not reach ${placeOf(host)}, so only the releases this checkout already has can be picked.`
+          : "git fetch --tags failed, so only the releases this checkout already has can be picked.",
       ),
     );
   }
@@ -611,6 +698,14 @@ const planRelease = (options) => {
           : `This checkout has no release ${wanted} (git tag --list lists the ones it has), so nothing was updated or restarted.`,
       ),
     );
+
+    // With no way to GitHub, the release comes across in a bundle (#12978).
+    if (unreachable) {
+      log(
+        `    To update a server without internet access, bring ${isMajor ? `a release of ${wanted}` : wanted} across in a bundle: on a machine that reaches GitHub and Docker Hub, run ${SAVE_COMMAND.replace("<version>", isMajor ? "<version>" : wanted)}, carry the folder it writes here, then run ${BUNDLE_COMMAND}. ${AIR_GAPPED_COMPOSE_URL}`,
+      );
+    }
+
     return { stopped: true };
   }
 
@@ -669,24 +764,27 @@ const planChannelSwitch = (options) => {
   const tracked = `${options.remote}/${options.branch}`;
   const isShallow =
     gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) === "true";
+  const fetched = runGit(
+    [
+      "fetch",
+      ...(isShallow ? ["--depth=1"] : []),
+      options.remote,
+      `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
+    ],
+    { cwd: cwd, inherit: true, keepErrors: true },
+  );
 
-  if (
-    !succeeded(
-      runGit(
-        [
-          "fetch",
-          ...(isShallow ? ["--depth=1"] : []),
-          options.remote,
-          `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
-        ],
-        { cwd: cwd, inherit: true },
-      ),
-    )
-  ) {
+  if (!succeeded(fetched)) {
+    // No way to the remote: the network, not a channel with no release yet (#12978).
     log(
-      stop(
-        `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
-      ),
+      isNetworkFailure(fetched && fetched.stderr)
+        ? unreachableMessage({
+            what: "git fetch",
+            host: remoteHostAt(runGit, cwd, options.remote),
+          })
+        : stop(
+            `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
+          ),
     );
     return { stopped: true };
   }
@@ -752,6 +850,78 @@ const branchToFollow = (runGit, cwd, channelBranch) => {
 };
 
 /*
+ * The release a bundle holds (ONEUPTIME_UPDATE_BUNDLE, #12978): its tag,
+ * fetched from the bundle's own repository, with no network, as
+ * ONEUPTIME_UPDATE_TO's is from GitHub. The bundle holds that one commit
+ * without its history, so the checkout keeps it as a shallow one
+ * (--update-shallow). { kind: "release", tag, target, move } or
+ * { stopped: true }.
+ */
+const planBundle = (options) => {
+  const runGit = options.runGit;
+  const log = options.log;
+  const cwd = options.cwd;
+  const bundle = options.bundle;
+  const tag = bundle.version;
+
+  if (
+    !succeeded(
+      runGit(
+        [
+          // A bundle carried across belongs to whoever copied it: git reads it all the same.
+          "-c",
+          `safe.directory=${bundle.repository}`,
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--update-shallow",
+          bundle.repository,
+          `+refs/tags/${tag}:refs/tags/${tag}`,
+        ],
+        { cwd: cwd, inherit: true },
+      ),
+    )
+  ) {
+    log(
+      stop(
+        `git could not take release ${tag} from the bundle's files (${bundle.repository}), so nothing was updated or restarted. git says why above.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  const commit = gitText(runGit, cwd, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/tags/${tag}^{commit}`,
+  ]);
+
+  if (
+    !commit ||
+    !succeeded(
+      runGit(["cat-file", "-e", `${commit}:${OLDEST_FILE_NEEDED}`], {
+        cwd: cwd,
+      }),
+    )
+  ) {
+    log(
+      stop(
+        `The bundle's files are not a release npm run update can move to, so nothing was updated or restarted. Follow the upgrade guide for ${tag} instead: ${UPGRADING_DOCS_URL}`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  return {
+    kind: "release",
+    tag: tag,
+    target: versionAt(runGit, cwd, commit) || tag,
+    move: commit,
+  };
+};
+
+/*
  * Where the checkout goes, found without moving it: { kind, target, move,
  * branch, upstream, tag }, or { stopped: true } once a ✗ line has said why
  * the update cannot go on. kind is "not-a-checkout", "detached", "branch" or
@@ -768,6 +938,15 @@ const planCheckout = (options) => {
   const localVersion = options.localVersion || null;
 
   if (!succeeded(runGit(["rev-parse", "--is-inside-work-tree"], { cwd }))) {
+    if (options.bundle) {
+      log(
+        stop(
+          `This folder is not a git checkout, so the files of ${options.bundle.version} in the bundle cannot replace its own, and nothing was updated or restarted. Install ${options.bundle.version} into a new folder from the bundle (bash air-gap.sh load --bundle <folder> --install <new folder>), or put its files in this one by hand, keeping config.env. ${AIR_GAPPED_COMPOSE_URL}`,
+        ),
+      );
+      return { stopped: true };
+    }
+
     if (options.pinnedBack) {
       log(
         stop(
@@ -792,6 +971,15 @@ const planCheckout = (options) => {
       ),
     );
     return { kind: "not-a-checkout", target: localVersion, move: null };
+  }
+
+  if (options.bundle) {
+    return planBundle({
+      runGit: runGit,
+      log: log,
+      cwd: cwd,
+      bundle: options.bundle,
+    });
   }
 
   if (options.updateTo) {
@@ -852,11 +1040,23 @@ const planCheckout = (options) => {
     });
   }
 
-  if (!succeeded(runGit(["fetch"], { cwd: cwd, inherit: true }))) {
+  const fetched = runGit(["fetch"], {
+    cwd: cwd,
+    inherit: true,
+    keepErrors: true,
+  });
+
+  if (!succeeded(fetched)) {
+    // No way to the remote: the network, not this folder's files (#12978).
     log(
-      stop(
-        `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.`,
-      ),
+      isNetworkFailure(fetched && fetched.stderr)
+        ? unreachableMessage({
+            what: "git fetch",
+            host: remoteHostAt(runGit, cwd, upstream.split("/")[0]),
+          })
+        : stop(
+            `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.`,
+          ),
     );
     return { stopped: true };
   }
@@ -1498,10 +1698,29 @@ const run = async (options) => {
     log("Updating OneUptime:");
   }
 
+  // A release bundle in place of GitHub and Docker Hub, checked before anything moves (#12978).
+  const bundle =
+    flags.bundle === null
+      ? null
+      : checkedBundle({
+          cwd: cwd,
+          log: log,
+          fileSystem: given.fileSystem,
+          given: flags.bundle,
+          updateTo: flags.updateTo,
+          enterprise: tagPrefix === ENTERPRISE_TAG_PREFIX,
+          arch: given.arch,
+        });
+
+  if (flags.bundle !== null && !bundle) {
+    return 1;
+  }
+
   const running = await runningVersionOf(given, cwd, env);
-  const pinnedBack = flags.updateTo
-    ? null
-    : pinnedBackTo(running, appTag, checkoutVersion);
+  const pinnedBack =
+    flags.updateTo || bundle
+      ? null
+      : pinnedBackTo(running, appTag, checkoutVersion);
 
   if (pinnedBack) {
     log(
@@ -1518,6 +1737,7 @@ const run = async (options) => {
     updateTo: flags.updateTo || pinnedBack || "",
     pinnedBack: Boolean(pinnedBack),
     localVersion: checkoutVersion,
+    bundle: bundle,
     channelBranch: channelBranchOf(appTag),
   });
 
@@ -1594,6 +1814,13 @@ const run = async (options) => {
       plan.kind !== "not-a-checkout",
     )) {
       log(line);
+    }
+
+    // Each release across the gap in a bundle of its own (#12978).
+    if (bundle) {
+      log(
+        `    Without internet access, bring each one across in a bundle of its own (${SAVE_COMMAND}) and update from each in turn: ${BUNDLE_COMMAND}`,
+      );
     }
 
     log(
@@ -1700,6 +1927,22 @@ const run = async (options) => {
   });
 
   if (!backupResult.ok) {
+    return 1;
+  }
+
+  /*
+   * The bundle's images, into Docker before anything else changes: an image
+   * Docker cannot load stops the update with the checkout where it was, and
+   * npm run update skips docker compose pull (#12978).
+   */
+  if (
+    bundle &&
+    !(given.loadBundleImages || loadBundleImages)({
+      bundle: bundle,
+      log: log,
+      registry: readConfigSetting(cwd, "IMAGE_REGISTRY", fileSystem),
+    })
+  ) {
     return 1;
   }
 
