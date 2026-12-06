@@ -187,13 +187,13 @@ Uma solicitação conta como entregue quando o seu serviço responde com um stat
 
 O resultado de cada tentativa fica no registro de plantão da pessoa, com o nome do canal e o status que o seu serviço respondeu, nunca a URL. Um acionamento não entregue não interrompe a política de plantão: se ninguém confirmar, ele é escalonado como de costume. Mantenha uma regra de e-mail ou SMS mais adiante nas suas regras se o seu serviço for a única forma de alcançar as pessoas.
 
-### When a Channel Stops Delivering
+### Quando um canal para de entregar
 
-On the **Canais personalizados** page, each channel's **Status** says how its pages go. **Com falha** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+Na página **Canais personalizados**, o **Status** de cada canal diz como andam os acionamentos dele. **Com falha** diz desde quando eles não passam, e por quê: o status que o seu serviço respondeu, como HTTP 503, ou que ele não respondeu a tempo, recusou a conexão, tem um nome de host que não é encontrado ou um certificado TLS que o OneUptime recusa. **Funcionando** diz quando um acionamento passou pela última vez, e **Não testado**, que nenhum acionamento ou teste passou por ele ainda. Ele nunca mostra a URL.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#ser-avisado-quando-o-e-mail-ou-as-sondas-param), and once more when the channels deliver again.
+Enquanto um canal ativado está com falha, a Integridade do OneUptime no Admin Dashboard o lista, como algo a corrigir quando ele aciona todo mundo. Os administradores mestres são avisados pelas [Notificações de interrupção](/docs/emails/email-providers#ser-avisado-quando-o-e-mail-ou-as-sondas-param) deles, e mais uma vez quando os canais voltam a entregar.
 
-The next page or **Enviar teste** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+O próximo acionamento ou **Enviar teste** que passar limpa isso. Salvar outra URL ou outro segredo de assinatura deixa o canal **Não testado** de novo.
 
 ## Solicitações de teste
 

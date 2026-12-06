@@ -232,28 +232,28 @@ Em um servidor auto-hospedado, **Configurações > Notificações > E-mails** no
 - O registro nunca guarda a mensagem em si, porque uma redefinição de senha ou um link de login deixa entrar quem o tiver. Um link no assunto é guardado como `[link]`.
 - Só os administradores master podem lê-lo. Cada e-mail é mantido por 30 dias.
 
-## Read bounces and spam complaints
+## Ler devoluções e denúncias de spam
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+Um serviço de e-mail aceitar um e-mail não é o e-mail chegar: uma caixa de correio excluída depois que o dono saiu o devolve mais tarde, e um assinante que não quer mais os e-mails da página de status marca um como spam. Aponte o serviço de e-mail do servidor para o OneUptime e ele lê os dois:
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- A linha do e-mail no **E-mail Log** do projeto dele passa de **Sucesso** para **Entregues**, **Devolvido**, com o que o servidor de e-mail do destinatário respondeu, ou **Marcado como spam**.
+- Um endereço devolvido entra em **Endereços recusados pelo servidor de e-mail** em **Configurações > Notificações > E-mails**, e sai dali assim que um e-mail para ele é entregue.
+- **Integridade do OneUptime > Entrega** conta cada devolução como um e-mail que não foi entregue, com o código de resposta SMTP dela.
+- O cartão **Devoluções e denúncias de spam** em **Configurações > Notificações > E-mails** mostra as taxas de devolução e de denúncia das últimas 24 horas. A Integridade do OneUptime avisa quando a taxa de denúncias passa de 0,1% ou a taxa de devoluções chega a 5% (pelo menos cinco devoluções), as taxas com que o Amazon SES revisa uma conta, e manda corrigir a 0,5% e a 10%, quando o SES pode pausar a conta e todo e-mail falha.
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+Só o serviço de e-mail do próprio servidor é lido. Um e-mail enviado pelo servidor de e-mail próprio de um projeto, pelo Microsoft Graph, ou antes de isto ser configurado continua como **Sucesso**. Uma devolução temporária, como uma caixa de correio cheia, não é lida: o serviço de e-mail tenta de novo.
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+Para configurar, copie o endereço do serviço de e-mail em **URLs de eventos** no cartão, como `https://oneuptime.example.com/api/notification/email/events/sendgrid`, e depois:
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| Serviço de e-mail | No serviço de e-mail | Salve em **Editar eventos de e-mail** |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | Crie um tópico do SNS e envie para ele as notificações de devolução, de denúncia e de entrega da identidade ou do conjunto de configuração. Salve o ARN dele aqui primeiro e depois inscreva o endereço no tópico por HTTPS: o OneUptime confirma a inscrição. | O ARN do tópico, em **ARNs de tópicos do Amazon SNS**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: o endereço como a Post URL, com Delivered, Bounced e Spam Reports, e **Signed Event Webhook Requests** ativado. | A **Verification Key** que o SendGrid mostra. |
+| Mailgun | **Sending > Webhooks**: o endereço para Delivered Messages, Permanent Failure e Spam Complaints. | A **HTTP webhook signing key**. |
+| Postmark | Os **Webhooks** do servidor: o endereço com um nome de usuário e uma senha seus nele, como `https://name:password@oneuptime.example.com/...`, para Delivery, Bounce e Spam Complaint. | O mesmo nome de usuário e a mesma senha. |
+| Resend | **Webhooks**: o endereço, para `email.delivered`, `email.bounced` e `email.complained`. | O **Signing Secret** do webhook, que começa com `whsec_`. |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+Um evento que não está assinado com o que você salvou é recusado, assim como todo evento de um serviço de e-mail sem nada salvo: o log do servidor diz por quê, uma vez por minuto. A chave de assinatura do Mailgun, o segredo de assinatura do Resend e a senha do Postmark são armazenados criptografados. A chave de verificação do SendGrid é uma chave pública, e o ARN de um tópico não é um segredo.
 
 ## Ser avisado quando o e-mail ou as sondas param
 
@@ -261,24 +261,24 @@ Quando o e-mail do servidor deixa de funcionar, nenhuma sonda global reporta, um
 
 - **Push para os dispositivos dos administradores principais** envia uma notificação push a cada dispositivo em que um administrador master entrou no app do OneUptime. Fica ativado até você desativá-lo.
 - **Enviar SMS para este número** envia um SMS pelas configurações de SMS do próprio servidor.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- O **E-mail de notificação do admin** fica sabendo de tudo, menos do próprio e-mail.
+- Quando nenhum desses aceita uma mensagem, como em um servidor novo cujo push ainda não alcança nenhum dispositivo, o endereço de e-mail de cada administrador mestre a recebe, a menos que ela seja sobre o e-mail.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+Uma mensagem nunca passa pelo canal que parou, então uma mensagem sobre o e-mail nunca vai por e-mail, e nunca por um canal pelo qual o servidor não consegue enviar agora. Uma mudança é avisada no máximo uma vez por hora para cada um, e algo que continua quebrado, uma vez por dia, com há quanto tempo. Os membros dos projetos nunca são avisados.
 
 Um aviso sobre as réplicas do App diz quais são, há quanto tempo recusam o trabalho às sondas e a quantas sondas. Só se avisa que voltaram a distribuir o trabalho depois que nenhuma recusou por meia hora, então uma réplica que para e volta sem parar é avisada uma vez só. A Integridade do OneUptime no Painel do administrador as lista em **Distribuição de trabalho às sondas**, com quando começou, no seu fuso horário e no seu formato de hora.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **E-mail de notificação do admin** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+Um [canal de notificação personalizado](/docs/self-hosted/custom-notification-channels#quando-um-canal-para-de-entregar) que está ativado e para de entregar acionamentos também é avisado, inclusive pelo **E-mail de notificação do admin**, e mais uma vez quando os canais voltam a entregar. A mensagem nomeia o canal e o motivo, como HTTP 503, nunca a URL dele.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+O OneUptime também os avisa, da mesma forma, quando um Runner global para de enviar heartbeats. A mensagem nomeia o que ficou offline, ou diz quantos ficaram, e se as etapas de runbook ainda rodam em outro Runner global. Um Runner global conta como offline quando não envia heartbeat há 5 minutos, nunca pelos minutos em que o próprio OneUptime ficou fora do ar, e como de volta quando envia heartbeat de novo, no mínimo 6 minutos depois de ficar offline, então um que fica parando e voltando é avisado uma vez. Veja [Quando um Runner global para de enviar heartbeats](/docs/runbooks/agents#quando-um-runner-global-para-de-enviar-heartbeats).
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#diagnosticar-uma-sonda-desconectada).
+O OneUptime também os avisa, da mesma forma, quando uma sonda global para de reportar enquanto outra ainda reporta, e mais uma vez quando todas voltam a reportar. A mensagem nomeia a sonda, diz há quanto tempo ela não reporta e quantos dos monitores dela nenhuma outra sonda verifica. Uma sonda global conta como parada quando não reporta há 3 minutos, nunca pelos minutos em que o próprio OneUptime ficou fora do ar, e cada uma é nomeada uma vez quando para, e depois uma vez por dia enquanto continua parada. Uma que nenhum monitor usa e que parou há mais de 30 dias não é avisada. A Integridade do OneUptime no Admin Dashboard nomeia cada uma, com quando ela reportou pela última vez, no seu fuso horário e no seu formato de hora. Veja [Diagnosticar uma sonda desconectada](/docs/probe/custom-probe#diagnosticar-uma-sonda-desconectada).
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+O SMS, as chamadas telefônicas, as notificações push, o WhatsApp e o Telegram do próprio servidor também são avisados quando deixam de sair, nunca pelo que parou. Uma mensagem sobre SMS ou chamadas dá o código de erro do Twilio e o que ele significa.
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+Um backup que falha, ou nenhum feito em uma semana, também é avisado, como diz a **Configuração do servidor** no Admin Dashboard, assim como qualquer outra coisa que a Integridade do OneUptime encontre para corrigir: depois que duas verificações a viram, uma vez por dia enquanto continuar, e uma vez quando for corrigida, com quanto tempo durou. O que um e-mail de capacidade já disse a todos os administradores mestres não é enviado a eles de novo por e-mail.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+Abaixo das escolhas, o cartão lista tudo o que ele avisa, quando avisou pela última vez e para onde vai a próxima mensagem dele. Ele diz quantos dispositivos o push alcança, e avisa quando ninguém seria avisado de que o e-mail parou. **Enviar teste** envia um teste por cada forma escolhida e diz o que cada uma fez.
 
 ## Solução de problemas
 
