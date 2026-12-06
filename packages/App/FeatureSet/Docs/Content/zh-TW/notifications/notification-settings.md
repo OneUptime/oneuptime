@@ -63,7 +63,7 @@ flowchart TB
 
 **已新增為監測器群組擁有者** 位於 **監測器** 卡片上，**已新增為 Runner 擁有者** 位於 **儀表板與自動化** 卡片上，當有人將你新增為監測器群組或 Runner 的擁有者時會通知你。
 
-**Runner status changed**, on the **Dashboards & Automation** card, tells you once when a Runner you own goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner that keeps dropping out and coming back tells you once, not every time. A Runner with no owners tells the Project Owners. After OneUptime itself was down, Runners get 5 minutes to reconnect before any is reported offline.
+**儀表板與自動化** 卡片上的 **Runner 狀態已變更** 會在你擁有的 Runner 離線時（5 分鐘沒有心跳後）通知你一次，並在它恢復時再通知一次。反覆中斷又恢復的 Runner 只會通知你一次，而不是每次都通知。沒有擁有者的 Runner 會通知專案擁有者。OneUptime 本身停機後，Runner 有 5 分鐘可以重新連線，之後才會有 Runner 被回報為離線。
 
 **探測器落後一個主要版本** 位於 **探測器** 卡片上，當你擁有的自訂探測器落後 OneUptime 一個或更多主要版本時通知你一次，並說明它在更新前缺少什麼。沒有擁有者的探測器會通知專案擁有者。
 
