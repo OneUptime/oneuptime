@@ -22,7 +22,7 @@ Docker Compose 把每個資料存放區保存在以專案命名的 Docker 磁碟
 | --- | --- | --- | --- | --- |
 | `oneuptime_postgres` | 你設定的一切：專案、監測器、事件、待命策略、狀態頁面、使用者、上傳的檔案，以及伺服器自己的設定。 | 一切。OneUptime 會以沒有任何帳號的新伺服器重新開始。 | 用 `npm run restore` 還原最近一次備份（請參閱 [備份與還原](/docs/installation/docker-compose#備份與還原)），或還原 Enterprise Edition 的備份（請參閱 [還原備份](/docs/installation/backups#還原備份)）。 | 不會：它會像新伺服器一樣顯示註冊頁面。PostgreSQL 沒有回應期間，**OneUptime 健康狀態** 會列出 **PostgreSQL**（`postgres`）。 |
 | `oneuptime_postgres-17` | PostgreSQL 17 的資料，在 `npm run upgrade-postgres` 把 `oneuptime_postgres` 保存的一切移到這裡之後：此時 `config.env` 中為 `POSTGRES_VOLUME=postgres-17`。 | 一切，就像移動之前失去 `oneuptime_postgres` 一樣。在你移除 `oneuptime_postgres` 之前，它保留著移動之前的資料，但沒有之後寫入的內容。 | 與 `oneuptime_postgres` 相同，用 `npm run restore` 還原最近一次備份。 | 不會，與 `oneuptime_postgres` 相同。 |
-| `oneuptime_clickhouse` | 日誌、指標、追蹤、例外和監測器日誌，以及 ClickHouse Keeper 對資料表的紀錄，ClickHouse 需要這些紀錄才能寫入資料表。 | 遙測資料的歷史。OneUptime 啟動時會建立空的資料表，並從此保留新的遙測資料。 | 還原 ClickHouse 備份（請參閱 [在新伺服器上還原 ClickHouse](/docs/installation/move#restore-clickhouse-on-the-new-server)），或從空的資料表開始。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。它的磁碟快滿時：**ClickHouse 磁碟**（`clickhouse-disk`）。 |
+| `oneuptime_clickhouse` | 日誌、指標、追蹤、例外和監測器日誌，以及 ClickHouse Keeper 對資料表的紀錄，ClickHouse 需要這些紀錄才能寫入資料表。 | 遙測資料的歷史。OneUptime 啟動時會建立空的資料表，並從此保留新的遙測資料。 | 還原 ClickHouse 備份（請參閱 [在新伺服器上還原 ClickHouse](/docs/installation/move#在新伺服器上還原-clickhouse)），或從空的資料表開始。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。它的磁碟快滿時：**ClickHouse 磁碟**（`clickhouse-disk`）。 |
 | `oneuptime_valkey` | 沒有任何內容，除非設定了 `VALKEY_APPEND_ONLY=yes`：這時保存等待執行的工作，以及它們讀取的內容，例如已接受但尚未儲存的遙測資料。 | 這些工作和遙測資料，就像未設定 `VALKEY_APPEND_ONLY=yes` 時 Valkey 的任何一次重新啟動一樣。 | 沒有需要還原的東西。OneUptime 會重新填滿快取，它的重複性工作也會自行恢復。 | 不會。Valkey 沒有回應期間：**Valkey**（`valkey`）。它無法寫入磁碟區時：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的惡意軟體特徵碼，在 `COMPOSE_PROFILES=clamav` 執行它時。 | 重新下載特徵碼。在 ClamAV 回應之前，上傳會被拒絕。 | 沒有需要還原的東西：ClamAV 啟動時會下載它們。 | 不會。 |
 
@@ -38,7 +38,7 @@ chart 把每個資料存放區保存在一個 PersistentVolumeClaim 上，其中
 | 磁碟區 | 保存的內容 | 失去它的代價 | 如何復原 | OneUptime 會通知你嗎？ |
 | --- | --- | --- | --- | --- |
 | `data-<release>-postgresql-0` | 內建的 PostgreSQL：你設定的一切，與 Docker Compose 上相同。 | 一切。OneUptime 會以沒有任何帳號的新伺服器重新開始。 | 還原最近一次備份：你的雲端的磁碟區快照、傾印（請參閱 [從傾印還原內建的 PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或 Enterprise Edition 的備份（請參閱 [還原備份](/docs/installation/backups#還原備份)）。 | 不會，與 Docker Compose 上相同。PostgreSQL 沒有回應期間：**PostgreSQL**（`postgres`）。 |
-| `data-<release>-clickhouse-shard0-0` | 內建的 ClickHouse：遙測資料，以及其 Keeper 對資料表的紀錄。 | 遙測資料的歷史。 | 還原 ClickHouse 備份：Enterprise Edition 的備份，或 ClickHouse 自己的備份（請參閱 [在 Kubernetes 上還原 ClickHouse](/docs/installation/move#restore-clickhouse-on-kubernetes)）。或者從空的資料表開始，migrate Job 會在下一次 `helm upgrade` 時建立它們。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。它的磁碟快滿時：**ClickHouse 磁碟**（`clickhouse-disk`）。 |
+| `data-<release>-clickhouse-shard0-0` | 內建的 ClickHouse：遙測資料，以及其 Keeper 對資料表的紀錄。 | 遙測資料的歷史。 | 還原 ClickHouse 備份：Enterprise Edition 的備份，或 ClickHouse 自己的備份（請參閱 [在 Kubernetes 上還原 ClickHouse](/docs/installation/move#在-kubernetes-上還原-clickhouse)）。或者從空的資料表開始，migrate Job 會在下一次 `helm upgrade` 時建立它們。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。它的磁碟快滿時：**ClickHouse 磁碟**（`clickhouse-disk`）。 |
 | `data-<release>-valkey-queue-0` | 設定 `valkey.queue.enabled` 時：佇列，保存在 append-only 檔案中。 | 等待執行的工作，以及已接受但尚未儲存的遙測資料。 | 沒有需要還原的東西。 | 不會。它沒有回應期間：**佇列 Valkey**（`queue-valkey`）。它無法寫入檔案時：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `data-<release>-valkey-0` | 只在設定 `valkey.master.persistence.enabled` 時：快取，以及佇列（除非執行了佇列 Valkey）。 | 它保存的排隊工作，如上所述。 | 沒有需要還原的東西。 | 不會。它沒有回應期間：**Valkey**（`valkey`）。 |
 | `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 時：每個執行個體各一份 PostgreSQL 副本。 | 一個：沒有損失，因為其他副本保存著相同的資料。失去主要執行個體的磁碟區，可能會遺失備援執行個體尚未收到的最後幾筆寫入。全部：一切。 | 一個：CloudNativePG 會從其他執行個體重新建立該執行個體。全部：還原磁碟區快照（請參閱 [從磁碟區快照還原 CloudNativePG 叢集](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不會。PostgreSQL 沒有回應期間：**PostgreSQL**（`postgres`）。 |
@@ -66,7 +66,7 @@ chart 把每個資料存放區保存在一個 PersistentVolumeClaim 上，其中
 OneUptime 的任何版別都沒有時間點復原。上述每種方式都只能帶回備份或快照建立的那一刻，絕不能帶回兩者之間的某個時刻。若要把 PostgreSQL 還原到任意時刻，必須在寫入時就封存它的預寫式日誌，而 OneUptime 不會設定這一點：
 
 - **你自己的 PostgreSQL**，搭配 [pgBackRest](https://pgbackrest.org) 或 [WAL-G](https://github.com/wal-g/wal-g)，把預寫式日誌封存到伺服器以外的儲存空間。
-- **代管的 PostgreSQL**，例如 Amazon RDS、Google Cloud SQL 或 Azure Database for PostgreSQL，它會依你選擇的天數保留時間點復原。請參閱 [移到代管的 PostgreSQL](/docs/installation/move#onto-a-managed-postgresql)。
+- **代管的 PostgreSQL**，例如 Amazon RDS、Google Cloud SQL 或 Azure Database for PostgreSQL，它會依你選擇的天數保留時間點復原。請參閱 [移到代管的 PostgreSQL](/docs/installation/move#移到代管的-postgresql)。
 - **搭配 [Barman Cloud 外掛程式](https://cloudnative-pg.io/plugin-barman-cloud/) 的 CloudNativePG**，它會把預寫式日誌封存到物件儲存空間。chart 不會設定它。
 
 ClickHouse 也沒有時間點復原：ClickHouse 備份就是它建立的那一刻。
@@ -119,7 +119,7 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 然後把 `config.env` 中的 `DATABASE_RESTORE_NAME` 設回 `oneuptimedb`，或者如果你變更過 `DATABASE_NAME`，就設回它。
 :::
 
-每年演練一次失去整台伺服器的情況：在另一台伺服器上，只用你保存在伺服器以外的東西，依照 [從 Docker Compose 到 Docker Compose](/docs/installation/move#docker-compose-to-docker-compose) 進行。
+每年演練一次失去整台伺服器的情況：在另一台伺服器上，只用你保存在伺服器以外的東西，依照 [從 Docker Compose 到 Docker Compose](/docs/installation/move#從-docker-compose-到-docker-compose) 進行。
 
 ### 演練 Enterprise Edition 的備份
 
@@ -157,7 +157,7 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 伺服器自己磁碟上的副本會隨那顆磁碟一起遺失。請把這些保存在其他地方，例如另一個區域或另一個雲端帳戶：
 
 - **備份。** 在 Docker Compose 上，`BACKUP_OFFSITE_DESTINATION` 會把每個備份複製到伺服器以外：請參閱 [把備份複製到伺服器以外](/docs/installation/docker-compose#把備份複製到伺服器以外)。Enterprise Edition 會把備份寫入你選擇的儲存空間：請選擇不在同一台伺服器或叢集上的儲存空間。在雲端允許的情況下，把雲端快照保存在另一個區域或帳戶中。
-- **金鑰。** 在 Docker Compose 上是 `config.env`：`BACKUP_OFFSITE_INCLUDE_CONFIG=true` 會把它複製到每個備份旁邊，並以你保存在其他地方（例如密碼管理器）的密語加密。OneUptime 從檔案讀取的金鑰（請參閱 [從檔案讀取密鑰](/docs/self-hosted/hardening#read-secrets-from-files)）不在該副本中：請一併保存該檔案。在 Kubernetes 上是你的 values 和 `<release>-secrets` Secret：請參閱 [複製 values 和金鑰](/docs/installation/move#copy-the-values-and-keys)。沒有 `ENCRYPTION_SECRET`，OneUptime 不會在還原的資料庫上啟動。
+- **金鑰。** 在 Docker Compose 上是 `config.env`：`BACKUP_OFFSITE_INCLUDE_CONFIG=true` 會把它複製到每個備份旁邊，並以你保存在其他地方（例如密碼管理器）的密語加密。OneUptime 從檔案讀取的金鑰（請參閱 [從檔案讀取密鑰](/docs/self-hosted/hardening#read-secrets-from-files)）不在該副本中：請一併保存該檔案。在 Kubernetes 上是你的 values 和 `<release>-secrets` Secret：請參閱 [複製 values 和金鑰](/docs/installation/move#複製-values-和金鑰)。沒有 `ENCRYPTION_SECRET`，OneUptime 不會在還原的資料庫上啟動。
 - **備份目的地。** 在 Enterprise Edition 上，是儲存貯體、它的區域或端點，以及能讀取它的金鑰。OneUptime 把它們儲存在備份所還原的資料庫中，因此新安裝需要從其他地方取得它們，才能找到備份。
 - **授權。** 請保存你的授權金鑰：還原的資料庫會帶回其授權，而新的空白資料庫需要金鑰才能啟用。離線授權權杖只在簽發它的安裝上有效。請參閱 [授權](/docs/self-hosted/enterprise#授權)。
 
