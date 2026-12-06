@@ -1,40 +1,40 @@
-# Move OneUptime
+# Flyt OneUptime
 
-Move a self-hosted OneUptime, with its users, monitors, incidents, stored credentials and probes, to a new Docker Compose server, from Docker Compose to Kubernetes, to a new Kubernetes cluster, or from the bundled PostgreSQL to one your cloud provider runs. The commands are those of OneUptime 18.4, its scripts and its Helm chart.
+Flyt en selvhostet OneUptime, med dens brugere, monitorer, hændelser, gemte loginoplysninger og sonder, til en ny Docker Compose-server, fra Docker Compose til Kubernetes, til en ny Kubernetes-klynge eller fra den medfølgende PostgreSQL til en, din cloududbyder kører. Kommandoerne er dem fra OneUptime 18.4, dens scripts og dens Helm-chart.
 
 :::cards
-- [Before you move](#before-you-move): The order every move keeps, and why.
-- [Docker Compose to Docker Compose](#docker-compose-to-docker-compose): The same installation on a new server.
-- [Docker Compose to Kubernetes](#docker-compose-to-kubernetes): From `config.env` to the Helm chart.
-- [Kubernetes to Kubernetes](#kubernetes-to-kubernetes): A release on a new cluster.
-- [Onto a managed PostgreSQL](#onto-a-managed-postgresql): Amazon RDS, Cloud SQL or Azure Database for PostgreSQL in place of the bundled one.
-- [Settings and chart values](#settings-and-chart-values): Which value of the chart each `config.env` setting becomes.
+- [Før du flytter](#før-du-flytter): Den rækkefølge, hver flytning følger, og hvorfor.
+- [Docker Compose til Docker Compose](#docker-compose-til-docker-compose): Den samme installation på en ny server.
+- [Docker Compose til Kubernetes](#docker-compose-til-kubernetes): Fra `config.env` til Helm-chartet.
+- [Kubernetes til Kubernetes](#kubernetes-til-kubernetes): En release på en ny klynge.
+- [Til en administreret PostgreSQL](#til-en-administreret-postgresql): Amazon RDS, Cloud SQL eller Azure Database for PostgreSQL i stedet for den medfølgende.
+- [Indstillinger og chartværdier](#indstillinger-og-chartværdier): Hvilken af chartets værdier hver indstilling i `config.env` bliver til.
 :::
 
-## Before you move
+## Før du flytter
 
-Every move takes the same steps, in this order:
+Hver flytning tager de samme trin i denne rækkefølge:
 
-1. **Keys first.** Give the new installation the old one's `ENCRYPTION_SECRET` and its other keys before it starts for the first time. OneUptime encrypts the credentials it stores with `ENCRYPTION_SECRET`, and does not start on a database encrypted with another key. PostgreSQL takes its password only when it creates its database, and a probe keeps its monitors only with its own key.
-2. **The same version on both.** Update the old installation first, then install that version on the new one. A backup restores onto a newer version too, but a move and an upgrade at once leave two causes for one problem.
-3. **Back up with OneUptime stopped.** Stop OneUptime, keep its databases running, and back them up: nothing is written after the backup.
-4. **Restore into an empty database.** The new installation's database has never had OneUptime start on it.
-5. **Move ClickHouse, or start without your telemetry.** ClickHouse holds your logs, traces and metrics. Its own `BACKUP` and `RESTORE` move them. Skip both, and the new installation starts with none.
-6. **Start, and check.** OneUptime starts only when `ENCRYPTION_SECRET` is the key its data was encrypted with. Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboard: it lists nothing to fix.
-7. **Switch DNS, and point your probes at the new installation.** Keep the old one stopped: two installations of the same data both page your team.
+1. **Nøglerne først.** Giv den nye installation den gamles `ENCRYPTION_SECRET` og dens andre nøgler, før den starter første gang. OneUptime krypterer de loginoplysninger, den gemmer, med `ENCRYPTION_SECRET` og starter ikke på en database, der er krypteret med en anden nøgle. PostgreSQL tager kun sin adgangskode, når den opretter sin database, og en sonde beholder kun sine monitorer med sin egen nøgle.
+2. **Samme version på begge.** Opdatér den gamle installation først, og installér derefter den version på den nye. En backup kan også gendannes på en nyere version, men en flytning og en opgradering på én gang giver to mulige årsager til ét problem.
+3. **Tag backup med OneUptime stoppet.** Stop OneUptime, lad dens databaser køre, og tag backup af dem: intet skrives efter backuppen.
+4. **Gendan i en tom database.** OneUptime er aldrig startet på den nye installations database.
+5. **Flyt ClickHouse, eller start uden din telemetri.** ClickHouse indeholder dine protokoller, spor og metrikker. Dens egne `BACKUP` og `RESTORE` flytter dem. Springer du begge over, starter den nye installation uden nogen.
+6. **Start, og tjek.** OneUptime starter kun, når `ENCRYPTION_SECRET` er den nøgle, dens data blev krypteret med. Log ind, find dine monitorer, og åbn **OneUptime-tilstand** i Admin-dashboardet: den viser intet, der skal rettes.
+7. **Skift DNS, og peg dine sonder mod den nye installation.** Hold den gamle stoppet: to installationer med de samme data tilkalder begge dit team.
 
-Valkey holds caches and queues only: nothing in it moves. Keep the old installation, its volumes and its backups until the new one has run as you expect for a few days.
+Valkey indeholder kun cacher og køer: intet i den skal flyttes. Behold den gamle installation, dens volumes og dens backups, indtil den nye har kørt, som du forventer, i nogle dage.
 
-On the Enterprise Edition, the backups the Admin Dashboard makes restore on the new installation, on Docker Compose or on Kubernetes, so they move an installation from Docker Compose to the Helm chart too: see [Move to a new server](/docs/installation/backups#flyt-til-en-ny-server). Its first step is this page's first step: the keys.
+På Enterprise Edition kan de backups, Admin-dashboardet tager, gendannes på den nye installation, på Docker Compose eller på Kubernetes, så de flytter også en installation fra Docker Compose til Helm-chartet: se [Flyt til en ny server](/docs/installation/backups#flyt-til-en-ny-server). Dens første trin er denne sides første trin: nøglerne.
 
-## Docker Compose to Docker Compose
+## Docker Compose til Docker Compose
 
-Run each command in the `oneuptime` folder of the server it names.
+Kør hver kommando i mappen `oneuptime` på den server, trinnet nævner.
 
 :::steps
-### Copy config.env to the new server
+### Kopiér config.env til den nye server
 
-On the new server, clone the release branch, as [Install OneUptime](/docs/installation/docker-compose) does, and copy the old server's `config.env` into the new folder. Put your old server's address and folder in place of `you@old-server:oneuptime`:
+Klon release-grenen på den nye server, som [Installér OneUptime](/docs/installation/docker-compose#installér-oneuptime) gør, og kopiér den gamle servers `config.env` til den nye mappe. Sæt din gamle servers adresse og mappe i stedet for `you@old-server:oneuptime`:
 
 ```bash
 git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
@@ -42,29 +42,29 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-Do not run `npm start` yet: the first start creates the databases, with the passwords in `config.env`. Keep `HOST` as it is: links in emails, status pages, probes and agents all use it. A key OneUptime reads from a file (see [Read secrets from files](/docs/self-hosted/hardening)) is not in `config.env`: copy that file and your `docker-compose.override.yml` too, to the same paths.
+Kør ikke `npm start` endnu: den første start opretter databaserne med adgangskoderne i `config.env`. Behold `HOST`, som den er: links i e-mails, statussider, sonder og agenter bruger den alle. En nøgle, OneUptime læser fra en fil (se [Læs hemmeligheder fra filer](/docs/self-hosted/hardening#read-secrets-from-files)), er ikke i `config.env`: kopiér også den fil og din `docker-compose.override.yml` til de samme stier.
 
-### Update the old server
+### Opdatér den gamle server
 
-Update the old server to the latest release, as [Update OneUptime](/docs/installation/docker-compose) says, so both run the same version:
+Opdatér den gamle server til den seneste udgivelse, som [Opdatér OneUptime](/docs/installation/docker-compose#opdatér-oneuptime) siger, så begge kører samme version:
 
 ```bash
 git checkout release
 npm run update
 ```
 
-Then check that the version the old server runs is the one the new folder holds:
+Tjek derefter, at den version, den gamle server kører, er den, den nye mappe indeholder:
 
 ```bash
 curl -s https://oneuptime.example.com/version
 grep '"version"' package.json
 ```
 
-Run the first line anywhere, with your address, and the second in the new server's `oneuptime` folder.
+Kør den første linje hvor som helst, med din adresse, og den anden i den nye servers mappe `oneuptime`.
 
-### Stop the old server and back it up
+### Stop den gamle server, og tag backup af den
 
-On the old server, stop OneUptime, start PostgreSQL and ClickHouse alone, and back them up:
+Stop OneUptime på den gamle server, start PostgreSQL og ClickHouse alene, og tag backup af dem:
 
 ```bash
 npm stop
@@ -73,33 +73,33 @@ npm run backup -- --clickhouse-native-backup="File('move')"
 sh Scripts/Install/WithConfig.sh docker compose cp clickhouse:/var/lib/clickhouse/backups/move ./move-clickhouse
 ```
 
-`npm run backup` writes PostgreSQL's backup to `Backups/db-<date>T<time>Z-v<version>.backup`, and has ClickHouse write its own, `move`, into its volume. The last line copies that to the `move-clickhouse` folder. ClickHouse's backup needs room for its data twice: in its volume, and in `move-clickhouse`. To leave your telemetry behind, run `npm run backup` alone, and skip [Restore ClickHouse on the new server](#restore-clickhouse-on-the-new-server).
+`npm run backup` skriver PostgreSQL's backup til `Backups/db-<date>T<time>Z-v<version>.backup` og får ClickHouse til at skrive sin egen, `move`, i sit volume. Den sidste linje kopierer den til mappen `move-clickhouse`. ClickHouses backup kræver plads til dens data to gange: i dens volume og i `move-clickhouse`. For at efterlade din telemetri skal du køre `npm run backup` alene og springe [Gendan ClickHouse på den nye server](#gendan-clickhouse-på-den-nye-server) over.
 
-Then stop the old server's databases too:
+Stop derefter også den gamle servers databaser:
 
 ```bash
 npm stop
 ```
 
-### Copy the backups to the new server
+### Kopiér backupperne til den nye server
 
-From the old server:
+Fra den gamle server:
 
 ```bash
 scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-server:oneuptime/
 ```
 
-### Start the new server's databases
+### Start den nye servers databaser
 
-On the new server, start PostgreSQL, ClickHouse and Valkey alone. PostgreSQL creates its database with the password in `config.env`, and the database is empty:
+Start PostgreSQL, ClickHouse og Valkey alene på den nye server. PostgreSQL opretter sin database med adgangskoden i `config.env`, og databasen er tom:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
 ```
 
-### Restore ClickHouse on the new server
+### Gendan ClickHouse på den nye server
 
-Copy ClickHouse's backup into its volume, make it ClickHouse's, and restore it:
+Kopiér ClickHouses backup ind i dens volume, gør den til ClickHouses, og gendan den:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
@@ -108,36 +108,36 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because the PostgreSQL restore starts OneUptime when it ends.
+Den sidste linje skriver gendannelsens id og `RESTORED` ud. `oneuptime` er `CLICKHOUSE_DATABASE` i `config.env`: sæt din i stedet, hvis du har ændret den. ClickHouse kommer før PostgreSQL, fordi gendannelsen af PostgreSQL starter OneUptime, når den er færdig.
 
-### Restore PostgreSQL on the new server
+### Gendan PostgreSQL på den nye server
 
 ```bash
 npm run restore -- --no-safety-backup ./db-<date>T<time>Z-v<version>.backup
 npm start
 ```
 
-`npm run restore` checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops if it is not. It restores the backup into a new database, brings it up to this version, and puts it in place of the empty one. `--no-safety-backup` leaves out a backup of the empty database. OneUptime was not running, so the restore leaves starting it to `npm start`, which ends with **OneUptime is up!** See [Back up and restore](/docs/installation/docker-compose) for what the restore does at each step.
+`npm run restore` tjekker, at `ENCRYPTION_SECRET` er den nøgle, backuppen blev krypteret med, og stopper, hvis den ikke er. Den gendanner backuppen i en ny database, bringer den op til denne version og sætter den i stedet for den tomme. `--no-safety-backup` udelader en backup af den tomme database. OneUptime kørte ikke, så gendannelsen overlader det til `npm start` at starte den, og den slutter med **OneUptime is up!** Se [Backup og gendannelse](/docs/installation/docker-compose#backup-og-gendannelse) for, hvad gendannelsen gør i hvert trin.
 
-### Check the new server
+### Tjek den nye server
 
-OneUptime started, so `ENCRYPTION_SECRET` is the key your data was encrypted with: OneUptime does not start on a database encrypted with another one. Sign in with an account of the old server, and find your projects, monitors and incidents. In the Admin Dashboard, **OneUptime Health** lists nothing to fix. Then delete the copies of ClickHouse's backup, on both servers:
+OneUptime startede, så `ENCRYPTION_SECRET` er den nøgle, dine data blev krypteret med: OneUptime starter ikke på en database, der er krypteret med en anden. Log ind med en konto fra den gamle server, og find dine projekter, monitorer og hændelser. I Admin-dashboardet viser **OneUptime-tilstand** intet, der skal rettes. Slet derefter kopierne af ClickHouses backup på begge servere:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse rm -rf /var/lib/clickhouse/backups/move
 rm -rf move-clickhouse
 ```
 
-On the old server, `move` is in the `clickhouse` volume, which stays as it is until you delete the volume.
+På den gamle server ligger `move` i volumet `clickhouse`, som forbliver, som det er, indtil du sletter volumet.
 
-### Point DNS at the new server
+### Peg DNS mod den nye server
 
-Point `HOST`'s DNS record at the new server. Its probe and its runner run with the old keys, so they are the old server's, monitors and all. Probes, agents and collectors you run elsewhere connect to `HOST`, and follow the DNS record. Keep the old server stopped, with its volumes, until the new one has run as you expect for a few days.
+Peg DNS-posten for `HOST` mod den nye server. Dens sonde og dens Runner kører med de gamle nøgler, så de er den gamle servers, med monitorer og det hele. Sonder, agenter og collectors, du kører andre steder, forbinder til `HOST` og følger DNS-posten. Hold den gamle server stoppet, med dens volumes, indtil den nye har kørt, som du forventer, i nogle dage.
 :::
 
-## Docker Compose to Kubernetes
+## Docker Compose til Kubernetes
 
-`npm run export-helm-values` turns `config.env` into the Helm chart's values, and the data moves as backups. Set these first, on the computer you run `helm` and `kubectl` on:
+`npm run export-helm-values` gør `config.env` til Helm-chartets værdier, og dataene flyttes som backups. Sæt disse først på den computer, du kører `helm` og `kubectl` på:
 
 ```bash
 RELEASE=my-oneuptime     # the release to install
@@ -145,21 +145,21 @@ NAMESPACE=oneuptime      # and its namespace
 ```
 
 :::steps
-### Export config.env to Helm values
+### Eksportér config.env til Helm-værdier
 
-On the Docker Compose server, in the `oneuptime` folder:
+På Docker Compose-serveren, i mappen `oneuptime`:
 
 ```bash
 npm run export-helm-values
 ```
 
-It writes `oneuptime-values.yaml`: the chart's values for every setting `config.env` changed from `config.example.env`, and always for the address, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, the probe's and the runner's keys and the database passwords. A setting OneUptime reads that the chart has no value of its own for goes into `extraEnv`. It prints the value each setting became, and names each setting it did not carry, with why: read that list. The file holds your keys, so keep it as safe as `config.env`. Copy it to the computer you run `helm` on.
+Den skriver `oneuptime-values.yaml`: chartets værdier for hver indstilling, `config.env` har ændret i forhold til `config.example.env`, og altid for adressen, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, sondens og Runnerens nøgler og databaseadgangskoderne. En indstilling, OneUptime læser, som chartet ikke har sin egen værdi for, kommer i `extraEnv`. Den skriver den værdi ud, hver indstilling blev til, og nævner hver indstilling, den ikke tog med, med årsagen: læs den liste. Filen indeholder dine nøgler, så pas lige så godt på den som på `config.env`. Kopiér den til den computer, du kører `helm` på.
 
-A PostgreSQL, ClickHouse or Valkey of your own, named by `DATABASE_HOST`, `CLICKHOUSE_HOST` or `VALKEY_HOST`, goes to `externalPostgres`, `externalClickhouse` or `externalValkey`, and the chart's own is turned off. Your data is already there: skip its backup and its restore below.
+En PostgreSQL, ClickHouse eller Valkey, du selv kører, nævnt af `DATABASE_HOST`, `CLICKHOUSE_HOST` eller `VALKEY_HOST`, kommer i `externalPostgres`, `externalClickhouse` eller `externalValkey`, og chartets egen slås fra. Dine data er der allerede: spring dens backup og dens gendannelse nedenfor over.
 
-### Install the chart at the same version
+### Installér chartet i samme version
 
-Find the version the Docker Compose server runs, then install the chart of that version, with OneUptime's own pods off for now: `deployment.disableDeployments` starts PostgreSQL, ClickHouse and Valkey alone.
+Find den version, Docker Compose-serveren kører, og installér derefter chartet i den version, med OneUptimes egne pods slået fra indtil videre: `deployment.disableDeployments` starter PostgreSQL, ClickHouse og Valkey alene.
 
 ```bash
 curl -s https://oneuptime.example.com/version
@@ -169,11 +169,11 @@ helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --ver
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
 ```
 
-Add `-f values.yaml` with what the cluster needs that Docker Compose did not, such as its ingress: see [Install the chart](/docs/installation/kubernetes). Wait until `kubectl get pods -n $NAMESPACE` shows the PostgreSQL, ClickHouse and Valkey pods `Running`.
+Tilføj `-f values.yaml` med det, klyngen har brug for, som Docker Compose ikke havde, f.eks. dens ingress: se [Installér chartet](/docs/installation/kubernetes#installér-chartet). Vent, til `kubectl get pods -n $NAMESPACE` viser PostgreSQL-, ClickHouse- og Valkey-pods som `Running`.
 
-### Stop Docker Compose and back it up
+### Stop Docker Compose, og tag backup af den
 
-On the Docker Compose server, stop OneUptime, start PostgreSQL and ClickHouse alone, and back them up:
+Stop OneUptime på Docker Compose-serveren, start PostgreSQL og ClickHouse alene, og tag backup af dem:
 
 ```bash
 npm stop
@@ -183,11 +183,11 @@ sh Scripts/Install/WithConfig.sh docker compose cp clickhouse:/var/lib/clickhous
 npm stop
 ```
 
-Copy `Backups/db-<date>T<time>Z-v<version>.backup` and the `move-clickhouse` folder to the computer you run `kubectl` on. To leave your telemetry behind, run `npm run backup` alone, and skip [Restore ClickHouse on Kubernetes](#restore-clickhouse-on-kubernetes).
+Kopiér `Backups/db-<date>T<time>Z-v<version>.backup` og mappen `move-clickhouse` til den computer, du kører `kubectl` på. For at efterlade din telemetri skal du køre `npm run backup` alene og springe [Gendan ClickHouse på Kubernetes](#gendan-clickhouse-på-kubernetes) over.
 
-### Restore PostgreSQL on Kubernetes
+### Gendan PostgreSQL på Kubernetes
 
-Copy the backup into the PostgreSQL pod, and check that the database is empty:
+Kopiér backuppen ind i PostgreSQL-poden, og tjek, at databasen er tom:
 
 ```bash
 DUMP=db-<date>T<time>Z-v<version>.backup
@@ -197,7 +197,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
   psql -U postgres -d oneuptimedb -Atc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
 ```
 
-It prints `0`: OneUptime has not started on it. Restore the backup into it, with the flags `npm run restore` uses, then delete the copy:
+Den skriver `0` ud: OneUptime er ikke startet på den. Gendan backuppen i den med de flag, `npm run restore` bruger, og slet derefter kopien:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- \
@@ -207,11 +207,11 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` is the chart's database, `postgresql.auth.database`, which a `DATABASE_NAME` of your own was exported to. These steps are for the chart's own PostgreSQL. For CloudNativePG, move onto it first, then follow [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+`oneuptimedb` er chartets database, `postgresql.auth.database`, som et `DATABASE_NAME`, du selv har valgt, blev eksporteret til. Disse trin er til chartets egen PostgreSQL. For CloudNativePG skal du først flytte over på chartets egen PostgreSQL og derefter følge [Migrering til CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
 
-### Restore ClickHouse on Kubernetes
+### Gendan ClickHouse på Kubernetes
 
-Copy ClickHouse's backup into its pod, make it ClickHouse's, restore it, then delete the copy:
+Kopiér ClickHouses backup ind i dens pod, gør den til ClickHouses, gendan den, og slet derefter kopien:
 
 ```bash
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
@@ -223,26 +223,26 @@ echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESP
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
 ```
 
-The restore prints its id and `RESTORED`. These steps are for the chart's own ClickHouse, which keeps its data on the pod's volume: it needs room for the backup beside the data.
+Gendannelsen skriver sit id og `RESTORED` ud. Disse trin er til chartets egen ClickHouse, som gemmer sine data på podens volume: den skal have plads til backuppen ved siden af dataene.
 
-### Start OneUptime on Kubernetes
+### Start OneUptime på Kubernetes
 
-Upgrade the release without `deployment.disableDeployments`, with the same version and values files:
+Opgrader releasen uden `deployment.disableDeployments`, med den samme version og de samme værdifiler:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f oneuptime-values.yaml
 ```
 
-The migration Job runs first, with nothing to do on data of this version, then OneUptime's pods start. Once `kubectl get pods -n $NAMESPACE` shows every pod `Running` and ready, `helm test $RELEASE -n $NAMESPACE --logs` asks OneUptime what is wrong with itself. Sign in with an account of the Docker Compose server, find your monitors, and open **OneUptime Health** in the Admin Dashboard.
+Migrerings-Jobbet kører først, uden noget at gøre på data i denne version, og derefter starter OneUptimes pods. Når `kubectl get pods -n $NAMESPACE` viser hver pod som `Running` og klar, spørger `helm test $RELEASE -n $NAMESPACE --logs` OneUptime, hvad der er galt med den. Log ind med en konto fra Docker Compose-serveren, find dine monitorer, og åbn **OneUptime-tilstand** i Admin-dashboardet.
 
-### Point DNS at the cluster
+### Peg DNS mod klyngen
 
-Point `HOST`'s DNS record at the cluster's ingress. The chart's probe, `probes.one`, has `GLOBAL_PROBE_1_KEY` as its key: it is the Docker Compose server's `probe-1`, monitors and all. Keep the Docker Compose server stopped, with its volumes, until the cluster has run as you expect for a few days.
+Peg DNS-posten for `HOST` mod klyngens ingress. Chartets sonde, `probes.one`, har `GLOBAL_PROBE_1_KEY` som sin nøgle: den er Docker Compose-serverens `probe-1`, med monitorer og det hele. Hold Docker Compose-serveren stoppet, med dens volumes, indtil klyngen har kørt, som du forventer, i nogle dage.
 :::
 
-## Kubernetes to Kubernetes
+## Kubernetes til Kubernetes
 
-Run each command with `kubectl` and `helm` on the cluster its step names: `kubectl config use-context` switches both. Set these first:
+Kør hver kommando med `kubectl` og `helm` på den klynge, trinnet nævner: `kubectl config use-context` skifter begge. Sæt disse først:
 
 ```bash
 RELEASE=my-oneuptime     # the release, the same on both clusters
@@ -250,9 +250,9 @@ NAMESPACE=oneuptime      # and its namespace
 ```
 
 :::steps
-### Copy the values and keys
+### Kopiér værdierne og nøglerne
 
-On the old cluster, save the release's values, and print the keys and passwords the chart made:
+Gem releasens værdier på den gamle klynge, og skriv de nøgler og adgangskoder ud, som chartet lavede:
 
 ```bash
 helm get values $RELEASE -n $NAMESPACE -o yaml > values.yaml
@@ -262,9 +262,9 @@ for name in secrets postgresql clickhouse valkey; do
 done
 ```
 
-Set each key it prints in `values.yaml`, under its name in the chart:
+Sæt hver nøgle, den skriver ud, i `values.yaml` under dens navn i chartet:
 
-| Printed as | Set it as |
+| Skrevet ud som | Sæt den som |
 | --- | --- |
 | `oneuptime-secret` | `oneuptimeSecret` |
 | `encryption-secret` | `encryptionSecret` |
@@ -275,11 +275,11 @@ Set each key it prints in `values.yaml`, under its name in the chart:
 | `admin-password` | `clickhouse.auth.password` |
 | `valkey-password` | `valkey.auth.password` |
 
-Keys you keep in Secrets of your own, named by `existingSecret` or `externalSecrets` values, stay there: create those Secrets on the new cluster too. `values.yaml` now holds your keys: keep it as safe as they are.
+Nøgler, du opbevarer i dine egne Secrets, nævnt af værdierne `existingSecret` eller `externalSecrets`, bliver der: opret også de Secrets på den nye klynge. `values.yaml` indeholder nu dine nøgler: pas lige så godt på den som på dem.
 
-### Install the same version on the new cluster
+### Installér den samme version på den nye klynge
 
-`helm list -n $NAMESPACE` on the old cluster shows the chart the release runs, such as `oneuptime-18.4.0`. Install that version on the new cluster, with OneUptime's own pods off for now:
+`helm list -n $NAMESPACE` på den gamle klynge viser det chart, releasen kører, f.eks. `oneuptime-18.4.0`. Installér den version på den nye klynge med OneUptimes egne pods slået fra indtil videre:
 
 ```bash
 VERSION=18.4.0
@@ -288,16 +288,16 @@ helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --ver
   -f values.yaml --set deployment.disableDeployments=true
 ```
 
-### Stop the old cluster and back it up
+### Stop den gamle klynge, og tag backup af den
 
-On the old cluster, stop OneUptime's pods, keeping its databases running:
+Stop OneUptimes pods på den gamle klynge, og lad dens databaser køre:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION \
   --reset-then-reuse-values --set deployment.disableDeployments=true
 ```
 
-Dump PostgreSQL in its pod, copy the dump out, and check that the copy is the same:
+Dump PostgreSQL i dens pod, kopiér dumpet ud, og tjek, at kopien er den samme:
 
 ```bash
 DUMP=oneuptime-move.dump
@@ -309,7 +309,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- sha256sum /var/lib/postgresql/d
 sha256sum ./$DUMP
 ```
 
-Then have ClickHouse back itself up, and copy that out:
+Få derefter ClickHouse til at tage backup af sig selv, og kopiér den ud:
 
 ```bash
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
@@ -318,42 +318,42 @@ echo "BACKUP DATABASE oneuptime TO File('move')" | kubectl exec -i -n $NAMESPACE
 kubectl cp --retries=5 -c clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move ./move-clickhouse
 ```
 
-The `BACKUP` prints its id and `BACKUP_CREATED`. To leave your telemetry behind, skip it.
+`BACKUP` skriver sit id og `BACKUP_CREATED` ud. For at efterlade din telemetri skal du springe den over.
 
-### Restore on the new cluster
+### Gendan på den nye klynge
 
-On the new cluster, restore PostgreSQL and ClickHouse with the commands of [Restore PostgreSQL on Kubernetes](#restore-postgresql-on-kubernetes) and [Restore ClickHouse on Kubernetes](#restore-clickhouse-on-kubernetes), with `DUMP=oneuptime-move.dump`.
+Gendan PostgreSQL og ClickHouse på den nye klynge med kommandoerne fra [Gendan PostgreSQL på Kubernetes](#gendan-postgresql-på-kubernetes) og [Gendan ClickHouse på Kubernetes](#gendan-clickhouse-på-kubernetes), med `DUMP=oneuptime-move.dump`.
 
-### Start OneUptime on the new cluster
+### Start OneUptime på den nye klynge
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f values.yaml
 ```
 
-Check it as in [Start OneUptime on Kubernetes](#start-oneuptime-on-kubernetes).
+Tjek den som i [Start OneUptime på Kubernetes](#start-oneuptime-på-kubernetes).
 
-### Point DNS at the new cluster
+### Peg DNS mod den nye klynge
 
-Point `HOST`'s DNS record at the new cluster's ingress. The probes have their old keys, so they are the old cluster's, monitors and all. Keep the old release stopped, with its volumes, until the new cluster has run as you expect for a few days.
+Peg DNS-posten for `HOST` mod den nye klynges ingress. Sonderne har deres gamle nøgler, så de er den gamle klynges, med monitorer og det hele. Hold den gamle release stoppet, med dens volumes, indtil den nye klynge har kørt, som du forventer, i nogle dage.
 :::
 
-## Onto a managed PostgreSQL
+## Til en administreret PostgreSQL
 
-Move OneUptime's PostgreSQL to one your cloud provider runs, such as Amazon RDS, Google Cloud SQL or Azure Database for PostgreSQL. OneUptime, ClickHouse and the keys stay where they are.
+Flyt OneUptimes PostgreSQL til en, din cloududbyder kører, f.eks. Amazon RDS, Google Cloud SQL eller Azure Database for PostgreSQL. OneUptime, ClickHouse og nøglerne bliver, hvor de er.
 
 :::steps
-### Create the database
+### Opret databasen
 
-Create a user for OneUptime on the managed PostgreSQL, and a database it owns. The user may also create databases: `npm run restore` restores into a new database, then renames it.
+Opret en bruger til OneUptime på den administrerede PostgreSQL og en database, som brugeren ejer. Brugeren skal også kunne oprette databaser: `npm run restore` gendanner i en ny database og omdøber den derefter.
 
 ```sql
 CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-On Docker Compose, use PostgreSQL 15: `npm run backup` dumps with PostgreSQL 15's `pg_dump`, which cannot dump a newer server.
+På Docker Compose skal du bruge PostgreSQL 15: `npm run backup` dumper med PostgreSQL 15's `pg_dump`, som ikke kan dumpe en nyere server.
 
-### Stop OneUptime and back up PostgreSQL
+### Stop OneUptime, og tag backup af PostgreSQL
 
 :::tabs
 @tab Docker Compose
@@ -363,14 +363,14 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
 npm run backup
 ```
 @tab Kubernetes
-Stop OneUptime's pods and dump PostgreSQL in its pod, as [Stop the old cluster and back it up](#stop-the-old-cluster-and-back-it-up) does, without copying the dump out. `VERSION` is the chart version the release runs, which `helm list -n $NAMESPACE` shows.
+Stop OneUptimes pods, og dump PostgreSQL i dens pod, som [Stop den gamle klynge, og tag backup af den](#stop-den-gamle-klynge-og-tag-backup-af-den) gør, uden at kopiere dumpet ud. `VERSION` er den chartversion, releasen kører, som `helm list -n $NAMESPACE` viser.
 :::
 
-### Point OneUptime at the managed PostgreSQL
+### Peg OneUptime mod den administrerede PostgreSQL
 
 :::tabs
 @tab Docker Compose
-Set these in `config.env`, with your database's address. The `DATABASE_BACKUP_*` settings keep the nightly backup on it, and the `DATABASE_RESTORE_*` settings are where the next step restores to:
+Sæt disse i `config.env` med din databases adresse. Indstillingerne `DATABASE_BACKUP_*` holder den natlige backup på den, og indstillingerne `DATABASE_RESTORE_*` er der, hvor næste trin gendanner til:
 
 ```ini title="config.env"
 DATABASE_HOST=oneuptime.abc123.eu-west-1.rds.amazonaws.com
@@ -388,9 +388,9 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-When your provider asks for TLS settings, set `DATABASE_SSL_CA`, `DATABASE_SSL_CERT` and `DATABASE_SSL_KEY`: fill only what it needs.
+Når din udbyder beder om TLS-indstillinger, så sæt `DATABASE_SSL_CA`, `DATABASE_SSL_CERT` og `DATABASE_SSL_KEY`: udfyld kun det, den har brug for.
 @tab Kubernetes
-Turn the chart's PostgreSQL off, and name yours, in the `values.yaml` the release runs with:
+Slå chartets PostgreSQL fra, og nævn din egen, i den `values.yaml`, releasen kører med:
 
 ```yaml title="values.yaml"
 postgresql:
@@ -403,10 +403,10 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-When your provider asks for TLS, set `externalPostgres.ssl.enabled: true`, with its certificate authority in `externalPostgres.ssl.ca`.
+Når din udbyder kræver TLS, så sæt `externalPostgres.ssl.enabled: true`, med dens certifikatudsteder i `externalPostgres.ssl.ca`.
 :::
 
-### Restore into the managed PostgreSQL
+### Gendan i den administrerede PostgreSQL
 
 :::tabs
 @tab Docker Compose
@@ -414,9 +414,9 @@ When your provider asks for TLS, set `externalPostgres.ssl.enabled: true`, with 
 npm run restore -- --no-safety-backup
 npm start
 ```
-The restore takes the newest backup, the one you just made, into a new database on the managed PostgreSQL, and puts it in place of the empty one. `npm start` then starts OneUptime on it.
+Gendannelsen tager den nyeste backup, den, du lige har taget, ind i en ny database på den administrerede PostgreSQL og sætter den i stedet for den tomme. `npm start` starter derefter OneUptime på den.
 @tab Kubernetes
-Restore the dump from the PostgreSQL pod into the managed PostgreSQL, which the pod has to reach:
+Gendan dumpet fra PostgreSQL-poden i den administrerede PostgreSQL, som poden skal kunne nå:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- env PGPASSWORD='<password>' \
@@ -425,23 +425,23 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- env PGPASSWORD='<password>' \
     --no-security-labels --exit-on-error /var/lib/postgresql/data/$DUMP
 ```
 
-Then start OneUptime with the new values:
+Start derefter OneUptime med de nye værdier:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f values.yaml
 ```
 :::
 
-### Check OneUptime on the managed PostgreSQL
+### Tjek OneUptime på den administrerede PostgreSQL
 
-Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboard. The bundled PostgreSQL's data stays where it was: on Docker Compose in the `postgres` volume, which the `postgres` container keeps running on, and on Kubernetes in the `PersistentVolumeClaim` of `$RELEASE-postgresql`. Delete it once OneUptime has run on the managed one as you expect for a few days.
+Log ind, find dine monitorer, og åbn **OneUptime-tilstand** i Admin-dashboardet. Den medfølgende PostgreSQL's data bliver, hvor de var: på Docker Compose i volumet `postgres`, som containeren `postgres` bliver ved med at køre på, og på Kubernetes i `PersistentVolumeClaim` for `$RELEASE-postgresql`. Slet dem, når OneUptime har kørt på den administrerede, som du forventer, i nogle dage.
 :::
 
-## Settings and chart values
+## Indstillinger og chartværdier
 
-`npm run export-helm-values` gives the chart a value for every `config.env` setting that has one, and names the others. The ones a move needs most:
+`npm run export-helm-values` giver chartet en værdi for hver indstilling i `config.env`, der har en, og nævner de andre. Dem, en flytning har mest brug for:
 
-| `config.env` | The chart's value |
+| `config.env` | Chartets værdi |
 | --- | --- |
 | `HOST`, `HTTP_PROTOCOL` | `host`, `httpProtocol` |
 | `ENCRYPTION_SECRET` | `encryptionSecret` |
@@ -449,49 +449,49 @@ Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboar
 | `REGISTER_PROBE_KEY` | `registerProbeKey` |
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
-| `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, eller `externalPostgres.password` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
-| `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`, or `externalClickhouse.password` |
+| `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`, eller `externalClickhouse.password` |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
-| `VALKEY_PASSWORD` | `valkey.auth.password`, or `externalValkey.password` |
+| `VALKEY_PASSWORD` | `valkey.auth.password`, eller `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
-| `APP_TAG` of the Enterprise Edition, or `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
+| `APP_TAG` for Enterprise Edition, eller `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
 | `PROVISION_SSL`, `LETS_ENCRYPT_NOTIFICATION_EMAIL`, `LETS_ENCRYPT_ACCOUNT_KEY` | `ssl.provision`, `letsEncrypt.email`, `letsEncrypt.accountKey` |
 | `GLOBAL_EMAIL_*` | `email.*` |
 | `GLOBAL_TWILIO_*` | `twilio.*` |
-| A setting OneUptime reads that the chart has no value for, such as `HSTS_MAX_AGE_SECONDS` | `extraEnv` |
+| En indstilling, OneUptime læser, som chartet ingen værdi har for, f.eks. `HSTS_MAX_AGE_SECONDS` | `extraEnv` |
 
-With `DATABASE_HOST`, `CLICKHOUSE_HOST` or `VALKEY_HOST` naming a server of your own, the chart's own one is turned off: `postgresql.enabled`, `clickhouse.enabled` or `valkey.enabled` is `false`. The chart's version picks the images, so `APP_TAG`'s version is the `--version` you install.
+Når `DATABASE_HOST`, `CLICKHOUSE_HOST` eller `VALKEY_HOST` nævner en server, du selv kører, slås chartets egen fra: `postgresql.enabled`, `clickhouse.enabled` eller `valkey.enabled` er `false`. Chartets version vælger imagene, så versionen i `APP_TAG` er den `--version`, du installerer.
 
-## Troubleshooting
+## Fejlfinding
 
-:::details RESTORE says a table already contains some data
-OneUptime started on the new ClickHouse before the restore, and wrote to it. Stop OneUptime again, keeping the databases running, then delete the new installation's ClickHouse database, which holds nothing of yours yet, and restore again. On Docker Compose:
+:::details RESTORE siger, at en tabel allerede indeholder data
+OneUptime startede på den nye ClickHouse før gendannelsen og skrev til den. Stop OneUptime igen, lad databaserne køre, slet derefter den nye installations ClickHouse-database, som endnu ikke indeholder noget af dit, og gendan igen. På Docker Compose:
 
 ```bash
 echo "DROP DATABASE oneuptime ON CLUSTER 'oneuptime' SYNC" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-On Kubernetes, send the same line to `clickhouse-client` in the ClickHouse pod, as the restore does.
+På Kubernetes sender du den samme linje til `clickhouse-client` i ClickHouse-poden, som gendannelsen gør.
 :::
 
-:::details RESTORE says Permission denied
-The copy of the backup belongs to the user who copied it, and ClickHouse cannot read it. Run the `chown` line of the restore again, then the restore.
+:::details RESTORE siger Permission denied
+Kopien af backuppen tilhører den bruger, der kopierede den, og ClickHouse kan ikke læse den. Kør gendannelsens `chown`-linje igen og derefter gendannelsen.
 :::
 
-:::details The backup says the File backup already exists
-An earlier try left its backup in ClickHouse's volume. Delete it, then back up again. On Docker Compose:
+:::details Backuppen siger, at File-backuppen allerede findes
+Et tidligere forsøg efterlod sin backup i ClickHouses volume. Slet den, og tag derefter backup igen. På Docker Compose:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse rm -rf /var/lib/clickhouse/backups/move
 ```
 
-On Kubernetes, run `rm -rf /var/lib/clickhouse/backups/move` in the ClickHouse pod.
+På Kubernetes kører du `rm -rf /var/lib/clickhouse/backups/move` i ClickHouse-poden.
 :::
 
-:::details pg_restore stops because something already exists
-OneUptime started on the chart's database before the restore, and created its tables. On the new installation, where the database holds nothing of yours yet, delete it, create it again, and restore again:
+:::details pg_restore stopper, fordi noget allerede findes
+OneUptime startede på chartets database før gendannelsen og oprettede sine tabeller. Slet databasen på den nye installation, hvor den endnu ikke indeholder noget af dit, opret den igen, og gendan igen:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- \
@@ -499,14 +499,14 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 ```
 :::
 
-:::details OneUptime does not start: ENCRYPTION_SECRET is not the key
-The new installation has another `ENCRYPTION_SECRET` than the one your data was encrypted with. Set the old one, as [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database) says, and start OneUptime again.
+:::details OneUptime starter ikke: ENCRYPTION_SECRET er ikke nøglen
+Den nye installation har en anden `ENCRYPTION_SECRET` end den, dine data blev krypteret med. Sæt den gamle, som [Når ENCRYPTION_SECRET ikke matcher databasen](/docs/self-hosted/secrets#når-encryption_secret-ikke-matcher-databasen) siger, og start OneUptime igen.
 :::
 
-## Next steps
+## Næste trin
 
 :::cards
-- [Backups](/docs/installation/backups): The Enterprise Edition's scheduled backups, which move an installation too.
-- [Kubernetes and Helm](/docs/installation/kubernetes): Run OneUptime on your own cluster.
-- [Secrets](/docs/self-hosted/secrets): Every key an installation has, and what changing it breaks.
+- [Sikkerhedskopier](/docs/installation/backups): Enterprise Editions planlagte backups, som også flytter en installation.
+- [Kubernetes og Helm](/docs/installation/kubernetes): Kør OneUptime på din egen klynge.
+- [Hemmeligheder](/docs/self-hosted/secrets): Hver nøgle, en installation har, og hvad det ødelægger at ændre den.
 :::

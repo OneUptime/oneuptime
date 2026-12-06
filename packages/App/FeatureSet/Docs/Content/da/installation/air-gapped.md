@@ -211,7 +211,7 @@ Check that `imagePullSecrets` names a secret that exists in the release's namesp
 :::
 
 :::details Something else does not work
-Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#check-your-installation).
+Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#tjek-din-installation).
 :::
 
 ## Next steps

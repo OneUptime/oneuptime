@@ -87,19 +87,19 @@ En masteradministrator kan tilføje flere for at køre trin og koderettelser fra
 
 For at slå den medfølgende fra skal du sætte `GLOBAL_RUNNER_REPLICAS=0` i Docker Composes `config.env` eller `globalRunner.enabled` til `false` i Helm-chartet. Helt uden global Runner viser **Runbooks → Runbook-agenter** kun dine egne Runnere, og hvert JavaScript-trin og hvert koderepositorie vælger en af dem.
 
-### When a global Runner stops heartbeating
+### Når en global Runner holder op med at sende heartbeats
 
-A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+En global Runner har ingen ejere at give besked, så OneUptime giver masteradministratorerne besked, når en holder op med at sende heartbeats:
 
-- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
-- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper).
-- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+- **OneUptime-tilstand** i Admin Dashboard nævner hver global Runner, der ikke har sendt et heartbeat i 5 minutter, og siden hvornår. Så længe ingen anden global Runner sender heartbeats, er det noget, der skal rettes, da runbook-trin, der bruger globale Runnere, venter og derefter fejler. Det forsvinder, så snart Runneren sender heartbeats igen.
+- **Besked om nedbrud** siger, når en global Runner går offline, og én gang til, når ingen er det, sådan som den gør, når e-mail eller de globale sonder stopper. Se [Få besked, når e-mail eller sonderne stopper](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper).
+- Tjeklisten på `/admin/setup` siger, om en global Runner sender heartbeats, så længe der er en.
 
-A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+En global Runner, der aldrig har sendt et heartbeat, siges ikke at være offline, da ingen har startet den endnu, og de minutter, OneUptime selv var nede, tælles ikke med. Mens både Runbooks og Kode er slået fra på serveren, siges der intet om globale Runnere.
 
-To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+For at få en tilbage skal du starte dens container igen på dens vært og læse dens log for at finde årsagen. For installationens egen skal du tjekke tjenesten `global-runner` i Docker Compose eller deploymentet `globalRunner` i Helm-chartet. Slet en global Runner, du har tilføjet, og som er væk for altid, på siden **Globale Runnere**.
 
-The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+Siden **Globale Runnere** viser også hver enkelts udgivelse under dens status, og hvornår den er ældre end serverens: hent dens image igen, og genstart den.
 
 ## Før du går i gang
 
@@ -258,7 +258,7 @@ Det eneste, dette ikke kan fortælle dig, er, hvor langt et script nåede, før 
 
 Er den valgte Runner offline, når trinnet kører, venter jobbet som `Pending`, indtil claim timeout er gået, og så fejler trinnet med "No runbook agent picked up this step before the wait window expired." Siden **Runbook-agenter** er stedet, hvor du kontrollerer dækningen, før du kører et runbook for alvor. Et trin på en global Runner fejler i stedet med "No global Runner picked up this step before the wait window expired."
 
-So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+Så du hører om det, før en runbook gør, får en Runners ejere, på dens side, besked én gang, når den går offline efter 5 minutter uden et heartbeat, og én gang, når den er tilbage. En Runner uden ejere giver Projektejerne besked. Hver person vælger, hvordan de hører om det, med **Runner-status ændret** under **Brugerindstillinger → Notifikationsindstillinger**: den starter slået til pr. e-mail.
 
 ### Outputgrænse
 

@@ -390,7 +390,7 @@ OneUptime svarer på en eksport, så snart dataene står i kø, og dataene vises
 | `415` | — | `Content-Encoding` understøttes ikke. | Brug `gzip`, `deflate` eller `zstd`, eller ingen komprimering. |
 | `422` | `PERMISSION_DENIED` | Nøglen er deaktiveret, eller det er en browsernøgle, der bruges uden for dens tilladte origins. | Aktivér nøglen igen, eller send med en servernøgle. |
 | `429` | `RESOURCE_EXHAUSTED` | Nøglens **Grænse for anmodninger pr. minut** er nået. | Først intet: Exportere prøver igen efter `Retry-After`-tiden. Hæv grænsen, hvis det bliver ved med at ske. |
-| `503` | `UNAVAILABLE` | OneUptime starter op, eller indtagelseskøen er utilgængelig. | Intet: OTLP-exportere prøver selv igen ved `503`. |
+| `503` | `UNAVAILABLE` | OneUptime starter op, eller indtagelseskøen er utilgængelig. | Intet: OTLP-exportere prøver selv igen ved `503`, efter `Retry-After`-tiden (5 sekunder). |
 
 `401`, `402`, `413`, `415` og `422` er permanente fejl for OTLP-exportere: Exporteren kasserer batchen og logger fejlen i stedet for at prøve igen.
 

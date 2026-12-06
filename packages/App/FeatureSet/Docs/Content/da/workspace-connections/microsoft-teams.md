@@ -314,10 +314,10 @@ Når projektets offentlige noter kræver godkendelse, og du slår Microsoft Team
 Microsoft afviste opslaget, fordi botten ikke er i det team. Føj appen til teamet (se [Forbind Microsoft Teams](#forbind-microsoft-teams)) eller, for en privat kanal, til selve kanalen. At føje den til ét team gør intet for de andre.
 :::
 
-:::details The Microsoft Teams card or a rule says Not working
-The project's Microsoft Teams card says **Virker ikke**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Projektejer and Projektadministrator are emailed once each time it happens, and **Opsætningens tilstand** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+:::details Microsoft Teams-kortet eller en regel siger Virker ikke
+Projektets Microsoft Teams-kort siger **Virker ikke**, siden hvornår og hvad Microsoft Teams svarede, når det afviser alle opslag, OneUptime laver for projektet: en Teams-administrator har blokeret appen (`403 BotDisabledByAdmin`), eller forbindelsen har mistet sin adgang (`401`, `403`). OneUptime finder ud af det ved det første opslag, Microsoft afviser. Projektejerne og Projektadministratorerne får en e-mail én gang, hver gang det sker, og **Opsætningens tilstand** viser det. Fjern blokeringen af appen i Teams Administration, hvis den blev blokeret, og tryk derefter på **Forbind igen** på kortet, som igen beder en Microsoft 365-administrator om samtykke: notifikationsreglerne bevares.
 
-A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **Virker ikke** on its card and in **Meddelelse Regler**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+En regel, hvis team eller kanal afviser dens opslag, fordi appen ikke er med i teamet, eller kanalen er slettet, siger **Virker ikke** på sit kort og under **Meddelelse Regler** med det, Microsoft svarede. Føj appen til teamet, eller vælg en anden kanal i reglen. Det næste opslag, der kommer igennem dér, rydder det, og det gør en redigering af reglen også. At Microsoft har travlt (`429`, `503`), markerer intet.
 :::
 
 :::details Microsoft Teams blev ikke forbundet
