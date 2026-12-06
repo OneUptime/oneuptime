@@ -314,10 +314,10 @@ OneUptime AI जो सुधार अनुमोदन के लिए स�
 Microsoft ने पोस्ट अस्वीकार कर दी, क्योंकि बॉट उस टीम में नहीं है। ऐप को टीम में जोड़ें ([Microsoft Teams कनेक्ट करें](#microsoft-teams-कनेक्ट-करें) देखें), या निजी चैनल के लिए, चैनल में ही। एक टीम में जोड़ने से दूसरी टीमों के लिए कुछ नहीं होता।
 :::
 
-:::details The Microsoft Teams card or a rule says Not working
-The project's Microsoft Teams card says **काम नहीं कर रहा**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The प्रोजेक्ट स्वामी and प्रोजेक्ट एडमिन are emailed once each time it happens, and **सेटअप स्वास्थ्य** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+:::details Microsoft Teams कार्ड या कोई नियम "काम नहीं कर रहा" दिखाता है
+जब Microsoft Teams प्रोजेक्ट के लिए OneUptime की हर पोस्ट अस्वीकार करता है, तो प्रोजेक्ट का Microsoft Teams कार्ड **काम नहीं कर रहा** दिखाता है, साथ में यह कि कब से, और Microsoft Teams ने क्या कहा: किसी Teams एडमिन ने ऐप ब्लॉक कर दिया (`403 BotDisabledByAdmin`), या कनेक्शन की पहुँच चली गई (`401`, `403`)। OneUptime को यह उस पहली पोस्ट पर पता चलता है जिसे Microsoft अस्वीकार करता है। हर बार ऐसा होने पर प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन को एक बार ईमेल भेजा जाता है, और **सेटअप स्वास्थ्य** इसे सूचीबद्ध करता है। अगर ऐप ब्लॉक किया गया था, तो Teams एडमिन सेंटर में उसे अनब्लॉक करें, फिर कार्ड पर **फिर से कनेक्ट करें** दबाएँ, जो किसी Microsoft 365 एडमिनिस्ट्रेटर से फिर से सहमति माँगता है: सूचना नियम बने रहते हैं।
 
-A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **काम नहीं कर रहा** on its card and in **सूचना नियम**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+जिस नियम की टीम या चैनल उसकी पोस्ट अस्वीकार करता है, क्योंकि ऐप टीम में नहीं है या चैनल हटा दिया गया, वह नियम अपने कार्ड पर और **सूचना नियम** में **काम नहीं कर रहा** दिखाता है, साथ में यह कि Microsoft ने क्या कहा। ऐप को टीम में जोड़ें, या नियम पर कोई दूसरा चैनल चुनें। वहाँ जाने वाली अगली पोस्ट इसे साफ़ कर देती है, और नियम को संपादित करना भी। Microsoft के व्यस्त होने (`429`, `503`) से कुछ भी चिह्नित नहीं होता।
 :::
 
 :::details Microsoft Teams कनेक्ट नहीं हुआ
