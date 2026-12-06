@@ -563,7 +563,7 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 | `oneuptime.realtime.rooms.active` | 仪表 | `1` | — | 它们当前跟踪的记录种类 |
 | `oneuptime.realtime.pending_events` | 仪表 | `1` | — | 当前等待发送的更改 |
 | `oneuptime.realtime.join.count` | 计数器 | `1` | `oneuptime.realtime.outcome` | 跟踪记录的请求，按结果区分 |
-| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
+| `oneuptime.realtime.connection.count` | 计数器 | `1` | `oneuptime.realtime.transport` | 实时更新的连接，按打开时使用的传输方式区分（`websocket`、`polling`），以及转为 WebSocket 的长轮询连接（`upgraded`） |
 | `oneuptime.realtime.event.count` | 计数器 | `1` | `oneuptime.realtime.table`、`oneuptime.realtime.event_type`、`oneuptime.realtime.outcome` | 已排队、已发送或已丢弃的更改，按表、更改类型和结果区分 |
 | `oneuptime.realtime.cluster.rpc.duration` | 直方图 | `ms` | `oneuptime.realtime.outcome` | 服务器之间相互了解谁在跟踪某项更改所用的时间 |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | 计数器 | `1` | — | 其中超时的次数 |
