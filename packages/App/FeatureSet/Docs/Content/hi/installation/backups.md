@@ -22,10 +22,10 @@ flowchart TB
 
 - **सुसंगत।** PostgreSQL को एक ही ट्रांज़ैक्शन में डंप किया जाता है, इसलिए डंप डेटाबेस का वह रूप है जो एक पल में था, जबकि OneUptime चलता रहता है। ClickHouse हर टेबल का बैकअप उसी रूप में लेता है जैसी वह उसके पार्ट्स पढ़ते समय थी।
 - **सीधे गंतव्य तक।** `pg_dump` का आउटपुट लिखे जाते ही स्टोरेज में स्ट्रीम किया जाता है, और ClickHouse अपना बैकअप खुद स्टोरेज में लिखता है। डेटा कितना भी बड़ा हो, सर्वर की डिस्क पर कुछ नहीं लिखा जाता।
-- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
+- **जाँचा हुआ।** किसी बैकअप को गिने जाने से पहले, गंतव्य पर डंप का आकार उतना ही होना चाहिए जितना लिखा गया था, `pg_restore` को गंतव्य से डंप की विषय-सूची वापस पढ़नी होगी, और ClickHouse का उसके बैकअप का रिकॉर्ड वहाँ होना चाहिए। इससे पता चलता है कि डंप एक पूरा `pg_dump` आर्काइव है, यह नहीं कि उसका डेटा रीस्टोर होता है: वह [रीस्टोर ड्रिल](#रीस्टोर-ड्रिल) दिखाती है। डंप का SHA-256 बैकअप के साथ रखा जाता है, और रीस्टोर कुछ भी बदलने से पहले उसे जाँचता है। जो बैकअप विफल होता है या रद्द किया जाता है, वह अपना लिखा हुआ हटा देता है, इसलिए गंतव्य में केवल पूरे बैकअप रहते हैं।
 - **एन्क्रिप्टेड।** बैकअप HTTPS पर स्टोरेज तक जाते हैं, जब तक कि आप `http://` एंडपॉइंट दर्ज न करें। Amazon S3, Google Cloud Storage, Azure Blob Storage और Cloudflare R2 जो कुछ भी स्टोर करते हैं, उसे एन्क्रिप्ट करते हैं; दूसरे स्टोरेज पर बकेट का एट-रेस्ट एन्क्रिप्शन चालू करें। गंतव्य के क्रेडेंशियल एन्क्रिप्ट करके रखे जाते हैं, और फिर कभी नहीं दिखाए जाते।
-- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
-- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
+- **एक बार में एक।** पूरे इंस्टॉलेशन पर एक समय में एक ही बैकअप, रीस्टोर या रीस्टोर ड्रिल चलती है। बाकी अपनी बारी की प्रतीक्षा करते हैं: जो शेड्यूल किया गया बैकअप किसी दूसरे के चलते समय देय होता है, वह उसके ख़त्म होते ही शुरू होता है।
+- **रीस्टार्ट के बाद फिर से चलता है।** जब किसी शेड्यूल किए गए बैकअप के दौरान OneUptime रीस्टार्ट होता है, जैसा अपग्रेड में होता है, तो बैकअप का लिखा हुआ हटा दिया जाता है और बैकअप 10 मिनट बाद फिर से चलता है। यह एक ही बार फिर चलता है: अगर वह रन भी बीच में रुक जाए, तो अगला बैकअप शेड्यूल के अनुसार चलता है।
 
 हर बैकअप गंतव्य के फ़ोल्डर (जब तक आप कोई और न चुनें, `oneuptime/backups/`) में अपना अलग फ़ोल्डर होता है, जिसका नाम उसके शुरू होने के समय (UTC) पर रखा जाता है:
 
@@ -162,7 +162,7 @@ Ceph, DigitalOcean Spaces, Hetzner Object Storage और S3 API वाले क
 | **सप्ताह का दिन** | वह दिन जब साप्ताहिक बैकअप चलते हैं। |
 | **बैकअप इतने दिन रखें** | 1 से 3650 दिन तक। जब तक आप न बदलें, 30। |
 | **ClickHouse का भी बैकअप लें** | जब तक आप बंद न करें, चालू। PostgreSQL का बैकअप हमेशा लिया जाता है। |
-| **Weekly restore drill** | Under **और फ़ील्ड**. Off unless you turn it on. See [Restore drills](#restore-drills). |
+| **साप्ताहिक रीस्टोर ड्रिल** | **और फ़ील्ड** के अंतर्गत। जब तक आप चालू न करें, बंद। [रीस्टोर ड्रिल](#रीस्टोर-ड्रिल) देखें। |
 
 हर बैकअप के बाद, जो बैकअप **बैकअप इतने दिन रखें** से पहले शुरू हुए थे, वे गंतव्य से और सूची से हटा दिए जाते हैं, सिवाय सफल हुए सबसे नए बैकअप के, जो कितना भी पुराना हो, रखा जाता है। इसलिए बैकअप बंद करना, या किसी लाइसेंस का समाप्त होना, आपको कभी बिना रीस्टोर करने लायक बैकअप के नहीं छोड़ता।
 
@@ -207,34 +207,34 @@ Ceph, DigitalOcean Spaces, Hetzner Object Storage और S3 API वाले क
 स्विच होने तक OneUptime मौजूदा डेटा पर चलता रहता है, और उससे पहले वह जो कुछ इस्तेमाल करता है, उसमें कुछ नहीं बदलता। स्विच से पहले विफल या रद्द होने वाला रीस्टोर सब कुछ वैसा ही छोड़ देता है, और स्विच के दौरान विफल होने वाला रीस्टोर अलग रखी चीज़ें वापस रख देता है। ClickHouse रीस्टोर होने के दौरान आने वाली टेलीमेट्री स्टोर नहीं होती। PostgreSQL रीस्टोर होने के बाद आप साइन आउट हो सकते हैं: ऐसे खाते से साइन इन करें जो बैकअप में है।
 
 :::details रीस्टोर कहता है कि बैकअप किसी दूसरे ENCRYPTION_SECRET से बनाया गया था
-OneUptime जो क्रेडेंशियल स्टोर करता है, जैसे किसी गंतव्य की कुंजी, वे `ENCRYPTION_SECRET` से एन्क्रिप्ट होते हैं। रीस्टोर करने से पहले वह `ENCRYPTION_SECRET` सेट करें जिससे बैकअप बनाया गया था, नहीं तो बाद में वे क्रेडेंशियल पढ़े नहीं जा सकेंगे।
+OneUptime जो क्रेडेंशियल स्टोर करता है, जैसे किसी गंतव्य की कुंजी, वे `ENCRYPTION_SECRET` से एन्क्रिप्ट होते हैं। रीस्टोर करने से पहले वह `ENCRYPTION_SECRET` सेट करें जिससे बैकअप बनाया गया था, नहीं तो बाद में वे क्रेडेंशियल पढ़े नहीं जा सकेंगे, पासवर्ड से साइन-इन विफल होंगे, और जब तक आप इसे सेट नहीं करते, OneUptime शायद फिर से शुरू न हो। फिर भी रीस्टोर करने के लिए, रीस्टोर डायलॉग में वह बॉक्स चुनें जो यह कहता है।
 :::
 
-## Restore drills
+## रीस्टोर ड्रिल
 
-A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **और फ़ील्ड** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+लिखा गया बैकअप अभी रीस्टोर होने वाला बैकअप नहीं है। **और फ़ील्ड** के अंतर्गत, जहाँ आप चुनते हैं कि बैकअप कब चलें, **साप्ताहिक रीस्टोर ड्रिल** चालू करें, और हफ़्ते में एक बार OneUptime सबसे नया सफल बैकअप रीस्टोर करता है, जैसे कोई रीस्टोर करता, लेकिन लाइव डेटाबेस के बगल में अस्थायी डेटाबेस में। OneUptime जो कुछ उपयोग करता है, उसमें कुछ नहीं बदलता, और ड्रिल सफल हो या विफल, अस्थायी डेटाबेस हटा दिए जाते हैं।
 
-| Step | What happens |
+| चरण | क्या होता है |
 | --- | --- |
-| **बैकअप जाँचें** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
-| **PostgreSQL रीस्टोर करें** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
-| **ClickHouse रीस्टोर करें** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
-| **साफ़-सफ़ाई** | The scratch databases are dropped. |
+| **बैकअप जाँचें** | सबसे नया सफल बैकअप गंतव्य पर है, बिना बदले, और यह इंस्टॉलेशन उसे रीस्टोर कर सकता है। |
+| **PostgreSQL रीस्टोर करें** | डंप एक अस्थायी डेटाबेस में रीस्टोर किया जाता है, उसका SHA-256 जाँचा जाता है, और उसके प्रोजेक्ट, उपयोगकर्ता, मॉनिटर और स्थिति पृष्ठ गिनकर बैकअप की गिनती से मिलाए जाते हैं। |
+| **ClickHouse रीस्टोर करें** | टेलीमेट्री एक अस्थायी डेटाबेस में रीस्टोर की जाती है, और उसकी टेबल और पंक्तियाँ गिनी जाती हैं। |
+| **साफ़-सफ़ाई** | अस्थायी डेटाबेस हटा दिए जाते हैं। |
 
-The drill runs at the backups' time on their **सप्ताह का दिन**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+ड्रिल बैकअप के समय पर, उनके **सप्ताह का दिन** को चलती है, यानी रविवार को, जब तक आप साप्ताहिक बैकअप किसी और दिन पर सेट न करें। वह उस समय चलने वाले बैकअप की प्रतीक्षा करती है, ताकि वही बैकअप रीस्टोर करे। बैकअप पेज शेड्यूल के बगल में दिखाता है कि ड्रिल कब चलती है।
 
-A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+ड्रिल को डेटा की दूसरी कॉपी के लिए जगह चाहिए। PostgreSQL का अस्थायी डेटाबेस PostgreSQL सर्वर पर उतनी ही डिस्क लेता है जितनी डेटाबेस लेता है। ClickHouse तभी रीस्टोर होता है जब उसकी डिस्क पर बैकअप के आकार की लगभग 1.25 गुना जगह ख़ाली हो। वरना चरण कारण बताता है, और ड्रिल केवल PostgreSQL को रीस्टोर करके जाँचती है।
 
-The status card shows how the last drill went, **Restore Drills** lists every drill, and **चरण देखें** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+स्टेटस कार्ड दिखाता है कि पिछली ड्रिल कैसी रही, **रीस्टोर ड्रिल** हर ड्रिल को सूचीबद्ध करता है, और **चरण देखें** दिखाता है कि हर चरण में क्या मिला। विफल हुई ड्रिल हर मास्टर एडमिन को ईमेल की जाती है। Admin Dashboard में सर्वर सेटअप दिखाता है कि पिछली बार ड्रिल कब सफल हुई और रीस्टोर में कितना समय लगा। ड्रिल चालू होने और 30 दिनों में कोई सफल न होने पर, वह बताता है कि बैकअप का रीस्टोर होना साबित नहीं हुआ है, और OneUptime स्वास्थ्य चेतावनी देता है।
 
-A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+ड्रिल को ऐसा लाइसेंस चाहिए जिसमें बैकअप शामिल हों, जैसे नए बैकअप को चाहिए। जब किसी ड्रिल के दौरान OneUptime रीस्टार्ट होता है, तो उसके अस्थायी डेटाबेस हटा दिए जाते हैं, और अगली ड्रिल एक हफ़्ते बाद चलती है। ऐसी ड्रिल बताती है कि वह नहीं चल सकी, जैसे वह ड्रिल बताती है जिसे रीस्टोर करने के लिए कोई बैकअप नहीं मिला या जो अपना अस्थायी डेटाबेस नहीं बना सकी: इससे बैकअप के बारे में कुछ पता नहीं चलता, और सर्वर सेटअप इसे विफल रीस्टोर नहीं गिनता।
 
 ## नए सर्वर पर जाएँ
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### पहले ENCRYPTION_SECRET सेट करें
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+नया सर्वर पहली बार शुरू होने से पहले, उसे पुराने इंस्टॉलेशन का `ENCRYPTION_SECRET` और उसकी दूसरी कुंजियाँ दें: Docker Compose पर `config.env` में, Kubernetes पर चार्ट की वैल्यू में, जैसा [OneUptime को स्थानांतरित करें](/docs/installation/move) बताता है। बैकअप दोनों पर रीस्टोर होता है, इसलिए इससे कोई इंस्टॉलेशन Docker Compose से Helm चार्ट पर भी जा सकता है। पुराने `ENCRYPTION_SECRET` के बिना, बैकअप में रखे क्रेडेंशियल पढ़े नहीं जा सकते, पासवर्ड से साइन-इन विफल होते हैं, और रीस्टोर किए गए डेटा पर OneUptime शायद शुरू न हो।
 
 ### नए सर्वर पर OneUptime इंस्टॉल करें
 
@@ -251,7 +251,7 @@ Before the new server starts for the first time, give it the old installation's 
 
 ## जब बैकअप विफल हो
 
-The status card says **पिछला बैकअप विफल रहा**, with the error, and **चरण देखें** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
+स्टेटस कार्ड त्रुटि के साथ **पिछला बैकअप विफल रहा** बताता है, और **चरण देखें** दिखाता है कि वह किस चरण पर रुका और क्यों। हर मास्टर एडमिन को एक ईमेल भी मिलता है, जब तक बैकअप विफल होते रहें तब तक हर 12 घंटे में अधिकतम एक बार। विफल रीस्टोर या रीस्टोर ड्रिल हमेशा ईमेल की जाती है।
 
 ## समस्या निवारण
 
@@ -264,7 +264,7 @@ ClickHouse खुद स्टोरेज से जुड़ता है। �
 :::
 
 :::details PostgreSQL रीस्टोर करने के लिए एक बदलाव ज़रूरी है
-A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
+रीस्टोर, और रीस्टोर ड्रिल, एक डेटाबेस बनाते हैं, जिसकी अनुमति OneUptime के डेटाबेस उपयोगकर्ता को होनी चाहिए। इसे PostgreSQL पर superuser के रूप में चलाएँ, `oneuptime` की जगह अपने `DATABASE_USERNAME` के साथ, फिर दोबारा रीस्टोर करें:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -281,5 +281,5 @@ ALTER USER oneuptime CREATEDB;
 - [एंटरप्राइज़ संस्करण](/docs/self-hosted/enterprise): लाइसेंस, और एंटरप्राइज़ संस्करण क्या जोड़ता है।
 - [अपग्रेड करना](/docs/installation/upgrading): हर अपग्रेड से पहले बैकअप लें।
 - [Docker Compose](/docs/installation/docker-compose): एक सर्वर पर OneUptime चलाएँ।
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [आपदा रिकवरी](/docs/installation/disaster-recovery): हर बैकअप में क्या खो सकता है, और रीस्टोर का अभ्यास कैसे करें।
 :::
