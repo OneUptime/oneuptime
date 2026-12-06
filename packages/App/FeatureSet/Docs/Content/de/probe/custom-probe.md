@@ -225,7 +225,7 @@ Jede Anfrage der Sonde enthält ihre ID und ihren Schlüssel, die Version, die s
 | `probeVersion` | Mit jeder Anfrage | Speichert die Version, die die Sonde ausführt. Ihre Seite und **Benutzerdefinierte Sonden** zeigen an, wenn sie älter als OneUptime ist, und ihre Eigentümer werden einmal benachrichtigt, wenn sie eine Hauptversion zurückfällt. |
 | `probeCapabilities` | Mit jeder Anfrage | Gibt der Sonde nur die Arbeit, die sie erledigen kann. Eine Prüfung, die eine neuere Sonde braucht, schlägt fehl, mit einem Satz, der sagt, dass die Sonde zu aktualisieren ist. |
 | `probeInterfaceAddresses` | Einmal pro Minute | Speichert die Adressen der Netzwerkschnittstellen der Sonde und die, die ihr `PROBE_HOST_IP_ADDRESSES` mitteilt. [Sicherheitsereignisse](/docs/telemetry/security-events) erkennt daran die eigenen Abfragen, Erkennungsscans und Monitorprüfungen der Sonde in Ihren Netzwerkflüssen, und die Sperrliste sperrt sie nie. Loopback-, Link-Local- und Multicast-Adressen werden weggelassen. |
-| `recentProblems` | Mit einer Rückmeldung, wenn es etwas Neues gibt | Bewahrt 24 Stunden lang, nur in Valkey, die Warnungen und Fehler auf, die die Sonde protokolliert hat (höchstens die letzten 50), jedes Mal, wenn sie OneUptime nicht erreichen konnte, und die Einstellungen, die sie beim Start ausgegeben hat, einmal und dann stündlich gesendet. Schlüssel und Passwörter sind verborgen, wie in ihrem Log. Ihre Seite zeigt sie Projektinhabern und Projektadministratoren unter **Aktuelle Probleme** und **Starteinstellungen**. Nicht gesendet, wenn die Sonde mit `PROBE_SEND_RECENT_LOGS=false` gestartet wurde. |
+| `recentProblems` | Mit einer Rückmeldung, wenn es etwas Neues gibt | Bewahrt 24 Stunden lang, nur in Valkey, die Warnungen und Fehler auf, die die Sonde protokolliert hat (höchstens die letzten 50), jedes Mal, wenn sie OneUptime nicht erreichen konnte, und die Einstellungen, die sie beim Start ausgegeben hat, einmal und dann stündlich gesendet. Schlüssel und Passwörter sind verborgen, wie in ihrem Log. Die Seite der Sonde zeigt sie Projektinhabern und Projektadministratoren unter **Aktuelle Probleme** und **Starteinstellungen**. Nicht gesendet, wenn die Sonde mit `PROBE_SEND_RECENT_LOGS=false` gestartet wurde. |
 
 OneUptime speichert außerdem die Adresse, von der aus sich die Sonde meldet, so wie OneUptime sie sieht: die NAT Ihres Netzwerks, wenn es eine hat. Die Seite der Sonde zeigt beide unter **Sondenstatus** als **Meldeadresse** und **Schnittstellenadressen**, für alle, die die Sonde lesen dürfen, und keine von beiden für eine Sonde, die sich noch nicht gemeldet hat.
 
@@ -444,7 +444,7 @@ Die Grenzen, in denen ein synthetischer Monitor läuft (wie viele gleichzeitig l
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximale Anzahl an Netzwerkgeräte-Abfrageergebnissen, die die Sonde in einer Batch-Anfrage an OneUptime bündelt, von 1 bis 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximale Wartezeit in Millisekunden, bevor die Sonde einen Teil-Batch von Netzwerkgeräte-Abfrageergebnissen sendet, von 0 bis 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximale Anzahl ungesendeter Netzwerkgeräte-Abfrageergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 20000. |
-| `PROBE_SEND_RECENT_LOGS` | `true` | Auf `false` setzen, um weder die Warnungen und Fehler, die die Sonde protokolliert, noch die Zeitpunkte, zu denen sie OneUptime nicht erreichen konnte, noch ihre Starteinstellungen mit ihren Rückmeldungen zu senden: Sie bleiben in ihrem eigenen Log. Siehe [Was eine Sonde bei ihrer Meldung sendet](#was-eine-sonde-bei-ihrer-meldung-sendet). |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Auf `false` setzen, um weder die Warnungen und Fehler, die die Sonde protokolliert, noch die Zeitpunkte, zu denen sie OneUptime nicht erreichen konnte, noch ihre Starteinstellungen mit ihren Rückmeldungen zu senden: Diese Angaben bleiben im eigenen Log der Sonde. Siehe [Was eine Sonde bei ihrer Meldung sendet](#was-eine-sonde-bei-ihrer-meldung-sendet). |
 
 ### Netzwerk-Discovery
 
@@ -502,7 +502,7 @@ Sobald die Sonde OneUptime wieder erreicht, können Sie dasselbe auf ihrer Seite
 :::steps
 #### Den beim Start ausgegebenen Umgebungsblock lesen
 
-Jede Sonde gibt beim Start einen JSON-Block aus, mit der verwendeten OneUptime-URL, ihrer Anfragefrist, ihren Proxy-Einstellungen, den geerbten DNS-Resolvern, der Node- und OS-Version und der Angabe, ob die TLS-Prüfung abgeschaltet wurde. Ihre Seite zeigt ihn unter **Starteinstellungen**. Fügen Sie diesen Block jeder Problemmeldung bei.
+Jede Sonde gibt beim Start einen JSON-Block aus, mit der verwendeten OneUptime-URL, ihrer Anfragefrist, ihren Proxy-Einstellungen, den geerbten DNS-Resolvern, der Node- und OS-Version und der Angabe, ob die TLS-Prüfung abgeschaltet wurde. Die Seite der Sonde zeigt ihn unter **Starteinstellungen**. Fügen Sie diesen Block jeder Problemmeldung bei.
 
 #### Den Fehlerbericht finden
 
