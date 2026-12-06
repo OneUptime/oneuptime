@@ -118,7 +118,7 @@ OneUptime Cloud では、プランに含まれないトグルの横にプラン�
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | 時間枠あたりの 1 つのプロジェクトから 1 つのアドレスへの招待の数。そのプロジェクトのプライベートステータスページとチームの合計です。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | 時間枠あたりの 1 つのアドレスへの招待の数。すべてのプロジェクトの合計です。 |
 
-`config.env` も Helm チャートの値もこれらを渡さないので、 `app` コンテナーの環境に自分で追加してください。Helm チャートでは `app.extraEnv` またはチャート全体の `extraEnv` を、Docker Compose では `docker-compose.override.yml` を使います。ネットワークごとの制限がどのアドレスを数えるかは `TRUSTED_PROXY_HOPS` で決まります。
+Docker Compose では、`config.env` で設定してから `npm start` をもう一度実行してください。Helm チャートの値はこれらを渡さないので、`app.extraEnv` またはチャート全体の `extraEnv` で、`app` コンテナーの環境に自分で追加してください。ネットワークごとの制限がどのアドレスを数えるかは `TRUSTED_PROXY_HOPS` で決まります。
 
 ## 購読者にリソースとイベントタイプを選ばせる
 
