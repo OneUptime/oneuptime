@@ -4050,7 +4050,7 @@ export default class AnalyticsDatabaseService<
 
     if (!this.databaseClient) {
       throw new ServiceUnavailableException(
-        "ClickHouse client is not connected",
+        "The ClickHouse client is not connected yet. Try again in a few seconds.",
         CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }
@@ -4069,7 +4069,7 @@ export default class AnalyticsDatabaseService<
 
     if (!this.ingestDatabaseClient) {
       throw new ServiceUnavailableException(
-        "ClickHouse ingest client is not connected",
+        "The ClickHouse ingest client is not connected yet. Try again in a few seconds.",
         CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }
@@ -4106,7 +4106,7 @@ export default class AnalyticsDatabaseService<
 
     if (!this.migrationDatabaseClient) {
       throw new ServiceUnavailableException(
-        "ClickHouse migration client is not connected",
+        "The ClickHouse migration client is not connected yet. Try again in a few seconds.",
         CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }

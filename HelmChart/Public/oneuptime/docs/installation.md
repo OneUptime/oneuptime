@@ -20,11 +20,22 @@ Autoscaling is off by default, so this does not apply to a stock install.
 ## 1. Create a `values.yaml`
 
 Create a `values.yaml` file and set `host` to the domain name or IP address
-people will use to open OneUptime, without `http://`:
+people will use to open OneUptime, without `http://`, and `scale` to the size
+to run:
 
 ```yaml
 host: oneuptime.example.com
+# One team: small.
+# Production: medium.
+scale: small
 ```
+
+`small` runs one pod of each service, for one team or a trial; `medium` runs
+two of each, with autoscaling, for production; `auto` has the chart choose
+between the two from your cluster's nodes. [Sizing](sizing.md) says what each
+runs and how much telemetry it keeps. Without `scale`, each service runs one
+pod with little CPU and memory, and the install notes say what that leaves
+out.
 
 OneUptime serves its own pages only at `host`: any other address is taken for
 a status page's custom domain, and shows a page that says which `host` to set.
@@ -57,6 +68,15 @@ Only when none is the default, add one to `values.yaml`:
 global:
   storageClass: "standard"
 ```
+
+Without one, the volumes wait for a default class, and so do the databases.
+`helm install` checks for you: when the cluster has no default class, it ends
+with a warning that lists the classes, and the commands that make one the
+default or install again with it named. To check, it lists the cluster's
+StorageClasses, which belong to the cluster: when you may act in one
+namespace alone, Kubernetes refuses, and `helm install` fails with
+`storageclasses.storage.k8s.io is forbidden`. Then name a class as above, or
+add `global.storageClassCheck: false`.
 
 ## 3. Install the chart
 

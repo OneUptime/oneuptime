@@ -25,6 +25,7 @@ const {
 } = require("../../Scripts/Install/Config");
 const { readSettings } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { readSettingRegistry } = require("../../Scripts/Install/SettingValues");
+const { knownSettingNames } = require("../../Scripts/Install/ConfigSettings");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CONFIG_SCRIPT = path.join(REPO_ROOT, "Scripts", "Install", "Config.js");
@@ -124,6 +125,29 @@ describe("npm run config -- check on Docker Compose", () => {
     expect(result.status).toBe(0);
   });
 
+  // The id npm run doctor -- --json names each by (DoctorFinding.js, #12821), and the setting it is about.
+  test("each of the three has its id: the server's own for a value it cannot read", () => {
+    const settings = readSettings(
+      startedConfig({
+        PORT: "4000",
+        DISABLE_INSTANCE_CHECK_IN: "yes",
+        LOG_LEVEL: "debug",
+      }),
+    );
+
+    expect(
+      configCheckFindings(settings, {
+        known: knownSettingNames(REPO_ROOT, settings),
+      }).map((entry) => {
+        return [entry.id, entry.component];
+      }),
+    ).toEqual([
+      ["setting-unknown", "PORT"],
+      ["invalid-environment-config", "DISABLE_INSTANCE_CHECK_IN"],
+      ["setting-value-respelled", "LOG_LEVEL"],
+    ]);
+  });
+
   test("config.env as npm start leaves it says nothing", () => {
     const file = path.join(folder, "started.env");
     const said = [];
@@ -219,6 +243,8 @@ describe("the session replay budget against ClickHouse's disk", () => {
       }),
     ).toEqual([
       {
+        // Its id, as npm run doctor -- --json names it (#12821).
+        id: "session-replay-budget-exceeds-disk",
         level: "warn",
         message:
           "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY lets one project's session recordings take 1.1 GB a day, and the disk ClickHouse keeps them on (/var/lib/docker) has 800 MB free: one day of them could fill it, and stop the databases on it.",
@@ -356,6 +382,16 @@ describe("npm run config -- check --kubernetes", () => {
         "LOG_LEVEL=debug in the environment of oneuptime-app and oneuptime-worker works, as DEBUG.",
         "Write it DEBUG in your values.yaml, as OneUptime spells it.",
       ],
+    ]);
+    // Each with its id and the setting it is about, as on Docker Compose (#12821).
+    expect(
+      findings.map((entry) => {
+        return [entry.id, entry.component];
+      }),
+    ).toEqual([
+      ["setting-unknown", "PROVISON_SSL"],
+      ["invalid-environment-config", "DISABLE_INSTANCE_CHECK_IN"],
+      ["setting-value-respelled", "LOG_LEVEL"],
     ]);
     expect(JSON.stringify(findings)).not.toContain("hunter2");
   });

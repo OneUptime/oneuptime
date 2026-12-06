@@ -99,6 +99,23 @@ Op een nieuwe Ubuntu-, Debian- of op RHEL gebaseerde server kan één commando d
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+Het vraagt ook naar het e-mailadres en wachtwoord van het beheerdersaccount en naar uw mailserver; beide kunt u met Enter overslaan. Zodra OneUptime draait, voert het `npm run finish-setup` uit. Dat controleert het beheerdersaccount, HTTPS, e-mail met een test-e-mail aan de beheerder, de sonde en de back-ups, en wacht een paar minuten op wat vanzelf komt, zoals het certificaat van Let's Encrypt. Het eindigt met één samenvatting die voor alles wat nog niet klaar is zegt wat u moet doen. Voer `npm run finish-setup` uit in de map `oneuptime` om opnieuw te controleren.
+
+Om zonder vragen te installeren, bijvoorbeeld vanuit cloud-init, geeft u de antwoorden als omgevingsvariabelen. De opmerkingen bovenaan het installatiescript noemen ze allemaal. Dit commando richt HTTPS met Let's Encrypt, het beheerdersaccount en e-mail in en zet registratie uit:
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
 On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
 
 Zo draait u OneUptime in productie: het installatieprogramma zet de [volledige installatie vanuit de repository](#volledige-installatie-vanuit-de-repository) hieronder op, die `npm run update`, `npm run backup`, `npm run restore` en `npm run doctor` draaiende houden. De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) is om OneUptime uit te proberen.
@@ -520,9 +537,17 @@ Zet het eigen privéadres van de server in plaats van `10.0.0.5`, nooit een open
 ClickHouse bewaart uw telemetrie in het Docker-volume `oneuptime_clickhouse`. Zo maakt u samen met PostgreSQL een back-up van ClickHouse:
 
 - **Kleine installaties**: geef `--with-clickhouse` mee (`npm run backup -- --with-clickhouse`, of zet `BACKUP_CLICKHOUSE=true` in `config.env`) om elke ClickHouse-tabel naar `Backups/clickhouse-<date>T<time>Z-v<version>/` te exporteren.
-- **Grote telemetrievolumes (native `BACKUP DATABASE`)**: stel `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` in op een ClickHouse-back-updoel zoals `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` of `Disk('backups', 'clickhouse-{DAY}')`, en voer `npm run backup -- --clickhouse-native-backup` uit (of zet `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse schrijft rechtstreeks naar objectopslag of de back-upschijf zonder rijen via stdout te streamen; de plaatshouders `{DAY}` en `{TIMESTAMP}` worden automatisch ingevuld.
+- **Grote telemetrievolumes (native `BACKUP DATABASE`)**: stel `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` in op de plek waar ClickHouse de back-up schrijft, en voer `npm run backup -- --clickhouse-native-backup` uit (of zet `CLICKHOUSE_NATIVE_BACKUP=true`). `File('clickhouse-{BACKUP}/')` bewaart hem in het volume `oneuptime_clickhouse`, zonder iets in te stellen; `S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` houdt hem buiten de server. ClickHouse schrijft hem gecomprimeerd, zonder rijen door het script te sturen.
+
+`--with-clickhouse` slaat elke tabel die rijen bevat één keer op, niet de tabellen en views daarbovenop, die OneUptime zelf opnieuw aanmaakt. De rijen worden ongecomprimeerd geschreven, en een run wordt geweigerd als de map er geen ruimte voor heeft. Geen van beide manieren slaat de adres- en gebruikerskluizen van Security Events op, die maar 30 dagen bijhouden wie een adres of gebruiker was.
+
+In de bestemming van een native back-up wordt `{BACKUP}` de naam van de dump, zodat elke back-up een eigen plek heeft: ClickHouse overschrijft geen enkele back-up, dus een bestemming met `{DAY}` mislukt een maand later, als de back-up van die dag er al staat. Een `File(...)`-back-up heeft ruimte nodig op de schijf van ClickHouse, en een run wordt geweigerd als er te weinig is; hij wordt samen met zijn dump verwijderd. Een back-up in S3 blijft staan tot de eigen levenscyclusregels van de bucket hem verwijderen. De sleutels staan nooit op een opdrachtregel of in wat de back-up toont.
 
 When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
+Om ClickHouse samen met PostgreSQL te herstellen, voert u `npm run restore -- --with-clickhouse` uit. De export wordt hersteld in een nieuwe ClickHouse-database, die pas daarna de plaats inneemt van die van OneUptime; die blijft bewaard als `oneuptime_old_<time>`, zonder zijn materialized views. Mislukt een stap, dan blijft de database van ClickHouse zoals hij was. Bent u tevreden met de herstelde gegevens, verwijder dan de oude met de opdracht die het herstel aan het eind toont.
+
+Om in plaats daarvan een native back-up te herstellen, voert u `npm run restore -- --clickhouse-native-restore` uit: die wordt op dezelfde manier hersteld. De back-up schrijft zonder zijn sleutels op waar hij naartoe ging, naast de dump in `Backups/clickhouse-<date>T<time>Z-v<version>/native-backup.txt`, dus een back-up in S3 wordt hersteld met de sleutels in `CLICKHOUSE_BACKUP_DESTINATION`. `--with-clickhouse` herstelt hem ook als de back-up geen export heeft. Om er een van een andere plek te herstellen, geeft u die op: `npm run restore -- --clickhouse-native-restore="File('clickhouse-2026-12-01T0215Z-v18.3.0/')"`.
 
 To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.
 
@@ -769,6 +794,8 @@ npm run update
 
 Bij het herstarten geeft Docker de app een minuut om te stoppen. De app gebruikt die om de achtergrondtaken af te maken die hij uitvoert en om de gegevens op te slaan die hij vasthoudt. Een taak die tegen het einde van die minuut nog loopt, wordt gestopt, en de wachtrij start die na een paar minuten opnieuw.
 
+Voordat het downloadt, controleert `npm run update` of de schijf waarop Docker zijn images bewaart ruimte heeft voor de nieuwe: ongeveer zoveel als de OneUptime-images die nu draaien innemen, en daarbovenop 2 GB voor de databases. Is er minder, dan stopt het voordat het iets verandert en zegt het hoeveel u moet vrijmaken; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` werkt toch bij. Zodra de nieuwe release draait, verwijdert het de images van eerdere releases die geen container gebruikt, zodat ze de schijf niet update na update vullen. Het verwijdert alleen images van OneUptime en die deze installatie heeft gedraaid, nooit een image die een container gebruikt, en nooit een volume. Om ze te houden, voert u `npm run update -- --keep-old-images` uit of zet u `ONEUPTIME_KEEP_OLD_IMAGES=true` in `config.env`. `npm run cleanup` verwijdert ze wanneer u het uitvoert.
+
 Overstappen op een nieuwe hoofdversie (van 13 naar 14, bijvoorbeeld) kan meer vergen: lees [OneUptime upgraden](/docs/installation/upgrading) voordat u begint.
 
 `APP_TAG=release` in `config.env` haalt altijd de nieuwste release van de Community Edition op. Om op één versie te blijven, stelt u `APP_TAG` in op het nummer ervan, zoals `14.0.22`. Voor de Enterprise Edition zijn de tags `enterprise-release` en `enterprise-14.0.22`.
@@ -850,7 +877,7 @@ When a start fails, because Docker Compose could not start a container or OneUpt
 
 When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
 
-Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
+Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.
 
 Om ook de recente fouten van elke dienst te zien, elk met de naam van de dienst:
 

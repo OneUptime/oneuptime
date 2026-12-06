@@ -89,6 +89,45 @@ const uncheckedNotesOf = (answer) => {
   });
 };
 
+/*
+ * Pure: the same checks one by one, as --json lists them under `skipped`
+ * (#12821): { check, title, sentence } each, in the answer's order. Empty
+ * when every check ran, and from a server older than the list.
+ */
+const uncheckedChecksOf = (answer) => {
+  if (!answer || !Array.isArray(answer.unchecked)) {
+    return [];
+  }
+
+  const findingIds = (Array.isArray(answer.findings) ? answer.findings : [])
+    .filter((entry) => {
+      return entry && typeof entry.id === "string";
+    })
+    .map((entry) => {
+      return entry.id;
+    });
+
+  return answer.unchecked
+    .filter((entry) => {
+      return (
+        entry &&
+        typeof entry.sentence === "string" &&
+        entry.sentence &&
+        findingIds.indexOf(`${UNCHECKED_FINDING_PREFIX}${entry.check}`) === -1
+      );
+    })
+    .map((entry) => {
+      return {
+        check: String(entry.check || ""),
+        title:
+          typeof entry.title === "string" && entry.title
+            ? entry.title
+            : String(entry.check || ""),
+        sentence: entry.sentence,
+      };
+    });
+};
+
 // Pure: how many checks the notes among `findings` say could not run.
 const uncheckedCountOf = (findings) => {
   return findings.reduce((count, entry) => {
@@ -122,6 +161,7 @@ const uncheckedSummaryOf = (findings) => {
 module.exports = {
   UNCHECKED_FINDING_PREFIX,
   uncheckedNotesOf,
+  uncheckedChecksOf,
   uncheckedCountOf,
   uncheckedSummaryOf,
 };

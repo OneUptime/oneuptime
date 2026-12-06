@@ -52,6 +52,8 @@ import ObjectID from "../../Types/ObjectID";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import CommonAPI from "./CommonAPI";
 import ProbeReplicaDiagnosticsStore from "../Utils/Probe/ProbeReplicaDiagnosticsStore";
+import ProbeAgreementStore from "../Utils/Probe/ProbeAgreementStore";
+import { ProbeDisagreement } from "../../Types/Probe/ProbeDisagreement";
 import { ProbeReplicaDiagnostics } from "../../Types/Probe/ProbeReplicaDiagnostics";
 import ProbeSelfChecksUtil, {
   PROBE_SELF_CHECKS_ROUTE,
@@ -61,6 +63,13 @@ import ProbeKeyRefusalUtil, {
   PROBE_KEY_REFUSAL_ROUTE,
   ProbeKeyRefusal,
 } from "../../Types/Probe/ProbeKeyRefusal";
+import ProbeRecentProblemsStore from "../Utils/Probe/ProbeRecentProblemsStore";
+import ProbeRecentProblemsUtil, {
+  GLOBAL_PROBE_RECENT_PROBLEMS_ROUTE,
+  PROBE_RECENT_PROBLEMS_ROUTE,
+  ProbeRecentProblems,
+} from "../../Types/Probe/ProbeRecentProblems";
+import Permission from "../../Types/Permission";
 
 // What a caller that asks for no fields in particular gets back.
 const DEFAULT_GLOBAL_PROBE_SELECT: Select<Probe> = {
@@ -331,7 +340,8 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
      * What a custom probe's own self-checks found (#12955,
      * Types/Probe/ProbeSelfChecks): whether each of its replicas can send
      * ICMP pings - or checks ping monitors over TCP port 80, and why - and
-     * run the synthetic browser, with /dev/shm's free space. For the
+     * run the synthetic browser, with /dev/shm's free space, and how far
+     * its clock was off OneUptime's when it checked in (#12967). For the
      * members of the probe's own project who can read its probes; the
      * probe is read as they would read it, so another project's probe, or
      * a global probe - no project's row - is not answered for, and its
@@ -381,12 +391,18 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             await ProbeReplicaDiagnosticsStore.getProbeReplicaDiagnostics(
               probeId,
             );
+          // Whether it fails what the other probes pass (#12957).
+          const disagreement: ProbeDisagreement | null =
+            await ProbeAgreementStore.getDisagreement(probeId.toString());
 
           return Response.sendJsonObjectResponse(
             req,
             res,
             ProbeSelfChecksUtil.toJSON(
-              ProbeSelfChecksUtil.fromReplicaDiagnostics(replicas),
+              ProbeSelfChecksUtil.fromReplicaDiagnostics(
+                replicas,
+                disagreement,
+              ),
             ),
           );
         } catch (err) {
@@ -451,6 +467,120 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             req,
             res,
             ProbeKeyRefusalUtil.toAnswer(refusal),
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * What went wrong on a custom probe in the last 24 hours, as its
+     * replicas sent it with their check-ins (#12964, Types/Probe/
+     * ProbeRecentProblems): its warnings and errors, the times it could not
+     * reach OneUptime and where its requests stalled, and the settings it
+     * started with. Its log lines can name what its monitors check, so only
+     * the project's owners and admins read them; the probe is read as they
+     * would read it, so another project's probe, or a global probe, is not
+     * answered for. No replica when none sent anything, or Valkey could not
+     * be read.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id${PROBE_RECENT_PROBLEMS_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertPermittedInProject({
+            databaseProps: props,
+            allowedPermissions: [
+              Permission.ProjectOwner,
+              Permission.ProjectAdmin,
+            ],
+            errorMessage:
+              "A probe's recent problems and startup settings take a Project Owner or Project Admin.",
+          });
+
+          const idParam: string = String(req.params["id"] || "").trim();
+
+          if (!ObjectID.isValidUUID(idParam)) {
+            throw new BadDataException("Probe ID is not valid.");
+          }
+
+          const probeId: ObjectID = new ObjectID(idParam);
+
+          const probe: Probe | null = await ProbeService.findOneById({
+            id: probeId,
+            select: {
+              projectId: true,
+            },
+            props,
+          });
+
+          CommonAPI.assertResourceBelongsToProject({
+            resourceProjectId: probe?.projectId,
+            projectId,
+          });
+
+          const problems: ProbeRecentProblems =
+            await ProbeRecentProblemsStore.read(probeId);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            ProbeRecentProblemsUtil.toAnswer(problems),
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * The same of a global probe, for a master admin on Health > Global
+     * Probes (#12964): its log lines can name the monitors of every
+     * project. A master admin's session only, never the master API key.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id${GLOBAL_PROBE_RECENT_PROBLEMS_ROUTE}`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const idParam: string = String(req.params["id"] || "").trim();
+
+          if (!ObjectID.isValidUUID(idParam)) {
+            throw new BadDataException("Probe ID is not valid.");
+          }
+
+          const probeId: ObjectID = new ObjectID(idParam);
+
+          const probe: Probe | null = await ProbeService.findOneById({
+            id: probeId,
+            select: {
+              isGlobalProbe: true,
+              projectId: true,
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+
+          if (!probe || !probe.isGlobalProbe || probe.projectId) {
+            throw new BadDataException("This is not a global probe.");
+          }
+
+          const problems: ProbeRecentProblems =
+            await ProbeRecentProblemsStore.read(probeId);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            ProbeRecentProblemsUtil.toAnswer(problems),
           );
         } catch (err) {
           next(err);

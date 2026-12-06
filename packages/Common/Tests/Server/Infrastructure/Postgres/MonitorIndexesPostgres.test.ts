@@ -94,14 +94,38 @@ const EXPECTED_INDEXES: ReadonlyArray<{
   { columns: "incomingEmailCustomLocalPart", predicate: null, isUnique: true },
   { columns: "name", predicate: null, isUnique: false },
   { columns: "currentMonitorStatusId", predicate: null, isUnique: false },
+  /*
+   * The monitors whose owners are not told of them yet, oldest first, as
+   * the job that tells them reads them, and nothing else (#12215:
+   * IndexOnlyRowsStillToNotify1809188880000 replaced the full index on the
+   * flag).
+   */
   {
-    columns: "isOwnerNotifiedOfResourceCreation",
-    predicate: null,
+    columns: "createdAt,_id",
+    predicate:
+      '(("isOwnerNotifiedOfResourceCreation" = false) AND ("deletedAt" IS NULL))',
     isUnique: false,
   },
-  { columns: "serverMonitorSecretKey", predicate: null, isUnique: false },
-  { columns: "incomingRequestSecretKey", predicate: null, isUnique: false },
-  { columns: "incomingEmailSecretKey", predicate: null, isUnique: false },
+  /*
+   * The keys stored as written, from before the columns were kept
+   * encrypted, and no ciphertext (#12210: DropIndexesOnMarkdownAndCiphertext
+   * 1809188830000 made the three indexes partial).
+   */
+  {
+    columns: "serverMonitorSecretKey",
+    predicate: "(\"serverMonitorSecretKey\" !~~ 'U2FsdGVkX1%'::text)",
+    isUnique: false,
+  },
+  {
+    columns: "incomingRequestSecretKey",
+    predicate: "(\"incomingRequestSecretKey\" !~~ 'U2FsdGVkX1%'::text)",
+    isUnique: false,
+  },
+  {
+    columns: "incomingEmailSecretKey",
+    predicate: "(\"incomingEmailSecretKey\" !~~ 'U2FsdGVkX1%'::text)",
+    isUnique: false,
+  },
   /*
    * The keys' lookup hashes, which a request presenting a key finds its
    * monitor by now that the key is kept encrypted (#9012: built online by

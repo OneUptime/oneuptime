@@ -19,6 +19,7 @@ import {
   SettingDefinition,
   SettingType,
 } from "../../../Types/Configuration/Setting";
+import { InstallationHealthFindingId } from "../../../Types/InstallationHealth/InstallationHealth";
 
 /*
  * What each value of a setting is to OneUptime (#12879, #12880): read as
@@ -45,6 +46,9 @@ interface ScriptReading {
 }
 
 interface ScriptFinding {
+  // The id npm run doctor -- --json names it by, and the setting it is about (#12821).
+  id: string;
+  component?: string | undefined;
   level: string;
   name: string;
   message: string;
@@ -332,6 +336,9 @@ describe("the install scripts read each value the same way", () => {
 
     expect(findings).toEqual([
       {
+        // The server's own id for a value it cannot read.
+        id: InstallationHealthFindingId.InvalidEnvironmentConfig,
+        component: "DISABLE_INSTANCE_CHECK_IN",
         level: "warn",
         name: "DISABLE_INSTANCE_CHECK_IN",
         message:
@@ -339,6 +346,8 @@ describe("the install scripts read each value the same way", () => {
         fix: "Write DISABLE_INSTANCE_CHECK_IN=true or DISABLE_INSTANCE_CHECK_IN=false in config.env, then run npm start.",
       },
       {
+        id: "setting-value-respelled",
+        component: "LOG_LEVEL",
         level: "note",
         name: "LOG_LEVEL",
         message: "LOG_LEVEL=debug in config.env works, as DEBUG.",

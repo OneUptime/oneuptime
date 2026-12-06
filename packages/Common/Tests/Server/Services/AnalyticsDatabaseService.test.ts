@@ -1164,13 +1164,13 @@ describe("AnalyticsDatabaseService", () => {
 
       const runs: Array<[string, () => Promise<unknown>]> = [
         [
-          "ClickHouse client is not connected",
+          "The ClickHouse client is not connected yet. Try again in a few seconds.",
           () => {
             return svc.execute("SELECT 1");
           },
         ],
         [
-          "ClickHouse ingest client is not connected",
+          "The ClickHouse ingest client is not connected yet. Try again in a few seconds.",
           () => {
             return svc.insertJsonRows([
               { column_ObjectID: ObjectID.generate().toString() },
@@ -1178,7 +1178,7 @@ describe("AnalyticsDatabaseService", () => {
           },
         ],
         [
-          "ClickHouse migration client is not connected",
+          "The ClickHouse migration client is not connected yet. Try again in a few seconds.",
           () => {
             return svc.execute("SELECT 1", MigrationExecuteOptions);
           },

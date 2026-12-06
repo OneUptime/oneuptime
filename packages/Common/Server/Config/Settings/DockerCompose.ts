@@ -64,14 +64,40 @@ const DockerComposeSettings: SettingGroupDefinition = {
       type: SettingType.String,
       readBy: [SettingReader.Scripts],
     },
+    // npm run update and npm run rollback (Scripts/Install/OldImages.js, #12845).
+    {
+      name: "ONEUPTIME_KEEP_OLD_IMAGES",
+      type: SettingType.String,
+      description:
+        "true keeps the images of the release npm run update or npm run rollback left behind.",
+      readBy: [SettingReader.Scripts],
+    },
     {
       name: "ONEUPTIME_RUN_BACKUP",
       type: SettingType.String,
       readBy: [SettingReader.Scripts],
     },
+    // npm run finish-setup (Scripts/Install/FinishSetup.js, #12847).
+    {
+      name: "ONEUPTIME_SETUP_WAIT_SECONDS",
+      type: SettingType.Duration,
+      defaultValue: "300",
+      min: 0,
+      description:
+        "How long npm run finish-setup waits for the certificate, a global probe and the admin account, in seconds.",
+      readBy: [SettingReader.Scripts],
+    },
     {
       name: "ONEUPTIME_SKIP_BACKUP",
       type: SettingType.String,
+      readBy: [SettingReader.Scripts],
+    },
+    // npm run update (Scripts/Install/OldImages.js, #12845).
+    {
+      name: "ONEUPTIME_SKIP_DISK_CHECK",
+      type: SettingType.String,
+      description:
+        "true lets npm run update pull the new release's images when the disk has less room than they need.",
       readBy: [SettingReader.Scripts],
     },
     {

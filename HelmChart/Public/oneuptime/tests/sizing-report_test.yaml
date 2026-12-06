@@ -54,6 +54,24 @@ tests:
       clickhouseOperator.altinity.enabled: true
     asserts:
       - matchRegexRaw:
-          pattern: "  Postgres: CloudNativePG, 3 instance\\(s\\), a 25Gi volume each\\."
+          pattern: "  Postgres: CloudNativePG, 3 instance\\(s\\), a 500Gi volume each\\."
       - matchRegexRaw:
-          pattern: "  ClickHouse: Altinity operator, 2 shard\\(s\\) x 2 replica\\(s\\) = 4 pods, a 25Gi volume each\\."
+          pattern: "  ClickHouse: Altinity operator, 2 shard\\(s\\) x 2 replica\\(s\\) = 4 pods, a 1Ti volume each\\."
+
+  # The volumes the operators' databases get: the profile's (#12917; the
+  # report printed the stock 25Gi whatever the profile), or the size set.
+  - it: gives the operator-managed databases' volumes the size set, over the profile's
+    set:
+      scale: large
+      sizing.report: true
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.persistence.size: 750Gi
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.persistence.size: 2Ti
+    asserts:
+      - matchRegexRaw:
+          pattern: "  Postgres: CloudNativePG, 3 instance\\(s\\), a 750Gi volume each\\."
+      - matchRegexRaw:
+          pattern: "  ClickHouse: Altinity operator, 2 shard\\(s\\) x 2 replica\\(s\\) = 4 pods, a 2Ti volume each\\."

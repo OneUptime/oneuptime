@@ -1,6 +1,7 @@
 import {
   SettingDefinition,
   SettingGroupDefinition,
+  SettingReader,
   SettingTemplatePart,
   SettingType,
 } from "../../../Types/Configuration/Setting";
@@ -10,34 +11,45 @@ const PushNotificationsSettings: SettingGroupDefinition = {
   title: "Push notifications",
   template: SettingTemplatePart.Advanced,
   settings: [
+    // While both keys are empty, npm start writes a pair of the install's own (#12843).
     {
       name: "VAPID_PUBLIC_KEY",
       type: SettingType.String,
       isSecret: false,
+      readBy: [SettingReader.App, SettingReader.Scripts],
       helm: "vapid.publicKey",
       template: {
         value: "",
         comment: [
-          "VAPID keys for Web Push Notifications",
-          "Generate using: npx web-push generate-vapid-keys",
+          "VAPID keys for Web Push Notifications: the key pair browsers subscribe to",
+          "notifications with. While both are empty, npm start writes a pair of its own",
+          "here. Keep the pair: a browser registered with one gets no notification",
+          "signed with another. To use a pair of your own, set both.",
         ],
       },
     },
     {
       name: "VAPID_PRIVATE_KEY",
       type: SettingType.Secret,
+      readBy: [SettingReader.App, SettingReader.Scripts],
       helm: "vapid.privateKey",
       template: {
         value: "",
       },
     },
+    // Empty: this server's own address, https:// and HOST (#12843).
     {
       name: "VAPID_SUBJECT",
       type: SettingType.String,
-      defaultValue: "mailto:support@oneuptime.com",
+      description:
+        "Where the browsers' push services can reach you: an https:// address, or mailto: and an email address. Empty means https:// and HOST.",
       helm: "vapid.subject",
       template: {
-        value: "mailto:support@oneuptime.com",
+        value: "",
+        comment: [
+          "Where the browsers' push services can reach you: an https:// address, or",
+          "mailto: and an email address. Empty means https:// and HOST.",
+        ],
       },
     },
     {

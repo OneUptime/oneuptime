@@ -25,8 +25,9 @@ import { describe, expect, test } from "@jest/globals";
  * Runners waits, then fails, while none heartbeats. Outage Notifications
  * tell the master admins from the marks Workers Runner:UpdateLiveStatus
  * keeps: failing while one is marked offline, working once none is - by
- * the rules of every subject: only a change, the first look only noted, at
- * most once an hour, through push, SMS and the Admin Notification Email.
+ * the rules of every subject: only a change, the first look told once of
+ * one offline already and only noting the rest (#12787), at most once an
+ * hour, through push, SMS and the Admin Notification Email.
  * Nothing is said of them while they were not read.
  */
 
@@ -153,12 +154,36 @@ describe("whether the global Runners work, as Outage Notifications tell it", () 
     }
   });
 
-  test("the first look only notes where they stand", () => {
-    const plan: ServerAlertPlan = planOf({ state: {}, globalRunners: OFFLINE });
+  test("the first look only notes them running", () => {
+    const plan: ServerAlertPlan = planOf({ state: {}, globalRunners: RUNNING });
 
     expect(aboutGlobalRunners(plan)).toEqual([]);
     expect(plan.state[ServerAlertSubject.GlobalRunners]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
+    );
+  });
+
+  /*
+   * One offline already at the first look - a new server, or the first run
+   * after the upgrade that brought them - is told once, as any subject
+   * failing then is (#12787).
+   */
+  test("one offline at the first look is told once", () => {
+    const plan: ServerAlertPlan = planOf({ state: {}, globalRunners: OFFLINE });
+
+    expect(aboutGlobalRunners(plan)).toEqual([
+      {
+        subject: ServerAlertSubject.GlobalRunners,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+    ]);
+    expect(plan.state[ServerAlertSubject.GlobalRunners]?.told).toBe(
+      ServerAlertCondition.Working,
     );
   });
 

@@ -344,15 +344,26 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_SSL_REJECT_UNAUTHORIZED",
       type: SettingType.Boolean,
-      defaultValue: "false",
+      // Unset: worked out from the others (#12856).
+      description:
+        "Whether PostgreSQL's certificate is checked. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one.",
       isSecret: false,
-      helm: null,
+      // The chart sets it from verify, or rejectUnauthorized, its other name (#12856).
+      helm: [
+        "externalPostgres.ssl.verify",
+        "externalPostgres.ssl.rejectUnauthorized",
+      ],
       template: {
         value: "false",
         isNewBlock: true,
         comment: [
           "Used to connect to managed postgres providers.",
           "Fill only what your provider needs.",
+          "DATABASE_SSL_ENABLED=true connects over TLS even with no CA, certificate or",
+          "key. DATABASE_SSL_REJECT_UNAUTHORIZED=true checks the server's certificate:",
+          "signed by the CA in DATABASE_SSL_CA (or, without one, a public CA) for",
+          "DATABASE_HOST. false encrypts, but accepts any certificate, so set it to",
+          "true, with the CA unless a public CA signed it.",
         ],
       },
     },
@@ -378,6 +389,16 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.String,
       isSecret: true,
       helm: "externalPostgres.ssl.cert",
+      template: {
+        value: "",
+      },
+    },
+    // TLS with no CA, certificate or key (#12856).
+    {
+      name: "DATABASE_SSL_ENABLED",
+      type: SettingType.Boolean,
+      defaultValue: "false",
+      helm: "externalPostgres.ssl.enabled",
       template: {
         value: "",
       },
@@ -449,6 +470,20 @@ const DatastoresSettings: SettingGroupDefinition = {
       helm: "externalValkey.tls.sentinelMode",
       template: {
         value: "false",
+      },
+    },
+    // TLS with no CA, the certificate checked against the public CAs (#12856).
+    {
+      name: "VALKEY_TLS_ENABLED",
+      type: SettingType.Boolean,
+      isExact: true,
+      defaultValue: "false",
+      helm: "externalValkey.tls.enabled",
+      template: {
+        value: "",
+        comment: [
+          "true: TLS with no CA, the certificate checked against the public CAs.",
+        ],
       },
     },
     {
@@ -577,6 +612,13 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "CLICKHOUSE_TLS_CERT",
       type: SettingType.String,
       isSecret: true,
+    },
+    // TLS (HTTPS) with no CA, certificate or key (#12856).
+    {
+      name: "CLICKHOUSE_TLS_ENABLED",
+      type: SettingType.Boolean,
+      defaultValue: "false",
+      helm: "externalClickhouse.tls.enabled",
     },
     {
       name: "CLICKHOUSE_TLS_KEY",
@@ -819,6 +861,11 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.String,
       isSecret: true,
       replacedBy: "VALKEY_TLS_CERT",
+    },
+    {
+      name: "REDIS_TLS_ENABLED",
+      type: SettingType.String,
+      replacedBy: "VALKEY_TLS_ENABLED",
     },
     {
       name: "REDIS_TLS_KEY",

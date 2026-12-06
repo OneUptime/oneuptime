@@ -8,6 +8,7 @@ import ClickhouseSchemaSyncUtil, {
 } from "Common/Types/Database/ClickhouseSchemaSync";
 import { translationKey } from "Common/Types/Translator";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -119,7 +120,7 @@ const ClickhouseSchemaSyncBlock: FunctionComponent<{
                   { time: formatDateTime(sync.syncedAt), host: sync.hostName },
                   { setsValuesApart: true },
                 )
-              : formatDateTime(sync.syncedAt)}
+              : getValueOrQuietDash(formatDateTime(sync.syncedAt))}
           </span>
         </div>
       </div>

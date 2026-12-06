@@ -77,6 +77,7 @@ const VALUED = [
   "--field-selector",
   "--sort-by",
   "--tail",
+  "--since",
   "--subresource",
   "--request-timeout",
   "--raw",
@@ -150,6 +151,9 @@ const RESOURCES = {
   ingress: "ingresses",
   ingresses: "ingresses",
   ing: "ingresses",
+  storageclass: "storageclasses",
+  storageclasses: "storageclasses",
+  sc: "storageclasses",
   // The migrate Job, and the ReplicaSets a rollout is between (#12807).
   job: "jobs",
   jobs: "jobs",
@@ -168,11 +172,12 @@ const KIND = {
   services: "Service",
   deployments: "Deployment",
   ingresses: "Ingress",
+  storageclasses: "StorageClass",
   jobs: "Job",
   replicasets: "ReplicaSet",
 };
 
-const CLUSTER_SCOPED = ["nodes"];
+const CLUSTER_SCOPED = ["nodes", "storageclasses"];
 
 // How RBAC names each: its resource and API group.
 const RBAC_NAME = {
@@ -185,6 +190,7 @@ const RBAC_NAME = {
   services: { resource: "services", group: "" },
   deployments: { resource: "deployments", group: "apps" },
   ingresses: { resource: "ingresses", group: "networking.k8s.io" },
+  storageclasses: { resource: "storageclasses", group: "storage.k8s.io" },
   jobs: { resource: "jobs", group: "batch" },
   replicasets: { resource: "replicasets", group: "apps" },
 };
@@ -585,6 +591,46 @@ const get = (request) => {
   return finish(0);
 };
 
+/*
+ * A log's lines as { time, text }: cluster.logs holds a log as its text, or
+ * as a list of lines, each its text or { time, text }. A line with no time
+ * was logged a minute before kubectl is asked (#12811).
+ */
+const logEntriesOf = (log) => {
+  const loggedAt = new Date(Date.now() - 60 * 1000).toISOString();
+
+  if (Array.isArray(log)) {
+    return log.map((line) => {
+      return typeof line === "string"
+        ? { time: loggedAt, text: line }
+        : { time: line.time || loggedAt, text: line.text };
+    });
+  }
+
+  const lines = log.split("\n");
+
+  if (lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+
+  return lines.map((text) => {
+    return { time: loggedAt, text: text };
+  });
+};
+
+// kubectl logs --since: a Go duration, such as 90m, 1h30m or 1.5h, in ms.
+const sinceOf = (duration) => {
+  const units = { h: 3600 * 1000, m: 60 * 1000, s: 1000 };
+  let total = 0;
+
+  String(duration).replace(/(\d+(?:\.\d+)?)([hms])/g, (all, count, unit) => {
+    total += Number(count) * units[unit];
+    return all;
+  });
+
+  return total;
+};
+
 const logs = (request) => {
   const pod = request.positional[1];
   const previous = Boolean(request.flags["--previous"] || request.flags["-p"]);
@@ -597,10 +643,11 @@ const logs = (request) => {
   stderr += defaultedNotice(request, object);
 
   const container = request.container || object.spec.containers[0].name;
-  const keys = [
-    `${pod}/${container}${previous ? ":previous" : ""}`,
-    `${pod}${previous ? ":previous" : ""}`,
-  ];
+  // A log held under the pod's name alone is its first container's.
+  const first = container === object.spec.containers[0].name;
+  const keys = [`${pod}/${container}${previous ? ":previous" : ""}`].concat(
+    first ? [`${pod}${previous ? ":previous" : ""}`] : [],
+  );
   const text = keys
     .map((key) => {
       return (cluster.logs || {})[key];
@@ -608,23 +655,52 @@ const logs = (request) => {
     .find((found) => {
       return found !== undefined;
     });
+  const state = (object.status.initContainerStatuses || [])
+    .concat(object.status.containerStatuses || [])
+    .find((entry) => {
+      return entry.name === container;
+    });
+  const neverRan =
+    state &&
+    state.state &&
+    state.state.waiting &&
+    !(state.lastState && state.lastState.terminated);
 
-  if (text === undefined) {
+  if (text === undefined && previous) {
     return fail(
-      previous
-        ? `Error from server (BadRequest): previous terminated container "${container}" in pod "${pod}" not found`
-        : `Error from server (NotFound): pods "${pod}" not found`,
+      `Error from server (BadRequest): previous terminated container "${container}" in pod "${pod}" not found`,
     );
   }
 
-  const tail = Number(request.flags["--tail"] || 0);
-  const lines = text.split("\n");
-
-  if (lines[lines.length - 1] === "") {
-    lines.pop();
+  // As the kubelet answers for a container that has not started.
+  if (text === undefined && neverRan) {
+    return fail(
+      `Error from server (BadRequest): container "${container}" in pod "${pod}" is waiting to start: ${state.state.waiting.reason}`,
+    );
   }
 
-  stdout += `${(tail > 0 ? lines.slice(-tail) : lines).join("\n")}\n`;
+  // A container that logged nothing.
+  let entries = text === undefined ? [] : logEntriesOf(text);
+
+  if (request.flags["--since"]) {
+    const from = Date.now() - sinceOf(request.flags["--since"]);
+
+    entries = entries.filter((entry) => {
+      return new Date(entry.time).getTime() >= from;
+    });
+  }
+
+  const tail = Number(request.flags["--tail"] || 0);
+
+  if (tail > 0) {
+    entries = entries.slice(-tail);
+  }
+
+  stdout += entries
+    .map((entry) => {
+      return `${request.flags["--timestamps"] ? `${entry.time} ` : ""}${entry.text}\n`;
+    })
+    .join("");
   return finish(0);
 };
 
@@ -752,7 +828,29 @@ const main = () => {
       return fail("error: Metrics API not available");
     }
 
-    stdout += text;
+    if (request.positional[1] !== "pods") {
+      stdout += text;
+      return finish(0);
+    }
+
+    // The rows of the namespace's pods, of those -l picks when it is given.
+    stdout += text
+      .split("\n")
+      .filter((line) => {
+        const name = line.split(/\s+/)[0];
+
+        return (cluster.pods || []).some((pod) => {
+          return (
+            pod.metadata.name === name &&
+            pod.metadata.namespace === request.namespace &&
+            matchesSelector(pod, request.selector)
+          );
+        });
+      })
+      .map((line) => {
+        return `${line}\n`;
+      })
+      .join("");
     return finish(0);
   }
 

@@ -27,6 +27,12 @@ import { messageOfPrintedLine } from "../../../Helpers/PrintedLogLine";
 let nowMs: number = 0;
 let printed: Array<string> = [];
 
+/*
+ * The logs progressLog made, stopped after each test: a migration a test
+ * leaves running would still be in progress for the next (getInProgress).
+ */
+const made: Array<MigrationProgressLog> = [];
+
 // What the console prints, after the time and level each line starts with.
 function capture(line: unknown): void {
   printed.push(messageOfPrintedLine(line));
@@ -42,7 +48,7 @@ function progressLog(
     describeWait?: () => Promise<string | null>;
   } = {},
 ): MigrationProgressLog {
-  return new MigrationProgressLog({
+  const log: MigrationProgressLog = new MigrationProgressLog({
     kind: MigrationKind.Schema,
     total: options.total === undefined ? 12 : options.total,
     describeWait: options.describeWait,
@@ -50,6 +56,10 @@ function progressLog(
       return nowMs;
     },
   });
+
+  made.push(log);
+
+  return log;
 }
 
 // Lets the heartbeat's promise chain run, with fake timers.
@@ -78,6 +88,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const log of made.splice(0)) {
+    log.stop();
+  }
+
   jest.clearAllTimers();
   jest.useRealTimers();
   jest.restoreAllMocks();
@@ -286,6 +300,120 @@ describe("track", () => {
     await advance(10 * MIGRATION_HEARTBEAT_INTERVAL_MS);
 
     expect(printed).toEqual(["Applying data migration AddThing (4 of 5)."]);
+  });
+});
+
+// What /status/ready names while the App starts (BootStatus, #12924).
+describe("getInProgress", () => {
+  test("is the migration applied now: its place, since its first attempt, and how long it has run", () => {
+    const progress: MigrationProgressLog = progressLog();
+    const startedAt: number = nowMs;
+
+    expect(MigrationProgressLog.getInProgress()).toBeNull();
+
+    progress.started({ name: "AddFooIndex1809230000000", index: 3 });
+    nowMs += 2000;
+    progress.interrupted("AddFooIndex1809230000000");
+    progress.retrying("AddFooIndex1809230000000", "waiting for a lock");
+    progress.started({ name: "AddFooIndex1809230000000", index: 3 });
+    nowMs += 4 * 60 * 1000 + 28 * 1000;
+
+    expect(MigrationProgressLog.getInProgress()).toEqual({
+      kind: MigrationKind.Schema,
+      name: "AddFooIndex1809230000000",
+      place: " (3 of 12)",
+      since: new Date(startedAt),
+      runningForMs: 4 * 60 * 1000 + 30 * 1000,
+    });
+
+    progress.finished("AddFooIndex1809230000000");
+
+    expect(MigrationProgressLog.getInProgress()).toBeNull();
+  });
+
+  test("is none once its runner gave up", () => {
+    const progress: MigrationProgressLog = progressLog();
+
+    progress.started({ name: "Broken", index: 1 });
+    expect(MigrationProgressLog.getInProgress()?.name).toBe("Broken");
+
+    progress.stop();
+
+    expect(MigrationProgressLog.getInProgress()).toBeNull();
+  });
+
+  test("of two runners, is the migration started last, until it is done", () => {
+    const now: () => number = (): number => {
+      return nowMs;
+    };
+    const data: MigrationProgressLog = new MigrationProgressLog({
+      kind: MigrationKind.Data,
+      total: 2,
+      now,
+    });
+    const startup: MigrationProgressLog = new MigrationProgressLog({
+      kind: MigrationKind.Startup,
+      total: null,
+      now,
+    });
+
+    data.started({ name: "AddThing", index: 1 });
+    startup.started({ name: "SeedThing", index: null });
+
+    expect(MigrationProgressLog.getInProgress()).toMatchObject({
+      kind: MigrationKind.Startup,
+      name: "SeedThing",
+      place: "",
+    });
+
+    // The other runner's migration ending leaves it as it is.
+    data.finished("AddThing");
+    expect(MigrationProgressLog.getInProgress()?.name).toBe("SeedThing");
+
+    startup.finished("SeedThing");
+    expect(MigrationProgressLog.getInProgress()).toBeNull();
+  });
+
+  test("of two runners, once the migration started last is done, is the other's, which still runs", () => {
+    const now: () => number = (): number => {
+      return nowMs;
+    };
+    const data: MigrationProgressLog = new MigrationProgressLog({
+      kind: MigrationKind.Data,
+      total: 2,
+      now,
+    });
+    const startup: MigrationProgressLog = new MigrationProgressLog({
+      kind: MigrationKind.Startup,
+      total: null,
+      now,
+    });
+    const dataStartedAt: number = nowMs;
+
+    data.started({ name: "AddThing", index: 1 });
+    nowMs += 1000;
+    startup.started({ name: "SeedThing", index: null });
+    nowMs += 1000;
+    startup.finished("SeedThing");
+
+    expect(MigrationProgressLog.getInProgress()).toEqual({
+      kind: MigrationKind.Data,
+      name: "AddThing",
+      place: " (1 of 2)",
+      since: new Date(dataStartedAt),
+      runningForMs: 2000,
+    });
+
+    // Another attempt of it is the attempt started last.
+    startup.started({ name: "SeedOther", index: null });
+    data.started({ name: "AddThing", index: 1 });
+    expect(MigrationProgressLog.getInProgress()?.name).toBe("AddThing");
+
+    data.stop();
+    expect(MigrationProgressLog.getInProgress()?.name).toBe("SeedOther");
+
+    startup.stop();
+    expect(MigrationProgressLog.getInProgress()).toBeNull();
   });
 });
 

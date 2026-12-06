@@ -908,6 +908,8 @@ describe("the catalogue", () => {
       ],
     ).toEqual({
       title: "Mixed versions",
+      // Every catalogue entry names its guide (#12794).
+      guide: INSTALLATION_HEALTH_GUIDES.versions,
       words: PROCESS_MIXED_VERSIONS_WORDS,
       fix: PROCESS_MIXED_VERSIONS_FIXES.unknown,
     });
@@ -917,6 +919,7 @@ describe("the catalogue", () => {
       ],
     ).toEqual({
       title: "Settings differ between pods",
+      guide: INSTALLATION_HEALTH_GUIDES.versions,
       words: PROCESS_SETTINGS_DIFFER_WORDS,
       fix: PROCESS_SETTINGS_DIFFER_FIXES.unknown,
     });

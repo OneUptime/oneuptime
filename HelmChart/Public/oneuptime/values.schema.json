@@ -11,6 +11,10 @@
                         "null"
                     ]
                 },
+                "storageClassCheck": {
+                    "type": "boolean",
+                    "description": "Whether helm install reads the cluster's StorageClasses, when no class is named for the databases' volumes, to say when none is the default. A role limited to one namespace may not read them: set false, or name a class."
+                },
                 "clusterDomain": {
                     "type": [
                         "string",
@@ -4979,6 +4983,13 @@
                         "automountServiceAccountToken": {
                             "type": "boolean"
                         },
+                        "serviceAccountName": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The service account the probe's pods run as. Empty: the namespace's default."
+                        },
                         "allowPrivateNetworkMonitors": {
                             "type": "boolean",
                             "description": "Let API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes are global probes, so this applies to monitors from every project on the instance. Loopback, link-local and cloud metadata addresses stay blocked. Ignored, with a startup warning, when billing.enabled is true."
@@ -5939,6 +5950,23 @@
                 "null"
             ]
         },
+        "platform": {
+            "type": "object",
+            "description": "Pod Security for every pod the chart renders (#12859).",
+            "properties": {
+                "preset": {
+                    "type": "string",
+                    "enum": [
+                        "",
+                        "restricted",
+                        "openshift",
+                        "gke-autopilot"
+                    ],
+                    "description": "restricted: Kubernetes Pod Security restricted. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. Empty runs the pods as before."
+                }
+            },
+            "additionalProperties": false
+        },
         "affinity": {
             "type": [
                 "object",
@@ -6225,6 +6253,54 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
+                        },
+                        "verify": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether OneUptime, and PgBouncer in front of it, check PostgreSQL's certificate: DATABASE_SSL_REJECT_UNAUTHORIZED, and server_tls_sslmode verify-full. Empty: checked when no CA, cert or key is given, and not when one is, with a warning."
+                        },
+                        "rejectUnauthorized": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED reads it: set one of them."
                         }
                     },
                     "additionalProperties": false
@@ -6339,6 +6415,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         },
                         "sentinelMode": {
                             "type": "boolean"
@@ -6489,6 +6599,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         },
                         "sentinelMode": {
                             "type": "boolean"
@@ -6753,6 +6897,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         }
                     },
                     "additionalProperties": false
@@ -11198,9 +11376,10 @@
                 "medium",
                 "large",
                 "petabyte",
+                "auto",
                 null
             ],
-            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults."
+            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults. auto chooses small or medium from the cluster's nodes on the first render that can see them, and keeps the choice in the ConfigMap <release>-scale-auto (templates/_scale.tpl)."
         },
         "allowDatabaseLayoutChange": {
             "type": "boolean",

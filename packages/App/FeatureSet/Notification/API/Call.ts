@@ -23,6 +23,7 @@ import {
 import TwilioCallbackRefusalLog, {
   TwilioCallbackKind,
 } from "Common/Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
@@ -294,6 +295,9 @@ router.post(
         res.status(403).send("Forbidden");
         return;
       }
+
+      // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+      TwilioCallbackHealth.recordAccepted(TwilioCallbackKind.CallStatus);
 
       const outcome: CallOutcome | null = getCallOutcome({
         providerStatus: req.body?.["CallStatus"],
@@ -619,6 +623,11 @@ router.post(
         res.status(403).send("Forbidden");
         return;
       }
+
+      // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+      TwilioCallbackHealth.recordAccepted(
+        TwilioCallbackKind.CallAnsweringMachine,
+      );
 
       const account: TwilioConfig = signed.account;
 

@@ -74,6 +74,7 @@ const FIRST_PART: Array<string> = [
 // What a large install does, once it shows a sign the part's table names.
 const THIRD_PART: Array<string> = [
   "Run background jobs in their own pods",
+  "Run paging in pods of its own",
   "Size the Postgres connections",
   "Autoscale with KEDA",
   "Keep ClickHouse inserts in budget",

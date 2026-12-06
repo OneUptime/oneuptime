@@ -99,6 +99,23 @@ Docker keeps OneUptime's databases under its data root, `/var/lib/docker`, on th
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+यह एडमिन खाते का ईमेल और पासवर्ड और आपका मेल सर्वर भी पूछती है; इनमें से किसी को भी Enter दबाकर छोड़ा जा सकता है। OneUptime चालू होने के बाद यह `npm run finish-setup` चलाती है। यह एडमिन खाता, HTTPS, ईमेल (एडमिन को एक टेस्ट ईमेल भेजकर), प्रोब और बैकअप जाँचता है, और जो अपने-आप आता है, जैसे Let's Encrypt का सर्टिफ़िकेट, उसके लिए कुछ मिनट रुकता है। अंत में यह एक सारांश देता है, जो बताता है कि जो भी काम पूरा नहीं हुआ है उसके लिए क्या करना है। फिर से जाँचने के लिए `oneuptime` फ़ोल्डर में `npm run finish-setup` चलाएँ।
+
+बिना सवालों के इंस्टॉल करने के लिए, जैसे cloud-init से, जवाब एनवायरनमेंट वेरिएबल के रूप में दें। इंस्टॉलर की शुरुआत की टिप्पणियाँ उन सभी की सूची देती हैं। यह कमांड Let's Encrypt के साथ HTTPS, एडमिन खाता और ईमेल सेट करती है और साइन-अप बंद करती है:
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
 On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
 
 प्रोडक्शन में OneUptime इसी तरह चलाएँ: इंस्टॉलर नीचे दिया गया [पूर्ण रिपॉज़िटरी इंस्टॉल](#पूर्ण-रिपॉज़िटरी-इंस्टॉल) सेट करता है, जिसे `npm run update`, `npm run backup`, `npm run restore` और `npm run doctor` चलता रखते हैं। [स्टैंडअलोन त्वरित शुरुआत](#स्टैंडअलोन-त्वरित-शुरुआत-न-क्लोन-न-nodejs) OneUptime को आज़माने के लिए है।
@@ -520,9 +537,17 @@ services:
 ClickHouse आपकी टेलीमेट्री को Docker वॉल्यूम `oneuptime_clickhouse` में रखता है। PostgreSQL के साथ ClickHouse का बैकअप लेने के लिए:
 
 - **छोटे इंस्टेंस**: प्रत्येक ClickHouse टेबल को `Backups/clickhouse-<date>T<time>Z-v<version>/` में एक्सपोर्ट करने के लिए `--with-clickhouse` पास करें (`npm run backup -- --with-clickhouse`, या `config.env` में `BACKUP_CLICKHOUSE=true` सेट करें)।
-- **बड़े टेलीमेट्री वॉल्यूम (नेटिव `BACKUP DATABASE`)**: `config.env` में `CLICKHOUSE_BACKUP_DESTINATION` को `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` या `Disk('backups', 'clickhouse-{DAY}')` जैसे ClickHouse बैकअप लक्ष्य पर सेट करें, और `npm run backup -- --clickhouse-native-backup` चलाएँ (या `CLICKHOUSE_NATIVE_BACKUP=true` सेट करें)। ClickHouse बिना stdout के ज़रिये पंक्तियाँ स्ट्रीम किए सीधे ऑब्जेक्ट स्टोरेज या बैकअप डिस्क पर लिखता है; `{DAY}` और `{TIMESTAMP}` प्लेसहोल्डर अपने-आप भर जाते हैं।
+- **बड़े टेलीमेट्री वॉल्यूम (नेटिव `BACKUP DATABASE`)**: `config.env` में `CLICKHOUSE_BACKUP_DESTINATION` को उस जगह पर सेट करें जहाँ ClickHouse बैकअप लिखता है, और `npm run backup -- --clickhouse-native-backup` चलाएँ (या `CLICKHOUSE_NATIVE_BACKUP=true` सेट करें)। `File('clickhouse-{BACKUP}/')` उसे `oneuptime_clickhouse` वॉल्यूम में रखता है, और इसके लिए कुछ सेट अप नहीं करना पड़ता; `S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` उसे सर्वर से बाहर रखता है। ClickHouse उसे कम्प्रेस करके लिखता है, पंक्तियों को स्क्रिप्ट से होकर भेजे बिना।
+
+`--with-clickhouse` पंक्तियाँ रखने वाली हर टेबल को केवल एक बार सहेजता है, उनके ऊपर बनी टेबल और व्यू को नहीं, जिन्हें OneUptime ख़ुद फिर से बनाता है। पंक्तियाँ बिना कम्प्रेशन के लिखी जाती हैं, और जब फ़ोल्डर में उनके लिए जगह नहीं होती तो रन मना कर दिया जाता है। दोनों में से कोई भी तरीका Security Events के पता और उपयोगकर्ता वॉल्ट नहीं सहेजता, जो केवल 30 दिनों तक याद रखते हैं कि कोई पता या उपयोगकर्ता कौन था।
+
+नेटिव बैकअप के गंतव्य में `{BACKUP}` डंप का नाम बन जाता है, इसलिए हर बैकअप की अपनी जगह होती है: ClickHouse किसी बैकअप के ऊपर नहीं लिखता, इसलिए `{DAY}` वाला गंतव्य एक महीने बाद विफल हो जाता है, जब उस दिन का बैकअप वहाँ पहले से होता है। `File(...)` बैकअप को ClickHouse की डिस्क पर जगह चाहिए, और जगह कम होने पर रन मना कर दिया जाता है; यह अपने डंप के साथ हटा दिया जाता है। S3 में रखा बैकअप तब तक रहता है जब तक बकेट के अपने लाइफ़साइकल नियम उसे हटा नहीं देते। कुंजियाँ कभी किसी कमांड लाइन पर या बैकअप के आउटपुट में नहीं दिखतीं।
 
 When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
+PostgreSQL के साथ ClickHouse को रिस्टोर करने के लिए `npm run restore -- --with-clickhouse` चलाएँ। यह एक्सपोर्ट को एक नए ClickHouse डेटाबेस में रिस्टोर करता है, और उसके बाद ही उसे OneUptime के डेटाबेस की जगह रखता है, जिसे वह उसके मटीरियलाइज़्ड व्यू के बिना `oneuptime_old_<time>` के रूप में रखता है। अगर कोई चरण विफल होता है, तो ClickHouse का डेटाबेस जैसा था वैसा ही रहता है। जब आप रिस्टोर किए गए डेटा से संतुष्ट हों, तो रिस्टोर के अंत में छपे कमांड से पुराने डेटाबेस को हटा दें।
+
+इसके बजाय नेटिव बैकअप रिस्टोर करने के लिए `npm run restore -- --clickhouse-native-restore` चलाएँ: यह उसी तरह रिस्टोर होता है। बैकअप अपनी कुंजियों के बिना लिखता है कि वह कहाँ गया, डंप के बगल में `Backups/clickhouse-<date>T<time>Z-v<version>/native-backup.txt` में, इसलिए S3 वाला बैकअप `CLICKHOUSE_BACKUP_DESTINATION` की कुंजियों से रिस्टोर होता है। जब बैकअप में कोई एक्सपोर्ट नहीं होता, तो `--with-clickhouse` भी उसे रिस्टोर करता है। किसी और जगह से रिस्टोर करने के लिए उसका नाम दें: `npm run restore -- --clickhouse-native-restore="File('clickhouse-2026-12-01T0215Z-v18.3.0/')"`।
 
 To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.
 
@@ -769,6 +794,8 @@ npm run update
 
 दोबारा शुरू होते समय Docker ऐप को रुकने के लिए एक मिनट देता है। ऐप इस समय में चल रहे बैकग्राउंड जॉब पूरे करता है और अपने पास रखा डेटा सहेजता है। जो जॉब उस मिनट के अंत के पास भी चल रहा हो, वह रोक दिया जाता है, और कतार उसे कुछ मिनट बाद फिर से शुरू करती है।
 
+इमेज लाने से पहले `npm run update` जाँचता है कि जिस डिस्क पर Docker अपनी इमेज रखता है, उस पर नई इमेज के लिए जगह है: लगभग उतनी, जितनी अभी चल रही OneUptime इमेज लेती हैं, और उसके ऊपर डेटाबेस के लिए 2 GB। जगह कम हो, तो यह कुछ भी बदलने से पहले रुक जाता है और बताता है कि कितनी जगह खाली करनी है; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` फिर भी अपडेट करता है। नई रिलीज़ चल जाने के बाद यह पिछली रिलीज़ की वे इमेज हटा देता है जिन्हें कोई कंटेनर इस्तेमाल नहीं करता, ताकि हर अपडेट के साथ डिस्क भरती न जाए। यह केवल OneUptime की इमेज और वे इमेज हटाता है जिन्हें इस इंस्टॉलेशन ने चलाया था, कभी ऐसी इमेज नहीं जिसे कोई कंटेनर इस्तेमाल करता हो, और कभी कोई वॉल्यूम नहीं। उन्हें रखने के लिए `npm run update -- --keep-old-images` चलाएँ, या `config.env` में `ONEUPTIME_KEEP_OLD_IMAGES=true` सेट करें। `npm run cleanup` जब भी आप उसे चलाएँ, उन्हें हटा देता है।
+
 नए मेजर वर्ज़न पर जाने (उदाहरण के लिए 13 से 14) में ज़्यादा काम लग सकता है: शुरू करने से पहले [OneUptime अपग्रेड करना](/docs/installation/upgrading) पढ़ें।
 
 `config.env` में `APP_TAG=release` हमेशा Community Edition की नवीनतम रिलीज़ लाता है। किसी एक वर्ज़न पर रहने के लिए `APP_TAG` को उसके नंबर पर सेट करें, जैसे `14.0.22`। Enterprise Edition के लिए टैग `enterprise-release` और `enterprise-14.0.22` हैं।
@@ -850,7 +877,7 @@ When a start fails, because Docker Compose could not start a container or OneUpt
 
 When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
 
-Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
+Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.
 
 हर सेवा की हाल की त्रुटियाँ भी, सेवा के नाम के साथ, देखने के लिए:
 

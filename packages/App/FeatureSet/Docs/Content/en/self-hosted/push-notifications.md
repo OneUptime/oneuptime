@@ -39,7 +39,7 @@ Web push notifications continue to use VAPID keys and the Web Push protocol.
 
 ## Self-Hosted Setup
 
-No Expo credentials are required on the server when using the official mobile app and the default relay. For direct Expo delivery, configure `EXPO_ACCESS_TOKEN` with credentials appropriate for your app's Expo project. Web push requires `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`.
+No Expo credentials are required on the server when using the official mobile app and the default relay. For direct Expo delivery, configure `EXPO_ACCESS_TOKEN` with credentials appropriate for your app's Expo project. Web push needs a VAPID key pair, and OneUptime makes one of its own.
 
 | Variable | Helm value | Default | What it does |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ No Expo credentials are required on the server when using the official mobile ap
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Empty | Relays mobile pushes for other OneUptime servers, with this server's `EXPO_ACCESS_TOKEN`. Empty means off, unless `BILLING_ENABLED` is `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Empty | The public half of the key pair browsers subscribe with. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Empty | The private half, which signs every web push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | A contact address the browser push services can reach you on. |
+| `VAPID_SUBJECT` | `vapid.subject` | Empty | A contact address the browser push services can reach you on: an `https://` address, or `mailto:` and an email address. Empty means `https://` and your `HOST`. |
 
-Generate a VAPID key pair once with `npx web-push generate-vapid-keys`, and keep it: browsers that subscribed with one key pair stop receiving pushes when it changes.
+While both keys are empty, OneUptime makes the pair itself: `npm start` writes one into `config.env`, and anywhere else, as on Kubernetes, OneUptime makes one on its first start and keeps it in its database, with the private key encrypted. To use a pair of your own, set both keys. Keep the pair: browsers that subscribed with one key pair stop receiving pushes when it changes.
 
 :::tabs
 @tab Docker Compose

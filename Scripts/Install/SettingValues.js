@@ -299,6 +299,9 @@ const settingValueFindings = (settings, registry, options) => {
       const isWord = setting.type === "boolean" || setting.type === "enum";
 
       findings.push({
+        // The server's id for the same problem (InstallationHealthFindingId, #12821).
+        id: "invalid-environment-config",
+        component: name,
         level: "warn",
         name: name,
         message: `${shown} ${where} is not a value OneUptime reads (${read.reason}), so it uses ${fallback} instead.`,
@@ -315,6 +318,8 @@ const settingValueFindings = (settings, registry, options) => {
 
     if (read.state === "respelled" && !isSecret(setting)) {
       findings.push({
+        id: "setting-value-respelled",
+        component: name,
         level: "note",
         name: name,
         message: `${shown} ${where} works, as ${read.value}.`,
@@ -395,6 +400,7 @@ const settingAgreementFindings = (settings, registry, context) => {
 
   if (isRecording && Number.isFinite(budget) && budget >= disk.freeBytes) {
     findings.push({
+      id: "session-replay-budget-exceeds-disk",
       level: "warn",
       name: "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
       message: `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY lets one project's session recordings take ${bytesInWords(budget)} a day, and the disk ClickHouse keeps them on${disk.mountPoint ? ` (${disk.mountPoint})` : ""} has ${bytesInWords(disk.freeBytes)} free: one day of them could fill it, and stop the databases on it.`,

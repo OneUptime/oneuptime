@@ -129,6 +129,14 @@ import {
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
+import SmsLogService from "Common/Server/Services/SmsLogService";
+import CallLogService from "Common/Server/Services/CallLogService";
+import PositiveNumber from "Common/Types/PositiveNumber";
+import {
+  InstallationHealthTwilioCallbacks,
+  TwilioCallbackKey,
+} from "Common/Types/InstallationHealth/TwilioCallbacks";
 import {
   CustomChannelFailure,
   CustomChannelHealthFact,
@@ -273,8 +281,13 @@ describe("the facts", () => {
     expect(facts.isPostgresConnected).toBe(true);
     expect(facts.migrations).toEqual({ pending: 0, failure: null });
     // Whether a server works them, not read here, is unknown: never none (#12927).
+    /*
+     * The failed jobs a queue keeps are read as they are (#12933): the
+     * Worker queue's 100 say nothing below, as only the audit log's hold
+     * entries ClickHouse never stored.
+     */
     expect(facts.queues).toEqual([
-      { name: "Worker", waiting: 2, workers: null, overdue: null },
+      { name: "Worker", waiting: 2, workers: null, overdue: null, failed: 100 },
       { name: "Telemetry", waiting: 0, workers: null, overdue: null },
     ]);
     expect(facts.serverSetup).toEqual(EMPTY_CHECKLIST);
@@ -3312,6 +3325,7 @@ describe("a messaging channel's since when, where the doctor reads it (#12951)",
         },
       ]);
 
+    // Neither's credentials checked yet (#12949): not refused, and no time.
     expect(
       await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
     ).toEqual([
@@ -3320,13 +3334,175 @@ describe("a messaging channel's since when, where the doctor reads it (#12951)",
         state: ServerSendingState.Failing,
         lastFailure: "Unauthorized",
         failingSince: "2026-11-10T09:30:00.000Z",
+        isCredentialsRefused: false,
+        credentialsCheckedAt: null,
       },
       {
         channel: ServerExtendedSendingChannel.WhatsApp,
         state: ServerSendingState.NotSetUp,
         lastFailure: null,
         failingSince: null,
+        isCredentialsRefused: false,
+        credentialsCheckedAt: null,
       },
     ]);
+  });
+
+  // A bot token Telegram refused when it was checked, without sending (#12949).
+  test("a refusal when its credentials were checked: refused, and when", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "getExtendedChannelStatuses")
+      .mockResolvedValue([
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          hasWorked: false,
+          lastWorkedAt: null,
+          failingSince: "2026-12-04T08:00:00.000Z",
+          lastFailure:
+            "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+          setUpProblem: null,
+          credentialsCheckedAt: "2026-12-04T08:00:00.000Z",
+          credentialsUnchecked: null,
+          isCredentialsRefused: true,
+        },
+      ]);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
+    ).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.Telegram,
+        state: ServerSendingState.Failing,
+        lastFailure:
+          "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+        failingSince: "2026-12-04T08:00:00.000Z",
+        isCredentialsRefused: true,
+        credentialsCheckedAt: "2026-12-04T08:00:00.000Z",
+      },
+    ]);
+  });
+});
+
+// Twilio's callbacks, refused or never arriving, where the doctor reads them (#12940).
+describe("Twilio's callbacks, where the doctor reads them (#12940)", () => {
+  const CALLBACKS: InstallationHealthTwilioCallbacks = {
+    kinds: [
+      {
+        kind: TwilioCallbackKey.Keypad,
+        refused: 1,
+        lastRefusedAt: "2026-12-04T11:00:00.000Z",
+        lastRefusalReason: "It carries no X-Twilio-Signature header.",
+        lastAcceptedAt: null,
+      },
+    ],
+    unanswered: {
+      sms: 0,
+      calls: 0,
+      newestUnansweredAt: null,
+      newestAnsweredAt: null,
+    },
+    isOnCallCallsInUse: true,
+    readAt: "2026-12-04T12:00:00.000Z",
+  };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("are read beside the rest, and a keypad press refused is something to fix", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        twilioCallbacks:
+          async (): Promise<InstallationHealthTwilioCallbacks> => {
+            return CALLBACKS;
+          },
+      }),
+    );
+
+    expect(facts.twilioCallbacks).toEqual(CALLBACKS);
+
+    const refused: InstallationHealthFinding | undefined =
+      InstallationHealthUtil.evaluate(facts).find(
+        (finding: InstallationHealthFinding): boolean => {
+          return finding.id === "twilio-callbacks-refused-keypad";
+        },
+      );
+
+    expect(refused?.level).toBe(InstallationHealthLevel.Fix);
+    expect(refused?.title).toBe("Twilio callbacks refused");
+  });
+
+  test("a reader that fails is null, and hides nothing else", async () => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        twilioCallbacks: async (): Promise<never> => {
+          throw new Error("reader exploded");
+        },
+      }),
+    );
+
+    expect(facts.twilioCallbacks).toBe(null);
+    expect(facts.isPostgresConnected).toBe(true);
+  });
+
+  test("while PostgreSQL does not answer, they are not read", async () => {
+    let calls: number = 0;
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        twilioCallbacks:
+          async (): Promise<InstallationHealthTwilioCallbacks> => {
+            calls++;
+            return CALLBACKS;
+          },
+      }),
+    );
+
+    expect(calls).toBe(0);
+    expect(facts.twilioCallbacks).toBe(null);
+  });
+
+  test("the server's reader scrubs why each kind was refused, as everything in the support bundle is", async () => {
+    jest.spyOn(TwilioCallbackHealth, "read").mockResolvedValue([
+      {
+        kind: TwilioCallbackKey.SmsStatus,
+        refused: 3,
+        lastRefusedAt: "2026-12-04T11:00:00.000Z",
+        lastRefusalReason:
+          "A proxy answered for it with Authorization: Bearer abc.def.ghi",
+        lastAcceptedAt: null,
+      },
+    ]);
+    jest
+      .spyOn(SmsLogService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(CallLogService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest.spyOn(SmsLogService, "findOneBy").mockResolvedValue(null);
+    jest.spyOn(CallLogService, "findOneBy").mockResolvedValue(null);
+
+    const callbacks: InstallationHealthTwilioCallbacks | null =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.twilioCallbacks!();
+
+    expect(callbacks?.kinds?.[0]?.refused).toBe(3);
+    expect(callbacks?.kinds?.[0]?.lastRefusalReason).toContain(
+      "***REDACTED***",
+    );
+    expect(JSON.stringify(callbacks)).not.toContain("abc.def.ghi");
+    expect(callbacks?.unanswered).toEqual({
+      sms: 0,
+      calls: 0,
+      newestUnansweredAt: null,
+      newestAnsweredAt: null,
+    });
   });
 });

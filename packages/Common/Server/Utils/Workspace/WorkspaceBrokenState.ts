@@ -465,7 +465,7 @@ export default class WorkspaceBrokenState {
       });
     } catch (err) {
       logger.error(
-        `Could not tell the owners and admins of project ${data.projectId.toString()} that its ${data.workspaceType} connection stopped taking posts.`,
+        `Could not tell the Project Owners and Project Admins of project ${data.projectId.toString()} that its ${data.workspaceType} connection stopped taking posts.`,
       );
       logger.error(err);
     }

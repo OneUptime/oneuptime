@@ -12,7 +12,10 @@ import ServerSendingStatusUtil, {
   ServerSendingChannel,
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
+import { ServerAlertReach } from "../ServerSending/ServerAlertReach";
 import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "./ServerSetupBrowserPushWords";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "./ServerSetupCredentialsWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
@@ -39,7 +42,7 @@ import GlobalRunnerHeartbeatsUtil, {
  *
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
- *                  checks;
+ *                  checks, outage notifications that reach someone;
  *   - optional:    a global Runner that heartbeats, while there is one
  *                  (#12963), browser push, the Slack and Microsoft Teams
  *                  apps, an LLM provider, single sign-on.
@@ -74,6 +77,8 @@ export enum ServerSetupCheckId {
   GlobalRunners = "global-runners",
   Backups = "backups",
   UpdateChecks = "update-checks",
+  // Whether a master admin is told when the server's email stops (#12787).
+  OutageNotifications = "outage-notifications",
   BrowserPush = "browser-push",
   SlackAndMicrosoftTeams = "slack-and-microsoft-teams",
   AiProvider = "ai-provider",
@@ -357,6 +362,18 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     choice: ServerSetupChoiceKind.Skipped,
     tests: [],
   },
+  {
+    /*
+     * Who is told when the server's email stops working (#12787): set on
+     * the Emails page's Outage Notifications card, which sends a test.
+     */
+    id: ServerSetupCheckId.OutageNotifications,
+    tier: ServerSetupCheckTier.Recommended,
+    title: translationKey("Outage notifications"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+    choice: ServerSetupChoiceKind.Skipped,
+    tests: [],
+  },
   /*
    * Listed only while there is a global Runner, and Runbooks or Code is on
    * to send it work (#12963): an install that turned its own off has none.
@@ -529,9 +546,26 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
   },
-  [ServerSetupCheckId.BrowserPush]: {
+  [ServerSetupCheckId.OutageNotifications]: {
     [ServerSetupStatus.NotSetUp]: translationKey(
-      "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.",
+      "Nobody is told when this server's email stops working: no master admin has a device push reaches, and no number is texted.",
+    ),
+    // Who they reach could not be read: that says nothing either way.
+    [ServerSetupStatus.Untested]: translationKey(
+      "Not checked: OneUptime could not read who outage notifications reach.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Master admins are told by push or SMS, even when this server's email stops working.",
+    ),
+    [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
+  },
+  [ServerSetupCheckId.BrowserPush]: {
+    /*
+     * Both installs, each named, while the server cannot tell how it was
+     * installed; each install's own: SERVER_SETUP_BROWSER_PUSH_WORDS (#12793).
+     */
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
     ),
     // The server's own pushes fail: the push relay unreachable, its keys refused (#6881).
     [ServerSetupStatus.Failing]: translationKey(
@@ -736,6 +770,12 @@ export interface ServerSetupFacts {
   hasScheduledBackups: boolean;
   // How the server was installed, for the guides that differ: unknown when left out.
   installKind?: ServerInstallKind | undefined;
+  /*
+   * Whom outage notifications reach (#12787, ServerAlertReach): null when
+   * it could not be read, which the check says it could not check. Left
+   * out by an older server.
+   */
+  outageNotifications?: ServerAlertReach | null | undefined;
   isBrowserPushSetUp: boolean;
   /*
    * Where push stands (ServerSendingStatus): not set up while a master
@@ -792,6 +832,12 @@ export interface ServerSetupCheckResult {
    * otherwise, and by an older server.
    */
   isUndelivered?: boolean | undefined;
+  /*
+   * Failing because the provider refused the credentials when they were
+   * last checked (#12949), at `time`: the status line says so
+   * (getStatusWords). Left out otherwise, and by an older server.
+   */
+  isCredentialsRefused?: boolean | undefined;
   // Per channel, for SMS and calls: what went out when.
   channels: Array<ServerChannelStatus & { sentThrough: string | null }>;
   choice: ServerSetupChoice | null;
@@ -801,7 +847,11 @@ export interface ServerSetupCheckResult {
   tests: Array<ServerSendingChannel>;
   // Scheduled backups can be set up on this server (Backups only).
   hasScheduledBackups?: boolean | undefined;
-  // How the server was installed, so "How to back up" opens steps it can run (Backups only).
+  /*
+   * How the server was installed, so "How to back up" opens steps it can
+   * run, and the push row says where its VAPID keys go (#12793): Backups
+   * and browser push only.
+   */
   installKind?: ServerInstallKind | undefined;
   // What made the last backup the check read, when it read one (Backups only).
   backupMadeBy?: ServerSetupBackupMadeBy | undefined;
@@ -1039,6 +1089,17 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * The time a failing channel's check says: since when it fails - or,
+   * while it fails because its credentials were refused, when they were
+   * checked (#12949).
+   */
+  private static getFailingTime(status: ServerChannelStatus): string | null {
+    return status.isCredentialsRefused && status.credentialsCheckedAt
+      ? status.credentialsCheckedAt
+      : status.failingSince;
+  }
+
   // A channel that sends: its status, from the channel's own state.
   private static channelStatus(status: ServerChannelStatus): ServerSetupStatus {
     switch (status.state) {
@@ -1063,6 +1124,8 @@ export default class ServerSetupChecklistUtil {
     reasonWords?: ServerSetUpProblemWords | null | undefined;
     // Failing because what was sent was not delivered (#12936).
     isUndelivered?: boolean | undefined;
+    // Failing because the credentials were refused when checked (#12949).
+    isCredentialsRefused?: boolean | undefined;
     channels?: ServerSetupCheckResult["channels"] | undefined;
     tests?: Array<ServerSendingChannel> | undefined;
     // What else the check says (ServerSetupCheckResult.notes).
@@ -1106,6 +1169,9 @@ export default class ServerSetupChecklistUtil {
       ...(data.isUndelivered && data.status === ServerSetupStatus.Failing
         ? { isUndelivered: true }
         : {}),
+      ...(data.isCredentialsRefused && data.status === ServerSetupStatus.Failing
+        ? { isCredentialsRefused: true }
+        : {}),
       channels: data.channels || [],
       choice: choice,
       /*
@@ -1118,6 +1184,10 @@ export default class ServerSetupChecklistUtil {
           : null,
       tests: data.tests || [],
       ...(data.notes && data.notes.length > 0 ? { notes: data.notes } : {}),
+      // Where the push row's VAPID keys go depends on the install (#12793).
+      ...(data.id === ServerSetupCheckId.BrowserPush
+        ? { installKind: data.facts.installKind || ServerInstallKind.Unknown }
+        : {}),
     };
   }
 
@@ -1134,8 +1204,9 @@ export default class ServerSetupChecklistUtil {
       facts: facts,
       time:
         status === ServerSetupStatus.Failing
-          ? facts.email.failingSince
+          ? ServerSetupChecklistUtil.getFailingTime(facts.email)
           : facts.email.lastWorkedAt,
+      isCredentialsRefused: facts.email.isCredentialsRefused,
       sentThrough: facts.emailSentThrough,
       reason:
         status === ServerSetupStatus.Failing
@@ -1224,10 +1295,11 @@ export default class ServerSetupChecklistUtil {
         id: ServerSetupCheckId.SmsAndCalls,
         status: ServerSetupStatus.Failing,
         facts: facts,
-        time: first.failingSince,
+        time: ServerSetupChecklistUtil.getFailingTime(first),
         sentThrough: first.sentThrough,
         reason: first.lastFailure,
         isUndelivered: first.isUndelivered,
+        isCredentialsRefused: first.isCredentialsRefused,
         channels: channels,
         tests: tests,
         notes: notes,
@@ -1417,6 +1489,29 @@ export default class ServerSetupChecklistUtil {
     );
   }
 
+  /*
+   * The Backups step alone, from the facts it reads, as the whole
+   * checklist answers it: for outage notifications (BackupAlerts, #12788),
+   * which read only those, so the step and the notification never disagree.
+   */
+  public static getBackupsCheck(
+    facts: Pick<
+      ServerSetupFacts,
+      | "lastBackup"
+      | "lastScriptBackup"
+      | "hasScheduledBackups"
+      | "installKind"
+      | "choices"
+    >,
+    now: Date,
+  ): ServerSetupCheckResult {
+    // evaluateBackups, and the result it builds, read no other fact.
+    return ServerSetupChecklistUtil.evaluateBackups(
+      facts as ServerSetupFacts,
+      now,
+    );
+  }
+
   private static evaluateUpdateChecks(
     facts: ServerSetupFacts,
   ): ServerSetupCheckResult {
@@ -1443,6 +1538,33 @@ export default class ServerSetupChecklistUtil {
       facts: facts,
       time: updates.isDisabled ? null : updates.lastCheckedAt,
       reason: status === ServerSetupStatus.Failing ? updates.lastFailure : null,
+    });
+  }
+
+  /*
+   * Outage notifications (#12787): done while a master admin is told when
+   * the server's email stops working - push reaches a device of theirs,
+   * or an SMS goes to the number given (ServerAlertReach) - and not set up
+   * while nobody would be, unless an admin chose to do without. While who
+   * they reach could not be read it is not checked (untested), which says
+   * nothing either way: never done, and never "nobody".
+   */
+  private static evaluateOutageNotifications(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    if (!facts.outageNotifications) {
+      return ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.OutageNotifications,
+        status: ServerSetupStatus.Untested,
+        facts: facts,
+        isChoiceApplicable: false,
+      });
+    }
+
+    return ServerSetupChecklistUtil.evaluateYesNo({
+      id: ServerSetupCheckId.OutageNotifications,
+      isDone: facts.outageNotifications.reachesWhenEmailFails,
+      facts: facts,
     });
   }
 
@@ -1671,6 +1793,7 @@ export default class ServerSetupChecklistUtil {
       }),
       ServerSetupChecklistUtil.evaluateBackups(facts, now),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
+      ServerSetupChecklistUtil.evaluateOutageNotifications(facts),
       ...ServerSetupChecklistUtil.evaluateGlobalRunners(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
       ServerSetupChecklistUtil.evaluateWorkspaceApps(facts),
@@ -1737,7 +1860,22 @@ export default class ServerSetupChecklistUtil {
     backupRefused?: BackupScriptRefusal | undefined;
     backupOffsite?: BackupScriptOffsiteOutcome | undefined;
     isUndelivered?: boolean | undefined;
+    installKind?: ServerInstallKind | undefined;
+    isCredentialsRefused?: boolean | undefined;
   }): string {
+    /*
+     * The credentials refused when they were checked (#12949): said so,
+     * not that nothing went out - nothing may have been sent.
+     */
+    if (
+      check.status === ServerSetupStatus.Failing &&
+      check.isCredentialsRefused &&
+      (check.id === ServerSetupCheckId.Email ||
+        check.id === ServerSetupCheckId.SmsAndCalls)
+    ) {
+      return SERVER_SETUP_CREDENTIALS_WORDS.refused;
+    }
+
     // Sent, and not delivered (#12936): said so, not that nothing went out.
     if (check.status === ServerSetupStatus.Failing && check.isUndelivered) {
       if (check.id === ServerSetupCheckId.SmsAndCalls) {
@@ -1781,6 +1919,20 @@ export default class ServerSetupChecklistUtil {
       check.backupRefused === BackupScriptRefusal.NoRoom
     ) {
       return SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedForRoom;
+    }
+
+    // Where this install's VAPID keys go (#12793); both, each named, while unknown.
+    if (
+      check.id === ServerSetupCheckId.BrowserPush &&
+      check.status === ServerSetupStatus.NotSetUp
+    ) {
+      if (check.installKind === ServerInstallKind.DockerCompose) {
+        return SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose;
+      }
+
+      if (check.installKind === ServerInstallKind.Kubernetes) {
+        return SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes;
+      }
     }
 
     return SERVER_SETUP_STATUS_WORDS[check.id][check.status] || "";
@@ -1856,6 +2008,10 @@ export default class ServerSetupChecklistUtil {
         row["isUndelivered"] === true
           ? { isUndelivered: true }
           : {}),
+        ...(status === ServerSetupStatus.Failing &&
+        row["isCredentialsRefused"] === true
+          ? { isCredentialsRefused: true }
+          : {}),
         channels: channels,
         choice:
           isObject(storedChoice) &&
@@ -1914,6 +2070,16 @@ export default class ServerSetupChecklistUtil {
                     ] as BackupScriptOffsiteOutcome,
                   }
                 : {}),
+            }
+          : {}),
+        // Where its VAPID keys go (#12793); an older server says nothing: both.
+        ...(id === ServerSetupCheckId.BrowserPush
+          ? {
+              installKind: Object.values(ServerInstallKind).includes(
+                row["installKind"] as ServerInstallKind,
+              )
+                ? (row["installKind"] as ServerInstallKind)
+                : ServerInstallKind.Unknown,
             }
           : {}),
         ...(id === ServerSetupCheckId.SlackAndMicrosoftTeams

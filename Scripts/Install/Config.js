@@ -88,6 +88,11 @@ const optionOf = (argv, option) => {
 
 const ORDER = { fix: 0, warn: 1, note: 2 };
 
+// The id, and what it is about, of a finding another module made (DoctorFinding.js, #12821).
+const identityOf = (entry) => {
+  return { id: entry.id, component: entry.component };
+};
+
 // What needs fixing first, then what is worth a look, then the notes: each in the order found.
 const inOrder = (findings) => {
   return findings
@@ -117,7 +122,7 @@ const configCheckFindings = (settings, context) => {
   // A name OneUptime does not read first: what it holds does not matter until it is right.
   const findings = settingNameFindings(settings, given.known || null).map(
     (entry) => {
-      return finding(entry.level, entry.message, entry.fix);
+      return finding(identityOf(entry), entry.level, entry.message, entry.fix);
     },
   );
 
@@ -135,7 +140,9 @@ const configCheckFindings = (settings, context) => {
   for (const entry of settingAgreementFindings(settings, registry, {
     disk: disk,
   })) {
-    findings.push(finding(entry.level, entry.message, entry.fix));
+    findings.push(
+      finding(identityOf(entry), entry.level, entry.message, entry.fix),
+    );
   }
 
   return inOrder(findings);
@@ -245,6 +252,7 @@ const kubernetesFindings = (containers, registry) => {
 
     findings.push(
       finding(
+        { id: "setting-unknown", component: name },
         "warn",
         closest
           ? `${name} ${where} is not a setting OneUptime reads, so it does nothing. Did you mean ${closest}?`
@@ -281,6 +289,7 @@ const kubernetesFindings = (containers, registry) => {
 
       findings.push(
         finding(
+          { id: "invalid-environment-config", component: setting.name },
           "warn",
           `${shown} ${where} is not a value OneUptime reads (${read.reason}), so it uses ${fallback} instead.`,
           `Set ${inValues} to ${listed(read.expected)}, then run helm upgrade.`,
@@ -289,6 +298,7 @@ const kubernetesFindings = (containers, registry) => {
     } else if (read.state === "respelled" && !isSecret) {
       findings.push(
         finding(
+          { id: "setting-value-respelled", component: setting.name },
           "note",
           `${shown} ${where} works, as ${read.value}.`,
           `Write it ${read.value} in your values.yaml, as OneUptime spells it.`,

@@ -58,6 +58,7 @@ const logLevelFindings = (settings, finding) => {
   if (level === "ERROR") {
     return [
       finding(
+        "log-level-errors-only",
         "note",
         `OneUptime logs its errors only (LOG_LEVEL=${value} in ${CONFIG_FILE}), so its warnings, such as telemetry it could not store, are not in docker compose logs; the support bundle on OneUptime Health still keeps the latest. To see them, set LOG_LEVEL=INFO, as config.example.env and the Helm chart do, or WARN for warnings without the routine lines, then run npm start.`,
       ),
@@ -67,6 +68,7 @@ const logLevelFindings = (settings, finding) => {
   if (level === "OFF") {
     return [
       finding(
+        "log-level-off",
         "note",
         `OneUptime logs nothing at all (LOG_LEVEL=${value} in ${CONFIG_FILE}), not even a crash. To see what it does, set LOG_LEVEL=INFO, as config.example.env and the Helm chart do, then run npm start.`,
       ),

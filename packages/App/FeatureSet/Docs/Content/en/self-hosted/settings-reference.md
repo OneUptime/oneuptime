@@ -193,8 +193,11 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ONEUPTIME_COMPOSE_OVERLAY` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_CONFIG_FILE` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_KEEP_OLD_DEFAULTS` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_KEEP_OLD_IMAGES` | true keeps the images of the release npm run update or npm run rollback left behind. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_RUN_BACKUP` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SETUP_WAIT_SECONDS` | How long npm run finish-setup waits for the certificate, a global probe and the admin account, in seconds. | a whole number of seconds, 0 or more | `300` |  | npm start / helm upgrade |
 | `ONEUPTIME_SKIP_BACKUP` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SKIP_DISK_CHECK` | true lets npm run update pull the new release's images when the disk has less room than they need. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SKIP_PREFLIGHT` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_TIERS_ON_OTHER_HOSTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_UPDATE_TO` |  | text |  |  | npm start / helm upgrade |
@@ -254,10 +257,11 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `PGBOUNCER_MAX_DB_CONNECTIONS` |  | a whole number |  | `pgbouncer.maxDbConnections` | npm start / helm upgrade |
 | `PGBOUNCER_SERVER_IDLE_TIMEOUT` |  | a whole number of milliseconds |  | `pgbouncer.serverIdleTimeoutSeconds` | npm start / helm upgrade |
 | `PGBOUNCER_QUERY_WAIT_TIMEOUT` |  | a whole number of milliseconds |  | `pgbouncer.queryWaitTimeoutSeconds` | npm start / helm upgrade |
-| `DATABASE_SSL_REJECT_UNAUTHORIZED` | Used to connect to managed postgres providers. | true or false | `false` | extraEnv | npm start / helm upgrade |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | Whether PostgreSQL's certificate is checked. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one. | true or false |  | `externalPostgres.ssl.verify`, `externalPostgres.ssl.rejectUnauthorized` | npm start / helm upgrade |
 | `DATABASE_SSL_CA` |  | a secret |  | `externalPostgres.ssl.ca` | npm start / helm upgrade |
 | `DATABASE_SSL_KEY` |  | a secret |  | `externalPostgres.ssl.key` | npm start / helm upgrade |
 | `DATABASE_SSL_CERT` |  | a secret |  | `externalPostgres.ssl.cert` | npm start / helm upgrade |
+| `DATABASE_SSL_ENABLED` |  | true or false |  | `externalPostgres.ssl.enabled` | npm start / helm upgrade |
 | `VALKEY_HOST` | Cache / queue settings. | text |  | `externalValkey.host` | npm start / helm upgrade |
 | `VALKEY_PORT` |  | a whole number |  | `externalValkey.port` | npm start / helm upgrade |
 | `VALKEY_DB` |  | a whole number |  | `externalValkey.database` | npm start / helm upgrade |
@@ -265,6 +269,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `VALKEY_IP_FAMILY` |  | text |  | `externalValkey.ipFamily` | npm start / helm upgrade |
 | `VALKEY_TLS_CA` |  | a secret |  | `externalValkey.tls.ca` | npm start / helm upgrade |
 | `VALKEY_TLS_SENTINEL_MODE` |  | true or false |  | `externalValkey.tls.sentinelMode` | npm start / helm upgrade |
+| `VALKEY_TLS_ENABLED` |  | true or false | `false` | `externalValkey.tls.enabled` | npm start / helm upgrade |
 | `CLICKHOUSE_BACKGROUND_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
@@ -295,6 +300,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_TLS_CA` |  | a secret |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_ENABLED` |  | true or false | `false` | `externalClickhouse.tls.enabled` | npm start / helm upgrade |
 | `CLICKHOUSE_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `DATABASE_CONNECTION_MAX_LIFETIME_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
 | `DATABASE_CONNECTION_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `5000` |  | npm start / helm upgrade |
@@ -343,6 +349,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `REDIS_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_TLS_CA` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
+| `REDIS_TLS_ENABLED` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_TLS_SENTINEL_MODE` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
@@ -651,9 +658,9 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
-| `VAPID_PUBLIC_KEY` | VAPID keys for Web Push Notifications Generate using. | text |  | `vapid.publicKey` | npm start / helm upgrade |
+| `VAPID_PUBLIC_KEY` | VAPID keys for Web Push Notifications. | text |  | `vapid.publicKey` | npm start / helm upgrade |
 | `VAPID_PRIVATE_KEY` |  | a secret |  | `vapid.privateKey` | npm start / helm upgrade |
-| `VAPID_SUBJECT` |  | text | `mailto:support@oneuptime.com` | `vapid.subject` | npm start / helm upgrade |
+| `VAPID_SUBJECT` | Where the browsers' push services can reach you: an https:// address, or mailto: and an email address. Empty means https:// and HOST. | text |  | `vapid.subject` | npm start / helm upgrade |
 | `EXPO_ACCESS_TOKEN` | Expo access token for sending mobile push notifications directly via Expo SDK. | a secret |  | `expo.accessToken` | npm start / helm upgrade |
 | `PUSH_NOTIFICATION_RELAY_URL` | Push notification relay URL for self-hosted instances without Expo credentials. | text | `https://oneuptime.com/api/notification/push-relay/send` | `pushNotification.relayUrl` | npm start / helm upgrade |
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | Whether this server relays mobile push notifications for other OneUptime servers (/api/notification/push-relay), sending what they ask with its... | true or false |  | `pushNotification.relayServerEnabled` | npm start / helm upgrade |
