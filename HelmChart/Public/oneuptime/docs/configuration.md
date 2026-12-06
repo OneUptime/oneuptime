@@ -13,7 +13,9 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `global.storageClass` | Storage class used for all persistent volumes.                                               | `nil`           | 🚨 |
 | `global.storageClassCheck` | When no storage class is named for the databases' volumes, `helm install` lists the cluster's StorageClasses and warns when none is the default, as the volumes would wait for one. Set `false` when you may act in one namespace alone: Kubernetes refuses that list, and the install fails. See [Pick a storage class](installation.md#2-pick-a-storage-class-if-your-cluster-has-no-default). | `true` |    |
 | `host`             | Primary hostname served by OneUptime (used for routing and certificates): a domain name or an IP address, with `:port` when people open it on one. An IPv6 address goes in brackets, and in a values file in quotes too: `host: "[2001:db8::1]"`, or `"[2001:db8::1]:8080"`. The chart refuses a host OneUptime cannot be opened at, with the value to set: an IPv6 address without brackets, a web address instead of the address alone, a port that is not a number from 1 to 65535, or a name with a character no domain name has, such as `oneuptime,example.com`. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `localhost`     | 🚨 |
-| `httpProtocol`     | Set to `https` when people reach OneUptime over HTTPS (TLS at the chart's nginx or at a proxy in front of it), otherwise `http`. See [HTTPS](#https). | `http`          | 🚨 |
+| `httpProtocol`     | Set to `https` when people reach OneUptime over HTTPS (TLS at the chart's nginx or at a proxy in front of it), otherwise `http`. See [HTTPS](#https). `tls` sets it for you. | `http`          | 🚨 |
+| `exposure`         | How people reach OneUptime: `loadBalancer`, `ingress` (your ingress controller), `gateway` (your Gateway, of Gateway API) or `nodePort`. It turns on the Ingress or the routes, and sets the gateway Service's type and `trustedProxyHops`, unless you set them. Empty: those values decide. See [Exposure and TLS](#exposure-and-tls). | `""` |    |
+| `tls`              | Where TLS ends: `letsEncrypt` (at the chart's gateway, with a certificate for `host` from Let's Encrypt), `external` (at your ingress controller, Gateway, load balancer or CDN) or `none`. It sets `httpProtocol` and `ssl.provision`. Empty: those values decide. See [Exposure and TLS](#exposure-and-tls). | `""` |    |
 | `ssl.provision`    | Auto-provision a Let's Encrypt certificate for the primary host (needs public ports 80 & 443).  | `false`         |    |
 | `oneuptimeSecret`  | Value used for `ONEUPTIME_SECRET`, the cluster key OneUptime's own services present to each other. Leave it empty for a generated one, or set a long random string. A value the repository ships (`secret`, a `please-change-this` placeholder) is refused. The bundled global Runner never holds it. | `nil`           |    |
 | `encryptionSecret` | Value used for `ENCRYPTION_SECRET`. Set to a long random string in production.                   | `nil`           |    |
@@ -363,13 +365,55 @@ Secret. The pods start without it.
 | `externalSecrets.setupToken.existingSecret.name`   | A Secret of yours that holds the setup token. The chart then keeps none in `<release>-secrets`, and the notes read it from yours. | `nil`      |
 | `externalSecrets.setupToken.existingSecret.passwordKey` | Key inside that Secret.                                                                      | `nil`      |
 
+## Exposure and TLS
+
+Two values say how people reach OneUptime and where TLS ends, and set up the
+values that have to agree with them. [`configure.sh`](installation.md#or-have-configuresh-write-it)
+asks both, after checking your cluster, and writes them:
+
+```yaml
+exposure: ingress
+tls: external
+```
+
+| `exposure`     | People come in through                | The chart then |
+|----------------|---------------------------------------|----------------|
+| `loadBalancer` | the gateway's own `LoadBalancer` Service | gives the gateway's Service the type `LoadBalancer`, as the chart's default does. |
+| `ingress`      | an ingress controller of yours        | renders the Ingress (`ingress.*`), as `ingress.enabled` does: a new install's gateway Service is internal, and `trustedProxyHops` follows `ingress.className` (see [Use your own ingress controller](#use-your-own-ingress-controller)). For a class the chart does not know, or none (the cluster's default class), it counts the one `X-Forwarded-For` entry most controllers add, the visitor's address, and sets `2`, where `ingress.enabled` alone stops and asks for `trustedProxyHops`. The install notes say so. |
+| `gateway`      | a Gateway of yours (Gateway API)      | renders the routes (`gatewayApi.*`), as `gatewayApi.enabled` does: a new install's gateway Service is internal, and `trustedProxyHops` is `2`. `gatewayApi.parentRefs` names your Gateway (see [Use Gateway API](#use-gateway-api)). |
+| `nodePort`     | a port on every node                  | gives the gateway's Service the type `NodePort`. |
+
+| `tls`         | TLS ends | `httpProtocol` | `ssl.provision` |
+|---------------|----------|----------------|-----------------|
+| `letsEncrypt` | at the chart's gateway, with a certificate for `host` from Let's Encrypt. `host` is a domain name that points at the gateway, and ports 80 and 443 reach it. | `https` | `true` |
+| `external`    | in front of OneUptime: at your ingress controller (`ingress.tls`, or cert-manager), Gateway, load balancer or CDN. | `https` | `false` |
+| `none`        | nowhere: plain HTTP. | `http` | `false` |
+
+Empty, the default, each leaves the chart as it was: the values it would set
+decide.
+
+What you set yourself wins over `exposure`: `nginx.service.type`,
+`ingress.className`, `ingress.extraProxyHops`, `gatewayApi.extraProxyHops` and
+`trustedProxyHops`. An upgrade keeps a `LoadBalancer` or `NodePort` gateway
+Service behind an ingress controller or a Gateway, as it does with
+`ingress.enabled` (see [Existing installs](#existing-installs)).
+
+`httpProtocol` and `ssl.provision` say the same thing as `tls`, so the chart
+refuses one set against it, and says which to change: `httpProtocol: https`
+with `tls: none`, or `ssl.provision: true` with `tls: external` or `none`. It
+also refuses a certificate from Let's Encrypt that nobody would reach:
+`tls: letsEncrypt` behind an ingress controller or a Gateway, where the
+gateway's Service is internal, with `nginx.enabled: false`, or for a `host`
+that is `localhost` or an IP address. And it refuses `exposure: loadBalancer`
+or `nodePort` with `nginx.enabled: false`, which runs no gateway.
+
 ## Networking & ingress
 
 | Parameter                    | Description                                                          | Default        |
 |------------------------------|----------------------------------------------------------------------|----------------|
 | `nginx.ports.http`           | Port the gateway's Service serves OneUptime on. On a port other than 80, put it in `host` as well. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `80` |
 | `nginx.ports.https`          | Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with `ssl.provision`. | `443` |
-| `nginx.service.type`         | The gateway's Service type: `LoadBalancer`, `NodePort` or `ClusterIP`. Empty: `LoadBalancer`, or `ClusterIP` on a new install with `ingress.enabled` or `gatewayApi.enabled`; an upgrade keeps the type the Service has. See [Use your own ingress controller](#use-your-own-ingress-controller). | `""` |
+| `nginx.service.type`         | The gateway's Service type: `LoadBalancer`, `NodePort` or `ClusterIP`. Empty: the type `exposure` names (`loadBalancer`, `nodePort`), or `LoadBalancer`, or `ClusterIP` on a new install with `ingress.enabled` or `gatewayApi.enabled`; an upgrade keeps the type the Service has. See [Use your own ingress controller](#use-your-own-ingress-controller). | `""` |
 | `nginx.service.loadBalancerIP` | Load balancer IP for the nginx service.                            | `nil`          |
 | `nginx.service.externalTrafficPolicy` | `Local` keeps each visitor's own address on the way to the gateway. Empty keeps Kubernetes' default, `Cluster`. See [Visitor addresses](#visitor-addresses). | `""` |
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
@@ -379,7 +423,7 @@ Secret. The pods start without it.
 | `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
 | `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
 | `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
-| `ingress.enabled`            | An Ingress to the gateway, for an ingress controller you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` for `ingress.className`. See [Use your own ingress controller](#use-your-own-ingress-controller). | `false` |
+| `ingress.enabled`            | An Ingress to the gateway, for an ingress controller you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` for `ingress.className`. `exposure: ingress` turns it on too. See [Use your own ingress controller](#use-your-own-ingress-controller). | `false` |
 | `ingress.className`          | Your controller's IngressClass. With `nginx`, `traefik`, `alb`, `gce` or `gce-internal` the chart sets `trustedProxyHops` and the annotations the controller needs; any other class needs `trustedProxyHops`. Empty: the cluster's default class. | `""` |
 | `ingress.annotations`        | Annotations of the Ingress. They win over the ones the chart adds for its class. | `{}` |
 | `ingress.hosts`              | The Ingress's rules, each a `host` and `paths` (default `/`, `Prefix`). An entry without `host` matches every other name: status pages and dashboards on custom domains. Empty: one rule for `host` without its port, or for every name when `host` is an IP address. | `[]` |
@@ -387,7 +431,7 @@ Secret. The pods start without it.
 | `ingress.serviceName`        | The Service the Ingress forwards to. Empty: the gateway, `<release>-nginx`, or the app, `<release>-app`, with `nginx.enabled: false`. A Service of yours needs `trustedProxyHops`. | `""` |
 | `ingress.servicePort`        | That Service's port. Empty: `nginx.ports.http`, or `app.ports.http` with `nginx.enabled: false`. | `nil` |
 | `ingress.extraProxyHops`     | Proxies in front of your controller that add to `X-Forwarded-For`, such as a CDN or WAF: added to the `trustedProxyHops` the chart sets. | `0` |
-| `gatewayApi.enabled`         | Gateway API routes to the gateway, for a Gateway you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` to `2`. See [Use Gateway API](#use-gateway-api). | `false` |
+| `gatewayApi.enabled`         | Gateway API routes to the gateway, for a Gateway you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` to `2`. `exposure: gateway` turns them on too. See [Use Gateway API](#use-gateway-api). | `false` |
 | `gatewayApi.parentRefs`      | The Gateway the routes attach to, as a route's `parentRefs`: its `name`, and its `namespace`, `sectionName` or `port` as needed. Required. | `[]` |
 | `gatewayApi.hostnames`       | The names the HTTPRoute answers. Empty: `host` without its port, or every name when `host` is an IP address. | `[]` |
 | `gatewayApi.annotations`     | Annotations of every route. | `{}` |
@@ -417,6 +461,9 @@ ingress:
   className: nginx
 ```
 
+`exposure: ingress` does the same, and also sets `trustedProxyHops` for a class
+the chart does not know: see [Exposure and TLS](#exposure-and-tls).
+
 The chart then sets up the rest for that controller, unless your values say
 otherwise:
 
@@ -441,7 +488,9 @@ otherwise:
   `X-Forwarded-For`, such as Cloudflare, adds one more: set
   `ingress.extraProxyHops: 1`. For any other class, or an `ingress.serviceName`
   of your own, set `trustedProxyHops` yourself: `helm install` stops and says
-  so rather than guess. `trustedProxyHops`, once set, always wins. See
+  so rather than guess. With `exposure: ingress`, the chart counts the one
+  entry most controllers add instead, and `helm install` says so.
+  `trustedProxyHops`, once set, always wins. See
   [Trusted proxies](#trusted-proxies).
 - **Annotations for the class**, under your own in `ingress.annotations`,
   which win:
@@ -561,6 +610,9 @@ gatewayApi:
     - name: eg
       namespace: envoy-gateway-system
 ```
+
+`exposure: gateway`, with `gatewayApi.parentRefs`, does the same: see
+[Exposure and TLS](#exposure-and-tls).
 
 The chart renders an HTTPRoute, `<release>-http`, for `host` without its port
 (or the names in `gatewayApi.hostnames`), to the gateway's Service on
@@ -1859,7 +1911,7 @@ or servers in one. Both are read from the address `trustedProxyHops` picks.
 
 | Parameter          | Description                                                                                          | Default |
 |--------------------|------------------------------------------------------------------------------------------------------|---------|
-| `trustedProxyHops` | Number of appending reverse proxies you run in front of OneUptime. `0` ignores `X-Forwarded-For` entirely and uses the connecting address. Empty: `1`, or what `ingress.className` needs with `ingress.enabled`, or `2` with `gatewayApi.enabled`. | `nil` |
+| `trustedProxyHops` | Number of appending reverse proxies you run in front of OneUptime. `0` ignores `X-Forwarded-For` entirely and uses the connecting address. Empty: `1`, or what `ingress.className` needs with `ingress.enabled` or `exposure: ingress`, or `2` with `gatewayApi.enabled` or `exposure: gateway`. | `nil` |
 
 ## Locations in security emails
 
@@ -1949,7 +2001,9 @@ looks like.
 
 Set `httpProtocol: https` once people reach OneUptime over HTTPS, whether TLS
 ends at the chart's nginx (`ssl.provision: true`) or at a proxy, load balancer
-or CDN in front of it. Besides building `https://` links, OneUptime then:
+or CDN in front of it. `tls: letsEncrypt` or `tls: external` sets it for you
+(see [Exposure and TLS](#exposure-and-tls)). Besides building `https://`
+links, OneUptime then:
 
 - keeps sign-in cookies on HTTPS (`Secure`), so a browser never sends a
   session over plain HTTP;

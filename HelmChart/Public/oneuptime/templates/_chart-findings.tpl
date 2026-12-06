@@ -324,7 +324,7 @@ and cluster, so a GitOps tool sees no change.
 {{- end -}}
 {{- /* HTTP/2 is off for host (nginx.http2: false), so OTLP over gRPC to it is refused. */ -}}
 {{- $http2Host := trim (toString (default "" .Values.host)) -}}
-{{- $gatewayProvisionsSsl := and (kindIs "map" .Values.ssl) .Values.ssl.provision -}}
+{{- $gatewayProvisionsSsl := eq (include "oneuptime.ssl.provision" .) "true" -}}
 {{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayProvisionsSsl $http2Host (eq (toString .Values.nginx.http2) "false") -}}
 {{- if hasPrefix "[" $http2Host -}}
 {{- $http2Host = regexReplaceAll `^(\[[^\]]*\]).*$` $http2Host "${1}" -}}
