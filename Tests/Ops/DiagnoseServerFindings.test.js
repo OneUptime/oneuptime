@@ -35,6 +35,17 @@ const podScript = () => {
   return match[1];
 };
 
+// The other script that asks the app with the key: the address check's (#12976).
+const addressCheckScript = () => {
+  const match = /ADDRESS_CHECK_SCRIPT='([\s\S]*?)'\n/.exec(SOURCE);
+
+  if (!match) {
+    throw new Error("ADDRESS_CHECK_SCRIPT not found in diagnose.sh");
+  }
+
+  return match[1];
+};
+
 const ANSWER = {
   findings: [
     {
@@ -1220,13 +1231,16 @@ describeWithBash("diagnose.sh reads them", () => {
   });
 
   test("the script diagnose.sh hands the pod never names the key's value, and the shell around it never names the key", () => {
-    // The pod script reads it from the pod's own environment, once.
-    expect(podScript().match(/process\.env\.ONEUPTIME_SECRET/g).length).toBe(1);
-    expect(podScript()).toContain(
-      'const secret = process.env.ONEUPTIME_SECRET || "";',
-    );
+    // Each pod script reads it from the pod's own environment, once: the address check's too (#12976).
+    for (const script of [podScript(), addressCheckScript()]) {
+      expect(script.match(/process\.env\.ONEUPTIME_SECRET/g).length).toBe(1);
+      expect(script).toContain(
+        'const secret = process.env.ONEUPTIME_SECRET || "";',
+      );
+    }
 
     const shell = SOURCE.replace(podScript(), "")
+      .replace(addressCheckScript(), "")
       .split("\n")
       .filter((line) => {
         return !line.trim().startsWith("#");

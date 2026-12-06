@@ -24,6 +24,10 @@ const {
 } = require("./FollowIngressPort");
 const { proxyProtocolFindings } = require("./ProxyProtocolCheck");
 const {
+  addressCheckFindings,
+  askAddressCheck,
+} = require("./DoctorAddressCheck");
+const {
   askOtlpGrpc: defaultAskOtlpGrpc,
   otlpGrpcFindings,
   otlpGrpcTargetOf,
@@ -3333,8 +3337,45 @@ const run = async (options) => {
     );
 
     add(addressFindings(publicUrl, reached));
-    // And whether a proxy in front passed on the host name and the scheme.
-    add(proxyFindings(publicUrl, host, reached));
+
+    /*
+     * What the proxy in front lets through (#12976, DoctorAddressCheck.js):
+     * the server opens HOST as a visitor does - a WebSocket, bodies of 5
+     * and 50 MB, gRPC - and says what did not get through, with the fix of
+     * the proxy it found, in the words Admin > Health says them. Once HOST
+     * reached this OneUptime, and from a server that says how the request
+     * arrived; not after `npm start`, which does not wait on it.
+     */
+    const checked =
+      !afterStart &&
+      reached &&
+      reached.status === 200 &&
+      reached.json &&
+      typeof reached.json.request === "object"
+        ? addressCheckFindings(
+            await askAddressCheck(given, settings),
+            publicUrl,
+            {
+              fixOf: serverFixOf,
+              guideOf: serverGuideOf,
+              answerOf: answerOf,
+            },
+          )
+        : [];
+    const checkedIds = checked.map((entry) => {
+      return entry.id;
+    });
+
+    /*
+     * And whether a proxy in front passed on the host name and the scheme:
+     * said once, in the server's words when its check said it too.
+     */
+    add(
+      proxyFindings(publicUrl, host, reached).filter((entry) => {
+        return checkedIds.indexOf(entry.id) === -1;
+      }),
+    );
+    add(checked);
   }
 
   const hostname = splitHost(host).hostname;

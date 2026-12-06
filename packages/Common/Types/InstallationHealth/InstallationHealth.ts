@@ -296,6 +296,11 @@ import RealtimeConnectionErrorsUtil, {
   RealtimeConnectionErrorCounts,
   RealtimeConnectionErrorKind,
 } from "../Realtime/RealtimeConnectionErrors";
+import RealtimeTransportsUtil, {
+  RealtimeTransportCounts,
+} from "../Realtime/RealtimeTransports";
+import { AddressCheckResult } from "./AddressCheck";
+import { PROXY_FIXES, ProxyFixKind, getProxyFix } from "./ProxyFixes";
 import NetworkCheckUtil, {
   NetworkCheckHostResult,
   NetworkCheckOutcome,
@@ -627,6 +632,24 @@ export enum InstallationHealthFindingId {
    * (#12776, Types/Realtime/RealtimeConnectionErrors).
    */
   RealtimeConnectionErrors = "realtime-connection-errors",
+  /*
+   * A day of live updates connections, none of which had a WebSocket
+   * (#12976, Types/Realtime/RealtimeTransports): a proxy in front of
+   * OneUptime blocks it. One that has one clears it.
+   */
+  LiveUpdatesLongPollingOnly = "live-updates-long-polling-only",
+  /*
+   * What the proxy in front of OneUptime does not let through, as the
+   * address check found it (#12976, AddressCheck): the host name, the
+   * scheme, WebSocket, request bodies of 50 MB, OTLP over gRPC. Made by the
+   * check `npm run doctor`, diagnose.sh and Admin > Health > Network &
+   * domains ask for (AddressCheckFindings), never by the server on its own.
+   */
+  ProxyRewritesHost = "proxy-rewrites-host",
+  ProxyDropsForwardedProto = "proxy-drops-forwarded-proto",
+  ProxyBlocksWebSocket = "proxy-blocks-websocket",
+  ProxyLimitsRequestSize = "proxy-limits-request-size",
+  ProxyBlocksGrpc = "proxy-blocks-grpc",
   /*
    * What the last Network check found (#12778, NetworkCheck): names that do
    * not resolve, a host that cannot be connected to, a certificate that is
@@ -2280,6 +2303,67 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
   },
   /*
+   * The fix that names the usual proxies' settings; the one of the proxy
+   * the last address check named, when it named one (ProxyFixes).
+   */
+  [InstallationHealthFindingId.LiveUpdatesLongPollingOnly]: {
+    title: translationKey("Live updates"),
+    guide: ONEUPTIME_HEALTH_GUIDES.liveUpdates,
+    guideOn: {
+      [ServerInstallKind.DockerCompose]: INSTALLATION_HEALTH_GUIDES.proxy,
+      [ServerInstallKind.Kubernetes]: LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+    },
+    words: translationKey(
+      "A proxy in front of OneUptime blocks WebSockets: none of the {{connections}} opened in the last day had a WebSocket, so pages use long-polling, which is slower and needs each page's requests to reach the same App server.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.WebSocket].any,
+  },
+  /*
+   * The address check's (#12976). Each fix names the usual proxies'
+   * settings; a finding the check made says the one of the proxy it named
+   * (ProxyFixes), and words for what it saw (AddressCheckFindings).
+   */
+  [InstallationHealthFindingId.ProxyRewritesHost]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A proxy in front of OneUptime changes the host name: a request to {{address}} reached OneUptime as {{seen}}, so people who open {{address}} are told OneUptime is not set up for that address, and signing in fails.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.Host].any,
+  },
+  [InstallationHealthFindingId.ProxyDropsForwardedProto]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A proxy in front of OneUptime drops X-Forwarded-Proto: OneUptime took an HTTPS request to {{address}} for plain HTTP. Links it writes for status pages start with http://, the sign-in cookies of status pages and dashboards on custom domains are not kept on HTTPS, and Twilio's calls to incoming call policies are refused.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.ForwardedProto].any,
+  },
+  [InstallationHealthFindingId.ProxyBlocksWebSocket]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A proxy in front of OneUptime does not pass WebSocket connections on: a WebSocket request for {{path}} at {{address}} reached OneUptime without its Upgrade header. Live updates fall back to long-polling, which is slower and needs each page's requests to reach the same App server.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.WebSocket].any,
+  },
+  [InstallationHealthFindingId.ProxyLimitsRequestSize]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A proxy in front of OneUptime refused a request of {{size}} to {{address}} ({{answer}}). OneUptime takes requests of up to 50 MB, so larger attachments, probes' screenshots and telemetry batches fail.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.RequestSize].any,
+  },
+  [InstallationHealthFindingId.ProxyBlocksGrpc]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A gRPC call to {{address}} was answered with HTTP {{status}} and no gRPC status: the proxy in front of OneUptime does not pass OTLP over gRPC on, so exporters cannot send it there. OTLP over HTTP at /otlp works.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.Grpc].any,
+  },
+  /*
    * The Network check's findings (#12778). A host's title is the feature
    * it is for (INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES), and its words
    * say why, by what happened (INSTALLATION_HEALTH_NETWORK_WORDS).
@@ -3887,6 +3971,18 @@ export interface InstallationHealthFacts {
    * be read; left out by a reader that does not ask.
    */
   realtimeConnectionErrors?: RealtimeConnectionErrorCounts | null | undefined;
+  /*
+   * The live updates connections every App server accepted in the last
+   * day, by the transport they opened on (#12976, RealtimeTransports). Null
+   * when Valkey could not be read; left out by a reader that does not ask.
+   */
+  realtimeTransports?: RealtimeTransportCounts | null | undefined;
+  /*
+   * What the last address check found, while it is fresh (#12976,
+   * AddressCheck): read for the proxy it named, whose fix the live updates
+   * finding says. Null when none ran in the last day.
+   */
+  addressCheck?: AddressCheckResult | null | undefined;
   /*
    * What the last Network check found, while it is fresh (#12778,
    * NetworkCheck): an admin runs it, the doctor only reads it. Null when
@@ -6324,6 +6420,48 @@ export default class InstallationHealthUtil {
         // The proxy of this install: Docker Compose's, or the ingress controller's (#12794).
         guidePath: InstallationHealthUtil.getGuide(
           InstallationHealthFindingId.RealtimeConnectionErrors,
+          facts.installKind,
+        ),
+      }),
+    ];
+  }
+
+  /*
+   * A day of live updates connections, none of which had a WebSocket
+   * (#12976), with the fix of the proxy the last address check named, when
+   * it named one.
+   */
+  public static liveUpdatesLongPollingFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const counts: RealtimeTransportCounts | null | undefined =
+      facts.realtimeTransports;
+
+    if (!counts || !RealtimeTransportsUtil.isLongPollingOnly(counts)) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.LiveUpdatesLongPollingOnly
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.LiveUpdatesLongPollingOnly,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: catalogue.words,
+        fix: getProxyFix(ProxyFixKind.WebSocket, facts.addressCheck?.proxy),
+        values: { path: REALTIME_PATH },
+        plurals: {
+          connections: {
+            count: counts.polling,
+            ...INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+          },
+        },
+        guidePath: InstallationHealthUtil.getGuide(
+          InstallationHealthFindingId.LiveUpdatesLongPollingOnly,
           facts.installKind,
         ),
       }),
@@ -9544,6 +9682,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
       ...InstallationHealthUtil.addressFindings(facts),
       ...InstallationHealthUtil.realtimeConnectionFindings(facts),
+      ...InstallationHealthUtil.liveUpdatesLongPollingFindings(facts),
       ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),

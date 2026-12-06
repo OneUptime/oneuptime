@@ -563,6 +563,7 @@ Las páginas que las personas tienen abiertas siguen, mediante actualizaciones e
 | `oneuptime.realtime.rooms.active` | Indicador | `1` | — | Tipos de registros que siguen ahora |
 | `oneuptime.realtime.pending_events` | Indicador | `1` | — | Cambios que esperan ahora para enviarse |
 | `oneuptime.realtime.join.count` | Contador | `1` | `oneuptime.realtime.outcome` | Solicitudes para seguir registros, por resultado |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Contador | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Cambios encolados, enviados o descartados, por tabla, tipo de cambio y resultado |
 | `oneuptime.realtime.cluster.rpc.duration` | Histograma | `ms` | `oneuptime.realtime.outcome` | Cuánto tardaron los servidores en saber unos de otros quién sigue un cambio |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Contador | `1` | — | De esas consultas, las que agotaron su tiempo de espera |

@@ -279,7 +279,11 @@ import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import { GlobalProbesDisconnected } from "Common/Types/Probe/GlobalProbesDisconnected";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
+import RealtimeTransports from "Common/Server/Utils/Realtime/RealtimeTransports";
+import { RealtimeTransportCounts } from "Common/Types/Realtime/RealtimeTransports";
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
+import AddressCheckStore from "Common/Server/Utils/Network/AddressCheckStore";
+import { AddressCheckResult } from "Common/Types/InstallationHealth/AddressCheck";
 import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
 import OutboundProxySummary from "Common/Server/Utils/OutboundProxySummary";
 import TrustedCaCertificates from "Common/Server/Utils/TrustedCaCertificates";
@@ -289,6 +293,7 @@ import {
   TwilioCallbackKindReading,
 } from "Common/Types/InstallationHealth/TwilioCallbacks";
 import { answerNetworkCheck } from "./AdminHealthNetwork";
+import { answerAddressCheck } from "./AdminHealthAddress";
 // Every setting, with the value it runs with and where that comes from (#12879).
 import { getSupportBundleSettings } from "Common/Server/Config/EffectiveSettings";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
@@ -2000,6 +2005,17 @@ export interface InstallationHealthReaders
    */
   realtimeConnectionErrors?: () => Promise<RealtimeConnectionErrorCounts | null>;
   /*
+   * The live updates connections every App server accepted in the last
+   * day, by the transport they opened on (#12976); null when they could
+   * not be read.
+   */
+  realtimeTransports?: () => Promise<RealtimeTransportCounts | null>;
+  /*
+   * What the last address check found, while it is fresh (#12976): never a
+   * new check. Null when none ran in the last day.
+   */
+  addressCheck?: () => Promise<AddressCheckResult | null>;
+  /*
    * What the last Network check found, while it is fresh (#12778): never a
    * new check. Null when none ran in the last day.
    */
@@ -3119,6 +3135,12 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     (): Promise<RealtimeConnectionErrorCounts | null> => {
       return RealtimeConnectionErrors.read();
     },
+  realtimeTransports: (): Promise<RealtimeTransportCounts | null> => {
+    return RealtimeTransports.read();
+  },
+  addressCheck: (): Promise<AddressCheckResult | null> => {
+    return AddressCheckStore.read();
+  },
   networkCheck: (): Promise<NetworkCheckResult | null> => {
     return NetworkCheckStore.read();
   },
@@ -3603,6 +3625,30 @@ export async function getInstallationHealthFacts(
       read: readers.realtimeConnectionErrors,
       fallback: null,
       needs: [valkey],
+    });
+
+  /*
+   * Which way live updates connected over the last day (#12976), counted in
+   * Valkey by every App server, as the refusals above are.
+   */
+  const realtimeTransportsRead: Promise<RealtimeTransportCounts | null> =
+    reads.ask<RealtimeTransportCounts | null>({
+      check: InstallationHealthCheck.RealtimeConnections,
+      what: "which way live updates connect",
+      read: readers.realtimeTransports,
+      fallback: null,
+      needs: [valkey],
+    });
+
+  /*
+   * What the last address check found (#12976), kept in Valkey or this
+   * process: the proxy it named, whose fix the live updates finding says.
+   */
+  const addressCheckRead: Promise<AddressCheckResult | null> =
+    reads.fact<AddressCheckResult | null>({
+      what: "the last address check",
+      read: readers.addressCheck,
+      fallback: null,
     });
 
   /*
@@ -4187,6 +4233,8 @@ export async function getInstallationHealthFacts(
     globalRunners: await globalRunnersRead,
     probeWorkRefusals: probeWorkRefusals,
     realtimeConnectionErrors: await realtimeConnectionErrorsRead,
+    realtimeTransports: await realtimeTransportsRead,
+    addressCheck: await addressCheckRead,
     networkCheck: await networkCheckRead,
     probeFleetDiagnostics: probeFleetDiagnostics,
     sharedVisitorAddresses: sharedVisitorAddresses,
@@ -4364,6 +4412,18 @@ router.post(
   "/network",
   MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
   answerNetworkCheck({ runsCheck: true }),
+);
+
+/*
+ * The address check (#12976, AdminHealthAddress): HTTP_PROTOCOL://HOST
+ * asked as a visitor asks it, through the proxy in front - WebSocket, a
+ * 50 MB body, gRPC - run now, and its findings in the words Admin Health
+ * says them, for `npm run doctor` and diagnose.sh, with the cluster key.
+ */
+router.post(
+  "/address-check",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  answerAddressCheck(),
 );
 
 /*

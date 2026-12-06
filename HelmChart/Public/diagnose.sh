@@ -3313,7 +3313,13 @@ check_ingress() {
   local pod
   pod=$(first_ready_pod "app=${RELEASE}-nginx")
   if [ -z "$pod" ]; then
-    info "No nginx pod found — may be using cluster ingress controller. Skipping."
+    # An Ingress, a Gateway or a load balancer of yours fronts the release:
+    # what it lets through was checked from the app pod (#12976).
+    if [ "$ADDRESS_CHECK_RAN" = "true" ]; then
+      info "No nginx pod found: an ingress controller or load balancer of your cluster fronts the release. WebSockets, request bodies of 50 MB and OTLP over gRPC through it were checked under \"The address people open\" above."
+    else
+      info "No nginx pod found — may be using cluster ingress controller. Skipping."
+    fi
     return
   fi
   step "pod: $pod"
@@ -3884,11 +3890,19 @@ check_changed_defaults() {
 #     says how that request arrived, so an ingress that changes the host
 #     name or drops X-Forwarded-Proto is named too;
 #   - from this computer, with curl when it is installed: whether a browser
-#     here would reach it and accept its certificate.
+#     here would reach it and accept its certificate;
+#   - what the ingress, load balancer or CDN in front lets through (#12976):
+#     once the address reaches this OneUptime, OneUptime itself opens it as a
+#     visitor does - a WebSocket for live updates, bodies of 5 and 50 MB,
+#     OTLP over gRPC - and says what did not get through, with the fix of
+#     the proxy it found, in the words npm run doctor and Admin > Health >
+#     Network & domains say (ADDRESS_CHECK_SCRIPT below).
 #
-# Every request is a GET that carries no key and changes nothing, and gives
-# up quickly (EXTERNAL_* below): an address that does not answer says so in
-# seconds.
+# Every request from this computer, and every one the app pod's script
+# makes to the address, is a GET that carries no key and changes nothing,
+# and gives up quickly (EXTERNAL_* below): an address that does not answer
+# says so in seconds. Only ADDRESS_CHECK_SCRIPT presents a key, to the app
+# in its own pod, as SERVER_FINDINGS_SCRIPT does.
 # ---------------------------------------------------------------------------
 
 # Seconds a request from this computer may take to connect, and in all.
@@ -4097,9 +4111,11 @@ main()
 EXTERNAL_HOST=""
 EXTERNAL_PROTOCOL=""
 
-# Turns the script's lines into findings: fix is CRIT, warn is WARN.
+# Turns the script's lines into findings: fix is CRIT, warn is WARN. $2:
+# the ids the address check said already (address_check_ids), each said
+# once, in OneUptime's words (#12976).
 report_external_address() {
-  local output="$1"
+  local output="$1" said_ids=" ${2:-} "
   local line level title sentence fix id
 
   while IFS= read -r line; do
@@ -4118,12 +4134,214 @@ report_external_address() {
         case "$line" in
           *\|*) id="${line#*|}" ;;
         esac
+        if [ -n "$id" ]; then
+          case "$said_ids" in
+            *" $id "*) continue ;;
+          esac
+        fi
         case "$level" in
           fix)  crit "$sentence"; add_finding "CRIT" "$id" "$title" "$sentence" "$fix" ;;
           warn) warn "$sentence"; add_finding "WARN" "$id" "$title" "$sentence" "$fix" ;;
           ok)   ok "$sentence" ;;
           *)    info "$sentence" ;;
         esac
+        ;;
+    esac
+  done <<EOF
+$output
+EOF
+}
+
+# What the proxy in front lets through (#12976), run with node inside the
+# app pod once the address reaches this OneUptime: it asks the app, with the
+# key the pod already holds, to open HOST as a visitor does - a WebSocket for
+# live updates, bodies of 5 and 50 MB, OTLP over gRPC
+# (Common/Server/Utils/Network/AddressCheck) - and prints what did not get
+# through as the app words it, with the fix of the proxy its answers named:
+# LEVEL|TITLE|WHAT IS WRONG|FIX|ID|GUIDE, as SERVER_FINDINGS_SCRIPT prints
+# OneUptime's own findings. Then PASSED|<what got through>, UNREACHED|<why
+# the app could not open the address itself>, or ERROR|<why it did not
+# finish>. A POST to /api/admin/health/address-check, the key in the
+# clusterkey header, URI-encoded, following no redirect, and only when the
+# key is not one the app refuses from every caller, as SERVER_FINDINGS_SCRIPT
+# asks. The app gives each step 5 seconds and the bodies 15, so it answers
+# within half a minute: one that takes 45 is stuck.
+ADDRESS_CHECK_SCRIPT='
+const port = process.env.PORT || "3002";
+const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
+const host = String(process.env.HOST || "").trim();
+const protocol = String(process.env.HTTP_PROTOCOL || "").trim().toLowerCase() === "https" ? "https" : "http";
+const base = protocol + "://" + host;
+const WORDS = {
+  ECONNREFUSED: "connection refused",
+  ENOTFOUND: "the name does not resolve",
+  EAI_AGAIN: "the name does not resolve",
+  ETIMEDOUT: "no answer in time",
+  ECONNRESET: "the connection was closed",
+  EHOSTUNREACH: "the host cannot be reached",
+  ENETUNREACH: "the network cannot be reached",
+};
+const wordsOf = (code) => WORDS[code] || clean(code) || "no answer";
+const unanswered = (why) => {
+  console.log("ERROR|What the proxy in front of OneUptime lets through to " + clean(base) + " was not checked: OneUptime did not finish the check (" + clean(why) + ").");
+};
+const megabytesOf = (bytes) => Number((Math.max(0, Number(bytes) || 0) / (1000 * 1000)).toFixed(1)) + " MB";
+const listed = (items) => (items.length <= 1 ? items.join("") : items.slice(0, -1).join(", ") + " and " + items[items.length - 1]);
+/*
+ * The rule of EnvironmentConfig.isShippedSecretValue, which this pod cannot
+ * import, as SERVER_FINDINGS_SCRIPT keeps it. Common runs both over the
+ * same values, so they never drift apart.
+ */
+const isShippedSecretValue = (value) => {
+  const trimmed = String(value || "").trim();
+  return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1;
+};
+const secret = process.env.ONEUPTIME_SECRET || "";
+if (!isShippedSecretValue(secret)) {
+  /*
+   * A timer, not a signal on the request: ClusterKeyGuard holds the request
+   * that presents the key to its headers, method and redirect. Unref, so an
+   * answer ends the script.
+   */
+  setTimeout(() => {
+    unanswered("no answer within 45 seconds");
+    process.exit(0);
+  }, 45000).unref();
+  fetch("http://127.0.0.1:" + port + "/api/admin/health/address-check", {
+    method: "POST",
+    redirect: "manual",
+    headers: { clusterkey: encodeURIComponent(secret) },
+  })
+    .then(async (response) => {
+      /* No check on a release from before it (404), nor with a key the app does not take, which its own checks said. */
+      if (response.status === 404 || response.status === 400 || response.status === 401) {
+        return;
+      }
+      if (response.status !== 200) {
+        unanswered("HTTP " + response.status);
+        return;
+      }
+      const answer = await response.json();
+      for (const finding of Array.isArray(answer.findings) ? answer.findings : []) {
+        if (!finding || (finding.level !== "fix" && finding.level !== "warn" && finding.level !== "info")) {
+          continue;
+        }
+        const guide = typeof finding.guidePath === "string" && finding.guidePath.indexOf("/") === 0 ? clean("https://oneuptime.com" + finding.guidePath) : "";
+        console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence), clean(finding.id)].concat(guide ? [guide] : []).join("|"));
+      }
+      const result = answer.result && typeof answer.result === "object" ? answer.result : null;
+      const steps = result && Array.isArray(result.steps) ? result.steps : [];
+      const stepOf = (name) => steps.find((step) => step && step.step === name) || null;
+      const address = clean((result && result.address) || base);
+      const dns = stepOf("dns");
+      const reach = stepOf("reach");
+      let unreached = "";
+      if (dns && dns.outcome !== "ok") {
+        unreached = dns.outcome === "failed" ? "the name does not resolve there" : wordsOf(dns.error || "ETIMEDOUT");
+      } else if (reach && reach.outcome !== "ok") {
+        unreached = reach.status ? "HTTP " + reach.status + ", not this OneUptime" : wordsOf(reach.error);
+      }
+      if (unreached) {
+        console.log("UNREACHED|What the proxy in front of OneUptime lets through was not checked: from inside the cluster, " + address + " could not be opened (" + clean(unreached) + ").");
+      }
+      const passed = [];
+      const websocket = stepOf("websocket");
+      const size = stepOf("request-size");
+      const grpc = stepOf("grpc");
+      if (websocket && websocket.outcome === "ok") {
+        passed.push("WebSocket connections are passed on");
+      }
+      if (size && size.outcome === "ok") {
+        passed.push("requests of " + megabytesOf(size.bytes) + " get through");
+      }
+      if (grpc && grpc.outcome === "ok") {
+        passed.push("OTLP over gRPC is answered");
+      }
+      if (passed.length > 0) {
+        console.log("PASSED|Through " + address + ", " + listed(passed) + ".");
+      }
+    })
+    .catch((error) => {
+      unanswered(error && error.cause && error.cause.code ? wordsOf(error.cause.code) : error && error.message);
+    });
+}
+'
+
+# Seconds the address check may take in all: the script gives up on the app
+# at 45, so this stops only a kubectl exec that hangs.
+ADDRESS_CHECK_TIMEOUT=60
+
+# Whether the address check ran, for check_ingress (#12976).
+ADDRESS_CHECK_RAN=false
+
+# The ids of the findings in the address check's lines, one space apart:
+# report_external_address says each of them once, in OneUptime's words.
+address_check_ids() {
+  local line ids=""
+  while IFS= read -r line; do
+    case "$line" in
+      fix\|*|warn\|*|info\|*)
+        line="${line#*|}"; line="${line#*|}"; line="${line#*|}"; line="${line#*|}"
+        ids="$ids ${line%%|*}"
+        ;;
+    esac
+  done <<EOF
+$1
+EOF
+  printf '%s\n' "${ids# }"
+}
+
+# Turns the address check's lines into findings, OneUptime's own, as
+# report_server_findings does: fix is CRIT, warn is WARN, info is INFO.
+report_address_check() {
+  local output="$1"
+  local line level title sentence fix id guide
+
+  while IFS= read -r line; do
+    case "$line" in
+      fix\|*|warn\|*|info\|*)
+        level="${line%%|*}"; line="${line#*|}"
+        title="${line%%|*}"; line="${line#*|}"
+        sentence="${line%%|*}"; line="${line#*|}"
+        fix="${line%%|*}"
+        id=""
+        guide=""
+        case "$line" in
+          *\|*)
+            line="${line#*|}"
+            id="${line%%|*}"
+            case "$line" in
+              *\|*) guide="${line#*|}" ;;
+            esac
+            ;;
+        esac
+        case "$level" in
+          fix)
+            crit "$title: $sentence"
+            add_finding "CRIT" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "server"
+            ;;
+          warn)
+            warn "$title: $sentence"
+            add_finding "WARN" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "server"
+            ;;
+          *)
+            info "$title: $sentence"
+            add_finding "INFO" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "server"
+            ;;
+        esac
+        ;;
+      PASSED\|*)
+        ok "${line#PASSED|}"
+        ;;
+      UNREACHED\|*)
+        info "${line#UNREACHED|}"
+        add_finding "INFO" "address-check-unreachable" "Proxy" "${line#UNREACHED|}" \
+          "If people can open it from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. Admin > Health > Network & domains checks it again."
+        ;;
+      ERROR\|*)
+        info "${line#ERROR|}"
+        add_finding "INFO" "address-check-unanswered" "Proxy" "${line#ERROR|}" \
+          "Run this script again. If it happens again, read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
         ;;
     esac
   done <<EOF
@@ -4228,9 +4446,23 @@ check_external_address() {
     return
   fi
 
+  # What the proxy in front lets through (#12976): asked of OneUptime once
+  # it answered its own checks and the address reached it from the pod.
+  local checked="" status=0
+  if [ "$SERVER_FINDINGS_ANSWERED" = "true" ] \
+    && printf '%s\n' "$output" | grep -q '|address-reaches$'; then
+    ADDRESS_CHECK_RAN=true
+    checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" node -e "$ADDRESS_CHECK_SCRIPT") || status=$?
+    if [ "$status" -eq 124 ]; then
+      checked="${checked:+$checked
+}ERROR|What the proxy in front of OneUptime lets through was not checked: the app pod did not answer within $ADDRESS_CHECK_TIMEOUT seconds."
+    fi
+  fi
+
   EXTERNAL_HOST=""
   EXTERNAL_PROTOCOL=""
-  report_external_address "$output"
+  report_external_address "$output" "$(address_check_ids "$checked")"
+  report_address_check "$checked"
 
   # Only a host name, or an address in brackets, with a port: nothing else reaches curl.
   case "$EXTERNAL_PROTOCOL" in

@@ -214,15 +214,17 @@ export const CLUSTER_KEY_ROUTE_CALLERS: Array<ClusterKeyRouteCaller> = [
  * container or pod's environment, the file ONEUPTIME_SECRET_FILE names, the
  * quickstart's server-secrets volume - and ask the app at an address of
  * that server alone, never at HOST, so the key never leaves it. They call
- * three routes: the doctor's POST (`npm run doctor` at the ingress and
+ * four routes: the doctor's POST (`npm run doctor` at the ingress and
  * inside the app's container, diagnose.sh inside the app pod, `helm test`
  * at the release's own Service, the quickstart's doctor at the app's name
  * on its network), the one `npm run backup` tells the server it ran with
- * (#7026), and the one the ingress's certificate fetch asks for the TLS
+ * (#7026), the one the ingress's certificate fetch asks for the TLS
  * certificates nginx serves (#12140), at the app's address where the
- * ingress proxies to it. ClusterKeyGuard holds each to how it is listed
- * here, and fails on any other file outside the product's own code that
- * names the key's header.
+ * ingress proxies to it, and the one `npm run doctor` and diagnose.sh ask
+ * to check what the proxy in front of OneUptime lets through (#12976).
+ * ClusterKeyGuard holds each to how it is listed here - a tool with two
+ * scripts that present the key, each on its own - and fails on any other
+ * file outside the product's own code that names the key's header.
  */
 export interface ClusterKeyRouteToolCaller {
   route: {
@@ -317,6 +319,16 @@ export const INGRESS_CERTIFICATES_ROUTE: ClusterKeyRouteToolCaller["route"] = {
   path: '"/certificates"',
 };
 
+/*
+ * What the proxy in front of OneUptime lets through, which `npm run doctor`
+ * and diagnose.sh ask the app to check (#12976), beside the doctor's POST.
+ */
+export const ADDRESS_CHECK_ROUTE: ClusterKeyRouteToolCaller["route"] = {
+  file: "packages/App/API/AdminHealth.ts",
+  method: "POST",
+  path: '"/address-check"',
+};
+
 export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
   [
     // Inside the app pod, with the key the pod holds.
@@ -327,6 +339,26 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: '"http://127.0.0.1:" + port + "/api/admin/health/doctor"',
       address: ['const port = process.env.PORT || "3002";'],
       path: "/api/admin/health/doctor",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1; };',
+    },
+    /*
+     * diagnose.sh once the address reaches OneUptime (#12976): inside the
+     * app pod, with the key the pod holds, it asks the app to open HOST
+     * through whatever is in front, as SERVER_FINDINGS_SCRIPT asks it for
+     * its findings - a script of its own, held on its own.
+     */
+    {
+      route: ADDRESS_CHECK_ROUTE,
+      tool: "HelmChart/Public/diagnose.sh",
+      script: "ADDRESS_CHECK_SCRIPT",
+      calls: '"http://127.0.0.1:" + port + "/api/admin/health/address-check"',
+      address: ['const port = process.env.PORT || "3002";'],
+      path: "/api/admin/health/address-check",
       key: 'process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
@@ -377,6 +409,36 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
         'const ingressUrl = ingress ? ingress.url : "http://localhost";',
       ],
       path: "/api/admin/health/doctor",
+      key: 'String(settings.get("ONEUPTIME_SECRET") || "").trim()',
+      presents: "encodeURIComponent(secret)",
+      client: "node-http",
+      check: "isPlaceholderValue",
+      host: {
+        value: "ingressHost",
+        declarations: [
+          'const ingressHost = ingress ? ingress.host : "localhost";',
+        ],
+      },
+    },
+    /*
+     * `npm run doctor` once HOST reaches this OneUptime (#12976): the
+     * ingress on this host, where it asks the doctor's POST, for the check
+     * of what the proxy in front lets through - its own request, in a file
+     * of its own, which waits longer than the doctor's other requests.
+     */
+    {
+      route: ADDRESS_CHECK_ROUTE,
+      tool: "Scripts/Install/DoctorAddressCheck.js",
+      script: null,
+      calls: "`${ingressUrl}${ADDRESS_CHECK_PATH}`",
+      address: [
+        'const ADDRESS_CHECK_PATH = "/api/admin/health/address-check";',
+        'const { PROXY_PROTOCOL_SETTING, ingressRequestOf, readsProxyProtocol, } = require("./FollowIngressPort");',
+        "const proxyProtocol = readsProxyProtocol( settings.get(PROXY_PROTOCOL_SETTING), );",
+        'const ingress = ingressRequestOf( settings.get("ONEUPTIME_HTTP_PORT"), proxyProtocol, );',
+        'const ingressUrl = ingress ? ingress.url : "http://localhost";',
+      ],
+      path: "/api/admin/health/address-check",
       key: 'String(settings.get("ONEUPTIME_SECRET") || "").trim()',
       presents: "encodeURIComponent(secret)",
       client: "node-http",

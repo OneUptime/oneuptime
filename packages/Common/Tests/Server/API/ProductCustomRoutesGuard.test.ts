@@ -204,6 +204,13 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       announcementApiPath: PUBLIC_PAGE,
       episodesListApiPath: PUBLIC_PAGE,
       episodeApiPath: PUBLIC_PAGE,
+      /*
+       * #12976: the address check's bodies, sent to HOST through the proxy
+       * in front of OneUptime and counted, never kept: what it reads is how
+       * a request arrives, which is not a product's.
+       */
+      "`${new this.entityType() .getCrudApiPath() ?.toString()}/custom-domain-readiness/:proof`":
+        OUTSIDE,
     },
   },
   /*
@@ -1480,9 +1487,10 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         /*
          * #12778: a master admin running the Network check from the Health
          * page. #12933: a master admin retrying or discarding a queue's
-         * failed jobs from it.
+         * failed jobs from it. #12976: `npm run doctor` and diagnose.sh
+         * running the address check, with the cluster key.
          */
-        "packages/App/API/AdminHealth.ts": 6,
+        "packages/App/API/AdminHealth.ts": 7,
         /*
          * #12835: a master admin raising one kind of service's log level
          * for a while, and ending the raise early (OneUptime Health >

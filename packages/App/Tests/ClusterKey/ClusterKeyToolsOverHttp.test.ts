@@ -45,7 +45,9 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * `npm run doctor` (Scripts/Install/Doctor.js, and its script inside the
  * app's container), HelmChart/Public/diagnose.sh and `helm test` read
  * ONEUPTIME_SECRET from the installation's own configuration and present it
- * to the doctor's POST, `npm run backup`'s report and a Kubernetes install's
+ * to the doctor's POST - `npm run doctor` and diagnose.sh to the address
+ * check's too (#12976), each from a script of its own -, `npm run backup`'s
+ * report and a Kubernetes install's
  * backup check-in (packages/App/scripts/backup-check-in.js, #12904) to the
  * backup run's, and the ingress's certificate fetch
  * (packages/Nginx/CertificateFetch.js, #12140) to the certificates'
@@ -91,6 +93,18 @@ const INGRESS_TOOL: string = "packages/Nginx/CertificateFetch.js";
 const QUICKSTART_DOCTOR_TOOL: string = "Scripts/Install/QuickstartDoctor.js";
 // A Kubernetes install's backups saying they ran (#12904).
 const CHECK_IN_TOOL: string = "packages/App/scripts/backup-check-in.js";
+// `npm run doctor`'s request for the address check (#12976).
+const DOCTOR_ADDRESS_CHECK_TOOL: string =
+  "Scripts/Install/DoctorAddressCheck.js";
+// diagnose.sh's second script, which asks for the address check (#12976).
+const DIAGNOSE_ADDRESS_CHECK: string = `${DIAGNOSE_TOOL} ADDRESS_CHECK_SCRIPT`;
+
+// A tool's entry, by its file and the script of it that presents the key: diagnose.sh has two.
+function entryName(entry: ClusterKeyRouteToolCaller): string {
+  return entry.script && entry.script !== "SERVER_FINDINGS_SCRIPT"
+    ? `${entry.tool} ${entry.script}`
+    : entry.tool;
+}
 
 // The path each tool's route is at on the app.
 const TOOL_PATHS: Record<string, string> = {
@@ -102,6 +116,8 @@ const TOOL_PATHS: Record<string, string> = {
   [BACKUP_TOOL]: "/api/admin/health/backup-run",
   [INGRESS_TOOL]: "/api/ingress/certificates",
   [CHECK_IN_TOOL]: "/api/admin/health/backup-run",
+  [DOCTOR_ADDRESS_CHECK_TOOL]: "/api/admin/health/address-check",
+  [DIAGNOSE_ADDRESS_CHECK]: "/api/admin/health/address-check",
 };
 
 // What `npm start` runs Docker Compose through: it exports config.env's settings.
@@ -128,6 +144,35 @@ const ANSWER: JSONObject = {
     },
   ],
   version: { current: "14.0.109" },
+};
+
+// The app's answer to the address check (#12976): a proxy that drops WebSockets, and what got through.
+const ADDRESS_CHECK_ANSWER: JSONObject = {
+  result: {
+    checkedAt: "2026-12-06T10:00:00.000Z",
+    address: "https://oneuptime.example.com",
+    proxy: "nginx",
+    server: "nginx/1.24.0",
+    proxyHeaders: [],
+    forwardedForCount: 2,
+    steps: [
+      { step: "reach", outcome: "ok", status: 200 },
+      { step: "websocket", outcome: "failed", status: 400 },
+      { step: "request-size", outcome: "ok", bytes: 50000000 },
+    ],
+  },
+  findings: [
+    {
+      id: "proxy-blocks-websocket",
+      level: "warn",
+      title: "Proxy",
+      sentence:
+        "A proxy in front of OneUptime does not pass WebSocket connections on.",
+      fixSentence: "In Nginx, add proxy_set_header Upgrade $http_upgrade;",
+      guidePath:
+        "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime",
+    },
+  ],
 };
 
 /*
@@ -167,11 +212,12 @@ function appAccepting(configured: string): (presented: unknown) => boolean {
   return accepts!;
 }
 
+// A tool's entry, by its name (entryName).
 function toolCaller(tool: string): ClusterKeyRouteToolCaller {
   const entry: ClusterKeyRouteToolCaller | undefined =
     CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
       (caller: ClusterKeyRouteToolCaller): boolean => {
-        return caller.tool === tool;
+        return entryName(caller) === tool;
       },
     );
 
@@ -182,9 +228,12 @@ function toolCaller(tool: string): ClusterKeyRouteToolCaller {
   return entry;
 }
 
-// The node script diagnose.sh hands the app pod: its single quotes hold it whole.
-function podScript(): string {
-  const name: string = toolCaller(DIAGNOSE_TOOL).script || "";
+/*
+ * A node script diagnose.sh hands the app pod - its own findings', or the
+ * address check's (#12976): its single quotes hold it whole.
+ */
+function podScript(tool: string = DIAGNOSE_TOOL): string {
+  const name: string = toolCaller(tool).script || "";
   const match: RegExpExecArray | null = new RegExp(
     `^${name}='([^']*)'$`,
     "m",
@@ -490,6 +539,90 @@ const TOOL_RUNS: Record<string, ToolRun> = {
     printed:
       "Copied the custom domains' certificates from the app: 0 certificates, 0 files written.",
   },
+  /*
+   * diagnose.sh's address check (#12976): inside the app pod, as the
+   * findings' script, with the pod's environment and the address it opens.
+   */
+  [DIAGNOSE_ADDRESS_CHECK]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      startApp(key);
+
+      return await runProgram(
+        process.execPath,
+        ["-e", podScript(DIAGNOSE_ADDRESS_CHECK)],
+        {
+          env: {
+            PORT: String(port),
+            ONEUPTIME_SECRET: key,
+            HOST: "oneuptime.example.com",
+            HTTP_PROTOCOL: "https",
+          },
+        },
+      );
+    },
+    printed:
+      "warn|Proxy|A proxy in front of OneUptime does not pass WebSocket connections on.|In Nginx, add proxy_set_header Upgrade $http_upgrade;|proxy-blocks-websocket|https://oneuptime.com/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime",
+  },
+  /*
+   * `npm run doctor`'s request for the address check (#12976): as
+   * Doctor.js asks it, with config.env's settings, at the ingress this
+   * server stands in for.
+   */
+  [DOCTOR_ADDRESS_CHECK_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      const directory: string = fs.mkdtempSync(
+        path.join(os.tmpdir(), "doctor-address-check-key-"),
+      );
+
+      try {
+        fs.writeFileSync(
+          path.join(directory, "config.env"),
+          doctorConfig(port, key),
+        );
+
+        startApp(
+          await runProgram(
+            "sh",
+            [
+              WITH_CONFIG,
+              process.execPath,
+              "-e",
+              'process.stdout.write(process.env.ONEUPTIME_SECRET || "")',
+            ],
+            { cwd: directory },
+          ),
+        );
+
+        return await runProgram(
+          process.execPath,
+          [
+            "-e",
+            [
+              'const fs = require("fs");',
+              `const { readSettings } = require(${JSON.stringify(path.join(REPOSITORY_ROOT, "Scripts/Install/ReplacePlaceholderSecrets.js"))});`,
+              `const { askAddressCheck } = require(${JSON.stringify(path.join(REPOSITORY_ROOT, DOCTOR_ADDRESS_CHECK_TOOL))});`,
+              'askAddressCheck({}, readSettings(fs.readFileSync("config.env", "utf8"))).then((answer) => {',
+              "  process.stdout.write(JSON.stringify(answer));",
+              "});",
+            ].join("\n"),
+          ],
+          { cwd: directory },
+        );
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    printed:
+      '"status":200,"body":"{\\"result\\":{\\"checkedAt\\":\\"2026-12-06T10:00:00.000Z\\"',
+  },
   [CHECK_IN_TOOL]: {
     run: async (
       port: number,
@@ -550,10 +683,13 @@ describe("the key the installation's own tools present is the key the app accept
         req.method === "POST" &&
         (req.url === toolCaller(DOCTOR_TOOL).path ||
           req.url === toolCaller(BACKUP_TOOL).path ||
-          req.url === toolCaller(CHECK_IN_TOOL).path)
+          req.url === toolCaller(CHECK_IN_TOOL).path ||
+          req.url === toolCaller(DOCTOR_ADDRESS_CHECK_TOOL).path)
       ) {
         const isAccepted: boolean = accepts(req.headers["clusterkey"]);
         const isBackupRun: boolean = req.url === toolCaller(BACKUP_TOOL).path;
+        const isAddressCheck: boolean =
+          req.url === toolCaller(DOCTOR_ADDRESS_CHECK_TOOL).path;
 
         answered.push(isAccepted);
         res.writeHead(isAccepted ? 200 : 400, {
@@ -565,7 +701,9 @@ describe("the key the installation's own tools present is the key the app accept
               ? { message: "Invalid cluster key provided" }
               : isBackupRun
                 ? { recorded: true, at: new Date().toISOString() }
-                : ANSWER,
+                : isAddressCheck
+                  ? ADDRESS_CHECK_ANSWER
+                  : ANSWER,
           ),
         );
         return;
@@ -592,17 +730,13 @@ describe("the key the installation's own tools present is the key the app accept
 
   test("every tool that presents the key is run here, at its route's path", () => {
     expect(Object.keys(TOOL_RUNS).sort()).toEqual(
-      CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(
-        (entry: ClusterKeyRouteToolCaller): string => {
-          return entry.tool;
-        },
-      ).sort(),
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(entryName).sort(),
     );
 
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
-      expect({ tool: entry.tool, path: entry.path }).toEqual({
-        tool: entry.tool,
-        path: TOOL_PATHS[entry.tool],
+      expect({ tool: entryName(entry), path: entry.path }).toEqual({
+        tool: entryName(entry),
+        path: TOOL_PATHS[entryName(entry)],
       });
     }
   });
