@@ -218,10 +218,13 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * receiving, and the telemetry it lost, #12761) takes a master admin's
  * session only, as /capacity does. /network (what the last Network check
  * found, #12778) takes a master admin's session only too, and answers a
- * POST that runs one (AdminHealthNetwork.test.ts).
+ * POST that runs one (AdminHealthNetwork.test.ts). /capacity/plan (the
+ * scale profile that fits, and the change to it, #12915) takes a master
+ * admin's session only, as /capacity does.
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
+  "/capacity/plan",
   "/clickhouse-capacity",
   "/doctor",
   "/findings-history",
@@ -857,6 +860,30 @@ describe("the Community routes answer on every edition", () => {
       ["clickhouse-disk", "unknown"],
       ["probe-backlog", "unknown"],
     ]);
+    expect(typeof result.body["checkedAt"]).toBe("string");
+  });
+
+  test("the capacity plan answers on the Community Edition, and names no profile - each part Unknown, never OK - while its datastores are away", async () => {
+    const result: HttpResult = await get("/capacity/plan");
+
+    expect(result.status).toBe(200);
+    expect(result.body["recommended"]).toBeNull();
+    expect(result.body["reason"]).toBe("unknown");
+    expect(
+      (result.body["fits"] as Array<JSONObject>).map(
+        (row: JSONObject): [unknown, unknown] => {
+          return [row["resource"], row["fit"]];
+        },
+      ),
+    ).toEqual([
+      ["telemetry", "unknown"],
+      ["clickhouse-disk", "unknown"],
+      ["valkey-memory", "unknown"],
+      ["queue-backlog", "unknown"],
+      ["postgres-connections", "unknown"],
+      ["probe-backlog", "unknown"],
+    ]);
+    expect(result.body["changes"]).toEqual([]);
     expect(typeof result.body["checkedAt"]).toBe("string");
   });
 

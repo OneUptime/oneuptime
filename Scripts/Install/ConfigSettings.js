@@ -104,6 +104,14 @@ const NOT_PASSED = {
     "NO_PROXY",
     "ONEUPTIME_EDITION",
     "ONEUPTIME_EE_DIR",
+    // What the Helm chart tells its app pods of the scale profile it runs
+    // and ClickHouse's volume, for OneUptime Health > Capacity > Plan (#12915).
+    "ONEUPTIME_CLICKHOUSE_SHARDS",
+    "ONEUPTIME_CLICKHOUSE_VOLUME_SETTING",
+    "ONEUPTIME_CLICKHOUSE_VOLUME_SIZE",
+    "ONEUPTIME_HELM_CHART_VERSION",
+    "ONEUPTIME_SCALE",
+    "ONEUPTIME_SCALE_PROFILE",
     "PATH",
     "PGOPTIONS",
     "PGSSLMODE",
