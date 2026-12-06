@@ -91,7 +91,7 @@ flowchart TB
 
 وقتی یک گام دستی از راه API تیک زده می‌شود، اجرا دوباره در صف قرار می‌گیرد تا از گام بعدی ادامه یابد. به‌صورت `Scheduled` منتظر می‌ماند تا یک Worker دوباره آن را بردارد، و اجرایی که در صف است هرگز به خاطر انتظار ناموفق نمی‌شود.
 
-A queued execution's job can be lost before a Worker takes it: Valkey restarted without keeping its data, or the job failed before the execution was marked Running. Every five minutes, OneUptime looks for the job of each execution that has waited five minutes or more. When the job is gone, the execution is queued again, so it starts within ten minutes, and its page says when. One whose job is lost again after it was queued again three times, or that had waited a day by then, is failed with the reason, so it no longer holds up its runbook's schedule. An execution whose job is still in the queue is left alone, however long it waits.
+کار یک اجرای در صف ممکن است پیش از آنکه یک Worker آن را بردارد گم شود: Valkey بدون نگه داشتن داده‌هایش دوباره راه‌اندازی شد، یا کار پیش از آنکه اجرا Running علامت بخورد ناموفق شد. OneUptime هر پنج دقیقه کار هر اجرایی را که پنج دقیقه یا بیشتر منتظر مانده است جست‌وجو می‌کند. وقتی کار از بین رفته باشد، اجرا دوباره در صف قرار می‌گیرد، پس ظرف ده دقیقه آغاز می‌شود، و صفحه‌اش می‌گوید کی. اجرایی که کارش پس از سه بار دوباره در صف قرار گرفتن باز هم گم شود، یا تا آن موقع یک روز منتظر مانده باشد، با ذکر دلیل ناموفق می‌شود، تا دیگر زمان‌بندی رانبوکش را معطل نگه ندارد. اجرایی که کارش هنوز در صف است، هر چقدر هم منتظر بماند، دست‌نخورده می‌ماند.
 
 ## یادداشت‌های مقاوم‌سازی
 
