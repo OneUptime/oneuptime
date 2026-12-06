@@ -331,6 +331,9 @@ describe("diagnose.sh --json (#12821)", () => {
         "$id",
         // OneUptime's own info, a note (#12885).
         "$id",
+        // The doctor's own findings on OneUptime's answer, as every doctor makes them (#12819).
+        "$id",
+        "$id",
       ]);
       /*
        * No add_finding without its id: each line that calls it gives three
