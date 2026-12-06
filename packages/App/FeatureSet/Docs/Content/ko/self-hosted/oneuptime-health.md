@@ -640,7 +640,7 @@ kubectl get pvc
 `clickhouse.persistence.size`를 늘리고 `helm upgrade`를 실행하세요. 스토리지 클래스가 허용하면 차트가 볼륨을 그 자리에서 늘립니다. 또는 OneUptime 상태의 **ClickHouse** 페이지에 있는 **ClickHouse 용량 정책** 아래에서 자동 정리를 켜세요.
 :::
 
-곧 가득 찰 것으로 예측된 디스크도 해결 방법은 같습니다. OneUptime이 어떻게 예측하는지는 [언제 가득 차는지](/docs/self-hosted/clickhouse-disk#when-it-fills)에 나와 있습니다.
+곧 가득 찰 것으로 예측된 디스크도 해결 방법은 같습니다. OneUptime이 어떻게 예측하는지는 [언제 가득 차는지](/docs/self-hosted/clickhouse-disk#언제-가득-차는지)에 나와 있습니다.
 
 ### ClickHouse 스키마
 
@@ -667,7 +667,7 @@ echo "SELECT database, table, name, type FROM system.columns WHERE table = '<tab
 
 ### 저장되지 않은 감사 로그 항목
 
-워커는 각 감사 로그 항목을 ClickHouse에 저장하며, ClickHouse가 거부하면 약 하루 동안 다시 시도합니다. 발견 사항은 아직 저장되지 않은 항목이 적어도 몇 개인지 알려 줍니다. 감사 로그의 큐는 마스터 관리자가 다시 시도하거나 버릴 때까지 그 항목을 담은 작업을 최근 10,000개까지 보관하며, 항목은 다른 어디에도 저장되지 않습니다. 먼저 ClickHouse가 삽입을 거부하는 이유(예: 공간이 없는 디스크)를 찾으세요. [ClickHouse가 텔레메트리를 거부할 때](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry)를 참고하세요. ClickHouse가 항목을 받아들이면 Admin Dashboard의 **OneUptime 상태** 첫 페이지에서 이 발견 사항 아래의 **다시 시도**를 선택하세요. **버리기**는 항목을 영구히 삭제합니다. [감사 로그 항목을 저장하지 못했을 때](/docs/self-hosted/architecture#감사-로그-항목을-저장하지-못했을-때)를 참고하세요.
+워커는 각 감사 로그 항목을 ClickHouse에 저장하며, ClickHouse가 거부하면 약 하루 동안 다시 시도합니다. 발견 사항은 아직 저장되지 않은 항목이 적어도 몇 개인지 알려 줍니다. 감사 로그의 큐는 마스터 관리자가 다시 시도하거나 버릴 때까지 그 항목을 담은 작업을 최근 10,000개까지 보관하며, 항목은 다른 어디에도 저장되지 않습니다. 먼저 ClickHouse가 삽입을 거부하는 이유(예: 공간이 없는 디스크)를 찾으세요. [ClickHouse가 텔레메트리를 거부할 때](/docs/self-hosted/clickhouse-disk#clickhouse가-텔레메트리를-거부할-때)를 참고하세요. ClickHouse가 항목을 받아들이면 Admin Dashboard의 **OneUptime 상태** 첫 페이지에서 이 발견 사항 아래의 **다시 시도**를 선택하세요. **버리기**는 항목을 영구히 삭제합니다. [감사 로그 항목을 저장하지 못했을 때](/docs/self-hosted/architecture#감사-로그-항목을-저장하지-못했을-때)를 참고하세요.
 
 :::tabs
 @tab Docker Compose
@@ -1168,18 +1168,18 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | 프로세스 재시작, 메모리, 이벤트 루프, 누락된 프로세스 | [프로세스가 계속 다시 시작될 때](/docs/self-hosted/architecture#프로세스가-계속-다시-시작될-때) |
 | 섞인 버전, 파드마다 다른 설정, 글로벌 프로브의 릴리스 | [OneUptime의 각 부분이 서로 다른 릴리스나 설정으로 실행될 때](/docs/self-hosted/architecture#oneuptime의-각-부분이-서로-다른-릴리스나-설정으로-실행될-때) |
 | 글로벌 Runner | [글로벌 Runner가 하트비트를 멈추면](/docs/runbooks/agents#글로벌-runner가-하트비트를-멈추면) |
-| ClickHouse의 거부된 삽입, 읽기 전용 테이블, Keeper, 분산 삽입 | [ClickHouse가 텔레메트리를 거부할 때](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
-| 보존 기간이 지난 텔레메트리 | [보존 기간이 지난 텔레메트리](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
-| 가득 찰 것으로 예측된 ClickHouse 디스크 | [언제 가득 차는지](/docs/self-hosted/clickhouse-disk#when-it-fills) |
+| ClickHouse의 거부된 삽입, 읽기 전용 테이블, Keeper, 분산 삽입 | [ClickHouse가 텔레메트리를 거부할 때](/docs/self-hosted/clickhouse-disk#clickhouse가-텔레메트리를-거부할-때) |
+| 보존 기간이 지난 텔레메트리 | [보존 기간이 지난 텔레메트리](/docs/self-hosted/clickhouse-disk#보존-기간이-지난-텔레메트리) |
+| 가득 찰 것으로 예측된 ClickHouse 디스크 | [언제 가득 차는지](/docs/self-hosted/clickhouse-disk#언제-가득-차는지) |
 | 하트비트 | [OneUptime 바깥에서 지켜보기](/docs/installation/docker-compose#oneuptime-바깥에서-지켜보기), [Kubernetes](/docs/installation/kubernetes#oneuptime-바깥에서-지켜보기)에서는 같은 이름의 섹션 |
 | 수신 중단, 유실된 텔레메트리 | [OneUptime이 데이터를 받지 못할 때](/docs/monitor/when-oneuptime-is-not-receiving) |
 | 지연된 글로벌 프로브, 프로브 작업 분배 | [프로브가 지연됨](/docs/probe/custom-probe#프로브가-지연됨) |
 | 주소, 그리고 사람들이 그 주소에서 받는 인증서 | [HTTPS 켜기](/docs/installation/self-hosting-guide#https-켜기) |
 | DNS와 네트워크 | [기타 아웃바운드 연결](/docs/self-hosted/private-network-access#기타-아웃바운드-연결) |
-| 암호화 시크릿 | [ENCRYPTION_SECRET이 데이터베이스와 맞지 않을 때](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), 그리고 OneUptime이 기본으로 제공한 값이라면 [ENCRYPTION_SECRET 교체하기](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| 암호화 시크릿 | [ENCRYPTION_SECRET이 데이터베이스와 맞지 않을 때](/docs/self-hosted/secrets#encryption_secret이-데이터베이스와-맞지-않을-때), 그리고 OneUptime이 기본으로 제공한 값이라면 [ENCRYPTION_SECRET 교체하기](/docs/self-hosted/secrets#encryption_secret-교체하기) |
 | 글로벌 프로브 등록 | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
 | 클러스터 키 | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
-| 데이터 저장소 비밀번호 | [데이터 저장소 비밀번호](/docs/self-hosted/secrets#datastore-passwords) |
+| 데이터 저장소 비밀번호 | [데이터 저장소 비밀번호](/docs/self-hosted/secrets#데이터-저장소-비밀번호) |
 | 수신 이메일 | [OneUptime 구성하기](/docs/self-hosted/sendgrid-inbound-email#oneuptime-구성하기) |
 | Twilio 콜백 거부됨 | [네트워크 액세스 설정](/docs/self-hosted/twilio-integration#3-네트워크-액세스-설정) |
 | 이 서버에 도달하지 않는 Twilio 콜백 | [프라이빗 배포에서 콜백 공개하기](/docs/self-hosted/twilio-integration#프라이빗-배포에서-콜백-공개하기) |
