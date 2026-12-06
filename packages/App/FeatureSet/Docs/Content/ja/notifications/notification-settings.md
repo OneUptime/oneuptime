@@ -63,7 +63,7 @@ flowchart TB
 
 **モニターグループの所有者として追加されました** は **モニター** カードに、**Runner の所有者として追加されました** は **ダッシュボードと自動化** カードにあり、誰かがあなたをモニターグループまたは Runner の所有者に追加したときに知らせます。
 
-**Runner status changed**, on the **Dashboards & Automation** card, tells you once when a Runner you own goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner that keeps dropping out and coming back tells you once, not every time. A Runner with no owners tells the Project Owners. After OneUptime itself was down, Runners get 5 minutes to reconnect before any is reported offline.
+**Runner のステータスが変更されました** は **ダッシュボードと自動化** カードにあり、自分が所有する Runner がハートビートなしで 5 分経過してオフラインになったときに 1 回、復帰したときに 1 回知らせます。切断と復帰を繰り返す Runner でも、毎回ではなく 1 回だけ知らせます。所有者のいない Runner は、プロジェクト所有者に知らせます。OneUptime 自体が停止していた後は、Runner には再接続のための 5 分間の猶予があり、その間はどの Runner もオフラインと報告されません。
 
 **プローブがメジャーリリース 1 つ分遅れている** は **プローブ** カードにあり、自分が所有するカスタムプローブが OneUptime よりメジャーリリース 1 つ以上遅れたときに、更新されるまで足りないものとともに 1 回知らせます。所有者のいないプローブはプロジェクト所有者に通知します。
 
