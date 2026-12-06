@@ -142,7 +142,7 @@ OneUptime은 이 큐에서 280개 정도의 예약 작업을 실행합니다. �
 
 정상 종료 없이 끝난 실행은 강제로 종료된 것입니다. 대부분 메모리가 부족해서이고, 때로는 상태 검사 실패나 노드 유실 때문입니다. 마지막에 메모리를 90% 이상 사용했다면 OneUptime은 메모리가 부족했을 것이라고 알려 줍니다. 프로세스에 메모리를 더 주려면:
 
-- **Docker Compose:** `config.env`에서 `APP_NODE_MAX_HEAP_MB`를 늘린 다음(해당 컨테이너라면 `WORKER_NODE_MAX_HEAP_MB` 또는 `TELEMETRY_WRITER_NODE_MAX_HEAP_MB`) `npm start`를 실행하세요. 작은 서버에서는 대신 저메모리 오버라이드를 실행하세요: `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`. 컨테이너가 멈추기 전에 기록한 내용은 `docker compose logs app`으로 읽으세요.
+- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
 - **Kubernetes:** 값에서 `app.nodeMaxHeapMb`와 `app.resources.limits.memory`를 늘린 다음(해당 파드라면 `worker`, `telemetryWriter` 또는 `ingest` 아래의 같은 값) `helm upgrade`를 실행하세요. 파드가 마지막으로 다시 시작되기 전에 기록한 내용은 `kubectl logs --previous <pod>`로 읽으세요.
 
 Valkey가 다운되면 페이지가 프로세스를 나열할 수 없으며, OneUptime 상태는 이를 실행할 수 없었던 검사 가운데 하나로 나열합니다.

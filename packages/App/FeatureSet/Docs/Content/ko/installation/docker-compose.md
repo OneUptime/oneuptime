@@ -95,7 +95,7 @@ Docker는 OneUptime의 데이터베이스를 데이터 루트인 `/var/lib/docke
 | 2055, 4739, 6343(UDP) | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 네트워크 디바이스에서 오는 NetFlow, IPFIX, sFlow. [네트워크 트래픽](/docs/monitor/network-traffic)을 참고하세요. |
 | 162(UDP) | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP 트랩. 프로브에는 1024 미만 포트에 대한 권한이 없으므로 대부분의 서버에서 이 포트를 열 수 없습니다. `1162`처럼 1024보다 큰 포트를 설정하고 디바이스의 트랩을 그곳으로 보내세요. [네트워크 장치 모니터](/docs/monitor/network-device-monitor)를 참고하세요. |
 
-`probe-1`은 호스트의 네트워크를 사용하므로 서버의 모든 주소에서 syslog, 플로 레코드, SNMP 트랩을 수신 대기합니다. 방화벽으로 네트워크 디바이스만 이 포트에 닿게 하세요. 수신기를 닫으려면 `config.env`에서 해당 설정을 `false`로 바꾸고 `npm start`를 실행하세요: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`(플로 포트 세 개 모두) 또는 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. 플로 포트를 `0`으로 설정하면 그 포트만 닫힙니다. 저사양 RAM 오버레이인 `docker-compose.low-ram.yml`은 syslog 수신기와 플로 수집기를 꺼 둡니다.
+`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM overlay, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
 
 이 포트들은 비어 있지 않아도 됩니다. 다른 프로그램이 포트를 쓰고 있으면 그 수신기만 꺼진 채로 OneUptime의 나머지는 실행됩니다. 프로브의 로그에는 열 수 없었던 포트가 나오고, `npm run doctor`는 그 포트를 옮기는 설정을 알려 줍니다.
 
@@ -899,7 +899,7 @@ Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 각 서비
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT`는 설정되는 모든 서버에서 2048 MB입니다. 프로브와 1.5 GiB까지의 합성 실행 한 번이 들어갈 크기이므로, `probe-1`은 합성 실행을 한 번에 하나씩 하며 시작할 때 로그에 그렇게 남깁니다. 실행 한 번의 브라우저는 보통 600에서 900 MiB이고 실행하는 동안에만 메모리를 쓰므로, 이 제한은 5분의 4에 포함되지 않습니다. `config.env`에 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 또는 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`가 설정되어 있는 동안 `npm start`는 `probe-1`에 제한을 주지 않으며, 시작할 때마다 그렇게 알립니다. 릴리스 18.3.0 이하의 `config.env`는 이 값을 `4`와 `1610612736`으로 설정하는데, 각각 최대 1.5 GiB인 실행 네 개를 동시에 하는 것이라 2048 MB에 들어가지 않습니다. 제한이 설정되게 하려면 둘 다 비우세요.
 
-`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM override either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM overlay either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
 
 `npm start`는 제한을 정할 때 기준으로 삼은 메모리도 `config.env`에 `ONEUPTIME_MEMORY_SIZED_FOR`로 기록합니다. 서버 크기를 바꿀 때처럼 Docker의 메모리가 5% 넘게 달라지면, 자신이 기록한 값을 그대로 가진 제한을 모두 다시 정합니다. 16 GB 이상이고 확장 오버레이가 없으면 그 제한을 비워서 각 서비스가 다시 자체 기본값을 쓰게 합니다. 바꾼 제한은 하나하나 출력합니다. 여러분이 바꾼 제한은 설정한 그대로 유지되며, 그 값이 `npm start`가 줄 값의 절반보다 작으면 `npm start`가 시작할 때마다 알려 줍니다.
 
@@ -1224,7 +1224,7 @@ npm run doctor -- --fix
 - 함께 제공되는 프로브가 ingress가 게시되지 않은 포트를 호출하면 프로브가 ingress를 가리키게 합니다.
 - 디스크가 거의 가득 차면 어떤 컨테이너도 쓰지 않는 이전 OneUptime 버전의 이미지를 삭제합니다.
 
-스크립트에서는 `npm run doctor -- --fix --yes`가 묻지 않고 모든 수정을 합니다. `--fix`는 `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL`, `SERVER_PRODUCTS`를 절대 바꾸지 않고, 볼륨이나 데이터를 절대 삭제하지 않으며, 마이그레이션을 실행하거나 건너뛰거나 되돌리지 않고, OneUptime을 이전 버전으로 옮기지 않으며, 저사양 RAM 오버레이로 전환하거나 그것을 해제하지 않습니다. 이런 경우에는 무엇을 해야 하는지 알려 줍니다.
+In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM profile. For those it says what to do.
 
 ✗ 표시된 항목을 고쳐야 하면 종료 코드 `1`로 끝나므로 스크립트에서도 실행할 수 있습니다. Admin Dashboard는 OneUptime이 스스로 보는 상태를 **OneUptime 상태** 맨 위에 보여 주고, Kubernetes에서는 `HelmChart/Public/diagnose.sh`가 이를 출력한 뒤 사람들이 여는 주소와 그 인증서도 확인합니다. OneUptime이 로그에 쓰는 각 줄은 쓰인 시각(UTC)과 로그 수준으로 시작합니다. 요청에 응답하는 동안 쓰인 줄에는 그 요청의 참조도 들어 있습니다. 요청이 실패한 사람에게 오류 메시지가 보여 주는 바로 그 참조입니다. 로그에서 그 참조를 검색하면 그 요청의 모든 줄을 찾을 수 있습니다.
 

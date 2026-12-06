@@ -142,7 +142,7 @@ OneUptime حدود ۲۸۰ کار زمان‌بندی‌شده را روی این
 
 اجرایی که بدون خاموش شدن تمیز پایان یافت، کشته شده است: بیشتر وقت‌ها به دلیل تمام شدن حافظه، گاهی به دلیل یک بررسی سلامت ناموفق یا از دست رفتن یک گره. وقتی آخرین بار ۹۰٪ یا بیشتر از حافظه‌اش را مصرف کرده باشد، OneUptime می‌گوید احتمالاً حافظه‌اش تمام شده است. برای دادن حافظهٔ بیشتر به یک فرایند:
 
-- **Docker Compose:** `APP_NODE_MAX_HEAP_MB` را در `config.env` افزایش دهید (برای آن کانتینرها `WORKER_NODE_MAX_HEAP_MB` یا `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` را)، سپس `npm start` را اجرا کنید. روی یک سرور کوچک، به‌جای آن فایل override کم‌حافظه را اجرا کنید: `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`. آنچه یک کانتینر پیش از توقف در لاگ نوشت را با `docker compose logs app` بخوانید.
+- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
 - **Kubernetes:** `app.nodeMaxHeapMb` و `app.resources.limits.memory` را در مقادیر خود افزایش دهید (برای آن پادها، همین‌ها را زیر `worker`، `telemetryWriter` یا `ingest`)، سپس `helm upgrade` را اجرا کنید. آنچه یک پاد پیش از آخرین راه‌اندازی دوباره‌اش در لاگ نوشت را با `kubectl logs --previous <pod>` بخوانید.
 
 وقتی Valkey از کار افتاده است، این صفحه نمی‌تواند فرایندها را فهرست کند، و سلامت OneUptime آن‌ها را در میان بررسی‌هایی فهرست می‌کند که نتوانستند اجرا شوند.

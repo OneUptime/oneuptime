@@ -142,7 +142,7 @@ Toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose
 
 En kørsel, der endte uden en ren nedlukning, blev dræbt: oftest fordi den løb tør for hukommelse, nogle gange på grund af et mislykket sundhedstjek eller en tabt node. Når den sidst brugte 90 % eller mere af sin hukommelse, siger OneUptime, at den sandsynligvis løb tør. Sådan giver du en proces mere hukommelse:
 
-- **Docker Compose:** hæv `APP_NODE_MAX_HEAP_MB` i `config.env` (`WORKER_NODE_MAX_HEAP_MB` eller `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for de containere), og kør derefter `npm start`. På en lille server skal du i stedet køre med low-RAM-overriden: `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`. Læs, hvad en container loggede, før den stoppede, med `docker compose logs app`.
+- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
 - **Kubernetes:** hæv `app.nodeMaxHeapMb` og `app.resources.limits.memory` i dine values (det samme under `worker`, `telemetryWriter` eller `ingest` for de pods), og kør derefter `helm upgrade`. Læs, hvad en pod loggede før sin seneste genstart, med `kubectl logs --previous <pod>`.
 
 Når Valkey er nede, kan siden ikke vise processerne, og OneUptime-tilstand viser dem blandt de tjek, den ikke kunne køre.
