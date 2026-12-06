@@ -5894,6 +5894,10 @@ describe("the Docker Compose guide", () => {
     ),
     "utf8",
   );
+  // The English page's sections, in order: every copy has its own words for them, in the same places.
+  const englishSections = guide.split("\n").filter((line) => {
+    return line.startsWith("## ");
+  });
 
   test("every entry of its troubleshooting list is detected, partly, or not, with the reason", () => {
     const troubleshooting = guide.slice(
@@ -6039,10 +6043,14 @@ describe("the Docker Compose guide", () => {
       const headings = page.split("\n").filter((line) => {
         return line.startsWith("## ");
       });
-      // Check your installation, Troubleshooting, Next steps: the last three.
+      const checkAt = englishSections.indexOf("## Check your installation");
+      const troubleshootingAt = englishSections.indexOf("## Troubleshooting");
+
+      expect(headings).toHaveLength(englishSections.length);
+
       const check = page.slice(
-        page.indexOf(`\n${headings[headings.length - 3]}\n`),
-        page.indexOf(`\n${headings[headings.length - 2]}\n`),
+        page.indexOf(`\n${headings[checkAt]}\n`),
+        page.indexOf(`\n${headings[checkAt + 1]}\n`),
       );
 
       expect(check).toContain("```bash\nnpm run doctor\n```");
@@ -6063,7 +6071,7 @@ describe("the Docker Compose guide", () => {
       expect(check).toContain("`SERVER_PRODUCTS`");
       expect(
         page
-          .slice(page.indexOf(`\n${headings[headings.length - 2]}\n`))
+          .slice(page.indexOf(`\n${headings[troubleshootingAt]}\n`))
           .split("\n")[3],
       ).toContain("`npm run doctor`");
       // npm start runs it when a start fails, and "Maximum retries reached" names it first (#12806).
