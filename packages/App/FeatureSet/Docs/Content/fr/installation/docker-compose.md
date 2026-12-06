@@ -577,7 +577,7 @@ Quand ce serveur n'atteint Internet qu'à travers un proxy, trois parties de One
 
 | Ce qui atteint Internet | Où son proxy est défini |
 | --- | --- |
-| L'application et le Runner global de OneUptime, et le worker, le worker critique et le telemetry writer de la surcharge montée en charge : les fournisseurs d'e-mail et de SMS, Slack, Microsoft Teams, les webhooks, les fournisseurs d'IA et Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` et `NO_PROXY` dans `config.env` |
+| L'application et le Runner global de OneUptime, et le worker, le worker critique et le telemetry writer de la surcharge montée en charge : les fournisseurs d'e-mail et de SMS, Slack, Microsoft Teams, les webhooks, les fournisseurs LLM et Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` et `NO_PROXY` dans `config.env` |
 | La sonde, pour les sites qu'elle surveille | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` et `GLOBAL_PROBE_1_NO_PROXY` dans `config.env` |
 | Docker, quand il tire les images de OneUptime | Le propre proxy du démon Docker |
 
@@ -665,7 +665,7 @@ npm start
 `npm start` vérifie d'abord le fichier. Il s'arrête quand le fichier manque ou ne contient aucun certificat, et indique à combien d'autorités de certification OneUptime fait confiance.
 :::
 
-Docker Compose monte le fichier, en lecture seule, dans l'application, l'ingress, les sondes et le Runner global, et dans le worker, le worker critique et le telemetry writer de la surcharge montée en charge. Chacun lui fait confiance en plus des autorités de certification publiques : pour l'e-mail, l'authentification unique, les webhooks, les fournisseurs d'IA, Let's Encrypt et chaque moniteur. À leur démarrage, les sondes le donnent aussi aux navigateurs des moniteurs synthétiques. Le [démarrage rapide autonome](#démarrage-rapide-autonome-sans-clonage-sans-nodejs) ne monte aucun fichier de ce type : pour faire confiance à une autorité de certification à vous, faites tourner OneUptime avec l'installateur.
+Docker Compose monte le fichier, en lecture seule, dans l'application, l'ingress, les sondes et le Runner global, et dans le worker, le worker critique et le telemetry writer de la surcharge montée en charge. Chacun lui fait confiance en plus des autorités de certification publiques : pour l'e-mail, l'authentification unique, les webhooks, les fournisseurs LLM, Let's Encrypt et chaque moniteur. À leur démarrage, les sondes le donnent aussi aux navigateurs des moniteurs synthétiques. Le [démarrage rapide autonome](#démarrage-rapide-autonome-sans-clonage-sans-nodejs) ne monte aucun fichier de ce type : pour faire confiance à une autorité de certification à vous, faites tourner OneUptime avec l'installateur.
 
 Chaque conteneur lit le fichier à son démarrage. Après avoir changé le contenu du fichier, redémarrez OneUptime :
 

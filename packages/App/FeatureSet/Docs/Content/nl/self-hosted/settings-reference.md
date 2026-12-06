@@ -191,11 +191,11 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `DISABLE_TELEMETRY_FOR_INGRESS` | Keeps the ingress from sending its own traces, logs and metrics. | true or false |  | `nginx.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | Keeps the Runner from sending its own traces, logs and metrics. | true or false |  | `globalRunner.disableTelemetryCollection` | npm start / helm upgrade |
 
-## AI provider
+## LLM provider
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
-| `GLOBAL_LLM_PROVIDER_TYPE` | The kind of AI provider every project can use, set up as the server starts. | text |  | extraEnv | npm start / helm upgrade |
+| `GLOBAL_LLM_PROVIDER_TYPE` | The kind of LLM provider every project can use, set up as the server starts. | text |  | extraEnv | npm start / helm upgrade |
 | `GLOBAL_LLM_PROVIDER_NAME` | That provider's name, as projects see it. | text | `Global LLM Provider` | extraEnv | npm start / helm upgrade |
 | `GLOBAL_LLM_PROVIDER_DESCRIPTION` | That provider's description, as projects see it. | text |  | extraEnv | npm start / helm upgrade |
 | `GLOBAL_LLM_PROVIDER_BASE_URL` | The address OneUptime reaches that provider at. | text |  | extraEnv | npm start / helm upgrade |

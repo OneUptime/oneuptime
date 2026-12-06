@@ -140,7 +140,7 @@ The quickstart runs OneUptime from one file, for trying it out: for a server you
 - Memory limits sized to the server: with less than 16 GB of memory, set them in `.env` yourself, as the file's header shows.
 - The low-RAM and scale overlays, the bundled ClamAV, and Valkey's append-only file (`VALKEY_APPEND_ONLY`).
 - OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
-- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no file of them.
+- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
 
 If you already have Docker with the Compose v2 plugin and want to start OneUptime without cloning the repository or installing Node.js on the host, download the standalone `compose.quickstart.yml` file, with the probe's seccomp profile beside it, and start it in that folder:
 
@@ -577,7 +577,7 @@ When this server reaches the internet only through a proxy, three parts of OneUp
 
 | What reaches the internet | Where its proxy is set |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
 | The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
 | Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
 
@@ -665,7 +665,7 @@ npm start
 `npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
 
 Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
 
@@ -899,7 +899,7 @@ On a server where Docker has less than 16 GB of memory, `npm start` gives each s
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` is 2048 MB on every server it is set on: room for the probe and one synthetic check of up to 1.5 GiB, so `probe-1` runs its synthetic checks one at a time, and its log says so when it starts. It is not part of the four fifths, as a check's browser, usually 600 to 900 MiB, takes its memory only while the check runs. While `config.env` sets `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` or `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, `npm start` gives `probe-1` no limit, and says so at every start: a `config.env` from release 18.3.0 or earlier sets them to `4` and `1610612736`, four checks at once of up to 1.5 GiB each, which 2048 MB cannot hold. Empty both to have the limit set.
 
-`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM overlay either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM override either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
 
 `npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more, and without the scale overlay, it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
 

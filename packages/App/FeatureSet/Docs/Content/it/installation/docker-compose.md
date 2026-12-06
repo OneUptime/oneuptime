@@ -575,7 +575,7 @@ Quando questo server raggiunge internet solo attraverso un proxy, tre parti di O
 
 | Cosa raggiunge internet | Dove si imposta il suo proxy |
 | --- | --- |
-| L'app e il Runner globale di OneUptime, e il worker, il worker critico e il telemetry writer dell'overlay di scala: provider di email e SMS, Slack, Microsoft Teams, webhook, provider di IA e Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` e `NO_PROXY` in `config.env` |
+| L'app e il Runner globale di OneUptime, e il worker, il worker critico e il telemetry writer dell'overlay di scala: provider di email e SMS, Slack, Microsoft Teams, webhook, provider LLM e Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` e `NO_PROXY` in `config.env` |
 | La sonda, per i siti che monitora | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` e `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
 | Docker, quando scarica le immagini di OneUptime | Il proxy del daemon Docker stesso |
 
@@ -663,7 +663,7 @@ npm start
 `npm start` controlla prima il file. Si ferma quando il file manca o non contiene alcun certificato, e dice di quante autorità di certificazione si fida OneUptime.
 :::
 
-Docker Compose monta il file, in sola lettura, nell'app, nell'ingress, nelle sonde e nel Runner globale, e nel worker, nel worker critico e nel telemetry writer dell'overlay di scala. Ognuno di essi se ne fida oltre che delle autorità di certificazione pubbliche: per le email, il single sign-on, i webhook, i provider di IA, Let's Encrypt e ogni monitor. All'avvio, le sonde lo passano anche ai browser dei monitor sintetici. L'[avvio rapido autonomo](#avvio-rapido-autonomo-senza-clonazione-senza-nodejs) non monta alcun file del genere: per fidarti di una tua autorità di certificazione, esegui OneUptime con il programma di installazione.
+Docker Compose monta il file, in sola lettura, nell'app, nell'ingress, nelle sonde e nel Runner globale, e nel worker, nel worker critico e nel telemetry writer dell'overlay di scala. Ognuno di essi se ne fida oltre che delle autorità di certificazione pubbliche: per le email, il single sign-on, i webhook, i provider LLM, Let's Encrypt e ogni monitor. All'avvio, le sonde lo passano anche ai browser dei monitor sintetici. L'[avvio rapido autonomo](#avvio-rapido-autonomo-senza-clonazione-senza-nodejs) non monta alcun file del genere: per fidarti di una tua autorità di certificazione, esegui OneUptime con il programma di installazione.
 
 Ogni container legge il file all'avvio. Dopo aver cambiato ciò che il file contiene, riavvia OneUptime:
 
