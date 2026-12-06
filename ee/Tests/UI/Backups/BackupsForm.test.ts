@@ -269,6 +269,7 @@ describe("readBackupSchedule", () => {
         dayOfWeek: "3",
         retentionInDays: "90",
         includesClickhouse: false,
+        isDrillEnabled: true,
       }),
     ).toEqual({
       frequency: BackupFrequency.Weekly,
@@ -276,17 +277,29 @@ describe("readBackupSchedule", () => {
       dayOfWeek: 3,
       retentionInDays: 90,
       includesClickhouse: false,
+      isDrillEnabled: true,
     });
   });
 
-  test("what is missing or unknown is the default: every day at 02:00, kept 30 days, ClickHouse too", () => {
+  test("what is missing or unknown is the default: every day at 02:00, kept 30 days, ClickHouse too, no restore drill", () => {
     expect(readBackupSchedule({ frequency: "every-minute" })).toEqual({
       frequency: BackupFrequency.Daily,
       timeOfDay: "02:00",
       dayOfWeek: 0,
       retentionInDays: 30,
       includesClickhouse: true,
+      isDrillEnabled: false,
     });
+  });
+
+  // #12907: the weekly restore drill's switch, as the form's toggle gives it.
+  test("the restore drill's switch, from a toggle's string too", () => {
+    expect(readBackupSchedule({ isDrillEnabled: "true" }).isDrillEnabled).toBe(
+      true,
+    );
+    expect(readBackupSchedule({ isDrillEnabled: "false" }).isDrillEnabled).toBe(
+      false,
+    );
   });
 
   test("a dropdown option and a toggle's string are read as their values", () => {
@@ -456,14 +469,23 @@ describe("the test, before anything is saved", () => {
 });
 
 describe("the form's values for saved settings", () => {
-  test("new settings: every day at 02:00 UTC, kept 30 days, ClickHouse included", () => {
+  test("new settings: every day at 02:00 UTC, kept 30 days, ClickHouse included, no restore drill", () => {
     expect(getBackupFormInitialValues(undefined)).toEqual({
       frequency: BackupFrequency.Daily,
       timeOfDay: "02:00",
       dayOfWeek: "0",
       retentionInDays: "30",
       includesClickhouse: true,
+      isDrillEnabled: false,
     });
+  });
+
+  test("an edit opens with the restore drill as saved (#12907)", () => {
+    expect(
+      getBackupFormInitialValues(savedMinio({ isDrillEnabled: true }))[
+        "isDrillEnabled"
+      ],
+    ).toBe(true);
   });
 
   test("an edit opens on its destination, its settings and its schedule - never its credentials", () => {
@@ -492,6 +514,7 @@ describe("the form's values for saved settings", () => {
       dayOfWeek: "6",
       retentionInDays: "14",
       includesClickhouse: false,
+      isDrillEnabled: false,
     });
     expect(JSON.stringify(values)).not.toContain(SECRET);
   });
@@ -515,7 +538,16 @@ describe("what a save sends", () => {
       dayOfWeek: 0,
       retentionInDays: 30,
       includesClickhouse: true,
+      isDrillEnabled: false,
     });
+  });
+
+  test("the restore drill turned on is sent (#12907)", () => {
+    expect(
+      backupSettingPayload({
+        values: minioValues({ isDrillEnabled: true }),
+      })["isDrillEnabled"],
+    ).toBe(true);
   });
 
   test("an edit with no credential typed leaves the stored one: no secrets are sent", () => {

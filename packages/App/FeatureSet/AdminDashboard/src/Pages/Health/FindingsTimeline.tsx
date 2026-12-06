@@ -85,6 +85,11 @@ export const FINDINGS_TIMELINE_COPY: {
 const LEVEL_CLASS_NAMES: Record<InstallationHealthLevel, string> = {
   [InstallationHealthLevel.Fix]: "bg-red-500",
   [InstallationHealthLevel.Warn]: "bg-amber-400",
+  /*
+   * Info (#12885) opens no period (planInstallationHealthPeriodChanges), so
+   * the record draws none: calm, as its row on the Health page, if one came.
+   */
+  [InstallationHealthLevel.Info]: "bg-blue-400",
 };
 
 const QUIET_CLASS_NAMES: Record<FindingsTimelineQuietReason, string> = {

@@ -50,14 +50,16 @@ flowchart TB
 | `app` | `oneuptime/app` | El panel, la API, las páginas de estado, la ingesta de telemetría y los procesos en segundo plano. |
 | `probe-1` | `oneuptime/probe` | Una sonda global que ejecuta las comprobaciones de tus monitores. Usa la red del host. |
 | `global-runner` | `oneuptime/runner` | El Runner global incluido, que ejecuta los pasos JavaScript de los runbooks y las correcciones de código de OneUptime AI de todos los proyectos. |
-| `postgres` | `postgres:15` | Configuración y estado: monitores, incidentes, usuarios. Se guarda en el volumen `postgres`. |
+| `postgres` | `postgres:17` | Configuración y estado: monitores, incidentes, usuarios. Se guarda en el volumen `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetría: logs, métricas, trazas y excepciones. Se guarda en el volumen `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Caché y colas. No guarda nada en disco, salvo que definas `VALKEY_APPEND_ONLY=yes`, que conserva los trabajos en cola y la telemetría ya aceptada en el volumen `valkey` tras un reinicio. |
+
+A new install runs `postgres:17`: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION` runs `postgres:15` until `npm run upgrade-postgres` moves it to PostgreSQL 17 and the `postgres-17` volume, as [Move PostgreSQL to a newer major version](#move-postgresql-to-a-newer-major-version) describes. The standalone quickstart runs `postgres:15`.
 
 > [!NOTE]
 > El servicio `valkey` ejecuta [Valkey](https://valkey.io), el fork con licencia BSD de Redis 7.2, configurado mediante los ajustes `VALKEY_*` de `config.env`. Sirve cualquier servidor que hable el protocolo de Redis: apunta `VALKEY_HOST` a un Redis gestionado si lo prefieres. Estos ajustes se llamaban `REDIS_*` hasta la 13.0.0; los nombres antiguos se siguen leyendo, el contenedor sigue respondiendo al nombre de host `redis` y `npm run update` no los reescribe, así que un `config.env` antiguo no necesita cambios.
 
-Para producción a gran escala, o cuando necesites alta disponibilidad, usa en su lugar el [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes: Docker Compose ejecuta una sola copia de cada servicio en un solo servidor. See [Move OneUptime](/docs/installation/move) to carry an installation over, with its data and its keys.
+Para producción a gran escala, o cuando necesites alta disponibilidad, usa en su lugar el [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes: Docker Compose ejecuta una sola copia de cada servicio en un solo servidor. Consulta [Trasladar OneUptime](/docs/installation/move) para llevar una instalación a otro sitio, con sus datos y sus claves.
 
 ## Requisitos
 
@@ -73,7 +75,7 @@ Elige el tamaño del servidor según lo que vayas a ejecutar en él. La telemetr
 
 El mínimo para un homelab sirve para uso personal y experimental: hay quien ejecuta OneUptime en una Raspberry Pi.
 
-Docker keeps OneUptime's databases under its data root, `/var/lib/docker`, on the system disk unless you move it. When the server's large disk is another one, see [Put OneUptime's data on its own disk](#put-oneuptimes-data-on-its-own-disk) before the first start.
+Docker guarda las bases de datos de OneUptime bajo su raíz de datos, `/var/lib/docker`, en el disco del sistema salvo que la muevas. Cuando el disco grande del servidor es otro, consulta [Poner los datos de OneUptime en su propio disco](#poner-los-datos-de-oneuptime-en-su-propio-disco) antes del primer arranque.
 
 También necesitas:
 
@@ -99,7 +101,24 @@ En un servidor nuevo con Ubuntu, Debian o una distribución basada en RHEL, un s
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
+También te pide el correo y la contraseña de la cuenta de administrador y tu servidor de correo, y Enter se salta cada pregunta. Cuando OneUptime está en marcha, ejecuta `npm run finish-setup`. Eso comprueba la cuenta de administrador, HTTPS, el correo, con un correo de prueba al administrador, la sonda y las copias de seguridad, y espera unos minutos a lo que llega por sí solo, como el certificado de Let's Encrypt. Termina con un resumen que dice qué hacer con cada cosa que no está hecha. Ejecuta `npm run finish-setup` en la carpeta `oneuptime` para volver a comprobarlo.
+
+Para instalar sin preguntas, como desde cloud-init, da las respuestas como variables de entorno. Los comentarios del principio del instalador las enumeran todas. Este comando configura HTTPS con Let's Encrypt, la cuenta de administrador y el correo, y desactiva el registro:
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
+En un servidor con systemd, el instalador también hace que Docker se inicie en cada arranque (`systemctl enable docker`), para que OneUptime vuelva después de un reinicio.
 
 Así se ejecuta OneUptime en producción: el instalador prepara la [instalación completa desde el repositorio](#instalación-completa-desde-el-repositorio) de más abajo, que `npm run update`, `npm run backup`, `npm run restore` y `npm run doctor` mantienen en marcha. El [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs) sirve para probar OneUptime.
 
@@ -124,10 +143,22 @@ En el primer arranque, `init-secrets` genera secretos aleatorios de 256 bits en 
 
 Para configurar un `HOST` personalizado, HTTPS, puertos, el correo electrónico o tus propios secretos, coloca un archivo `.env` estándar junto a `compose.quickstart.yml` y vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`. Cada ajuste que [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) tiene para la aplicación, el ingress, la sonda y el runner funciona ahí, con el mismo valor predeterminado que en la instalación completa. Pon entre comillas simples un valor que contenga un `$` o un `#`, como `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: sin ellas, Compose lee el `$` como el inicio de una variable y el `#` como el inicio de un comentario.
 
-Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
+Después, crea la cuenta de administrador con el enlace de registro que la aplicación escribe en su registro en cuanto está en marcha: solo ese enlace, que contiene el token de configuración del servidor, puede crear la primera cuenta. Esto lo encuentra:
 
 ```bash
 docker compose -f compose.quickstart.yml logs app | grep "Create the admin account at"
+```
+
+Cuando algo no funciona, ejecuta el doctor del inicio rápido junto a `compose.quickstart.yml`. Se ejecuta con la propia imagen de OneUptime, en la red del inicio rápido, así que no necesita ni el repositorio ni Node.js:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm doctor
+```
+
+Comprueba que PostgreSQL, Valkey y ClickHouse responden y que la aplicación está lista, pregunta a OneUptime qué ve de sí mismo, como hace `npm run doctor`, y lista lo que está mal, lo más grave primero, cada cosa con su solución. Termina con el código `1` cuando hay que arreglar algo marcado con ✗, y acepta `--json` y `--quiet` como `npm run doctor`. No ve los contenedores en sí, y te dice que ejecutes `docker compose -f compose.quickstart.yml ps` para verlos, salvo que le des el socket de Docker, de solo lectura, para esa ejecución:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
 ### Instalación completa desde el repositorio
@@ -149,6 +180,20 @@ Todos los ajustes de OneUptime están en `config.env`. Parte del ejemplo:
 ```bash
 cp config.example.env config.env
 ```
+
+`config.env` guardará todas las contraseñas y claves de tu instalación. `npm start` hace que solo tú puedas leerlo y escribirlo (modo `600`) antes de escribirlas, y avisa de un `config.env` que otros usuarios del servidor pueden leer. Consulta [Guarda los secretos en tu almacén de secretos](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store).
+
+`config.example.env` lista los ajustes que más instalaciones cambian. Cualquier otro ajuste que lee el servidor de OneUptime también funciona en `config.env`, como `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` para el límite de intentos de inicio de sesión: `npm start` se lo pasa a OneUptime, y un ajuste que no defines conserva su valor predeterminado.
+
+The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
+
+`npm start` avisa de un nombre de `config.env` que ninguna parte de OneUptime lee, y nombra el ajuste que probablemente querías poner:
+
+```text
+  ! PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?
+```
+
+Es solo un aviso: OneUptime arranca. `npm run doctor` dice lo mismo, con la solución. Las sondas y el runner que inicia Docker Compose toman sus propios ajustes `GLOBAL_PROBE_1_...`, `GLOBAL_PROBE_2_...` y `GLOBAL_RUNNER_...`; para dar otro ajuste a uno de ellos, añádelo al `environment` de ese servicio en un `docker-compose.override.yml`.
 
 ### Define el nombre de host
 
@@ -176,11 +221,11 @@ Antes del primer arranque, sustituye tú mismo los secretos de marcador, como mu
 
 ### Crea la primera cuenta
 
-Open the sign-up link `npm start` prints after **OneUptime is up!**, such as `http://localhost/accounts/register?setup=...`, and sign up. La primera cuenta de una instancia nueva pasa a ser su administrador principal, que puede abrir el Admin Dashboard en `/admin`. Only a link that holds the server's setup token, `ONEUPTIME_SETUP_TOKEN` in `config.env`, can create that account: a sign-up without it is refused, so nobody who finds your server first can make themselves its admin. `npm run status-check` prints the link again. Once the server has an account, the token is not used.
+Abre el enlace de registro que `npm start` imprime después de **OneUptime is up!**, como `http://localhost/accounts/register?setup=...`, y regístrate. La primera cuenta de una instancia nueva pasa a ser su administrador maestro, que puede abrir el Admin Dashboard en `/admin`. Solo un enlace que contiene el token de configuración del servidor, `ONEUPTIME_SETUP_TOKEN` en `config.env`, puede crear esa cuenta: un registro sin él se rechaza, así que nadie que encuentre tu servidor antes que tú puede convertirse en su administrador. `npm run status-check` vuelve a imprimir el enlace. Cuando el servidor ya tiene una cuenta, el token deja de usarse.
 
-To create the account without a browser, set `ONEUPTIME_FIRST_ADMIN_EMAIL` and `ONEUPTIME_FIRST_ADMIN_PASSWORD` (15 to 100 characters) in `config.env` before the first start: OneUptime creates the account as it starts, and you can then delete the password from `config.env`. The installer at `https://oneuptime.com/install.sh` asks for them.
+Para crear la cuenta sin navegador, define `ONEUPTIME_FIRST_ADMIN_EMAIL` y `ONEUPTIME_FIRST_ADMIN_PASSWORD` (de 15 a 100 caracteres) en `config.env` antes del primer arranque: OneUptime crea la cuenta al arrancar, y después puedes borrar la contraseña de `config.env`. El instalador de `https://oneuptime.com/install.sh` te los pide.
 
-Cualquiera que pueda llegar a la página puede registrarse después de ti. Para impedirlo, abre el Admin Dashboard, ve a **Ajustes > Autenticación** y desactiva **Permitir el registro**. Las personas que invites a un proyecto pueden seguir creando su cuenta. To have sign-up off from the first start, set `DISABLE_SIGNUP=true` in `config.env` before it: OneUptime reads it once, while the server is new, and the switch decides from then on.
+Cualquiera que pueda llegar a la página puede registrarse después de ti. Para impedirlo, abre el Admin Dashboard, ve a **Ajustes > Autenticación** y desactiva **Permitir el registro**. Las personas que invites a un proyecto pueden seguir creando su cuenta. Para que el registro esté desactivado desde el primer arranque, define `DISABLE_SIGNUP=true` en `config.env` antes de él: OneUptime lo lee una sola vez, mientras el servidor es nuevo, y a partir de entonces decide el interruptor.
 
 Después termina de configurar el servidor en `/admin/setup`, donde se configuran y prueban el correo, los SMS y las llamadas: consulta [Terminar de configurar el servidor](/docs/installation/self-hosting-guide#terminar-de-configurar-el-servidor).
 :::
@@ -197,21 +242,22 @@ Después termina de configurar el servidor en `/admin/setup`, donde se configura
 | `REGISTER_PROBE_KEY` | El registro de sondas en tu instancia. |
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` | Las sondas globales que puede ejecutar Docker Compose (`probe-1` se ejecuta de forma predeterminada). |
 | `GLOBAL_RUNNER_KEY` | El Runner global incluido, que ejecuta los pasos JavaScript y las correcciones de código con IA de todos los proyectos. |
-| `ONEUPTIME_SETUP_TOKEN` | Creating a new server's first account, its admin: only a sign-up link that holds it can. Not used once the server has an account. |
+| `ONEUPTIME_SETUP_TOKEN` | La creación de la primera cuenta de un servidor nuevo, la de su administrador: solo puede crearla un enlace de registro que lo contenga. Deja de usarse cuando el servidor ya tiene una cuenta. |
 
 > [!IMPORTANT]
-> Keep the secrets once OneUptime has started. PostgreSQL takes its password only when it creates its database, and changing `ENCRYPTION_SECRET` alone later makes every value encrypted with the old one unreadable: rotate it with `npm run rotate-encryption-secret` instead, which encrypts every stored value again with the new key. That is why `npm start` sets `DATABASE_PASSWORD` and `ENCRYPTION_SECRET` only on a new install, before PostgreSQL creates its database.
+> Conserva los secretos una vez que OneUptime ha arrancado. PostgreSQL toma su contraseña solo cuando crea su base de datos, y cambiar más tarde solo `ENCRYPTION_SECRET` hace ilegibles todos los valores cifrados con el anterior: en su lugar, rótalo con `npm run rotate-encryption-secret`, que vuelve a cifrar cada valor guardado con la clave nueva. Por eso `npm start` define `DATABASE_PASSWORD` y `ENCRYPTION_SECRET` solo en una instalación nueva, antes de que PostgreSQL cree su base de datos.
 
-Con la Docker CLI, sustituye tú mismo los marcadores antes del primer arranque:
+Con la Docker CLI, haz que `config.env` sea solo tuyo y sustituye tú mismo los marcadores antes del primer arranque:
 
 ```bash
+chmod 600 config.env
 while grep -q "please-change-this-to-random-value" config.env; do
   sed -i "0,/please-change-this-to-random-value/{s/please-change-this-to-random-value/$(openssl rand -hex 32)/}" config.env
 done
 grep -c "please-change-this" config.env
 ```
 
-El último comando imprime `0`: no queda ningún marcador. El bucle usa GNU `sed`, que tiene cualquier servidor Linux.
+El último comando imprime `0`: no queda ningún marcador. El bucle usa GNU `sed`, que tiene cualquier servidor Linux y que conserva el modo del archivo.
 
 ## Configurar HTTPS
 
@@ -364,6 +410,90 @@ Abre `https://oneuptime.example.com`. Deberías ver la página de inicio de sesi
 > [!NOTE]
 > Detrás de tu propio proxy, envía la telemetría por OTLP/HTTP (`/otlp`). OTLP por gRPC solo llega a OneUptime cuando su propio ingress termina TLS (`PROVISION_SSL=true`).
 
+## Send OTLP over gRPC
+
+The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default, where `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` publishes it. Point an exporter at `oneuptime.example.com:4317` with TLS off, and send your ingestion key in the `x-oneuptime-token` header. In an OpenTelemetry Collector:
+
+```yaml title="otel-collector-config.yaml"
+exporters:
+  otlp:
+    endpoint: oneuptime.example.com:4317
+    tls:
+      insecure: true
+    headers:
+      x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+```
+
+Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime gets its own certificate (`PROVISION_SSL=true`), or through your own proxy.
+
+### Through your own proxy
+
+Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS. With the proxy on this server, publish the port on the loopback address only, as [Use your own reverse proxy](#use-your-own-reverse-proxy) does:
+
+```ini title="config.env"
+ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
+```
+
+Then have the proxy send the OTLP gRPC services there, next to what it sends to OneUptime already:
+
+:::tabs
+@tab Caddy
+```text title="Caddyfile"
+oneuptime.example.com {
+	@otlpGrpc path /opentelemetry.proto.collector.*
+	reverse_proxy @otlpGrpc h2c://localhost:4317
+	reverse_proxy localhost:8080
+}
+```
+@tab Nginx
+```nginx title="/etc/nginx/conf.d/oneuptime.conf"
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name oneuptime.example.com;
+
+    location /opentelemetry.proto.collector. {
+        grpc_pass grpc://127.0.0.1:4317;
+        # The limit OneUptime's own ingress uses for gRPC.
+        client_max_body_size 4M;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+```
+Add the `location` and `http2 on;` to the server you already have, and keep its certificate and `proxy_set_header` lines. Nginx before 1.25.1 takes `listen 443 ssl http2;` instead of `http2 on;`.
+@tab Traefik
+```yaml title="traefik-dynamic.yaml"
+http:
+  routers:
+    oneuptime-otlp-grpc:
+      rule: Host(`oneuptime.example.com`) && PathPrefix(`/opentelemetry.proto.collector.`)
+      service: oneuptime-otlp-grpc
+      tls: {}
+  services:
+    oneuptime-otlp-grpc:
+      loadBalancer:
+        servers:
+          - url: h2c://127.0.0.1:4317
+```
+:::
+
+Exporters then send to `oneuptime.example.com:443` over TLS, without `insecure: true`. With the proxy on another machine, point it at port 4317 of this server rather than `127.0.0.1:4317`, and let only the proxy reach that port.
+
+### Close the port
+
+Leave the setting empty in `config.env`, and run `npm start`:
+
+```ini title="config.env"
+ONEUPTIME_OTLP_GRPC_PORT=
+```
+
+OTLP over HTTP keeps working on `ONEUPTIME_HTTP_PORT`. A `config.env` from before this setting has no line for it, so the port stays closed until `npm run update` adds the line. `NGINX_HTTP2=off` turns gRPC off on this port too.
+
+`npm run doctor` sends the port a call with no key, as an exporter would, and says whether OneUptime answers it.
+
 ## Direcciones de los visitantes
 
 OneUptime cuenta a cada visitante por la dirección desde la que se conecta: los límites de inicio de sesión, los demás límites por dirección y las listas de IP permitidas de las páginas de estado y los paneles la leen todos. Dos configuraciones necesitan un ajuste para que esa dirección sea la del propio visitante:
@@ -406,24 +536,158 @@ Muestra `"EnableIPv6": true,`.
 
 Cuando varias personas inician sesión desde una misma dirección de red privada, la página **Estado de OneUptime** del Admin Dashboard lo indica, con el ajuste que lo cambia.
 
+### Behind a load balancer that sends the PROXY protocol
+
+A load balancer that ends each connection itself passes every visitor on to OneUptime from its own address, so OneUptime counts all of them as one visitor. Most such load balancers can send the PROXY protocol, which names the visitor at the start of each connection: in DigitalOcean's and Hetzner's load balancer settings it is a switch called **Proxy Protocol**, and on a Linode NodeBalancer the **Proxy Protocol** of each port's configuration.
+
+Turn it on at the load balancer and in `config.env` at the same time. With it on, the ingress takes only connections that open with the PROXY protocol where `ONEUPTIME_HTTP_PORT`, `STATUS_PAGE_HTTPS_PORT` and `ONEUPTIME_OTLP_GRPC_PORT` publish it, and drops any other:
+
+```ini title="config.env"
+INGRESS_PROXY_PROTOCOL=true
+INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8
+```
+
+`INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` are the addresses the load balancer connects to this server from, separated by commas: the range of its private network, or its own addresses. OneUptime takes the visitor's address from the PROXY protocol only on connections from them, and a connection from anywhere else keeps its own. Then run `npm start`, which stops if the switch is on without an address.
+
+Let nothing but the load balancer reach those ports, with your cloud provider's firewall: whoever reaches them from an address you trust can name any address as theirs.
+
+This server's own requests, from the bundled probes, the check that ends `npm start` and `npm run doctor`, go to `127.0.0.1:7848`, where the ingress takes them without the PROXY protocol while it is on; `npm start` points the probes there, and says so. Keep `TRUSTED_PROXY_HOPS` as it is: a load balancer that sends the PROXY protocol adds no `X-Forwarded-For`.
+
+The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) takes both settings in its `.env`. Its probe reaches the ingress by its name on the quickstart's own network, so point it at the port that takes requests without the PROXY protocol there too, with `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` in the same `.env`: otherwise it shows Disconnected and runs no monitor.
+
+To turn it off, empty `INGRESS_PROXY_PROTOCOL` in `config.env`, turn it off at the load balancer, and run `npm start`.
+
+When several people sign in from one private network address, the **OneUptime Health** page of the Admin Dashboard says so, with the setting that changes it.
+
+## Behind an outbound proxy
+
+When this server reaches the internet only through a proxy, three parts of OneUptime need it. Each takes it from a place of its own:
+
+| What reaches the internet | Where its proxy is set |
+| --- | --- |
+| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
+| Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
+
+Before it pulls anything, `npm start` warns when a proxy is set but the Docker daemon has none, and when your shell has a proxy that `config.env` does not name.
+
+:::steps
+### Set the proxy in config.env
+
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+
+A user name and password go in the URL, percent-encoded: `http://user:p%40ss@proxy.corp.example:3128` for the password `p@ss`. Name the proxy by an address the containers reach. Inside a container, `127.0.0.1` and `localhost` are the container itself, not this server.
+
+OneUptime's own services are always reached directly. `NO_PROXY` names the other hosts to reach directly, separated by commas: a name, a suffix such as `.corp.example`, or a range such as `10.0.0.0/8`. A `config.env` from before these lines does not have them: `npm run update` adds them.
+
+### Give the Docker daemon the proxy
+
+On Linux, open a drop-in for Docker's service:
+
+```bash
+sudo systemctl edit docker
+```
+
+Add these lines and save:
+
+```ini
+[Service]
+Environment="HTTPS_PROXY=http://proxy.corp.example:3128"
+Environment="HTTP_PROXY=http://proxy.corp.example:3128"
+Environment="NO_PROXY=localhost,127.0.0.1"
+```
+
+Restart Docker. OneUptime's containers stop while it restarts:
+
+```bash
+sudo systemctl restart docker
+```
+
+`docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
+
+### Start OneUptime with the proxy
+
+```bash
+npm start
+```
+
+The containers are created again with the proxy. `docker compose restart` does not read `config.env` again.
+:::
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#behind-an-outbound-proxy) for which connections use the proxy.
+
+## Trust your own certificate authority
+
+OneUptime trusts the public certificate authorities. A server whose certificate your own certificate authority signed is refused until OneUptime trusts that authority too: an SMTP relay, an SSO provider, a webhook, a site you monitor, or a proxy that inspects TLS. One setting makes every part of OneUptime trust it.
+
+:::steps
+### Put the certificates on the server
+
+Copy the certificate of your certificate authority into the `certs` folder of the OneUptime folder, and let every user of the server read it:
+
+```bash
+cp /path/to/corp-root-ca.pem certs/ca-certificates.pem
+chmod 644 certs/ca-certificates.pem
+```
+
+The file is in PEM form: it starts with `-----BEGIN CERTIFICATE-----`. To trust several authorities, put their certificates one after another in the file. A certificate in DER form converts with `openssl x509 -inform der -in ca.crt -out ca.pem`. Git leaves your files in the `certs` folder alone.
+
+### Name the file in config.env
+
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+
+A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
+
+### Start OneUptime with your certificate authority
+
+```bash
+npm start
+```
+
+`npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
+:::
+
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+
+Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
+
+```bash
+npm stop
+npm start
+```
+
+`NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED` in `config.env` reach no container, so they change nothing: `npm run doctor` says so when it finds them. Do not turn certificate checks off to reach such a server. Anyone on the network could then read and change what OneUptime sends.
+
+`TWILIO_CA_BUNDLE`, when set, names the only certificate authorities that OneUptime's requests to Twilio trust: not the public ones, and not yours. Leave it empty, and those requests trust both.
+
+**OneUptime Health** in the Admin Dashboard warns 30 days before one of your certificate authorities expires, and says when one has expired or the file cannot be read. The Support Bundle lists them in `trustedCaCertificates`: the name, issuer, expiry date and fingerprint of each one, never the file itself.
+
 ## Lista de comprobación para producción
 
 Docker Compose ejecuta una sola copia de cada servicio en un solo servidor, lo que encaja con equipos pequeños y homelabs. Antes de confiar en él, repasa esta lista.
 
 | Área | Qué hacer |
 | --- | --- |
-| **Secretos** | Ningún valor de `config.env` sigue siendo un marcador `please-change-this-to-random-value`. Consulta [Genera secretos aleatorios](#genera-secretos-aleatorios), y [Cambia la contraseña de la base de datos](#cambia-la-contraseña-de-la-base-de-datos) para una instalación que arrancó con el marcador en `DATABASE_PASSWORD`. |
+| **Secretos** | Ningún valor de `config.env` sigue siendo un marcador `please-change-this-to-random-value`. Consulta [Genera secretos aleatorios](#genera-secretos-aleatorios), y [Cambia la contraseña de la base de datos](#cambia-la-contraseña-de-la-base-de-datos) para una instalación que arrancó con el marcador en `DATABASE_PASSWORD`. Solo tú puedes leer `config.env`: `npm run doctor` avisa cuando otros usuarios del servidor pueden hacerlo, y `npm run doctor -- --fix` lo corrige. Consulta [Guarda los secretos en tu almacén de secretos](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store). |
 | **HTTPS** | Se llega a OneUptime por HTTPS y `HTTP_PROTOCOL=https` está definido. Consulta [Configurar HTTPS](#configurar-https). |
 | **Registros** | Cuando tu equipo ya tenga cuentas, desactiva **Permitir el registro** en **Ajustes > Autenticación** del Admin Dashboard. |
 | **Enlaces de inicio de sesión** | La página de inicio de sesión ofrece enviar por correo un enlace que inicia la sesión, y eso necesita un servidor de correo. Si no lo quieres, desactiva **Permitir iniciar sesión con un enlace enviado por correo** en **Ajustes > Autenticación** del Admin Dashboard. Consulta [Iniciar sesión con un enlace enviado por correo](/docs/introduction/your-account#iniciar-sesión-con-un-enlace-enviado-por-correo). |
 | **Firewall** | Solo los puertos 80 y 443 (y SSH) están abiertos a Internet. OneUptime publica el puerto 5400 de PostgreSQL solo en `127.0.0.1`. Cierra cualquier otro puerto que publiques con el firewall de tu proveedor de nube: las reglas de `ufw` no se aplican a los puertos que publica Docker. |
-| **Start at boot** | Docker starts at every boot, so OneUptime comes back after a reboot. On a server with systemd, `systemctl is-enabled docker` prints `enabled`; if it does not, run `sudo systemctl enable docker`. The installer turns this on, and `npm start` and `npm run doctor` say when it is off. |
+| **Inicio al arrancar** | Docker se inicia en cada arranque, así que OneUptime vuelve después de un reinicio. En un servidor con systemd, `systemctl is-enabled docker` imprime `enabled`; si no lo hace, ejecuta `sudo systemctl enable docker`. El instalador lo activa, y `npm start` y `npm run doctor` avisan cuando está desactivado. |
 | **Direcciones de los visitantes** | La página **Estado de OneUptime** del Admin Dashboard no indica que varias personas inicien sesión desde una misma dirección. Consulta [Direcciones de los visitantes](#direcciones-de-los-visitantes). |
-| **Copias de seguridad** | PostgreSQL se respalda cada día y las copias salen del servidor. Consulta [Copia de seguridad y restauración](#copia-de-seguridad-y-restauración). A restore has been rehearsed: see [Disaster Recovery](/docs/installation/disaster-recovery#rehearse-a-restore). |
+| **Copias de seguridad** | PostgreSQL se respalda cada día y las copias salen del servidor. Consulta [Copia de seguridad y restauración](#copia-de-seguridad-y-restauración). Se ha ensayado una restauración: consulta [Recuperación ante desastres](/docs/installation/disaster-recovery#ensayar-una-restauración). |
 | **Correo** | Hay un servidor de correo configurado en **Ajustes > Notificaciones > Correos** del Admin Dashboard, para que OneUptime pueda enviar invitaciones y notificaciones. Consulta [SMTP](/docs/emails/smtp). |
-| **Disco** | Se vigila el espacio libre. ClickHouse crece con la telemetría que conservas (consulta [Dimensionamiento y planificación de capacidad](/docs/installation/sizing)); el log de cada contenedor está limitado a 50 MB (3 archivos rotados). Docker's data root is on a disk with room to grow: see [Put OneUptime's data on its own disk](#put-oneuptimes-data-on-its-own-disk). |
+| **Disco** | Se vigila el espacio libre. ClickHouse crece con la telemetría que conservas (consulta [Dimensionamiento y planificación de capacidad](/docs/installation/sizing)); el log de cada contenedor está limitado a 50 MB (3 archivos rotados). La raíz de datos de Docker está en un disco con espacio para crecer: consulta [Poner los datos de OneUptime en su propio disco](#poner-los-datos-de-oneuptime-en-su-propio-disco). |
 | **Actualizaciones** | OneUptime se actualiza al menos una vez por semana. Las versiones salen a menudo. Consulta [Actualizar OneUptime](#actualizar-oneuptime). |
-| **Alta disponibilidad** | Si la necesitas, pasa al [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes. See [Move OneUptime](/docs/installation/move). |
+| **Vigilancia externa** | Alguien fuera de OneUptime se entera cuando se detiene. Consulta [Vigilar OneUptime desde fuera](#vigilar-oneuptime-desde-fuera). |
+| **Métricas propias** | OneUptime envía sus propias métricas, trazas y logs a algo fuera de él que alerta sobre ellos. Consulta [Monitorizar OneUptime](/docs/self-hosted/monitor-oneuptime). |
+| **Alta disponibilidad** | Si la necesitas, pasa al [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes. Consulta [Trasladar OneUptime](/docs/installation/move). |
 
 ### Cambia la contraseña de la base de datos
 
@@ -440,7 +704,7 @@ Si definiste `DATABASE_BACKUP_PASSWORD` y `DATABASE_RESTORE_PASSWORD`, dales tam
 
 ## Copia de seguridad y restauración
 
-PostgreSQL holds everything you configure: monitors, incidents, status pages, users. `npm run backup` dumps it to a file in the `Backups` folder, and `npm start` schedules it every night. The Enterprise Edition can also back up PostgreSQL and ClickHouse on a schedule, to storage you own, from the Admin Dashboard: see [Backups](/docs/installation/backups). [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way of backing up can lose, and how to rehearse a restore.
+PostgreSQL guarda todo lo que configuras: monitores, incidentes, páginas de estado, usuarios. `npm run backup` lo vuelca a un archivo en la carpeta `Backups`, y `npm start` lo programa cada noche. La Enterprise Edition también puede hacer copias de seguridad de PostgreSQL y ClickHouse según una programación, en un almacenamiento propio, desde el Admin Dashboard: consulta [Copias de seguridad](/docs/installation/backups). [Recuperación ante desastres](/docs/installation/disaster-recovery) dice cuánto puede perder cada forma de hacer copias de seguridad y cómo ensayar una restauración.
 
 :::steps
 ### Dale al script de copia de seguridad la contraseña de la base de datos
@@ -453,30 +717,44 @@ Deja `DATABASE_BACKUP_PASSWORD` vacío en `config.env` para reutilizar `DATABASE
 npm run backup
 ```
 
-It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
+Ejecuta Docker directamente sin `sudo` y escribe `Backups/db-<date>T<time>Z-v<version>.backup`, con el nombre de cuándo empezó, en UTC, y de la versión de OneUptime que la hizo. Después de una copia correcta, borra las hechas más de `BACKUP_KEEP_DAYS` días antes (14 por defecto; 0 las conserva todas), y se niega a empezar cuando la carpeta tiene menos espacio que el tamaño de la última copia más una quinta parte, en lugar de llenar el disco en el que está la base de datos. Haz una copia de `config.env` por separado (sobre todo de `ENCRYPTION_SECRET`, o del archivo que indica `ENCRYPTION_SECRET_FILE`). Ejecútalo como el usuario propietario de `config.env`, o como root: nadie más puede leer un `config.env` privado.
 
 Cada ejecución le dice a OneUptime cómo fue, así que Configuración del servidor, en el Admin Dashboard, muestra cuándo terminó la última copia y avisa cuando una copia falló o la última tiene más de una semana. Una ejecución cuyo volcado falló lo dice y termina con un error, para que un trabajo de cron lo note.
 
-### Check the nightly backup
+Una copia de seguridad que falla, o que no se hace durante una semana, es algo que arreglar en Estado de OneUptime, y los administradores maestros reciben un aviso por sus [Avisos de caídas](/docs/emails/email-providers#recibir-un-aviso-cuando-el-correo-o-las-sondas-se-detienen), y otro más cuando las copias de seguridad vuelven a funcionar.
 
-`npm start` schedules `npm run backup` every day at 03:00, this server's time: with a systemd timer, `oneuptime-backup.timer`, when it runs as root, else in `/etc/cron.d/oneuptime-backup`, else in your crontab. Each scheduled run writes what it did to `Backups/backup.log`, and leaves 2 GB free on the disk besides its dump (a tenth of a disk smaller than 20 GB): when there is less room, it makes no dump, and Server Setup says the backup failed for lack of disk space. Where it is a systemd timer, this says when it runs next:
+### Comprueba la copia de seguridad nocturna
+
+`npm start` programa `npm run backup` cada día a las 03:00, hora de este servidor: con un temporizador de systemd, `oneuptime-backup.timer`, cuando se ejecuta como root; si no, en `/etc/cron.d/oneuptime-backup`; y si no, en tu crontab. Cada ejecución programada escribe lo que hizo en `Backups/backup.log`, y deja 2 GB libres en el disco además de su volcado (una décima parte del disco si tiene menos de 20 GB): cuando hay menos espacio, no hace ningún volcado, y Configuración del servidor dice que la copia de seguridad falló por falta de espacio en disco. Cuando es un temporizador de systemd, esto dice cuándo se ejecuta la próxima vez:
 
 ```bash
 systemctl list-timers oneuptime-backup.timer
 ```
 
-In a crontab, `crontab -l` shows it. To back up at another time, set `BACKUP_AT` in `config.env` (such as `BACKUP_AT=01:30`) and run `npm start`. To turn the schedule off, set `BACKUP_SCHEDULE=off` and run `npm start`. `npm run doctor` says when the schedule is missing or out of date, and `npm run doctor -- --fix` puts it back. `npm start` schedules nothing while the Enterprise Edition's scheduled backups are on, or while a cron job of your own runs `npm run backup`. `backup.sh` and `restore.sh` run from their own folder, so `bash /opt/oneuptime/backup.sh` works from any folder.
+En un crontab, `crontab -l` la muestra. Para hacer la copia a otra hora, define `BACKUP_AT` en `config.env` (como `BACKUP_AT=01:30`) y ejecuta `npm start`. Para desactivar la programación, define `BACKUP_SCHEDULE=off` y ejecuta `npm start`. `npm run doctor` avisa cuando la programación falta o está desactualizada, y `npm run doctor -- --fix` la vuelve a poner. `npm start` no programa nada mientras estén activadas las copias de seguridad programadas de la Enterprise Edition, o mientras una tarea de cron propia ejecute `npm run backup`. `backup.sh` y `restore.sh` se ejecutan desde su propia carpeta, así que `bash /opt/oneuptime/backup.sh` funciona desde cualquier carpeta.
+
+### Comprueba que una copia de seguridad se restaura
+
+Una copia de seguridad que se escribió todavía no es una copia que se restaure. Para comprobar una, ejecuta:
+
+```bash
+npm run backup -- --verify
+```
+
+Después de la copia, restaura el volcado en un PostgreSQL temporal en Docker, con `pg_restore --exit-on-error`, cuenta sus proyectos y elimina el PostgreSQL temporal. No cambia nada de lo que usa OneUptime. Cuando el volcado no se restaura, la ejecución dice por qué y termina con un error, y el volcado se conserva. Define `BACKUP_VERIFY=weekly` en `config.env` y la copia nocturna comprobará su volcado una vez a la semana, y cada noche después de una comprobación que no salió bien.
+
+La comprobación necesita espacio libre en el disco donde Docker guarda sus datos, para una segunda copia de la base de datos. Cuando no hay suficiente, o Docker no puede iniciar el PostgreSQL temporal, la comprobación no se ejecuta: la ejecución dice por qué y termina con un error, y la copia se conserva. Cada comprobación le dice a OneUptime cómo fue, así que Configuración del servidor muestra cuándo se restauró una copia por última vez y cuánto tardó la restauración. Con `BACKUP_VERIFY=weekly` y ninguna comprobación correcta en 30 días, Configuración del servidor dice que no está demostrado que las copias se puedan restaurar.
 
 ### Copia las copias de seguridad fuera del servidor
 
 Una copia de seguridad en el mismo disco que la base de datos no sobrevive a la pérdida de ese disco.
 
-Set `BACKUP_OFFSITE_DESTINATION` in `config.env`, and `npm run backup` copies each backup it makes there, checks that the copy is the backup's size, and deletes the copies there made more than `BACKUP_KEEP_DAYS` days before it, never the one it just made. It copies with rclone, in the `rclone/rclone` Docker image, so there is nothing to install. Left empty, as it ships, the backups stay on this server only. `BACKUP_OFFSITE_DESTINATION` is one of:
+Define `BACKUP_OFFSITE_DESTINATION` en `config.env`, y `npm run backup` copia allí cada copia de seguridad que hace, comprueba que la copia tiene el tamaño de la copia de seguridad y borra las copias de allí hechas más de `BACKUP_KEEP_DAYS` días antes, nunca la que acaba de hacer. Copia con rclone, en la imagen de Docker `rclone/rclone`, así que no hay nada que instalar. Si se deja vacío, como viene, las copias de seguridad se quedan solo en este servidor. `BACKUP_OFFSITE_DESTINATION` es uno de estos:
 
-- `s3://my-bucket/oneuptime`: a folder in an Amazon S3 bucket. Put the bucket's region in `BACKUP_OFFSITE_REGION` (`us-east-1` when empty), and an access key in `BACKUP_OFFSITE_ACCESS_KEY_ID` and `BACKUP_OFFSITE_SECRET_ACCESS_KEY`, or neither on a server whose instance role may use the bucket.
-- The same in storage that speaks S3, such as MinIO, Cloudflare R2, Backblaze B2 or Wasabi, with its address in `BACKUP_OFFSITE_ENDPOINT`, such as `https://<account-id>.r2.cloudflarestorage.com`.
-- `sftp://backup@nas.example.com/oneuptime`: a folder on a server you reach over SSH. The path is from the root of that server, so `sftp://backup@nas.example.com/~/oneuptime` is a folder in the home folder of `backup`, and `nas.example.com:2222` connects to port 2222. It signs in with the private key `BACKUP_OFFSITE_SSH_KEY` names, else `~/.ssh/id_ed25519`, `id_ecdsa` or `id_rsa`, and only to a server whose key is in `~/.ssh/known_hosts`: connect to it once with `ssh` to put it there. These are the files of the user that runs the backup; the nightly backup runs as the user that ran `npm start`.
-- `/mnt/nas/oneuptime`: a folder on this server, such as a network share mounted there.
+- `s3://my-bucket/oneuptime`: una carpeta en un bucket de Amazon S3. Pon la región del bucket en `BACKUP_OFFSITE_REGION` (`us-east-1` si está vacío), y una clave de acceso en `BACKUP_OFFSITE_ACCESS_KEY_ID` y `BACKUP_OFFSITE_SECRET_ACCESS_KEY`, o ninguna en un servidor cuyo rol de instancia pueda usar el bucket.
+- Lo mismo en un almacenamiento compatible con S3, como MinIO, Cloudflare R2, Backblaze B2 o Wasabi, con su dirección en `BACKUP_OFFSITE_ENDPOINT`, como `https://<account-id>.r2.cloudflarestorage.com`.
+- `sftp://backup@nas.example.com/oneuptime`: una carpeta en un servidor al que llegas por SSH. La ruta empieza en la raíz de ese servidor, así que `sftp://backup@nas.example.com/~/oneuptime` es una carpeta dentro de la carpeta personal de `backup`, y `nas.example.com:2222` se conecta al puerto 2222. Inicia sesión con la clave privada que indica `BACKUP_OFFSITE_SSH_KEY`, o si no con `~/.ssh/id_ed25519`, `id_ecdsa` o `id_rsa`, y solo en un servidor cuya clave esté en `~/.ssh/known_hosts`: conéctate a él una vez con `ssh` para que quede ahí. Son los archivos del usuario que ejecuta la copia de seguridad; la copia nocturna se ejecuta como el usuario que ejecutó `npm start`.
+- `/mnt/nas/oneuptime`: una carpeta en este servidor, como un recurso compartido de red montado ahí.
 
 ```bash title="config.env"
 BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime
@@ -485,17 +763,17 @@ BACKUP_OFFSITE_ACCESS_KEY_ID=your-access-key-id
 BACKUP_OFFSITE_SECRET_ACCESS_KEY=your-secret-access-key
 ```
 
-The key, or the SSH account, needs to write, read, list and delete files there. `npm run doctor` does each of these with a test file, and says which failed, so a mistake shows before the night's backup. The keys and the passphrase are never shown, or written to `Backups/backup.log`. Only the PostgreSQL backup is copied: the ClickHouse backups described below are not.
+La clave, o la cuenta SSH, necesita escribir, leer, listar y borrar archivos allí. `npm run doctor` hace cada una de estas cosas con un archivo de prueba y dice cuál falló, así que un error se ve antes de la copia de seguridad de la noche. Las claves y la frase de contraseña nunca se muestran ni se escriben en `Backups/backup.log`. Solo se copia la copia de seguridad de PostgreSQL: las copias de ClickHouse que se describen más abajo, no.
 
-When a copy fails, the backup stays in the `Backups` folder, the run says why and ends with an error, and Server Setup shows the backup as failing: it says the last backup was not copied off the server. Otherwise Server Setup says whether the last backup was copied off the server, or is on this server only.
+Cuando una copia falla, la copia de seguridad se queda en la carpeta `Backups`, la ejecución dice por qué y termina con un error, y Configuración del servidor muestra la copia de seguridad como fallida: dice que la última copia de seguridad no se copió fuera del servidor. Si no, Configuración del servidor dice si la última copia de seguridad se copió fuera del servidor o solo está en este servidor.
 
-To copy `config.env` too, with the `ENCRYPTION_SECRET` a restore needs, set `BACKUP_OFFSITE_INCLUDE_CONFIG=true` and a long passphrase in `BACKUP_OFFSITE_PASSPHRASE`. Beside each backup, `config.env` is copied encrypted with that passphrase, as `config-<date>T<time>Z-v<version>.env.enc`. To read it, with OpenSSL 1.1.1 or later, which asks for the passphrase:
+Para copiar también `config.env`, con el `ENCRYPTION_SECRET` que necesita una restauración, define `BACKUP_OFFSITE_INCLUDE_CONFIG=true` y una frase de contraseña larga en `BACKUP_OFFSITE_PASSPHRASE`. Junto a cada copia de seguridad, `config.env` se copia cifrado con esa frase de contraseña, como `config-<date>T<time>Z-v<version>.env.enc`. Para leerlo, con OpenSSL 1.1.1 o posterior, que pide la frase de contraseña:
 
 ```bash
 openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -in config-<date>T<time>Z-v<version>.env.enc -out config.env
 ```
 
-Keep the passphrase somewhere other than this server, such as a password manager: without it, the copy of `config.env` cannot be read.
+Guarda la frase de contraseña en otro sitio que no sea este servidor, como un gestor de contraseñas: sin ella, la copia de `config.env` no se puede leer.
 :::
 
 Solo el propio servidor llega a PostgreSQL: responde en el puerto 5400 de `127.0.0.1`. Para hacer copias de seguridad desde otra máquina, abre un túnel SSH desde esa máquina y después conéctate a su propio puerto 5400:
@@ -522,24 +800,24 @@ ClickHouse guarda tu telemetría en el volumen de Docker `oneuptime_clickhouse`.
 - **Instancias pequeñas**: pasa `--with-clickhouse` (`npm run backup -- --with-clickhouse`, o define `BACKUP_CLICKHOUSE=true` en `config.env`) para exportar cada tabla de ClickHouse a `Backups/clickhouse-<date>T<time>Z-v<version>/`.
 - **Grandes volúmenes de telemetría (`BACKUP DATABASE` nativo)**: define `CLICKHOUSE_BACKUP_DESTINATION` en `config.env` con el lugar donde ClickHouse escribe la copia, y ejecuta `npm run backup -- --clickhouse-native-backup` (o define `CLICKHOUSE_NATIVE_BACKUP=true`). `File('clickhouse-{BACKUP}/')` la guarda en el volumen `oneuptime_clickhouse`, sin nada que configurar; `S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` la mantiene fuera del servidor. ClickHouse la escribe comprimida, sin pasar filas por el script.
 
-`--with-clickhouse` guarda una sola vez cada tabla que contiene filas, no las tablas y vistas que hay sobre ellas, que OneUptime vuelve a crear por sí mismo. Escribe las filas sin comprimir, y rechaza la ejecución cuando la carpeta no tiene espacio para ellas. Ninguna de las dos formas guarda las bóvedas de direcciones y de usuarios de Security Events, que recuerdan quién era una dirección o un usuario solo durante 30 días.
+`--with-clickhouse` guarda una sola vez cada tabla que contiene filas, no las tablas y vistas que hay sobre ellas, que OneUptime vuelve a crear por sí mismo. Escribe las filas sin comprimir, y rechaza la ejecución cuando la carpeta no tiene espacio para ellas. Ninguna de las dos formas guarda las bóvedas de direcciones y de usuarios de Eventos de seguridad, que recuerdan quién era una dirección o un usuario solo durante 30 días.
 
 En el destino de una copia nativa, `{BACKUP}` se convierte en el nombre del volcado, así que cada copia tiene su propio lugar: ClickHouse no sobrescribe ninguna copia, por lo que un destino con `{DAY}` falla un mes después, cuando la copia de ese día ya está allí. Una copia `File(...)` necesita espacio en el disco de ClickHouse, y una ejecución se rechaza cuando hay demasiado poco; se elimina junto con su volcado. Una en S3 se queda hasta que las reglas de ciclo de vida del propio bucket la eliminan. Las claves nunca aparecen en una línea de comandos ni en lo que imprime la copia.
 
-When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+Cuando falla la parte de ClickHouse de una ejecución, la ejecución termina con un error, y Configuración del servidor muestra la copia de seguridad como fallida: dice que se hizo la copia de PostgreSQL, pero que falló la de ClickHouse.
 
 Para restaurar ClickHouse junto con PostgreSQL, ejecuta `npm run restore -- --with-clickhouse`. Restaura la exportación en una base de datos nueva de ClickHouse y solo después la pone en el lugar de la de OneUptime, que conserva como `oneuptime_old_<time>`, sin sus vistas materializadas. Si un paso falla, la base de datos de ClickHouse queda como estaba. Cuando estés conforme con los datos restaurados, elimina la antigua con el comando que la restauración muestra al final.
 
 Para restaurar en su lugar una copia nativa, ejecuta `npm run restore -- --clickhouse-native-restore`: se restaura de la misma manera. La copia anota dónde quedó, sin sus claves, junto al volcado en `Backups/clickhouse-<date>T<time>Z-v<version>/native-backup.txt`, así que una en S3 se restaura con las claves de `CLICKHOUSE_BACKUP_DESTINATION`. `--with-clickhouse` también la restaura cuando la copia no tiene exportación. Para restaurar una desde otro lugar, indícalo: `npm run restore -- --clickhouse-native-restore="File('clickhouse-2026-12-01T0215Z-v18.3.0/')"`.
 
-To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.
+Para restaurar PostgreSQL, mantén PostgreSQL en marcha y define `DATABASE_RESTORE_*` en `config.env` (si dejas `DATABASE_RESTORE_PASSWORD` vacío, se reutiliza `DATABASE_PASSWORD`). Después ejecuta `npm run restore` (o `bash restore.sh`): restaura la copia de seguridad más reciente de la carpeta `Backups` y, antes de preguntar, muestra cuándo se hizo esa copia, su antigüedad, su tamaño y la versión que la hizo, y lista las cinco más recientes. Para restaurar otra, indica su nombre: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, o define `DATABASE_RESTORE_FILENAME` con su nombre. Las copias que una versión anterior nombró `db-<day of the month>.backup` se restauran igual. Antes de preguntar, también comprueba que `ENCRYPTION_SECRET` es la clave con la que se cifró la copia, y se detiene cuando no lo es: define `ENCRYPTION_SECRET` con el valor que tenía en la instalación que hizo la copia y vuelve a ejecutarlo.
 
-The restore stops OneUptime itself, and starts it again at the end, so leave it running. Before it changes anything, it saves the database as it is to `Backups/before-restore-<date>T<time>Z-v<version>.backup` (`npm run restore -- --no-safety-backup` skips this). It restores the backup into a new database, brings that up to the version of OneUptime installed, and only then puts it in the place of OneUptime's database, which it keeps as `oneuptimedb_old_<time>`. If a step fails, it says which, and OneUptime's database stays as it was. Once you are happy with the restored data, drop the old database with the command the restore prints at the end.
+La restauración detiene OneUptime por sí misma y lo vuelve a iniciar al final, así que déjalo en marcha. Antes de cambiar nada, guarda la base de datos tal como está en `Backups/before-restore-<date>T<time>Z-v<version>.backup` (`npm run restore -- --no-safety-backup` omite este paso). Restaura la copia en una base de datos nueva, la actualiza a la versión de OneUptime instalada y solo entonces la pone en el lugar de la base de datos de OneUptime, que conserva como `oneuptimedb_old_<time>`. Si un paso falla, dice cuál, y la base de datos de OneUptime queda como estaba. Cuando estés conforme con los datos restaurados, elimina la base de datos antigua con el comando que la restauración imprime al final.
 
-A backup restores onto the version of OneUptime that made it, or a newer one. To go back to an older version, set `APP_TAG` in `config.env` to it and run `npm run update` first, then restore a backup that version made. With PostgreSQL of your own (`DATABASE_RESTORE_HOST`), its user needs the right to create databases (`ALTER USER <user> CREATEDB;`), and has to own OneUptime's database or be a superuser.
+Una copia de seguridad se restaura en la versión de OneUptime que la hizo, o en una más nueva. Para volver a una versión anterior, define `APP_TAG` en `config.env` con ella y ejecuta primero `npm run update`; después restaura una copia que haya hecho esa versión. Con un PostgreSQL propio (`DATABASE_RESTORE_HOST`), su usuario necesita permiso para crear bases de datos (`ALTER USER <user> CREATEDB;`), y tiene que ser el propietario de la base de datos de OneUptime o un superusuario.
 
 > [!CAUTION]
-> `restore.sh` replaces the whole database with the backup: whatever changed since the backup was made is gone from OneUptime. It asks before it starts; check the backup and the database name it shows.
+> `restore.sh` sustituye toda la base de datos por la copia de seguridad: todo lo que cambió desde que se hizo la copia desaparece de OneUptime. Pregunta antes de empezar; comprueba la copia y el nombre de la base de datos que muestra.
 
 ## Ejecuta solo lo que necesitas
 
@@ -609,27 +887,27 @@ En un servidor donde Docker tiene menos de 16 GB de memoria, `npm start` da a ca
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` es de 2048 MB en cada servidor donde se fija: espacio para la sonda y una ejecución sintética de hasta 1,5 GiB, así que `probe-1` hace sus ejecuciones sintéticas de una en una, y su registro lo indica al arrancar. No forma parte de las cuatro quintas partes, porque el navegador de una ejecución, normalmente de 600 a 900 MiB, ocupa su memoria solo mientras dura la ejecución. Mientras `config.env` fije `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` o `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, `npm start` no da ningún límite a `probe-1`, y lo indica en cada arranque: un `config.env` de la versión 18.3.0 o anterior los fija en `4` y `1610612736`, cuatro ejecuciones a la vez de hasta 1,5 GiB cada una, que no caben en 2048 MB. Vacía ambos para que se fije el límite.
 
-`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. Con 16 GB o más no fija ninguno, y cada servicio conserva su propio valor predeterminado. Tampoco fija ninguno con la superposición de poca RAM, que ya limita cada contenedor por sí misma. Una instalación anterior a estos ajustes tiene `VALKEY_MAX_MEMORY=2gb` en `config.env`, que `npm start` conserva: cuando indique que los límites suman una parte excesiva de la memoria, vacía ese ajuste.
+`npm start` rellena un ajuste que está vacío o que falta, y conserva un valor que tú defines: un ajuste que vacías se vuelve a dimensionar en el siguiente arranque. Con 16 GB o más no fija ninguno, y cada servicio conserva su propio valor predeterminado. Tampoco fija ninguno con la superposición de poca RAM, que ya limita cada contenedor por sí misma. Una instalación anterior a estos ajustes tiene `VALKEY_MAX_MEMORY=2gb` en `config.env`, que `npm start` conserva: cuando indique que los límites suman una parte excesiva de la memoria, vacía ese ajuste.
 
-`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more, and without the scale overlay, it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
+`npm start` también escribe en `config.env` la memoria para la que dimensionó los límites, como `ONEUPTIME_MEMORY_SIZED_FOR`. Cuando la memoria de Docker cambia más de un 5%, como cuando cambias el tamaño del servidor, vuelve a dimensionar cada límite que aún tiene el valor que escribió. Con 16 GB o más, y sin la superposición de escala, los vacía, para que cada servicio vuelva a tomar su propio valor predeterminado. Imprime cada límite que cambió. Un límite que cambiaste se queda como lo definiste; cuando es menos de la mitad de lo que le daría `npm start`, `npm start` lo dice en cada arranque.
 
-Un servicio de Node.js que necesita más que su límite se detiene con `JavaScript heap out of memory` en sus registros y se reinicia. Si se reinicia una y otra vez, `npm run doctor` indica el ajuste que debes aumentar. ClickHouse rechaza una consulta que lo llevaría por encima de su límite, y un Valkey lleno rechaza escrituras, que los emisores de telemetría reintentan. `probe-2` takes `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
+Un servicio de Node.js que necesita más que su límite se detiene con `JavaScript heap out of memory` en sus registros y se reinicia. Si se reinicia una y otra vez, `npm run doctor` indica el ajuste que debes aumentar. ClickHouse rechaza una consulta que lo llevaría por encima de su límite, y un Valkey lleno rechaza escrituras, que los emisores de telemetría reintentan. `probe-2` toma `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, que `npm start` deja en tus manos.
 
-With the scale overlay, `npm start` sizes the limits on every server, 16 GB or more too, and the heaps of the overlay's `worker` and `telemetry-writer` services with them. Its Valkey takes `SCALE_VALKEY_MAX_MEMORY`, 4 GB when empty, instead of `VALKEY_MAX_MEMORY`, and PostgreSQL 1 GB of shared buffers. So the others take smaller shares, a heap once for each replica, and ClickHouse takes what is left of 85% of the memory. No heap gets more than 8096 MB, the images' own default.
+Con la superposición de escala, `npm start` dimensiona los límites en cada servidor, también con 16 GB o más, y con ellos los heaps de los servicios `worker`, `critical-worker` y `telemetry-writer` de la superposición. Su Valkey toma `SCALE_VALKEY_MAX_MEMORY`, 4 GB si está vacío, en lugar de `VALKEY_MAX_MEMORY`, y PostgreSQL 1 GB de shared buffers. Así, los demás toman partes más pequeñas, un heap por cada réplica, y ClickHouse toma lo que queda del 85% de la memoria. Ningún heap recibe más de 8096 MB, el valor predeterminado de las propias imágenes.
 
-| Setting | What it limits | Share of the memory | At least |
+| Ajuste | Qué limita | Parte de la memoria | Como mínimo |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | The Node.js heap of `app`, in MB | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | The Node.js heap of each `worker`, in MB | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | The Node.js heap of each `critical-worker`, in MB | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | The Node.js heap of each `telemetry-writer`, in MB | 1/40 | 384 MB |
-| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in bytes | The rest of 85% | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | The Node.js heap of `probe-1`, in MB | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | All of `probe-1`: its Node.js process and its synthetic checks' browsers | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | The Node.js heap of `ingress`, in MB | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | The Node.js heap of each `global-runner`, in MB | 1/40 | 384 MB |
+| `APP_NODE_MAX_HEAP_MB` | El heap de Node.js de `app`, en MB | 1/8 | 1536 MB |
+| `WORKER_NODE_MAX_HEAP_MB` | El heap de Node.js de cada `worker`, en MB | 1/28 | 512 MB |
+| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | El heap de Node.js de cada `critical-worker`, en MB | 1/28 | 512 MB |
+| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | El heap de Node.js de cada `telemetry-writer`, en MB | 1/40 | 384 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, en bytes | El resto del 85% | 1024 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | El heap de Node.js de `probe-1`, en MB | 1/32 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Todo `probe-1`: su proceso de Node.js y los navegadores de sus ejecuciones sintéticas | 1/8 | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | El heap de Node.js de `ingress`, en MB | 1/40 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | El heap de Node.js de cada `global-runner`, en MB | 1/40 | 384 MB |
 
-On a 16 GB server with both tiers at their two replicas, the limits come to 85% of the memory. `probe-1` runs one synthetic check at a time on a 16 GB server, two at once on 32 GB, and four on 64 GB. When `WORKER_REPLICAS` or `TELEMETRY_WRITER_REPLICAS` runs more replicas and takes the limits past nine tenths of the memory, `npm start` names the setting to lower. Take the overlay out on a server of 16 GB or more, and `npm start` empties the limits it wrote.
+En un servidor de 16 GB con cada capa en sus dos réplicas, los límites suman el 85% de la memoria. `probe-1` hace una ejecución sintética cada vez en un servidor de 16 GB, dos a la vez con 32 GB y cuatro con 64 GB. Cuando `WORKER_REPLICAS`, `CRITICAL_WORKER_REPLICAS` o `TELEMETRY_WRITER_REPLICAS` ejecuta más réplicas y lleva los límites por encima de nueve décimas partes de la memoria, `npm start` nombra el ajuste que hay que bajar. Si quitas la superposición en un servidor de 16 GB o más, `npm start` vacía los límites que escribió.
 
 ## Perfiles de poca RAM y escalado
 
@@ -650,62 +928,66 @@ npm start
 
 La superposición limita `ingress` a 512 MiB y su nginx a dos workers en lugar de uno por núcleo, así que no necesita más memoria en un servidor con más núcleos. Para otro número, define `NGINX_WORKER_PROCESSES` en `config.env` y vuelve a ejecutar el comando de arriba: cada worker usa unos 7 MiB, y con cuatro, `ingress` usó 359 MiB en la versión 18.3.0.
 
-`npm start`, `npm run update` and the other npm scripts add the overlay while `config.env` names it, with a `docker-compose.override.yml` after it when you keep one. `SERVER_PRODUCTS=monitoring-and-status-pages` gives every project the products the overlay is sized for: monitoring, status pages, incidents and on-call. Telemetry ingestion stays off with the overlay, whatever `SERVER_PRODUCTS` says.
+`npm start`, `npm run update` y los demás scripts de npm añaden la superposición mientras `config.env` la nombra, con un `docker-compose.override.yml` después de ella cuando tienes uno. `SERVER_PRODUCTS=monitoring-and-status-pages` da a cada proyecto los productos para los que está dimensionada la superposición: monitorización, páginas de estado, incidentes y guardias. La ingesta de telemetría sigue desactivada con la superposición, diga lo que diga `SERVER_PRODUCTS`.
 
-Where Docker has less than 8 GB, the installer asks whether to run this profile, and so does `npm start` in a terminal: the answer goes in `config.env`, and `ONEUPTIME_COMPOSE_OVERLAY=none` keeps a no, so neither asks again. To run the full stack, set `ONEUPTIME_COMPOSE_OVERLAY=none`, and `SERVER_PRODUCTS` to the products you want, then run `npm start`. A `config.env` that names the overlay in `COMPOSE_FILE`, as this guide used to say, keeps working.
+Cuando Docker tiene menos de 8 GB, el instalador pregunta si ejecutar este perfil, y también lo hace `npm start` en un terminal: la respuesta va a `config.env`, y `ONEUPTIME_COMPOSE_OVERLAY=none` guarda un no, para que ninguno vuelva a preguntar. Para ejecutar la pila completa, define `ONEUPTIME_COMPOSE_OVERLAY=none`, y `SERVER_PRODUCTS` con los productos que quieras, y después ejecuta `npm start`. Un `config.env` que nombra la superposición en `COMPOSE_FILE`, como decía antes esta guía, sigue funcionando.
 
 ### Superposición de escala y perfiles opcionales (servidores de 16+ GB)
 
-Superpón `docker-compose.scale.yml` para elevar los límites de memoria de PostgreSQL, ClickHouse y Valkey y aislar opcionalmente capas dedicadas de `worker`, `telemetry-writer` y `pgbouncer` mediante perfiles de Docker Compose:
+Superpón `docker-compose.scale.yml` para elevar los límites de memoria de PostgreSQL, ClickHouse y Valkey y aislar opcionalmente capas dedicadas de `worker`, `critical-worker`, `telemetry-writer` y `pgbouncer` mediante perfiles de Docker Compose:
 
 ```ini title="config.env"
 COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
-COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer
+COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer
 DISABLE_QUEUE_WORKERS=true
+WORKER_QUEUES=-critical
 TELEMETRY_WRITER_URL=http://telemetry-writer:3002
 DATABASE_HOST=pgbouncer
 DATABASE_PORT=6432
 ```
 
-Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. They keep a `docker-compose.override.yml` too: Compose reads it by itself only while `COMPOSE_FILE` is unset, so they add it after the files `COMPOSE_FILE` names.
+Pon esto en `config.env`, conservando solo los perfiles que usas y sus ajustes de la tabla de abajo, y después ejecuta `npm start`. `npm start` y `npm run update` ejecutan Compose con `config.env`, así que ambos conservan la superposición y sus perfiles. `COMPOSE_PROFILES` lista todos los perfiles que usas: con el ClamAV incluido, `COMPOSE_PROFILES=clamav,worker`. También conservan un `docker-compose.override.yml`: Compose solo lo lee por sí mismo mientras `COMPOSE_FILE` no está definido, así que lo añaden después de los archivos que nombra `COMPOSE_FILE`.
 
 | Perfil | Qué añade | Ajustes correspondientes en `config.env` |
 | --- | --- | --- |
 | `worker` | Workers de cola BullMQ dedicados (`WORKER_REPLICAS`, por defecto `2`). | Define `DISABLE_QUEUE_WORKERS=true` para que `app` solo atienda API/UI/ingesta. |
+| `critical-worker` | Workers que se encargan en exclusiva de los avisos de guardia y las escaladas, los resultados de las sondas, las evaluaciones de los monitores de telemetría y el seguimiento de los incidentes nuevos, para que una avalancha de telemetría no pueda ralentizarlos (`CRITICAL_WORKER_REPLICAS`, por defecto `2`). | Define `WORKER_QUEUES=-critical` para que `app` y `worker` les dejen esas colas. |
 | `telemetry-writer` | Capa de escritura fan-in de tamaño fijo para ClickHouse (`TELEMETRY_WRITER_REPLICAS`, por defecto `2`). | Define `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | Agrupador de conexiones transaccionales PgBouncer en el puerto interno `6432`. | Define `DATABASE_HOST=pgbouncer` y `DATABASE_PORT=6432`. |
 
-`npm start` stops before it starts anything while `config.env` hands work to a tier that would not run, and says what to add: `DISABLE_QUEUE_WORKERS=true` with no `worker` service would leave the queues to nobody, so no notification would be sent and no scheduled job run. When a tier runs on another server, such as workers that share this server's Valkey, name it in `config.env`, as in `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
+`npm start` se detiene antes de iniciar nada mientras `config.env` encarga trabajo a una capa que no se ejecutaría, y dice qué añadir: `DISABLE_QUEUE_WORKERS=true` sin ningún servicio `worker` dejaría las colas sin nadie que las atienda, así que no se enviaría ninguna notificación ni se ejecutaría ninguna tarea programada, y `WORKER_QUEUES=-critical` sin ningún servicio `critical-worker` dejaría los avisos de guardia sin nadie que los envíe. Cuando una capa se ejecuta en otro servidor, como workers que comparten el Valkey de este servidor, nómbrala en `config.env`, como en `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
 
-Los contenedores `worker` solo inician los workers de cola (`APP_ROLE=worker`), y los contenedores `telemetry-writer` solo los endpoints de telemetría (`APP_ROLE=telemetry-writer`): ninguno sirve la API, la interfaz ni la documentación, ni escucha OTLP por gRPC ni MQTT. Para que uno inicie también la API, la interfaz y la documentación, define `WORKER_APP_ROLE=all` o `TELEMETRY_WRITER_APP_ROLE=all` en `config.env`.
+Los contenedores `worker` solo inician los workers de cola (`APP_ROLE=worker`), y los contenedores `telemetry-writer` solo los endpoints de telemetría (`APP_ROLE=telemetry-writer`): ninguno sirve la API, la interfaz ni la documentación, ni escucha OTLP por gRPC ni MQTT. Para que uno inicie también la API, la interfaz y la documentación, define `WORKER_APP_ROLE=all` o `TELEMETRY_WRITER_APP_ROLE=all` en `config.env`. Los contenedores `critical-worker` solo inician los workers de las colas críticas (`APP_ROLE=critical-worker`, `WORKER_QUEUES=critical`), sea cual sea el `WORKER_QUEUES` de `config.env` que reciben los demás.
 
-With the overlay, `npm start` sizes each service's memory limit to the server, the heaps of `worker` and `telemetry-writer` included, as the memory limits section above says.
+Con la superposición, `npm start` dimensiona el límite de memoria de cada servicio según el servidor, incluidos los heaps de `worker` y `telemetry-writer`, como dice la sección de límites de memoria de arriba.
 
-You can also fine-tune datastore limits directly in `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, and Valkey's memory: under this overlay that is `SCALE_VALKEY_MAX_MEMORY` (`4gb` when empty), not `VALKEY_MAX_MEMORY`.
+También puedes ajustar los límites de los almacenes de datos directamente en `config.env` mediante `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, y la memoria de Valkey: con esta superposición es `SCALE_VALKEY_MAX_MEMORY` (`4gb` si está vacío), no `VALKEY_MAX_MEMORY`.
 
-To keep the overlay and its profiles on through `npm start` and `npm run update`, set them in `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, and `COMPOSE_PROFILES` with the profiles you run, such as `worker,pgbouncer`. `config.example.env` lists every setting the overlay reads.
+Con el perfil `pgbouncer`, PostgreSQL solo ve las conexiones que abre el pool de PgBouncer: como mucho `PGBOUNCER_DEFAULT_POOL_SIZE` (200 de forma predeterminada), con el tope de `PGBOUNCER_MAX_DB_CONNECTIONS`. Cuando están todas en uso, las sentencias esperan en PgBouncer y, pasado `PGBOUNCER_QUERY_WAIT_TIMEOUT` (30 segundos), se rechazan. **Salud > Capacidad** lee el pool de PgBouncer: en cuanto una sentencia ha esperado en él un segundo, o hay sentencias esperando en dos lecturas separadas por un segundo, **Conexiones de PostgreSQL** está cerca de su límite y los administradores maestros reciben un correo. Un pool lleno sin nada esperando está en buen estado. Aumenta `PGBOUNCER_DEFAULT_POOL_SIZE` en `config.env`, dentro de `PGBOUNCER_MAX_DB_CONNECTIONS` (450 de forma predeterminada) y `POSTGRES_MAX_CONNECTIONS` (500 de forma predeterminada), aumentando también esos cuando haga falta, y ejecuta `npm start`. O da más CPU a PostgreSQL, para que cada sentencia retenga su conexión menos tiempo.
 
-## Put OneUptime's data on its own disk
+Para mantener activados la superposición y sus perfiles a través de `npm start` y `npm run update`, defínelos en `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, y `COMPOSE_PROFILES` con los perfiles que ejecutas, como `worker,pgbouncer`. `config.example.env` lista todos los ajustes que lee la superposición.
 
-PostgreSQL, ClickHouse, Valkey and ClamAV keep their data in Docker volumes, under Docker's data root: `/var/lib/docker` unless you moved it. On most cloud servers that is on the small system disk, even when a larger disk is attached for data, so OneUptime fills the system disk and leaves the larger one empty. `npm start` warns when Docker's data root is on a disk under 100 GB while a larger one is mounted, and `npm start` and `npm run doctor` warn when less than a fifth of its disk is free. To see where Docker keeps its data, and how much room that disk has:
+## Poner los datos de OneUptime en su propio disco
+
+PostgreSQL, ClickHouse, Valkey y ClamAV guardan sus datos en volúmenes de Docker, bajo la raíz de datos de Docker: `/var/lib/docker`, salvo que la hayas movido. En la mayoría de los servidores en la nube, esa raíz está en el pequeño disco del sistema, aunque haya un disco más grande conectado para los datos, así que OneUptime llena el disco del sistema y deja vacío el más grande. `npm start` avisa cuando la raíz de datos de Docker está en un disco de menos de 100 GB mientras hay uno más grande montado, y `npm start` y `npm run doctor` avisan cuando queda libre menos de una quinta parte de su disco. Para ver dónde guarda Docker sus datos, y cuánto espacio tiene ese disco:
 
 ```bash
 df -h "$(docker info --format '{{.DockerRootDir}}')"
 ```
 
-These steps move Docker's data root, and OneUptime's data with it, to a disk mounted at `/data`: put your disk's mount point in its place. OneUptime is down from the first step until it starts again, and the copy takes longer the more data there is. If Docker uses the containerd image store, images stay in `/var/lib/containerd`, on the system disk: OneUptime's data moves all the same. On a new server there is nothing to copy: before the first `npm start`, set `data-root` as the third step says, then run `sudo systemctl restart docker`.
+Estos pasos mueven la raíz de datos de Docker, y con ella los datos de OneUptime, a un disco montado en `/data`: pon en su lugar el punto de montaje de tu disco. OneUptime no está disponible desde el primer paso hasta que vuelve a arrancar, y la copia tarda más cuantos más datos hay. Si Docker usa el almacén de imágenes de containerd, las imágenes se quedan en `/var/lib/containerd`, en el disco del sistema: los datos de OneUptime se mueven igualmente. En un servidor nuevo no hay nada que copiar: antes del primer `npm start`, define `data-root` como dice el tercer paso y después ejecuta `sudo systemctl restart docker`.
 
 :::steps
-### Stop OneUptime and Docker
+### Detén OneUptime y Docker
 
-In the `oneuptime` folder:
+En la carpeta `oneuptime`:
 
 ```bash
 npm stop
 sudo systemctl stop docker docker.socket
 ```
 
-### Copy Docker's data to the disk
+### Copia los datos de Docker al disco
 
 ```bash
 sudo mkdir -p /data/docker
@@ -713,11 +995,11 @@ sudo rsync -aHAX --numeric-ids /var/lib/docker/ /data/docker/
 sudo mv /var/lib/docker /var/lib/docker.old
 ```
 
-`rsync` keeps each file's owner and permissions: install it first if the server lacks it. The old data root stays, renamed, until OneUptime runs from the new one.
+`rsync` conserva el propietario y los permisos de cada archivo: instálalo primero si el servidor no lo tiene. La raíz de datos antigua se queda, con otro nombre, hasta que OneUptime funciona desde la nueva.
 
-### Point Docker at it
+### Apunta Docker al disco
 
-Set `data-root` in `/etc/docker/daemon.json`. If the file is not there, create it with this:
+Define `data-root` en `/etc/docker/daemon.json`. Si el archivo no existe, créalo con esto:
 
 ```json title="/etc/docker/daemon.json"
 {
@@ -725,9 +1007,9 @@ Set `data-root` in `/etc/docker/daemon.json`. If the file is not there, create i
 }
 ```
 
-If it is, add the `data-root` line inside its braces, with a comma between it and the line before it.
+Si existe, añade la línea `data-root` dentro de sus llaves, con una coma entre ella y la línea anterior.
 
-### Start Docker and OneUptime
+### Inicia Docker y OneUptime
 
 ```bash
 sudo systemctl start docker
@@ -735,34 +1017,34 @@ docker info --format '{{.DockerRootDir}}'
 npm start
 ```
 
-The second command prints `/data/docker`. If Docker or OneUptime does not start, put things back as they were: run `sudo systemctl stop docker docker.socket`, take the `data-root` line out of `/etc/docker/daemon.json`, run `sudo mv /var/lib/docker.old /var/lib/docker` and `sudo systemctl start docker`, then `npm start`.
+El segundo comando imprime `/data/docker`. Si Docker u OneUptime no arrancan, deja las cosas como estaban: ejecuta `sudo systemctl stop docker docker.socket`, quita la línea `data-root` de `/etc/docker/daemon.json`, ejecuta `sudo mv /var/lib/docker.old /var/lib/docker` y `sudo systemctl start docker`, y después `npm start`.
 
-### Delete the old copy
+### Borra la copia antigua
 
-Once OneUptime shows your monitors, incidents and telemetry as before:
+Cuando OneUptime muestre tus monitores, incidentes y telemetría como antes:
 
 ```bash
 sudo rm -rf /var/lib/docker.old
 ```
 :::
 
-### Grow the disk
+### Amplía el disco
 
-When the disk Docker keeps its data on fills, a cloud server can grow it in place while OneUptime runs. Enlarge the disk in your provider's console, then grow its partition and its file system on the server. To see which they are:
+Cuando se llena el disco en el que Docker guarda sus datos, un servidor en la nube puede ampliarlo en su sitio mientras OneUptime funciona. Amplía el disco en la consola de tu proveedor y después amplía su partición y su sistema de archivos en el servidor. Para ver cuáles son:
 
 ```bash
 df -hT "$(docker info --format '{{.DockerRootDir}}')"
 lsblk
 ```
 
-For an ext4 file system on partition 1 of `/dev/nvme0n1`:
+Para un sistema de archivos ext4 en la partición 1 de `/dev/nvme0n1`:
 
 ```bash
 sudo growpart /dev/nvme0n1 1
 sudo resize2fs /dev/nvme0n1p1
 ```
 
-For XFS, grow the file system with `sudo xfs_growfs` and its mount point instead, such as `sudo xfs_growfs /`. A disk with no partitions needs only its file system grown. With LVM, grow the partition, then the physical volume and the logical volume with its file system, such as `sudo pvresize /dev/sda2` and `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`. `growpart` comes with the `cloud-guest-utils` package (`cloud-utils-growpart` on RHEL-based systems).
+Para XFS, amplía en su lugar el sistema de archivos con `sudo xfs_growfs` y su punto de montaje, como `sudo xfs_growfs /`. Un disco sin particiones solo necesita ampliar su sistema de archivos. Con LVM, amplía la partición, después el volumen físico y el volumen lógico con su sistema de archivos, como `sudo pvresize /dev/sda2` y `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`. `growpart` viene con el paquete `cloud-guest-utils` (`cloud-utils-growpart` en sistemas basados en RHEL).
 
 ## Actualizar OneUptime
 
@@ -775,15 +1057,44 @@ npm run update
 
 `npm run update` añade a tu `config.env` los ajustes nuevos de `config.example.env` (tus propios valores se mantienen), descarga las imágenes nuevas y reinicia OneUptime. Igual que `npm start`, termina con **OneUptime is up!**
 
+Los ajustes nuevos van al final de `config.env`, bajo una línea que nombra la versión, cada uno con el comentario de `config.example.env` que lo explica, y `npm run update` imprime sus nombres. Un ajuste que ya no lee ninguna versión se queda donde está: `npm run update` lo nombra, para que puedas borrar su línea.
+
 Al reiniciarse, Docker da a la aplicación un minuto para detenerse. La aplicación lo usa para terminar los trabajos en segundo plano que está ejecutando y para guardar los datos que tiene en memoria. Un trabajo que sigue en ejecución cerca del final de ese minuto se detiene, y la cola lo vuelve a iniciar al cabo de unos minutos.
+
+Las migraciones de base de datos de la nueva versión se ejecutan al arrancar la aplicación, antes de que responda. La mayoría tarda segundos. Una que crea un índice en una tabla grande, o que espera un bloqueo, puede tardar muchos minutos. Docker da a la aplicación 20 minutos para estar lista, e inicia `ingress`, `probe-1` y `global-runner` en cuanto lo está. Mientras tanto, `npm run doctor` nombra la migración que se está ejecutando, con las últimas líneas de la aplicación, y el `/status/ready` de la aplicación responde `503` con su nombre y desde cuándo. Deja que termine: reiniciar la aplicación revierte la migración, y el siguiente arranque la vuelve a ejecutar. Si las migraciones tardan más de 20 minutos, `npm run update` se detiene con `dependency failed to start`, y el doctor dice cuál sigue ejecutándose. Cuando termine, ejecuta `npm start` para iniciar el resto.
+
+Antes de descargar, `npm run update` comprueba que el disco donde Docker guarda sus imágenes tiene sitio para las nuevas: aproximadamente lo que ocupan las imágenes de OneUptime que se ejecutan ahora, y además 2 GB para las bases de datos. Con menos, se detiene antes de cambiar nada y dice cuánto liberar; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` actualiza de todos modos. Cuando la nueva versión está en marcha, elimina las imágenes de versiones anteriores que ningún contenedor usa, para que no llenen el disco actualización tras actualización. Solo elimina las imágenes de OneUptime y las que ejecutó esta instalación, nunca una imagen que use un contenedor, y nunca un volumen. Para conservarlas, ejecuta `npm run update -- --keep-old-images` o define `ONEUPTIME_KEEP_OLD_IMAGES=true` en `config.env`. `npm run cleanup` las elimina siempre que lo ejecutes.
 
 Pasar a una versión mayor nueva (de la 13 a la 14, por ejemplo) puede requerir más: lee [Actualizar a una nueva versión de OneUptime](/docs/installation/upgrading) antes de empezar.
 
 `APP_TAG=release` en `config.env` descarga siempre la última versión de la Community Edition. Para quedarte en una versión, define `APP_TAG` con su número, por ejemplo `14.0.22`. Para la Enterprise Edition, las etiquetas son `enterprise-release` y `enterprise-14.0.22`.
 
-To move to one release and stay on it, run `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: it checks out that release's files and sets `APP_TAG` to it, so the release's images run with its own files. `npm run update` stops before it changes anything when the update would skip a major version, and prints this command for each major version in turn.
+To follow the stable channel instead, set `APP_TAG=stable` (`enterprise-stable` for the Enterprise Edition) and run `npm run update`: this folder then follows the `stable` branch, which holds the newest release that has been out for a week with no fix release. [Release channels](/docs/installation/upgrading#release-channels) says more.
 
-A setting still at a default a later release changed on purpose is no value of yours: `npm run update` sets the new default, or says what changed where the new default changes what OneUptime does, as [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) lists. `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env` keeps the settings it names.
+Para pasar a una versión y quedarte en ella, ejecuta `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: obtiene los archivos de esa versión y define `APP_TAG` con ella, para que las imágenes de la versión se ejecuten con sus propios archivos. `npm run update` se detiene antes de cambiar nada cuando la actualización se saltaría una versión mayor, e imprime este comando para cada versión mayor, una tras otra.
+
+Un ajuste que sigue en un valor predeterminado que una versión posterior cambió a propósito no es un valor tuyo: `npm run update` define el nuevo valor predeterminado, o dice qué cambió cuando el nuevo valor predeterminado cambia lo que hace OneUptime, como lista [Ajustes cuyo valor predeterminado cambió](/docs/installation/upgrading#ajustes-cuyo-valor-predeterminado-cambió). `ONEUPTIME_KEEP_OLD_DEFAULTS` en `config.env` conserva los ajustes que nombra.
+
+Before it backs anything up or pulls an image, `npm run update` lists the breaking changes between the release that runs and the one it moves to, with the title each release's notes give them, and at a terminal asks whether to go on, as [Breaking changes between releases](/docs/installation/upgrading#breaking-changes-between-releases) says.
+
+### Move PostgreSQL to a newer major version
+
+A new install runs PostgreSQL 17: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION`, as every install made before it, runs PostgreSQL 15, which reaches its end of life on 11 November 2027: OneUptime Health warns from six months before that day. PostgreSQL does not start on data another major version made, so a new image is not enough: the data moves with a dump and a restore, which `npm run upgrade-postgres` does. Back up first, then run it in the `oneuptime` folder:
+
+```bash
+npm run backup
+npm run upgrade-postgres
+```
+
+It stops OneUptime, dumps the database with PostgreSQL 15 into the backups folder, starts PostgreSQL 17 on a new volume, `oneuptime_postgres-17`, restores the dump into it and counts the rows of every table on both sides. When they match, it sets `POSTGRES_VERSION=17` and `POSTGRES_VOLUME=postgres-17` in `config.env` and starts OneUptime on PostgreSQL 17. When a step fails, it removes the new volume and starts OneUptime again on PostgreSQL 15 and the `oneuptime_postgres` volume, which hold your data as they did.
+
+- OneUptime is down while it runs, for as long as the dump and the restore take.
+- The disk needs room for the dump and for a second copy of the database.
+- On a server with no way to Docker Hub, load the `postgres:17` image with `docker load` first.
+- With a PostgreSQL of your own (`DATABASE_HOST`), it changes nothing: upgrade yours as its provider describes.
+- The standalone quickstart has no `npm run upgrade-postgres`: `compose.quickstart.yml` runs PostgreSQL 15.
+
+The `oneuptime_postgres` volume and the dump stay. Once OneUptime works on PostgreSQL 17, remove the volume with `docker volume rm oneuptime_postgres`. After the move, going back to a release from before `POSTGRES_VERSION`, with `npm run rollback` or `ONEUPTIME_UPDATE_TO`, stops with nothing changed: that release would start PostgreSQL 15 on the old volume, without what was written since.
 
 ## Desinstalar OneUptime
 
@@ -804,6 +1115,8 @@ Después borra la carpeta `oneuptime`.
 > [!CAUTION]
 > `--volumes` borra para siempre cada monitor, incidente, usuario y toda la telemetría. Haz primero una copia de seguridad si podrías necesitar algo.
 
+After `npm run upgrade-postgres`, PostgreSQL's data is in the `oneuptime_postgres-17` volume, and `oneuptime_postgres` keeps the data from before the move until you remove it.
+
 ## Operar el inicio rápido independiente
 
 Estos pasos son para el [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs). Ejecútalos en la carpeta que contiene `compose.quickstart.yml`. Para detenerlo, ejecuta `docker compose -f compose.quickstart.yml down`: sus datos se quedan en sus volúmenes, salvo que añadas `--volumes`, que los borra para siempre.
@@ -819,6 +1132,8 @@ docker compose -f compose.quickstart.yml up -d
 ```
 
 Descarga el archivo cada vez: lleva los ajustes de cada versión y sus valores predeterminados, que las imágenes nuevas necesitan. Antes de pasar a una nueva versión mayor, lee [Actualización](/docs/installation/upgrading).
+
+Igual que con `npm run update`, las migraciones de base de datos de la nueva versión se ejecutan al arrancar la aplicación: `up -d` las espera hasta 20 minutos, e inicia `ingress`, `probe-1` y `global-runner` en cuanto la aplicación está lista. Si se detiene con `dependency failed to start` mientras `docker compose -f compose.quickstart.yml logs app` sigue diciendo `Still applying`, deja que la migración termine y después vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`.
 
 ### Hacer copia de seguridad del inicio rápido
 
@@ -852,13 +1167,17 @@ Cuando algo no funcione, ejecuta el doctor en la carpeta `oneuptime`:
 npm run doctor
 ```
 
-Muestra lo que está mal, lo más grave primero, cada línea con la solución exacta, y termina con **Everything looks right.** o con el número de cosas que arreglar. Comprueba cada contenedor y muestra las últimas líneas del registro de los que no están en marcha, `config.env`, que `HOST` llega a este servidor y que un proxy delante de él transmite el nombre de host y `X-Forwarded-Proto`, el certificado cuando `PROVISION_SSL` está activado y el espacio libre en disco. También pregunta a OneUptime qué ve de sí mismo: PostgreSQL, ClickHouse y Valkey, las migraciones, las colas, la versión y los pasos de configuración del servidor, como el correo y las sondas. Las líneas marcadas con • son útiles de saber, pero no son un fallo, y no se cuentan: qué productos están desactivados en este servidor y dónde se eligió. Un nombre de `SERVER_PRODUCTS` que OneUptime no conoce se marca con ! para que lo revises. `npm start` termina con las mismas comprobaciones y solo dice lo que necesita atención. The doctor also warns when Docker does not start at boot, so OneUptime would not come back after a reboot, and marks with • a server where it cannot tell.
+Muestra lo que está mal, lo más grave primero, cada línea con la solución exacta, y termina con **Everything looks right.** o con el número de cosas que arreglar. Comprueba cada contenedor y muestra las últimas líneas del registro de los que no están en marcha, `config.env`, que `HOST` llega a este servidor y que un proxy delante de él transmite el nombre de host y `X-Forwarded-Proto`, el certificado cuando `PROVISION_SSL` está activado y el espacio libre en disco. También pregunta a OneUptime qué ve de sí mismo: PostgreSQL, ClickHouse y Valkey, las migraciones, las colas, la telemetría que aceptó y después perdió y las veces que no estuvo recibiendo en el último día, la telemetría que rechaza ahora porque hay demasiada esperando en su cola, si los relojes de PostgreSQL, ClickHouse y Valkey coinciden con el suyo, la versión y los pasos de configuración del servidor, como el correo y las sondas. Una comprobación de OneUptime que no pudo ejecutarse nunca cuenta como superada: una cuya propia lectura falló, como una consulta que se quedó sin tiempo, se marca con ! y el motivo, y mientras alguna no haya podido ejecutarse, el doctor termina con cuántas de las comprobaciones del servidor no encontraron nada y cuántas no pudieron ejecutarse, nunca con **Everything looks right.** Cada una de esas comprobaciones tiene unos segundos, para que OneUptime responda dentro de los 10 que espera el doctor: una base de datos que acepta conexiones pero no responde a tiempo se marca con ✗ por demasiado lenta, y una comprobación que se quedó sin tiempo se marca con ! como una que no pudo ejecutarse. Cuando OneUptime no responde en absoluto al doctor, como cuando una base de datos se cuelga, eso también se marca con ✗, con el comando que muestra el registro de la aplicación. Las líneas marcadas con • son útiles de saber, pero no son un fallo, y no se cuentan: qué productos están desactivados en este servidor y dónde se eligió, y las comprobaciones que no pudieron ejecutarse porque una base de datos que necesitan no responde. Un nombre de `SERVER_PRODUCTS` que OneUptime no conoce se marca con ! para que lo revises. `npm start` termina con las mismas comprobaciones y solo dice lo que necesita atención. El doctor también avisa cuando Docker no se inicia al arrancar el servidor, así que OneUptime no volvería después de un reinicio, y marca con • un servidor en el que no puede saberlo.
 
-When a start fails, because Docker Compose could not start a container or OneUptime did not answer in time, `npm start` runs the doctor before it stops: the last thing on screen is what is wrong, with the fix. It still ends with an error, so a script that runs `npm start` stops too. `npm run update` ends with `npm start`, so the same goes for an update.
+Cuando un arranque falla, porque Docker Compose no pudo iniciar un contenedor o porque OneUptime no respondió a tiempo, `npm start` ejecuta el doctor antes de detenerse: lo último que aparece en pantalla es lo que está mal, con la solución. Aun así termina con un error, para que un script que ejecuta `npm start` también se detenga. `npm run update` termina con `npm start`, así que lo mismo vale para una actualización.
 
-When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
+Cuando OneUptime no está listo, el doctor pregunta a la aplicación qué ve de sí misma desde dentro de su contenedor, para que la respuesta no dependa del ingress. Cuando la aplicación no está en marcha, comprueba cada base de datos desde su propio contenedor: si PostgreSQL acepta el `DATABASE_PASSWORD` de `config.env` y, si no, por qué; si Valkey responde y cuánto está de lleno; y si ClickHouse responde.
 
-Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
+El espacio libre se comprueba en el disco donde Docker guarda sus imágenes y, desde dentro del contenedor de cada base de datos, en el disco en el que está su volumen, así que también se comprueban un volumen en otro disco y la máquina virtual de Docker Desktop. Cuando un disco está casi lleno, la solución es `npm run cleanup`, que elimina las imágenes de versiones anteriores de OneUptime que ningún contenedor usa, y nunca un volumen.
+
+Un servicio que ahora está en marcha puede haberse detenido y vuelto a iniciar durante la noche. Cuando un contenedor se reinició en las últimas 24 horas, el doctor dice cuántas veces, cuándo se inició por última vez y cómo terminó su última ejecución, con las líneas que imprimió en el minuto anterior. Cuando se detuvo por quedarse sin memoria, nombra el ajuste de `config.env` que dimensiona su memoria. Un servicio que usa más del 90% del límite de memoria de su contenedor también merece un vistazo, antes de que lo detengan.
+
+Los propios servicios de OneUptime - la aplicación, las sondas, el runner y el ingress - deberían ejecutar todos la misma versión. Cuando no es así, como una sonda que se quedó con la imagen de antes de `npm run pull`, o un `docker-compose.override.yml` que da a un servicio una imagen propia, el doctor lista la imagen, la versión y el ID de imagen que ejecuta cada uno, y dice si `npm start` lo corrige. También lo dice cuando Docker Compose iniciaría uno de ellos con una imagen distinta de la que ejecuta: una descargada desde que se inició, u otro `APP_TAG` en `config.env`.
 
 Para ver además los errores recientes de cada servicio, cada uno con el nombre del servicio:
 
@@ -866,30 +1185,99 @@ Para ver además los errores recientes de cada servicio, cada uno con el nombre 
 npm run doctor -- --logs
 ```
 
-It shows the errors of the last hour, each with its time. To read further back, add how far, such as `--since 6h` or `--since 2d`, or a date, such as `--since 2026-12-01`. An error message in OneUptime that gives a reference names the command that finds it, with the reference filled in. It prints each line that names the reference, with the lines its service logged just before and after, from the last 24 hours unless `--since` says otherwise:
+Muestra los errores de la última hora, cada uno con su hora. Para leer más atrás, añade cuánto, como `--since 6h` o `--since 2d`, o una fecha, como `--since 2026-12-01`. Un mensaje de error de OneUptime que da una referencia nombra el comando que la encuentra, con la referencia ya puesta. Imprime cada línea que nombra la referencia, con las líneas que su servicio registró justo antes y después, de las últimas 24 horas salvo que `--since` diga otra cosa:
 
 ```bash
 npm run doctor -- --logs --reference 1a2b3c4d
 ```
 
-To let the doctor make the fixes it safely can, run it with `--fix`:
+Para dejar que el doctor haga las correcciones que puede hacer con seguridad, ejecútalo con `--fix`:
 
 ```bash
 npm run doctor -- --fix
 ```
 
-It first fixes `config.env` as `npm start` would: a key or datastore password still at the placeholder from `config.example.env` gets a random value of its own. It keeps the old file as `config.env.bak-<date>-<time>` and writes the new one whole or not at all, so a full disk never leaves it half written. After its checks it names each other fix it can make, with its command, and makes it only when you answer yes:
+Primero corrige `config.env` como lo haría `npm start`: una clave o una contraseña de un almacén de datos que sigue con el marcador de `config.example.env` recibe un valor aleatorio propio. Conserva el archivo antiguo como `config.env.bak-<date>-<time>` y escribe el nuevo entero o nada, para que un disco lleno nunca lo deje a medio escribir. Después de sus comprobaciones, nombra cada una de las demás correcciones que puede hacer, con su comando, y solo la hace cuando respondes que sí:
 
-- start a service that stopped, or has no container;
-- recreate the services that use a value it changed in `config.env`;
-- point the bundled probes at the ingress, when they call a port it is not published on;
-- when a disk is nearly full, remove the images of earlier OneUptime versions that no container uses.
+- iniciar un servicio que se detuvo o que no tiene contenedor;
+- volver a crear los servicios que usan un valor que cambió en `config.env`;
+- apuntar las sondas incluidas al ingress, cuando llaman a un puerto en el que no está publicado;
+- cuando un disco está casi lleno, eliminar las imágenes de versiones anteriores de OneUptime que no usa ningún contenedor.
 
-In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM override. For those it says what to do.
+En un script, `npm run doctor -- --fix --yes` las hace todas sin preguntar. `--fix` nunca cambia `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` ni `SERVER_PRODUCTS`, nunca elimina un volumen ni ningún dato, nunca ejecuta, omite ni deshace una migración, nunca pasa OneUptime a una versión anterior y nunca activa ni desactiva la superposición de poca RAM. Para eso, dice qué hacer.
 
-Termina con el código `1` cuando hay que arreglar algo marcado con ✗, para que un script pueda ejecutarlo. El Admin Dashboard muestra lo que OneUptime ve de sí mismo en la parte superior de **Estado de OneUptime**, y en Kubernetes lo muestra `HelmChart/Public/diagnose.sh`, que además comprueba la dirección que abre la gente y su certificado.
+Termina con el código `1` cuando hay que arreglar algo marcado con ✗, para que un script pueda ejecutarlo. El Admin Dashboard muestra lo que OneUptime ve de sí mismo en la parte superior de **Estado de OneUptime**, y en Kubernetes lo muestra `HelmChart/Public/diagnose.sh`, que además comprueba la dirección que abre la gente y su certificado. Cada línea que OneUptime escribe en sus registros empieza con la hora en que se escribió, en UTC, y su nivel. Una línea escrita al responder a una solicitud también lleva la referencia de esa solicitud, la que un mensaje de error muestra a la persona cuya solicitud falló: búscala en los registros para encontrar todas las líneas de esa solicitud.
 
-OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **Estado de OneUptime** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. The History also shows what changed on the server: each `app` or `worker` process that started, with the version it runs, each version change, each migration run, and each save of the server settings, with the names of the settings and who saved them, never their values. A problem that began within 2 hours after a version change, a settings change or a migration run is shown with it. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
+### Leerlo desde un script
+
+Para un script, una comprobación programada o una solicitud de soporte, el doctor imprime su ejecución como un único documento JSON, y termina con el mismo código con el que termina sin él:
+
+```bash
+npm run --silent doctor -- --json
+```
+
+`--silent` deja fuera de la salida las primeras líneas del propio npm. El documento sigue `Scripts/Install/DoctorReport.schema.json` de la carpeta `oneuptime`:
+
+| Campo | Qué contiene |
+| --- | --- |
+| `schemaVersion` | `1`. |
+| `tool` | `npm-run-doctor`, `diagnose-sh` para `diagnose.sh` en Kubernetes, o `quickstart-doctor` para el doctor del inicio rápido independiente. |
+| `version` | La versión que OneUptime dijo que ejecuta, o `null` cuando no respondió. |
+| `checkedAt` | Cuándo se ejecutó el doctor, en UTC. |
+| `target` | Qué comprobó: `kind` (`docker-compose`, `docker-compose-quickstart` o `kubernetes`), con la carpeta y `HOST`, o el contexto, el namespace, la release y el host. |
+| `findings` | Cada hallazgo: su `id`, su `level` (`fix`, `warn`, `note` u `ok`), su `source` (`server` para lo que OneUptime encontró de sí mismo, `host` para las comprobaciones propias del doctor), su `component`, su `title`, su `fix` (o `null`) y sus `details`. |
+| `skipped` | Cada comprobación que no pudo ejecutarse, con el motivo: su `id`, `source`, `component`, `title` y `fix`. |
+| `summary` | La línea con la que termina el doctor. |
+| `exitCode` | `0`, `1` o `2`: el código con el que termina. |
+
+El `id` de cada hallazgo, como `disk-low` o `setup-email`, es el mismo de una versión a otra, digan lo que digan sus palabras, así que compara con él, nunca con `title`. Los hallazgos propios de OneUptime conservan el id que OneUptime les da. Mientras `schemaVersion` sea `1`, se pueden añadir campos e ids, y ninguno se renombra ni se elimina.
+
+Para una tarea de cron que solo debe enviar un correo cuando algo va mal:
+
+```bash
+npm run --silent doctor -- --quiet
+```
+
+No imprime nada cuando todo va bien y, si no, lo que necesita atención, lo más grave primero, cada cosa con su solución. `--fix` no se ejecuta con `--json` ni con `--quiet`, porque pregunta antes de cada corrección. En Kubernetes, `diagnose.sh --json` y `diagnose.sh --quiet` hacen lo mismo, y en el inicio rápido independiente lo hace su doctor, con `-T` para que Docker Compose no le dé ningún terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+
+## Vigilar OneUptime desde fuera
+
+OneUptime avisa a sus administradores maestros cuando fallan su correo, sus sondas o sus bases de datos, pero les avisa desde dentro. Cuando el servidor se detiene, o lo hacen PostgreSQL, Valkey o los workers en segundo plano, nada dentro de él puede avisar a nadie. Así que vigílalo también desde otro sitio: desde OneUptime Cloud, desde un segundo OneUptime o desde cualquier servicio de monitorización de disponibilidad.
+
+### Enviar un latido
+
+Un latido es una solicitud que OneUptime envía cada minuto mientras está bien: PostgreSQL, ClickHouse y Valkey responden, y un servidor toma sus trabajos en segundo plano. Cuando cualquiera de ellos se detiene, también se detienen las solicitudes, y quien las vigila recibe un aviso.
+
+1. En OneUptime Cloud o en otro OneUptime, [crea un monitor de solicitudes entrantes](/docs/monitor/incoming-request-monitor#crear-un-monitor-de-solicitudes-entrantes) que pase a Sin conexión cuando no llegue ninguna solicitud, como en [Alertar cuando cesan las llamadas](/docs/monitor/incoming-request-monitor#marcar-sin-conexión-si-no-hay-latido-en-10-minutos-un-interruptor-de-hombre-muerto). Copia su URL de latido.
+2. Pon la URL en `config.env`:
+
+   ```bash title="config.env"
+   SELF_HEARTBEAT_URL=https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+   ```
+
+3. Ejecuta `npm start`.
+
+En el inicio rápido independiente, pon la misma línea en el archivo `.env` junto a `compose.quickstart.yml` y vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`.
+
+Cada solicitud es un POST con la versión de OneUptime que ejecuta el servidor, y nada más. La parte superior de **Estado de OneUptime**, en el Admin Dashboard, muestra cuándo se envió la última y qué respondió la URL. Con `SELF_HEARTBEAT_URL` vacío, OneUptime no envía ninguna.
+
+Las solicitudes no llevan ninguna cabecera secreta, así que crea el monitor en un proyecto que no [exija un secreto en cada solicitud](/docs/monitor/incoming-request-monitor#exigir-un-secreto-en-cada-solicitud): uno que lo exija las responde con `401`.
+
+### Comprobar su dirección
+
+`https://<HOST>/status/health` responde `200` mientras nada en **Estado de OneUptime** necesita arreglo, y `503` mientras algo lo necesita, o mientras OneUptime no puede saberlo. No necesita iniciar sesión, así que no dice más que `ok`, `degraded` o `unknown`. Apunta a ella un monitor HTTP. Para vigilar una parte cada vez:
+
+| Dirección | Responde `200` mientras |
+| --- | --- |
+| `/status/health` | Nada en **Estado de OneUptime** necesita arreglo. |
+| `/status/ready` | La aplicación está lista y llega a PostgreSQL y Valkey. |
+| `/status/database` | PostgreSQL responde. |
+| `/status/global-cache` | Valkey responde. |
+| `/status/analytics-database` | ClickHouse responde. |
+
+Una dirección solo responde mientras lo hace el servidor: cuando todo el servidor está caído, solo el silencio del latido lo dice. Usa ambos.
+
+Los trabajos en segundo plano de OneUptime comprueban lo que ve de sí mismo cada 5 minutos, y guardan lo que encuentran durante 90 días. **Estado de OneUptime** muestra la última comprobación, con desde cuándo está cada problema y lo que se resolvió en las últimas 24 horas, y su página Historial muestra los últimos 30 días: cuándo empezó cada problema, cuándo se resolvió y, de cada día, la parte de las comprobaciones que no encontraron nada que arreglar. El Historial también muestra lo que cambió en el servidor: cada proceso `app` o `worker` que se inició, con la versión que ejecuta, cada cambio de versión, cada ejecución de migraciones y cada guardado de los ajustes del servidor, con los nombres de los ajustes y quién los guardó, nunca sus valores. Un problema que empezó en las 2 horas siguientes a un cambio de versión, un cambio de ajustes o una ejecución de migraciones se muestra junto a él. Si la última comprobación tiene más de 15 minutos, ambas páginas lo dicen: comprueba que el servicio `app`, o el servicio `worker` de la superposición de escala, está en marcha. «Volver a comprobar», en la página, `npm run doctor` y `diagnose.sh` comprueban siempre al momento.
 
 Al arrancar, la aplicación espera a PostgreSQL, Valkey y ClickHouse hasta que cada uno responde, en lugar de reiniciarse. Cada vez que lo vuelve a intentar, su registro dice a cuál espera, por qué y qué revisar. El doctor muestra la misma causa:
 
@@ -904,6 +1292,8 @@ Un error que el código de la aplicación no captura detiene la aplicación, y D
 ## Solución de problemas
 
 Empieza por `npm run doctor`: nombra la mayoría de los problemas de abajo, con su solución.
+
+When you ask for help, in a GitHub issue or at [oneuptime.com/support](https://oneuptime.com/support), attach the one archive `npm run doctor -- --bundle` writes in the `oneuptime` folder, `oneuptime-support-<host>-<UTC time>.tar.gz`. It holds what the doctor says, `docker compose ps`, each container's state from `docker inspect`, the last 1,000 lines of each service's log, `config.env` with each secret's value replaced by `[redacted]`, and the versions of OneUptime, Docker and the images; when OneUptime answers, its own support bundle and checks too. It is written while OneUptime is down as well, only you can read it, and it is sent nowhere: you attach it yourself. The logs can still name your users and what they monitor, so read it before you share it.
 
 :::details npm start se detiene antes de iniciar OneUptime
 `npm start` comprueba primero el servidor y se detiene ante cualquier cosa que impediría que OneUptime funcione: falta Docker o su plugin de Compose, Docker no está en marcha o tu usuario no puede usarlo, otro programa ocupa un puerto, o `HOST` es una dirección que ningún navegador puede abrir. Cada línea marcada con ✗ dice qué cambiar. Cámbialo y vuelve a ejecutar `npm start`. Si una comprobación se equivoca con tu servidor, arranca sin las comprobaciones:
@@ -926,13 +1316,13 @@ Otro programa del servidor, a menudo un servidor web, ocupa el puerto. `npm star
 :::
 
 :::details npm start termina con "Maximum retries reached"
-`npm start` runs the doctor when it ends this way, and prints what it finds below the message: the service that is not ready, the last lines of its log, and the fix. To run it again, in the `oneuptime` folder:
+`npm start` ejecuta el doctor cuando termina de esta forma, e imprime lo que encuentra debajo del mensaje: el servicio que no está listo, las últimas líneas de su registro y la solución. Para volver a ejecutarlo, en la carpeta `oneuptime`:
 
 ```bash
 npm run doctor
 ```
 
-La comprobación con la que termina `npm start` se rindió antes de que OneUptime respondiera. El primer arranque puede tardar más de lo que espera la comprobación, mientras se descargan las imágenes y se crean las bases de datos. Mira qué se está ejecutando y lee los logs:
+La comprobación con la que termina `npm start` se rindió antes de que OneUptime respondiera. El primer arranque puede tardar más de lo que espera la comprobación, mientras se descargan las imágenes y se crean las bases de datos. También una actualización, mientras se ejecutan las migraciones de base de datos: el registro de la aplicación dice cuál se ejecuta, cada 30 segundos mientras una tarda mucho, y si espera un bloqueo. Deja que termine, ya que reiniciar OneUptime revierte la migración en curso y el siguiente arranque la vuelve a ejecutar. Mira qué se está ejecutando y lee los logs:
 
 ```bash
 npm run ps
@@ -964,7 +1354,7 @@ Hasta que Let's Encrypt emite el certificado, el ingress sirve uno autofirmado t
 - El registro DNS del dominio apunta a este servidor.
 - El puerto 80 es accesible desde Internet, para que Let's Encrypt pueda validar el dominio.
 
-Cuando falla un pedido, la aplicación registra un error que empieza por `CoreSSL:EnsurePrimaryHostCertificate`, seguido del motivo:
+Cuando falla un pedido, la aplicación registra un error que empieza por `CoreSSL:EnsurePrimaryHostCertificate`, seguido en la misma línea del propio motivo de Let's Encrypt y de qué hacer:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
@@ -975,22 +1365,74 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 El Admin Dashboard muestra la sonda en **Ajustes > Compartido con todos los proyectos > Sondas globales**. Llega a OneUptime en `GLOBAL_PROBE_1_ONEUPTIME_URL`, que de forma predeterminada es `http://localhost` (puerto 80). `npm start` la mueve al puerto del ingress mientras apunte a `localhost`. Si la definiste con otra dirección, o iniciaste OneUptime con la Docker CLI, defínela con el nuevo puerto del ingress, por ejemplo `http://localhost:8080`, y reinicia OneUptime.
 :::
 
-:::details You need one service's DEBUG lines
-In the Admin Dashboard, open **Estado de OneUptime > Registros de diagnóstico** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **Registros de la instancia** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
+:::details Estado de OneUptime dice que hay consultas de PostgreSQL esperando un bloqueo
+**Estado de OneUptime** cuenta las consultas que llevan más de 30 segundos esperando un bloqueo y nombra la sesión que lo retiene: su ID de proceso, aplicación, usuario, dirección y estado, como `pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`. Cinco esperas así son algo que arreglar, y una que lleva más de 5 minutos esperando merece un vistazo. Nunca cuenta la espera de uno de los bloqueos consultivos propios de OneUptime: una réplica espera uno mientras otra ejecuta las migraciones, y las escrituras sujetas a los límites de un proyecto se turnan a propósito.
 
-To keep one service at a level of its own, set its variable in `config.env` and run `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` or `GLOBAL_RUNNER_LOG_LEVEL`, and with `docker-compose.scale.yml`, `WORKER_LOG_LEVEL` and `TELEMETRY_WRITER_LOG_LEVEL`. Empty, each follows `LOG_LEVEL`.
+La causa habitual es una sesión que se quedó en una transacción, como un `psql` que se dejó abierto después de `BEGIN`. Termínala con el ID de proceso que indica el hallazgo. Su transacción abierta se revierte:
+
+```bash
+echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+Nunca termines una sesión que ejecuta una migración: el hallazgo dice cuándo la sesión que retiene el bloqueo ejecuta una de las de OneUptime, y las consultas siguen en cuanto ha terminado.
 :::
 
-:::details An error message gives a reference
-The reference, such as `1a2b3c4d`, is the start of the id of the request that failed, and OneUptime's answer to that request names the whole id in its `X-Request-Id` header. The ingress and the app both write the id on their lines of the request: the ingress at the end of its access line, as `req=` and the id, and the app after the time and level of each line it writes while answering, as `[ref 1a2b3c4d]`. The app writes an error with its stack, on a line of its own that names the reference, so a search of both logs for the reference shows what failed and where:
+:::details Estado de OneUptime dice que una transacción de PostgreSQL lleva horas abierta
+Las sesiones propias de OneUptime no pueden mantener una transacción abierta mucho tiempo. Otro cliente de su base de datos sí: un `psql` que se dejó abierto después de `BEGIN`, un `pg_dump` largo, una herramienta de informes, una transacción preparada que nadie confirmó o un slot de replicación cuyo standby o consumidor se quedó atrás. El vacuum no puede eliminar una fila que esa transacción todavía podría ver, así que las tablas y sus índices crecen y las consultas se ralentizan.
+
+**Estado de OneUptime** nombra lo que ha mantenido una transacción abierta más de una hora: la sesión, con su ID de proceso, aplicación, usuario, dirección y estado; la transacción preparada, con su gid; o el slot de replicación. Pasadas 6 horas, o en cuanto retrasa el vacuum en más de 100 millones de ID de transacción, es algo que arreglar. De una copia de seguridad o una restauración, como el `pg_dump` de `npm run backup`, se dice que lo es: deja que termine salvo que esté atascada. Nunca termines una sesión que ejecuta una migración de OneUptime.
+
+Termina una sesión con el ID de proceso que indica el hallazgo. Su transacción abierta se revierte:
+
+```bash
+echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+Estado de OneUptime también nombra una tabla con más de un millón de filas muertas, más de una quinta parte de sus filas vivas, que el vacuum no ha limpiado en un día. Cuando nada retrase ya el vacuum, pásale el vacuum a la tabla que indica el hallazgo:
+
+```bash
+echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+Si vuelve a ocurrir, comprueba que el autovacuum está activado, para PostgreSQL y para esa tabla.
+:::
+
+:::details Estado de OneUptime dice que PostgreSQL, ClickHouse o Valkey no responde
+**Estado de OneUptime** dice por qué, con la primera línea del error: se rechazó la conexión, el nombre de host no se resuelve, falló TLS, falló la autenticación, la base de datos no existe, el almacén de datos tiene todos los clientes que permite, todavía se está iniciando o no puede escribir en su disco. La solución nombra los ajustes de `config.env` que hay que cambiar, como `DATABASE_PASSWORD` para una contraseña de PostgreSQL incorrecta, y después `npm start`. Nunca se muestra una contraseña ni una cadena de conexión que aparezca en el error.
+
+PostgreSQL puede responder mientras las consultas de OneUptime fallan: todas las conexiones del propio pool de OneUptime están ocupadas por consultas lentas o bloqueadas, así que cada consulta espera una y falla. Estado de OneUptime abre entonces una conexión propia, fuera del pool, y dice que el pool está lleno mientras PostgreSQL responde. Sus esperas de bloqueo y transacciones largas de PostgreSQL nombran las sesiones que estorban: termina esas primero. Un pool que estaba lleno al empezar y al terminar la comprobación, con consultas esperando, merece un vistazo aunque sus consultas sigan pasando.
+
+El pool de cada contenedor tiene `DATABASE_MAX_OPEN_CONNECTIONS` conexiones, 50 de forma predeterminada. Si OneUptime necesita más, auméntalo en `config.env` dentro del `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, 500 de forma predeterminada), con sitio para el pool de cada contenedor, y ejecuta `npm start`.
+:::
+
+:::details El disco de PostgreSQL se está llenando
+El PostgreSQL incluido guarda sus datos en el volumen `postgres`, en el propio disco del servidor, que ya vigila la comprobación del disco de ClickHouse. Cuando PostgreSQL tiene un disco propio, define `POSTGRES_VOLUME_SIZE_BYTES` en `config.env` con su tamaño (`500G`, `500Gi` o bytes) y ejecuta `npm start`: **Estado de OneUptime** dice entonces cuánto está de lleno, contando todas las bases de datos y el WAL, merece un vistazo a partir del 80 % usado y es algo que arreglar a partir del 90 %, y **Salud > Capacidad** también envía un correo a los administradores maestros. Vuelve a definirlo cuando amplíes el disco.
+
+Un slot de replicación que nada usa - un standby que se retiró, una herramienta de copias de seguridad o de captura de cambios que se detuvo - conserva cada segmento de WAL desde la última vez que se usó. Estado de OneUptime nombra uno que conserva más de 1 GB, con el comando que lo elimina. Elimínalo solo cuando ya nada lo necesite:
+
+```bash
+echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+Cuando PostgreSQL rechaza una escritura porque su disco está lleno, Estado de OneUptime lo dice durante los 10 minutos siguientes a la última, se haya definido o no el tamaño, y, cuando PostgreSQL deja de responder, dice que lo detuvo su disco.
+:::
+
+:::details Necesitas las líneas DEBUG de un servicio
+En el Admin Dashboard, abre **Estado de OneUptime > Registros de diagnóstico** y sube el nivel de log de un servicio: la aplicación, el worker (y con él los workers críticos), el writer de telemetría, las sondas globales o el Runner global. Elige un nivel y durante cuánto tiempo: 15 minutos, 1 hora o 4 horas. No se reinicia nada, así que lo que estás depurando sigue como está. La aplicación, el worker y el writer de telemetría registran a ese nivel en menos de 10 segundos; las sondas incluidas y el Runner global lo hacen desde su siguiente contacto, en menos de un minuto. Cada uno vuelve a `LOG_LEVEL` por sí mismo cuando se acaba el tiempo, o cuando eliges **Volver a LOG_LEVEL ahora**. **Registros de la instancia** registra quién subió qué nivel, y cuándo volvió. Las líneas DEBUG pueden contener datos sensibles, así que sube el nivel solo el tiempo que lo necesites.
+
+Para mantener un servicio en un nivel propio, define su variable en `config.env` y ejecuta `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` o `GLOBAL_RUNNER_LOG_LEVEL`, y con `docker-compose.scale.yml`, `WORKER_LOG_LEVEL`, `CRITICAL_WORKER_LOG_LEVEL` y `TELEMETRY_WRITER_LOG_LEVEL`. Si está vacía, cada una sigue a `LOG_LEVEL`.
+:::
+
+:::details Un mensaje de error da una referencia
+La referencia, como `1a2b3c4d`, es el comienzo del id de la solicitud que falló, y la respuesta de OneUptime a esa solicitud nombra el id completo en su cabecera `X-Request-Id`. El ingress y la aplicación escriben el id en sus líneas de la solicitud: el ingress al final de su línea de acceso, como `req=` y el id, y la aplicación después de la hora y el nivel de cada línea que escribe mientras responde, como `[ref 1a2b3c4d]`. La aplicación escribe un error con su pila, en una línea propia que nombra la referencia, así que una búsqueda de la referencia en ambos registros muestra qué falló y dónde:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
 ```
 
-With `LOG_FORMAT=json`, each of the app's lines holds the reference in its `reference` field, and the whole id in `requestId`.
+Con `LOG_FORMAT=json`, cada línea de la aplicación contiene la referencia en su campo `reference`, y el id completo en `requestId`.
 
-A proxy in front of OneUptime can send an id of its own in `X-Request-Id`, so that its logs name the same request. OneUptime keeps an id that starts with eight hexadecimal digits and goes on with up to 120 letters, digits, dots, dashes, underscores or colons, such as a UUID, and replaces any other id with one of its own.
+Un proxy delante de OneUptime puede enviar un id propio en `X-Request-Id`, para que sus registros nombren la misma solicitud. OneUptime conserva un id que empieza con ocho dígitos hexadecimales y sigue con hasta 120 letras, dígitos, puntos, guiones, guiones bajos o dos puntos, como un UUID, y sustituye cualquier otro id por uno propio.
 :::
 
 ## Próximos pasos

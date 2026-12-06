@@ -23,6 +23,7 @@ import {
   CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
   InstanceCapacityForecast,
 } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
+import { PGBOUNCER_WAIT_NEAR_LIMIT_MS } from "Common/Types/InstanceCapacity/PgBouncerPools";
 import { JSONObject } from "Common/Types/JSON";
 import { Translator, translationKey } from "Common/Types/Translator";
 
@@ -59,6 +60,10 @@ export const INSTANCE_CAPACITY_EMAIL_WORDS: Readonly<{
   valkeyNearLimit: string;
   queueBehind: string;
   postgresNearLimit: string;
+  pgbouncerWaitsFor: string;
+  pgbouncerWaits: string;
+  postgresDiskAlmostFull: string;
+  postgresDiskNearLimit: string;
   clickhouseFillsIn: string;
   clickhouseAlmostFull: string;
   clickhouseNearLimit: string;
@@ -88,6 +93,20 @@ export const INSTANCE_CAPACITY_EMAIL_WORDS: Readonly<{
   ),
   postgresNearLimit: translationKey(
     "ACTION REQUIRED: PostgreSQL is near its connection limit ({{percent}} in use)",
+  ),
+  // Behind PgBouncer (#12913): statements waiting in its pool.
+  pgbouncerWaitsFor: translationKey(
+    "ACTION REQUIRED: Statements wait in PgBouncer for a PostgreSQL connection (the longest for {{duration}})",
+  ),
+  pgbouncerWaits: translationKey(
+    "ACTION REQUIRED: Statements wait in PgBouncer for a PostgreSQL connection",
+  ),
+  // PostgreSQL's disk (#12766).
+  postgresDiskAlmostFull: translationKey(
+    "ACTION REQUIRED: PostgreSQL's disk is almost full ({{percent}} used)",
+  ),
+  postgresDiskNearLimit: translationKey(
+    "ACTION REQUIRED: PostgreSQL's disk is near its limit ({{percent}} used)",
   ),
   clickhouseFillsIn: translationKey(
     "ACTION REQUIRED: ClickHouse's disk fills in about {{days}} ({{percent}} used)",
@@ -183,6 +202,39 @@ export function getCapacitySubject(
       translator.translateTemplate(
         INSTANCE_CAPACITY_EMAIL_WORDS.postgresNearLimit,
         { percent: percent(result.postgres.percent) },
+      ),
+      translator,
+    );
+  }
+
+  // Behind PgBouncer (#12913): statements waiting in its pool.
+  if (result.pgbouncer) {
+    return withHost(
+      result.pgbouncer.maxWaitMs >= PGBOUNCER_WAIT_NEAR_LIMIT_MS
+        ? translator.translateTemplate(
+            INSTANCE_CAPACITY_EMAIL_WORDS.pgbouncerWaitsFor,
+            {
+              duration: InstanceCapacityUtil.formatDuration(
+                result.pgbouncer.maxWaitMs,
+                translator,
+              ),
+            },
+          )
+        : translator.translateTemplate(
+            INSTANCE_CAPACITY_EMAIL_WORDS.pgbouncerWaits,
+          ),
+      translator,
+    );
+  }
+
+  // PostgreSQL's disk (#12766): almost full from POSTGRES_DISK_CRITICAL_PERCENT.
+  if (result.postgresDisk) {
+    return withHost(
+      translator.translateTemplate(
+        InstanceCapacityUtil.isCritical(result)
+          ? INSTANCE_CAPACITY_EMAIL_WORDS.postgresDiskAlmostFull
+          : INSTANCE_CAPACITY_EMAIL_WORDS.postgresDiskNearLimit,
+        { percent: percent(result.postgresDisk.percent) },
       ),
       translator,
     );

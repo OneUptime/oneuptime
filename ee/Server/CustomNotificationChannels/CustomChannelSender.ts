@@ -25,6 +25,9 @@ import CustomChannelHealthUtil, {
   CustomChannelFailure,
 } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import { JSONObject } from "Common/Types/JSON";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import ObjectID from "Common/Types/ObjectID";
 
 /*
@@ -267,6 +270,14 @@ export default class CustomChannelSender {
     logger.error(
       `Custom channel ${channel.id?.toString()} (${name}): not delivered after ${attempts} attempt(s). ${outcome.error || ""}`,
       EXTERNAL_FAULT,
+    );
+
+    // The HTTP status it answered with, for OneUptime Health > Delivery.
+    dispatch.setFailureReason(
+      NotificationDeliveryReason.of(
+        NotificationDeliveryReasonSource.Http,
+        outcome.statusCode,
+      ),
     );
 
     const tries: string = attempts > 1 ? ` (tried ${attempts} times)` : "";

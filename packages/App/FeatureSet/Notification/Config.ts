@@ -204,6 +204,53 @@ const readServerEmailSettings: (
 
 export const DEFAULT_META_WHATSAPP_API_VERSION: string = "v23.0";
 
+/*
+ * What the server's own mail service signs its bounces, spam complaints and
+ * deliveries with (#12950, EmailEvents), as Settings > Emails saved it:
+ * each null while nothing is saved, and that mail service's events are
+ * refused. Always the saved row's: the GLOBAL_EMAIL_ environment variables
+ * set none of these.
+ */
+export interface EmailEventSecrets {
+  sendgridVerificationKey: string | null;
+  mailgunSigningKey: string | null;
+  postmarkUsername: string | null;
+  postmarkPassword: string | null;
+  resendSigningSecret: string | null;
+  amazonSesTopicArns: string | null;
+}
+
+const readSecret: (value: string | null | undefined) => string | null = (
+  value: string | null | undefined,
+): string | null => {
+  const text: string = typeof value === "string" ? value.trim() : "";
+
+  return text ? text : null;
+};
+
+export const getEmailEventSecrets: () => Promise<EmailEventSecrets> =
+  async (): Promise<EmailEventSecrets> => {
+    const row: GlobalConfig | null = await readGlobalConfigRow({
+      sendgridEventWebhookVerificationKey: true,
+      mailgunWebhookSigningKey: true,
+      postmarkWebhookUsername: true,
+      postmarkWebhookPassword: true,
+      resendWebhookSigningSecret: true,
+      amazonSesEventTopicArns: true,
+    });
+
+    return {
+      sendgridVerificationKey: readSecret(
+        row?.sendgridEventWebhookVerificationKey,
+      ),
+      mailgunSigningKey: readSecret(row?.mailgunWebhookSigningKey),
+      postmarkUsername: readSecret(row?.postmarkWebhookUsername),
+      postmarkPassword: readSecret(row?.postmarkWebhookPassword),
+      resendSigningSecret: readSecret(row?.resendWebhookSigningSecret),
+      amazonSesTopicArns: readSecret(row?.amazonSesEventTopicArns),
+    };
+  };
+
 export const getGlobalSMTPConfig: GetGlobalSMTPConfig =
   async (): Promise<EmailServer | null> => {
     const read: ServerEmailSettingsRead = await readServerEmailSettings({

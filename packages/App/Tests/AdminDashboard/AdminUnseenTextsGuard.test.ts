@@ -84,6 +84,7 @@ const ENTERPRISE_NOT_A_PERSONS_WORDS: Readonly<
   "ee/AdminDashboard/Backups/BackupRunsTable.tsx": {
     "Settings > Backups": "a table's analytics name",
     "Settings > Backups > Restores": "a table's analytics name",
+    "Settings > Backups > Restore Drills": "a table's analytics name",
   },
   "ee/AdminDashboard/Backups/BackupSettingsFormModal.tsx": {
     "Settings > Backups > Edit Backup Settings": "a form's analytics name",

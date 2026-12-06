@@ -181,11 +181,26 @@ export const ADMIN_DASHBOARD_CATALOGS: ReadonlyArray<string> = [
    */
   "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
   /*
+   * What OneUptime Health > Capacity > Plan says (#12915): the profile to
+   * move to, how each resource fits, the change to copy and what was
+   * measured, which the page words from the plan the API answers.
+   */
+  "packages/Common/Types/Capacity/CapacityPlan.ts",
+  /*
    * What the Slack and Microsoft Teams apps the server runs with say when
    * they fail, and their apps' names (#12944): OneUptime Health's findings
    * and the Server Setup page's row, which look them up by the problem.
    */
   "packages/Common/Types/Workspace/WorkspaceAppHealth.ts",
+  /*
+   * OneUptime Health > Delivery (#12948): each channel's name, and what
+   * each provider's code means, which the server says of a failure
+   * (NotificationDeliveryReason, Meta's codes in WhatsAppSendFailure) and
+   * the page looks up.
+   */
+  "packages/Common/Types/NotificationDelivery/NotificationDeliveryLedger.ts",
+  "packages/Common/Types/NotificationDelivery/NotificationDeliveryReason.ts",
+  "packages/Common/Types/WhatsApp/WhatsAppSendFailure.ts",
 ];
 
 export function readAdminCatalogStrings(): OwnStrings {

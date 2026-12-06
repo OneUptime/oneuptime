@@ -140,7 +140,7 @@ Para alertar solo cuando la latencia se mantiene alta, active **Evaluar estos cr
 :::details El host funciona, pero el monitor dice que está sin conexión
 El host, o un cortafuegos delante de él, no responde a las solicitudes de eco ICMP de la sonda. Muchos servidores y redes en la nube descartan el ping de forma predeterminada. Permita las solicitudes de eco ICMP desde las sondas, o vigile en su lugar un servicio del host con un [monitor de puerto](/docs/monitor/port-monitor). **Ruta de red en el momento del fallo**, en la comprobación fallida, muestra hasta dónde llegó la ruta.
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+Si el resultado de la comprobación muestra **Comprobado con**, la sonda no pudo enviar pings y comprobó en su lugar el puerto TCP `80`, así que un host que responde a los pings pero no tiene nada en el puerto `80`, como un router, aparece como sin conexión. Ejecute el monitor en una sonda que pueda enviar pings.
 :::
 
 :::details La comprobación falla con «This probe could not resolve» para el host
@@ -150,7 +150,7 @@ El servidor DNS de la sonda no conoce el nombre de host. Revise el nombre, o int
 :::details La pérdida de paquetes y el jitter están vacíos
 La sonda que ejecutó la comprobación no puede enviar pings, así que comprobó en su lugar el puerto TCP `80`, que no mide ninguno de los dos. Ejecute el monitor en una sonda que tenga permiso para enviar ICMP.
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+El resultado de la comprobación lo indica en **Comprobado con**, con el motivo de la sonda. Para devolver los pings a una [sonda personalizada](/docs/probe/custom-probe), conceda a su contenedor `CAP_NET_RAW` o defina `net.ipv4.ping_group_range` y, después, reiníciela; donde su red bloquee ICMP, permita el ICMP saliente desde ella. La página de la sonda muestra en **Autocomprobaciones** si puede enviar pings.
 :::
 
 ## Próximos pasos

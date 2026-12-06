@@ -34,6 +34,7 @@ const {
   CLICKHOUSE_OUTCOMES,
   OFFSITE_OUTCOMES,
   REFUSALS,
+  VERIFY_OUTCOMES,
   backupOutcomeOf,
   describeAnswer,
   optionsOf,
@@ -172,6 +173,75 @@ describe("how the run went", () => {
     ).toEqual({ clickhouse: "failed", offsite: "true" });
     expect(optionsOf(undefined)).toEqual({});
   });
+
+  test("how the restore check went is said of a run that made its dump, with its whole seconds, and whether checks run weekly (#12907)", () => {
+    expect(VERIFY_OUTCOMES).toEqual(["ok", "failed", "unchecked"]);
+    expect(
+      backupOutcomeOf("0", 4096, "skipped", undefined, "skipped", {
+        verified: "ok",
+        verifySeconds: "754",
+        verifyWeekly: "true",
+      }),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      clickhouse: "skipped",
+      offsite: "skipped",
+      verified: "ok",
+      verifySeconds: 754,
+      verifyWeekly: true,
+    });
+    expect(
+      backupOutcomeOf("0", 4096, undefined, undefined, undefined, {
+        verified: "failed",
+        verifySeconds: "3",
+      }),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      verified: "failed",
+      verifySeconds: 3,
+    });
+
+    // A check that could not run took no time to restore.
+    expect(
+      backupOutcomeOf("0", 4096, undefined, undefined, undefined, {
+        verified: "unchecked",
+        verifySeconds: "3",
+      }),
+    ).toEqual({ succeeded: true, sizeInBytes: 4096, verified: "unchecked" });
+
+    // A run that made no dump checked nothing; weekly checks are still said.
+    expect(
+      backupOutcomeOf("1", null, undefined, undefined, undefined, {
+        verified: "ok",
+        verifySeconds: "3",
+        verifyWeekly: "true",
+      }),
+    ).toEqual({ succeeded: false, sizeInBytes: null, verifyWeekly: true });
+
+    // What is not one of them is left out, as an older backup.sh leaves it out.
+    for (const verify of [
+      undefined,
+      {},
+      { verified: "OK" },
+      { verified: "passed", verifySeconds: "3" },
+      { verifyWeekly: "yes" },
+    ]) {
+      expect(
+        backupOutcomeOf("0", 10, undefined, undefined, undefined, verify),
+      ).toEqual({ succeeded: true, sizeInBytes: 10 });
+    }
+
+    for (const verifySeconds of ["", "-1", "1.5", "12s", "1234567890"]) {
+      expect(
+        backupOutcomeOf("0", 10, undefined, undefined, undefined, {
+          verified: "ok",
+          verifySeconds,
+        }),
+      ).toEqual({ succeeded: true, sizeInBytes: 10, verified: "ok" });
+    }
+  });
 });
 
 describe("what it says", () => {
@@ -266,6 +336,34 @@ describe("what it says", () => {
         "http://localhost",
       ).line,
     ).toContain("the ClickHouse part of this backup failed");
+  });
+
+  test("told of a restore check: that the backup does not restore, that the check could not run, or that it restores (#12907)", () => {
+    const said = (fields) => {
+      return describeAnswer(
+        { status: 200 },
+        Object.assign({ succeeded: true, sizeInBytes: 10 }, fields),
+        "http://localhost",
+      ).line;
+    };
+
+    expect(said({ verified: "failed", verifySeconds: 3 })).toBe(
+      "OneUptime was told that this backup does not restore: Server Setup in the Admin Dashboard says so until a restore check passes.",
+    );
+    expect(said({ verified: "unchecked" })).toBe(
+      "OneUptime was told about this backup, and that its restore check could not run: Server Setup in the Admin Dashboard says so until a check passes.",
+    );
+    expect(said({ verified: "ok", verifySeconds: 3 })).toBe(
+      "OneUptime was told about this backup, and that it restores: Server Setup in the Admin Dashboard shows when it was checked.",
+    );
+
+    // A backup that does not restore is said before a copy that failed; a check that could not run, after.
+    expect(said({ verified: "failed", offsite: "failed" })).toContain(
+      "this backup does not restore",
+    );
+    expect(said({ verified: "unchecked", offsite: "failed" })).toContain(
+      "copying it off the server failed",
+    );
   });
 
   test("an older server, a key it refused, one that failed, one that is down: not told, and why", () => {
@@ -648,6 +746,50 @@ describe("run as backup.sh runs it", () => {
         sizeInBytes: "PGDMP 12345".length,
         clickhouse: "skipped",
         offsite: "failed",
+      },
+    ]);
+  });
+
+  test("a run whose dump did not restore is told so, with how long the restore ran (#12907)", async () => {
+    const received = [];
+    const port = await serve((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        received.push(JSON.parse(body));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+
+    const result = await runTool(
+      { ONEUPTIME_SECRET: SECRET, ONEUPTIME_HTTP_PORT: `127.0.0.1:${port}` },
+      [
+        "0",
+        path.join(directory, "db-17.backup"),
+        "--clickhouse=skipped",
+        "--offsite=skipped",
+        "--verified=failed",
+        "--verify-seconds=41",
+        "--verify-weekly=true",
+      ],
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(
+      "OneUptime was told that this backup does not restore",
+    );
+    expect(received).toEqual([
+      {
+        succeeded: true,
+        sizeInBytes: "PGDMP 12345".length,
+        clickhouse: "skipped",
+        offsite: "skipped",
+        verified: "failed",
+        verifySeconds: 41,
+        verifyWeekly: true,
       },
     ]);
   });

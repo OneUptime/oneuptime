@@ -55,6 +55,8 @@ const {
   readTemplate,
   resolveLocation,
   stripComments,
+  withoutOtlpGrpcPort,
+  withoutProxyProtocol,
 } = require("./NginxConfigParser");
 const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
@@ -69,7 +71,21 @@ const { after, before, describe } = test;
 
 const template = readTemplate();
 const nginxConf = readNginxConf();
-const serverBlocks = getServerBlocks(template);
+
+/*
+ * The server of the OTLP over gRPC port (#12977), on 4317: gRPC alone,
+ * which OtlpGrpcPort.test.js holds to the primary's gRPC location, and
+ * checked on its own below. It forwards no OTLP over HTTP.
+ */
+function isOtlpGrpcPortServer(block) {
+  return /^\s*listen\s+\S*4317\b/m.test(block.body);
+}
+
+const otlpGrpcPortServerBlocks =
+  getServerBlocks(template).filter(isOtlpGrpcPortServer);
+const serverBlocks = getServerBlocks(template).filter((block) => {
+  return !isOtlpGrpcPortServer(block);
+});
 
 // The primary ingress ("localhost ingress", then HOST without its port); the
 // other two server blocks are the status-page servers.
@@ -581,6 +597,14 @@ function render(environment) {
     );
   }
 
+  if (env.NGINX_OTLP_GRPC !== "true") {
+    source = withoutOtlpGrpcPort(source);
+  }
+
+  if (env.NGINX_PROXY_PROTOCOL !== "true") {
+    source = withoutProxyProtocol(source);
+  }
+
   const shellFormat = Object.keys(env)
     .map((name) => {
       return `\${${name}}`;
@@ -790,6 +814,25 @@ test("every server block defining an OTLP location sets client_max_body_size 4M 
     OTLP_LOCATIONS.length + 2 * OTLP_HTTP_SPECS.length,
     `expected ${OTLP_LOCATIONS.length + 2 * OTLP_HTTP_SPECS.length} OTLP locations, found ${checked}`,
   );
+});
+
+test("the OTLP over gRPC port's server takes the same batch over gRPC, and has no other OTLP location", () => {
+  assert.equal(otlpGrpcPortServerBlocks.length, 1, "one server on 4317");
+
+  const [serverBlock] = otlpGrpcPortServerBlocks;
+  const location = onlyLocation(serverBlock, OTLP_GRPC_LOCATION);
+
+  assert.deepEqual(getDirectives(location.body, "client_max_body_size"), [
+    OTLP_BATCH_LIMIT_DIRECTIVE,
+  ]);
+  assert.equal(
+    effectiveBodyLimit(serverBlock, location),
+    OTLP_BATCH_LIMIT_BYTES,
+  );
+
+  for (const spec of OTLP_HTTP_SPECS) {
+    assert.deepEqual(locationsWithSpec(serverBlock, spec), [], spec);
+  }
 });
 
 test("/otlp, /telemetry and OTLP/gRPC take the same batch", () => {
@@ -1022,7 +1065,14 @@ test(
   { skip: envsubstSkipReason },
   () => {
     for (const mode of UPSTREAM_MODES) {
-      const rendered = render(baseEnvironment(mode.environment));
+      // With the OTLP over gRPC port's server (#12977), checked below.
+      const rendered = render(
+        baseEnvironment({
+          ...mode.environment,
+          NGINX_OTLP_GRPC: "true",
+          NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE: "",
+        }),
+      );
       const renderedServers = getServerBlocks(rendered);
       const renderedPrimary = renderedServers.find((block) => {
         return /server_name\s+localhost\s+ingress/.test(block.body);
@@ -1059,10 +1109,27 @@ test(
       );
 
       // The status-page servers' copies, which pass from inside an `if` in
-      // the plaintext one.
+      // the plaintext one. The OTLP over gRPC port's server passes gRPC alone.
       const renderedStatusPageServers = renderedServers.filter((block) => {
-        return block !== renderedPrimary;
+        return block !== renderedPrimary && !isOtlpGrpcPortServer(block);
       });
+
+      assert.equal(
+        renderedServers.filter(isOtlpGrpcPortServer).length,
+        1,
+        `${mode.name}: the OTLP over gRPC port`,
+      );
+
+      for (const serverBlock of renderedServers.filter(isOtlpGrpcPortServer)) {
+        assert.deepEqual(
+          getDirectives(
+            onlyLocation(serverBlock, OTLP_GRPC_LOCATION).body,
+            "grpc_pass",
+          ),
+          [`grpc_pass ${mode.environment.BACKEND_INGEST_GRPC_TARGET};`],
+          `${mode.name}: the OTLP over gRPC port`,
+        );
+      }
 
       assert.equal(renderedStatusPageServers.length, 2, mode.name);
 

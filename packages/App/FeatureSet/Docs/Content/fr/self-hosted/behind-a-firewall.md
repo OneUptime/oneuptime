@@ -79,6 +79,10 @@ Quand un intervenant appuie sur 1 pendant un appel pour acquitter l'alerte, Twil
 
 Les alertes et les acquittements n'ont besoin d'aucun accès entrant. Meta envoie les accusés de livraison et de lecture à `/api/notification/whatsapp/webhook` ; sans eux, le journal WhatsApp de OneUptime ne peut pas indiquer si un message a été livré, lu ou a échoué une fois accepté par Meta. Meta signe chaque requête, et ne publie aucune adresse fixe.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack et Microsoft Teams
 
 Les boutons, menus et commandes de leurs messages appellent votre serveur, depuis des adresses qu'aucun des deux ne publie. Les chemins, et la façon de les publier, sont décrits dans [Intégration Slack](/docs/self-hosted/slack-integration) et [Intégration Microsoft Teams](/docs/self-hosted/microsoft-teams-integration).

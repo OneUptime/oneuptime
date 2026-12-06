@@ -926,9 +926,16 @@ describe("the setup checklist", () => {
     expect(nudge).toContain(
       "if (!readiness || readiness.reachedVia.length === 0) { return null; }",
     );
-    // The three reasons, in the words the page gives them.
+    // The four reasons, in the words the page gives them.
     expect(nudge).toContain(
       'nothingReaches: translationKey("Nothing can reach you yet.")',
+    );
+    // First when it is so (#12946).
+    expect(nudge).toContain(
+      'pagesNotDelivered: translationKey("Your last pages were not delivered.")',
+    );
+    expect(nudge).toContain(
+      "if (getUndeliveredMethods(readiness).length > 0) { return NotificationSetupReason.PagesNotDelivered; }",
     );
     expect(nudge).toContain(
       'ruleGaps: translationKey("Some severities have no notification rule yet.")',
@@ -941,7 +948,7 @@ describe("the setup checklist", () => {
       "return reason === NotificationSetupReason.NoPhone ? PageMap.USER_SETTINGS_ON_CALL_RULES : PageMap.USER_SETTINGS_SETUP;",
     );
     expect(checklist).toContain(
-      "When you are on an on-call policy and your setup is not finished, the bell at the top of every page says **Finish setting up your notifications**, and why: nothing can reach you, a severity has no rule, or your project asks for a phone method you have not verified. It opens this checklist, or **How to Reach Me** for the phone. **Hide for a week** puts it away in this browser, and it goes by itself once your setup is finished.",
+      "When you are on an on-call policy and your setup is not finished, the bell at the top of every page says **Finish setting up your notifications**, and why: your last pages were not delivered, nothing can reach you, a severity has no rule, or your project asks for a phone method you have not verified. It opens this checklist, or **How to Reach Me** for the phone. **Hide for a week** puts it away in this browser, and it goes by itself once your setup is finished.",
     );
   });
 });

@@ -150,6 +150,8 @@ El registro de auditoría empieza desactivado y no registra nada de antes de act
 
 :::details Falta un cambio en el registro de auditoría
 Compruebe que el recurso está en [Qué se registra](#qué-se-registra), y que el cambio se hizo después de activar el registro de auditoría. Un cambio que OneUptime hizo por sí mismo solo se registra con **Almacenar eventos del sistema** activado.
+
+Si aloja OneUptime usted mismo, una entrada que ClickHouse no pudo guardar se conserva hasta que un administrador maestro la reintenta: la primera página de Estado de OneUptime, en el Admin Dashboard, indica cuántas hay y ofrece reintentarlas. Consulte [Cuando las entradas del registro de auditoría no se pudieron guardar](/docs/self-hosted/architecture#cuando-las-entradas-del-registro-de-auditoría-no-se-pudieron-guardar).
 :::
 
 ## Próximos pasos

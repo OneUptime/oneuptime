@@ -9,14 +9,14 @@
     name no other route has: status pages and dashboards on custom domains
     (gatewayApi.customDomains);
   - <release>-otlp-grpc, a GRPCRoute for OTLP over gRPC to the Service that
-    serves it, the ingest tier's or the app's (gatewayApi.grpcRoute). The
-    gateway takes gRPC only over its own TLS, which a Gateway that ends TLS
-    does not reach, so this route goes around it.
+    serves it, the ingest tier's or the app's (gatewayApi.grpcRoute), around
+    the gateway.
 
   As with an Ingress, a new install's gateway Service is then internal, and
   trustedProxyHops is set for a Gateway (_edge.tpl). They render whenever
-  gatewayApi.enabled is on: a cluster without Gateway API's CRDs refuses
-  them, which says more than routes left out without a word would.
+  gatewayApi.enabled is on, or exposure is gateway: a cluster without Gateway
+  API's CRDs refuses them, which says more than routes left out without a
+  word would.
 
   A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name
   on a listener, keeping the older, and Helm creates the GRPCRoute first; so
@@ -29,7 +29,8 @@
 {{- $guide := `See "Use Gateway API" in the chart's docs/configuration.md.` }}
 {{- $parentRefs := $gatewayApi.parentRefs | default list }}
 {{- if not $parentRefs }}
-{{- fail (printf "gatewayApi.enabled is true, and gatewayApi.parentRefs names no Gateway for OneUptime's routes to attach to. Set it to your Gateway: its name, and its namespace when that is not %s (kubectl get gateways --all-namespaces lists them). %s" $.Release.Namespace $guide) }}
+{{- $turnedOn := ternary "gatewayApi.enabled is true" "exposure is gateway" (eq (toString $gatewayApi.enabled) "true") }}
+{{- fail (printf "%s, and gatewayApi.parentRefs names no Gateway for OneUptime's routes to attach to. Set it to your Gateway: its name, and its namespace when that is not %s (kubectl get gateways --all-namespaces lists them). %s" $turnedOn $.Release.Namespace $guide) }}
 {{- end }}
 {{- $hostnames := include "oneuptime.gatewayApi.hostnames" $ | fromYamlArray }}
 {{- $backend := include "oneuptime.gatewayApi.backend" $ | fromYaml }}

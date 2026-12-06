@@ -222,6 +222,11 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
     "Overview",
     "Enabled for users to sign-in?",
   ],
+  /*
+   * The switch that sends the PROXY protocol (#12980): DigitalOcean's and
+   * Hetzner's load balancer settings, and a Linode NodeBalancer's port.
+   */
+  [COMPOSE]: ["Proxy Protocol"],
   [TWILIO]: ["Account SID", "Auth Token"],
   [GITHUB]: [
     "New GitHub App",
@@ -326,6 +331,8 @@ const ADMIN_KEYS: Record<string, string> = {
   "Choose products one by one": "Choose products one by one",
   // Server Setup's answer for backups, which a quickstart's admin gives once theirs run (#12839).
   "This server is backed up": "This server is backed up",
+  // Capacity's finding for PostgreSQL's connections, read from PgBouncer's pool behind it (#12913).
+  "PostgreSQL connections": "PostgreSQL connections",
   // Settings > Data Retention: the limit on resolved incidents and alerts (#6941).
   "Data Retention": "sideMenu.settingsDataRetention",
   "Keep for at most": "Keep for at most",
@@ -359,6 +366,7 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Incident response",
     "Choose products one by one",
     "This server is backed up",
+    "PostgreSQL connections",
   ],
   [TWILIO]: [
     "Admin Dashboard > Settings > Call and SMS",
@@ -498,7 +506,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Docker Compose v2",
     "Git",
     "Node.js and npm",
-    "Ports 80 and 443",
+    // OTLP over gRPC without TLS has a port of its own (#12977).
+    "Ports 80, 443 and 4317",
     "TLS ends at",
     "You need",
     "Status pages on custom domains",

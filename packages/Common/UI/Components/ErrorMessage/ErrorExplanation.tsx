@@ -1,3 +1,4 @@
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 import IsolatedText from "../IsolatedText/IsolatedText";
 import Link from "../Link/Link";
 import ErrorReference from "./ErrorReference";
@@ -7,6 +8,7 @@ import NewVersion, {
   NewVersionAudience,
 } from "../../Utils/NewVersion/NewVersion";
 import {
+  getDiagnosticLogsUrlForReference,
   getOneUptimeHealthUrl,
   isOnOneUptimeHealth,
 } from "../../Utils/OneUptimeHealthLink";
@@ -118,6 +120,21 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
       error.kind === UnexplainedErrorKind.Server) &&
     !isOnOneUptimeHealth();
 
+  /*
+   * The lines every OneUptime process logged for this request, in
+   * OneUptime Health > Diagnostic Logs (#12827), which every edition has
+   * (#12830). On OneUptime Health too, whose own requests fail with a
+   * reference.
+   */
+  const logLinesReference: string | null =
+    !BILLING_ENABLED &&
+    !isVisitor &&
+    isMasterAdmin &&
+    error.kind === UnexplainedErrorKind.ServerWithReference &&
+    error.reference
+      ? error.reference
+      : null;
+
   return (
     <span className="block" data-testid="error-explanation">
       {!props.hideWhatFailed && (
@@ -160,6 +177,23 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
             text={say(words.whereToLook)}
             reference={error.reference}
           />
+          {logLinesReference && (
+            <>
+              {" "}
+              <Link
+                className="underline"
+                to={getDiagnosticLogsUrlForReference(logLinesReference)}
+                dataTestId="error-open-log-lines"
+              >
+                {say(UnexplainedErrorWords.openMatchingLogLines)}
+              </Link>
+            </>
+          )}
+          {/*
+           * Two links, two actions: set apart, so they never read as one
+           * sentence.
+           */}
+          {logLinesReference && showHealthLink && <InlineSeparator />}
           {showHealthLink && (
             <>
               {" "}

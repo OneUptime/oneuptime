@@ -29,6 +29,10 @@ import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnerHeartbeat,
   GlobalRunnerHeartbeats,
 } from "../Runner/GlobalRunnerHeartbeats";
+import GlobalProbesDisconnectedUtil, {
+  DisconnectedGlobalProbe,
+  GlobalProbesDisconnected,
+} from "../Probe/GlobalProbesDisconnected";
 import {
   ProbeFleetDiagnosticsSummary,
   ProbeFleetProbeDiagnostics,
@@ -89,6 +93,12 @@ import TwilioCallbacksUtil, {
 import CustomChannelHealthUtil, {
   CustomChannelHealthFact,
 } from "../CustomNotificationChannel/CustomChannelHealth";
+import NotificationDeliveryLedgerUtil, {
+  NotificationDeliveryFacts,
+} from "../NotificationDelivery/NotificationDeliveryLedger";
+import EmailReputation, {
+  EmailReputationCounts,
+} from "../Email/EmailReputation";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
@@ -183,6 +193,13 @@ import {
   ServedCertificateFact,
   ServedCertificateState,
 } from "./ServedCertificate";
+import TrustedCaCertificatesHealthUtil, {
+  INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
+  InstallationHealthTrustedCaCertificates,
+  TrustedCaCertificateNotice,
+  TrustedCaCertificateNoticeKind,
+} from "./TrustedCaCertificatesHealth";
 import WorkspaceAppHealthUtil, {
   WORKSPACE_APP_PROBLEM_WORDS,
   WORKSPACE_APPS_TITLE,
@@ -245,6 +262,35 @@ import {
 } from "./QueueBacklog";
 import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
+import DatastoreErrorsUtil, {
+  INSTALLATION_HEALTH_POSTGRES_POOL_FIX,
+  InstallationHealthDatastoreErrorKind,
+  InstallationHealthDatastoreErrorVerdict,
+  InstallationHealthPingedDatastore,
+  InstallationHealthPostgresPool,
+  isPostgresPoolExhausted,
+} from "./DatastoreErrors";
+import PostgresFindingsUtil, {
+  INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_QUERIES,
+  InstallationHealthPostgresBloatedTable,
+  InstallationHealthPostgresLockWaits,
+  InstallationHealthPostgresVacuumHolders,
+  POSTGRES_LOCK_WAITS_FIX_COUNT,
+  PostgresFindingVerdict,
+  PostgresWraparoundVerdict,
+} from "./PostgresFindings";
+import PostgresDiskUtil, {
+  INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX,
+  INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
+  INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_WORDS,
+  InstallationHealthPostgresDisk,
+  InstallationHealthPostgresDiskFullWrite,
+  InstallationHealthPostgresIdleSlot,
+  PostgresDiskVerdict,
+} from "./PostgresDisk";
+import { INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX } from "../InstanceCapacity/PgBouncerPools";
 import RealtimeConnectionErrorsUtil, {
   REALTIME_PATH,
   RealtimeConnectionErrorCounts,
@@ -261,6 +307,21 @@ import {
   InstallationHealthAction,
   parseInstallationHealthAction,
 } from "./InstallationHealthActions";
+import UpdateAvailableHealthUtil, {
+  INSTALLATION_HEALTH_BREAKING_CHANGES,
+  INSTALLATION_HEALTH_UPDATE_WORDS,
+  InstallationHealthUpdate,
+  UpdateAvailableReason,
+} from "./UpdateAvailableHealth";
+import DatastoreVersionHealthUtil, {
+  DATASTORE_VERSIONS_GUIDE,
+  DATASTORE_VERSION_TITLE,
+  DATASTORE_VERSION_WORDS,
+  DatastoreVersionReading,
+  DatastoreVersionVerdict,
+  InstallationHealthDatastoreVersions,
+} from "./DatastoreVersionHealth";
+import { Datastore } from "../Datastore/SupportedVersions";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -270,6 +331,8 @@ import {
  * (/api/admin/health/doctor, App/API/AdminHealth.ts):
  *
  *   - PostgreSQL, ClickHouse and Valkey answer;
+ *   - each runs a version OneUptime runs on, short of its end of life
+ *     (#12893, DatastoreVersionHealth);
  *   - the database migrations have all run, and none failed;
  *   - ClickHouse's disks have room;
  *   - the background queues are moving: a server takes jobs from each, its
@@ -298,6 +361,9 @@ import {
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
  *     behind on its devices, what to set to keep up (#11880);
+ *   - the global probes report: none stopped while another still reports,
+ *     leaving monitors checked by no other probe, or from fewer probes
+ *     than set (#12953, Types/Probe/GlobalProbesDisconnected);
  *   - the App replicas hand the probes their work: none answers most probe
  *     requests for it busy (#11323, Types/Probe/ProbeWorkRefusals). While
  *     one does, a probe that is behind is not told to be resized;
@@ -336,6 +402,9 @@ import {
  *
  *   - fix:  something required fails. `npm run doctor` exits 1.
  *   - warn: worth a look; OneUptime works without it.
+ *   - info: worth knowing, nothing to do yet: a newer release with nothing
+ *     to read before taking it (#12885, UpdateAvailableHealth). Listed
+ *     last, never counted, and the overall status stays all right.
  *
  * Pure, with no Node or browser APIs.
  */
@@ -343,6 +412,8 @@ import {
 export enum InstallationHealthLevel {
   Fix = "fix",
   Warn = "warn",
+  // Worth knowing, nothing to fix (#12885): a reader from before it skips it.
+  Info = "info",
 }
 
 export enum InstallationHealthFindingId {
@@ -350,6 +421,14 @@ export enum InstallationHealthFindingId {
   Clickhouse = "clickhouse",
   Valkey = "valkey",
   QueueValkey = "queue-valkey",
+  /*
+   * A datastore's version against those OneUptime runs on (#12893,
+   * DatastoreVersionHealth): its finding's id is this and the datastore's
+   * ("datastore-version-end-of-life-postgresql"), one finding a datastore.
+   */
+  DatastoreVersionUnsupported = "datastore-version-unsupported",
+  DatastoreVersionEndOfLife = "datastore-version-end-of-life",
+  DatastoreVersionUntested = "datastore-version-untested",
   ValkeyEvictionPolicy = "valkey-eviction-policy",
   ValkeyMemory = "valkey-memory",
   ValkeyEvictions = "valkey-evictions",
@@ -357,7 +436,15 @@ export enum InstallationHealthFindingId {
   ValkeyPersistenceFailed = "valkey-persistence-failed",
   PostgresConnections = "postgres-connections",
   PostgresBlockedQueries = "postgres-blocked-queries",
+  // A transaction held open, and a table vacuum has not cleaned (#12771).
+  PostgresLongTransaction = "postgres-long-transaction",
+  PostgresTableBloat = "postgres-table-bloat",
+  // OneUptime's pool full as the check began and as it ended (#12767).
+  PostgresPoolExhausted = "postgres-pool-exhausted",
   PostgresWraparound = "postgres-wraparound",
+  // PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766).
+  PostgresDisk = "postgres-disk",
+  PostgresSlotRetainingWal = "postgres-slot-retaining-wal",
   PostgresReadReplica = "postgres-read-replica",
   PostgresStartupParamsStripped = "postgres-startup-params-stripped",
   ClickhouseInsertBackpressure = "clickhouse-insert-backpressure",
@@ -485,6 +572,12 @@ export enum InstallationHealthFindingId {
    */
   GlobalProbeDevicesBehind = "global-probe-devices-behind",
   /*
+   * A global probe that stopped reporting while another still reports
+   * (#12953, GlobalProbesDisconnected): "global-probe-disconnected-<id>",
+   * one finding a probe.
+   */
+  GlobalProbeDisconnected = "global-probe-disconnected",
+  /*
    * A global Runner that has not heartbeated for the alive window (#12963):
    * "global-runner-silent-<id>", one finding a Runner.
    */
@@ -549,6 +642,14 @@ export enum InstallationHealthFindingId {
   NetworkTlsFailed = "network-tls-failed",
   NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
+  /*
+   * The certificate authorities of your own OneUptime trusts (#12974,
+   * TrustedCaCertificatesHealth): the file NODE_EXTRA_CA_CERTS names cannot
+   * be read or holds no certificate, or one of them expires soon or has. A
+   * certificate's own carries `-<its fingerprint>`.
+   */
+  TrustedCaCertificatesUnreadable = "trusted-ca-certificates-unreadable",
+  TrustedCaCertificateExpiry = "trusted-ca-certificate-expiry",
   // PostgreSQL reached over TLS without checking its certificate (#12856).
   DatabaseTlsUnverified = "database-tls-unverified",
   ShippedEncryptionSecret = "shipped-encryption-secret",
@@ -623,6 +724,21 @@ export enum InstallationHealthFindingId {
    */
   CustomChannelFailing = "custom-channel-failing",
   /*
+   * On-call pages failing across every project in the last hour (#12948):
+   * at least ON_CALL_PAGES_FAILING_MIN_COUNT, and at least
+   * ON_CALL_PAGES_FAILING_MIN_SHARE of those sent, with their top reasons.
+   */
+  OnCallPagesFailing = "on-call-pages-failing",
+  // On-call policy runs that never started in the last hour, so they paged nobody (#12948).
+  OnCallPolicyRunsNotStarted = "on-call-policy-runs-not-started",
+  /*
+   * The server's own emails of the last 24 hours that recipients marked as
+   * spam, past the rate mail services review an account at (#12950), and
+   * those that bounced for good, past theirs.
+   */
+  EmailComplaintRateHigh = "email-complaint-rate-high",
+  EmailBounceRateHigh = "email-bounce-rate-high",
+  /*
    * The Slack or Microsoft Teams app the server runs with, refused or set
    * up in part (#12944): "workspace-app-failing-<app>-<problem>", one
    * finding a problem.
@@ -695,6 +811,8 @@ export enum InstallationHealthCheck {
   // Twilio's callbacks, refused or not arriving (#12940): listed only when both were read.
   TwilioCallbacks = "twilio-callbacks",
   CustomChannels = "custom-channels",
+  // How every project's on-call pages went in the last hour (#12948): listed only when read.
+  NotificationDelivery = "notification-delivery",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -754,6 +872,9 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   // Twilio's callbacks, refused or not arriving (#12940).
   [InstallationHealthCheck.TwilioCallbacks]: translationKey("Twilio callbacks"),
   [InstallationHealthCheck.CustomChannels]: translationKey("Custom channel"),
+  [InstallationHealthCheck.NotificationDelivery]: translationKey(
+    "Notification delivery",
+  ),
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
 };
@@ -847,6 +968,18 @@ export interface InstallationHealthSlowPing {
 }
 
 /*
+ * Why a datastore's ping failed (#12767): the kind of error, its code, and
+ * its first line without a connection string or a secret. Its finding says
+ * what happened, and the fix for that reason.
+ */
+export interface InstallationHealthDatastoreError {
+  check: InstallationHealthCheck;
+  kind: InstallationHealthDatastoreErrorKind;
+  code?: string | null | undefined;
+  error: string;
+}
+
+/*
  * A check that could not run, in the answer: its name and why, in English
  * with {{placeholders}} for the Admin Dashboard to translate, and filled
  * for a terminal.
@@ -881,9 +1014,12 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   overview: string;
   capacity: string;
   scheduledJobs: string;
+  delivery: string;
   migrations: string;
   probes: string;
+  globalProbes: string;
   globalRunners: string;
+  configuration: string;
   projects: string;
   license: string;
   whatsapp: string;
@@ -908,9 +1044,18 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   capacity: "/admin/health/capacity",
   // Every scheduled job and how its runs went, on every edition (#12929).
   scheduledJobs: "/admin/health/scheduled-jobs",
+  // How every project's notifications went, and why they failed (#12948).
+  delivery: "/admin/health/delivery",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
+  // Where a global probe is moved off of, or deleted (#12953).
+  globalProbes: "/admin/settings/probes",
   globalRunners: "/admin/settings/global-runners",
+  /*
+   * Every setting and the value it runs with (#12880); a setting's own row
+   * is "/admin/settings/configuration#<NAME>".
+   */
+  configuration: "/admin/settings/configuration",
   // A project's page is "/admin/projects/<id>".
   projects: "/admin/projects",
   license: "/admin/settings/license",
@@ -942,12 +1087,16 @@ const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
   [InstallationHealthCheck.GlobalProbes]:
     INSTALLATION_HEALTH_ADMIN_PATHS.probes,
   [InstallationHealthCheck.ProbeFleet]: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+  // The Delivery page says the same when the counts could not be read (#12948).
+  [InstallationHealthCheck.NotificationDelivery]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
 };
 
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   globalRunners: string;
   upgrading: string;
+  datastoreVersions: string;
   tlsCertificates: string;
   clickhouseRetention: string;
   clickhouseRefusesTelemetry: string;
@@ -978,6 +1127,8 @@ export const INSTALLATION_HEALTH_GUIDES: {
   globalRunners:
     "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
   upgrading: "/docs/installation/upgrading",
+  // The versions OneUptime runs its datastores on, and moving them (#12893).
+  datastoreVersions: "/docs/installation/upgrading#datastore-versions",
   // HTTPS, by Let's Encrypt or at a proxy of one's own (#12970).
   tlsCertificates: "/docs/installation/self-hosting-guide#turn-on-https",
   // Telemetry ClickHouse keeps past its retention (#12779).
@@ -1048,6 +1199,9 @@ export const CLICKHOUSE_DISK_WARN_FREE_PERCENT: number = 20;
  * ClickHouse's disk's fix on a server that says how it was installed
  * (#12783): the Helm value that sizes its volume, or the Docker Compose
  * server's own disk. A server that cannot tell keeps the catalogue's fix.
+ * On Docker Compose the images of earlier releases, which each update used
+ * to leave behind, usually fill the same disk: removing them comes first
+ * (#12845).
  */
 export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
   kubernetes: string;
@@ -1057,7 +1211,7 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
     "Raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
   ),
   dockerCompose: translationKey(
-    "Grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+    "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
   ),
 };
 
@@ -1121,7 +1275,9 @@ export const VALKEY_REJECTED_CONNECTIONS_FIX_COUNT: number = 100;
 
 export const POSTGRES_CONNECTIONS_WARN_PERCENT: number = 75;
 export const POSTGRES_CONNECTIONS_FIX_PERCENT: number = 90;
-export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number = 5;
+// Of waits longer than 30 seconds, for a lock that is not advisory (#12780).
+export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number =
+  POSTGRES_LOCK_WAITS_FIX_COUNT;
 export const POSTGRES_XID_WRAPAROUND_LIMIT: number = 2_000_000_000;
 export const POSTGRES_WRAPAROUND_WARN_PERCENT: number = 50;
 export const POSTGRES_WRAPAROUND_FIX_PERCENT: number = 75;
@@ -1203,6 +1359,31 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Check that the Valkey configured by VALKEY_QUEUE_HOST is running and reachable, and read its log for the reason.",
     ),
   },
+  // A datastore's version (#12893): DatastoreVersionHealth has the words.
+  [InstallationHealthFindingId.DatastoreVersionUnsupported]: {
+    title: DATASTORE_VERSION_TITLE,
+    guide: INSTALLATION_HEALTH_GUIDES.datastoreVersions,
+    words: DATASTORE_VERSION_WORDS.unsupported.words,
+    fix: DATASTORE_VERSION_WORDS.unsupported.fix,
+  },
+  [InstallationHealthFindingId.DatastoreVersionEndOfLife]: {
+    title: DATASTORE_VERSION_TITLE,
+    guide: INSTALLATION_HEALTH_GUIDES.datastoreVersions,
+    words: DATASTORE_VERSION_WORDS.endOfLife.words,
+    fix: DATASTORE_VERSION_WORDS.endOfLife.fix,
+    fixOn: {
+      [ServerInstallKind.DockerCompose]:
+        DATASTORE_VERSION_WORDS.endOfLife.fixOnDockerCompose,
+      [ServerInstallKind.Kubernetes]:
+        DATASTORE_VERSION_WORDS.endOfLife.fixOnKubernetes,
+    },
+  },
+  [InstallationHealthFindingId.DatastoreVersionUntested]: {
+    title: DATASTORE_VERSION_TITLE,
+    guide: INSTALLATION_HEALTH_GUIDES.datastoreVersions,
+    words: DATASTORE_VERSION_WORDS.untested.words,
+    fix: DATASTORE_VERSION_WORDS.untested.fix,
+  },
   [InstallationHealthFindingId.ValkeyEvictionPolicy]: {
     title: translationKey("Valkey eviction policy"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyEvictionPolicy,
@@ -1271,15 +1452,53 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  // Waits that last, for a lock that is not advisory (#12780): PostgresFindings.
   [InstallationHealthFindingId.PostgresBlockedQueries]: {
     title: translationKey("PostgreSQL lock waits"),
     guide: ONEUPTIME_HEALTH_GUIDES.postgresLockWaits,
     words: translationKey(
-      "PostgreSQL queries blocked waiting on locks: {{count}}. Lock waits can stall requests and background jobs.",
+      "PostgreSQL queries have waited more than 30 seconds for a lock: {{queries}}, the longest for {{waited}}.",
     ),
     fix: translationKey(
-      "Under Lock waits on the PostgreSQL page of OneUptime Health, find the query that holds the lock, and end it with the statement shown there.",
+      "Under Lock waits on the PostgreSQL page of OneUptime Health, find the query that holds the lock, and end it with the statement shown there, unless it is running a migration: never end a session that runs a migration, let it finish.",
     ),
+  },
+  /*
+   * A transaction held open, and a table vacuum has not cleaned (#12771):
+   * PostgresFindings, which names what holds vacuum back.
+   */
+  [InstallationHealthFindingId.PostgresLongTransaction]: {
+    title: translationKey("PostgreSQL long transactions"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresLongTransactions,
+    words: translationKey(
+      "A PostgreSQL transaction has been open for {{open}}, so vacuum cannot remove the rows it may still see.",
+    ),
+    fix: translationKey(
+      "Find it in pg_stat_activity by its xact_start, and end it with pg_terminate_backend() unless it is a backup or a OneUptime migration: let those finish.",
+    ),
+  },
+  [InstallationHealthFindingId.PostgresTableBloat]: {
+    title: translationKey("PostgreSQL table bloat"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresTableBloat,
+    words: translationKey(
+      "PostgreSQL table {{table}} holds {{rows}}, more than a fifth of its live rows, and has not been vacuumed for {{since}}.",
+    ),
+    fix: translationKey(
+      "Run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them, and check that autovacuum is on and keeping up.",
+    ),
+  },
+  /*
+   * Queries waited for a connection of OneUptime's pool as the check began
+   * and as it ended, while PostgreSQL answers (#12767): DatastoreErrors.
+   */
+  [InstallationHealthFindingId.PostgresPoolExhausted]: {
+    title: translationKey("PostgreSQL connection pool"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresConnectionPool,
+    words: translationKey(
+      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+    ),
+    fix: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.both,
+    fixOn: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.byInstallKind,
   },
   [InstallationHealthFindingId.PostgresWraparound]: {
     title: translationKey("PostgreSQL transaction ID age"),
@@ -1290,6 +1509,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.",
     ),
+  },
+  /*
+   * PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766):
+   * PostgresDisk, which words each by what was found.
+   */
+  [InstallationHealthFindingId.PostgresDisk]: {
+    title: translationKey("PostgreSQL disk"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresDisk,
+    words: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usage,
+    fix: INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.both,
+    fixOn: INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.byInstallKind,
+  },
+  [InstallationHealthFindingId.PostgresSlotRetainingWal]: {
+    title: translationKey("PostgreSQL replication slot"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresReplicationSlot,
+    words: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_WORDS,
+    fix: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
   },
   [InstallationHealthFindingId.PostgresReadReplica]: {
     title: translationKey("PostgreSQL read replica"),
@@ -1485,7 +1721,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ClickHouse's disk {{disk}} has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
     ),
     fix: translationKey(
-      "Give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+      "On Docker Compose, run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, or on Kubernetes, give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseDiskForecast]: {
@@ -1816,6 +2052,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  /*
+   * A global probe that stopped reporting while another still reports
+   * (#12953): these words while it leaves monitors that no other probe
+   * checks and monitors checked from fewer probes than set; the others in
+   * INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS. One that no
+   * monitor uses has INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX.
+   */
+  [InstallationHealthFindingId.GlobalProbeDisconnected]: {
+    title: translationKey("Global probes"),
+    guide: ONEUPTIME_HEALTH_GUIDES.globalProbeDisconnected,
+    words: translationKey(
+      "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}.",
+    ),
+    fix: translationKey(
+      "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors under Settings > Global Probes, and delete it.",
+    ),
+  },
   [InstallationHealthFindingId.ProbeWorkRefused]: {
     title: translationKey("Probe scheduling"),
     guide: INSTALLATION_HEALTH_GUIDES.probeBehind,
@@ -1943,11 +2196,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Docker Compose behind a proxy of your own: make the proxy the only way in to OneUptime first (with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only), then set TRUSTED_PROXY_HOPS=2 in config.env. Docker Compose without one: turn IPv6 on for OneUptime's network. Kubernetes: set nginx.service.externalTrafficPolicy: Local in your Helm values, or, behind your own ingress controller, externalTrafficPolicy: Local on the controller's own Service.",
     ),
     fixOn: {
+      /*
+       * A load balancer that ends the connection itself (DigitalOcean's,
+       * Hetzner's, an AWS Classic Load Balancer) is every visitor whatever
+       * the hops say; the PROXY protocol hands the ingress each one (#12980).
+       */
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in config.env, one more for each further proxy such as a CDN, and run npm start. Without a proxy of your own, turn IPv6 on for OneUptime's network instead.",
+        "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in config.env, one more for each further proxy such as a CDN, and run npm start. Without a proxy of your own, turn IPv6 on for OneUptime's network instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set INGRESS_PROXY_PROTOCOL=true and INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in config.env and run npm start.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
-        "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead.",
+        "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set nginx.proxyProtocol.enabled and nginx.proxyProtocol.trustedAddresses and run helm upgrade.",
       ),
     },
   },
@@ -2057,8 +2315,17 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "OneUptime reached {{host}}, but does not trust the certificate it was shown, issued by {{issuer}}: something on this network, such as a proxy, may be intercepting TLS.",
     ),
     fix: translationKey(
-      "If this network inspects TLS, have OneUptime trust its certificate authority with NODE_EXTRA_CA_CERTS; otherwise check that {{host}} is the right address.",
+      "If this network inspects TLS, have OneUptime trust its certificate authority: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes. Otherwise check that {{host}} is the right address.",
     ),
+    // The one setting each install trusts a certificate authority with (#12974).
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "If this network inspects TLS, name its certificate authority's PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env and run npm start. Otherwise check that {{host}} is the right address.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "If this network inspects TLS, give its certificate authority in ssl.trustedCaBundle and run helm upgrade. Otherwise check that {{host}} is the right address.",
+      ),
+    },
   },
   [InstallationHealthFindingId.NetworkProxyFailed]: {
     title: translationKey("Network"),
@@ -2077,8 +2344,57 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections.",
     ),
     fix: translationKey(
-      "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 and configure your custom CA certificate via NODE_EXTRA_CA_CERTS instead.",
+      "Remove NODE_TLS_REJECT_UNAUTHORIZED=0, and have OneUptime trust your own certificate authority instead: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
     ),
+    /*
+     * The setting that works on each install (#12974): on Docker Compose,
+     * config.env passes neither NODE_TLS_REJECT_UNAUTHORIZED nor
+     * NODE_EXTRA_CA_CERTS to a container.
+     */
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from the Docker Compose override file that sets it: config.env passes it to no container. To trust your own certificate authority, name its PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env, then run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set ssl.skipVerification to false and remove any NODE_TLS_REJECT_UNAUTHORIZED from extraEnv. To trust your own certificate authority, give it in ssl.trustedCaBundle, then run helm upgrade.",
+      ),
+    },
+  },
+  [InstallationHealthFindingId.TrustedCaCertificatesUnreadable]: {
+    title: translationKey("Your own certificate authority"),
+    guide: ONEUPTIME_HEALTH_GUIDES.ownCertificateAuthority,
+    words: translationKey(
+      "OneUptime could not read the file of certificate authorities it was given to trust ({{reason}}), so it refuses the servers your own certificate authority signed.",
+    ),
+    fix: translationKey(
+      "Point the setting at a readable PEM file of your certificate authorities, then restart OneUptime: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Put your certificate authorities' certificates, as PEM, in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, and let everyone read it (chmod 644). Then restart OneUptime: npm stop, then npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Check that ssl.trustedCaBundle names a ConfigMap or Secret that holds your certificate authorities under its key, then run helm upgrade and restart OneUptime's pods.",
+      ),
+    },
+  },
+  [InstallationHealthFindingId.TrustedCaCertificateExpiry]: {
+    title: translationKey("Your own certificate authority"),
+    guide: ONEUPTIME_HEALTH_GUIDES.ownCertificateAuthority,
+    words: translationKey(
+      "{{subject}}, a certificate authority OneUptime trusts as your own, expired on {{expiresAt}}, so OneUptime refuses the servers it signed.",
+    ),
+    fix: translationKey(
+      "Put its renewed certificate in the bundle OneUptime trusts, then restart OneUptime: the file TRUSTED_CA_CERTIFICATES_FILE names in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Put its renewed certificate in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, then restart OneUptime: npm stop, then npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Put its renewed certificate in ssl.trustedCaBundle and run helm upgrade. With an existing ConfigMap or Secret, restart OneUptime's pods afterwards: they read it when they start.",
+      ),
+    },
   },
   [InstallationHealthFindingId.DatabaseTlsUnverified]: {
     title: translationKey("PostgreSQL TLS certificate"),
@@ -2356,6 +2672,46 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Check the service at the channel's URL, then select Send test on the Custom Channels page in the Admin Dashboard, under Settings.",
     ),
   },
+  [InstallationHealthFindingId.OnCallPagesFailing]: {
+    title: translationKey("On-call pages"),
+    guide: ONEUPTIME_HEALTH_GUIDES.onCallPagesFailing,
+    words: translationKey(
+      "{{pages}} failed to deliver in the last hour: {{reasons}}.",
+    ),
+    fix: translationKey(
+      "Open Delivery under OneUptime Health to see what each code means and how many projects it affects, then fix the settings or the provider account it names: the server's under Settings, a project's own in that project.",
+    ),
+  },
+  [InstallationHealthFindingId.OnCallPolicyRunsNotStarted]: {
+    title: translationKey("On-call policies"),
+    guide: ONEUPTIME_HEALTH_GUIDES.onCallPolicyRunsNotStarted,
+    words: translationKey(
+      "{{runs}} did not start in the last hour, and paged nobody.",
+    ),
+    fix: translationKey(
+      'The app and worker logs name each policy, the incident, alert or episode it was for, and why: look for "could not be started". That record\'s on-call tab shows the runs that did start.',
+    ),
+  },
+  [InstallationHealthFindingId.EmailComplaintRateHigh]: {
+    title: translationKey("Email spam complaints"),
+    guide: ONEUPTIME_HEALTH_GUIDES.emailBouncesAndSpamComplaints,
+    words: translationKey(
+      "Recipients marked {{complaints}} as spam in the last 24 hours, {{rate}}% of the {{sent}} the server sent. Mail services review an account whose complaint rate passes 0.1%.",
+    ),
+    fix: translationKey(
+      "Send status page emails only to subscribers who asked for them, and keep unsubscribing one click away. At 0.5%, Amazon SES may pause the account, and then every email fails.",
+    ),
+  },
+  [InstallationHealthFindingId.EmailBounceRateHigh]: {
+    title: translationKey("Email bounces"),
+    guide: ONEUPTIME_HEALTH_GUIDES.emailBouncesAndSpamComplaints,
+    words: translationKey(
+      "{{bounces}} bounced for good in the last 24 hours, {{rate}}% of the {{sent}} the server sent. Mail services review an account whose bounce rate reaches 5%.",
+    ),
+    fix: translationKey(
+      "Settings > Emails lists the addresses the mail service refused, and a project's Email Log marks each email that bounced: take those addresses off status page subscribers and notification methods. At 10%, Amazon SES may pause the account, and then every email fails.",
+    ),
+  },
   /*
    * Each problem has words and a fix of its own (WORKSPACE_APP_PROBLEM_WORDS),
    * which its finding says: these are the words of one set up in part.
@@ -2495,6 +2851,26 @@ export const INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS: InstallationHealthPlu
     other: translationKey("{{count}} live updates connections"),
   };
 
+// How many on-call pages failed to deliver in the last hour (#12948).
+export const INSTALLATION_HEALTH_ON_CALL_PAGES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} on-call page"),
+    other: translationKey("{{count}} on-call pages"),
+  };
+
+// How many on-call policy runs never started in the last hour (#12948).
+export const INSTALLATION_HEALTH_ON_CALL_POLICY_RUNS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} on-call policy run"),
+    other: translationKey("{{count}} on-call policy runs"),
+  };
+
+// How many of the server's emails were sent, bounced or marked as spam (#12950).
+export const INSTALLATION_HEALTH_EMAILS: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} email"),
+  other: translationKey("{{count}} emails"),
+};
+
 /*
  * A behind global probe's fix while App replicas refuse the probes their
  * work: nothing on the probe would help (#11322).
@@ -2509,6 +2885,52 @@ export const INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS: string 
   translationKey(
     "{{runner}} has not heartbeated since {{time}}. Runbook steps that use global Runners run on the others until it is back.",
   );
+
+/*
+ * A global probe's words that stopped reporting while another still
+ * reports (#12953), by what it leaves: monitors that no other probe checks
+ * only, monitors checked from fewer probes than set only, or no monitor.
+ * While it leaves both, the catalogue's.
+ */
+export const INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS: {
+  unchecked: string;
+  fewer: string;
+  unused: string;
+} = {
+  unchecked: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.",
+  ),
+  fewer: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
+  ),
+  unused: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}, and no monitor uses it.",
+  ),
+};
+
+// The fix of a global probe that stopped while no monitor uses it (#12953).
+export const INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX: string =
+  translationKey(
+    "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it.",
+  );
+
+// The monitors a global probe that stopped leaves checked by no other probe (#12953).
+export const INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} monitor is checked by no other probe"),
+    other: translationKey("{{count}} monitors are checked by no other probe"),
+  };
+
+// And those another probe checks too (#12953).
+export const INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES: InstallationHealthPluralWords =
+  {
+    one: translationKey(
+      "{{count}} monitor is checked from fewer probes than set",
+    ),
+    other: translationKey(
+      "{{count}} monitors are checked from fewer probes than set",
+    ),
+  };
 
 /*
  * The fix of the global Runner the install runs itself (#12963,
@@ -2971,6 +3393,12 @@ export interface InstallationHealthFinding {
    */
   plurals?: Record<string, InstallationHealthPlural> | undefined;
   times?: Record<string, string> | undefined;
+  /*
+   * Lines under the words, as written elsewhere and never translated: the
+   * breaking changes of the releases in between (#12885). Left out when
+   * there are none, and by a server from before them.
+   */
+  details?: Array<string> | undefined;
   // Where it is fixed: an Admin Dashboard page, a guide in the docs.
   adminPath: string | null;
   guidePath: string | null;
@@ -3056,11 +3484,39 @@ export interface InstallationHealthValkeySnapshot {
 // PostgreSQL saturation, lock-wait, wraparound, replica and session-setting signals.
 export interface InstallationHealthPostgresSnapshot {
   activeConnections?: number | null | undefined;
+  // Every role's backends (pg_stat_database.numbackends, #12770).
   totalConnections?: number | null | undefined;
   maxConnections?: number | null | undefined;
-  blockedQueries?: number | null | undefined;
-  waitingOnLock?: number | null | undefined;
+  /*
+   * max_connections less the slots reserved for superusers (#12770): what
+   * the connections in use are a share of. Left out by an older reader:
+   * max_connections then.
+   */
+  usableConnections?: number | null | undefined;
+  /*
+   * The lock waits that last, and the session they wait for (#12780). Left
+   * out by an older reader, whose counts of the waits of a moment, advisory
+   * ones too, are no longer judged.
+   */
+  lockWaits?: InstallationHealthPostgresLockWaits | null | undefined;
+  /*
+   * What holds back vacuum - the oldest transaction, the oldest snapshot,
+   * the oldest prepared transaction and the slot holding it back most -
+   * and the table with the most dead rows vacuum has not cleaned (#12771).
+   * Left out by an older reader.
+   */
+  vacuumHolders?: InstallationHealthPostgresVacuumHolders | null | undefined;
+  bloatedTable?: InstallationHealthPostgresBloatedTable | null | undefined;
   maxXidAge?: number | null | undefined;
+  // The largest multixact ID age, judged as transaction ID age is (#12770).
+  maxMultiXactIdAge?: number | null | undefined;
+  /*
+   * PostgreSQL's volume and what fills it, where the install tells its
+   * size, and the replication slot nothing uses that keeps the most WAL
+   * (#12766). Left out by an older reader.
+   */
+  disk?: InstallationHealthPostgresDisk | null | undefined;
+  idleSlot?: InstallationHealthPostgresIdleSlot | null | undefined;
   readReplica?:
     | {
         configured: boolean;
@@ -3152,6 +3608,12 @@ export interface InstallationHealthSharedVisitorAddress {
 // Runtime security and environment variable traps.
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
+  /*
+   * The file of certificate authorities NODE_EXTRA_CA_CERTS names (#12974):
+   * each one's subject and expiry. Left out where none is named, and by a
+   * server from before it.
+   */
+  trustedCaCertificates?: InstallationHealthTrustedCaCertificates | undefined;
   /*
    * PostgreSQL reached over TLS without checking its certificate
    * (DATABASE_SSL_REJECT_UNAUTHORIZED not true, #12856). Left out by a
@@ -3263,6 +3725,11 @@ export interface InstallationHealthFacts {
   queueValkeyHealth?: InstallationHealthValkeySnapshot | null | undefined;
   postgresHealth?: InstallationHealthPostgresSnapshot | null | undefined;
   clickhouseHealth?: InstallationHealthClickhouseSnapshot | null | undefined;
+  /*
+   * The version each datastore that answers says it runs (#12893,
+   * DatastoreVersionHealth). Left out by a reader that does not ask.
+   */
+  datastoreVersions?: InstallationHealthDatastoreVersions | null | undefined;
   // Null when PostgreSQL does not answer: nothing can be said.
   migrations: {
     pending: number;
@@ -3381,6 +3848,13 @@ export interface InstallationHealthFacts {
    */
   globalProbesBehind?: Array<InstallationHealthProbeBehind> | null | undefined;
   /*
+   * The global probes that stopped reporting, with what each leaves of its
+   * monitors, and those that report (#12953, GlobalProbesDisconnected).
+   * Null when they could not be read; left out by a reader that does not
+   * ask.
+   */
+  globalProbesDisconnected?: GlobalProbesDisconnected | null | undefined;
+  /*
    * The App replicas in an episode of refusing the probes their work
    * (#11323, ProbeSchedulingFleetMetrics.readWorkRefusals). Null when they
    * could not be read; left out by a reader that does not ask.
@@ -3464,12 +3938,26 @@ export interface InstallationHealthFacts {
    * does not ask.
    */
   customChannels?: Array<CustomChannelHealthFact> | null | undefined;
+  /*
+   * How every project's on-call pages went in the last hour, as Valkey
+   * counted them (#12948, NotificationDeliveryLedger): null when they
+   * could not be read; left out by a reader that does not ask.
+   */
+  notificationDelivery?: NotificationDeliveryFacts | null | undefined;
   version: {
     current: string;
     latest: string | null;
     isUpdateAvailable: boolean;
     isUpdateCheckDisabled: boolean;
   };
+  /*
+   * What lies between this version and the latest (#12885), as the update
+   * status says it: the breaking changes, a security advisory, how long a
+   * newer release has been out. Null when there is nothing to say - the
+   * check is off, or it could not be read - and left out by a reader that
+   * does not ask: an update is then a warning, as before.
+   */
+  update?: InstallationHealthUpdate | null | undefined;
   // Null when it could not be read (PostgreSQL does not answer).
   serverSetup: ServerSetupChecklistAnswer | null;
   /*
@@ -3497,6 +3985,33 @@ export interface InstallationHealthFacts {
    * none was.
    */
   slowPings?: Array<InstallationHealthSlowPing> | undefined;
+  /*
+   * Why each datastore that did not answer did not, where the doctor knows
+   * (#12767). Left out while none failed so.
+   */
+  datastoreErrors?: Array<InstallationHealthDatastoreError> | undefined;
+  /*
+   * OneUptime's pool of PostgreSQL connections in the process that
+   * answered, as the check began and as it ended (#12767). Left out by a
+   * reader that does not read it.
+   */
+  postgresPool?: InstallationHealthPostgresPool | null | undefined;
+  /*
+   * Whether OneUptime reaches PostgreSQL through PgBouncer
+   * (isPostgresBehindPgBouncer, #12913): its pools then hold PostgreSQL's
+   * connections, and the PostgreSQL connections finding is theirs. Left
+   * out: directly.
+   */
+  isBehindPgBouncer?: boolean | undefined;
+  /*
+   * The last write PostgreSQL refused for its full disk, while it is
+   * remembered (PostgresDiskFullWrites, #12766). Left out by a reader that
+   * does not read it, or while Valkey does not answer.
+   */
+  postgresDiskFullWrite?:
+    | InstallationHealthPostgresDiskFullWrite
+    | null
+    | undefined;
   /*
    * How the server was installed (getServerInstallKind): a fix whose steps
    * differ by install names this one's only (InstallKindWords, #12793).
@@ -3600,6 +4115,10 @@ export interface InstallationHealthAnswer {
 
 const GIGABYTE: number = 1000 * 1000 * 1000;
 
+// A finding's lines under its words, read back at most, and each one's length.
+const MAX_FINDING_DETAILS: number = 50;
+const MAX_FINDING_DETAIL_LENGTH: number = 600;
+
 const COUNT_PLACEHOLDER: RegExp = /\{\{count\}\}/g;
 
 // A count's English words: "11 hours", "1 probe".
@@ -3680,6 +4199,7 @@ export default class InstallationHealthUtil {
     values?: Record<string, string> | undefined;
     plurals?: Record<string, InstallationHealthPlural> | undefined;
     times?: Record<string, string> | undefined;
+    details?: Array<string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
     links?: Array<InstallationHealthLink> | undefined;
@@ -3720,6 +4240,10 @@ export default class InstallationHealthUtil {
       finding.times = data.times;
     }
 
+    if (data.details && data.details.length > 0) {
+      finding.details = data.details;
+    }
+
     if (data.links && data.links.length > 0) {
       finding.links = data.links;
     }
@@ -3744,6 +4268,7 @@ export default class InstallationHealthUtil {
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
     installKind?: ServerInstallKind | undefined;
+    links?: Array<InstallationHealthLink> | undefined;
   }): InstallationHealthFinding {
     const words: { title: string; words: string; fix: string } =
       INSTALLATION_HEALTH_WORDS[data.id];
@@ -3762,6 +4287,7 @@ export default class InstallationHealthUtil {
         data.guidePath === undefined
           ? InstallationHealthUtil.getGuide(data.id, data.installKind)
           : data.guidePath,
+      links: data.links,
     });
   }
 
@@ -3869,6 +4395,26 @@ export default class InstallationHealthUtil {
 
     for (const datastore of datastores) {
       if (!datastore.isConnected) {
+        // PostgreSQL stopped by its full disk, as a refused write says (#12766).
+        const stoppedByDisk: InstallationHealthFinding | null =
+          datastore.id === InstallationHealthFindingId.Postgres
+            ? InstallationHealthUtil.postgresStoppedByDiskFinding(facts)
+            : null;
+
+        if (stoppedByDisk) {
+          findings.push(stoppedByDisk);
+          continue;
+        }
+
+        // Why it did not answer, where the doctor knows (#12767).
+        const errorFinding: InstallationHealthFinding | null =
+          InstallationHealthUtil.datastoreErrorFinding(facts, datastore);
+
+        if (errorFinding) {
+          findings.push(errorFinding);
+          continue;
+        }
+
         // One that took too long to answer its ping is said so (#12760).
         const slowPing: InstallationHealthSlowPing | undefined = (
           facts.slowPings || []
@@ -3904,7 +4450,113 @@ export default class InstallationHealthUtil {
       }
     }
 
+    // OneUptime's pool, full while PostgreSQL answers (#12767).
+    const poolFinding: InstallationHealthFinding | null =
+      InstallationHealthUtil.postgresPoolFinding(facts);
+
+    if (poolFinding) {
+      findings.push(poolFinding);
+    }
+
     return findings;
+  }
+
+  /*
+   * A datastore's finding when the doctor knows why its ping failed
+   * (#12767): what happened, with its error's first line, and the fix for
+   * that reason on this install. Still something to fix, whatever the
+   * reason. Null when the doctor does not know.
+   */
+  private static datastoreErrorFinding(
+    facts: InstallationHealthFacts,
+    datastore: {
+      id: InstallationHealthFindingId;
+      check: InstallationHealthCheck;
+      adminPath: string;
+    },
+  ): InstallationHealthFinding | null {
+    const pinged: Partial<
+      Record<InstallationHealthCheck, InstallationHealthPingedDatastore>
+    > = {
+      [InstallationHealthCheck.Postgres]:
+        InstallationHealthPingedDatastore.Postgres,
+      [InstallationHealthCheck.Clickhouse]:
+        InstallationHealthPingedDatastore.Clickhouse,
+      [InstallationHealthCheck.Valkey]:
+        InstallationHealthPingedDatastore.Valkey,
+      [InstallationHealthCheck.QueueValkey]:
+        InstallationHealthPingedDatastore.QueueValkey,
+    };
+    const error: InstallationHealthDatastoreError | undefined = (
+      facts.datastoreErrors || []
+    ).find((entry: InstallationHealthDatastoreError): boolean => {
+      return entry.check === datastore.check;
+    });
+    const name: string = INSTALLATION_HEALTH_WORDS[datastore.id].title;
+    const verdict: InstallationHealthDatastoreErrorVerdict | null =
+      error && pinged[datastore.check]
+        ? DatastoreErrorsUtil.getVerdict({
+            datastore: pinged[datastore.check]!,
+            name: name,
+            kind: DatastoreErrorsUtil.readKind(error.kind),
+            error: typeof error.error === "string" ? error.error : "",
+            installKind: facts.installKind,
+            unknownFix: InstallationHealthUtil.getFix(
+              datastore.id,
+              facts.installKind,
+            ),
+            pool: facts.postgresPool,
+          })
+        : null;
+
+    if (!verdict) {
+      return null;
+    }
+
+    return InstallationHealthUtil.finding({
+      id: datastore.id,
+      level: InstallationHealthLevel.Fix,
+      title: name,
+      words: verdict.words,
+      fix: verdict.fix,
+      values: verdict.values,
+      adminPath: datastore.adminPath,
+    });
+  }
+
+  /*
+   * Queries waited for a connection of OneUptime's pool as the check began
+   * and as it ended, while PostgreSQL answers (#12767): worth a look, at
+   * what holds them. A pool full while the ping waits is PostgreSQL's own
+   * finding (datastoreErrorFinding).
+   */
+  private static postgresPoolFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    const pool: InstallationHealthPostgresPool | null | undefined =
+      facts.postgresPool;
+
+    if (!facts.isPostgresConnected || !pool || !isPostgresPoolExhausted(pool)) {
+      return null;
+    }
+
+    return InstallationHealthUtil.ofCatalogue({
+      id: InstallationHealthFindingId.PostgresPoolExhausted,
+      level: InstallationHealthLevel.Warn,
+      values: {
+        max: String(
+          typeof pool.max === "number" && pool.max > 0 ? pool.max : pool.total,
+        ),
+      },
+      plurals: {
+        waiting: {
+          count: pool.waiting,
+          ...INSTALLATION_HEALTH_POSTGRES_QUERIES,
+        },
+      },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+      installKind: facts.installKind,
+    });
   }
 
   /*
@@ -4169,6 +4821,45 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * PostgreSQL's connections behind PgBouncer (#12913): its pools hold
+   * them where large installs' sit, up to 75% of max_connections, so only
+   * a share that leaves PostgreSQL no room is something to fix, and its
+   * fix is the pools' (PgBouncerPools), never to turn PgBouncer on.
+   */
+  private static postgresConnectionsBehindPgBouncer(data: {
+    connections: { inUse: number; limit: number; percent: number };
+    installKind: ServerInstallKind | undefined;
+  }): InstallationHealthFinding | null {
+    if (data.connections.percent < POSTGRES_CONNECTIONS_FIX_PERCENT) {
+      return null;
+    }
+
+    const words: { title: string; words: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.PostgresConnections
+      ];
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.PostgresConnections,
+      level: InstallationHealthLevel.Fix,
+      title: words.title,
+      words: words.words,
+      fix: getInstallKindWords({
+        installKind: data.installKind,
+        both: INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.both,
+        byInstallKind:
+          INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.byInstallKind,
+      }),
+      values: {
+        active: String(Math.floor(data.connections.inUse)),
+        max: String(Math.floor(data.connections.limit)),
+        percent: String(Math.round(data.connections.percent)),
+      },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
+  }
+
   public static postgresHealthFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -4190,14 +4881,30 @@ export default class InstallationHealthUtil {
           ? pg.activeConnections
           : null;
 
-    if (
-      usedConnections !== null &&
-      usedConnections >= 0 &&
-      typeof pg.maxConnections === "number" &&
-      Number.isFinite(pg.maxConnections) &&
-      pg.maxConnections > 0
-    ) {
-      const percent: number = (usedConnections / pg.maxConnections) * 100;
+    // Of what OneUptime's role can open, not of max_connections (#12770).
+    const connections: {
+      inUse: number;
+      limit: number;
+      percent: number;
+    } | null = PostgresFindingsUtil.getConnectionShare({
+      inUse: usedConnections,
+      usable: pg.usableConnections,
+      max: pg.maxConnections,
+    });
+
+    if (connections && facts.isBehindPgBouncer) {
+      // Behind PgBouncer, its pools hold the count where they are meant to (#12913).
+      const behindPgBouncer: InstallationHealthFinding | null =
+        InstallationHealthUtil.postgresConnectionsBehindPgBouncer({
+          connections: connections,
+          installKind: facts.installKind,
+        });
+
+      if (behindPgBouncer) {
+        findings.push(behindPgBouncer);
+      }
+    } else if (connections) {
+      const percent: number = connections.percent;
 
       if (percent >= POSTGRES_CONNECTIONS_WARN_PERCENT) {
         findings.push(
@@ -4208,8 +4915,8 @@ export default class InstallationHealthUtil {
                 ? InstallationHealthLevel.Fix
                 : InstallationHealthLevel.Warn,
             values: {
-              active: String(Math.floor(usedConnections)),
-              max: String(Math.floor(pg.maxConnections)),
+              active: String(Math.floor(connections.inUse)),
+              max: String(Math.floor(connections.limit)),
               percent: String(Math.round(percent)),
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
@@ -4219,51 +4926,74 @@ export default class InstallationHealthUtil {
       }
     }
 
-    const blockedCount: number = Math.max(
-      typeof pg.blockedQueries === "number" &&
-        Number.isFinite(pg.blockedQueries)
-        ? Math.floor(pg.blockedQueries)
-        : 0,
-      typeof pg.waitingOnLock === "number" && Number.isFinite(pg.waitingOnLock)
-        ? Math.floor(pg.waitingOnLock)
-        : 0,
-    );
+    // Waits that last, never OneUptime's own advisory ones (#12780).
+    const lockWaits: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getLockWaits(pg.lockWaits);
 
-    if (blockedCount > 0) {
+    if (lockWaits) {
       findings.push(
-        InstallationHealthUtil.ofCatalogue({
-          id: InstallationHealthFindingId.PostgresBlockedQueries,
-          level:
-            blockedCount >= POSTGRES_BLOCKED_QUERIES_FIX_COUNT
-              ? InstallationHealthLevel.Fix
-              : InstallationHealthLevel.Warn,
-          values: { count: String(blockedCount) },
-          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
-        }),
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresBlockedQueries,
+          lockWaits,
+        ),
       );
     }
 
-    if (
-      typeof pg.maxXidAge === "number" &&
-      Number.isFinite(pg.maxXidAge) &&
-      pg.maxXidAge > 0
-    ) {
-      const wraparoundPercent: number =
-        (pg.maxXidAge / POSTGRES_XID_WRAPAROUND_LIMIT) * 100;
+    // What holds vacuum back, and a table it has not cleaned (#12771).
+    const longTransaction: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getLongTransaction(pg.vacuumHolders);
 
-      if (wraparoundPercent >= POSTGRES_WRAPAROUND_WARN_PERCENT) {
-        findings.push(
-          InstallationHealthUtil.ofCatalogue({
-            id: InstallationHealthFindingId.PostgresWraparound,
-            level:
-              wraparoundPercent >= POSTGRES_WRAPAROUND_FIX_PERCENT
-                ? InstallationHealthLevel.Fix
-                : InstallationHealthLevel.Warn,
-            values: { percent: String(Math.round(wraparoundPercent)) },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
-          }),
-        );
-      }
+    if (longTransaction) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresLongTransaction,
+          longTransaction,
+        ),
+      );
+    }
+
+    const tableBloat: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getTableBloat(pg.bloatedTable, pg.vacuumHolders);
+
+    if (tableBloat) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresTableBloat,
+          tableBloat,
+        ),
+      );
+    }
+
+    // The older of transaction ID and multixact ID age, named (#12770).
+    const wraparound: PostgresWraparoundVerdict | null =
+      PostgresFindingsUtil.getWraparound({
+        transactionIdAge: pg.maxXidAge,
+        multiXactIdAge: pg.maxMultiXactIdAge,
+        limit: POSTGRES_XID_WRAPAROUND_LIMIT,
+      });
+
+    if (wraparound && wraparound.percent >= POSTGRES_WRAPAROUND_WARN_PERCENT) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.PostgresWraparound
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.PostgresWraparound,
+          level:
+            wraparound.percent >= POSTGRES_WRAPAROUND_FIX_PERCENT
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          title: words.title,
+          words: wraparound.isMultiXact
+            ? INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS
+            : words.words,
+          fix: words.fix,
+          values: { percent: String(Math.round(wraparound.percent)) },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+        }),
+      );
     }
 
     if (pg.readReplica && pg.readReplica.configured) {
@@ -4315,6 +5045,205 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * A PostgreSQL finding PostgresFindingsUtil judged (#12780): its
+   * catalogue's title, and its catalogue's words and fix where it has none
+   * of its own. Its lengths of time are said as the clocks' are: whole
+   * seconds under a minute, then whole minutes, hours or days.
+   */
+  private static ofPostgresVerdict(
+    id: InstallationHealthFindingId,
+    verdict: PostgresFindingVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[id];
+    const plurals: Record<string, InstallationHealthPlural> = {
+      ...(verdict.counts || {}),
+    };
+
+    for (const [key, seconds] of Object.entries(verdict.durations || {})) {
+      const amount: ClockSkewAmount = ClockSkewUtil.getAmount(seconds * 1000);
+
+      plurals[key] = {
+        count: amount.count,
+        ...(amount.unit === "second"
+          ? INSTALLATION_HEALTH_SECONDS
+          : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+      };
+    }
+
+    return InstallationHealthUtil.finding({
+      id: id,
+      level: verdict.isFix
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.words || catalogue.words,
+      fix: verdict.fix || catalogue.fix,
+      values: verdict.values,
+      plurals: plurals,
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
+  }
+
+  /*
+   * PostgreSQL's disk while it answers (#12766): how full its volume is,
+   * where the install tells its size, or a write it refused for its disk;
+   * and a replication slot nothing uses that keeps WAL on it, named in the
+   * disk's finding when it is what to fix there, else on its own.
+   */
+  public static postgresDiskFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (!facts.isPostgresConnected) {
+      return [];
+    }
+
+    const pg: InstallationHealthPostgresSnapshot | null | undefined =
+      facts.postgresHealth;
+    const findings: Array<InstallationHealthFinding> = [];
+    const disk: PostgresDiskVerdict | null = PostgresDiskUtil.getDisk({
+      disk: pg?.disk,
+      idleSlot: pg?.idleSlot,
+      diskFullWrite: facts.postgresDiskFullWrite,
+      installKind: facts.installKind,
+    });
+
+    if (disk) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.PostgresDisk,
+          disk,
+        ),
+      );
+    }
+
+    const slot: PostgresDiskVerdict | null = disk?.isSlotNamed
+      ? null
+      : PostgresDiskUtil.getIdleSlot({
+          idleSlot: pg?.idleSlot,
+          disk: pg?.disk,
+        });
+
+    if (slot) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.PostgresSlotRetainingWal,
+          slot,
+        ),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * PostgreSQL that does not answer after it refused a write of
+   * OneUptime's for its full disk (#12766): its own finding says so,
+   * instead of only that it does not answer. Null when none is remembered,
+   * or when its ping's error says what a full disk does not explain.
+   */
+  private static postgresStoppedByDiskFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    const error: InstallationHealthDatastoreError | undefined = (
+      facts.datastoreErrors || []
+    ).find((entry: InstallationHealthDatastoreError): boolean => {
+      return entry.check === InstallationHealthCheck.Postgres;
+    });
+    const verdict: PostgresDiskVerdict | null = PostgresDiskUtil.getStopped({
+      errorKind: error ? DatastoreErrorsUtil.readKind(error.kind) : null,
+      diskFullWrite: facts.postgresDiskFullWrite,
+      installKind: facts.installKind,
+    });
+
+    return verdict
+      ? InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.Postgres,
+          verdict,
+        )
+      : null;
+  }
+
+  // A finding of PostgreSQL's disk (#12766), its sizes written as a disk's.
+  private static ofPostgresDiskVerdict(
+    id: InstallationHealthFindingId,
+    verdict: PostgresDiskVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[id];
+    const values: Record<string, string> = { ...verdict.values };
+
+    for (const [key, bytes] of Object.entries(verdict.sizes)) {
+      values[key] = InstallationHealthUtil.formatBytes(bytes);
+    }
+
+    return InstallationHealthUtil.finding({
+      id: id,
+      level: verdict.isFix
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.words || catalogue.words,
+      fix: verdict.fix || catalogue.fix,
+      values: values,
+      times: verdict.times,
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
+  }
+
+  /*
+   * The datastores' versions against those OneUptime runs on (#12893,
+   * DatastoreVersionHealth), one finding a datastore: older than the
+   * oldest is something to fix; at its end of life, or within
+   * END_OF_LIFE_WARNING_MONTHS of it, worth a look; newer than the newest
+   * tested, worth knowing.
+   */
+  public static datastoreVersionFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return DatastoreVersionHealthUtil.getReadings(facts.datastoreVersions).map(
+      (reading: DatastoreVersionReading): InstallationHealthFinding => {
+        let id: InstallationHealthFindingId =
+          InstallationHealthFindingId.DatastoreVersionUntested;
+        let level: InstallationHealthLevel = InstallationHealthLevel.Info;
+
+        if (reading.verdict === DatastoreVersionVerdict.Unsupported) {
+          id = InstallationHealthFindingId.DatastoreVersionUnsupported;
+          level = InstallationHealthLevel.Fix;
+        } else if (reading.verdict === DatastoreVersionVerdict.EndOfLife) {
+          id = InstallationHealthFindingId.DatastoreVersionEndOfLife;
+          level = InstallationHealthLevel.Warn;
+        }
+
+        const catalogue: { title: string; words: string } =
+          INSTALLATION_HEALTH_WORDS[id];
+
+        /*
+         * The end of life's own fix names PostgreSQL's ways to move; another
+         * datastore's is moved as the upgrade guide says.
+         */
+        const fix: string =
+          id === InstallationHealthFindingId.DatastoreVersionEndOfLife &&
+          reading.name !== Datastore.PostgreSQL
+            ? DATASTORE_VERSION_WORDS.unsupported.fix
+            : InstallationHealthUtil.getFix(id, facts.installKind);
+
+        return InstallationHealthUtil.finding({
+          id: `${id}-${reading.name.toLowerCase()}`,
+          level: level,
+          title: catalogue.title,
+          words: reading.isPastEndOfLife
+            ? DATASTORE_VERSION_WORDS.endOfLife.wordsAfter
+            : catalogue.words,
+          fix: fix,
+          values: DatastoreVersionHealthUtil.getValues(reading),
+          guidePath: DATASTORE_VERSIONS_GUIDE,
+        });
+      },
+    );
   }
 
   public static clickhouseHealthFindings(
@@ -4889,6 +5818,17 @@ export default class InstallationHealthUtil {
       InstallationHealthUtil.getInvalidEnvVars(facts);
 
     if (config) {
+      /*
+       * The certificate authorities of your own OneUptime trusts: a file it
+       * cannot read, or one of them that expires soon or has (#12974).
+       */
+      findings.push(
+        ...InstallationHealthUtil.trustedCaCertificateFindings(
+          config.trustedCaCertificates,
+          facts.installKind,
+        ),
+      );
+
       findings.push(
         ...InstallationHealthUtil.bootWarningFindings(config, facts),
       );
@@ -4954,6 +5894,8 @@ export default class InstallationHealthUtil {
           level: InstallationHealthLevel.Warn,
           values: { vars: invalidEnvVars.join(", ") },
           installKind: facts.installKind,
+          // Each setting's row in Settings > Configuration (#12880).
+          links: InstallationHealthUtil.settingLinksOf(invalidEnvVars),
         }),
       );
     }
@@ -5023,6 +5965,39 @@ export default class InstallationHealthUtil {
     }
 
     return [];
+  }
+
+  /*
+   * A link to each setting's row in Settings > Configuration, which says
+   * the value it runs with and the line that changes it (#12880). An entry
+   * starts with a setting's name: the name alone, the name and the roles
+   * that found it (getInvalidEnvVars), or the name and what each process
+   * runs with (getSettingsDifferSpecs).
+   */
+  public static settingLinksOf(
+    entries: Array<string>,
+  ): Array<InstallationHealthLink> {
+    const links: Array<InstallationHealthLink> = [];
+    // The setting's name an entry opens with ("NAME (role)", "NAME=value").
+    const settingName: RegExp = /^[A-Za-z_][A-Za-z0-9_]*/;
+
+    for (const entry of entries) {
+      const name: string = (settingName.exec(entry.trim()) || [""])[0];
+
+      if (
+        name &&
+        !links.some((link: InstallationHealthLink): boolean => {
+          return link.text === name;
+        })
+      ) {
+        links.push({
+          text: name,
+          adminPath: `${INSTALLATION_HEALTH_ADMIN_PATHS.configuration}#${name}`,
+        });
+      }
+    }
+
+    return links;
   }
 
   /*
@@ -5441,7 +6416,8 @@ export default class InstallationHealthUtil {
       const catalogue: { title: string; words: string; fix: string } =
         INSTALLATION_HEALTH_WORDS[id];
       let words: string = catalogue.words;
-      let fix: string = catalogue.fix;
+      // In the words of this install where it has its own (#12974).
+      let fix: string = InstallationHealthUtil.getFix(id, facts.installKind);
 
       if (id === InstallationHealthFindingId.NetworkUnreachable) {
         words =
@@ -5490,6 +6466,73 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * The certificate authorities of your own OneUptime trusts (#12974): the
+   * file that cannot be read or holds none is to fix; each certificate that
+   * expires within TRUSTED_CA_CERTIFICATE_EXPIRY_WARN_DAYS is worth a look,
+   * one that has expired is to fix (TrustedCaCertificatesHealth).
+   */
+  public static trustedCaCertificateFindings(
+    trusted: InstallationHealthTrustedCaCertificates | null | undefined,
+    installKind: ServerInstallKind | null | undefined,
+  ): Array<InstallationHealthFinding> {
+    return TrustedCaCertificatesHealthUtil.getNotices(trusted).map(
+      (notice: TrustedCaCertificateNotice): InstallationHealthFinding => {
+        const id: InstallationHealthFindingId = notice.certificate
+          ? InstallationHealthFindingId.TrustedCaCertificateExpiry
+          : InstallationHealthFindingId.TrustedCaCertificatesUnreadable;
+        const catalogue: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[id];
+
+        if (!notice.certificate) {
+          return InstallationHealthUtil.finding({
+            id: id,
+            level: InstallationHealthLevel.Fix,
+            title: catalogue.title,
+            words:
+              notice.kind === TrustedCaCertificateNoticeKind.NoCertificates
+                ? INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS
+                : catalogue.words,
+            fix: InstallationHealthUtil.getFix(id, installKind),
+            values: { reason: (trusted && trusted.reason) || "-" },
+            // No page sets it: its guide says how (#12791).
+            adminPath: null,
+          });
+        }
+
+        const isExpired: boolean =
+          notice.kind === TrustedCaCertificateNoticeKind.Expired;
+
+        return InstallationHealthUtil.finding({
+          id: `${id}-${TrustedCaCertificatesHealthUtil.getIdSuffix(notice.certificate)}`,
+          level: isExpired
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: isExpired
+            ? catalogue.words
+            : INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
+          fix: InstallationHealthUtil.getFix(id, installKind),
+          values: { subject: notice.certificate.subject },
+          plurals: isExpired
+            ? undefined
+            : {
+                expiresIn: {
+                  count: Math.max(
+                    1,
+                    Math.floor(notice.certificate.daysUntilExpiry),
+                  ),
+                  ...INSTALLATION_HEALTH_BEHIND_BY.day,
+                },
+              },
+          times: { expiresAt: notice.certificate.expiresAt },
+          // No page sets it: its guide says how (#12791).
+          adminPath: null,
+        });
+      },
+    );
   }
 
   public static tlsCertificateFindings(
@@ -6200,6 +7243,184 @@ export default class InstallationHealthUtil {
         });
       },
     );
+  }
+
+  /*
+   * On-call pages failing across every project in the last hour (#12948):
+   * something to fix once at least ON_CALL_PAGES_FAILING_MIN_COUNT failed
+   * or never arrived, and at least ON_CALL_PAGES_FAILING_MIN_SHARE of those
+   * sent - a few pages to numbers that do not exist are not the server
+   * failing - with their top reasons. And on-call policy runs that never
+   * started, which paged nobody. Each clears an hour after the failures
+   * stop: the counts are read by the minute. Looked into on the Delivery
+   * page.
+   */
+  public static notificationDeliveryFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const delivery: NotificationDeliveryFacts | null | undefined =
+      facts.notificationDelivery;
+
+    if (!delivery) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+
+    if (NotificationDeliveryLedgerUtil.isOnCallPagesFailing(delivery)) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.OnCallPagesFailing
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.OnCallPagesFailing,
+          level: InstallationHealthLevel.Fix,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            reasons: NotificationDeliveryLedgerUtil.describeFailures(delivery),
+          },
+          plurals: {
+            pages: {
+              ...INSTALLATION_HEALTH_ON_CALL_PAGES,
+              count: NotificationDeliveryLedgerUtil.getFailures(
+                delivery.onCallPagesLastHour,
+              ),
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
+        }),
+      );
+    }
+
+    if (delivery.policyRunsNotStartedLastHour > 0) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.OnCallPolicyRunsNotStarted
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.OnCallPolicyRunsNotStarted,
+          level: InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          plurals: {
+            runs: {
+              ...INSTALLATION_HEALTH_ON_CALL_POLICY_RUNS,
+              count: delivery.policyRunsNotStartedLastHour,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
+        }),
+      );
+    }
+
+    findings.push(
+      ...InstallationHealthUtil.emailReputationFindings(
+        delivery.emailReputation,
+      ),
+    );
+
+    return findings;
+  }
+
+  /*
+   * The server's own emails of the last 24 hours that its mail service
+   * said bounced for good, or that recipients marked as spam (#12950):
+   * warned of past the rates mail services review an account at
+   * (EmailReputation), and a thing to fix past those they may pause it
+   * at, when every email fails at once. Only where the server reads the
+   * mail service's events: without them, nothing bounces here.
+   */
+  public static emailReputationFindings(
+    counts: EmailReputationCounts | null | undefined,
+  ): Array<InstallationHealthFinding> {
+    if (!counts) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const percents: {
+      bouncePercent: number | null;
+      complaintPercent: number | null;
+    } = EmailReputation.getRates(counts);
+    const sent: InstallationHealthPlural = {
+      ...INSTALLATION_HEALTH_EMAILS,
+      count: Math.max(counts.sent, counts.bounced + counts.complained),
+    };
+
+    if (
+      EmailReputation.isComplaintRateHigh(counts) &&
+      percents.complaintPercent !== null
+    ) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.EmailComplaintRateHigh
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.EmailComplaintRateHigh,
+          level: EmailReputation.isComplaintRateAtPause(counts)
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            rate: EmailReputation.formatRate(percents.complaintPercent),
+          },
+          plurals: {
+            complaints: {
+              ...INSTALLATION_HEALTH_EMAILS,
+              count: counts.complained,
+            },
+            sent: sent,
+          },
+          adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+        }),
+      );
+    }
+
+    if (
+      EmailReputation.isBounceRateHigh(counts) &&
+      percents.bouncePercent !== null
+    ) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.EmailBounceRateHigh
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.EmailBounceRateHigh,
+          level: EmailReputation.isBounceRateAtPause(counts)
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            rate: EmailReputation.formatRate(percents.bouncePercent),
+          },
+          plurals: {
+            bounces: {
+              ...INSTALLATION_HEALTH_EMAILS,
+              count: counts.bounced,
+            },
+            sent: sent,
+          },
+          adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+        }),
+      );
+    }
+
+    return findings;
   }
 
   /*
@@ -7093,6 +8314,13 @@ export default class InstallationHealthUtil {
           guidePath: isMismatch(spec.kind)
             ? INSTALLATION_HEALTH_GUIDES.versions
             : INSTALLATION_HEALTH_GUIDES.processes,
+          // Each setting's row in Settings > Configuration, with its value in each role (#12880).
+          links:
+            spec.kind === ProcessFindingKind.SettingsDiffer
+              ? InstallationHealthUtil.settingLinksOf(
+                  (spec.values["settings"] || "").split("; "),
+                )
+              : undefined,
         });
       },
     );
@@ -7693,7 +8921,9 @@ export default class InstallationHealthUtil {
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
-   * probe that does not report at all is the server setup checklist's.
+   * probe that does not report at all is globalProbeDisconnectedFindings'
+   * while another reports (#12953), and the server setup checklist's while
+   * none does.
    *
    * Each says how far behind it is once that is known ("behind by 11
    * hours", #11543), and since when, in the reader's zone and on their
@@ -7811,6 +9041,75 @@ export default class InstallationHealthUtil {
         });
       },
     );
+  }
+
+  /*
+   * Each global probe that stopped reporting while another still reports
+   * (#12953, GlobalProbesDisconnected), the one stopped longest first, with
+   * when it last reported and what it leaves of its monitors: something to
+   * fix while a monitor of its is checked by no other probe, worth a look
+   * otherwise. While none reports, the server setup checklist says so, as
+   * it always did.
+   */
+  public static globalProbeDisconnectedFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.GlobalProbeDisconnected
+      ];
+
+    return GlobalProbesDisconnectedUtil.getStopped(
+      facts.globalProbesDisconnected,
+    ).map((probe: DisconnectedGlobalProbe): InstallationHealthFinding => {
+      const unchecked: number = Math.max(0, probe.unchecked);
+      const fewer: number =
+        GlobalProbesDisconnectedUtil.getCheckedFromFewer(probe);
+      const plurals: Record<string, InstallationHealthPlural> = {
+        ...(unchecked > 0
+          ? {
+              unchecked: {
+                count: unchecked,
+                ...INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
+              },
+            }
+          : {}),
+        ...(fewer > 0
+          ? {
+              fewer: {
+                count: fewer,
+                ...INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+              },
+            }
+          : {}),
+      };
+
+      return InstallationHealthUtil.finding({
+        id: `${InstallationHealthFindingId.GlobalProbeDisconnected}-${probe.id}`,
+        level:
+          unchecked > 0
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words:
+          unchecked > 0 && fewer > 0
+            ? catalogue.words
+            : unchecked > 0
+              ? INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.unchecked
+              : fewer > 0
+                ? INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.fewer
+                : INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.unused,
+        fix:
+          unchecked > 0 || fewer > 0
+            ? catalogue.fix
+            : INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
+        values: { probe: GlobalProbesDisconnectedUtil.getName(probe) },
+        plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
+        // getStopped keeps only a probe whose last report reads.
+        times: { time: probe.lastAlive },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.globalProbes,
+      });
+    });
   }
 
   /*
@@ -8003,6 +9302,13 @@ export default class InstallationHealthUtil {
     );
   }
 
+  /*
+   * A newer release (#12885, UpdateAvailableHealth): info when there is
+   * nothing to read before taking it. A warning when the releases in
+   * between list breaking changes - each one under the words - when a
+   * security advisory affects this version, when a newer release has been
+   * out for more than 30 days, or when what lies in between is not known.
+   */
   public static versionFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -8018,16 +9324,57 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    const update: InstallationHealthUpdate | null | undefined = facts.update;
+    const reason: UpdateAvailableReason =
+      UpdateAvailableHealthUtil.getReason(update);
+    const catalogue: { title: string; words: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.UpdateAvailable];
+    const changes: InstallationHealthPlural | null =
+      update && update.breakingChangeCount > 0
+        ? {
+            count: update.breakingChangeCount,
+            ...INSTALLATION_HEALTH_BREAKING_CHANGES,
+          }
+        : null;
+
+    let words: string = catalogue.words;
+
+    if (reason === UpdateAvailableReason.Routine) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.routine;
+    } else if (reason === UpdateAvailableReason.BreakingChanges) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.breakingChanges;
+    } else if (reason === UpdateAvailableReason.SecurityAdvisory) {
+      words = changes
+        ? INSTALLATION_HEALTH_UPDATE_WORDS.securityAdvisoryAndBreakingChanges
+        : INSTALLATION_HEALTH_UPDATE_WORDS.securityAdvisory;
+    } else if (reason === UpdateAvailableReason.Behind) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.behind;
+    }
+
     return [
-      InstallationHealthUtil.ofCatalogue({
+      InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.UpdateAvailable,
-        level: InstallationHealthLevel.Warn,
+        level:
+          reason === UpdateAvailableReason.Routine
+            ? InstallationHealthLevel.Info
+            : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words,
+        fix: InstallationHealthUtil.getFix(
+          InstallationHealthFindingId.UpdateAvailable,
+          facts.installKind,
+        ),
         values: {
           current: facts.version.current,
           latest: facts.version.latest,
         },
+        plurals: changes ? { changes: changes } : undefined,
+        times:
+          reason === UpdateAvailableReason.Behind && update?.newerSince
+            ? { time: update.newerSince }
+            : undefined,
+        details: UpdateAvailableHealthUtil.getDetails(update),
         guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
-        installKind: facts.installKind,
       }),
     ];
   }
@@ -8127,12 +9474,15 @@ export default class InstallationHealthUtil {
 
       /*
        * Backups that were set up, and failed or stopped (#12788): a restore
-       * is needed on the day nobody expects. Never set up stays a warning.
+       * is needed on the day nobody expects. Never set up stays a warning,
+       * and so do backups made on time that no restore check proved in 30
+       * days (#12907): they neither failed nor stopped.
        */
       if (
         check.id === ServerSetupCheckId.Backups &&
         (check.status === ServerSetupStatus.Failing ||
-          check.status === ServerSetupStatus.Stale)
+          check.status === ServerSetupStatus.Stale) &&
+        !check.isRestoreUnproven
       ) {
         level = InstallationHealthLevel.Fix;
       }
@@ -8187,7 +9537,10 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.uncheckedFindings(facts),
       ...InstallationHealthUtil.valkeyHealthFindings(facts),
       ...InstallationHealthUtil.postgresHealthFindings(facts),
+      // PostgreSQL's disk, and a slot keeping WAL on it (#12766).
+      ...InstallationHealthUtil.postgresDiskFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
+      ...InstallationHealthUtil.datastoreVersionFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.upgradeFindings(facts),
       ...InstallationHealthUtil.clickhouseSchemaFindings(facts),
@@ -8211,6 +9564,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.twilioCallbackFindings(facts),
       ...InstallationHealthUtil.customChannelFindings(facts),
+      ...InstallationHealthUtil.notificationDeliveryFindings(facts),
       ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.queueJobFailureFindings(facts),
@@ -8220,6 +9574,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.clockFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
+      ...InstallationHealthUtil.globalProbeDisconnectedFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),
       ...InstallationHealthUtil.globalRunnerFindings(facts),
       ...InstallationHealthUtil.globalProbeReleaseFindings(facts),
@@ -8229,7 +9584,7 @@ export default class InstallationHealthUtil {
     return InstallationHealthUtil.worstFirst(findings);
   }
 
-  // Fix before warn, keeping each level's order.
+  // Fix before warn, and info last, keeping each level's order.
   public static worstFirst(
     findings: Array<InstallationHealthFinding>,
   ): Array<InstallationHealthFinding> {
@@ -8238,9 +9593,20 @@ export default class InstallationHealthUtil {
         return finding.level === InstallationHealthLevel.Fix;
       }),
       ...findings.filter((finding: InstallationHealthFinding): boolean => {
-        return finding.level !== InstallationHealthLevel.Fix;
+        return (
+          finding.level !== InstallationHealthLevel.Fix &&
+          finding.level !== InstallationHealthLevel.Info
+        );
+      }),
+      ...findings.filter((finding: InstallationHealthFinding): boolean => {
+        return finding.level === InstallationHealthLevel.Info;
       }),
     ];
+  }
+
+  // Whether a finding asks for something to be done: a fix or a warning, not info.
+  public static needsAttention(finding: InstallationHealthFinding): boolean {
+    return finding.level !== InstallationHealthLevel.Info;
   }
 
   /*
@@ -8281,6 +9647,12 @@ export default class InstallationHealthUtil {
           // Left out when the global Runners could not be read (#12963).
           case InstallationHealthCheck.GlobalRunners:
             return Boolean(facts.globalRunners);
+          /*
+           * Left out when the counts were not read (#12948): null. One
+           * that could not be read is said above as not run.
+           */
+          case InstallationHealthCheck.NotificationDelivery:
+            return facts.notificationDelivery !== null;
           case InstallationHealthCheck.Processes:
             return Boolean(facts.processes);
           default:
@@ -8626,6 +9998,7 @@ export default class InstallationHealthUtil {
           values: values,
           plurals: InstallationHealthUtil.readPlurals(row["plurals"]),
           times: InstallationHealthUtil.readTimes(row["times"]),
+          details: InstallationHealthUtil.readDetails(row["details"]),
           adminPath: InstallationHealthUtil.readPath(row["adminPath"]),
           guidePath: InstallationHealthUtil.readPath(row["guidePath"]),
           links: InstallationHealthUtil.readLinks(row["links"]),
@@ -8772,6 +10145,25 @@ export default class InstallationHealthUtil {
     }
 
     return Object.keys(times).length > 0 ? times : undefined;
+  }
+
+  // A finding's lines under its words, read strictly: text, and not many.
+  private static readDetails(value: unknown): Array<string> | undefined {
+    if (!Array.isArray(value)) {
+      return undefined;
+    }
+
+    const details: Array<string> = [];
+
+    for (const entry of value.slice(0, MAX_FINDING_DETAILS)) {
+      const line: string | null = readText(entry, MAX_FINDING_DETAIL_LENGTH);
+
+      if (line) {
+        details.push(line);
+      }
+    }
+
+    return details.length > 0 ? details : undefined;
   }
 
   // A finding's own links, each to a path on this server.

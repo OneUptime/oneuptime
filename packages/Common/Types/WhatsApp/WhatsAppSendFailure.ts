@@ -1,5 +1,6 @@
 import { ServerSendingFailureScope } from "../ServerSending/ServerSendingStatus";
 import { ServerDeliveryFailureKind } from "../ServerSending/ServerDeliveryHealth";
+import { translationKey } from "../Translator";
 
 /*
  * WHOSE A REFUSAL OF META'S WHATSAPP CLOUD API IS (#12941, #12936).
@@ -55,21 +56,29 @@ const WHATSAPP_DELIVERY_ACCOUNT_CODES: ReadonlyArray<string> = [
 
 /*
  * What a code means, in OneUptime's words: what a recipient's refusal is
- * kept with, and what a message Meta took and could not deliver says.
+ * kept with, and what a message Meta took and could not deliver says. Keys
+ * of the Admin Dashboard's locales too: OneUptime Health > Delivery says
+ * them beside each code (NotificationDeliveryReason, #12948).
  */
 const WHATSAPP_CODE_MEANINGS: Readonly<Record<string, string>> = {
-  "190": "Meta did not accept the WhatsApp access token.",
-  "368":
+  "190": translationKey("Meta did not accept the WhatsApp access token."),
+  "368": translationKey(
     "Meta has blocked the WhatsApp Business account for a while for going against its policies.",
-  "131026":
+  ),
+  "131026": translationKey(
     "Meta could not deliver the message to this number, for example because it does not use WhatsApp.",
-  "131031": "Meta has locked the WhatsApp Business account.",
-  "131042":
+  ),
+  "131031": translationKey("Meta has locked the WhatsApp Business account."),
+  "131042": translationKey(
     "Meta refused the message because of a payment problem with the WhatsApp Business account.",
-  "131047":
+  ),
+  "131047": translationKey(
     "More than 24 hours have passed since this person last wrote, so only a template message reaches them.",
-  "130429": "Meta asked the account to send fewer messages.",
-  "131056": "Meta asked the account to send this number fewer messages.",
+  ),
+  "130429": translationKey("Meta asked the account to send fewer messages."),
+  "131056": translationKey(
+    "Meta asked the account to send this number fewer messages.",
+  ),
 };
 
 // Meta's code as a webhook carries it: digits only.

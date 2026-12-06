@@ -1,9 +1,9 @@
 {{- if and $.Values.home.enabled (not $.Values.deployment.disableDeployments) }}
 {{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") }}
 {{- $homeEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "home" "Configured" $.Values.home.resources "StockDefault" $homeStockResources) | fromYaml }}
-{{- $homeExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.home.extraVolumes) }}
-{{- $homeExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.home.extraVolumeMounts) }}
-{{- $homeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.home.extraEnv) }}
+{{- $homeExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.home.extraVolumes "Root" $) }}
+{{- $homeExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.home.extraVolumeMounts "Root" $) }}
+{{- $homeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.home.extraEnv "Root" $) }}
 {{- $homeHpaActive := and (not $.Values.home.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.home.autoscaling)) "true") }}
 # OneUptime Home Deployment
 apiVersion: apps/v1
@@ -122,6 +122,7 @@ spec:
               value: {{ $.Values.home.enableProfiling | quote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.home.nodeMaxHeapMb "Resources" $homeEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.home.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.home.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $homeExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $homeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $homeExtraEnv }}
             {{- $homeExtraEnv | nindent 12 }}
             {{- end }}

@@ -7,6 +7,7 @@ import {
 } from "./UpgradingDocsNotes";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE } from "Common/Types/InstallationHealth/InstallationHealthGuides";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -181,7 +182,7 @@ describe("the note and the guide are true to the install", () => {
         );
       }),
     );
-    expect(scripts["update"]).toMatch(/&& npm run start$/);
+    expect(String(scripts["update"]).split(" && ")).toContain("npm run start");
 
     const checkSource: string = source("Scripts/Install/CheckIngressPorts.js");
 
@@ -230,11 +231,17 @@ describe("the note and the guide are true to the install", () => {
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview.tsx",
       ),
     ).toContain("<VisitorAddressesSummary />");
+    // The card links the guide the shared visitor address's finding links (#12792).
     expect(
       source(
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/VisitorAddressesSummary.tsx",
       ),
-    ).toContain('"/docs/installation/docker-compose#visitor-addresses";');
+    ).toContain(
+      "export const VISITOR_ADDRESSES_COMPOSE_GUIDE: string =\n  VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE;",
+    );
+    expect(VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE).toBe(
+      "/docs/installation/docker-compose#visitor-addresses",
+    );
   });
 });
 

@@ -138,6 +138,8 @@ export class WorkspaceUserNotificationService extends BaseService {
           providerConfig: NotificationProviderConfig.Project,
           isOnCallPage: Boolean(options.userOnCallLogTimelineId),
           destination: NotificationDestination.DirectMessage,
+          // For the projects OneUptime Health > Delivery counts.
+          projectId: options.projectId,
         })
       : null;
 
@@ -236,6 +238,9 @@ export class WorkspaceUserNotificationService extends BaseService {
           : `${error as string}`;
 
       sendError = error instanceof Error ? error : new Error(errorMessage);
+
+      // Slack's error code or the HTTP status, for OneUptime Health > Delivery.
+      dispatch?.setFailureReasonFromError(error);
 
       logger.error(
         `Failed to send ${workspaceDisplayName} direct message notification.`,

@@ -135,6 +135,10 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   PostgresConnectionCapacityNotification: translationKey(
     "PostgreSQL Connections Capacity Notification",
   ),
+  // PostgreSQL's volume (#12766).
+  PostgresDiskCapacityNotification: translationKey(
+    "PostgreSQL Disk Capacity Notification",
+  ),
   ProbeBacklogNotification: translationKey(
     "Global Probes Capacity Notification",
   ),
