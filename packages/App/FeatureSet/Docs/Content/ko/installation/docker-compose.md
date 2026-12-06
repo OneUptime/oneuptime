@@ -54,7 +54,7 @@ flowchart TB
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 텔레메트리: 로그, 메트릭, 트레이스, 예외. `clickhouse` 볼륨에 저장됩니다. |
 | `valkey` | `valkey/valkey:9.1-alpine` | 캐시와 큐. `VALKEY_APPEND_ONLY=yes`로 설정하지 않으면 디스크에는 아무것도 보관하지 않습니다. 설정하면 큐에 있는 작업과 이미 받은 텔레메트리를 `valkey` 볼륨에 보관해 재시작 후에도 유지합니다. |
 
-A new install runs `postgres:17`: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION` runs `postgres:15` until `npm run upgrade-postgres` moves it to PostgreSQL 17 and the `postgres-17` volume, as [Move PostgreSQL to a newer major version](#move-postgresql-to-a-newer-major-version) describes. The standalone quickstart runs `postgres:15`.
+새 설치는 `postgres:17`을 실행합니다. PostgreSQL이 처음 시작하기 전에 `npm start`가 `config.env`에 `POSTGRES_VERSION=17`을 설정하기 때문입니다. `config.env`에 `POSTGRES_VERSION`이 없는 설치는 [PostgreSQL을 더 새로운 메이저 버전으로 옮기기](#postgresql을-더-새로운-메이저-버전으로-옮기기)에 나온 대로 `npm run upgrade-postgres`가 PostgreSQL 17과 `postgres-17` 볼륨으로 옮길 때까지 `postgres:15`를 실행합니다. 독립 실행 빠른 시작은 `postgres:15`를 실행합니다.
 
 > [!NOTE]
 > `valkey` 서비스는 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 실행하며, `config.env`의 `VALKEY_*` 설정으로 구성합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 동작합니다. 원한다면 관리형 Redis로 `VALKEY_HOST`를 지정하세요. 이 설정들은 13.0.0까지 `REDIS_*`라는 이름이었습니다. 예전 이름도 계속 읽히고, 컨테이너는 여전히 호스트 이름 `redis`에도 응답하며, `npm run update`는 이를 다시 쓰지 않으므로 이전 `config.env`는 수정할 필요가 없습니다.
@@ -82,22 +82,22 @@ Docker는 OneUptime의 데이터베이스를 데이터 루트인 `/var/lib/docke
 - **Docker**와 **Docker Compose v2** 플러그인(`docker compose` 명령).
 - **Git**, OneUptime을 가져오는 데 씁니다.
 - **Node.js와 npm**, Docker Compose를 감싸는 `npm start`와 `npm run update` 스크립트를 실행합니다.
-- **Ports 80, 443 and 4317** free on the server. The table below lists every port OneUptime uses on the host.
+- 서버에서 **비어 있는 포트 80, 443, 4317**. 아래 표에 OneUptime이 호스트에서 사용하는 모든 포트가 나와 있습니다.
 
 | 호스트 포트 | 사용하는 곳 | 설정 | 용도 |
 | --- | --- | --- | --- |
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | 대시보드, API, 텔레메트리 수집, Let's Encrypt 검증. |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | OneUptime이 인증서를 관리할 때 인스턴스의 HTTPS, 그리고 사용자 지정 도메인의 상태 페이지와 대시보드. |
-| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC without TLS, from OpenTelemetry exporters and from your own proxy. Leave the setting empty to close it. See [Send OTLP over gRPC](#send-otlp-over-grpc). |
+| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OpenTelemetry 익스포터와 자체 프록시에서 오는, TLS 없는 gRPC를 통한 OTLP. 닫으려면 설정을 비워 두세요. [gRPC로 OTLP 보내기](#grpc로-otlp-보내기)를 참고하세요. |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | `npm run backup`과 `restore.sh`가 서버 자체에서 PostgreSQL에 접근하게 합니다. `127.0.0.1`에만 게시됩니다. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 프로브 자체의 서버. 서버 바깥에서는 필요하지 않습니다. |
-| 5140, UDP and TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog from your network devices. See [Network Events](/docs/monitor/network-events). |
-| 2055, 4739 and 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX and sFlow from your network devices. See [Network Traffic](/docs/monitor/network-traffic). |
-| 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP traps. The probe has no privilege for a port below 1024, so on most servers it cannot open this one: set a port above 1024, such as `1162`, and send your devices' traps there. See [Network Device Monitor](/docs/monitor/network-device-monitor). |
+| 5140(UDP 및 TCP) | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | 네트워크 디바이스에서 오는 syslog. [네트워크 이벤트](/docs/monitor/network-events)를 참고하세요. |
+| 2055, 4739, 6343(UDP) | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 네트워크 디바이스에서 오는 NetFlow, IPFIX, sFlow. [네트워크 트래픽](/docs/monitor/network-traffic)을 참고하세요. |
+| 162(UDP) | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP 트랩. 프로브에는 1024 미만 포트에 대한 권한이 없으므로 대부분의 서버에서 이 포트를 열 수 없습니다. `1162`처럼 1024보다 큰 포트를 설정하고 디바이스의 트랩을 그곳으로 보내세요. [네트워크 장치 모니터](/docs/monitor/network-device-monitor)를 참고하세요. |
 
-`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM override, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
+`probe-1`은 호스트의 네트워크를 사용하므로 서버의 모든 주소에서 syslog, 플로 레코드, SNMP 트랩을 수신 대기합니다. 방화벽으로 네트워크 디바이스만 이 포트에 닿게 하세요. 수신기를 닫으려면 `config.env`에서 해당 설정을 `false`로 바꾸고 `npm start`를 실행하세요: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`(플로 포트 세 개 모두) 또는 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. 플로 포트를 `0`으로 설정하면 그 포트만 닫힙니다. 저사양 RAM 오버레이인 `docker-compose.low-ram.yml`은 syslog 수신기와 플로 수집기를 꺼 둡니다.
 
-These ports do not have to be free. When another program holds one, that receiver stays off and the rest of OneUptime runs. The probe's log says which port it could not open, and `npm run doctor` names the setting that moves it.
+이 포트들은 비어 있지 않아도 됩니다. 다른 프로그램이 포트를 쓰고 있으면 그 수신기만 꺼진 채로 OneUptime의 나머지는 실행됩니다. 프로브의 로그에는 열 수 없었던 포트가 나오고, `npm run doctor`는 그 포트를 옮기는 설정을 알려 줍니다.
 
 설치 과정을 보여 주는 [동영상](https://youtu.be/j1SWmMW2oL4)도 있습니다.
 
@@ -139,8 +139,8 @@ systemd가 있는 서버에서는 설치 프로그램이 Docker도 부팅할 때
 - `npm run doctor`, 그리고 `npm start`가 OneUptime을 시작하기 전후에 하는 점검.
 - 서버에 맞춘 메모리 한도: 메모리가 16 GB 미만이면 파일 머리글에 나온 대로 `.env`에 직접 설정하세요.
 - low-RAM 및 scale 오버레이, 함께 제공되는 ClamAV, Valkey의 append-only 파일(`VALKEY_APPEND_ONLY`).
-- OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
-- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no file of them.
+- 전체 설치가 여는 포트 4317의 gRPC를 통한 OTLP: 빠른 시작은 파일 머리글에 나온 대로 `.env`에 `ONEUPTIME_OTLP_GRPC_PORT`가 설정되어 있을 때만 이 포트를 엽니다.
+- 자체 인증 기관(`TRUSTED_CA_CERTIFICATES_FILE`): 빠른 시작은 인증 기관 파일을 마운트하지 않습니다.
 
 Compose v2 플러그인이 포함된 Docker가 이미 설치되어 있고 저장소를 클론하거나 호스트에 Node.js를 설치하지 않고 OneUptime을 시작하려는 경우, 독립형 `compose.quickstart.yml` 파일을 프로브의 seccomp 프로필과 함께 내려받아 그 폴더에서 실행하세요.
 
@@ -195,7 +195,7 @@ cp config.example.env config.env
 
 `config.example.env`에는 대부분의 설치에서 바꾸는 설정이 나와 있습니다. OneUptime 서버가 읽는 그 밖의 모든 설정도 `config.env`에서 동작합니다. 예를 들어 로그인 속도 제한은 `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50`으로 정합니다. `npm start`가 이 값을 OneUptime에 전달하며, 설정하지 않은 설정은 기본값을 유지합니다.
 
-The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
+[설정 참조](/docs/self-hosted/settings-reference)에는 모든 설정이 기본값, 그리고 그 설정을 정하는 Helm 차트의 값과 함께 나와 있습니다.
 
 `npm start`는 `config.env`에 OneUptime의 어느 부분도 읽지 않는 이름이 있으면 경고하고, 의도했을 법한 설정의 이름을 알려 줍니다:
 
@@ -330,7 +330,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-The last line keeps OTLP over gRPC on the loopback address too. [Through your own proxy](#through-your-own-proxy) passes it on from your proxy.
+마지막 줄은 gRPC를 통한 OTLP도 루프백 주소에만 둡니다. 프록시에서 이를 넘겨주는 방법은 [자체 프록시를 통해](#자체-프록시를-통해)에 나와 있습니다.
 
 프로브는 호스트의 네트워크를 사용해 `http://localhost`로 OneUptime에 접근합니다. `npm start`가 프로브를 ingress의 새 포트인 `http://localhost:8080`으로 옮기고 그 사실을 알려 줍니다.
 
@@ -421,11 +421,11 @@ server {
 :::
 
 > [!NOTE]
-> OTLP over HTTP (`/otlp`) reaches OneUptime through your proxy as it is. For OTLP over gRPC, have your proxy pass it on to port 4317: see [Through your own proxy](#through-your-own-proxy).
+> HTTP를 통한 OTLP(`/otlp`)는 그대로 프록시를 거쳐 OneUptime에 도달합니다. gRPC를 통한 OTLP는 프록시가 포트 4317로 넘겨주게 하세요. [자체 프록시를 통해](#자체-프록시를-통해)를 참고하세요.
 
-## Send OTLP over gRPC
+## gRPC로 OTLP 보내기
 
-The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default, where `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` publishes it. Point an exporter at `oneuptime.example.com:4317` with TLS off, and send your ingestion key in the `x-oneuptime-token` header. In an OpenTelemetry Collector:
+ingress는 OpenTelemetry 기본값인 서버의 포트 4317에서 TLS 없는 gRPC를 통한 OTLP를 받으며, 이 포트는 `config.env`의 `ONEUPTIME_OTLP_GRPC_PORT`가 게시합니다. 익스포터가 TLS를 끈 채 `oneuptime.example.com:4317`을 가리키게 하고, 수집 키를 `x-oneuptime-token` 헤더에 담아 보내세요. OpenTelemetry Collector에서는 다음과 같습니다:
 
 ```yaml title="otel-collector-config.yaml"
 exporters:
@@ -437,17 +437,17 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime gets its own certificate (`PROVISION_SSL=true`), or through your own proxy.
+TLS가 없으면 익스포터와 OneUptime 사이 네트워크에 있는 누구나 수집 키와 텔레메트리를 읽을 수 있으므로, 포트 4317은 신뢰하는 네트워크에서만 사용하세요. 인터넷을 거칠 때는 gRPC를 TLS로 보내세요. OneUptime이 자체 인증서를 받는다면(`PROVISION_SSL=true`) 포트 443으로, 그렇지 않으면 자체 프록시를 통해 보냅니다.
 
-### Through your own proxy
+### 자체 프록시를 통해
 
-Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS. With the proxy on this server, publish the port on the loopback address only, as [Use your own reverse proxy](#use-your-own-reverse-proxy) does:
+프록시가 TLS를 종료하고 gRPC를 TLS 없는 HTTP/2로 포트 4317에 넘겨줍니다. 프록시가 이 서버에 있다면 [직접 운영하는 리버스 프록시 사용](#직접-운영하는-리버스-프록시-사용)에서처럼 포트를 루프백 주소에만 게시하세요:
 
 ```ini title="config.env"
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-Then have the proxy send the OTLP gRPC services there, next to what it sends to OneUptime already:
+그런 다음 프록시가 이미 OneUptime으로 보내는 것과 함께 OTLP gRPC 서비스를 그곳으로 보내게 하세요:
 
 :::tabs
 @tab Caddy
@@ -476,7 +476,7 @@ server {
     }
 }
 ```
-Add the `location` and `http2 on;` to the server you already have, and keep its certificate and `proxy_set_header` lines. Nginx before 1.25.1 takes `listen 443 ssl http2;` instead of `http2 on;`.
+기존 서버 블록에 `location`과 `http2 on;`을 추가하고, 인증서와 `proxy_set_header` 줄은 그대로 두세요. 1.25.1 이전의 Nginx는 `http2 on;` 대신 `listen 443 ssl http2;`를 받습니다.
 @tab Traefik
 ```yaml title="traefik-dynamic.yaml"
 http:
@@ -493,29 +493,29 @@ http:
 ```
 :::
 
-Exporters then send to `oneuptime.example.com:443` over TLS, without `insecure: true`. With the proxy on another machine, point it at port 4317 of this server rather than `127.0.0.1:4317`, and let only the proxy reach that port.
+그러면 익스포터는 `insecure: true` 없이 TLS로 `oneuptime.example.com:443`에 보냅니다. 프록시가 다른 머신에 있다면 `127.0.0.1:4317` 대신 이 서버의 포트 4317을 가리키게 하고, 그 포트에는 프록시만 닿게 하세요.
 
-### Close the port
+### 포트 닫기
 
-Leave the setting empty in `config.env`, and run `npm start`:
+`config.env`에서 설정을 비워 두고 `npm start`를 실행하세요:
 
 ```ini title="config.env"
 ONEUPTIME_OTLP_GRPC_PORT=
 ```
 
-OTLP over HTTP keeps working on `ONEUPTIME_HTTP_PORT`. A `config.env` from before this setting has no line for it, so the port stays closed until `npm run update` adds the line. `NGINX_HTTP2=off` turns gRPC off on this port too.
+HTTP를 통한 OTLP는 `ONEUPTIME_HTTP_PORT`에서 계속 동작합니다. 이 설정이 생기기 전의 `config.env`에는 이 설정의 줄이 없으므로, `npm run update`가 그 줄을 추가할 때까지 포트는 닫혀 있습니다. `NGINX_HTTP2=off`도 이 포트의 gRPC를 끕니다.
 
-`npm run doctor` sends the port a call with no key, as an exporter would, and says whether OneUptime answers it.
+`npm run doctor`는 익스포터처럼 키 없이 이 포트를 호출해 보고, OneUptime이 응답하는지 알려 줍니다.
 
 ## 방문자 주소
 
-OneUptime counts each visitor by the address they connect from: the sign-in limits, the other limits per address, and the IP allowlists of status pages and dashboards all read it. Three setups need a setting for that address to be the visitor's own:
+OneUptime은 방문자가 접속해 오는 주소로 각 방문자를 셉니다. 로그인 제한, 그 밖의 주소별 제한, 상태 페이지와 대시보드의 IP 허용 목록이 모두 이 주소를 읽습니다. 다음 세 구성에서는 이 주소가 방문자 자신의 주소가 되도록 설정이 필요합니다:
 
 | 구성 | 설정 |
 | --- | --- |
 | 사람들이 IPv6로 OneUptime에 접속함(예: `AAAA` 레코드를 통해) | `docker-compose.override.yml`에서 OneUptime 네트워크의 IPv6 켜기 |
 | OneUptime 앞에 직접 운영하는 리버스 프록시가 있음 | `TRUSTED_PROXY_HOPS=2`, 그리고 `127.0.0.1`에 공개한 ingress([직접 운영하는 리버스 프록시 사용](#직접-운영하는-리버스-프록시-사용) 참고) |
-| A load balancer that ends each connection itself is in front: DigitalOcean's, Hetzner's, a Linode NodeBalancer, an AWS Classic Load Balancer, HAProxy | `INGRESS_PROXY_PROTOCOL=true`, with the load balancer's addresses (see [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)) |
+| 각 연결을 직접 종료하는 로드 밸런서가 앞에 있음: DigitalOcean이나 Hetzner의 로드 밸런서, Linode NodeBalancer, AWS Classic Load Balancer, HAProxy | `INGRESS_PROXY_PROTOCOL=true`, 그리고 로드 밸런서의 주소([PROXY 프로토콜을 보내는 로드 밸런서 뒤에서](#proxy-프로토콜을-보내는-로드-밸런서-뒤에서) 참고) |
 
 OneUptime 네트워크에 IPv6가 없으면 Docker는 IPv6로 온 방문자를 모두 자신의 주소 하나에서 OneUptime으로 넘기고, OneUptime은 이들을 모두 한 명의 방문자로 셉니다. 그러면 한 사람의 로그인 실패로 다른 사람들이 잠길 수 있습니다. IPv6를 켜려면 Docker Engine 27 이상이 필요합니다(`docker version`으로 확인할 수 있습니다).
 
@@ -548,43 +548,43 @@ docker network ls --quiet --filter name=_oneuptime | xargs docker network inspec
 `"EnableIPv6": true,`가 출력됩니다.
 :::
 
-### Behind a load balancer that sends the PROXY protocol
+### PROXY 프로토콜을 보내는 로드 밸런서 뒤에서
 
-A load balancer that ends each connection itself passes every visitor on to OneUptime from its own address, so OneUptime counts all of them as one visitor. Most such load balancers can send the PROXY protocol, which names the visitor at the start of each connection: in DigitalOcean's and Hetzner's load balancer settings it is a switch called **Proxy Protocol**, and on a Linode NodeBalancer the **Proxy Protocol** of each port's configuration.
+각 연결을 직접 종료하는 로드 밸런서는 모든 방문자를 자신의 주소에서 OneUptime으로 넘기므로, OneUptime은 이들을 모두 한 명의 방문자로 셉니다. 이런 로드 밸런서는 대부분 각 연결의 시작에서 방문자를 알려 주는 PROXY 프로토콜을 보낼 수 있습니다. DigitalOcean과 Hetzner의 로드 밸런서 설정에서는 **Proxy Protocol**이라는 스위치이고, Linode NodeBalancer에서는 각 포트 구성의 **Proxy Protocol**입니다.
 
-Turn it on at the load balancer and in `config.env` at the same time. With it on, the ingress takes only connections that open with the PROXY protocol where `ONEUPTIME_HTTP_PORT`, `STATUS_PAGE_HTTPS_PORT` and `ONEUPTIME_OTLP_GRPC_PORT` publish it, and drops any other:
+로드 밸런서와 `config.env`에서 동시에 켜세요. 켜져 있으면 ingress는 `ONEUPTIME_HTTP_PORT`, `STATUS_PAGE_HTTPS_PORT`, `ONEUPTIME_OTLP_GRPC_PORT`가 게시하는 포트에서 PROXY 프로토콜로 시작하는 연결만 받고, 그 밖의 연결은 끊습니다:
 
 ```ini title="config.env"
 INGRESS_PROXY_PROTOCOL=true
 INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8
 ```
 
-`INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` are the addresses the load balancer connects to this server from, separated by commas: the range of its private network, or its own addresses. OneUptime takes the visitor's address from the PROXY protocol only on connections from them, and a connection from anywhere else keeps its own. Then run `npm start`, which stops if the switch is on without an address.
+`INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`는 로드 밸런서가 이 서버에 연결해 오는 주소를 쉼표로 구분한 것으로, 로드 밸런서의 사설 네트워크 범위나 로드 밸런서 자신의 주소입니다. OneUptime은 이 주소에서 온 연결에서만 PROXY 프로토콜이 알려 주는 방문자 주소를 받아들이며, 다른 곳에서 온 연결은 자신의 주소를 그대로 유지합니다. 그런 다음 `npm start`를 실행하세요. 주소 없이 스위치가 켜져 있으면 시작이 멈춥니다.
 
-Let nothing but the load balancer reach those ports, with your cloud provider's firewall: whoever reaches them from an address you trust can name any address as theirs.
+클라우드 제공업체의 방화벽으로 로드 밸런서 외에는 아무것도 이 포트에 닿지 못하게 하세요. 신뢰하는 주소에서 이 포트에 닿는 누구든 어떤 주소든 자신의 주소라고 내세울 수 있습니다.
 
-This server's own requests, from the bundled probes, the check that ends `npm start` and `npm run doctor`, go to `127.0.0.1:7848`, where the ingress takes them without the PROXY protocol while it is on; `npm start` points the probes there, and says so. Keep `TRUSTED_PROXY_HOPS` as it is: a load balancer that sends the PROXY protocol adds no `X-Forwarded-For`.
+함께 제공되는 프로브, `npm start` 마지막의 확인, `npm run doctor`처럼 이 서버 자신이 보내는 요청은 `127.0.0.1:7848`로 가며, PROXY 프로토콜이 켜져 있는 동안 ingress는 이곳에서 PROXY 프로토콜 없이 요청을 받습니다. `npm start`가 프로브를 그곳으로 옮기고 그 사실을 알려 줍니다. `TRUSTED_PROXY_HOPS`는 그대로 두세요. PROXY 프로토콜을 보내는 로드 밸런서는 `X-Forwarded-For`를 추가하지 않습니다.
 
-The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) takes both settings in its `.env`. Its probe reaches the ingress by its name on the quickstart's own network, so point it at the port that takes requests without the PROXY protocol there too, with `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` in the same `.env`: otherwise it shows Disconnected and runs no monitor.
+[독립 실행 빠른 시작](#독립-실행-빠른-시작-클론-없음-nodejs-없음)은 두 설정을 `.env`에서 받습니다. 빠른 시작의 프로브는 빠른 시작 자체 네트워크에서 이름으로 ingress에 닿으므로, 같은 `.env`에 `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848`을 설정해 그곳에서도 PROXY 프로토콜 없이 요청을 받는 포트를 가리키게 하세요. 그렇지 않으면 프로브가 연결 끊김으로 표시되고 어떤 모니터도 실행하지 않습니다.
 
-To turn it off, empty `INGRESS_PROXY_PROTOCOL` in `config.env`, turn it off at the load balancer, and run `npm start`.
+끄려면 `config.env`의 `INGRESS_PROXY_PROTOCOL`을 비우고, 로드 밸런서에서도 끈 다음 `npm start`를 실행하세요.
 
 여러 사람이 같은 사설 네트워크 주소에서 로그인하면 Admin Dashboard의 **OneUptime 상태** 페이지가 이를 알리고, 이를 바꾸는 설정도 알려 줍니다.
 
-## Behind an outbound proxy
+## 아웃바운드 프록시 뒤에서
 
-When this server reaches the internet only through a proxy, three parts of OneUptime need it. Each takes it from a place of its own:
+이 서버가 프록시를 통해서만 인터넷에 닿는다면 OneUptime의 세 부분에 프록시가 필요합니다. 각 부분은 프록시를 각자의 위치에서 받습니다:
 
-| What reaches the internet | Where its proxy is set |
+| 인터넷에 닿는 것 | 프록시를 설정하는 곳 |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
-| The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
-| Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
+| OneUptime의 앱과 글로벌 Runner, 그리고 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터: 이메일 및 SMS 공급자, Slack, Microsoft Teams, 웹후크, AI 공급자, Let's Encrypt | `config.env`의 `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` |
+| 모니터링하는 사이트에 접속하는 프로브 | `config.env`의 `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL`, `GLOBAL_PROBE_1_NO_PROXY` |
+| OneUptime의 이미지를 받는 Docker | Docker 데몬 자체의 프록시 |
 
-Before it pulls anything, `npm start` warns when a proxy is set but the Docker daemon has none, and when your shell has a proxy that `config.env` does not name.
+`npm start`는 무엇이든 받기 전에, 프록시가 설정되어 있는데 Docker 데몬에는 프록시가 없을 때, 그리고 셸에는 `config.env`가 지정하지 않은 프록시가 있을 때 경고합니다.
 
 :::steps
-### Set the proxy in config.env
+### config.env에 프록시 설정하기
 
 ```bash title="config.env"
 HTTPS_PROXY=http://proxy.corp.example:3128
@@ -592,19 +592,19 @@ HTTP_PROXY=http://proxy.corp.example:3128
 NO_PROXY=.corp.example,10.0.0.0/8
 ```
 
-A user name and password go in the URL, percent-encoded: `http://user:p%40ss@proxy.corp.example:3128` for the password `p@ss`. Name the proxy by an address the containers reach. Inside a container, `127.0.0.1` and `localhost` are the container itself, not this server.
+사용자 이름과 비밀번호는 퍼센트 인코딩해 URL에 넣습니다. 비밀번호가 `p@ss`라면 `http://user:p%40ss@proxy.corp.example:3128`입니다. 프록시는 컨테이너가 닿을 수 있는 주소로 지정하세요. 컨테이너 안에서 `127.0.0.1`과 `localhost`는 이 서버가 아니라 컨테이너 자신입니다.
 
-OneUptime's own services are always reached directly. `NO_PROXY` names the other hosts to reach directly, separated by commas: a name, a suffix such as `.corp.example`, or a range such as `10.0.0.0/8`. A `config.env` from before these lines does not have them: `npm run update` adds them.
+OneUptime 자체 서비스는 항상 직접 연결됩니다. `NO_PROXY`에는 직접 연결할 그 밖의 호스트를 쉼표로 구분해 지정합니다. 이름, `.corp.example` 같은 접미사, `10.0.0.0/8` 같은 범위를 쓸 수 있습니다. 이 줄들이 생기기 전의 `config.env`에는 이 줄들이 없으며, `npm run update`가 추가합니다.
 
-### Give the Docker daemon the proxy
+### Docker 데몬에 프록시 설정하기
 
-On Linux, open a drop-in for Docker's service:
+Linux에서는 Docker 서비스의 드롭인 파일을 여세요:
 
 ```bash
 sudo systemctl edit docker
 ```
 
-Add these lines and save:
+다음 줄을 추가하고 저장하세요:
 
 ```ini
 [Service]
@@ -613,72 +613,72 @@ Environment="HTTP_PROXY=http://proxy.corp.example:3128"
 Environment="NO_PROXY=localhost,127.0.0.1"
 ```
 
-Restart Docker. OneUptime's containers stop while it restarts:
+Docker를 다시 시작하세요. 다시 시작하는 동안 OneUptime의 컨테이너가 멈춥니다:
 
 ```bash
 sudo systemctl restart docker
 ```
 
-`docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
+이제 `docker info`가 프록시를 `HTTP Proxy`와 `HTTPS Proxy`로 보여 줍니다. Docker Desktop에서는 대신 Docker Desktop 자체 설정의 Resources 아래 Proxies에서 설정하세요.
 
-### Start OneUptime with the proxy
+### 프록시와 함께 OneUptime 시작하기
 
 ```bash
 npm start
 ```
 
-The containers are created again with the proxy. `docker compose restart` does not read `config.env` again.
+컨테이너가 프록시와 함께 다시 만들어집니다. `docker compose restart`는 `config.env`를 다시 읽지 않습니다.
 :::
 
-To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#behind-an-outbound-proxy) for which connections use the proxy.
+서버가 무엇을 쓰는지 보려면 Admin Dashboard에서 지원 번들을 여세요. 지원 번들의 `outboundProxy`는 프록시를 호스트와 포트로 알려 줄 뿐 사용자 이름이나 비밀번호는 절대 보여 주지 않으며, `NO_PROXY`가 무엇이든 직접 연결되는 호스트를 나열합니다. 어떤 연결이 프록시를 쓰는지는 [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access#아웃바운드-프록시-뒤에서)을 참고하세요.
 
-## Trust your own certificate authority
+## 자체 인증 기관 신뢰하기
 
-OneUptime trusts the public certificate authorities. A server whose certificate your own certificate authority signed is refused until OneUptime trusts that authority too: an SMTP relay, an SSO provider, a webhook, a site you monitor, or a proxy that inspects TLS. One setting makes every part of OneUptime trust it.
+OneUptime은 공개 인증 기관을 신뢰합니다. 자체 인증 기관이 서명한 인증서를 가진 서버는 OneUptime이 그 인증 기관도 신뢰하기 전까지 거부됩니다. SMTP 릴레이, SSO 공급자, 웹후크, 모니터링하는 사이트, TLS를 검사하는 프록시가 그렇습니다. 설정 하나로 OneUptime의 모든 부분이 그 인증 기관을 신뢰하게 됩니다.
 
 :::steps
-### Put the certificates on the server
+### 서버에 인증서 두기
 
-Copy the certificate of your certificate authority into the `certs` folder of the OneUptime folder, and let every user of the server read it:
+인증 기관의 인증서를 OneUptime 폴더의 `certs` 폴더에 복사하고, 서버의 모든 사용자가 읽을 수 있게 하세요:
 
 ```bash
 cp /path/to/corp-root-ca.pem certs/ca-certificates.pem
 chmod 644 certs/ca-certificates.pem
 ```
 
-The file is in PEM form: it starts with `-----BEGIN CERTIFICATE-----`. To trust several authorities, put their certificates one after another in the file. A certificate in DER form converts with `openssl x509 -inform der -in ca.crt -out ca.pem`. Git leaves your files in the `certs` folder alone.
+파일은 PEM 형식이며 `-----BEGIN CERTIFICATE-----`로 시작합니다. 여러 인증 기관을 신뢰하려면 그 인증서들을 파일에 차례로 넣으세요. DER 형식의 인증서는 `openssl x509 -inform der -in ca.crt -out ca.pem`으로 변환합니다. Git은 `certs` 폴더에 있는 여러분의 파일을 건드리지 않습니다.
 
-### Name the file in config.env
+### config.env에 파일 지정하기
 
 ```bash title="config.env"
 TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 ```
 
-A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
+`/`로 시작하지 않는 경로는 OneUptime 폴더를 기준으로 읽습니다. 이 설정이 생기기 전의 `config.env`에는 이 줄이 없으며, `npm run update`가 추가합니다.
 
-### Start OneUptime with your certificate authority
+### 자체 인증 기관과 함께 OneUptime 시작하기
 
 ```bash
 npm start
 ```
 
-`npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
+`npm start`는 먼저 파일을 확인합니다. 파일이 없거나 인증서가 들어 있지 않으면 멈추고, OneUptime이 신뢰하는 인증 기관이 몇 개인지 알려 줍니다.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose는 이 파일을 읽기 전용으로 앱, ingress, 프로브, 글로벌 Runner에 마운트하고, 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터에도 마운트합니다. 이들은 모두 공개 인증 기관 외에 이 파일도 신뢰하며, 이메일, 싱글 사인온, 웹후크, AI 공급자, Let's Encrypt, 모든 모니터에 적용됩니다. 프로브는 시작할 때 합성 모니터의 브라우저에도 이 파일을 넘겨줍니다. [독립 실행 빠른 시작](#독립-실행-빠른-시작-클론-없음-nodejs-없음)은 이런 파일을 마운트하지 않으므로, 자체 인증 기관을 신뢰하려면 설치 프로그램으로 OneUptime을 실행하세요.
 
-Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
+각 컨테이너는 시작할 때 파일을 읽습니다. 파일의 내용을 바꾼 뒤에는 OneUptime을 다시 시작하세요:
 
 ```bash
 npm stop
 npm start
 ```
 
-`NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED` in `config.env` reach no container, so they change nothing: `npm run doctor` says so when it finds them. Do not turn certificate checks off to reach such a server. Anyone on the network could then read and change what OneUptime sends.
+`config.env`의 `NODE_EXTRA_CA_CERTS`와 `NODE_TLS_REJECT_UNAUTHORIZED`는 어떤 컨테이너에도 전달되지 않으므로 아무것도 바꾸지 않습니다. `npm run doctor`는 이 설정을 찾으면 그렇다고 알려 줍니다. 이런 서버에 닿으려고 인증서 검사를 끄지 마세요. 그러면 네트워크의 누구나 OneUptime이 보내는 내용을 읽고 바꿀 수 있습니다.
 
-`TWILIO_CA_BUNDLE`, when set, names the only certificate authorities that OneUptime's requests to Twilio trust: not the public ones, and not yours. Leave it empty, and those requests trust both.
+`TWILIO_CA_BUNDLE`을 설정하면, OneUptime이 Twilio로 보내는 요청은 여기에 지정된 인증 기관만 신뢰합니다. 공개 인증 기관도, 자체 인증 기관도 신뢰하지 않습니다. 비워 두면 그 요청은 둘 다 신뢰합니다.
 
-**OneUptime Health** in the Admin Dashboard warns 30 days before one of your certificate authorities expires, and says when one has expired or the file cannot be read. The Support Bundle lists them in `trustedCaCertificates`: the name, issuer, expiry date and fingerprint of each one, never the file itself.
+Admin Dashboard의 **OneUptime 상태**는 자체 인증 기관 중 하나가 만료되기 30일 전에 경고하고, 하나가 만료되었거나 파일을 읽을 수 없을 때 알려 줍니다. 지원 번들은 `trustedCaCertificates`에 각 인증 기관의 이름, 발급자, 만료일, 지문을 나열하며, 파일 자체는 절대 담지 않습니다.
 
 ## 프로덕션 체크리스트
 
@@ -979,7 +979,7 @@ DATABASE_PORT=6432
 
 `npm start`와 `npm run update`를 거쳐도 오버레이와 그 프로필이 계속 켜져 있게 하려면 `config.env`에 설정하세요. `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`과, 실행하는 프로필을 담은 `COMPOSE_PROFILES`(예: `worker,pgbouncer`)입니다. `config.example.env`에는 오버레이가 읽는 모든 설정이 나와 있습니다.
 
-To know whether a server needs the overlay, open **Admin Dashboard → OneUptime Health → Capacity**. Under **Plan**, it holds the telemetry the server took over the last 30 days to the [starting tiers](/docs/installation/sizing#starting-tiers), and prints the `config.env` lines that run the `medium` profile's tiers, merged with the files and profiles `config.env` already names, then `npm start`.
+서버에 오버레이가 필요한지 알아보려면 **Admin Dashboard → OneUptime 상태 → 용량**을 여세요. **플랜** 아래에서는 지난 30일 동안 서버가 받은 텔레메트리를 [시작 단계](/docs/installation/sizing#시작-단계)에 견주어 보고, `medium` 프로필의 계층을 실행하는 `config.env` 줄을 `config.env`가 이미 지정한 파일 및 프로필과 합쳐 출력한 뒤, 이어서 `npm start`를 출력합니다.
 
 ## OneUptime의 데이터를 전용 디스크에 두기
 
@@ -1083,34 +1083,34 @@ npm run update
 
 `config.env`의 `APP_TAG=release`는 항상 Community Edition의 최신 릴리스를 받습니다. 한 버전에 머무르려면 `APP_TAG`를 그 번호(예: `14.0.22`)로 설정하세요. Enterprise Edition의 태그는 `enterprise-release`와 `enterprise-14.0.22`입니다.
 
-To follow the stable channel instead, set `APP_TAG=stable` (`enterprise-stable` for the Enterprise Edition) and run `npm run update`: this folder then follows the `stable` branch, which holds the newest release that has been out for a week with no fix release. [Release channels](/docs/installation/upgrading#release-channels) says more.
+대신 안정 채널을 따르려면 `APP_TAG=stable`(Enterprise Edition은 `enterprise-stable`)을 설정하고 `npm run update`를 실행하세요. 그러면 이 폴더는 `stable` 브랜치를 따르며, 이 브랜치에는 수정 릴리스 없이 일주일 동안 나와 있던 릴리스 중 가장 새로운 릴리스가 있습니다. 자세한 내용은 [릴리스 채널](/docs/installation/upgrading#릴리스-채널)을 참고하세요.
 
 한 릴리스로 옮겨 그 릴리스에 머무르려면 `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`를 실행하세요. 그 릴리스의 파일을 체크아웃하고 `APP_TAG`를 그 릴리스로 설정하므로, 릴리스의 이미지가 그 릴리스 자신의 파일과 함께 실행됩니다. 업데이트가 메이저 버전을 건너뛰게 되면 `npm run update`는 아무것도 바꾸기 전에 멈추고, 메이저 버전마다 차례로 이 명령을 출력합니다.
 
-On a server with no internet access, `npm run update` takes the release from a bundle that `air-gap.sh` saved on a machine that reaches GitHub and Docker Hub: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` checks it, loads its images and moves the files to it, with no `docker compose pull`. When `npm run update` cannot reach GitHub and has no bundle, it says so and changes nothing. `IMAGE_REGISTRY` in `config.env` pulls every image from your own registry instead of Docker Hub. See [Docker Compose without internet access](/docs/installation/air-gapped#docker-compose).
+인터넷에 접근할 수 없는 서버에서는 `npm run update`가 GitHub와 Docker Hub에 닿는 머신에서 `air-gap.sh`가 저장한 번들에서 릴리스를 가져옵니다. `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update`는 `docker compose pull` 없이 번들을 확인하고, 그 이미지를 불러오고, 파일을 그 릴리스로 옮깁니다. `npm run update`가 GitHub에 닿을 수 없고 번들도 없으면 그렇다고 알리고 아무것도 바꾸지 않습니다. `config.env`의 `IMAGE_REGISTRY`는 Docker Hub 대신 자체 레지스트리에서 모든 이미지를 받습니다. [인터넷 없이 Docker Compose 사용하기](/docs/installation/air-gapped#docker-compose)를 참고하세요.
 
 나중 릴리스가 의도적으로 바꾼 기본값을 아직 그대로 가진 설정은 여러분이 정한 값이 아닙니다. `npm run update`는 새 기본값을 설정하거나, 새 기본값이 OneUptime의 동작을 바꾸는 경우에는 무엇이 바뀌었는지 알려 줍니다. 그 목록은 [기본값이 바뀐 설정](/docs/installation/upgrading#기본값이-바뀐-설정)에 있습니다. `config.env`의 `ONEUPTIME_KEEP_OLD_DEFAULTS`에 지정한 설정은 그대로 유지됩니다.
 
-Before it backs anything up or pulls an image, `npm run update` lists the breaking changes between the release that runs and the one it moves to, with the title each release's notes give them, and at a terminal asks whether to go on, as [Breaking changes between releases](/docs/installation/upgrading#breaking-changes-between-releases) says.
+`npm run update`는 무엇이든 백업하거나 이미지를 받기 전에, 실행 중인 릴리스와 옮겨 갈 릴리스 사이의 호환되지 않는 변경 사항을 각 릴리스 노트가 붙인 제목으로 나열하고, 터미널에서는 계속할지 묻습니다. [릴리스 사이의 호환되지 않는 변경 사항](/docs/installation/upgrading#릴리스-사이의-호환되지-않는-변경-사항)을 참고하세요.
 
-### Move PostgreSQL to a newer major version
+### PostgreSQL을 더 새로운 메이저 버전으로 옮기기
 
-A new install runs PostgreSQL 17: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION`, as every install made before it, runs PostgreSQL 15, which reaches its end of life on 11 November 2027: OneUptime Health warns from six months before that day. PostgreSQL does not start on data another major version made, so a new image is not enough: the data moves with a dump and a restore, which `npm run upgrade-postgres` does. Back up first, then run it in the `oneuptime` folder:
+새 설치는 PostgreSQL 17을 실행합니다. PostgreSQL이 처음 시작하기 전에 `npm start`가 `config.env`에 `POSTGRES_VERSION=17`을 설정하기 때문입니다. 그 전에 만든 모든 설치처럼 `config.env`에 `POSTGRES_VERSION`이 없는 설치는 PostgreSQL 15를 실행하며, PostgreSQL 15는 2027년 11월 11일에 지원이 종료됩니다. OneUptime 상태는 그날의 여섯 달 전부터 경고합니다. PostgreSQL은 다른 메이저 버전이 만든 데이터로는 시작하지 않으므로 새 이미지만으로는 부족합니다. 데이터는 덤프와 복원으로 옮기며, `npm run upgrade-postgres`가 이를 해 줍니다. 먼저 백업한 다음 `oneuptime` 폴더에서 실행하세요:
 
 ```bash
 npm run backup
 npm run upgrade-postgres
 ```
 
-It stops OneUptime, dumps the database with PostgreSQL 15 into the backups folder, starts PostgreSQL 17 on a new volume, `oneuptime_postgres-17`, restores the dump into it and counts the rows of every table on both sides. When they match, it sets `POSTGRES_VERSION=17` and `POSTGRES_VOLUME=postgres-17` in `config.env` and starts OneUptime on PostgreSQL 17. When a step fails, it removes the new volume and starts OneUptime again on PostgreSQL 15 and the `oneuptime_postgres` volume, which hold your data as they did.
+이 명령은 OneUptime을 멈추고, PostgreSQL 15로 데이터베이스를 백업 폴더에 덤프하고, 새 볼륨 `oneuptime_postgres-17`에서 PostgreSQL 17을 시작해 그 덤프를 복원한 뒤, 양쪽에서 모든 테이블의 행 수를 셉니다. 행 수가 일치하면 `config.env`에 `POSTGRES_VERSION=17`과 `POSTGRES_VOLUME=postgres-17`을 설정하고 PostgreSQL 17에서 OneUptime을 시작합니다. 어느 단계가 실패하면 새 볼륨을 제거하고 PostgreSQL 15와 `oneuptime_postgres` 볼륨에서 OneUptime을 다시 시작하며, 이 볼륨에는 데이터가 전과 같이 남아 있습니다.
 
-- OneUptime is down while it runs, for as long as the dump and the restore take.
-- The disk needs room for the dump and for a second copy of the database.
-- On a server with no way to Docker Hub, load the `postgres:17` image with `docker load` first.
-- With a PostgreSQL of your own (`DATABASE_HOST`), it changes nothing: upgrade yours as its provider describes.
-- The standalone quickstart has no `npm run upgrade-postgres`: `compose.quickstart.yml` runs PostgreSQL 15.
+- 실행되는 동안, 곧 덤프와 복원에 걸리는 시간만큼 OneUptime이 중단됩니다.
+- 디스크에 덤프와 데이터베이스의 두 번째 사본을 위한 공간이 있어야 합니다.
+- Docker Hub에 닿을 수 없는 서버에서는 먼저 `docker load`로 `postgres:17` 이미지를 불러오세요.
+- 직접 운영하는 PostgreSQL(`DATABASE_HOST`)이라면 아무것도 바꾸지 않습니다. 공급자가 설명하는 대로 직접 업그레이드하세요.
+- 독립 실행 빠른 시작에는 `npm run upgrade-postgres`가 없습니다. `compose.quickstart.yml`은 PostgreSQL 15를 실행합니다.
 
-The `oneuptime_postgres` volume and the dump stay. Once OneUptime works on PostgreSQL 17, remove the volume with `docker volume rm oneuptime_postgres`. After the move, going back to a release from before `POSTGRES_VERSION`, with `npm run rollback` or `ONEUPTIME_UPDATE_TO`, stops with nothing changed: that release would start PostgreSQL 15 on the old volume, without what was written since.
+`oneuptime_postgres` 볼륨과 덤프는 남습니다. PostgreSQL 17에서 OneUptime이 잘 동작하면 `docker volume rm oneuptime_postgres`로 볼륨을 제거하세요. 옮긴 뒤에 `npm run rollback`이나 `ONEUPTIME_UPDATE_TO`로 `POSTGRES_VERSION` 이전의 릴리스로 되돌아가려 하면 아무것도 바꾸지 않고 멈춥니다. 그 릴리스는 그 뒤에 쓴 내용이 없는 이전 볼륨에서 PostgreSQL 15를 시작할 것이기 때문입니다.
 
 ## OneUptime 제거
 
@@ -1131,7 +1131,7 @@ sh Scripts/Install/WithConfig.sh docker compose down --volumes --remove-orphans
 > [!CAUTION]
 > `--volumes`는 모든 모니터, 인시던트, 사용자, 텔레메트리를 영구히 삭제합니다. 그중 무엇이든 필요할 수 있다면 먼저 백업하세요.
 
-After `npm run upgrade-postgres`, PostgreSQL's data is in the `oneuptime_postgres-17` volume, and `oneuptime_postgres` keeps the data from before the move until you remove it.
+`npm run upgrade-postgres` 후에는 PostgreSQL의 데이터가 `oneuptime_postgres-17` 볼륨에 있으며, `oneuptime_postgres`는 제거할 때까지 옮기기 전의 데이터를 보관합니다.
 
 ## 독립 실행 빠른 시작 운영하기
 
@@ -1254,7 +1254,7 @@ npm run --silent doctor -- --json
 npm run --silent doctor -- --quiet
 ```
 
-It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix, nor does `--bundle`, whose archive holds the report they do not print. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+모두 정상이면 아무것도 출력하지 않고, 그렇지 않으면 확인이 필요한 것을 심각한 것부터 각각의 해결 방법과 함께 출력합니다. `--fix`는 수정마다 먼저 묻기 때문에 `--json`이나 `--quiet`와 함께 실행되지 않으며, 두 옵션이 출력하지 않는 보고서를 아카이브에 담는 `--bundle`과도 함께 실행되지 않습니다. Kubernetes에서는 `diagnose.sh --json`과 `diagnose.sh --quiet`가 같은 일을 하며, 독립 실행 빠른 시작에서는 그 doctor가 같은 일을 합니다. 이때 Docker Compose가 터미널을 주지 않도록 `-T`를 붙입니다: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## OneUptime 바깥에서 지켜보기
 
@@ -1309,7 +1309,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 먼저 `npm run doctor`를 실행하세요. 아래 문제 대부분을 해결 방법과 함께 알려 줍니다.
 
-When you ask for help, in a GitHub issue or at [oneuptime.com/support](https://oneuptime.com/support), attach the one archive `npm run doctor -- --bundle` writes in the `oneuptime` folder, `oneuptime-support-<host>-<UTC time>.tar.gz`. It holds what the doctor says, `docker compose ps`, each container's state from `docker inspect`, the last 1,000 lines of each service's log, `config.env` with each secret's value replaced by `[redacted]`, and the versions of OneUptime, Docker and the images; when OneUptime answers, its own support bundle and checks too. It is written while OneUptime is down as well, only you can read it, and it is sent nowhere: you attach it yourself. The logs can still name your users and what they monitor, so read it before you share it.
+GitHub 이슈나 [oneuptime.com/support](https://oneuptime.com/support)에서 도움을 요청할 때는 `npm run doctor -- --bundle`이 `oneuptime` 폴더에 쓰는 아카이브 하나, `oneuptime-support-<host>-<UTC time>.tar.gz`를 첨부하세요. 여기에는 doctor가 알려 주는 내용, `docker compose ps`, `docker inspect`에서 가져온 각 컨테이너의 상태, 각 서비스 로그의 마지막 1,000줄, 각 시크릿 값을 `[redacted]`로 바꾼 `config.env`, 그리고 OneUptime, Docker, 이미지의 버전이 담기며, OneUptime이 응답하면 OneUptime 자체의 지원 번들과 검사 결과도 담깁니다. 이 아카이브는 OneUptime이 중단된 동안에도 만들어지고, 여러분만 읽을 수 있으며, 어디로도 전송되지 않습니다. 직접 첨부하는 것입니다. 그래도 로그에는 사용자와 그들이 모니터링하는 대상이 나올 수 있으므로, 공유하기 전에 읽어 보세요.
 
 :::details npm start가 OneUptime을 시작하기 전에 멈춤
 `npm start`는 먼저 서버를 확인하고, OneUptime이 동작하지 못하게 할 문제가 있으면 멈춥니다. Docker나 Compose 플러그인이 없거나, Docker가 실행 중이 아니거나 사용자가 쓸 수 없거나, 다른 프로그램이 포트를 쓰고 있거나, `HOST`가 어떤 브라우저도 열 수 없는 주소인 경우입니다. ✗로 표시된 줄마다 무엇을 바꿔야 하는지 나와 있습니다. 고친 다음 `npm start`를 다시 실행하세요. 검사가 서버를 잘못 판단한다면 검사 없이 시작하세요.
