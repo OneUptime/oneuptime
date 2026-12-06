@@ -106,7 +106,10 @@ import MigrationStepsHealthUtil, {
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import TelemetryInsertRefusals from "Common/Server/Utils/Telemetry/TelemetryInsertRefusals";
 import { ClickhouseInsertRefusal } from "Common/Types/AnalyticsDatabase/ClickhouseReplicationHealth";
-import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import ProbeReplicaDiagnosticsStore, {
+  FleetProbeDescriptor,
+} from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import ProbesForFleetDiagnostics from "Common/Server/Utils/Probe/ProbesForFleetDiagnostics";
 import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
   TlsCertificateExpirySummary,
@@ -1795,25 +1798,20 @@ function toValkeyDoctorSnapshot(
   };
 }
 
-async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
+/*
+ * What the replicas of the connected probes report, for OneUptime Health's
+ * findings and the support bundle: every connected global probe first,
+ * then the custom probes that reported last, up to
+ * MAX_FLEET_PROBES_FOR_DIAGNOSTICS, so the global probes are never left
+ * out where many custom probes are connected (#12956).
+ */
+export async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
   if (!PostgresAppInstance.getDataSource() || !Redis.isConnected()) {
     return null;
   }
 
-  const probes: Array<Probe> = await ProbeService.findBy({
-    query: {
-      connectionStatus: ProbeConnectionStatus.Connected,
-    },
-    select: {
-      _id: true,
-      name: true,
-    },
-    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
-    skip: 0,
-    props: {
-      isRoot: true,
-    },
-  });
+  const probes: Array<FleetProbeDescriptor> =
+    await ProbesForFleetDiagnostics.read(MAX_FLEET_PROBES_FOR_DIAGNOSTICS);
 
   if (probes.length === 0) {
     return {
@@ -1824,18 +1822,7 @@ async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary
     };
   }
 
-  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(
-    probes
-      .filter((probe: Probe): boolean => {
-        return Boolean(probe.id);
-      })
-      .map((probe: Probe): { id: ObjectID; name?: string | undefined } => {
-        return {
-          id: probe.id!,
-          name: probe.name,
-        };
-      }),
-  );
+  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(probes);
 }
 
 /*

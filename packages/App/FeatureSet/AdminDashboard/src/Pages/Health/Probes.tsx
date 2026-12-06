@@ -3,6 +3,7 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
 import HealthPage from "./HealthPage";
 import GlobalProbeStatusElement from "../../Components/Probe/GlobalProbeStatus";
+import GlobalProbeReplicas from "./GlobalProbeReplicas";
 import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import ProbeReportedVersionUtil from "Common/Types/Probe/ProbeReportedVersion";
@@ -124,6 +125,8 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
         ]}
         userPreferencesKey="admin-health-probes-table"
       />
+      {/* Each replica of each global probe, and what it reported (#12956). */}
+      <GlobalProbeReplicas />
     </HealthPage>
   );
 };

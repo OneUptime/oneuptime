@@ -1,9 +1,14 @@
 import InstallationFleetUtil, {
   FleetProbeLoad,
+  FleetProbeReplicas,
   InstallationFleet,
 } from "../../../Types/InstallationHealth/InstallationFleet";
 import { ProbeAutoscaler } from "../../../Types/Probe/ProbeDeployment";
-import { ProbeReplicaDiagnostics } from "../../../Types/Probe/ProbeReplicaDiagnostics";
+import {
+  ProbeReplicaDiagnostics,
+  ProbeReplicaIssueKind,
+} from "../../../Types/Probe/ProbeReplicaDiagnostics";
+import { ProbeReplicaFacts } from "../../../Types/Probe/ProbeReplicaFacts";
 import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { describe, expect, test } from "@jest/globals";
 
@@ -148,12 +153,15 @@ describe("a global probe's replicas, added up", () => {
             helmDeployment: helm,
             monitorBatcherDroppedCount: 3,
           }),
-          // Gone: neither counted nor added up.
+          /*
+           * Stopped 4 minutes ago: neither counted nor added up, though
+           * listed while the server keeps its report (#12956).
+           */
           replica({
             instanceId: "c",
             helmDeployment: helm,
             monitorBatcherDroppedCount: 50,
-            reportedAt: new Date(NOW.getTime() - 10 * 60 * 1000).toISOString(),
+            reportedAt: new Date(NOW.getTime() - 4 * 60 * 1000).toISOString(),
           }),
         ],
         NOW,
@@ -164,6 +172,52 @@ describe("a global probe's replicas, added up", () => {
       load: expect.objectContaining({ resultsDropped: 3 }),
       autoscaler: ProbeAutoscaler.Keda,
       maxReplicas: 10,
+      replicas: [
+        expect.objectContaining({ instanceId: "a", issues: [] }),
+        expect.objectContaining({
+          instanceId: "b",
+          resultsDropped: 3,
+          issues: [ProbeReplicaIssueKind.BatcherDrops],
+        }),
+        expect.objectContaining({
+          instanceId: "c",
+          resultsDropped: 50,
+          issues: [ProbeReplicaIssueKind.BatcherDrops],
+        }),
+      ],
+    });
+  });
+
+  test("lists every replica the server keeps, with what it reported, one that stopped a moment ago among them (#12956)", () => {
+    // The server keeps a replica's report for 5 minutes (ProbeReplicaDiagnosticsStore), and the findings judge each it keeps.
+    const stopped: ProbeReplicaDiagnostics = replica({
+      instanceId: "d",
+      monitorBatcherDroppedCount: 340,
+      eventLoopMaxDriftMs: 4200,
+      reportedAt: new Date(NOW.getTime() - 4 * 60 * 1000).toISOString(),
+    });
+    const probe: FleetProbeReplicas = InstallationFleetUtil.getProbeReplicas(
+      [replica({ instanceId: "a" }), stopped],
+      NOW,
+    );
+
+    // Running now: the one that reported 4 minutes ago no longer counts...
+    expect(probe.replicaCount).toBe(1);
+    // ...but its findings stand, so it is listed with the numbers they are about.
+    expect(
+      probe.replicas.map((each: ProbeReplicaFacts): string => {
+        return each.instanceId;
+      }),
+    ).toEqual(["a", "d"]);
+    expect(probe.replicas[1]).toMatchObject({
+      hostname: "probe-d",
+      version: "18.4.0",
+      resultsDropped: 340,
+      longestStallMs: 4200,
+      issues: [
+        ProbeReplicaIssueKind.BatcherDrops,
+        ProbeReplicaIssueKind.HighEventLoopDrift,
+      ],
     });
   });
 
@@ -206,6 +260,7 @@ describe("a global probe's replicas, added up", () => {
       load: null,
       autoscaler: null,
       maxReplicas: null,
+      replicas: [],
     });
   });
 });
@@ -309,6 +364,36 @@ describe("the answer, as the page reads it", () => {
         },
         autoscaler: "keda",
         maxReplicas: 10,
+        replicas: [
+          {
+            instanceId: "probe-frankfurt-1",
+            hostname: "probe-frankfurt-1",
+            version: "18.3.0",
+            reportedAt: "2026-12-05T11:59:30.000Z",
+            startedAt: "2026-12-05T09:59:30.000Z",
+            monitoringWorkers: 4,
+            monitorFetchLimit: 50,
+            monitorSlotsUsed: 25,
+            monitorSlotsTotal: 40,
+            syntheticSlotsUsed: 0,
+            syntheticSlotsTotal: 2,
+            syntheticWaiting: 0,
+            syntheticRefused: 0,
+            devicePollSlotsUsed: 0,
+            devicePollSlotsTotal: 0,
+            resultsQueued: 7,
+            resultsDropped: 340,
+            longestStallMs: 120,
+            rssBytes: 800000000,
+            heapUsedBytes: 250000000,
+            ping: "native",
+            pingError: null,
+            browserReady: true,
+            browserError: null,
+            devShmFreeBytes: null,
+            issues: ["batcher_drops"],
+          },
+        ],
       },
     ],
     globalRunners: [
@@ -371,6 +456,7 @@ describe("the answer, as the page reads it", () => {
         load: null,
         autoscaler: null,
         maxReplicas: null,
+        replicas: [],
       },
     ]);
   });
