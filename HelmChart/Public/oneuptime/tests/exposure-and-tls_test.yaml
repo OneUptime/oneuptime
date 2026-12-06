@@ -98,7 +98,7 @@ tests:
       ingress.className: haproxy
     asserts:
       - failedTemplate:
-          errorPattern: 'ingress\.className is "haproxy", and the chart does not know how many proxies that ingress controller puts in front of OneUptime'
+          errorMessage: 'ingress.className is "haproxy", and the chart does not know how many proxies that ingress controller puts in front of OneUptime, so it cannot set trustedProxyHops: how far into X-Forwarded-For OneUptime reads each visitor''s address. Set ingress.className to your controller''s class if it is one the chart knows (nginx, traefik, alb, gce or gce-internal), or set trustedProxyHops: 2 for a controller that adds the visitor''s address to X-Forwarded-For, as most do, and 1 more for each proxy or CDN in front of it. See "Use your own ingress controller" in the chart''s docs/configuration.md.'
 
   - it: counts a class the chart knows as it knows it
     templates:
@@ -471,7 +471,7 @@ tests:
       tls: letsEncrypt
     asserts:
       - failedTemplate:
-          errorPattern: "tls is letsEncrypt, and host is localhost: Let's Encrypt gives certificates to domain names, not to localhost or an IP address\\."
+          errorMessage: "tls is letsEncrypt, and host is localhost: Let's Encrypt gives certificates to domain names, not to localhost or an IP address. Set host to the domain name people open OneUptime at, pointed at its address, or set tls: none until you have one."
 
   - it: refuses a certificate from Let's Encrypt for an IP address
     templates:
@@ -481,7 +481,7 @@ tests:
       tls: letsEncrypt
     asserts:
       - failedTemplate:
-          errorPattern: "tls is letsEncrypt, and host is 203\\.0\\.113\\.10: Let's Encrypt gives certificates to domain names"
+          errorMessage: "tls is letsEncrypt, and host is 203.0.113.10: Let's Encrypt gives certificates to domain names, not to localhost or an IP address. Set host to the domain name people open OneUptime at, pointed at its address, or set tls: none until you have one."
 
   - it: refuses a certificate from Let's Encrypt without the chart's gateway
     templates:
@@ -508,7 +508,7 @@ tests:
         enabled: false
     asserts:
       - failedTemplate:
-          errorPattern: "tls is none, so people open OneUptime over plain HTTP, but httpProtocol is https\\."
+          errorMessage: "tls is none, so people open OneUptime over plain HTTP, but httpProtocol is https. If TLS ends in front of OneUptime, at your ingress controller, Gateway, load balancer or CDN, set tls: external; otherwise remove httpProtocol from your values."
 
   - it: refuses them in the notes, with every workload turned off
     templates:
@@ -520,15 +520,31 @@ tests:
         disableDeployments: true
     asserts:
       - failedTemplate:
-          errorPattern: "tls is none, so people open OneUptime over plain HTTP, but httpProtocol is https\\."
+          errorMessage: "tls is none, so people open OneUptime over plain HTTP, but httpProtocol is https. If TLS ends in front of OneUptime, at your ingress controller, Gateway, load balancer or CDN, set tls: external; otherwise remove httpProtocol from your values."
 
-  - it: refuses an exposure or tls the chart does not have
+  - it: refuses a tls the chart does not have
     templates:
       - templates/app.yaml
     set:
       tls: https
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/tls': value must be one of '', 'letsEncrypt', 'external', 'none', <nil>
+
+  - it: refuses an exposure the chart does not have
+    templates:
+      - templates/app.yaml
+    set:
+      exposure: elb
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/exposure': value must be one of '', 'loadBalancer', 'ingress', 'gateway', 'nodePort', <nil>
 
   - it: says to open OneUptime over https with tls external
     templates:
