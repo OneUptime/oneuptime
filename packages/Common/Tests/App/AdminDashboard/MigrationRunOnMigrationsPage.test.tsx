@@ -284,7 +284,13 @@ describe("the latest run, as the Migrations page draws it", () => {
   test("its counts and how long, in the reader's digits", async () => {
     await drawIn("fa", <MigrationRunBlock run={runOf()} />);
 
-    expect(valueOf("migration-run-migration")).toContain("(۱۲ of ۳۱)");
+    // Its place, as the fa locale words it, in Persian digits.
+    expect(valueOf("migration-run-migration")).toBe(
+      String(readLocale("fa")["{{name}} ({{index}} of {{total}})"])
+        .replace("{{name}}", "AddFooIndex1809270000000")
+        .replace("{{index}}", "۱۲")
+        .replace("{{total}}", "۳۱"),
+    );
     // The figure kept with its unit by a no-break space.
     expect(valueOf("migration-run-heartbeat").replace(/\u00A0/g, " ")).toBe(
       String(readLocale("fa")["{{count}}s ago"]).replace("{{count}}", "۱۰"),
