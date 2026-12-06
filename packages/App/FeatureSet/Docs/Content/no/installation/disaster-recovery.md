@@ -123,7 +123,7 @@ Once a year, rehearse the loss of the whole server: on another server, follow [D
 
 ### Rehearse the Enterprise Edition's backups
 
-Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. A restored database also brings the backup settings of the install that made it, so the steps below keep the staging install away from your production backups. Between rehearsals, the weekly [restore drill](/docs/installation/backups#restore-drills) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
+Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. A restored database also brings the backup settings of the install that made it, so the steps below keep the staging install away from your production backups. Between rehearsals, the weekly [restore drill](/docs/installation/backups#gjenopprettingsøvelser) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
 
 :::steps
 #### Take a backup with the schedule off

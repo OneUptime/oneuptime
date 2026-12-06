@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Sjekker CLI-legitimasjon, servertilgjengelighet, versjonssamsvar mellom CLI og server, autentisering og `/api/admin/health/doctor` ved bruk av en administratornøkkel.
+Sjekker CLI-legitimasjon, servertilgjengelighet, versjonssamsvar mellom CLI og server, autentisering og, med en master-API-nøkkel, hva serverens egne sjekker fant: funnene OneUptime-tilstand viser i Admin Dashboard, fra `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+Sjekken `server-health` feiler når serveren viser et funn som må rettes, for eksempel at PostgreSQL ikke svarer, og kommandoen avslutter da med kode 1. Den advarer når et funn bare er verdt en titt, eller når en av serverens sjekker ikke kunne kjøre, og den består bare når serveren ikke fant noe galt. Hvert funn skrives ut under sjekken med løsningen sin. Med en hvilken som helst annen API-nøkkel hoppes sjekken over.
+
+Med `--json` har sjekken `server-health` en `findings`-liste, hver med serverens stabile `id` (for eksempel `postgres` eller `setup-email`), `level` (`fix` eller `warn`), `title`, `sentence`, `fix` og `link` (siden i Admin Dashboard eller veiledningen der det rettes), og en `unchecked`-liste over sjekkene som ikke kunne kjøre, hver med `check`, `title` og `sentence`.
 
 ### `oneuptime logs`
 
