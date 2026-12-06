@@ -52,8 +52,26 @@ const ADVANCED_BANNER: ReadonlyArray<string> = [
   ADVANCED_HEADING,
   "#",
   "# Leave these settings unless a guide tells you to change one. They are",
-  "# grouped by what they are for; the last groups are for OneUptime Cloud and",
-  "# for OneUptime's own tests, and do nothing on your server.",
+  "# grouped by what they are for. OneUptime Cloud's settings, and those for",
+  "# developing and testing OneUptime, are in config.cloud.example.env: your",
+  "# server needs none of them.",
+  RULE,
+];
+
+// config.cloud.example.env's opening, above its groups (#12851).
+const CLOUD_BANNER: ReadonlyArray<string> = [
+  RULE,
+  "# OneUptime Cloud's settings, and those for developing and testing OneUptime",
+  "#",
+  "# A self-hosted server needs none of these: config.example.env, which npm",
+  "# start copies to config.env, leaves them out, and Docker Compose and the",
+  "# Helm chart give each its default. OneUptime Cloud's tooling and CI add",
+  "# this file to config.env before turning billing on",
+  "# (Tests/Scripts/enable-billing-env-var.sh). A config.env made from an",
+  "# older config.example.env still holds them, which works as before.",
+  "#",
+  `# Made by ${GENERATE_SETTINGS_COMMAND} from the list of settings`,
+  "# (packages/Common/Server/Config/Settings.ts): change them there.",
   RULE,
 ];
 
@@ -164,6 +182,21 @@ export const renderTemplate: (
       "",
       ...ADVANCED_BANNER,
       ...renderTemplateGroups(groups, SettingTemplatePart.Advanced),
+    ].join("\n") + "\n"
+  );
+};
+
+/*
+ * config.cloud.example.env, made from the list alone: its opening, then the
+ * groups it marks Cloud (#12851).
+ */
+export const renderCloudTemplate: (
+  groups: ReadonlyArray<SettingGroupDefinition>,
+) => string = (groups: ReadonlyArray<SettingGroupDefinition>): string => {
+  return (
+    [
+      ...CLOUD_BANNER,
+      ...renderTemplateGroups(groups, SettingTemplatePart.Cloud),
     ].join("\n") + "\n"
   );
 };

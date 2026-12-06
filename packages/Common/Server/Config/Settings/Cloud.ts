@@ -9,7 +9,8 @@ import {
 const CloudSettings: SettingGroupDefinition = {
   id: "cloud",
   title: "OneUptime Cloud only: billing, plans, analytics and marketplaces",
-  template: SettingTemplatePart.Advanced,
+  // In config.cloud.example.env: a self-hosted server needs none of them (#12851).
+  template: SettingTemplatePart.Cloud,
   settings: [
     {
       name: "SUBSCRIPTION_PLAN_BASIC",

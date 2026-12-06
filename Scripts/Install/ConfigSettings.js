@@ -38,6 +38,9 @@ const { readSettingRegistry } = require("./SettingValues");
 
 const CONFIG_FILE = "config.env";
 const TEMPLATE_FILE = "config.example.env";
+// Every setting OneUptime reads: config.example.env leaves OneUptime Cloud's out (#12851).
+const SETTINGS_REFERENCE_URL =
+  "https://oneuptime.com/docs/self-hosted/settings-reference";
 const BASE_COMPOSE_FILE = "docker-compose.base.yml";
 
 // The block of docker-compose.base.yml that lists settings by name alone.
@@ -494,7 +497,7 @@ const settingNameFindings = (settings, known) => {
         : `${name} in ${CONFIG_FILE} is not a setting OneUptime reads, so it does nothing.`,
       fix: closest
         ? `Rename ${name} to ${closest} in ${CONFIG_FILE}, then run npm start.`
-        : `Check the name against ${TEMPLATE_FILE}, which lists every setting, or delete the line.`,
+        : `Check the name against ${SETTINGS_REFERENCE_URL}, which lists every setting, or delete the line.`,
     });
   }
 

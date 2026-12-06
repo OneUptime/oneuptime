@@ -15,6 +15,7 @@ import {
   getAdvancedPart,
   getTemplateSettings,
   renderChartSettingNames,
+  renderCloudTemplate,
   renderSettingRegistry,
   renderSettingsReference,
   renderTemplate,
@@ -72,7 +73,7 @@ describe("the files the list of settings makes", () => {
     expect(driftedSettingFiles(REPOSITORY_ROOT)).toEqual([]);
   });
 
-  test("are config.example.env, the registry the scripts read, the chart's names and the docs' reference", () => {
+  test("are config.example.env, config.cloud.example.env, the registry the scripts read, the chart's names and the docs' reference", () => {
     const paths: Array<string> = expectedSettingFiles(REPOSITORY_ROOT).map(
       (file: ExpectedSettingFile): string => {
         return file.path;
@@ -82,6 +83,7 @@ describe("the files the list of settings makes", () => {
     expect(paths).toEqual(
       expect.arrayContaining([
         SETTING_FILES.template,
+        SETTING_FILES.cloudTemplate,
         SETTING_FILES.registry,
         SETTING_FILES.chartNames,
         SETTING_FILES.reference,
@@ -263,6 +265,63 @@ describe("config.example.env's ADVANCED part", () => {
       { name: "LOG_LEVEL", value: "INFO", isAdvanced: true },
       { name: "LOG_FORMAT", value: "text", isAdvanced: true },
     ]);
+  });
+
+  // OneUptime Cloud's settings and the tests' (#12851).
+  test("the groups of the Cloud part go to config.cloud.example.env, under its own opening", () => {
+    const cloud: string = renderCloudTemplate(groups);
+
+    expect(cloud.startsWith("# ====")).toBe(true);
+    expect(cloud).toContain("# OneUptime Cloud's settings");
+    expect(cloud).toContain("Tests/Scripts/enable-billing-env-var.sh");
+    expect(cloud).toContain("# --- Cloud only ---\n\nBILLING_ENABLED=false\n");
+    // A group of another part is not this file's.
+    expect(cloud).not.toContain("LOG_LEVEL");
+    expect(cloud.endsWith("\n")).toBe(true);
+    expect(
+      getTemplateSettings(cloud).map((entry: { name: string }): string => {
+        return entry.name;
+      }),
+    ).toEqual(["BILLING_ENABLED"]);
+  });
+
+  test("config.example.env holds none of the list's Cloud settings, and config.cloud.example.env each one with a line", () => {
+    const names: (text: string) => Array<string> = (
+      text: string,
+    ): Array<string> => {
+      return getTemplateSettings(text).map(
+        (entry: { name: string }): string => {
+          return entry.name;
+        },
+      );
+    };
+    const template: Array<string> = names(readFromRoot(SETTING_FILES.template));
+    const cloud: Array<string> = names(
+      readFromRoot(SETTING_FILES.cloudTemplate),
+    );
+    const listed: Array<string> = [];
+
+    for (const each of SETTING_GROUPS) {
+      if (each.template !== SettingTemplatePart.Cloud) {
+        continue;
+      }
+
+      for (const setting of each.settings) {
+        if (setting.template && !setting.template.isCommentedOut) {
+          listed.push(setting.name);
+        }
+      }
+    }
+
+    expect(cloud).toEqual(listed);
+    expect(cloud).toEqual(
+      expect.arrayContaining(["BILLING_ENABLED", "SUBSCRIPTION_PLAN_BASIC"]),
+    );
+    expect(
+      template.filter((name: string): boolean => {
+        return listed.includes(name);
+      }),
+    ).toEqual([]);
   });
 });
 

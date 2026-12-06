@@ -4,6 +4,7 @@ import { SETTING_GROUPS, SETTING_PREFIXES } from "./Settings";
 import {
   SETTING_FILES,
   renderChartSettingNames,
+  renderCloudTemplate,
   renderSettingRegistry,
   renderSettingsReference,
   renderTemplate,
@@ -62,6 +63,12 @@ export const expectedSettingFiles: (
   files.push({
     path: SETTING_FILES.template,
     text: renderTemplate(template, SETTING_GROUPS),
+  });
+
+  // OneUptime Cloud's settings, and those for developing and testing OneUptime: config.example.env leaves them out (#12851).
+  files.push({
+    path: SETTING_FILES.cloudTemplate,
+    text: renderCloudTemplate(SETTING_GROUPS),
   });
 
   files.push({

@@ -9,7 +9,8 @@ import {
 const DevelopmentSettings: SettingGroupDefinition = {
   id: "development",
   title: "Development and tests only",
-  template: SettingTemplatePart.Advanced,
+  // In config.cloud.example.env: a self-hosted server needs none of them (#12851).
+  template: SettingTemplatePart.Cloud,
   settings: [
     {
       name: "DATABASE_MIGRATIONS_HOST",
