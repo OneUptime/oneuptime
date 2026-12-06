@@ -15,8 +15,12 @@
  * stand-ins for the app, PostgreSQL, Valkey, ClickHouse and Docker: it
  * prints the server's findings on a healthy install and on a broken one,
  * says PostgreSQL does not answer when PostgreSQL is stopped, and prints
- * --json and --quiet as npm run doctor does. Then the compose file, the
- * App image and the docs that make it so.
+ * --json and --quiet as npm run doctor does. What OneUptime answers it
+ * says with the doctors' one renderer (ServerFindings.js, #12819) - its
+ * notes, guides and lines too - in its own words: the quickstart's
+ * commands and .env, never npm's, config.env or kubectl. Then the compose
+ * file, the App image, which must hold every module it requires, and the
+ * docs that make it so.
  */
 
 const fs = require("fs");
@@ -25,10 +29,11 @@ const net = require("net");
 const os = require("os");
 const path = require("path");
 const { builtinModules } = require("module");
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 const { finding } = require("../../Scripts/Install/DoctorFinding");
-const { MARKS: START_MARKS } = require("../../Scripts/Install/StartOutput");
+const DoctorOutput = require("../../Scripts/Install/DoctorOutput");
+const ServerFindings = require("../../Scripts/Install/ServerFindings");
 const npmRunDoctor = require("../../Scripts/Install/Doctor");
 const quickstartDoctor = require("../../Scripts/Install/QuickstartDoctor");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
@@ -80,6 +85,70 @@ const BROKEN = {
   unchecked: [],
   version: { current: "14.0.109" },
 };
+
+/*
+ * A newer release with nothing to read before taking it: worth knowing,
+ * nothing to fix (#12885). Its fix is the server's own words, as it says
+ * them where it is not told it runs on Docker Compose or Kubernetes.
+ */
+const UPDATE_WITH_NOTHING_TO_READ = {
+  id: "update-available",
+  level: "info",
+  title: "Version",
+  sentence:
+    "This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+  fixSentence:
+    "Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes.",
+  adminPath: null,
+  guidePath: "/docs/installation/upgrading",
+};
+
+// ...and one with breaking changes in between, each a line under it.
+const UPDATE_WITH_BREAKING_CHANGES = Object.assign(
+  {},
+  UPDATE_WITH_NOTHING_TO_READ,
+  {
+    level: "warn",
+    sentence:
+      "This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+    details: [
+      "18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+      "18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+    ],
+  },
+);
+
+// A finding fixed on a page of the Admin Dashboard, and explained in a guide (#12794).
+const CLICKHOUSE_DISK = {
+  id: "clickhouse-disk",
+  level: "warn",
+  title: "ClickHouse disk",
+  sentence: "ClickHouse's disk default has 9 GB free of 100 GB.",
+  fixSentence: "Give the disk more space.",
+  adminPath: "/admin/health/clickhouse",
+  guidePath: "/docs/self-hosted/oneuptime-health#clickhouse-disk",
+};
+
+const NEWER_RELEASE = {
+  current: "18.0.0",
+  latest: "18.4.0",
+  isUpdateAvailable: true,
+};
+
+// What the server says of its products (#7481) when SERVER_PRODUCTS in .env switched some off.
+const PRODUCTS_SWITCHED_OFF = {
+  source: "env",
+  onCount: 4,
+  switchableCount: 12,
+  switchedOff: [{ title: "Logs" }, { title: "Traces" }],
+  unknownNames: ["bogus"],
+  isTelemetryIngestionStopped: false,
+  offByIngestion: [],
+  shouldSuggestStoppingIngestion: true,
+};
+
+// The quickstart's commands, and nothing of npm run doctor's, the full install's or Kubernetes'.
+const NOT_THE_QUICKSTARTS = /\bnpm\b|config\.env|kubectl|\bhelm\b/;
 
 const listen = (server, at) => {
   return new Promise((resolve) => {
@@ -137,8 +206,14 @@ describe("node Scripts/Install/QuickstartDoctor.js, as the doctor service runs i
   let secrets = "";
   let ports = {};
   let servers = [];
-  // What the app answers, and what it was asked.
-  const app = { ready: 200, answer: HEALTHY, presented: [], posts: 0 };
+  // What the app answers, whether it hangs up on the doctor's question instead, and what it was asked.
+  const app = {
+    ready: 200,
+    answer: HEALTHY,
+    hangsUp: false,
+    presented: [],
+    posts: 0,
+  };
 
   beforeAll(async () => {
     work = fs.mkdtempSync(path.join(os.tmpdir(), "quickstart-doctor-"));
@@ -155,6 +230,12 @@ describe("node Scripts/Install/QuickstartDoctor.js, as the doctor service runs i
       if (req.method === "POST" && req.url === "/api/admin/health/doctor") {
         app.posts++;
         app.presented.push(req.headers["clusterkey"]);
+
+        if (app.hangsUp) {
+          req.socket.destroy();
+          return;
+        }
+
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(app.answer));
         return;
@@ -196,6 +277,7 @@ describe("node Scripts/Install/QuickstartDoctor.js, as the doctor service runs i
   beforeEach(() => {
     app.ready = 200;
     app.answer = HEALTHY;
+    app.hangsUp = false;
     app.presented = [];
     app.posts = 0;
     fs.writeFileSync(path.join(secrets, "ONEUPTIME_SECRET"), KEY);
@@ -312,6 +394,164 @@ describe("node Scripts/Install/QuickstartDoctor.js, as the doctor service runs i
       `  ✗ The app does not answer at 127.0.0.1:${ports.closed} (nothing listens on port ${ports.closed}), so nobody can use OneUptime.\n      Fix: Start it with docker compose -f compose.quickstart.yml up -d, and read its log: docker compose -f compose.quickstart.yml logs app --tail=200`,
     );
     expect(app.posts).toBe(0);
+  });
+
+  // fetch rejects with an Error, said in words as the other doctors say a request that failed (#12819).
+  test("when the app hangs up on the doctor's question: OneUptime did not answer, said in words, with the quickstart's fix", async () => {
+    app.hangsUp = true;
+
+    const { code, stdout } = await runDoctor([], envOf());
+    const said = stdout.split("\n").find((line) => {
+      return (
+        line.indexOf("  ✗ OneUptime did not answer its own health check") === 0
+      );
+    });
+
+    expect(code).toBe(1);
+    expect(app.posts).toBe(1);
+    // What went wrong in words ("other side closed"), never a bare code such as UND_ERR_SOCKET.
+    expect(said).toMatch(
+      /^ {2}✗ OneUptime did not answer its own health check \([a-z][^A-Z)]*\), so the doctor could not tell how its databases, migrations, queues and setup are\.$/,
+    );
+    expect(stdout).toContain(
+      `${said}\n      Fix: Read the app's log: docker compose -f compose.quickstart.yml logs app --tail=200, then run ${DOCTOR} again.\n`,
+    );
+  });
+
+  // #12885: what OneUptime says is worth knowing is a note, as npm run doctor says it.
+  test("a newer release with nothing to read: a note with its guide, counted as nothing, and exit 0", async () => {
+    app.answer = Object.assign({}, HEALTHY, {
+      findings: [UPDATE_WITH_NOTHING_TO_READ],
+      version: NEWER_RELEASE,
+    });
+
+    const { code, stdout } = await runDoctor([], envOf());
+
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      [
+        "  • Version: This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+        // Where updating is explained (#12794); no fix, as nothing needs doing.
+        "      Guide: https://oneuptime.com/docs/installation/upgrading",
+        "",
+      ].join("\n"),
+    );
+    // A note is no fault: the server is all right.
+    expect(stdout).toContain(
+      "  ✓ PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.",
+    );
+    expect(stdout.trimEnd().split("\n").pop()).toBe("Everything looks right.");
+
+    // --quiet says nothing of it.
+    expect(await runDoctor(["--quiet"], envOf())).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+    });
+  });
+
+  test("a newer release with breaking changes in between: each a line under it, then its fix", async () => {
+    app.answer = Object.assign({}, HEALTHY, {
+      findings: [UPDATE_WITH_BREAKING_CHANGES],
+      version: NEWER_RELEASE,
+    });
+
+    const { code, stdout } = await runDoctor([], envOf());
+
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      [
+        "  ! Version: This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+        "        - 18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+        "        - 18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+        // The server's own fix, ending with its guide.
+        "      Fix: Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes. https://oneuptime.com/docs/installation/upgrading",
+        "",
+      ].join("\n"),
+    );
+    // ...which is not said twice.
+    expect(stdout).not.toContain(
+      "Guide: https://oneuptime.com/docs/installation/upgrading",
+    );
+    expect(stdout).toContain("\nNothing to fix. 1 thing worth a look.\n");
+
+    const report = JSON.parse((await runDoctor(["--json"], envOf())).stdout);
+
+    expect(reportProblemsOf(report)).toEqual([]);
+    expect(
+      report.findings.find((entry) => {
+        return entry.id === "update-available";
+      }).details,
+    ).toEqual([
+      "- 18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+      "- 18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+    ]);
+  });
+
+  test("a finding the Admin Dashboard fixes: its page in the fix, and its guide on a line of its own (#12794)", async () => {
+    app.answer = Object.assign({}, HEALTHY, { findings: [CLICKHOUSE_DISK] });
+
+    const lines = [
+      "  ! ClickHouse disk: ClickHouse's disk default has 9 GB free of 100 GB.",
+      "      Fix: Give the disk more space. http://oneuptime.example.com/admin/health/clickhouse",
+      "      Guide: https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+    ];
+    const { code, stdout } = await runDoctor([], envOf());
+
+    expect(code).toBe(0);
+    expect(stdout).toContain(`${lines.join("\n")}\n`);
+
+    // --quiet, as npm run doctor -- --quiet prints it.
+    expect((await runDoctor(["--quiet"], envOf())).stdout).toBe(
+      [
+        "What needs attention on this server:",
+        ...lines,
+        "",
+        "Nothing to fix. 1 thing worth a look.",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("the products SERVER_PRODUCTS in .env switches off: a note, and a name OneUptime does not know worth a look, in the quickstart's words (#7481)", async () => {
+    app.answer = Object.assign({}, HEALTHY, {
+      products: PRODUCTS_SWITCHED_OFF,
+    });
+
+    const { code, stdout } = await runDoctor([], envOf());
+
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      "  • Products: 4 of 12 on, set by SERVER_PRODUCTS in .env. Switched off: Logs and Traces.\n",
+    );
+    expect(stdout).toContain(
+      [
+        "  ! SERVER_PRODUCTS in .env names what OneUptime does not know, so it left it out: bogus.",
+        "      Fix: Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run docker compose -f compose.quickstart.yml up -d. See https://oneuptime.com/docs/installation/docker-compose#run-only-what-you-need",
+        "",
+      ].join("\n"),
+    );
+    expect(stdout).toContain(
+      "  • Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: set DISABLE_TELEMETRY_INGESTION=true in .env, then run docker compose -f compose.quickstart.yml up -d.\n",
+    );
+    expect(stdout).not.toMatch(NOT_THE_QUICKSTARTS);
+    expect(stdout).toContain("\nNothing to fix. 1 thing worth a look.\n");
+
+    const report = JSON.parse((await runDoctor(["--json"], envOf())).stdout);
+
+    expect(reportProblemsOf(report)).toEqual([]);
+    expect(
+      report.findings
+        .filter((entry) => {
+          return entry.id.indexOf("products-") === 0;
+        })
+        .map((entry) => {
+          return [entry.id, entry.level];
+        }),
+    ).toEqual([
+      ["products-unknown-names", "warn"],
+      ["products-switched-off", "note"],
+    ]);
   });
 
   test.each([
@@ -678,26 +918,222 @@ describe("what it says (QuickstartDoctor.js)", () => {
     expect(said({ status: 500, json: null })).toEqual([
       ["server-answer-unreadable", "warn"],
     ]);
+    // Its deadline, not npm run doctor's 10 seconds.
     expect(
       quickstartDoctor.serverFindingsOf({ error: { code: "ETIMEDOUT" } })[0]
         .message,
     ).toBe(
       "OneUptime did not answer its own health check within 20 seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.",
     );
+    // An Error, as fetch rejects with, in words.
+    expect(
+      quickstartDoctor.serverFindingsOf({
+        error: Object.assign(new Error("connect ECONNREFUSED 10.0.0.2:3002"), {
+          code: "ECONNREFUSED",
+        }),
+      })[0].message,
+    ).toBe(
+      "OneUptime did not answer its own health check (connection refused), so the doctor could not tell how its databases, migrations, queues and setup are.",
+    );
+    // A key OneUptime refuses: the one in the volume, which the app and the ingress read only as they start.
+    expect(quickstartDoctor.serverFindingsOf({ status: 401 })[0]).toEqual({
+      id: "server-key-refused",
+      level: "warn",
+      message:
+        "OneUptime did not accept the cluster key in the server-secrets volume, so it runs with another one and the doctor cannot ask it how it is.",
+      fix: "Run docker compose -f compose.quickstart.yml up -d --force-recreate app ingress, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env.",
+      details: [],
+    });
 
-    // Each fix is the quickstart's own command, never npm's or config.env.
+    // Each fix is the quickstart's own command, never npm's, config.env or kubectl.
     for (const response of [
       { keyMissing: true },
       { error: { code: "ECONNREFUSED" } },
+      { error: { code: "ETIMEDOUT" } },
       { status: 404 },
+      { status: 400 },
       { status: 401 },
       { status: 500 },
     ]) {
       const [entry] = quickstartDoctor.serverFindingsOf(response, null);
 
       expect(entry.fix).toContain("docker compose -f compose.quickstart.yml");
-      expect(entry.fix).not.toMatch(/npm |config\.env/);
+      expect(entry.fix).not.toMatch(NOT_THE_QUICKSTARTS);
     }
+  });
+
+  test("why OneUptime did not say: npm run doctor's ids and levels, in the quickstart's words", () => {
+    for (const response of [
+      { error: { code: "ECONNREFUSED" } },
+      { error: { code: "ETIMEDOUT" } },
+      { status: 404 },
+      { status: 400 },
+      { status: 401 },
+      { status: 502 },
+    ]) {
+      const [ours] = quickstartDoctor.serverFindingsOf(response, null);
+      // npm run doctor's requests give an error by its code.
+      const [theirs] = npmRunDoctor.serverFindings(
+        response.error ? { error: response.error.code } : response,
+        null,
+      );
+
+      expect([ours.id, ours.level]).toEqual([theirs.id, theirs.level]);
+      expect(ours.fix).not.toBe(theirs.fix);
+      expect(theirs.fix).toMatch(/\bnpm\b/);
+      expect(ours.fix).toContain(quickstartDoctor.COMPOSE);
+    }
+  });
+
+  test("askServer's errors as the renderer takes them: a code it has words for, else what the error says", () => {
+    const of = (error) => {
+      return quickstartDoctor.serverResponseOf({ error: error }).error;
+    };
+
+    expect(
+      of(
+        Object.assign(new Error("connect ECONNREFUSED 10.0.0.2:3002"), {
+          code: "ECONNREFUSED",
+        }),
+      ),
+    ).toBe("ECONNREFUSED");
+    // withDeadline's, which the renderer says with the doctor's seconds.
+    expect(of({ code: "ETIMEDOUT" })).toBe("ETIMEDOUT");
+    expect(
+      of({ code: "ENOTFOUND", message: "getaddrinfo ENOTFOUND app" }),
+    ).toBe("ENOTFOUND");
+    // fetch's own, said better by its message.
+    expect(
+      of(
+        Object.assign(new Error("other side closed"), {
+          code: "UND_ERR_SOCKET",
+        }),
+      ),
+    ).toBe("other side closed");
+    expect(of(new TypeError("fetch failed"))).toBe("fetch failed");
+    // A code with neither words nor a message, as npm run doctor says it.
+    expect(of({ code: "EPIPE" })).toBe("EPIPE");
+    expect(of({})).toBe("ERROR");
+    expect(of("the socket broke")).toBe("the socket broke");
+
+    // An answer, and none, are passed on as they are.
+    const answer = { status: 200, json: HEALTHY };
+
+    expect(quickstartDoctor.serverResponseOf(answer)).toBe(answer);
+    expect(quickstartDoctor.serverResponseOf(null)).toBe(null);
+  });
+
+  test("the quickstart's words (ServerFindings.js): its commands and .env, never npm's, config.env or kubectl", () => {
+    const words = ServerFindings.quickstartWordsOf();
+
+    // Every word the renderer reads, as the other doctors' words have them.
+    expect(Object.keys(words).sort()).toEqual(
+      Object.keys(ServerFindings.composeWordsOf()).sort(),
+    );
+    expect(Object.keys(words).sort()).toEqual(
+      Object.keys(ServerFindings.kubernetesWordsOf()).sort(),
+    );
+
+    for (const [name, said] of Object.entries(words)) {
+      expect({ name, said: typeof said === "string" ? said : "" }).toEqual({
+        name,
+        said: expect.not.stringMatching(NOT_THE_QUICKSTARTS),
+      });
+    }
+
+    for (const name of [
+      "notAnsweringFix",
+      "tooOldFix",
+      "keyRefusedFix",
+      "keyPlaceholderFix",
+      "unreadableFix",
+      "productsUnknownFix",
+      "ingestionUnneededFix",
+    ]) {
+      expect({
+        name,
+        runsTheQuickstarts:
+          words[name].indexOf(quickstartDoctor.COMPOSE) !== -1,
+      }).toEqual({ name, runsTheQuickstarts: true });
+    }
+
+    expect(words.notAnsweringFix).toContain(
+      `then run ${quickstartDoctor.DOCTOR_COMMAND} again`,
+    );
+    expect(words.productsSetBy).toBe("set by SERVER_PRODUCTS in .env");
+    expect(words.ingestionUnneededFix).toContain(
+      "DISABLE_TELEMETRY_INGESTION=true in .env",
+    );
+    expect(words.answerSeconds).toBe(20);
+    expect(
+      ServerFindings.quickstartWordsOf({ answerSeconds: 7 }).answerSeconds,
+    ).toBe(7);
+  });
+
+  test("the products it says, in the quickstart's words, and none when OneUptime did not say them", () => {
+    const publicUrl = `http://${HOST}`;
+    const answer = Object.assign({}, HEALTHY, {
+      products: PRODUCTS_SWITCHED_OFF,
+    });
+    const findings = quickstartDoctor.productsFindingsOf(
+      { status: 200, json: answer },
+      publicUrl,
+    );
+
+    expect(findings).toEqual(
+      ServerFindings.productsFindings(
+        PRODUCTS_SWITCHED_OFF,
+        publicUrl,
+        ServerFindings.quickstartWordsOf(),
+      ),
+    );
+    expect(
+      findings.map((entry) => {
+        return [entry.id, entry.level];
+      }),
+    ).toEqual([
+      ["products-switched-off", "note"],
+      ["products-unknown-names", "warn"],
+      ["telemetry-ingestion-unneeded", "note"],
+    ]);
+
+    for (const entry of findings) {
+      expect(`${entry.message} ${entry.fix || ""}`).not.toMatch(
+        NOT_THE_QUICKSTARTS,
+      );
+    }
+
+    // An admin's choice in the Admin Dashboard, at its page.
+    expect(
+      quickstartDoctor.productsFindingsOf(
+        {
+          status: 200,
+          json: Object.assign({}, HEALTHY, {
+            products: Object.assign({}, PRODUCTS_SWITCHED_OFF, {
+              source: "saved",
+            }),
+          }),
+        },
+        publicUrl,
+      )[0].message,
+    ).toBe(
+      "Products: 4 of 12 on, set in the Admin Dashboard at http://oneuptime.example.com/admin/settings/products. Switched off: Logs and Traces.",
+    );
+
+    // No answer, no products, or a server older than them.
+    expect(quickstartDoctor.productsFindingsOf(null, publicUrl)).toEqual([]);
+    expect(
+      quickstartDoctor.productsFindingsOf({ status: 404 }, publicUrl),
+    ).toEqual([]);
+    expect(
+      quickstartDoctor.productsFindingsOf({ error: { code: "ETIMEDOUT" } }),
+    ).toEqual([]);
+    expect(
+      quickstartDoctor.productsFindingsOf(
+        { status: 200, json: HEALTHY },
+        publicUrl,
+      ),
+    ).toEqual([]);
   });
 
   test("the containers Docker lists: each state, init-secrets only when it failed", () => {
@@ -743,7 +1179,25 @@ describe("what it says (QuickstartDoctor.js)", () => {
       })
       .concat(quickstartDoctor.appFindingsOf({ status: 503, body: "" }))
       .concat(quickstartDoctor.appFindingsOf({ error: { code: "ENOTFOUND" } }))
-      .concat(quickstartDoctor.containersUncheckedOf("no socket"));
+      .concat(quickstartDoctor.containersUncheckedOf("no socket"))
+      .concat(quickstartDoctor.serverFindingsOf({ status: 404 }, null))
+      .concat(
+        quickstartDoctor.productsFindingsOf(
+          {
+            status: 200,
+            json: Object.assign({}, HEALTHY, {
+              products: PRODUCTS_SWITCHED_OFF,
+            }),
+          },
+          null,
+        ),
+      )
+      .filter((entry) => {
+        return entry.fix;
+      });
+
+    // The three datastores, the app twice, the containers, an old server and a product name.
+    expect(all.length).toBe(8);
 
     for (const entry of all) {
       expect({
@@ -751,16 +1205,19 @@ describe("what it says (QuickstartDoctor.js)", () => {
         kebab: /^[a-z0-9]+(-[a-z0-9]+)*$/.test(entry.id),
       }).toEqual({ id: entry.id, kebab: true });
       expect(entry.fix).toContain("docker compose -f compose.quickstart.yml");
-      expect(entry.fix).not.toMatch(/npm |config\.env/);
+      expect(entry.fix).not.toMatch(NOT_THE_QUICKSTARTS);
     }
   });
 });
 
 /*
  * The quickstart's doctor says what npm run doctor says of OneUptime's
- * answer, in the same marks and words: it keeps copies of Doctor.js's
- * helpers, as the image has no Doctor.js and its dependencies, and these
- * hold the copies to the originals.
+ * answer, in the same marks and words: both call the doctors' one renderer
+ * (ServerFindings.js) and print with DoctorOutput.js (#12819), which the
+ * App image carries beside it. Its copies of them had drifted: they dropped
+ * the server's notes (#12885), guides (#12794) and lines. Only the doctor's
+ * own words differ - its commands and .env - where OneUptime did not say
+ * how it is, and of the products.
  */
 describe("as npm run doctor says it (Doctor.js)", () => {
   const answers = [
@@ -790,10 +1247,32 @@ describe("as npm run doctor says it (Doctor.js)", () => {
         version: { current: "14.0.109", isUpdateAvailable: true },
       },
     ],
+    [
+      "with a note, a page, a guide and lines",
+      {
+        findings: [
+          UPDATE_WITH_NOTHING_TO_READ,
+          CLICKHOUSE_DISK,
+          EMAIL_NOT_SET_UP,
+        ],
+        checked: ["postgres", "clickhouse", "valkey", "queue-workers"],
+        unchecked: [],
+        version: NEWER_RELEASE,
+      },
+    ],
+    [
+      "with breaking changes in between",
+      {
+        findings: [UPDATE_WITH_BREAKING_CHANGES],
+        checked: ["postgres", "clickhouse", "valkey", "queue-workers"],
+        unchecked: [],
+        version: NEWER_RELEASE,
+      },
+    ],
   ];
 
   test.each(answers)(
-    "%s: the same findings, ids, fixes and summary",
+    "%s: the same findings, ids, fixes, guides, lines and summary",
     (_label, answer) => {
       const response = { status: 200, json: answer };
       const publicUrl = `http://${HOST}`;
@@ -801,43 +1280,98 @@ describe("as npm run doctor says it (Doctor.js)", () => {
       const theirs = npmRunDoctor.serverFindings(response, publicUrl);
 
       expect(ours).toEqual(theirs);
+      expect(ours.map(quickstartDoctor.linesOf)).toEqual(
+        theirs.map(npmRunDoctor.linesOf),
+      );
       expect(quickstartDoctor.summaryOf(ours)).toBe(
         npmRunDoctor.summaryOf(theirs),
       );
     },
   );
 
-  test("the same fix for each finding OneUptime answers", () => {
+  // #12885: info is worth knowing, nothing to fix - a note, with no fix.
+  test("what OneUptime says is worth knowing is a note, after the rest, and counts as nothing", () => {
+    const findings = quickstartDoctor.serverFindingsOf(
+      {
+        status: 200,
+        json: Object.assign({}, HEALTHY, {
+          findings: [UPDATE_WITH_NOTHING_TO_READ],
+          version: NEWER_RELEASE,
+        }),
+      },
+      `http://${HOST}`,
+    );
+
+    expect(
+      findings.map((entry) => {
+        return [entry.id, entry.level, entry.fix];
+      }),
+    ).toEqual([
+      ["server-healthy", "ok", null],
+      ["update-available", "note", null],
+    ]);
+    expect(findings[1].guide).toBe(
+      "https://oneuptime.com/docs/installation/upgrading",
+    );
+    expect(quickstartDoctor.summaryOf(findings)).toBe(
+      "Everything looks right.",
+    );
+  });
+
+  test("the same fix and guide for each finding OneUptime answers", () => {
+    const publicUrl = `http://${HOST}`;
+
     for (const entry of [
       EMAIL_NOT_SET_UP,
       POSTGRES_NOT_ANSWERING,
+      CLICKHOUSE_DISK,
       { id: "setup-probes", guidePath: "/docs/probes" },
       { id: "x", fixSentence: "Do it.", guidePath: "/docs/x" },
       { id: "y" },
     ]) {
-      expect(quickstartDoctor.serverFixOf(entry, `http://${HOST}`)).toBe(
-        npmRunDoctor.serverFixOf(entry, `http://${HOST}`),
-      );
+      const response = {
+        status: 200,
+        json: {
+          findings: [
+            Object.assign({ level: "warn", sentence: "Found." }, entry),
+          ],
+        },
+      };
+      const [ours] = quickstartDoctor.serverFindingsOf(response, publicUrl);
+      const [theirs] = npmRunDoctor.serverFindings(response, publicUrl);
+
+      expect({ id: entry.id, fix: ours.fix, guide: ours.guide }).toEqual({
+        id: entry.id,
+        fix: npmRunDoctor.serverFixOf(entry, publicUrl),
+        guide: theirs.guide,
+      });
     }
   });
 
-  test("the same marks and lines, and the summary of each count", () => {
-    expect(quickstartDoctor.MARKS).toEqual({
-      fix: START_MARKS.stop,
-      warn: START_MARKS.warn,
-      note: "•",
-      ok: START_MARKS.ok,
-    });
+  test("the same marks and lines - details, fix and guide - and the summary of each count", () => {
+    // Both print a finding as every doctor does.
+    expect(quickstartDoctor.linesOf).toBe(DoctorOutput.linesOf);
+    expect(quickstartDoctor.summaryOf).toBe(DoctorOutput.summaryOf);
+
+    const withGuide = (level) => {
+      return Object.assign(
+        finding("an-id", level, "What it found.", "The fix.", ["a detail"]),
+        { guide: "https://oneuptime.com/docs/a-guide" },
+      );
+    };
 
     for (const level of ["fix", "warn", "note", "ok"]) {
-      const entry = finding("an-id", level, "What it found.", "The fix.", [
-        "a detail",
-      ]);
-
-      expect(quickstartDoctor.linesOf(entry)).toEqual(
-        npmRunDoctor.linesOf(entry),
+      expect(quickstartDoctor.linesOf(withGuide(level))).toEqual(
+        npmRunDoctor.linesOf(withGuide(level)),
       );
     }
+
+    expect(quickstartDoctor.linesOf(withGuide("fix"))).toEqual([
+      "  ✗ What it found.",
+      "        a detail",
+      "      Fix: The fix.",
+      "      Guide: https://oneuptime.com/docs/a-guide",
+    ]);
 
     for (const findings of [
       [],
@@ -845,6 +1379,7 @@ describe("as npm run doctor says it (Doctor.js)", () => {
       [finding("a", "fix", "A."), finding("b", "fix", "B.")],
       [finding("a", "warn", "A.")],
       [finding("a", "fix", "A."), finding("b", "warn", "B.")],
+      [finding("a", "note", "A.")],
     ]) {
       expect(quickstartDoctor.summaryOf(findings)).toBe(
         npmRunDoctor.summaryOf(findings),
@@ -967,10 +1502,14 @@ describe("the App image carries it", () => {
   test("copies the doctor and each module it requires to its own path under /usr/src, root-owned, and nothing else of Scripts/", () => {
     const modules = modulesOf("QuickstartDoctor.js").sort();
 
+    // The doctors' one renderer of OneUptime's answer, and how they print it (#12819), among them.
     expect(modules).toEqual([
       "DoctorFinding.js",
+      "DoctorOutput.js",
       "DoctorReport.js",
       "QuickstartDoctor.js",
+      "ServerFindings.js",
+      "StartOutput.js",
       "UncheckedChecks.js",
     ]);
     expect(
@@ -998,6 +1537,63 @@ describe("the App image carries it", () => {
     );
   });
 
+  /*
+   * As the doctor service runs it there, with only the files the image
+   * copies: a module it requires that the image lacks stops it before it
+   * says anything ("Cannot find module").
+   */
+  test("runs from only what the image copies, as the doctor service runs it", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "quickstart-image-"));
+
+    try {
+      for (const copy of copies) {
+        const target = path.join(root, copy.target);
+
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.copyFileSync(path.join(REPO_ROOT, copy.source), target);
+      }
+
+      const entrypoint = yaml.load(fs.readFileSync(COMPOSE_FILE, "utf8"))
+        .services.doctor.entrypoint;
+      // Nothing answers on port 1: the app is down, and it says so.
+      const ran = spawnSync(
+        process.execPath,
+        [path.join(root, entrypoint[1]), "--json"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH || "",
+            SERVER_APP_HOSTNAME: "127.0.0.1",
+            APP_PORT: "1",
+            DATABASE_HOST: "127.0.0.1",
+            DATABASE_PORT: "1",
+            VALKEY_HOST: "127.0.0.1",
+            VALKEY_PORT: "1",
+            CLICKHOUSE_HOST: "127.0.0.1",
+            CLICKHOUSE_PORT: "1",
+            DOCTOR_SECRETS_FOLDER: path.join(root, "no-secrets"),
+            DOCTOR_DOCKER_SOCKET: path.join(root, "no-docker.sock"),
+          },
+        },
+      );
+
+      expect(entrypoint[0]).toBe("node");
+      expect(ran.stderr).toBe("");
+      expect(ran.status).toBe(1);
+
+      const report = JSON.parse(ran.stdout);
+
+      expect(reportProblemsOf(report)).toEqual([]);
+      expect(
+        report.findings.map((entry) => {
+          return entry.id;
+        }),
+      ).toContain("app-not-answering");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test(".dockerignore lets each into the build context, and leaves the rest of Scripts/ out", () => {
     const lines = fs
       .readFileSync(path.join(REPO_ROOT, ".dockerignore"), "utf8")
@@ -1020,6 +1616,20 @@ describe("the App image carries it", () => {
 
     expect(lines).not.toContain("!Scripts/Install");
     expect(lines).not.toContain("!Scripts/Install/*");
+    // Exactly these: none the image no longer copies.
+    expect(
+      lines
+        .filter((line) => {
+          return line.indexOf("!Scripts/Install/") === 0;
+        })
+        .sort(),
+    ).toEqual(
+      copies
+        .map((copy) => {
+          return `!${copy.source.slice(2)}`;
+        })
+        .sort(),
+    );
   });
 });
 
