@@ -23,6 +23,9 @@ import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
 import TwilioConfigWrite from "Common/Types/CallAndSMS/TwilioConfigWrite";
+import SupportedVersionsUtil, {
+  Datastore,
+} from "Common/Types/Datastore/SupportedVersions";
 import TwilioPhoneNumbers from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
 import Phone from "Common/Types/Phone";
 import {
@@ -1548,6 +1551,17 @@ describe("Docker Compose, against the compose files and scripts", () => {
         image = releaseImage.slice(0, releaseImage.lastIndexOf(":"));
       }
 
+      /*
+       * PostgreSQL's major version is POSTGRES_VERSION, which npm start sets
+       * to the one a new install runs (#12893): the table names that one.
+       */
+      if (service === "postgres") {
+        expect(image).toBe("postgres:${POSTGRES_VERSION:-15}");
+        image = `postgres:${
+          SupportedVersionsUtil.getSupport(Datastore.PostgreSQL).recommended
+        }`;
+      }
+
       expect({ service, image }).toEqual({
         service,
         image: unwrap(row[1] as string),
@@ -1658,8 +1672,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     const base: Record<string, ComposeService> = composeServices("baseCompose");
     const command: string = base["valkey"]?.["command"] as string;
 
+    // The postgres volume, or the one npm run upgrade-postgres moved the data to (#12893).
     expect(base["postgres"]?.["volumes"]).toContain(
-      "postgres:/var/lib/postgresql/data",
+      "${POSTGRES_VOLUME:-postgres}:/var/lib/postgresql/data",
     );
     expect(base["clickhouse"]?.["volumes"]).toContain(
       "clickhouse:/var/lib/clickhouse/",
@@ -1909,6 +1924,53 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "    ensure_docker\n    ensure_docker_at_boot\n",
     );
     expect(installer).toContain("as_root systemctl enable docker;");
+  });
+
+  // #12847: and ends with a checked server.
+  it("the installer then runs npm run finish-setup, and takes every answer of the page's example from the environment", () => {
+    const installer: string = readSource("homeInstaller");
+    const install: string = sectionOf(page, "## Install OneUptime");
+    const example: string = fencedBlocks(install, "bash")[1] as string;
+
+    expect(install).toContain(
+      "Once OneUptime is up, it runs `npm run finish-setup`. That checks the admin account, HTTPS, email, with a test email to the admin, the probe and backups,",
+    );
+    expect(scriptsOf("rootPackage")["finish-setup"]).toBe(
+      "node ./Scripts/Install/FinishSetup.js",
+    );
+    expect(installer).toContain("    npm run finish-setup || true\n");
+    expect(installer).toContain(
+      '    sg docker -c "npm run finish-setup" || true\n',
+    );
+    expect(installer).toContain("    start_oneuptime\n    finish_setup\n}");
+
+    // The example is the installer, with answers from the environment.
+    expect(
+      example.startsWith("curl -fsSL https://oneuptime.com/install.sh | \\\n"),
+    ).toBe(true);
+    expect(example.endsWith("\n  bash")).toBe(true);
+
+    const names: Array<string> = [
+      ...example.matchAll(/^ {2}(ONEUPTIME_[A-Z_]+)=/gm),
+    ].map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    });
+
+    expect(names.length).toBeGreaterThan(6);
+
+    for (const name of names) {
+      // Listed at the top of the installer, as the page says, and read by it.
+      expect({
+        name,
+        listed: installer.includes(`\n#   ${name}=`),
+        read: installer.includes(`\${${name}:-`),
+      }).toEqual({ name, listed: true, read: true });
+    }
+
+    expect(example).toContain("ONEUPTIME_HTTPS_MODE=letsencrypt \\");
+    expect(installer).toContain("        letsencrypt | built-in | ssl)");
+    expect(example).toContain("ONEUPTIME_DISABLE_SIGNUP=true \\");
+    expect(installer).toContain("        true | yes | 1)");
   });
 
   it("npm start runs the Docker CLI tab's command, then the status check", () => {
@@ -2661,7 +2723,10 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(readSource("update")).toContain("mergeEnvTemplate(");
     expect(update).toContain("docker compose pull");
-    expect(update).toMatch(/&& npm run start$/);
+    // npm start, then the images of the release it left go (#12845).
+    expect(update).toMatch(
+      /&& npm run start && node \.\/Scripts\/Install\/OldImages\.js --after-update$/,
+    );
     expect(update.indexOf("Update.js")).toBeLessThan(
       update.indexOf("docker compose pull"),
     );

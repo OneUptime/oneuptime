@@ -43,6 +43,9 @@ export const INSTANCE_CAPACITY_EVENT_TYPES: Readonly<
     InstanceHealthLogEventType.QueueBacklogNotification,
   [InstanceCapacityCheck.PostgresConnections]:
     InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
+  // A stream of its own (#12766): the Enterprise storage check keeps its own.
+  [InstanceCapacityCheck.PostgresDisk]:
+    InstanceHealthLogEventType.PostgresDiskCapacityNotification,
   /*
    * The stream the ClickHouse page's own notification kept (#12783): a
    * notification it left open is this check's, so nobody is emailed twice
@@ -142,6 +145,7 @@ const NO_LATEST_LOGS: InstanceCapacityLatestLogs = {
   [InstanceCapacityCheck.ValkeyMemory]: null,
   [InstanceCapacityCheck.QueueBacklog]: null,
   [InstanceCapacityCheck.PostgresConnections]: null,
+  [InstanceCapacityCheck.PostgresDisk]: null,
   [InstanceCapacityCheck.ClickhouseDisk]: null,
   [InstanceCapacityCheck.ProbeBacklog]: null,
 };

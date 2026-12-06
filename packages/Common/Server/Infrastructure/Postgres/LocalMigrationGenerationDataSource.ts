@@ -9,10 +9,10 @@ import { DataSource } from "typeorm";
  * localhost at DATABASE_PUBLISHED_PORT (5400 unless config.env moves it) —
  * hence the defaults below.
  *
- * DATABASE_MIGRATIONS_HOST / DATABASE_MIGRATIONS_PORT (in config.example.env)
- * override them, so the schema-drift job can point this at a CI service
- * container on a different port without editing the file. An empty one is
- * not set.
+ * DATABASE_MIGRATIONS_HOST / DATABASE_MIGRATIONS_PORT (in
+ * config.cloud.example.env, #12851) override them, so the schema-drift job
+ * can point this at a CI service container on a different port without
+ * editing the file. An empty one is not set.
  */
 const dataSourceOptionToMigrate: any = {
   ...dataSourceOptions,

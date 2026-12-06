@@ -139,6 +139,22 @@ describe("diagnose.sh --scheduled", () => {
     );
     expect(SOURCE).toMatch(/^ {4}--scheduled\) {4}SCHEDULED=1; shift ;;$/m);
   });
+
+  // Its checks alone, where --bundle's archive (#12797) holds what a whole run says.
+  test("does not run with --bundle: it says so, checks nothing and writes no archive", () => {
+    const result = runDiagnose(healthyCluster(), [
+      "--scheduled",
+      "--bundle",
+      ...AS_THE_CRONJOB,
+    ]);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(
+      "--scheduled makes only the checks of the chart's doctor CronJob, so it does not run with --bundle.",
+    );
+    expect(callsOf(result)).toEqual([]);
+    expect(result.archives).toEqual([]);
+  });
 });
 
 describeWithHelm(

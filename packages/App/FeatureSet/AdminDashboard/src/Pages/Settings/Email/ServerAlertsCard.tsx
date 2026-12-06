@@ -187,6 +187,9 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertSubject.GlobalProbesBehind]: translationKey(
       "A global probe falls behind its monitors, and catches up.",
     ),
+    [ServerAlertSubject.GlobalProbesDisconnected]: translationKey(
+      "A global probe stops reporting while another still reports, and reports again.",
+    ),
     [ServerAlertSubject.GlobalRunners]: translationKey(
       "A global Runner stops heartbeating, and heartbeats again.",
     ),

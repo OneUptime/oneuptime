@@ -144,6 +144,54 @@ outboundConnections:
 
 在出站代理之后，通过 HTTP 进行的连接会像 Webhook 一样经过代理：通过 HTTP 读取的数据源和安全事件连接、威胁情报源、LLM 提供商、OAuth 令牌 URL、OIDC 单点登录、外部日历、MCP 服务器、备份、自定义域名验证、Runbook HTTP 步骤以及 Grafana OnCall 导入，都会使用 `HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY` 中设置的代理，无论它是用地址还是用主机名指定的。用户名或密码中含有 URL 保留的字符（例如 `@`、`:` 或 `%`）时，要用百分号编码书写，例如密码 `p@ss` 写作 `http://user:p%40ss@proxy.internal:3128`，OneUptime 会用解码后的值登录。OneUptime 仍会先检查地址，也从不跟随重定向，但解析名称并建立连接的是代理，因此请在代理本身拒绝链路本地目标，尤其是 `169.254.169.254`。服务器自己发给其合作服务的请求也会经过代理：通过 Amazon SES、Mailgun、Postmark、Resend、SendGrid 和 Microsoft Graph 发送的邮件，通过 Twilio 发送的短信和电话，发往移动应用和浏览器的推送通知，使用 Google 和 Microsoft 登录，Zoom、Google Meet 和 Microsoft Teams 会议，Google SecOps，云市场，以及用于服务器自身 AWS 角色的 AWS STS。Microsoft Teams 机器人也会经过代理：获取用来核验 Teams 每条消息的密钥时、从 Microsoft 获取令牌时，以及发送回复时。代理拒绝请求时，错误会说明这一点，并附上代理的应答（未接受用户名和密码时为 `407`），但从不说出代理本身。`NO_PROXY` 中的主机会被直接连接；对于 OneUptime 会检查地址的连接，会连到它检查过的地址：请把你的内部主机列在那里，可以写名称、`.corp.example` 这样的后缀，或 `10.0.0.0/8` 这样的地址范围。Twilio 自己的客户端只读取 `HTTP_PROXY`：只设置了它时，短信和电话仍会经过它，服务器会记录一次日志，说明其他 HTTPS 请求是直接发出的。EC2 实例元数据服务以及 ECS 和 EKS Pod Identity 的凭据端点向服务器提供它自己的 AWS 凭据，它们只应答本机，因此始终直接访问它们。数据库和 SMTP 连接以及 Git 服务器始终直接连接，不经过代理。
 
+## Behind an outbound proxy
+
+Set the proxy in one place:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+On Docker Compose, the app and the global Runner take them, and so do the worker, the critical worker and the telemetry writer of the scale overlay. The probe takes `GLOBAL_PROBE_1_HTTPS_PROXY_URL` and the settings beside it, and the Docker daemon a proxy of its own: see [Behind an outbound proxy](/docs/installation/docker-compose#behind-an-outbound-proxy). Run `npm start` after you change them. On Kubernetes, the chart sets them on every pod that runs OneUptime's code, the global Runner and the probes included: see [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in the chart's reference.
+
+OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
+
+## Trust your own certificate authority
+
+OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+
+`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+
 ## 探测器和监视器
 
 受影响的监视器类型有四种：**API**、**网站**、**外部状态页** 和 **自定义 JavaScript 代码**。在默认探测器上，它们可以访问公共的 HTTP(S) 目标，但会拒绝私有地址空间。API、Website 和 外部状态页 监视器会为每个连接验证并固定 DNS 结果，并重新验证每一次重定向；自定义 JavaScript 代码 在其沙箱桥接中应用同样的地址策略。

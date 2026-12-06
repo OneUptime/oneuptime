@@ -214,6 +214,24 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     ],
   },
   {
+    id: "admin-health-delivery",
+    page: PageMap.HEALTH_DELIVERY,
+    title: "Delivery",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Notification,
+    iconColor: "emerald",
+    keywords: [
+      "notification delivery",
+      "failed pages",
+      "on-call pages",
+      "sms",
+      "email",
+      "twilio errors",
+      "success rate",
+    ],
+  },
+  {
     id: "admin-health-instance-logs",
     page: PageMap.HEALTH_INSTANCE_LOGS,
     // Found by its old name too (#12795).
@@ -306,6 +324,23 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     icon: IconProp.Signal,
     iconColor: "emerald",
     keywords: ["probe health", "global probes", "probes", "monitoring"],
+  },
+  {
+    id: "admin-health-fleet",
+    page: PageMap.HEALTH_FLEET,
+    title: "Fleet",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.ServerStack,
+    iconColor: "emerald",
+    keywords: [
+      "fleet",
+      "global probes",
+      "global runners",
+      "replicas",
+      "probe load",
+      "autoscaler",
+    ],
   },
   {
     id: "admin-health-migrations",
@@ -405,6 +440,8 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
       "email settings",
       "sendgrid",
       "global smtp",
+      "bounces",
+      "spam complaints",
     ],
   },
   {
@@ -519,6 +556,17 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     icon: IconProp.Code,
     iconColor: "slate",
     keywords: ["master api key", "admin api", "token", "api key"],
+  },
+  // Every setting the server runs with, and the line that changes it (#12880).
+  {
+    id: "admin-settings-configuration",
+    page: PageMap.SETTINGS_CONFIGURATION,
+    title: "Configuration",
+    category: "Settings",
+    breadcrumb: ["Settings", "Server"],
+    icon: IconProp.Settings,
+    iconColor: "slate",
+    keywords: ["config.env", "values.yaml", "environment", "setting"],
   },
   {
     id: "admin-settings-self-monitoring",

@@ -5,7 +5,7 @@ OneUptime checks itself every 5 minutes: its databases, its background jobs, its
 :::cards
 - [Before you start](#before-you-start): Where the findings are listed, and the commands this page uses.
 - [Datastores that do not answer](#datastores-that-do-not-answer): PostgreSQL, ClickHouse and Valkey.
-- [PostgreSQL health](#postgresql-health): Connections, lock waits, transaction ID age, the read replica, a pooler and PostgreSQL's TLS certificate.
+- [PostgreSQL health](#postgresql-health): Connections, OneUptime's pool, lock waits, long transactions, table bloat, transaction ID age, the disk and replication slots, the read replica, a pooler and PostgreSQL's TLS certificate.
 - [Valkey health](#valkey-health): Its eviction policy, memory, connections and saving to disk.
 - [ClickHouse health](#clickhouse-health): Refused inserts, mutations, parts, its disk and its schema.
 - [Telemetry and clocks](#telemetry-and-clocks): Refused telemetry, and clocks that disagree.
@@ -49,6 +49,8 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 ### PostgreSQL does not answer
 
 PostgreSQL holds projects, monitors, incidents, status pages and users. While it does not answer, OneUptime cannot read or save anything. The usual causes, most likely first: its container or pod stopped or keeps restarting, its disk is full, the password OneUptime connects with is not PostgreSQL's, it ran out of memory, or every connection is taken.
+
+When the finding says PostgreSQL's disk is full, see [PostgreSQL disk](#postgresql-disk). When it says OneUptime's pool is full while PostgreSQL answers, PostgreSQL runs: see [PostgreSQL connection pool](#postgresql-connection-pool).
 
 :::tabs
 @tab Docker Compose
@@ -145,6 +147,29 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 Set `pgbouncer.enabled: true` in your Helm values. Or raise PostgreSQL's `max_connections` and lower `deployment.databaseMaxOpenConnections`, the connections each pod opens. Then run `helm upgrade`.
 :::
 
+### PostgreSQL connection pool
+
+Each OneUptime process opens at most a set number of connections to PostgreSQL, its pool: 50 by default. The pool was full as the check began and as it ended, and queries waited for a connection. A query that waits too long fails. Slow or blocked queries that hold their connections are the usual cause: **PostgreSQL lock waits** and **PostgreSQL long transactions** name the sessions in their way, so fix those first. When the queries of a process wait until they fail, its **PostgreSQL** finding says the pool is full while PostgreSQL answers, and this fix holds for it too.
+
+:::tabs
+@tab Docker Compose
+See which containers hold connections, in what state, and the queries that have run longest:
+
+```bash
+echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+If OneUptime needs more connections, set `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` higher than 50, its default, keeping every container's pool within PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`). Then run `npm start`.
+@tab Kubernetes
+See which pods hold connections, in what state, and the queries that have run longest:
+
+```bash
+echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+If OneUptime needs more connections, raise `deployment.databaseMaxOpenConnections` in your Helm values, or a component's own `databaseMaxOpenConnections`, keeping every pod's pool within PostgreSQL's `max_connections`. Then run `helm upgrade`.
+:::
+
 ### PostgreSQL lock waits
 
 Queries are waiting for locks other queries hold. Requests and background jobs that need the same rows wait with them. The usual cause is one long transaction, or a query left running by a process that stopped.
@@ -180,6 +205,78 @@ echo "SELECT pg_terminate_backend(<blocking_pid>);" | kubectl exec -i my-oneupti
 ```
 :::
 
+### PostgreSQL long transactions
+
+A transaction has been open for more than an hour, so vacuum cannot remove the rows it may still see: tables and their indexes grow, and queries slow down. OneUptime's own sessions cannot hold one open that long. Another client of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a reporting tool, a prepared transaction nobody committed, or a replication slot whose standby or consumer fell behind. The finding names which: the session, with its process ID; the prepared transaction, with its gid; or the replication slot. Past 6 hours, or once it holds vacuum back by more than 100 million transaction IDs, it is something to fix. Let a backup or a restore finish unless it is stuck, and never end a session that runs a OneUptime migration: one ended halfway starts over on the next start.
+
+:::tabs
+@tab Docker Compose
+List the transactions open longest, and the prepared transactions:
+
+```bash
+echo "SELECT pid, now() - xact_start AS open_for, usename, application_name, client_addr, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SELECT gid, prepared, owner FROM pg_prepared_xacts;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+End the session the finding names with its process ID, which rolls back its transaction. Commit or roll back a prepared transaction with its gid, as the application that prepared it would:
+
+```bash
+echo "SELECT pg_terminate_backend(<pid>);" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+echo "ROLLBACK PREPARED '<gid>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Drop a replication slot whose standby or consumer is gone as [PostgreSQL replication slot](#postgresql-replication-slot) shows.
+@tab Kubernetes
+List the transactions open longest, and the prepared transactions:
+
+```bash
+echo "SELECT pid, now() - xact_start AS open_for, usename, application_name, client_addr, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SELECT gid, prepared, owner FROM pg_prepared_xacts;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+End the session the finding names with its process ID, which rolls back its transaction. Commit or roll back a prepared transaction with its gid, as the application that prepared it would:
+
+```bash
+echo "SELECT pg_terminate_backend(<pid>);" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+echo "ROLLBACK PREPARED '<gid>';" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Drop a replication slot whose standby or consumer is gone as [PostgreSQL replication slot](#postgresql-replication-slot) shows.
+:::
+
+### PostgreSQL table bloat
+
+A table holds more than a million dead rows, over a fifth of its live rows, and vacuum has not cleaned it for a day. Dead rows are what updates and deletes leave behind until vacuum removes them: until then, the table and its indexes grow, and the queries that read it slow down. When something holds vacuum back, the finding names it: end that first, as [PostgreSQL long transactions](#postgresql-long-transactions) shows, since vacuum cannot remove a row that is still held.
+
+:::tabs
+@tab Docker Compose
+See the tables with the most dead rows, when each was last vacuumed, and whether autovacuum is on:
+
+```bash
+echo "SELECT relname, n_dead_tup, n_live_tup, last_autovacuum, last_vacuum FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10; SHOW autovacuum;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Vacuum the table the finding names:
+
+```bash
+echo 'VACUUM (VERBOSE, ANALYZE) "<table>";' | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+@tab Kubernetes
+See the tables with the most dead rows, when each was last vacuumed, and whether autovacuum is on:
+
+```bash
+echo "SELECT relname, n_dead_tup, n_live_tup, last_autovacuum, last_vacuum FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10; SHOW autovacuum;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Vacuum the table the finding names:
+
+```bash
+echo 'VACUUM (VERBOSE, ANALYZE) "<table>";' | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+:::
+
 ### PostgreSQL transaction ID age
 
 PostgreSQL numbers transactions, and must freeze old rows before the numbers run out. When autovacuum cannot keep up, the oldest transaction ID grows towards the limit, where PostgreSQL stops taking writes to protect the data. The usual causes: autovacuum is off or too slow, or a transaction that has stayed open for a long time keeps it from freezing rows.
@@ -209,6 +306,64 @@ End a transaction that has been open for hours with `pg_terminate_backend(<pid>)
 ```bash
 echo 'VACUUM (FREEZE, VERBOSE) "<table>";' | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
+:::
+
+### PostgreSQL disk
+
+PostgreSQL's volume is filling up, or PostgreSQL refused a write because its disk is full. Every incident, alert, monitor status change and on-call event is saved in PostgreSQL. Once its disk is full, it refuses every write, and it stops once it cannot write its WAL: OneUptime stops with it. OneUptime counts every database and the WAL against the size of the volume: worth a look from 80% used, something to fix from 90%. **Health > Capacity** emails the master admins too. A refused write is reported for 10 minutes after the last one, on any install. When a replication slot that nothing uses keeps WAL on the volume, the finding names it: see [PostgreSQL replication slot](#postgresql-replication-slot).
+
+:::tabs
+@tab Docker Compose
+The bundled PostgreSQL keeps its data in the `postgres` volume, on the server's own disk, which the **ClickHouse disk** finding already watches. See how full the disk is, and what takes the room:
+
+```bash
+df -h
+echo "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database ORDER BY pg_database_size(datname) DESC; SELECT pg_size_pretty(sum(size)) AS wal FROM pg_ls_waldir();" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Free space on the server's disk, or grow it. When PostgreSQL has a disk of its own, set `POSTGRES_VOLUME_SIZE_BYTES` in `config.env` to its size (`500G`, `500Gi`, or bytes) and run `npm start`, so OneUptime can say how full it is. Set it again when you grow the disk.
+@tab Kubernetes
+The chart tells OneUptime the size of PostgreSQL's volume: `postgresql.primary.persistence.size` (25Gi by default), or `postgresOperator.cnpg.persistence.size` with CloudNativePG. For a PostgreSQL of your own, set `externalPostgres.volumeSize` to the size of its disk. See how full the volume is, and whether its StorageClass can grow it:
+
+```bash
+kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresql/data
+kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
+```
+
+Raise the size in your Helm values and run `helm upgrade`: the volume grows in place when its StorageClass allows volume expansion. Grow your own PostgreSQL's disk where it runs, then set `externalPostgres.volumeSize` to its new size.
+:::
+
+### PostgreSQL replication slot
+
+A replication slot keeps every WAL segment its standby or consumer has not received yet. When nothing uses the slot any more, such as a standby that was removed or a backup or change-data-capture tool that stopped, it keeps them for good, and PostgreSQL's disk fills. The finding names a slot nothing uses that keeps more than 1 GB of WAL, and calls it something to fix past 10 GB or a fifth of the volume. Drop it only when nothing needs it any more. If a standby or a tool still needs it, bring that back so it catches up.
+
+:::tabs
+@tab Docker Compose
+List the slots, whether something uses each, and the WAL each keeps:
+
+```bash
+echo "SELECT slot_name, slot_type, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC NULLS LAST;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Drop the slot the finding names:
+
+```bash
+echo "SELECT pg_drop_replication_slot('<slot>');" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+@tab Kubernetes
+List the slots, whether something uses each, and the WAL each keeps:
+
+```bash
+echo "SELECT slot_name, slot_type, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC NULLS LAST;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Drop the slot the finding names:
+
+```bash
+echo "SELECT pg_drop_replication_slot('<slot>');" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+With your own PostgreSQL, run the same statements with your own client.
 :::
 
 ### PostgreSQL read replica
@@ -724,6 +879,31 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 :::
 
+### A global probe stopped reporting
+
+A global probe has not reported since the time the finding names, while another global probe still reports. Its monitors are checked by their other probes only, and a monitor no other probe checks is not checked at all: the finding says how many of each. The usual causes: its container or pod stopped or keeps restarting, it cannot reach OneUptime's address, or the server no longer knows its key. If you no longer run it, move its monitors to another global probe with **Move Monitors** under **Settings > Global Probes**, then delete it there.
+
+:::tabs
+@tab Docker Compose
+See whether it runs, and read why it stopped:
+
+```bash
+npm run ps
+npm run logs --services=probe-1
+```
+
+Then run `npm start` to start it again. For the second probe, use `probe-2`.
+@tab Kubernetes
+See whether it runs, and read why it stopped:
+
+```bash
+kubectl get pods | grep probe
+kubectl logs deploy/my-oneuptime-probe-one --tail=200
+```
+
+Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`. Each probe of the Helm values' `probes` runs as `my-oneuptime-probe-<key>`.
+:::
+
 ## Address and certificates
 
 ### Shared visitor address
@@ -801,6 +981,30 @@ Remove `NODE_TLS_REJECT_UNAUTHORIZED` from `config.env`. Put your certificate au
 @tab Kubernetes
 Remove `NODE_TLS_REJECT_UNAUTHORIZED` from your Helm values and any `extraEnv`. Mount your certificate authority's certificate in the pods and name it with `NODE_EXTRA_CA_CERTS`. Then run `helm upgrade`.
 :::
+
+### Your own certificate authority
+
+OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+
+:::tabs
+@tab Docker Compose
+```bash
+grep TRUSTED_CA_CERTIFICATES_FILE config.env
+openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+@tab Kubernetes
+```bash
+helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
+kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca.pem
+openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+:::
+
+[Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 ### Custom domain certificates
 
@@ -986,6 +1190,66 @@ helm test my-oneuptime --logs
 ```
 :::
 
+### On-call pages failing
+
+On-call pages failed to deliver in the last hour, across every project: the finding says how many, and the codes the providers answered with. **Delivery**, under **OneUptime Health** in the Admin Dashboard, lists each code with what it means, how many projects it affects, and whether those pages went through the server's settings or a project's own. Fix the settings or the provider account the code names: the server's on their page under **Settings** in the Admin Dashboard, and a project's own Twilio account, SMTP server or workspace connection in that project. Each message, and what the provider answered, is in its project's [notification logs](/docs/notifications/notification-logs).
+
+The finding clears an hour after the failures stop:
+
+:::tabs
+@tab Docker Compose
+`npm run doctor` lists it until then:
+
+```bash
+npm run doctor
+```
+@tab Kubernetes
+`helm test` lists it until then:
+
+```bash
+helm test my-oneuptime --logs
+```
+:::
+
+### On-call policies that do not start
+
+On-call policy runs could not be started in the last hour, so they paged nobody: the finding says how many. A run does not start when, for example, the database times out or its policy was deleted a moment before. The log names each run's policy, the incident, alert or episode it was for, and why, on a line with `could not be started`. That record's on-call tab shows the runs that did start: page anyone else it needs by hand. The finding clears an hour after the last run that did not start.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep "could not be started"
+```
+
+Read `npm run logs --services=worker` too when the `worker` containers run.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
+```
+
+Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`.
+:::
+
+### Email bounces and spam complaints
+
+The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
+
+- Bounces: **Addresses the mail server refused**, on the same page, lists each address that bounced, and each project's **Email Log** marks the emails that did. Take those addresses off status page subscribers and notification methods.
+- Spam complaints: send status page emails only to subscribers who asked for them, and keep unsubscribing one click away.
+
+The rates count only the events the server took. A post it refused, and an event it could not save, are in the app's log:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep -i "email event"
+```
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
+```
+:::
+
 ## Seen from the host and the cluster
 
 OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
@@ -1085,3 +1349,4 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 | Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes) |
 | Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
 | Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |

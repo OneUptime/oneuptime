@@ -2229,14 +2229,108 @@ describe("the ports the stack publishes", () => {
 
   /*
    * The bundled global Runner publishes no port: unlike the shared Runner it
-   * replaced, it is on OneUptime's own network, not the host's.
+   * replaced, it is on OneUptime's own network, not the host's. The
+   * ingress's fourth is 7848, for this server's own requests while it takes
+   * the PROXY protocol (#12980).
    */
   test("the published ports it knows are every port the ingress, PostgreSQL and the probes publish", () => {
     expect(
       PUBLISHED_PORTS.map((entry) => {
         return entry.service;
       }),
-    ).toEqual(["ingress", "ingress", "postgres", "probe-1", "probe-2"]);
+    ).toEqual([
+      "ingress",
+      "ingress",
+      "ingress",
+      "ingress",
+      "postgres",
+      "probe-1",
+      "probe-2",
+    ]);
+  });
+
+  /*
+   * 4317 is the OpenTelemetry default, which an OpenTelemetry Collector on
+   * the same server most likely holds (#12977): the fix says how to close
+   * OneUptime's too.
+   */
+  test("a taken OTLP over gRPC port says how to move it, or close it", async () => {
+    const found = await portsWith(
+      healthyDocker({
+        "docker compose config": answered(
+          JSON.stringify({
+            services: {
+              ingress: {
+                ports: [
+                  { target: 7849, published: "80" },
+                  { target: 4317, published: "4317" },
+                ],
+              },
+            },
+          }),
+        ),
+      }),
+      ["127.0.0.1:4317"],
+    );
+
+    expect(found).toEqual([
+      {
+        level: "stop",
+        message:
+          "Port 4317 is already in use by another program, and OneUptime's ingress takes OTLP over gRPC on it. Stop that program, or set ONEUPTIME_OTLP_GRPC_PORT in config.env to a free port, such as ONEUPTIME_OTLP_GRPC_PORT=14317. Or leave ONEUPTIME_OTLP_GRPC_PORT empty to close OneUptime's, if your exporters send OTLP over HTTP.",
+      },
+    ]);
+  });
+
+  /*
+   * While INGRESS_PROXY_PROTOCOL is set, the ingress takes this server's own
+   * requests on 127.0.0.1:7848 (#12980), which no setting moves.
+   */
+  test("a taken 7848, while the ingress takes the PROXY protocol, says to free it, or to turn the protocol off", async () => {
+    const found = await portsWith(
+      healthyDocker({
+        "docker compose config": answered(
+          JSON.stringify({
+            services: {
+              ingress: {
+                ports: [
+                  { target: 7849, published: "80" },
+                  { target: 7848, published: "7848", host_ip: "127.0.0.1" },
+                ],
+              },
+            },
+          }),
+        ),
+      }),
+      ["127.0.0.1:7848"],
+    );
+
+    expect(found).toEqual([
+      {
+        level: "stop",
+        message:
+          "Port 7848 of 127.0.0.1 is already in use by another program, and OneUptime's ingress takes this server's own requests on it while INGRESS_PROXY_PROTOCOL is set. Stop that program, then run npm start again. Or, with no load balancer in front that sends the PROXY protocol, leave INGRESS_PROXY_PROTOCOL empty in config.env.",
+      },
+    ]);
+  });
+
+  test("a closed OTLP over gRPC port, which Docker publishes on a loopback port it picks, is not checked", async () => {
+    expect(
+      await portsWith(
+        healthyDocker({
+          "docker compose config": answered(
+            JSON.stringify({
+              services: {
+                ingress: {
+                  ports: [{ target: 4317, host_ip: "127.0.0.1" }],
+                },
+              },
+            }),
+          ),
+        }),
+        ["127.0.0.1:4317"],
+      ),
+    ).toEqual([]);
   });
 
   test("whether a port is in use, asked of a real socket", async () => {
@@ -2275,6 +2369,7 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
         .sort(),
     ).toEqual([
       "3874 GLOBAL_PROBE_1_PORT",
+      "4317 ONEUPTIME_OTLP_GRPC_PORT",
       "443 STATUS_PAGE_HTTPS_PORT",
       "5400 DATABASE_PUBLISHED_PORT",
       "80 ONEUPTIME_HTTP_PORT",
@@ -2319,7 +2414,73 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
         .map((port) => {
           return `${port.address || "*"}:${port.port}`;
         }),
-    ).toEqual(["127.0.0.1:8080", "*:443", "*:3884"]);
+    ).toEqual(["127.0.0.1:8080", "*:443", "*:4317", "*:3884"]);
+  });
+
+  test("an empty or unset ONEUPTIME_OTLP_GRPC_PORT publishes no port the checks look at, and one with an address is checked there", () => {
+    for (const value of ["", undefined]) {
+      const config = renderCompose(["docker-compose.yml"], {
+        ONEUPTIME_OTLP_GRPC_PORT: value,
+      });
+
+      expect(
+        publishedPortsOf(config, servicesToStart(config, "")).filter((port) => {
+          return port.entry.setting === "ONEUPTIME_OTLP_GRPC_PORT";
+        }),
+      ).toEqual([]);
+      expect(config.services.ingress.environment.NGINX_OTLP_GRPC).toBe("");
+    }
+
+    const config = renderCompose(["docker-compose.yml"], {
+      ONEUPTIME_OTLP_GRPC_PORT: "127.0.0.1:4317",
+    });
+
+    expect(
+      publishedPortsOf(config, servicesToStart(config, ""))
+        .filter((port) => {
+          return port.entry.setting === "ONEUPTIME_OTLP_GRPC_PORT";
+        })
+        .map((port) => {
+          return `${port.address}:${port.port}`;
+        }),
+    ).toEqual(["127.0.0.1:4317"]);
+    expect(config.services.ingress.environment.NGINX_OTLP_GRPC).toBe("true");
+  });
+
+  test("INGRESS_PROXY_PROTOCOL publishes 7848 on 127.0.0.1 alone, and it is checked there; unset, nothing the checks look at", () => {
+    for (const value of ["", undefined]) {
+      const config = renderCompose(["docker-compose.yml"], {
+        INGRESS_PROXY_PROTOCOL: value,
+      });
+
+      expect(
+        publishedPortsOf(config, servicesToStart(config, "")).filter((port) => {
+          return port.entry.target === 7848;
+        }),
+      ).toEqual([]);
+      expect(config.services.ingress.environment.NGINX_PROXY_PROTOCOL).toBe(
+        "false",
+      );
+    }
+
+    const config = renderCompose(["docker-compose.yml"], {
+      INGRESS_PROXY_PROTOCOL: "true",
+      INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES: "10.0.0.0/8,192.0.2.10",
+    });
+
+    expect(
+      publishedPortsOf(config, servicesToStart(config, ""))
+        .filter((port) => {
+          return port.entry.target === 7848;
+        })
+        .map((port) => {
+          return `${port.address}:${port.port}`;
+        }),
+    ).toEqual(["127.0.0.1:7848"]);
+    expect(config.services.ingress.environment).toMatchObject({
+      NGINX_PROXY_PROTOCOL: "true",
+      NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES: "10.0.0.0/8,192.0.2.10",
+    });
   });
 
   /*
@@ -2344,7 +2505,11 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
         .map((port) => {
           return `${port.address || "*"}:${port.port} ${port.entry.setting}`;
         }),
-    ).toEqual(["*:80 ONEUPTIME_HTTP_PORT", "*:443 STATUS_PAGE_HTTPS_PORT"]);
+    ).toEqual([
+      "*:80 ONEUPTIME_HTTP_PORT",
+      "*:443 STATUS_PAGE_HTTPS_PORT",
+      "*:4317 ONEUPTIME_OTLP_GRPC_PORT",
+    ]);
   });
 });
 
@@ -2399,6 +2564,30 @@ describe("an ingress port left to Docker to pick", () => {
       expect(pickedPortFindings(settingsWith([line]))).toEqual([
         PICKED_HTTP("127.0.0.1:", "127.0.0.1:80"),
       ]);
+    }
+  });
+
+  // Empty closes OTLP over gRPC rather than take a default (#12977).
+  test("ONEUPTIME_OTLP_GRPC_PORT left to Docker stops the start, and an empty one, which closes it, does not", () => {
+    expect(
+      pickedPortFindings(settingsWith(["ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:"])),
+    ).toEqual([
+      {
+        // The id and component npm run doctor --json names it by (#12821).
+        id: "port-left-to-docker",
+        component: "ONEUPTIME_OTLP_GRPC_PORT",
+        level: "stop",
+        message:
+          "ONEUPTIME_OTLP_GRPC_PORT in config.env is 127.0.0.1:, which leaves the port to Docker: it would publish OneUptime's OTLP over gRPC on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317, or leave it empty to close it.",
+      },
+    ]);
+
+    for (const line of [
+      "ONEUPTIME_OTLP_GRPC_PORT=",
+      "ONEUPTIME_OTLP_GRPC_PORT=4317",
+      "ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317",
+    ]) {
+      expect(pickedPortFindings(settingsWith([line]))).toEqual([]);
     }
   });
 
@@ -3501,13 +3690,24 @@ describe("run as a script", () => {
       "StartOutput.js",
       "MemoryBudget.js",
       "ScaleTiers.js",
+      // #12893: the major version of PostgreSQL's data.
+      "PostgresDataVersion.js",
+      "UpgradePostgres.js",
       "ComposeFiles.js",
       "DataDisk.js",
       "LowRamProfile.js",
       "EditConfig.js",
       "ConfigSettings.js",
+      // The list of every setting, which ConfigSettings.js reads (#12879).
+      "SettingValues.js",
+      "SettingRegistry.json",
       "MergeEnvTemplate.js",
       "ConfigFileAccess.js",
+      "VapidKeys.js",
+      "OutboundProxyPreflight.js",
+      "TrustedCaCertificates.js",
+      "ProxyProtocolCheck.js",
+      "FollowIngressPort.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -3603,7 +3803,9 @@ describe("npm start", () => {
     expect(steps.indexOf(COMPOSE_UP_STEP)).toBeGreaterThan(0);
     // Not a hook: npm skips pre- and post-scripts under ignore-scripts.
     expect(ROOT_PACKAGE.scripts.prestart).toBeUndefined();
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
   });
 
   /*

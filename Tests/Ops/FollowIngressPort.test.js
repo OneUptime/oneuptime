@@ -28,6 +28,7 @@ const {
   followIngressPort,
   describeMoved,
   init,
+  readsProxyProtocol,
 } = require("../../Scripts/Install/FollowIngressPort");
 const {
   readSettings,
@@ -498,6 +499,62 @@ describe("followIngressPort on config.env", () => {
   });
 });
 
+/*
+ * Behind a load balancer that sends the PROXY protocol (#12980): the
+ * ingress then takes only connections that open with it where
+ * ONEUPTIME_HTTP_PORT publishes it, and this server's own on 127.0.0.1:7848.
+ */
+describe("with INGRESS_PROXY_PROTOCOL=true", () => {
+  test.each(["80", "8080", "127.0.0.1:8080", "10.0.0.5:80", "[::1]:8080", ""])(
+    "ONEUPTIME_HTTP_PORT=%p: this server asks the ingress on 127.0.0.1:7848",
+    (setting) => {
+      expect(ingressUrlOf(setting, true)).toEqual({
+        url: "http://localhost:7848",
+        port: 7848,
+        address: "127.0.0.1",
+      });
+      expect(ingressRequestOf(setting, true)).toEqual({
+        url: "http://127.0.0.1:7848",
+        host: "localhost:7848",
+        port: 7848,
+      });
+    },
+  );
+
+  test("only true turns it on, as the ingress reads it", () => {
+    expect(readsProxyProtocol("true")).toBe(true);
+    expect(readsProxyProtocol(" true ")).toBe(true);
+
+    for (const value of [undefined, null, "", "false", "TRUE", "yes", "1"]) {
+      expect(readsProxyProtocol(value)).toBe(false);
+    }
+  });
+
+  test("the two probes move to the local port, and back when it is turned off", () => {
+    const on = followIngressPort(
+      withSetting(TEMPLATE, "INGRESS_PROXY_PROTOCOL", "true"),
+    );
+    const settings = readSettings(on.contents);
+
+    expect(on.moved).toEqual([
+      "GLOBAL_PROBE_1_ONEUPTIME_URL",
+      "GLOBAL_PROBE_2_ONEUPTIME_URL",
+    ]);
+    expect(on.url).toBe("http://localhost:7848");
+    for (const key of BUNDLED_URL_SETTINGS) {
+      expect(settings.get(key)).toBe("http://localhost:7848");
+    }
+
+    const off = followIngressPort(
+      withSetting(on.contents, "INGRESS_PROXY_PROTOCOL", ""),
+    );
+
+    expect(off.contents).toBe(
+      withSetting(TEMPLATE, "INGRESS_PROXY_PROTOCOL", ""),
+    );
+  });
+});
+
 describe("init", () => {
   function fileSystemWith(contents, fails) {
     const state = { contents: contents, writes: 0 };
@@ -588,6 +645,7 @@ describe("init", () => {
         "FollowIngressPort.js",
         "ReplacePlaceholderSecrets.js",
         "StartOutput.js",
+        "VapidKeys.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),

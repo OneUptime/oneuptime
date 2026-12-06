@@ -127,6 +127,30 @@ describe("DatastoreFailures.classify", () => {
       ).toBe(DatastoreFailureKind.Starting);
     });
 
+    test("a disk that is full (#12767)", () => {
+      expect(
+        classify(
+          Datastore.Postgres,
+          pgError(
+            "53100",
+            'could not extend file "base/16384/2619": No space left on device',
+          ),
+        ),
+      ).toEqual({
+        kind: DatastoreFailureKind.DiskFull,
+        reason: "disk full",
+        code: "53100",
+      });
+      expect(
+        classify(
+          Datastore.Postgres,
+          new Error(
+            'could not write to file "pg_wal/xlogtemp.27": No space left on device',
+          ),
+        ).kind,
+      ).toBe(DatastoreFailureKind.DiskFull);
+    });
+
     test("pg_hba.conf turning the client away is told apart from a wrong role", () => {
       expect(
         classify(
@@ -234,6 +258,21 @@ describe("DatastoreFailures.classify", () => {
       ).toBe("NOAUTH");
     });
 
+    test("unable to save to its disk: MISCONF, which it answers PING with too (#12767)", () => {
+      expect(
+        classify(
+          Datastore.Valkey,
+          new Error(
+            "MISCONF Valkey is configured to save RDB snapshots, but it's currently unable to persist to disk. Commands that may modify the data set are disabled.",
+          ),
+        ),
+      ).toEqual({
+        kind: DatastoreFailureKind.DiskFull,
+        reason: "it cannot save to disk",
+        code: "MISCONF",
+      });
+    });
+
     test("loading its data, out of clients, no Sentinel", () => {
       expect(
         classify(
@@ -289,6 +328,17 @@ describe("DatastoreFailures.classify", () => {
         kind: DatastoreFailureKind.Starting,
         reason: "its Keeper is not ready",
         code: "NO_ZOOKEEPER",
+      });
+      // Its disk full (#12767).
+      expect(
+        classify(
+          Datastore.ClickHouse,
+          clickhouseError("243", "NOT_ENOUGH_SPACE"),
+        ),
+      ).toEqual({
+        kind: DatastoreFailureKind.DiskFull,
+        reason: "disk full",
+        code: "NOT_ENOUGH_SPACE",
       });
     });
 

@@ -1,0 +1,383 @@
+# The CloudNativePG backups the chart schedules, reported to OneUptime
+# (#12904): templates/postgresql-cnpg-backup-report.yaml.
+#
+# OneUptime cannot see CloudNativePG's volume snapshots, so on Kubernetes the
+# Backups item of the Admin Dashboard's Server Setup page could only be an
+# admin's word that the server is backed up, for good. With
+# postgresOperator.cnpg.backup.enabled, a CronJob now reads the newest Backup
+# of the release's cluster every hour and posts how it went to the app
+# (POST /api/admin/health/backup-run), with the cluster key, so the item is
+# measured: done, failing, or out of date once the backups stop.
+#
+# What these hold: it is rendered with the ScheduledBackup and only then, and
+# postgresOperator.cnpg.backup.reportToOneUptime.enabled: false turns it off;
+# it runs the check-in script of the app's image (packages/App/scripts/
+# backup-check-in.js, which Tests/Ops/BackupCheckIn runs); its service
+# account may get and list Backups, in the release's namespace, and do
+# nothing else; and the cluster key reaches it by reference to the Secret the
+# app pods read it from, never inline.
+suite: CloudNativePG backups reported to OneUptime
+templates:
+  - templates/postgresql-cnpg-backup-report.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: renders nothing while CloudNativePG's backups are off, as by default
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing without CloudNativePG, whose backups it reads
+    set:
+      postgresOperator.cnpg.enabled: false
+      postgresOperator.cnpg.backup.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing with reportToOneUptime.enabled false
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      postgresOperator.cnpg.backup.reportToOneUptime.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing while OneUptime still runs on the built-in PostgreSQL its data moves from, as the ScheduledBackup is not rendered then either
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.backup.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing without the OneUptime app to tell
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      deployment.disableDeployments: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: with CloudNativePG's backups on, reports them by default, from a CronJob with a service account, a Role and a RoleBinding of its own
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 4
+      - containsDocument:
+          kind: ServiceAccount
+          apiVersion: v1
+          name: ou-postgresql-cnpg-backup-report
+          namespace: oneuptime
+          any: true
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: ou-postgresql-cnpg-backup-report
+          namespace: oneuptime
+          any: true
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: ou-postgresql-cnpg-backup-report
+          namespace: oneuptime
+          any: true
+      - containsDocument:
+          kind: CronJob
+          apiVersion: batch/v1
+          name: ou-postgresql-cnpg-backup-report
+          namespace: oneuptime
+          any: true
+      # Nothing it may do outside its namespace.
+      - containsDocument:
+          kind: ClusterRole
+          apiVersion: rbac.authorization.k8s.io/v1
+          any: true
+        not: true
+      - containsDocument:
+          kind: ClusterRoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          any: true
+        not: true
+
+  - it: reports them on the install that brings CloudNativePG too, where the ScheduledBackup is applied from a hook
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    asserts:
+      - containsDocument:
+          kind: CronJob
+          apiVersion: batch/v1
+          name: ou-postgresql-cnpg-backup-report
+          any: true
+
+  - it: lets its service account get and list CloudNativePG's Backups, and nothing else
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["postgresql.cnpg.io"]
+              resources: ["backups"]
+              verbs: ["get", "list"]
+      - equal:
+          path: metadata.namespace
+          value: oneuptime
+
+  - it: binds that Role to the CronJob's own service account, and to nothing else
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: ou-postgresql-cnpg-backup-report
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: ou-postgresql-cnpg-backup-report
+              namespace: oneuptime
+
+  - it: runs the report every hour, one run at a time, as that service account, with its token
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.schedule
+          value: "15 * * * *"
+      - equal:
+          path: spec.concurrencyPolicy
+          value: Forbid
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.serviceAccountName
+          value: ou-postgresql-cnpg-backup-report
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.automountServiceAccountToken
+          value: true
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.restartPolicy
+          value: Never
+
+  - it: takes its schedule from reportToOneUptime.schedule
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      postgresOperator.cnpg.backup.reportToOneUptime.schedule: "*/30 * * * *"
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.schedule
+          value: "*/30 * * * *"
+
+  - it: runs the app image's check-in script with node, for CloudNativePG's backups
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      global.imageRegistry: registry.example.com
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          pattern: '^registry\.example\.com/oneuptime/app:'
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].workingDir
+          value: /usr/src/app
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value: ["node", "scripts/backup-check-in.js", "cloudnativepg"]
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args
+
+  - it: reads the release's cluster, and posts to the app's own Service, inside the cluster
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_BACKUP_REPORT_NAMESPACE
+            value: oneuptime
+      # The cluster the ScheduledBackup backs up.
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_BACKUP_REPORT_CLUSTER
+            value: ou-postgresql-cnpg
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: SERVER_APP_HOSTNAME
+            value: ou-app.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: APP_PORT
+            value: "3002"
+
+  - it: follows the cluster domain and the app's port
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      global.clusterDomain: k8s.example.internal
+      app.ports.http: 4000
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: SERVER_APP_HOSTNAME
+            value: ou-app.oneuptime.svc.k8s.example.internal
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: APP_PORT
+            value: "4000"
+
+  - it: presents the cluster key from the chart's Secret, by reference
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: ou-secrets
+                key: oneuptime-secret
+
+  - it: reads an oneuptimeSecret set in the values from the release Secret too, never inline
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      oneuptimeSecret: cluster-key-set-in-the-values
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      # Every variable it is given: the key by reference, and nothing else of it.
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          value:
+            - name: ONEUPTIME_BACKUP_REPORT_NAMESPACE
+              value: oneuptime
+            - name: ONEUPTIME_BACKUP_REPORT_CLUSTER
+              value: ou-postgresql-cnpg
+            - name: SERVER_APP_HOSTNAME
+              value: ou-app.oneuptime.svc.cluster.local
+            - name: APP_PORT
+              value: "3002"
+            - name: ONEUPTIME_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ou-secrets
+                  key: oneuptime-secret
+
+  - it: reads the key from a Secret of the user's with externalSecrets.oneuptimeSecret
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      externalSecrets.oneuptimeSecret.existingSecret.name: my-oneuptime-keys
+      externalSecrets.oneuptimeSecret.existingSecret.passwordKey: cluster-key
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: my-oneuptime-keys
+                key: cluster-key
+
+  - it: runs with no privileges, a read-only root filesystem and the chart's pull secrets
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      imagePullSecrets:
+        - name: registry-credentials
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+          value:
+            - name: registry-credentials

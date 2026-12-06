@@ -262,10 +262,12 @@ export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * PowerScale over SNMP (#11233); 0.165.2, updated PowerStore exporter
  * busybox base image digest; 0.165.3, the memory limiter looking once a
  * second, the exporter's bounded retries and queue, and the collectors'
- * container memory limits and GOMEMLIMIT (#12456) - so an agent still
- * running older files is told to upgrade.
+ * container memory limits and GOMEMLIMIT (#12456); 0.165.4, the PowerStore
+ * exporter's busybox base image digest again, as quay.io deleted the one it
+ * was pinned to (#12999) - so an agent still running older files is told to
+ * upgrade.
  */
-export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.3";
+export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.4";
 // The collector the Storage Array agent runs: the image its docker-compose.yml pins.
 export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 /*

@@ -61,9 +61,12 @@ const NOT_SECTIONS: ReadonlyArray<string> = [
  * (#12963). A custom channel that fails is tested on Settings > Custom
  * Channels (#12943), the Enterprise Edition's own page: custom channels
  * are an Enterprise feature, so its finding shows only where that page is.
+ * Outage notifications that reach nobody are fixed on Settings > Emails,
+ * on its Outage Notifications card (#12787).
  */
 const OTHER_PAGES: ReadonlyMap<string, string> = new Map([
   ["Server Setup", path.join(ADMIN_DASHBOARD, "Pages/Setup/Index.tsx")],
+  ["Emails", path.join(ADMIN_DASHBOARD, "Pages/Settings/Email/Index.tsx")],
   [
     "Global Runners",
     path.join(ADMIN_DASHBOARD, "Pages/Settings/GlobalRunners/Index.tsx"),

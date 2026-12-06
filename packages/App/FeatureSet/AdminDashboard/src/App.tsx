@@ -11,7 +11,9 @@ import HealthCapacity from "./Pages/Health/Capacity";
 import HealthQueues from "./Pages/Health/Queues";
 import HealthProcesses from "./Pages/Health/Processes";
 import HealthVersions from "./Pages/Health/Versions";
+import HealthFleet from "./Pages/Health/Fleet";
 import HealthScheduledJobs from "./Pages/Health/ScheduledJobs";
+import HealthDelivery from "./Pages/Health/Delivery";
 import HealthInstanceLogs from "./Pages/Health/InstanceLogs";
 import HealthPostgres from "./Pages/Health/Postgres";
 import HealthClickhouse from "./Pages/Health/Clickhouse";
@@ -28,6 +30,7 @@ import SettingsAPIKey from "./Pages/Settings/APIKey/Index";
 import SettingsAuthentication from "./Pages/Settings/Authentication/Index";
 import SettingsSso from "./Pages/Settings/SSO/Index";
 import SettingsProducts from "./Pages/Settings/Products/Index";
+import SettingsConfiguration from "./Pages/Settings/Configuration/Index";
 import SettingsHelpAndSupport from "./Pages/Settings/HelpAndSupport/Index";
 import SettingsGlobalSSOView from "./Pages/Settings/GlobalSSO/View";
 import SettingsGlobalOIDCView from "./Pages/Settings/GlobalOIDC/View";
@@ -175,8 +178,18 @@ const App: () => JSX.Element = () => {
         />
 
         <PageRoute
+          path={RouteMap[PageMap.HEALTH_FLEET]?.toString() || ""}
+          element={<HealthFleet />}
+        />
+
+        <PageRoute
           path={RouteMap[PageMap.HEALTH_SCHEDULED_JOBS]?.toString() || ""}
           element={<HealthScheduledJobs />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_DELIVERY]?.toString() || ""}
+          element={<HealthDelivery />}
         />
 
         <PageRoute
@@ -372,6 +385,11 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.SETTINGS_PRODUCTS]?.toString() || ""}
           element={<SettingsProducts />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.SETTINGS_CONFIGURATION]?.toString() || ""}
+          element={<SettingsConfiguration />}
         />
 
         <PageRoute

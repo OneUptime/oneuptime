@@ -144,6 +144,54 @@ Staat ze aan, dan wordt een geweigerde hostnaam gemeld zonder te zeggen waarnaar
 
 Achter een uitgaande proxy gaan de verbindingen over HTTP daardoorheen, zoals webhooks: gegevensbronnen en verbindingen voor beveiligingsgebeurtenissen die over HTTP worden gelezen, threat-intelfeeds, LLM-providers, OAuth-token-URL's, single sign-on met OIDC, externe agenda's, MCP-servers, back-ups, de verificatie van eigen domeinen, HTTP-stappen in runbooks en de Grafana OnCall-import gebruiken de proxy uit `HTTPS_PROXY`, `HTTP_PROXY` of `ALL_PROXY`, of die nu met een adres of met een hostnaam is opgegeven. Een gebruikersnaam of wachtwoord met een teken dat een URL reserveert, zoals `@`, `:` of `%`, schrijft u met procenttekens gecodeerd, zoals in `http://user:p%40ss@proxy.internal:3128` voor het wachtwoord `p@ss`, en OneUptime meldt zich aan met de gedecodeerde waarde. OneUptime controleert het adres nog steeds eerst en volgt nooit een omleiding, maar de proxy zoekt de naam op en maakt de verbinding, dus weiger link-local-bestemmingen op de proxy zelf, vooral `169.254.169.254`. Ook de eigen verzoeken van de server aan de diensten waarmee hij werkt gaan door de proxy: e-mail via Amazon SES, Mailgun, Postmark, Resend, SendGrid en Microsoft Graph, sms en oproepen via Twilio, pushmeldingen naar de mobiele app en naar browsers, aanmelden met Google en met Microsoft, vergaderingen in Zoom, Google Meet en Microsoft Teams, Google SecOps, de cloudmarktplaatsen en AWS STS voor de eigen AWS-rol van de server. Ook de Microsoft Teams-bot gaat door de proxy: wanneer hij de sleutels ophaalt waarmee hij elk bericht uit Teams controleert, wanneer hij zijn tokens van Microsoft krijgt en wanneer hij antwoordt. Als de proxy een verzoek weigert, zegt de fout dat, met het antwoord van de proxy (`407` als hij de gebruikersnaam en het wachtwoord niet accepteerde), en noemt de fout de proxy nooit. Een host in `NO_PROXY` krijgt rechtstreeks verbinding, op het adres dat OneUptime heeft gecontroleerd waar het er een controleert: zet uw interne hosts daar, met hun naam, met een achtervoegsel zoals `.corp.example` of met een adresbereik zoals `10.0.0.0/8`. De eigen client van Twilio las alleen `HTTP_PROXY`: als dat de enige ingestelde proxy is, gaan sms en oproepen er nog steeds doorheen, en de server logt één keer dat zijn andere HTTPS-verzoeken rechtstreeks gaan. De instantiemetadataservice van EC2 en de agents van ECS en EKS Pod Identity, die de server zijn eigen AWS-referenties geven, antwoorden alleen deze machine, dus ze worden altijd rechtstreeks gevraagd. Database- en SMTP-verbindingen en Git-servers maken altijd rechtstreeks verbinding, zonder proxy.
 
+## Behind an outbound proxy
+
+Set the proxy in one place:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+On Docker Compose, the app and the global Runner take them, and so do the worker, the critical worker and the telemetry writer of the scale overlay. The probe takes `GLOBAL_PROBE_1_HTTPS_PROXY_URL` and the settings beside it, and the Docker daemon a proxy of its own: see [Behind an outbound proxy](/docs/installation/docker-compose#behind-an-outbound-proxy). Run `npm start` after you change them. On Kubernetes, the chart sets them on every pod that runs OneUptime's code, the global Runner and the probes included: see [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in the chart's reference.
+
+OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
+
+## Trust your own certificate authority
+
+OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+
+`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+
 ## Sondes en monitors
 
 Vier monitortypen zijn betrokken: **API**, **Website**, **Externe statuspagina** en **Aangepaste JavaScript-code**. Op een standaardsonde kunnen ze openbare HTTP(S)-doelen bereiken, maar ze weigeren privéadresruimte. Monitors van het type API, Website en Externe statuspagina valideren en pinnen DNS-resultaten voor elke verbinding en valideren elke omleiding opnieuw; Aangepaste JavaScript-code past hetzelfde adresbeleid toe in de brug van zijn sandbox.

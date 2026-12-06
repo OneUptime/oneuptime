@@ -27,6 +27,8 @@
 #   ./diagnose.sh --no-color                     # disable color output
 #   ./diagnose.sh --output report.txt            # custom report file
 #   ./diagnose.sh --exit-zero                    # exit 0 whatever it finds
+#   ./diagnose.sh --bundle                       # also write a support bundle to attach
+#   ./diagnose.sh --include-queries              # show the SQL of the queries running
 #   ./diagnose.sh --json                         # the run as one JSON document
 #   ./diagnose.sh --quiet                        # nothing when all is well
 #   ./diagnose.sh --scheduled --json             # as the chart's doctor CronJob runs it
@@ -44,7 +46,7 @@
 # ReplicaSets, PersistentVolumeClaims and HorizontalPodAutoscalers, with no
 # exec, no pod log and no Secret. What needs those is left out, not counted
 # as a check that could not run, and no finding quotes what a container
-# wrote.
+# wrote. It does not run with --bundle, whose archive holds a whole run.
 #
 # With --logs it also shows the errors each of OneUptime's pods logged, as
 # npm run doctor -- --logs does on Docker Compose: every replica, its init
@@ -52,6 +54,19 @@
 # stopped. Each line comes with its pod and its time, the last 10 of each
 # component (a pod's app label: app, nginx, clickhouse, migrate...).
 # --since and --component read the logs too.
+#
+# With --bundle it also writes oneuptime-support-<host>-<UTC time>.tar.gz
+# here: one archive to attach to a support request, with this report, the
+# last 1,000 lines of each pod's logs (and of its run before a restart),
+# kubectl describe of each pod that is not ready, the events, the Helm
+# values and the app's environment with each secret replaced by
+# [redacted], the versions, and OneUptime's own support bundle when the
+# app answers. It sends nothing anywhere: read it, then attach it. It does
+# not run with --json or --quiet, which print no report for it to hold.
+#
+# The SQL of the queries running in PostgreSQL and ClickHouse can hold
+# your users' data, so the report names each query's kind alone (SELECT,
+# INSERT) unless --include-queries is given.
 #
 # Exit codes, the same as npm run doctor's on Docker Compose:
 #   0  every check ran, and none found anything CRITICAL
@@ -63,7 +78,9 @@
 # still exits 2.
 #
 # Requirements: kubectl with access to the cluster, and bash 3.2 or later:
-# the /bin/bash macOS ships runs it. jq, curl and helm are optional.
+# the /bin/bash macOS ships runs it. jq, curl and helm are optional: with
+# helm it prints the chart the release runs, and --bundle reads the Helm
+# values. --bundle needs tar and gzip.
 # In OneUptime's namespace Kubernetes has to let you get and list pods,
 # pods/log, events, persistentvolumeclaims, horizontalpodautoscalers, pod
 # metrics, Jobs, Deployments and ReplicaSets, create pods/exec, and get the
@@ -96,6 +113,8 @@ SHOW_LOGS=0
 LOGS_SINCE=1h
 LOGS_COMPONENT=""
 EXIT_ZERO=0
+BUNDLE=0
+INCLUDE_QUERIES=0
 # text, or json and quiet (--json, --quiet): what standard output gets (#12821).
 REPORT_MODE=text
 # --scheduled (#12820): the checks of the chart's doctor CronJob alone.
@@ -168,6 +187,8 @@ while [ $# -gt 0 ]; do
     --output)       option_value "$@"; REPORT_FILE="$2"; shift 2 ;;
     --no-color)     USE_COLOR=0; shift ;;
     --exit-zero)    EXIT_ZERO=1; shift ;;
+    --bundle)       BUNDLE=1; shift ;;
+    --include-queries) INCLUDE_QUERIES=1; shift ;;
     --json)         REPORT_MODE=json; shift ;;
     --quiet)        [ "$REPORT_MODE" = "json" ] || REPORT_MODE=quiet; shift ;;
     --scheduled)    SCHEDULED=1; shift ;;
@@ -181,6 +202,21 @@ if [ -z "$(logs_since_of "$LOGS_SINCE")" ]; then
   exit 2
 fi
 LOGS_SINCE=$(logs_since_of "$LOGS_SINCE")
+
+# --bundle puts the report it prints in its archive, as report.txt, and
+# --json and --quiet print no report: refused, as npm run doctor refuses
+# them, rather than an archive without it (#12797).
+if [ "$BUNDLE" = "1" ] && [ "$REPORT_MODE" != "text" ]; then
+  echo "--bundle puts the report it prints in the archive it writes, so it does not run with --$REPORT_MODE. Run $0 --bundle on its own, and attach the archive it writes." >&2
+  exit 2
+fi
+
+# --scheduled makes the chart's doctor CronJob's checks alone (#12820), and
+# --bundle's archive holds what a whole run says: refused together.
+if [ "$BUNDLE" = "1" ] && [ "$SCHEDULED" = "1" ]; then
+  echo "--scheduled makes only the checks of the chart's doctor CronJob, so it does not run with --bundle. Run $0 --bundle on its own, and attach the archive it writes." >&2
+  exit 2
+fi
 
 if [ ! -t 1 ] || [ "$REPORT_MODE" != "text" ]; then
   USE_COLOR=0
@@ -2001,6 +2037,20 @@ parse_mem() {
 # 3. PostgreSQL
 # ---------------------------------------------------------------------------
 
+# What the report shows of a query running in PostgreSQL or ClickHouse.
+# Its text is your users' data - what they searched for, the values they
+# wrote - so, unless --include-queries is given, its kind alone: its first
+# word, SELECT or INSERT (#12797).
+if [ "$INCLUDE_QUERIES" = "1" ]; then
+  PG_QUERY_TEXT="left(query, 200)"
+  CH_QUERY_TEXT="left(query, 160)"
+  QUERY_WORDS="query"
+else
+  PG_QUERY_TEXT="upper(substring(query from '[A-Za-z]+'))"
+  CH_QUERY_TEXT="upper(extract(query, '[A-Za-z]+'))"
+  QUERY_WORDS="kind of query; --include-queries shows its text"
+fi
+
 check_postgres() {
   section "PostgreSQL"
   local pod secret="${RELEASE}-postgresql" secret_key="postgres-password"
@@ -2067,9 +2117,9 @@ check_postgres() {
 
   # Long-running queries.
   local long_queries
-  long_queries=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT pid, EXTRACT(EPOCH FROM (now()-query_start))::int AS secs, state, left(query, 200) FROM pg_stat_activity WHERE state != 'idle' AND query_start IS NOT NULL ORDER BY secs DESC LIMIT 5;\"")
+  long_queries=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT pid, EXTRACT(EPOCH FROM (now()-query_start))::int AS secs, state, $PG_QUERY_TEXT FROM pg_stat_activity WHERE state != 'idle' AND query_start IS NOT NULL ORDER BY secs DESC LIMIT 5;\"")
   if [ -n "$long_queries" ]; then
-    info "Top in-flight queries (pid | seconds | state | query):"
+    info "Top in-flight queries (pid | seconds | state | $QUERY_WORDS):"
     echo "$long_queries" | sed 's/^/      /'
     local worst
     worst=$(echo "$long_queries" | head -n1 | awk -F'|' '{print $2}' | tr -d ' ')
@@ -2164,9 +2214,9 @@ check_clickhouse() {
   # In-flight queries.
   local procs
   procs=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT round(elapsed,1) AS secs, formatReadableSize(memory_usage) AS mem, left(query, 160) FROM system.processes ORDER BY elapsed DESC LIMIT 5 FORMAT TabSeparated")
+    --query "SELECT round(elapsed,1) AS secs, formatReadableSize(memory_usage) AS mem, $CH_QUERY_TEXT FROM system.processes ORDER BY elapsed DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$procs" ]; then
-    info "Top in-flight Clickhouse queries (secs | memory | query):"
+    info "Top in-flight Clickhouse queries (secs | memory | $QUERY_WORDS):"
     echo "$procs" | sed 's/^/      /'
     local worst
     worst=$(echo "$procs" | head -n1 | awk '{print $1}')
@@ -2210,9 +2260,9 @@ check_clickhouse() {
   # Slow queries from query_log.
   local slow
   slow=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT round(query_duration_ms/1000,1) AS secs, formatReadableSize(memory_usage) AS mem, read_rows, left(query, 160) FROM system.query_log WHERE event_time > now()-3600 AND type='QueryFinish' AND query_duration_ms > 5000 ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
+    --query "SELECT round(query_duration_ms/1000,1) AS secs, formatReadableSize(memory_usage) AS mem, read_rows, $CH_QUERY_TEXT FROM system.query_log WHERE event_time > now()-3600 AND type='QueryFinish' AND query_duration_ms > 5000 ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$slow" ]; then
-    warn "Slow Clickhouse queries in the last hour (>5s):"
+    warn "Slow Clickhouse queries in the last hour (>5s; secs | memory | rows read | $QUERY_WORDS):"
     echo "$slow" | sed 's/^/      /'
     add_finding "WARN" "clickhouse-slow-queries" "clickhouse" \
       "Slow Clickhouse queries (>5s) observed in the last hour" \
@@ -3400,10 +3450,11 @@ check_ingress() {
 # ---------------------------------------------------------------------------
 
 # Run with node inside the app pod. Prints one line a finding,
-# LEVEL|TITLE|WHAT IS WRONG|FIX|ID, ID OneUptime's own (#12821), then
-# UNCHECKED|CHECKS|WHY for each reason checks could not run that are no
-# finding of their own, UNCHECKED_CHECK|CHECK|TITLE|WHY for each of those
-# checks, for --json, and
+# LEVEL|TITLE|WHAT IS WRONG|FIX|ID, ID OneUptime's own (#12821), each
+# followed by its DETAIL|<line> lines (a newer release's breaking changes,
+# #12885), then UNCHECKED|CHECKS|WHY for each reason checks could not run
+# that are no finding of their own, UNCHECKED_CHECK|CHECK|TITLE|WHY for
+# each of those checks, for --json, and
 # UNCHECKED_COUNT|<could not run>|<ran> (#12759), VERSION|<version> and
 # PROOF|<a proof only this installation answers, for the address check
 # after it>; SKIP|WHY|FIX when the pod's key is one the app refuses, so
@@ -3453,7 +3504,7 @@ if (!isShippedSecretValue(secret)) {
       }
       const answer = await response.json();
       for (const finding of answer.findings || []) {
-        if (finding.level !== "fix" && finding.level !== "warn") {
+        if (finding.level !== "fix" && finding.level !== "warn" && finding.level !== "info") {
           continue;
         }
         if (chartFindingsSaid && String(finding.id || "").indexOf("chart-configuration-") === 0) {
@@ -3462,6 +3513,12 @@ if (!isShippedSecretValue(secret)) {
         // Its id, which --json names it by (#12821), then its guide when it has one (#12794).
         const guide = typeof finding.guidePath === "string" && finding.guidePath.indexOf("/") === 0 ? clean("https://oneuptime.com" + finding.guidePath) : "";
         console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence), clean(finding.id)].concat(guide ? [guide] : []).join("|"));
+        // The lines under it, as written: the breaking changes of a newer release (#12885).
+        for (const detail of Array.isArray(finding.details) ? finding.details : []) {
+          if (typeof detail === "string" && clean(detail)) {
+            console.log("DETAIL|" + clean(detail));
+          }
+        }
       }
       if (Array.isArray(answer.unchecked)) {
         const findingIds = (answer.findings || []).map((finding) => finding && finding.id);
@@ -3539,15 +3596,18 @@ SERVER_VERSION=""
 SERVER_UNCHECKED=()
 
 # Turns the script's lines into findings: fix is CRIT, warn is WARN, and a
-# check that could not run INFO (#12759).
+# check that could not run INFO (#12759). Info (#12885) is worth knowing and
+# nothing to fix: said after the rest, never a problem, and an INFO finding
+# with its id, a note in --json (#12821).
 report_server_findings() {
   local output="$1"
-  local line level title sentence fix id source guide found=0 checked=""
+  local line level title sentence fix id source guide found=0 checked="" last_level="" entry
   local unchecked=0 ran=0 unchecked_lines=""
+  local infos=()
 
   while IFS= read -r line; do
     case "$line" in
-      fix\|*|warn\|*)
+      fix\|*|warn\|*|info\|*)
         level="${line%%|*}"; line="${line#*|}"
         title="${line%%|*}"; line="${line#*|}"
         sentence="${line%%|*}"; line="${line#*|}"
@@ -3570,6 +3630,12 @@ report_server_findings() {
         case "$id" in
           products-*) source=host ;;
         esac
+        last_level="$level"
+        if [ "$level" = "info" ]; then
+          infos+=("INFO|$title: $sentence")
+          add_finding "INFO" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "$source"
+          continue
+        fi
         found=$((found+1))
         if [ "$level" = "fix" ]; then
           crit "$title: $sentence"
@@ -3577,6 +3643,14 @@ report_server_findings() {
         else
           warn "$title: $sentence"
           add_finding "WARN" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "$source"
+        fi
+        ;;
+      DETAIL\|*)
+        # Under the finding before it, as written.
+        if [ "$last_level" = "info" ]; then
+          infos+=("DETAIL|${line#DETAIL|}")
+        elif [ -n "$last_level" ]; then
+          note "        - ${line#DETAIL|}"
         fi
         ;;
       VERSION\|*)
@@ -3658,6 +3732,13 @@ EOF
         ;;
     esac
   fi
+
+  for entry in ${infos[@]+"${infos[@]}"}; do
+    case "$entry" in
+      INFO\|*) info "${entry#INFO|}" ;;
+      DETAIL\|*) note "        - ${entry#DETAIL|}" ;;
+    esac
+  done
 }
 
 # Seconds the app pod's own checks may take in all (#12760): the script
@@ -4238,6 +4319,858 @@ check_external_address() {
 }
 
 # ---------------------------------------------------------------------------
+# Support bundle (--bundle, #12797)
+#
+# One archive to attach to a support request, in the layout
+# `npm run doctor -- --bundle` writes on Docker Compose
+# (Scripts/Install/SupportBundle.js):
+#
+#   report.txt     this report
+#   doctor.json    OneUptime's own checks, when the app answers
+#   bundle.json    OneUptime's support bundle, when the app answers
+#   containers/    the release's pods, deployments, statefulsets, jobs,
+#                  volumes and autoscalers, the events, kubectl describe of
+#                  each pod that is not ready or that restarted, and the
+#                  last 1,000 lines of each container's log, and of its run
+#                  before the last restart
+#   config/        the Helm values (helm get values) and the app's
+#                  environment, each secret replaced by [redacted]
+#   versions.txt   kubectl's, Kubernetes', Helm's, the chart's and the
+#                  images'
+#
+# What is secret is packages/Common/Server/Utils/SecretPatterns.json's,
+# which the app and the doctor read too. This script is downloaded on its
+# own, so it keeps a copy, which Tests/Ops/DiagnoseSupportBundle.test.js
+# holds to that file. Every text file goes through scrub_text: each value
+# the release's Secrets, the Helm values' secret settings and the app's
+# environment hold, then the patterns of secretsInText, then each setting
+# whose name says it is secret (NAME=value, NAME: value), as npm run
+# doctor -- --bundle's scrubber does: the two give the same text for each
+# line of Common/Tests/Server/Utils/SecretPatternsCorpus.json. The JSON the
+# app answers was scrubbed by the app with the same patterns, so it goes
+# through the values alone, and stays JSON. Nothing is uploaded: the
+# archive is written here, for the user to read and attach.
+# ---------------------------------------------------------------------------
+
+# The last lines of each container's log it keeps.
+BUNDLE_LOG_LINES=1000
+# The most pods whose logs and descriptions it keeps.
+BUNDLE_MAX_PODS=200
+# A secret's value shorter than this is not looked for in the text, which it
+# would only make unreadable: SupportBundle.js's SHORTEST_HIDDEN_VALUE.
+BUNDLE_SHORTEST_VALUE=6
+
+# SecretPatterns.json's secretSettingNames: its pattern, matched on a name
+# in upper case, and the names it matches whose values are no secret.
+SECRET_SETTING_NAMES='PASSWORD|PASSPHRASE|SECRET|TOKEN|PRIVATE|CREDENTIAL|APIKEY|_KEY|HEADERS|CERT|_CA$|_SSL|AUTH|WEBHOOK|HEARTBEAT_URL|CONNECTION_STRING'
+SECRET_SETTING_EXCEPTIONS='ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW DISABLE_MCP_OAUTH DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS'
+
+# SecretPatterns.json's secretsInText, each rule's posix form in five lines:
+# its name, the pattern it finds (in the text in lower case), the start of
+# what it finds that it keeps as it was, the separator after that, written
+# " = " when it holds an equals sign and " " when not, and what takes the
+# place of the rest.
+secret_text_rules() {
+  cat <<'RULES'
+credentialSetting
+(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +)('([^']|'')*'|"[^"]*"|`[^`]*`|[^ ,)]+)
+(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)
+( *= *| +)
+'***REDACTED***'
+awsAccessKey
+akia[0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z]
+
+
+***REDACTED***
+connectionString
+[a-z][a-z0-9+.-]*://[^:@ /]+:[^ /]+@
+[a-z][a-z0-9+.-]*://[^:@ /]+:
+
+***REDACTED***@
+authHeader
+(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token) +)?[^ ,;"']+
+(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token) +)?
+
+***REDACTED***
+bearerToken
+bearer +[a-z0-9._~+/=-]+
+bearer
+ +
+***REDACTED***
+jwt
+eyj[a-z0-9_-]+[.][a-z0-9_-]+[.][a-z0-9_-]+
+
+
+***REDACTED-JWT***
+RULES
+}
+
+# Run with node inside the app pod. Asks OneUptime for its support bundle,
+# a POST to /api/admin/health/support-bundle with the key the pod holds, as
+# SERVER_FINDINGS_SCRIPT asks for its checks, and prints BUNDLE, then the
+# bundle, then DOCTOR, then OneUptime's own checks from it, each as JSON on
+# lines of its own; SKIP|WHY when the pod's key is one the app refuses, so
+# nothing is asked; ERROR|WHY when the app does not answer. The key never
+# leaves the pod.
+SUPPORT_BUNDLE_SCRIPT='
+const port = process.env.PORT || "3002";
+// EnvironmentConfig.isShippedSecretValue, as SERVER_FINDINGS_SCRIPT copies it.
+const isShippedSecretValue = (value) => { const text = String(value || "").trim(); return text === "" || text === "secret" || text.indexOf("please-change-this") !== -1; };
+const said = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
+const key = process.env.ONEUPTIME_SECRET || "";
+// The bundle reads every datastore: two minutes at most, as npm run doctor waits.
+setTimeout(() => {
+  console.log("ERROR|the app did not answer within 2 minutes");
+  process.exit(0);
+}, 120000).unref();
+if (!isShippedSecretValue(key)) {
+  fetch("http://127.0.0.1:" + port + "/api/admin/health/support-bundle", {
+    method: "POST",
+    redirect: "manual",
+    headers: { clusterkey: encodeURIComponent(key) },
+  })
+    .then(async (response) => {
+      if (response.status !== 200) {
+        console.log("ERROR|the app answered HTTP " + response.status + (response.status === 404 ? ", as a OneUptime older than this way of asking does" : ""));
+        return;
+      }
+      const bundle = await response.json();
+      console.log("BUNDLE");
+      console.log(JSON.stringify(bundle, null, 2));
+      if (bundle && bundle.doctor) {
+        console.log("DOCTOR");
+        console.log(JSON.stringify(bundle.doctor, null, 2));
+      }
+    })
+    .catch((error) => {
+      console.log("ERROR|" + said(error && error.message));
+    });
+} else {
+  console.log("SKIP|the app pod runs with a key OneUptime refuses from every caller, so it was not asked");
+}
+'
+
+# Seconds the app pod may take to give its bundle, as SERVER_FINDINGS_TIMEOUT
+# for its checks (#12760): the script above gives up on the app at 120, so
+# this stops only a kubectl exec that hangs.
+SUPPORT_BUNDLE_TIMEOUT=130
+
+# The values to hide in every file, one a line: those of the release's
+# Secrets it can read - every key of <release>-secrets, and of the others
+# the keys whose names say they are secret - and those of the secret
+# settings of the Helm values and of the app's environment. Each line of a
+# value of several. BUNDLE_UNREAD_SECRETS names the Secrets it could not
+# read, and BUNDLE_NOTES what the archive does not hold, a line each.
+BUNDLE_SECRET_VALUES=""
+BUNDLE_UNREAD_SECRETS=""
+BUNDLE_NOTES=""
+
+# Says the archive does not hold $1, and why.
+bundle_note() {
+  BUNDLE_NOTES="${BUNDLE_NOTES}  Not in it: $1.
+"
+}
+
+# Every helm call: with --kube-context when a context was given, and with
+# nothing on stdin, as kube() calls kubectl.
+helm_cmd() {
+  if [ -n "$KUBE_CONTEXT" ]; then
+    helm --kube-context "$KUBE_CONTEXT" "$@" </dev/null
+  else
+    helm "$@" </dev/null
+  fi
+}
+
+bundle_secret_values() {
+  local name="" data="" pairs="" key="" encoded=""
+  for name in "${RELEASE}-secrets" "${RELEASE}-postgresql" "${RELEASE}-postgresql-cnpg-superuser" \
+    "${RELEASE}-clickhouse" "${RELEASE}-valkey" "${RELEASE}-valkey-queue" "${RELEASE}-redis" \
+    "${RELEASE}-external-postgres" "${RELEASE}-external-valkey" "${RELEASE}-external-valkey-queue" \
+    "${RELEASE}-external-clickhouse" "${RELEASE}-integrations"; do
+    if ! data=$(kc get secret "$name" -o jsonpath='{.data}' 2>"$KUBE_ERR_FILE"); then
+      secret_not_found || BUNDLE_UNREAD_SECRETS="${BUNDLE_UNREAD_SECRETS:+$BUNDLE_UNREAD_SECRETS, }$name"
+      continue
+    fi
+    # {"key":"base64",...}: neither holds a comma or a quote.
+    pairs=$(printf '%s\n' "$data" | tr ',' '\n' | sed -n 's/^[{]*"\([^"]*\)":"\([A-Za-z0-9+/=]*\)"[}]*$/\1 \2/p')
+    while read -r key encoded; do
+      [ -n "$key" ] && [ -n "$encoded" ] || continue
+      if [ "$name" != "${RELEASE}-secrets" ] && ! printf '_%s\n' "${key//[.-]/_}" | grep -Eiq "$SECRET_SETTING_NAMES"; then
+        continue
+      fi
+      BUNDLE_SECRET_VALUES="${BUNDLE_SECRET_VALUES}$(b64decode "$encoded")
+"
+    done <<EOF
+$pairs
+EOF
+  done
+}
+
+# Text with every secret taken out, as the comment at the top of this part
+# says. With "values", the values alone: for JSON, which stays JSON. Matched
+# in lower case, as the patterns are written, with tabs and carriage returns
+# read as spaces; what is kept is the text as it was.
+scrub_text() {
+  SCRUB_RULES="$(secret_text_rules)" SCRUB_NAMES="$SECRET_SETTING_NAMES" \
+    SCRUB_EXCEPTIONS=" $SECRET_SETTING_EXCEPTIONS " SCRUB_VALUES="$BUNDLE_SECRET_VALUES" \
+    SCRUB_SHORTEST="$BUNDLE_SHORTEST_VALUE" SCRUB_ONLY="${1:-}" \
+    LC_ALL=C awk '
+    function plain(text) {
+      gsub(/[\t\r]/, " ", text)
+      return text
+    }
+    function json_escaped(text,   out, i, c) {
+      out = ""
+      for (i = 1; i <= length(text); i++) {
+        c = substr(text, i, 1)
+        if (c == "\\" || c == "\"") {
+          out = out "\\"
+        }
+        out = out c
+      }
+      return out
+    }
+    function add_value(text,   i) {
+      for (i = 1; i <= values; i++) {
+        if (value[i] == text) {
+          return
+        }
+      }
+      values++
+      value[values] = text
+    }
+    function hide(text, hidden,   at, out) {
+      out = ""
+      while ((at = index(text, hidden)) > 0) {
+        out = out substr(text, 1, at - 1) "[redacted]"
+        text = substr(text, at + length(hidden))
+      }
+      return out text
+    }
+    # NAME=value and NAME: value, where the name says the value is secret;
+    # not kubectl describe saying where it comes from (<set to the key ...>).
+    # The value is a word, or what quotes hold, whichever is the longer.
+    function settings(text,   out, rest, start, len, name) {
+      out = ""
+      rest = plain(text)
+      while (match(rest, SETTING)) {
+        start = RSTART
+        len = RLENGTH
+        match(substr(rest, start, len), /^[A-Z][A-Z0-9_]*/)
+        name = substr(rest, start, RLENGTH)
+        if (name ~ ENVIRON["SCRUB_NAMES"] && index(ENVIRON["SCRUB_EXCEPTIONS"], " " name " ") == 0 && substr(rest, start) !~ /^[A-Z][A-Z0-9_]* *[:=] *<set to the key /) {
+          match(substr(rest, start, len), /^[A-Z][A-Z0-9_]* *[:=] */)
+          out = out substr(text, 1, start - 1 + RLENGTH) "[redacted]"
+        } else {
+          out = out substr(text, 1, start + len - 1)
+        }
+        text = substr(text, start + len)
+        rest = substr(rest, start + len)
+      }
+      return out text
+    }
+    function mask(text, re, keep, separator, with,   lower, out, start, len, kept, between, at, quote, k) {
+      out = ""
+      lower = tolower(plain(text))
+      while (lower != "" && match(lower, re)) {
+        start = RSTART
+        len = RLENGTH
+        if (len < 1) {
+          break
+        }
+        kept = 0
+        if (keep != "" && match(substr(lower, start, len), "^(" keep ")")) {
+          kept = RLENGTH
+        }
+        between = ""
+        if (separator != "" && match(substr(lower, start + kept, len - kept), "^(" separator ")")) {
+          between = index(substr(lower, start + kept, RLENGTH), "=") > 0 ? " = " : " "
+          # A value in quotes ends where they close (a doubled single quote
+          # within it), as JavaScript reads the rule.
+          at = start + kept + RLENGTH
+          quote = substr(lower, at, 1)
+          if (quote == "\047" || quote == "\"" || quote == "`") {
+            for (k = at + 1; k < start + len; k++) {
+              if (substr(lower, k, 1) == quote) {
+                if (quote == "\047" && substr(lower, k + 1, 1) == quote) {
+                  k++
+                  continue
+                }
+                len = k - start + 1
+                break
+              }
+            }
+          }
+        }
+        out = out substr(text, 1, start - 1 + kept) between with
+        text = substr(text, start + len)
+        lower = substr(lower, start + len)
+      }
+      return out text
+    }
+    BEGIN {
+      SETTING = "[A-Z][A-Z0-9_]* *[:=] *(\047[^\047]*\047|\"[^\"]*\"|[^ ]+)"
+      lines = split(ENVIRON["SCRUB_RULES"], rule, "\n")
+      rules = 0
+      for (i = 1; i + 4 <= lines; i += 5) {
+        rules++
+        re[rules] = rule[i + 1]
+        keeps[rules] = rule[i + 2]
+        separators[rules] = rule[i + 3]
+        masks[rules] = rule[i + 4]
+      }
+      count = split(ENVIRON["SCRUB_VALUES"], given, "\n")
+      values = 0
+      for (i = 1; i <= count; i++) {
+        text = given[i]
+        sub(/^[ \t\r]+/, "", text)
+        sub(/[ \t\r]+$/, "", text)
+        if (length(text) < ENVIRON["SCRUB_SHORTEST"] + 0 || tolower(text) == "true" || tolower(text) == "false") {
+          continue
+        }
+        add_value(text)
+        add_value(json_escaped(text))
+      }
+      # Longest first, so none is left half hidden.
+      for (i = 2; i <= values; i++) {
+        held = value[i]
+        for (j = i - 1; j >= 1 && length(value[j]) < length(held); j--) {
+          value[j + 1] = value[j]
+        }
+        value[j + 1] = held
+      }
+    }
+    {
+      line = $0
+      for (i = 1; i <= values; i++) {
+        line = hide(line, value[i])
+      }
+      if (ENVIRON["SCRUB_ONLY"] != "values") {
+        for (i = 1; i <= rules; i++) {
+          line = mask(line, re[i], keeps[i], separators[i], masks[i])
+        }
+        line = settings(line)
+      }
+      print line
+    }'
+}
+
+# `helm get values -o yaml` (on standard input) with the value of each
+# secret setting, and of everything under one, replaced by [redacted]. A
+# key is a setting as its name says in upper case (oneuptimeSecret is
+# ONEUPTIME_SECRET), after an underscore, so a key named key or password is
+# one too; in a list of name and value pairs (extraEnv), the value of a
+# name that is. With "values", it prints instead the values of the secret
+# settings themselves, one a line, to hide wherever they appear (not what
+# is only under one, such as a user name beside a password). What is empty,
+# true or false shows as it is: it says whether it is set.
+redact_values_yaml() {
+  NAMES="$SECRET_SETTING_NAMES" EXCEPTIONS=" $SECRET_SETTING_EXCEPTIONS " MODE="${1:-}" \
+    LC_ALL=C awk '
+    function snake(name,   out, i, c, previous) {
+      out = ""
+      previous = ""
+      for (i = 1; i <= length(name); i++) {
+        c = substr(name, i, 1)
+        if (c ~ /[A-Z]/ && previous ~ /[a-z0-9]/) {
+          out = out "_"
+        }
+        if (c == "-" || c == ".") {
+          c = "_"
+        }
+        out = out c
+        previous = c
+      }
+      return toupper(out)
+    }
+    function is_secret(name,   upper) {
+      upper = snake(name)
+      if (index(ENVIRON["EXCEPTIONS"], " " upper " ") > 0) {
+        return 0
+      }
+      return ("_" upper) ~ ENVIRON["NAMES"]
+    }
+    function unquoted(text) {
+      if (length(text) >= 2 && (substr(text, 1, 1) == "\"" || substr(text, 1, 1) == "\047") && substr(text, length(text), 1) == substr(text, 1, 1)) {
+        return substr(text, 2, length(text) - 2)
+      }
+      return text
+    }
+    function as_is(text) {
+      text = tolower(unquoted(text))
+      return text == "" || text == "true" || text == "false" || text == "null" || text == "~" || text == "{}" || text == "[]"
+    }
+    function is_block(text) {
+      return text ~ /^[|>][-+0-9]*$/
+    }
+    # Sets KEY and VALUE from "key: value" or "key:", and says whether it is one.
+    function split_key(text,   at, quote, ends) {
+      quote = substr(text, 1, 1)
+      if (quote == "\"" || quote == "\047") {
+        ends = index(substr(text, 2), quote)
+        if (ends == 0) {
+          return 0
+        }
+        KEY = substr(text, 2, ends - 1)
+        text = substr(text, ends + 2)
+        if (text !~ /^ *:( |$)/) {
+          return 0
+        }
+        sub(/^ *:/, "", text)
+      } else {
+        at = index(text " ", ": ")
+        if (at == 0) {
+          return 0
+        }
+        KEY = substr(text, 1, at - 1)
+        text = substr(text, at + 1)
+      }
+      sub(/^ +/, "", text)
+      sub(/ +$/, "", text)
+      VALUE = text
+      return 1
+    }
+    function value_to_hide(text) {
+      if (length(text) >= 6 && tolower(text) != "true" && tolower(text) != "false") {
+        print text
+      }
+    }
+    BEGIN {
+      depth = 0
+      item = -1
+      item_secret = 0
+    }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      match(line, /^ */)
+      indent = RLENGTH
+      rest = substr(line, indent + 1)
+      if (rest == "" || substr(rest, 1, 1) == "#") {
+        if (ENVIRON["MODE"] != "values") {
+          print line
+        }
+        next
+      }
+      lead = substr(line, 1, indent)
+      dash = 0
+      if (rest == "-" || substr(rest, 1, 2) == "- ") {
+        dash = 1
+        rest = substr(rest, 2)
+        match(rest, /^ */)
+        lead = lead "-" substr(rest, 1, RLENGTH)
+        indent = length(lead)
+        rest = substr(rest, RLENGTH + 1)
+      }
+      # Out of the keys this line is not under.
+      while (depth > 0 && at_indent[depth] >= indent) {
+        depth--
+      }
+      if (dash) {
+        item = indent
+        item_secret = 0
+      } else if (indent < item) {
+        item = -1
+        item_secret = 0
+      }
+      under = depth > 0 && hidden[depth]
+      if (rest != "" && split_key(rest)) {
+        own = is_secret(KEY) || (indent == item && item_secret && KEY == "value")
+        if (indent == item && KEY == "name" && is_secret(unquoted(VALUE))) {
+          item_secret = 1
+        }
+        depth++
+        at_indent[depth] = indent
+        hidden[depth] = under || own
+        mine[depth] = own
+        if (ENVIRON["MODE"] == "values") {
+          if (own && !is_block(VALUE)) {
+            value_to_hide(unquoted(VALUE))
+          }
+        } else if ((under || own) && !as_is(VALUE)) {
+          print lead KEY ": [redacted]"
+        } else {
+          print line
+        }
+        next
+      }
+      # A line of what a key above holds: a block, a list or a folded value.
+      if (ENVIRON["MODE"] == "values") {
+        if (depth > 0 && mine[depth]) {
+          value_to_hide(unquoted(rest))
+        }
+      } else if (depth > 0 && hidden[depth] && !as_is(rest)) {
+        print lead "[redacted]"
+      } else {
+        print line
+      }
+    }'
+}
+
+# The app Deployment's environment, an entry a line: its name, where it
+# comes from (a Secret's key, a ConfigMap's, a field of the pod), and its
+# value last, so that a value of several lines runs on below it.
+APP_ENV_JSONPATH='{range .spec.template.spec.containers[*]}{range .env[*]}{.name}{"\t"}{.valueFrom.secretKeyRef.name}{"\t"}{.valueFrom.secretKeyRef.key}{"\t"}{.valueFrom.configMapKeyRef.name}{"\t"}{.valueFrom.configMapKeyRef.key}{"\t"}{.valueFrom.fieldRef.fieldPath}{"\t"}{.value}{"\n"}{end}{end}'
+
+# What APP_ENV_JSONPATH reads (on standard input), as kubectl describe
+# shows an environment: "NAME:  value", each secret setting's value
+# replaced by [redacted], and where an entry taken from a Secret, a
+# ConfigMap or the pod comes from. With "values", it prints instead the
+# values of the secret settings, a line each, to hide wherever they appear.
+redact_app_environment() {
+  NAMES="$SECRET_SETTING_NAMES" EXCEPTIONS=" $SECRET_SETTING_EXCEPTIONS " MODE="${1:-}" \
+    LC_ALL=C awk '
+    function is_secret(name,   upper) {
+      upper = toupper(name)
+      gsub(/[.-]/, "_", upper)
+      return index(ENVIRON["EXCEPTIONS"], " " upper " ") == 0 && ("_" upper) ~ ENVIRON["NAMES"]
+    }
+    BEGIN {
+      FS = "\t"
+      secret = 0
+    }
+    NF >= 7 && $1 ~ /^[A-Za-z_][A-Za-z0-9_.-]*$/ {
+      value = $7
+      for (i = 8; i <= NF; i++) {
+        value = value "\t" $i
+      }
+      lower = tolower(value)
+      secret = 0
+      if ($2 != "") {
+        line = $1 ":  <set to the key \047" $3 "\047 in secret/" $2 ">"
+      } else if ($4 != "") {
+        line = $1 ":  <set to the key \047" $5 "\047 of configmap/" $4 ">"
+      } else if ($6 != "") {
+        line = $1 ":  (v1:" $6 ")"
+      } else if (is_secret($1) && lower != "" && lower != "true" && lower != "false") {
+        secret = 1
+        line = $1 ":  [redacted]"
+      } else {
+        line = $1 ":  " value
+      }
+      if (ENVIRON["MODE"] != "values") {
+        print line
+      } else if (secret) {
+        print value
+      }
+      next
+    }
+    {
+      # A line of the value above, of several lines.
+      if (ENVIRON["MODE"] != "values") {
+        if (!secret) {
+          print $0
+        }
+      } else if (secret) {
+        print $0
+      }
+    }'
+}
+
+# A file of the archive: the kubectl command, then what it printed or why
+# it failed, scrubbed. $1 = the file, then kubectl's arguments.
+bundle_command() {
+  local file="$1" status=0
+  shift
+  {
+    printf '$ kubectl %s\n' "$*"
+    kc "$@" 2>"$KUBE_ERR_FILE" || status=$?
+    if [ "$status" -ne 0 ]; then
+      printf '(failed: %s)\n' "$(kube_error)"
+    fi
+  } | scrub_text >> "$file"
+  return 0
+}
+
+# The release's own lines of a kubectl table: its heading, and each line
+# that names an object of the release.
+release_lines() {
+  awk -v prefix="${RELEASE}-" 'NR == 1 || index($0, prefix) > 0'
+}
+
+# The pods of the release, each "name|ready|container:restarts ...", init
+# containers first, at most BUNDLE_MAX_PODS.
+bundle_pods() {
+  kc get pods -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"|"}{range .status.initContainerStatuses[*]}{.name}{":"}{.restartCount}{" "}{end}{range .status.containerStatuses[*]}{.name}{":"}{.restartCount}{" "}{end}{"\n"}{end}' 2>/dev/null \
+    | awk -F'|' -v prefix="${RELEASE}-" 'index($1, prefix) > 0' \
+    | head -n "$BUNDLE_MAX_PODS"
+}
+
+# containers/: the release's objects, the events, describe of each pod that
+# is not ready or that restarted, and each container's log, with its run
+# before the last restart's.
+bundle_containers() {
+  local dir="$1" resource="" pod="" ready="" containers="" entry="" container="" restarted=""
+  for resource in pods deployments statefulsets jobs persistentvolumeclaims horizontalpodautoscalers; do
+    {
+      printf '$ kubectl get %s -o wide\n' "$resource"
+      if kc get "$resource" -o wide > "$dir/.table" 2>"$KUBE_ERR_FILE"; then
+        if [ -s "$dir/.table" ]; then
+          release_lines < "$dir/.table"
+        else
+          echo "(none)"
+        fi
+      else
+        printf '(failed: %s)\n' "$(kube_error)"
+      fi
+      echo
+    } | scrub_text >> "$dir/containers/get.txt"
+  done
+  rm -f "$dir/.table"
+  if [ "$ACCESS_EVENTS" = "no" ]; then
+    bundle_note "containers/events.txt, as Kubernetes does not let you list events in $NAMESPACE"
+  else
+    bundle_command "$dir/containers/events.txt" get events --sort-by=.lastTimestamp
+  fi
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    bundle_note "the containers' logs, as Kubernetes does not let you read pods' logs in $NAMESPACE"
+  fi
+  while IFS='|' read -r pod ready containers; do
+    [ -n "$pod" ] || continue
+    restarted=no
+    for entry in $containers; do
+      [ "${entry##*:}" = "0" ] || restarted=yes
+    done
+    if [ "$ready" != "True" ] || [ "$restarted" = "yes" ]; then
+      bundle_command "$dir/containers/$pod.describe.txt" describe pod "$pod"
+    fi
+    [ "$ACCESS_LOGS" = "no" ] && continue
+    for entry in $containers; do
+      container="${entry%:*}"
+      bundle_command "$dir/containers/$pod.$container.log" \
+        logs "$pod" -c "$container" --tail="$BUNDLE_LOG_LINES" --timestamps
+      if [ "${entry##*:}" != "0" ]; then
+        bundle_command "$dir/containers/$pod.$container.previous.log" \
+          logs "$pod" -c "$container" --previous --tail="$BUNDLE_LOG_LINES" --timestamps
+      fi
+    done
+  done <<EOF
+$(bundle_pods)
+EOF
+}
+
+# config/: the Helm values and the app's environment, read before anything
+# is written, so that each secret value they hold is hidden in every file;
+# why one could not be read, when it could not.
+BUNDLE_VALUES_WHY=""
+BUNDLE_ENVIRONMENT_WHY=""
+
+bundle_read_config() {
+  local dir="$1"
+  BUNDLE_VALUES_WHY=""
+  BUNDLE_ENVIRONMENT_WHY=""
+  if ! command -v helm >/dev/null 2>&1; then
+    BUNDLE_VALUES_WHY="helm is not installed on this computer"
+  elif helm_cmd get values "$RELEASE" -n "$NAMESPACE" -o yaml > "$dir/.values" 2>"$KUBE_ERR_FILE"; then
+    BUNDLE_SECRET_VALUES="${BUNDLE_SECRET_VALUES}$(redact_values_yaml values < "$dir/.values")
+"
+  else
+    BUNDLE_VALUES_WHY="helm get values failed: $(kube_error)"
+  fi
+  if kc get deployment "${RELEASE}-app" -o jsonpath="$APP_ENV_JSONPATH" > "$dir/.environment" 2>"$KUBE_ERR_FILE"; then
+    BUNDLE_SECRET_VALUES="${BUNDLE_SECRET_VALUES}$(redact_app_environment values < "$dir/.environment")
+"
+  else
+    BUNDLE_ENVIRONMENT_WHY="kubectl get deployment ${RELEASE}-app failed: $(kube_error)"
+  fi
+}
+
+bundle_write_config() {
+  local dir="$1"
+  if [ -z "$BUNDLE_VALUES_WHY" ]; then
+    {
+      # Worded so that scrub_text's patterns find nothing here, as they would in "secret value".
+      echo "# helm get values $RELEASE -n $NAMESPACE: [redacted] stands for each value that is secret"
+      redact_values_yaml < "$dir/.values"
+    } | scrub_text > "$dir/config/values.yaml"
+  else
+    bundle_note "config/values.yaml, the Helm values, as $(printf '%s' "$BUNDLE_VALUES_WHY" | scrub_text)"
+  fi
+  if [ -z "$BUNDLE_ENVIRONMENT_WHY" ]; then
+    {
+      echo "# The environment the ${RELEASE}-app Deployment gives its containers, as kubectl describe shows it: [redacted] stands for each value that is secret"
+      redact_app_environment < "$dir/.environment"
+    } | scrub_text > "$dir/config/app-environment.txt"
+  else
+    bundle_note "config/app-environment.txt, the app's environment, as $(printf '%s' "$BUNDLE_ENVIRONMENT_WHY" | scrub_text)"
+  fi
+  rm -f "$dir/.values" "$dir/.environment"
+}
+
+# bundle.json and doctor.json: OneUptime's support bundle and its own
+# checks, asked from inside the app pod (SUPPORT_BUNDLE_SCRIPT).
+bundle_from_app() {
+  local dir="$1" pod="" first="" why="" status=0
+  pod=$(first_ready_pod "app=${RELEASE}-app")
+  if [ -z "$pod" ]; then
+    bundle_note "doctor.json and bundle.json, as no app pod is running to ask"
+    return
+  fi
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    bundle_note "doctor.json and bundle.json, as Kubernetes does not let you exec into pods in $NAMESPACE"
+    return
+  fi
+  run_within "$SUPPORT_BUNDLE_TIMEOUT" kc_exec "$pod" node -e "$SUPPORT_BUNDLE_SCRIPT" > "$dir/.answer" || status=$?
+  if [ "$status" -eq 124 ]; then
+    # Stopped: what it printed is cut short, and it is said as the app pod not answering, never as no node to run.
+    rm -f "$dir/.answer"
+    bundle_note "doctor.json and bundle.json, as the app pod did not answer within $SUPPORT_BUNDLE_TIMEOUT seconds"
+    return
+  fi
+  first=$(head -n 1 "$dir/.answer")
+  if [ "$first" = "BUNDLE" ]; then
+    awk '$0 == "DOCTOR" { exit } NR > 1 { print }' "$dir/.answer" | scrub_text values > "$dir/bundle.json"
+    awk 'found { print } $0 == "DOCTOR" { found = 1 }' "$dir/.answer" | scrub_text values > "$dir/doctor.json"
+    if [ ! -s "$dir/doctor.json" ]; then
+      rm -f "$dir/doctor.json"
+      bundle_note "doctor.json, as OneUptime's bundle held none of its checks"
+    fi
+  elif [ "${first%%|*}" = "ERROR" ] || [ "${first%%|*}" = "SKIP" ]; then
+    bundle_note "doctor.json and bundle.json, as ${first#*|}"
+  else
+    why=$(kube_error)
+    bundle_note "doctor.json and bundle.json, as node could not run in $pod (${why:-kubectl exec gave no output})"
+  fi
+  rm -f "$dir/.answer"
+}
+
+# versions.txt: kubectl's and Kubernetes', Helm's and the chart's, and the
+# image of each container of the release.
+bundle_versions() {
+  local file="$1"
+  {
+    echo "diagnose.sh, run with bash ${BASH_VERSION}, started at $TS"
+    echo
+    echo '$ kubectl version'
+    kube version 2>&1
+    echo
+    if command -v helm >/dev/null 2>&1; then
+      echo '$ helm version --short'
+      helm_cmd version --short 2>&1
+      echo
+      echo "\$ helm list -n $NAMESPACE --filter ^${RELEASE}\$"
+      helm_cmd list -n "$NAMESPACE" --filter "^${RELEASE}\$" 2>&1
+    else
+      echo "helm is not installed on this computer: the images below say which OneUptime runs."
+    fi
+    echo
+    echo "Each pod's containers: name=image (image ID)"
+    kc get pods -o jsonpath='{range .items[*]}{.metadata.name}{":"}{range .status.initContainerStatuses[*]}{" "}{.name}{"="}{.image}{" ("}{.imageID}{")"}{end}{range .status.containerStatuses[*]}{" "}{.name}{"="}{.image}{" ("}{.imageID}{")"}{end}{"\n"}{end}' 2>&1 \
+      | awk -v prefix="${RELEASE}-" 'index($0, prefix) > 0'
+  } | scrub_text > "$file"
+}
+
+# What the archive holds, as npm run doctor -- --bundle lists its own.
+bundle_listing() {
+  local dir="$1"
+  printf '  %-18s %s\n' "report.txt" "what this script said above"
+  if [ -s "$dir/doctor.json" ]; then
+    printf '  %-18s %s\n' "doctor.json" "OneUptime's own checks"
+  fi
+  if [ -s "$dir/bundle.json" ]; then
+    printf '  %-18s %s\n' "bundle.json" "OneUptime's support bundle, as Admin > OneUptime Health > Support downloads it"
+  fi
+  printf '  %-18s %s\n' "containers/" "kubectl get of the release's pods, deployments, statefulsets, jobs, volumes and autoscalers, the events, describe of each pod not ready or restarted, and the last ${BUNDLE_LOG_LINES} lines of each container's log, and of its run before the last restart"
+  if [ -s "$dir/config/values.yaml" ] || [ -s "$dir/config/app-environment.txt" ]; then
+    printf '  %-18s %s\n' "config/" "the Helm values and the app's environment, each secret's value replaced by [redacted]"
+  fi
+  printf '  %-18s %s\n' "versions.txt" "the versions of kubectl, Kubernetes, Helm, the chart and each container's image"
+}
+
+# The archive's name, oneuptime-support-<host>-<UTC time>, as SupportBundle.js
+# names npm run doctor's: the host people open, or the release's name when
+# the app did not say which that is.
+bundle_name() {
+  local host=""
+  host=$(printf '%s' "${EXTERNAL_HOST:-$RELEASE}" \
+    | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz' \
+    | sed -e 's/:[0-9]*$//' -e 's/[^a-z0-9.-][^a-z0-9.-]*/-/g' -e 's/^[.-]*//' -e 's/[.-]*$//' \
+    | cut -c1-63)
+  printf 'oneuptime-support-%s-%s' "${host:-oneuptime}" "$(printf '%s' "$TS" | tr -d ':-')"
+}
+
+# A size as people read it, as SupportBundle.js's sizeOf says one.
+size_words() {
+  awk -v bytes="$1" 'BEGIN {
+    if (bytes < 1024) { printf "%d bytes", bytes }
+    else if (bytes < 1048576) { printf "%d KB", int(bytes / 1024 + 0.5) }
+    else { printf "%.1f MB", bytes / 1048576 }
+  }'
+}
+
+# The archive could not be written: said, and the run exits 2, as npm run
+# doctor -- --bundle does.
+bundle_failed() {
+  skipped "The support bundle could not be written: $1"
+  add_finding "SKIP" "support-bundle-not-written" "bundle" "The support bundle could not be written: $1" \
+    "Run this again with --bundle from a folder you can write to, with tar and gzip on the PATH."
+}
+
+write_bundle() {
+  section "Support bundle"
+  local name="" dir="" archive="" bytes="" tries=0 esc="" about=""
+  if [ -z "$WORK_DIR" ]; then
+    bundle_failed "mktemp -d made no folder to gather it in"
+    return
+  fi
+  if ! command -v tar >/dev/null 2>&1 || ! command -v gzip >/dev/null 2>&1; then
+    bundle_failed "this computer has no tar or no gzip"
+    return
+  fi
+  # Each file the user's alone, as the archive is: the logs can name their
+  # users and what they monitor.
+  umask 077
+  name=$(bundle_name)
+  dir="$WORK_DIR/$name"
+  if ! mkdir -p "$dir/containers" "$dir/config"; then
+    bundle_failed "could not make $dir"
+    return
+  fi
+  step "Gathering the pods' logs and descriptions, the events, the Helm values and OneUptime's own bundle: this can take a minute."
+
+  # Every secret value first, then the files, each scrubbed as it is written.
+  bundle_secret_values
+  bundle_read_config "$dir"
+  bundle_write_config "$dir"
+  bundle_from_app "$dir"
+  bundle_containers "$dir"
+  bundle_versions "$dir/versions.txt"
+
+  # report.txt: the report as tee wrote it, which reaches the file a moment
+  # after it is printed, so up to this line; then what the archive holds.
+  step "Writing $name.tar.gz"
+  while [ "$tries" -lt 5 ] && ! grep -qF "Writing $name.tar.gz" "$REPORT_FILE" 2>/dev/null; do
+    sleep 1
+    tries=$((tries+1))
+  done
+  if [ -n "$BUNDLE_UNREAD_SECRETS" ]; then
+    BUNDLE_NOTES="${BUNDLE_NOTES}  Kubernetes did not let it read the Secrets $BUNDLE_UNREAD_SECRETS (those of them this release has), so their values are hidden where a setting names them or a pattern finds them, not wherever they appear.
+"
+  fi
+  esc=$(printf '\033')
+  about="$(bundle_listing "$dir")
+${BUNDLE_NOTES}"
+  {
+    sed "s/${esc}\[[0-9;]*m//g" "$REPORT_FILE" 2>/dev/null
+    echo
+    echo "This is $name.tar.gz, written by diagnose.sh --bundle at $TS. It holds:"
+    printf '%s' "$about"
+  } | scrub_text > "$dir/report.txt"
+
+  archive="$name.tar.gz"
+  if ! tar -cf - -C "$WORK_DIR" "$name" | gzip -c > "$archive"; then
+    rm -f "$archive"
+    bundle_failed "tar and gzip could not write $archive here"
+    return
+  fi
+  bytes=$(wc -c < "$archive" | tr -d ' ')
+  echo
+  step "Support bundle: $archive ($(size_words "$bytes")). It holds:"
+  printf '%s' "$about"
+  step "Each secret is replaced by [redacted], but the logs can name your users and what they monitor: read it before you share it. Nothing was sent anywhere: attach it to your support request yourself."
+}
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
@@ -4318,6 +5251,10 @@ print_summary() {
   echo "     ./diagnose.sh${KUBE_CONTEXT:+ --context $KUBE_CONTEXT} -n ${NAMESPACE} -r ${RELEASE}"
   echo "4. If issues persist, attach ${REPORT_FILE}"
   echo "   to a support ticket at https://oneuptime.com/support"
+  if [ "$BUNDLE" != "1" ]; then
+    echo "   Or run this again with --bundle, and attach the one archive it writes: the"
+    echo "   pods' logs, events, Helm values and versions, each secret redacted."
+  fi
   if [ "$n_skip" -gt 0 ]; then
     echo "5. The checks under ${C_YEL}COULD NOT CHECK${C_RST} did not run, so this report cannot say"
     echo "   whether those parts are healthy. Each says what stopped it."
@@ -4618,4 +5555,7 @@ check_routing
 check_gateway_routes
 check_ingress
 print_summary
+if [ "$BUNDLE" = "1" ]; then
+  write_bundle
+fi
 finish "$(exit_code)"

@@ -153,6 +153,7 @@ import ServerSetupChecklist, {
   SERVER_SETUP_CONFIG_SELECT,
 } from "../../../../Server/Utils/ServerSetup/ServerSetupChecklist";
 import { SERVER_CHANNEL_SETUP_SELECT } from "../../../../Server/Utils/ServerSending/ServerChannelSetup";
+import VapidKeys from "../../../../Server/Utils/VapidKeys";
 import GlobalConfig, {
   EmailServerType,
 } from "../../../../Models/DatabaseModels/GlobalConfig";
@@ -596,6 +597,32 @@ describe("what it reads", () => {
         ServerSetupCheckId.BrowserPush,
       ).status,
     ).toBe(ServerSetupStatus.Done);
+  });
+
+  test("browser push is set up on a new server with neither VAPID key, with the pair it made for itself (#12843)", async () => {
+    storedConfig = {};
+    VapidKeys.useInstallationKeys(VapidKeys.generateKeyPair());
+
+    try {
+      expect(
+        find(
+          await ServerSetupChecklist.getAnswer(),
+          ServerSetupCheckId.BrowserPush,
+        ).status,
+      ).toBe(ServerSetupStatus.Done);
+
+      // One key set: neither pair is pushed with, and the checklist says so.
+      mockEnv.vapidPublic = "public";
+
+      expect(
+        find(
+          await ServerSetupChecklist.getAnswer(),
+          ServerSetupCheckId.BrowserPush,
+        ).status,
+      ).toBe(ServerSetupStatus.NotSetUp);
+    } finally {
+      VapidKeys.forgetInstallationKeysForTests();
+    }
   });
 
   test("an LLM provider is a global one; single sign-on an enabled global SSO or OIDC provider", async () => {

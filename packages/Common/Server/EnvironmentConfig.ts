@@ -21,6 +21,9 @@ import {
   WatchedTablePricing,
 } from "../Types/Billing/PayAsYouGoPricing";
 import SubscriptionPlan from "../Types/Billing/SubscriptionPlan";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "../Types/UpdateCheck/ReleaseChannel";
 import Email from "../Types/Email";
 import { JSONObject } from "../Types/JSON";
 import LIMIT_MAX from "../Types/Database/LimitMax";
@@ -1438,8 +1441,10 @@ export const RedisTlsSentinelMode: boolean = parseBooleanEnvVar(
  * CAs Node.js trusts, which sign ElastiCache's and Azure Cache for Redis'
  * certificates. The Helm chart sets it from externalValkey.tls.enabled.
  */
-export const RedisTlsEnabled: boolean =
-  getCacheEnvVar("TLS_ENABLED") === "true";
+export const RedisTlsEnabled: boolean = parseBooleanEnvVar(
+  getCacheEnvVarName("TLS_ENABLED"),
+  false,
+);
 
 export const ShouldRedisTlsEnable: boolean = Boolean(
   RedisTlsEnabled || RedisTlsCa || (RedisTlsCert && RedisTlsKey),
@@ -2936,8 +2941,13 @@ export const VapidPublicKey: string | undefined =
 export const VapidPrivateKey: string | undefined =
   process.env["VAPID_PRIVATE_KEY"]?.trim() || undefined;
 
+/*
+ * Who a browser's push service can reach about this server's pushes
+ * (#12843): VAPID_SUBJECT, or this server's own address - never OneUptime's
+ * support desk, which it was for every server.
+ */
 export const VapidSubject: string =
-  process.env["VAPID_SUBJECT"] || "mailto:support@oneuptime.com";
+  process.env["VAPID_SUBJECT"]?.trim() || `https://${Host || "localhost"}`;
 
 export const ExpoAccessToken: string | undefined =
   process.env["EXPO_ACCESS_TOKEN"] || undefined;
@@ -3076,6 +3086,17 @@ export const LatestReleaseCheckUrl: URL = URL.fromString(
 export const SecurityAdvisoriesCheckUrl: URL = URL.fromString(
   process.env["SECURITY_ADVISORIES_CHECK_URL"] ||
     "https://api.github.com/repos/OneUptime/oneuptime/security-advisories",
+);
+
+/*
+ * The release channel the update check offers releases of (#12895):
+ * release, every release, or stable, the newest release that has been out
+ * a week with no fix release. Docker Compose sets UPDATE_CHANNEL to APP_TAG
+ * - stable and enterprise-stable are the stable channel's - and the chart
+ * to updateCheck.channel. Anything else is the release channel.
+ */
+export const UpdateChannel: ReleaseChannel = ReleaseChannelUtil.fromSetting(
+  process.env["UPDATE_CHANNEL"],
 );
 
 // Inbound Email Configuration for Incoming Email Monitor

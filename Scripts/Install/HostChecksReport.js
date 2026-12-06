@@ -2,7 +2,11 @@
 
 const http = require("http");
 const https = require("https");
-const { ingressRequestOf } = require("./FollowIngressPort");
+const {
+  PROXY_PROTOCOL_SETTING,
+  ingressRequestOf,
+  readsProxyProtocol,
+} = require("./FollowIngressPort");
 const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
 
 /*
@@ -32,7 +36,8 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  *
  * It asks the ingress on this server (ONEUPTIME_HTTP_PORT, as `npm run
  * doctor` does, under the name localhost whatever address it is published
- * on), never HOST, with the cluster key from config.env
+ * on, and at 127.0.0.1:7848 while the ingress takes the PROXY protocol,
+ * #12980), never HOST, with the cluster key from config.env
  * (ONEUPTIME_SECRET) in the clusterkey header, URI-encoded, as every request
  * that presents the key does: POST /api/admin/health/host-checks. Only the
  * server's operator holds that key, so nobody else can say what the server
@@ -271,7 +276,18 @@ const sendHostChecks = async (given) => {
   const request = given.request || defaultRequest;
   const body = given.body;
   const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
-  const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
+  /*
+   * While the ingress takes the PROXY protocol (#12980), at 127.0.0.1:7848,
+   * where it takes this server's own requests without it, as the doctor
+   * asks.
+   */
+  const proxyProtocol = readsProxyProtocol(
+    settings.get(PROXY_PROTOCOL_SETTING),
+  );
+  const ingress = ingressRequestOf(
+    settings.get("ONEUPTIME_HTTP_PORT"),
+    proxyProtocol,
+  );
   const ingressUrl = ingress ? ingress.url : "http://localhost";
   const ingressHost = ingress ? ingress.host : "localhost";
 

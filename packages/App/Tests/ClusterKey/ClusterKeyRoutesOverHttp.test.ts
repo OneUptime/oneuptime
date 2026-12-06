@@ -284,6 +284,10 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
     route("packages/App/API/AdminHealth.ts", "POST", '"/doctor"', [
       "/api/admin/health/doctor",
     ]),
+    // The support bundle the doctor's and diagnose.sh's --bundle put in their archive (#12797).
+    route("packages/App/API/AdminHealth.ts", "POST", '"/support-bundle"', [
+      "/api/admin/health/support-bundle",
+    ]),
     // `npm run backup` says it ran (#7026).
     route("packages/App/API/AdminHealth.ts", "POST", '"/backup-run"', [
       "/api/admin/health/backup-run",

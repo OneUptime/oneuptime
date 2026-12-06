@@ -79,6 +79,10 @@ Quando un reperibile preme 1 durante una chiamata per confermare l'avviso, Twili
 
 Avvisi e conferme non richiedono nulla in entrata. Meta invia le ricevute di consegna e di lettura a `/api/notification/whatsapp/webhook`; senza di esse, il log WhatsApp di OneUptime non può mostrare se un messaggio è stato consegnato, letto o è fallito dopo che Meta l'ha accettato. Meta firma ogni richiesta e non pubblica indirizzi fissi.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack e Microsoft Teams
 
 Pulsanti, menu e comandi nei loro messaggi chiamano il tuo server da indirizzi che nessuno dei due pubblica. I percorsi, e come pubblicarli, sono descritti in [Integrazione Slack](/docs/self-hosted/slack-integration) e [Integrazione Microsoft Teams](/docs/self-hosted/microsoft-teams-integration).

@@ -1,60 +1,60 @@
-# Secrets
+# Geheimnisse
 
-A self-hosted OneUptime keeps its stored credentials encrypted with one key, `ENCRYPTION_SECRET`. Keep a copy of it with your backups: a backup restored without it reads every credential it holds as empty. This page lists every secret an installation has, what it protects, what changing it breaks, and how to change it.
+Ein selbst gehostetes OneUptime speichert seine Anmeldedaten verschlüsselt, mit einem einzigen Schlüssel: `ENCRYPTION_SECRET`. Bewahren Sie eine Kopie davon bei Ihren Backups auf: Ein Backup, das ohne ihn wiederhergestellt wird, liest alle darin gespeicherten Anmeldedaten als leer. Diese Seite listet jedes Geheimnis einer Installation auf, was es schützt, was nach einer Änderung daran nicht mehr funktioniert und wie Sie es ändern.
 
 :::cards
-- [ENCRYPTION_SECRET](#encryption_secret): What it protects, and where it is set.
-- [How OneUptime checks it](#how-oneuptime-checks-it): A known text in the database, read at every start.
-- [When it does not match](#when-encryption_secret-does-not-match-the-database): Set it back to the value the data was written with.
-- [Rotate ENCRYPTION_SECRET](#rotate-encryption_secret): One command on Docker Compose, a Job on Kubernetes.
-- [The other secrets](#the-other-secrets): The cluster key, probe and runner keys, datastore passwords, VAPID and Let's Encrypt keys.
+- [ENCRYPTION_SECRET](#encryption_secret): Was es schützt und wo es gesetzt wird.
+- [Wie OneUptime es prüft](#wie-oneuptime-es-prüft): Ein bekannter Text in der Datenbank, bei jedem Start gelesen.
+- [Wenn es nicht passt](#wenn-encryption_secret-nicht-zur-datenbank-passt): Setzen Sie es auf den Wert zurück, mit dem die Daten geschrieben wurden.
+- [ENCRYPTION_SECRET rotieren](#encryption_secret-rotieren): Ein Befehl mit Docker Compose, ein Job auf Kubernetes.
+- [Die anderen Geheimnisse](#die-anderen-geheimnisse): Der Cluster-Schlüssel, Sonden- und Runner-Schlüssel, Datenspeicher-Passwörter, VAPID- und Let's-Encrypt-Schlüssel.
 :::
 
 ## ENCRYPTION_SECRET
 
-`ENCRYPTION_SECRET` encrypts every credential OneUptime stores: the server's SMTP, Twilio and email provider settings, single sign-on client secrets, monitor secrets, workflow variables, integration tokens and the private keys of the certificates OneUptime gets from Let's Encrypt. It is also the key of every password hash, and of the hash every API, probe, runner, agent and ingestion key is looked up by.
+`ENCRYPTION_SECRET` verschlüsselt alle Anmeldedaten, die OneUptime speichert: die SMTP-, Twilio- und E-Mail-Anbieter-Einstellungen des Servers, die Client-Secrets für Single Sign-On, Monitor-Geheimnisse, Workflow-Variablen, Integrations-Tokens und die privaten Schlüssel der Zertifikate, die OneUptime von Let's Encrypt erhält. Es ist auch der Schlüssel jedes Passwort-Hashes und des Hashes, über den jeder API-, Sonden-, Runner-, Agent- und Ingestion-Schlüssel nachgeschlagen wird.
 
-| Install | Where it is set |
+| Installation | Wo es gesetzt wird |
 | --- | --- |
-| Docker Compose | `ENCRYPTION_SECRET` in `config.env`. `npm start` gives it a random value on a new install. |
-| Kubernetes | `encryptionSecret` in your Helm values, or the `encryption-secret` key of the `<release>-secrets` Secret the chart makes, or `externalSecrets.encryptionSecret` for a Secret of your own. |
+| Docker Compose | `ENCRYPTION_SECRET` in `config.env`. `npm start` gibt ihm bei einer neuen Installation einen zufälligen Wert. |
+| Kubernetes | `encryptionSecret` in Ihren Helm-Werten, der Schlüssel `encryption-secret` des Secrets `<release>-secrets`, das das Chart anlegt, oder `externalSecrets.encryptionSecret` für ein eigenes Secret. |
 
-Never change it by editing the value alone on an installation that stores credentials: every one of them then reads as empty. [Rotate it](#rotate-encryption_secret) instead.
+Ändern Sie es auf einer Installation, die Anmeldedaten speichert, nie, indem Sie nur den Wert bearbeiten: Alle Anmeldedaten werden dann als leer gelesen. [Rotieren Sie es](#encryption_secret-rotieren) stattdessen.
 
-## How OneUptime checks it
+## Wie OneUptime es prüft
 
-The database keeps a known text, encrypted with `ENCRYPTION_SECRET` the first time OneUptime starts. Every start reads it, with one decryption:
+Die Datenbank enthält einen bekannten Text, den OneUptime bei seinem ersten Start mit `ENCRYPTION_SECRET` verschlüsselt. Jeder Start liest ihn, mit einer einzigen Entschlüsselung:
 
-- **It decrypts**: nothing to say.
-- **It does not**: OneUptime does not start, so nothing is written with the wrong key. Its log says why, on one line at any `LOG_LEVEL` but `OFF`, and so do `npm run doctor` and `diagnose.sh`.
+- **Er lässt sich entschlüsseln**: Es gibt nichts zu melden.
+- **Er lässt sich nicht entschlüsseln**: OneUptime startet nicht, sodass nichts mit dem falschen Schlüssel geschrieben wird. Sein Log nennt den Grund, in einer Zeile bei jedem `LOG_LEVEL` außer `OFF`, und ebenso `npm run doctor` und `diagnose.sh`.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+Eine Installation, die ein Release aus der Zeit vor dieser Prüfung ausgeführt hat, hat noch keinen bekannten Text. Ihr erster Start liest stattdessen eine Stichprobe der gespeicherten Anmeldedaten und schreibt den bekannten Text erst, wenn sich alle davon mit `ENCRYPTION_SECRET` entschlüsseln lassen. Ist das nicht der Fall, melden die Seite **OneUptime-Zustand** des Admin-Dashboards und das Log, dass `ENCRYPTION_SECRET` nicht der Schlüssel ist, und OneUptime startet trotzdem.
 
-`npm run restore` checks a backup the same way before it changes anything, and the Enterprise Edition's restore asks you to tick a box before it restores a backup made with another `ENCRYPTION_SECRET`.
+`npm run restore` prüft ein Backup auf dieselbe Weise, bevor es etwas ändert, und die Wiederherstellung der Enterprise Edition lässt Sie ein Kästchen ankreuzen, bevor sie ein Backup wiederherstellt, das mit einem anderen `ENCRYPTION_SECRET` erstellt wurde.
 
-## When ENCRYPTION_SECRET does not match the database
+## Wenn ENCRYPTION_SECRET nicht zur Datenbank passt
 
-OneUptime says:
+OneUptime meldet:
 
-> ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
+> ENCRYPTION_SECRET ist nicht der Schlüssel, mit dem diese Datenbank verschlüsselt wurde: Gespeicherte Anmeldedaten werden als leer gelesen, Anmeldungen mit Passwort schlagen fehl, und API-, Sonden- und Ingestion-Schlüssel stimmen nicht überein.
 
-This happens when `ENCRYPTION_SECRET` changed after the data was written: a move to a new server with a new `config.env`, a backup restored onto another installation, a Helm reinstall that made a new `<release>-secrets` Secret, or a typo.
+Das passiert, wenn sich `ENCRYPTION_SECRET` geändert hat, nachdem die Daten geschrieben wurden: ein Umzug auf einen neuen Server mit einer neuen `config.env`, ein Backup, das auf einer anderen Installation wiederhergestellt wurde, eine Neuinstallation mit Helm, die ein neues Secret `<release>-secrets` angelegt hat, oder ein Tippfehler.
 
 :::steps
-### Find the value the data was written with
+### Den Wert finden, mit dem die Daten geschrieben wurden
 
-Look in your backup of `config.env`, in your secret store, or in the Secret of the release that wrote the data:
+Suchen Sie in Ihrem Backup von `config.env`, in Ihrem Secret Manager oder im Secret des Releases, das die Daten geschrieben hat:
 
 ```bash
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
-### Set ENCRYPTION_SECRET back to it
+### ENCRYPTION_SECRET auf diesen Wert zurücksetzen
 
-With Docker Compose, put it in `config.env` and run `npm start`. With Kubernetes, set `encryptionSecret` (or the Secret you give the chart) to it and run `helm upgrade`.
+Mit Docker Compose tragen Sie ihn in `config.env` ein und führen `npm start` aus. Mit Kubernetes setzen Sie `encryptionSecret` (oder das Secret, das Sie dem Chart geben) auf ihn und führen `helm upgrade` aus.
 :::
 
-Without that value, the stored credentials cannot be read back. To start OneUptime with the key it has anyway, set `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: in `config.env` with Docker Compose, or in the chart's `extraEnv` with Kubernetes:
+Ohne diesen Wert lassen sich die gespeicherten Anmeldedaten nicht zurücklesen. Um OneUptime trotzdem mit dem Schlüssel zu starten, den es hat, setzen Sie `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: mit Docker Compose in `config.env`, mit Kubernetes in `extraEnv` des Charts:
 
 ```yaml title="values.yaml"
 extraEnv:
@@ -62,60 +62,60 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime then starts, says on every start that the key does not match, and encrypts what it writes from then on with the key it has. Enter each stored credential again, and make new API, probe and ingestion keys. Take the setting out once `ENCRYPTION_SECRET` is right: a mix of values under two keys is harder to recover than either.
+OneUptime startet dann, meldet bei jedem Start, dass der Schlüssel nicht passt, und verschlüsselt alles, was es von da an schreibt, mit dem Schlüssel, den es hat. Geben Sie alle gespeicherten Anmeldedaten erneut ein, und erstellen Sie neue API-, Sonden- und Ingestion-Schlüssel. Entfernen Sie die Einstellung wieder, sobald `ENCRYPTION_SECRET` stimmt: Eine Mischung von Werten unter zwei Schlüsseln lässt sich schwerer retten als Werte unter nur einem davon.
 
-## Rotate ENCRYPTION_SECRET
+## ENCRYPTION_SECRET rotieren
 
-Rotate `ENCRYPTION_SECRET` when it is still the placeholder `config.example.env` ships, or when it may have leaked. A rotation runs OneUptime with the new key as `ENCRYPTION_SECRET` and the old one as `ENCRYPTION_SECRET_PREVIOUS`, then encrypts every stored value again with the new key:
+Rotieren Sie `ENCRYPTION_SECRET`, wenn es noch der Platzhalter ist, den `config.example.env` mitliefert, oder wenn es nach außen gelangt sein könnte. Eine Rotation führt OneUptime mit dem neuen Schlüssel als `ENCRYPTION_SECRET` und dem alten als `ENCRYPTION_SECRET_PREVIOUS` aus und verschlüsselt dann jeden gespeicherten Wert mit dem neuen Schlüssel neu:
 
-- While `ENCRYPTION_SECRET_PREVIOUS` is set, OneUptime reads what either key encrypted and writes with the new one only, so it keeps running throughout, and a pod restarted meanwhile reads everything.
-- Each stored credential is decrypted with the key that wrote it and encrypted again, table by table, in small batches. The lookup hashes of probe, runner, agent, ingestion, monitor and workflow keys are made again from the keys themselves, so those keep working.
-- Passwords, API keys, the master API key, SCIM bearer tokens and blocklist feed secrets are kept only as a hash of the key, never as their text, so they cannot be re-encrypted. While `ENCRYPTION_SECRET_PREVIOUS` is set, each still works, and is hashed again with the new key the first time it is used.
-- Every user is signed out, because sign-in tokens are signed with `ENCRYPTION_SECRET`, and every two-factor backup code stops working: users sign in again and make new backup codes. Password reset and verification links already sent stop working too.
-- Exceptions, security detections and the episodes that private incidents and alerts open are grouped by fingerprints made with `ENCRYPTION_SECRET`: those that arrive after the rotation start new groups instead of joining the ones from before. A search for an end user's session replays finds only the sessions recorded after it.
-- Backups made before the rotation restore only with the old key. Keep it with them.
+- Solange `ENCRYPTION_SECRET_PREVIOUS` gesetzt ist, liest OneUptime, was einer der beiden Schlüssel verschlüsselt hat, und schreibt nur mit dem neuen. So läuft es die ganze Zeit weiter, und ein Pod, der zwischendurch neu startet, liest alles.
+- Alle gespeicherten Anmeldedaten werden mit dem Schlüssel entschlüsselt, der sie geschrieben hat, und neu verschlüsselt, Tabelle für Tabelle, in kleinen Stapeln. Die Hashes, über die Sonden-, Runner-, Agent-, Ingestion-, Monitor- und Workflow-Schlüssel nachgeschlagen werden, werden aus den Schlüsseln selbst neu erzeugt, sodass diese weiter funktionieren.
+- Passwörter, API-Schlüssel, der Master-API-Schlüssel, SCIM-Bearer-Tokens und die Geheimnisse von Sperrlisten-Feeds werden nur als Hash des Schlüssels gespeichert, nie als Text, und lassen sich daher nicht neu verschlüsseln. Solange `ENCRYPTION_SECRET_PREVIOUS` gesetzt ist, funktioniert jedes davon weiter und wird bei seiner ersten Verwendung mit dem neuen Schlüssel neu gehasht.
+- Alle Benutzer werden abgemeldet, weil Anmelde-Tokens mit `ENCRYPTION_SECRET` signiert werden, und alle Backup-Codes der Zwei-Faktor-Authentifizierung funktionieren nicht mehr: Benutzer melden sich erneut an und erstellen neue Backup-Codes. Bereits gesendete Links zum Zurücksetzen des Passworts und zur Bestätigung funktionieren ebenfalls nicht mehr.
+- Ausnahmen, Sicherheitserkennungen und die Episoden, die private Vorfälle und Warnungen eröffnen, werden nach Fingerabdrücken gruppiert, die mit `ENCRYPTION_SECRET` gebildet werden: Was nach der Rotation eintrifft, beginnt neue Gruppen, statt sich denen von vorher anzuschließen. Eine Suche nach den Sitzungswiedergaben eines Endbenutzers findet nur die Sitzungen, die danach aufgezeichnet wurden.
+- Backups, die vor der Rotation erstellt wurden, lassen sich nur mit dem alten Schlüssel wiederherstellen. Bewahren Sie ihn bei ihnen auf.
 
-A dry run changes nothing: it counts the rows that hold encrypted values, checks that a sample of them decrypts with the old key, and lists the API keys and SCIM tokens not hashed again yet, and how many users have not signed in since. A rotation that stops part way, for any reason, is run again the same way, and carries on: what it already re-encrypted reads with the new key and is left as it is.
+Ein Probelauf ändert nichts: Er zählt die Zeilen, die verschlüsselte Werte enthalten, prüft, ob sich eine Stichprobe davon mit dem alten Schlüssel entschlüsseln lässt, und listet die API-Schlüssel und SCIM-Tokens auf, die noch nicht neu gehasht wurden, sowie die Zahl der Benutzer, die sich seitdem nicht angemeldet haben. Eine Rotation, die mittendrin anhält, aus welchem Grund auch immer, wird auf dieselbe Weise erneut ausgeführt und macht weiter: Was sie bereits neu verschlüsselt hat, liest sich mit dem neuen Schlüssel und bleibt, wie es ist.
 
 :::tabs
 @tab Docker Compose
 :::steps
-### See what a rotation does
+### Sehen, was eine Rotation tut
 
-From the folder OneUptime was installed in:
+Im Ordner, in dem OneUptime installiert wurde:
 
 ```bash
 npm run rotate-encryption-secret
 ```
 
-It stops, without changing anything, when `ENCRYPTION_SECRET` is not the key the database was encrypted with.
+Der Befehl hält an, ohne etwas zu ändern, wenn `ENCRYPTION_SECRET` nicht der Schlüssel ist, mit dem die Datenbank verschlüsselt wurde.
 
-### Rotate with one command
+### Mit einem Befehl rotieren
 
 ```bash
 npm run rotate-encryption-secret -- --apply
 ```
 
-It asks before it starts. It then copies `config.env` beside it, gives `ENCRYPTION_SECRET` a new random value and `ENCRYPTION_SECRET_PREVIOUS` the old one, restarts OneUptime with both, and encrypts every stored value again with the new key.
+Der Befehl fragt nach, bevor er beginnt. Dann kopiert er `config.env` daneben, gibt `ENCRYPTION_SECRET` einen neuen zufälligen Wert und `ENCRYPTION_SECRET_PREVIOUS` den alten, startet OneUptime mit beiden neu und verschlüsselt jeden gespeicherten Wert mit dem neuen Schlüssel neu.
 
-### Take the old key out of config.env
+### Den alten Schlüssel aus config.env entfernen
 
-Run `npm run rotate-encryption-secret` again from time to time. Once it lists no API key or SCIM token left to hash again, or you have made new ones for those it lists, take `ENCRYPTION_SECRET_PREVIOUS` out of `config.env` and run `npm start`. A user who had not signed in by then signs in after resetting their password. Until the rotation has finished, OneUptime does not start without the old key: put it back and run the rotation again.
+Führen Sie `npm run rotate-encryption-secret` von Zeit zu Zeit erneut aus. Sobald der Befehl keinen API-Schlüssel und kein SCIM-Token mehr auflistet, das noch neu gehasht werden muss, oder Sie für die aufgelisteten neue erstellt haben, entfernen Sie `ENCRYPTION_SECRET_PREVIOUS` aus `config.env` und führen `npm start` aus. Ein Benutzer, der sich bis dahin nicht angemeldet hat, meldet sich an, nachdem er sein Passwort zurückgesetzt hat. Solange die Rotation nicht abgeschlossen ist, startet OneUptime nicht ohne den alten Schlüssel: Tragen Sie ihn wieder ein und führen Sie die Rotation erneut aus.
 :::
 @tab Kubernetes
 :::steps
-### Keep the old key in a Secret
+### Den alten Schlüssel in einem Secret aufbewahren
 
-Copy the value the release runs with into a Secret of its own. With the chart's own Secret:
+Kopieren Sie den Wert, mit dem das Release läuft, in ein eigenes Secret. Mit dem Secret des Charts:
 
 ```bash
 kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace> \
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
-### Run the pods with both keys
+### Die Pods mit beiden Schlüsseln ausführen
 
-Set the new key (`encryptionSecret`, or the Secret `externalSecrets.encryptionSecret` names), name the old one, and upgrade:
+Setzen Sie den neuen Schlüssel (`encryptionSecret` oder das Secret, das `externalSecrets.encryptionSecret` nennt), nennen Sie den alten und führen Sie das Upgrade aus:
 
 ```yaml title="values.yaml"
 encryptionSecret: <the new key, from openssl rand -hex 32>
@@ -126,50 +126,50 @@ encryptionSecretRotation:
       passwordKey: encryption-secret
 ```
 
-Wait for every pod to run the new release: a pod that still runs with only the old key writes values the rotation has to find again.
+Warten Sie, bis jeder Pod das neue Release ausführt: Ein Pod, der noch nur mit dem alten Schlüssel läuft, schreibt Werte, die die Rotation erneut finden muss.
 
-### Run the rotation Job
+### Den Rotations-Job ausführen
 
-Upgrade once more with `encryptionSecretRotation.runJob: true`. The `<release>-rotate-encryption-secret-<revision>` Job encrypts every stored value again with the new key. Its log says what it did, and lists the API keys and SCIM tokens not hashed again yet:
+Führen Sie das Upgrade noch einmal mit `encryptionSecretRotation.runJob: true` aus. Der Job `<release>-rotate-encryption-secret-<revision>` verschlüsselt jeden gespeicherten Wert mit dem neuen Schlüssel neu. Sein Log sagt, was er getan hat, und listet die API-Schlüssel und SCIM-Tokens auf, die noch nicht neu gehasht wurden:
 
 ```bash
 kubectl logs job/<release>-rotate-encryption-secret-<revision> -n <namespace>
 ```
 
-When it fails, upgrade again to run it again: it carries on.
+Schlägt er fehl, führen Sie das Upgrade noch einmal aus, um ihn erneut zu starten: Er macht dort weiter, wo er aufgehört hat.
 
-### Take the old key out of the release
+### Den alten Schlüssel aus dem Release entfernen
 
-Once the Job's log, or a later run of it, lists no API key or SCIM token left to hash again, set `runJob` back to `false`, empty `encryptionSecretRotation.previousSecret`, and upgrade. Until the rotation has finished, the pods do not start without the old key.
+Sobald das Log des Jobs oder eines späteren Laufs keinen API-Schlüssel und kein SCIM-Token mehr auflistet, das noch neu gehasht werden muss, setzen Sie `runJob` wieder auf `false`, leeren `encryptionSecretRotation.previousSecret` und führen das Upgrade aus. Solange die Rotation nicht abgeschlossen ist, starten die Pods nicht ohne den alten Schlüssel.
 :::
 :::
 
-## The other secrets
+## Die anderen Geheimnisse
 
-None of these encrypts what OneUptime stores, so each can be changed with the setting alone, at the cost given.
+Keines davon verschlüsselt, was OneUptime speichert, daher lässt sich jedes allein über die Einstellung ändern, mit den jeweils genannten Folgen.
 
-While `ONEUPTIME_SECRET` or `REGISTER_PROBE_KEY` is unset or still a value the OneUptime repository ships, or a datastore password still holds one, the **OneUptime Health** page of the Admin Dashboard says so, naming the setting and never its value.
+Solange `ONEUPTIME_SECRET` oder `REGISTER_PROBE_KEY` nicht gesetzt oder noch ein Wert ist, den das OneUptime-Repository mitliefert, oder ein Datenspeicher-Passwort noch einen solchen Wert enthält, meldet das die Seite **OneUptime-Zustand** des Admin-Dashboards, mit dem Namen der Einstellung und nie mit ihrem Wert.
 
 ### ONEUPTIME_SECRET
 
-The cluster key OneUptime's own services present to each other. On Docker Compose, set a new value in `config.env` and run `npm start`, which recreates every container with it. On Kubernetes, set `oneuptimeSecret` (or `externalSecrets.oneuptimeSecret`) and upgrade: until every pod runs the new release, calls between an old pod and a new one are refused.
+Der Cluster-Schlüssel, den die eigenen Dienste von OneUptime einander vorlegen. Setzen Sie mit Docker Compose einen neuen Wert in `config.env` und führen Sie `npm start` aus, das jeden Container damit neu erstellt. Setzen Sie auf Kubernetes `oneuptimeSecret` (oder `externalSecrets.oneuptimeSecret`) und führen Sie das Upgrade aus: Bis jeder Pod das neue Release ausführt, werden Aufrufe zwischen einem alten und einem neuen Pod abgewiesen.
 
 ### REGISTER_PROBE_KEY
 
-What a probe presents to register as a global probe. Probes already registered keep working. A probe you run outside the installation registers with the new value from then on: set it there too. On Docker Compose, set it in `config.env` and run `npm start`; on Kubernetes, set `registerProbeKey` (or `externalSecrets.registerProbeKey`) and upgrade.
+Was eine Sonde vorlegt, um sich als globale Sonde zu registrieren. Bereits registrierte Sonden funktionieren weiter. Eine Sonde, die Sie außerhalb der Installation betreiben, registriert sich von da an mit dem neuen Wert: Setzen Sie ihn dort ebenfalls. Setzen Sie ihn mit Docker Compose in `config.env` und führen Sie `npm start` aus; setzen Sie auf Kubernetes `registerProbeKey` (oder `externalSecrets.registerProbeKey`) und führen Sie das Upgrade aus.
 
-### Probe and runner keys
+### Sonden- und Runner-Schlüssel
 
-The bundled global probes and Runner present `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` and `GLOBAL_RUNNER_KEY`, and register again with them at every start: set a new value in `config.env` and run `npm start`, with no gap in monitoring. A probe or Runner added to a project has a key OneUptime made: the **Reset Probe Key** button on the probe's page, or the **Reset Runner Key** button on the Runner's page, makes a new one, which you then give the probe or Runner. Rotating `ENCRYPTION_SECRET` keeps every one of these keys working.
+Die mitgelieferten globalen Sonden und der Runner legen `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` und `GLOBAL_RUNNER_KEY` vor und registrieren sich bei jedem Start erneut damit: Setzen Sie einen neuen Wert in `config.env` und führen Sie `npm start` aus, ohne Lücke in der Überwachung. Sonden und Runner, die einem Projekt hinzugefügt wurden, haben einen Schlüssel, den OneUptime erzeugt hat: Die Schaltfläche **Sonden-Schlüssel zurücksetzen** auf der Seite der Sonde oder **Runbook-Agent-Schlüssel zurücksetzen** auf der Seite des Runners erzeugt einen neuen, den Sie dann der Sonde oder dem Runner geben. Das Rotieren von `ENCRYPTION_SECRET` lässt alle diese Schlüssel weiter funktionieren.
 
-### Datastore passwords
+### Datenspeicher-Passwörter
 
-`DATABASE_PASSWORD` is PostgreSQL's, and PostgreSQL takes it only when it creates its database: change the password in PostgreSQL first (`ALTER USER`), then set the same value in `config.env` and run `npm start`. The ClickHouse and Valkey that Docker Compose runs take `CLICKHOUSE_PASSWORD` and `VALKEY_PASSWORD` at every start, so a new value in `config.env` and `npm start` is enough, and ClickHouse keeps its data. A datastore OneUptime does not run takes a new password where it is managed first, then in OneUptime's settings or your Helm values.
+`DATABASE_PASSWORD` ist das Passwort von PostgreSQL, und PostgreSQL übernimmt es nur, wenn es seine Datenbank anlegt: Ändern Sie das Passwort zuerst in PostgreSQL (`ALTER USER`), setzen Sie dann denselben Wert in `config.env` und führen Sie `npm start` aus. Das ClickHouse und das Valkey, die Docker Compose ausführt, übernehmen `CLICKHOUSE_PASSWORD` und `VALKEY_PASSWORD` bei jedem Start, daher genügen ein neuer Wert in `config.env` und `npm start`, und ClickHouse behält seine Daten. Ein Datenspeicher, den OneUptime nicht selbst ausführt, bekommt ein neues Passwort zuerst dort, wo er verwaltet wird, dann in den Einstellungen von OneUptime oder in Ihren Helm-Werten.
 
-### VAPID keys
+### VAPID-Schlüssel
 
-`VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (the chart's `vapid` values) sign browser push notifications. A new pair stops every browser subscribed with the old one: users turn browser notifications on again. Set both together, then run `npm start` or upgrade.
+`VAPID_PUBLIC_KEY` und `VAPID_PRIVATE_KEY` (die Werte `vapid` des Charts) signieren Browser-Push-Benachrichtigungen. Ein neues Paar beendet jedes Browser-Abonnement, das mit dem alten Paar besteht: Benutzer schalten die Browser-Benachrichtigungen erneut ein. Setzen Sie beide zusammen, und führen Sie dann `npm start` oder das Upgrade aus.
 
-### Let's Encrypt account key
+### Let's-Encrypt-Kontoschlüssel
 
-`LETS_ENCRYPT_ACCOUNT_KEY` (the chart's `letsEncrypt.accountKey`, or `letsEncrypt.existingSecret`) is the account OneUptime orders certificates for custom domains with. Left empty, OneUptime makes one and stores it encrypted with `ENCRYPTION_SECRET`. A new key is a new account: certificates already issued keep working, and renewals are ordered with the new account.
+`LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` des Charts oder `letsEncrypt.existingSecret`) ist das Konto, mit dem OneUptime Zertifikate für benutzerdefinierte Domains bestellt. Bleibt er leer, erzeugt OneUptime einen und speichert ihn mit `ENCRYPTION_SECRET` verschlüsselt. Ein neuer Schlüssel ist ein neues Konto: Bereits ausgestellte Zertifikate funktionieren weiter, und Erneuerungen werden mit dem neuen Konto bestellt.

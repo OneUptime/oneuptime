@@ -30,6 +30,7 @@ import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import IconProp from "Common/Types/Icon/IconProp";
 import EmailProviderSettingsCard from "./EmailProviderSettingsCard";
+import EmailEventsCard from "./EmailEventsCard";
 import ServerAlertsCard from "./ServerAlertsCard";
 import ServerEmailLogCard from "./ServerEmailLogCard";
 import ServerEmailEnvironmentCard, {
@@ -684,6 +685,13 @@ const Settings: FunctionComponent = (): ReactElement => {
           </>
         </>
       )}
+
+      {/*
+       * Whether the emails that went out arrived: the mail service's
+       * bounces and spam complaints, and where it posts them (#12950).
+       * Saved on this page whoever set the settings above.
+       */}
+      <EmailEventsCard />
 
       {/*
        * Where OneUptime writes about the server itself: for later, once

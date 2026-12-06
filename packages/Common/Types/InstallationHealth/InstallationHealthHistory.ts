@@ -242,7 +242,10 @@ export interface InstallationHealthPeriodChanges {
  *     INSTALLATION_HEALTH_HISTORY_CLEAR_CHECKS_TO_CLOSE. A check that could
  *     not run everything marks when it was first missed, and counts nothing.
  *
- * A key the answer lists twice is one finding, the worse of them.
+ * A key the answer lists twice is one finding, the worse of them. A finding
+ * that is only worth knowing - info (#12885), such as a newer release with
+ * nothing to read before taking it - is as if it were not listed: it opens
+ * no period, and closes the one its key had while it needed attention.
  */
 export function planInstallationHealthPeriodChanges(data: {
   openPeriods: Array<InstallationHealthOpenPeriod>;
@@ -257,6 +260,11 @@ export function planInstallationHealthPeriodChanges(data: {
 
   for (const finding of data.answer.findings) {
     if (!finding || typeof finding.id !== "string" || !finding.id) {
+      continue;
+    }
+
+    // Info (#12885) needs nothing done: the record keeps what needed attention.
+    if (!isInstallationHealthLevel(finding.level)) {
       continue;
     }
 

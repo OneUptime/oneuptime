@@ -39,7 +39,7 @@ Web Push-notifikationer bruger fortsat VAPID-nøgler og Web Push-protokollen.
 
 ## Selvhostet opsætning
 
-Med den officielle mobilapp og standardrelayet behøver serveren ingen Expo-loginoplysninger. Til direkte levering via Expo skal du konfigurere `EXPO_ACCESS_TOKEN` med loginoplysninger, der passer til din apps Expo-projekt. Web Push kræver `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` og `VAPID_SUBJECT`.
+Med den officielle mobilapp og standardrelayet behøver serveren ingen Expo-loginoplysninger. Til direkte levering via Expo skal du konfigurere `EXPO_ACCESS_TOKEN` med loginoplysninger, der passer til din apps Expo-projekt. Web Push kræver et VAPID-nøglepar, og OneUptime laver sit eget.
 
 | Variabel | Helm-værdi | Standard | Hvad den gør |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Med den officielle mobilapp og standardrelayet behøver serveren ingen Expo-logi
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Tom | Videresender mobile pushes for andre OneUptime-servere med denne servers `EXPO_ACCESS_TOKEN`. Tom betyder slået fra, medmindre `BILLING_ENABLED` er `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Tom | Den offentlige halvdel af nøgleparret, som browsere abonnerer med. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Tom | Den private halvdel, der signerer hvert Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | En kontaktadresse, som browsernes push-tjenester kan nå dig på. |
+| `VAPID_SUBJECT` | `vapid.subject` | Tom | En kontaktadresse, som browsernes push-tjenester kan nå dig på: en `https://`-adresse eller `mailto:` og en e-mailadresse. Tom betyder `https://` og din `HOST`. |
 
-Generer et VAPID-nøglepar én gang med `npx web-push generate-vapid-keys`, og behold det: Browsere, der abonnerede med ét nøglepar, holder op med at modtage pushes, når det ændres.
+Så længe begge nøgler er tomme, laver OneUptime selv nøgleparret: `npm start` skriver et i `config.env`, og alle andre steder, som på Kubernetes, laver OneUptime et ved sin første start og gemmer det i sin database med den private nøgle krypteret. Vil du bruge dit eget nøglepar, så sæt begge nøgler. Behold nøgleparret: Browsere, der abonnerede med ét nøglepar, holder op med at modtage pushes, når det ændres.
 
 :::tabs
 @tab Docker Compose

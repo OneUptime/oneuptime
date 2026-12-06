@@ -196,6 +196,12 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
       '"/doctor"',
       "/api/admin/health/doctor",
     ),
+    // The support bundle (#12797): no guessing the key to read the server's logs and settings.
+    route(
+      "packages/App/API/AdminHealth.ts",
+      '"/support-bundle"',
+      "/api/admin/health/support-bundle",
+    ),
     // `npm run backup` says it ran (#7026): no guessing the key to mark a server backed up.
     route(
       "packages/App/API/AdminHealth.ts",
@@ -529,6 +535,7 @@ describe("on each route, one client's different wrong keys", () => {
     "model trigger",
     "/workflow/incoming-email/deliver",
     "/api/admin/health/doctor",
+    "/api/admin/health/support-bundle",
     "/api/admin/health/backup-run",
     "/api/admin/health/host-checks",
     "/api/ingress/certificates",

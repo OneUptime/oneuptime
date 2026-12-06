@@ -1,0 +1,1049 @@
+import {
+  SettingDefinition,
+  SettingGroupDefinition,
+  SettingReader,
+  SettingRestart,
+  SettingTemplatePart,
+  SettingType,
+} from "../../../Types/Configuration/Setting";
+
+const DatastoresSettings: SettingGroupDefinition = {
+  id: "datastores",
+  title: "Datastores",
+  template: SettingTemplatePart.Advanced,
+  settings: [
+    {
+      name: "CLICKHOUSE_USER",
+      type: SettingType.String,
+      defaultValue: "default",
+      isSecret: true,
+      readBy: [SettingReader.App, SettingReader.Datastore],
+      helm: "externalClickhouse.username",
+      template: {
+        value: "default",
+        comment: ["Clickhouse Settings"],
+      },
+    },
+    {
+      name: "CLICKHOUSE_DATABASE",
+      type: SettingType.String,
+      defaultValue: "oneuptime",
+      readBy: [SettingReader.App, SettingReader.Datastore],
+      helm: "externalClickhouse.database",
+      template: {
+        value: "oneuptime",
+      },
+    },
+    {
+      name: "CLICKHOUSE_HOST",
+      type: SettingType.String,
+      defaultValue: "clickhouse",
+      helm: "externalClickhouse.host",
+      template: {
+        value: "clickhouse",
+      },
+    },
+    {
+      name: "CLICKHOUSE_PORT",
+      type: SettingType.Integer,
+      defaultValue: "8123",
+      helm: "externalClickhouse.port",
+      template: {
+        value: "8123",
+      },
+    },
+    {
+      name: "CLICKHOUSE_MAX_OPEN_CONNECTIONS",
+      type: SettingType.Integer,
+      defaultValue: "100",
+      min: 1,
+      helm: [
+        "app.clickhouseMaxOpenConnections",
+        "worker.clickhouseMaxOpenConnections",
+        "telemetryWriter.clickhouseMaxOpenConnections",
+      ],
+      template: {
+        value: "100",
+        comment: [
+          "Per-container ClickHouse connection pool ceilings. The ingest pool (used by",
+          "the fan-in telemetry writer) inherits CLICKHOUSE_MAX_OPEN_CONNECTIONS when",
+          "left empty.",
+        ],
+      },
+    },
+    {
+      name: "CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS",
+      type: SettingType.Integer,
+      description:
+        "The connections to ClickHouse that writing telemetry may hold: CLICKHOUSE_MAX_OPEN_CONNECTIONS's number when unset.",
+      min: 1,
+      helm: [
+        "app.clickhouseIngestMaxOpenConnections",
+        "worker.clickhouseIngestMaxOpenConnections",
+        "telemetryWriter.clickhouseIngestMaxOpenConnections",
+      ],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "CLICKHOUSE_COMPRESSION_REQUEST",
+      type: SettingType.String,
+      helm: null,
+      template: {
+        value: "",
+        comment: [
+          "How requests to ClickHouse are compressed. Empty: uncompressed, which suits",
+          "the bundled ClickHouse on this host. Set CLICKHOUSE_COMPRESSION_REQUEST=true",
+          "when CLICKHOUSE_HOST is another machine: telemetry inserts then go as zstd,",
+          "or as gzip with CLICKHOUSE_INSERT_COMPRESSION=gzip for a proxy in front of",
+          "ClickHouse that cannot read zstd.",
+        ],
+      },
+    },
+    {
+      name: "CLICKHOUSE_INSERT_COMPRESSION",
+      type: SettingType.String,
+      helm: null,
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "CLICKHOUSE_MAX_CONCURRENT_QUERIES",
+      type: SettingType.String,
+      readBy: [SettingReader.Datastore],
+      template: {
+        value: "",
+        comment: [
+          "Bundled ClickHouse server memory and concurrency limits (applied via from_env",
+          "in Clickhouse/config.d/memory-and-concurrency.xml). Leave empty to use the",
+          "active Compose stack's defaults (default: 10000 queries, 0.8 RAM ratio,",
+          "512 MiB mark cache, 256 MiB index mark cache; reduced in",
+          "docker-compose.low-ram.yml and raised in docker-compose.scale.yml). Its cap",
+          "in bytes, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE, is under Memory limits.",
+        ],
+      },
+    },
+    {
+      name: "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO",
+      type: SettingType.String,
+      readBy: [SettingReader.Datastore, SettingReader.Scripts],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "CLICKHOUSE_MARK_CACHE_SIZE",
+      type: SettingType.String,
+      readBy: [SettingReader.Datastore],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "CLICKHOUSE_INDEX_MARK_CACHE_SIZE",
+      type: SettingType.String,
+      readBy: [SettingReader.Datastore],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "DATABASE_PORT",
+      type: SettingType.Integer,
+      defaultValue: "5432",
+      helm: "externalPostgres.port",
+      template: {
+        value: "5432",
+        isNewBlock: true,
+        comment: ["Postgres DB Settings. "],
+      },
+    },
+    {
+      name: "DATABASE_USERNAME",
+      type: SettingType.String,
+      defaultValue: "postgres",
+      isSecret: true,
+      readBy: [SettingReader.App, SettingReader.Datastore],
+      helm: "externalPostgres.username",
+      template: {
+        value: "postgres",
+      },
+    },
+    {
+      name: "DATABASE_NAME",
+      type: SettingType.String,
+      defaultValue: "oneuptimedb",
+      readBy: [SettingReader.App, SettingReader.Datastore],
+      helm: ["externalPostgres.database", "postgresql.auth.database"],
+      template: {
+        value: "oneuptimedb",
+      },
+    },
+    {
+      name: "DATABASE_HOST",
+      type: SettingType.String,
+      defaultValue: "postgres",
+      helm: "externalPostgres.host",
+      template: {
+        value: "postgres",
+      },
+    },
+    {
+      name: "POSTGRES_VERSION",
+      type: SettingType.String,
+      description:
+        "The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it.",
+      readBy: [SettingReader.Compose, SettingReader.Scripts],
+      restart: SettingRestart.Recreate,
+      guide:
+        "/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version",
+      template: {
+        value: "17",
+        isNewBlock: true,
+        isCommentedOut: true,
+        comment: [
+          "The bundled PostgreSQL's major version, and the volume its data is in.",
+          "npm start sets POSTGRES_VERSION=17 for a new install, before PostgreSQL",
+          "first starts. An install without them runs 15 on the postgres volume, until",
+          "npm run upgrade-postgres copies its data to PostgreSQL 17 on the postgres-17",
+          "volume, sets both and keeps the old volume. Data belongs to the major",
+          "version that made it, and PostgreSQL does not start on another's: never",
+          "change these by hand on a volume that holds data. They stay comments here,",
+          "as npm run update adds what this file sets to config.env.",
+        ],
+      },
+    },
+    {
+      name: "POSTGRES_VOLUME",
+      type: SettingType.String,
+      description:
+        "The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it.",
+      readBy: [SettingReader.Compose, SettingReader.Scripts],
+      restart: SettingRestart.Recreate,
+      guide:
+        "/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version",
+      template: {
+        value: "postgres",
+        isCommentedOut: true,
+      },
+    },
+    {
+      name: "POSTGRES_SHM_SIZE",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      helm: "postgresql.primary.shmVolume.sizeLimit",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Bundled PostgreSQL memory, shared-memory, and connection tuning. Leave empty",
+          "to use the active Compose stack's defaults (default: shm 512m, 500",
+          "connections, 256MB shared_buffers, 3GB effective_cache_size, 4MB work_mem,",
+          "128MB maintenance/autovacuum_work_mem, 4 autovacuum workers; reduced in",
+          "docker-compose.low-ram.yml and raised in docker-compose.scale.yml).",
+        ],
+      },
+    },
+    {
+      name: "POSTGRES_MAX_CONNECTIONS",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "POSTGRES_SHARED_BUFFERS",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose, SettingReader.Scripts],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "POSTGRES_EFFECTIVE_CACHE_SIZE",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "POSTGRES_WORK_MEM",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "POSTGRES_MAINTENANCE_WORK_MEM",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "POSTGRES_AUTOVACUUM_WORK_MEM",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "POSTGRES_AUTOVACUUM_MAX_WORKERS",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      template: {
+        value: "",
+      },
+    },
+    {
+      // OneUptime Health's check of PostgreSQL's own disk (#12766).
+      name: "POSTGRES_VOLUME_SIZE_BYTES",
+      type: SettingType.String,
+      helm: [
+        "postgresql.primary.persistence.size",
+        "postgresOperator.cnpg.persistence.size",
+        "externalPostgres.volumeSize",
+      ],
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "The size of the disk PostgreSQL keeps its data on, in bytes or as 500G or",
+          "500Gi, when that disk is its own: OneUptime Health then says how full it is,",
+          "and Health > Capacity emails the master admins before it fills. Leave empty",
+          "while PostgreSQL shares the server's disk, as the bundled one does: the",
+          "ClickHouse disk check watches that disk already. Set it again when you grow",
+          "the disk.",
+        ],
+      },
+    },
+    {
+      name: "PGBOUNCER_BACKEND_HOST",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "The pgbouncer profile of the scale overlay (docker-compose.scale.yml): a",
+          "PgBouncer the app reaches with DATABASE_HOST=pgbouncer and DATABASE_PORT=6432.",
+          "Leave empty for its defaults: it pools onto postgres:5432 in transaction mode,",
+          "takes up to 10000 clients, keeps a pool of 200 a database and at most 450",
+          "connections to PostgreSQL, closes a connection idle for 600 seconds, and",
+          "fails a query that waited 30 seconds for one.",
+        ],
+      },
+    },
+    {
+      name: "PGBOUNCER_BACKEND_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "PGBOUNCER_POOL_MODE",
+      type: SettingType.String,
+      readBy: [SettingReader.Compose],
+      helm: "pgbouncer.poolMode",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "PGBOUNCER_MAX_CLIENT_CONN",
+      type: SettingType.Integer,
+      readBy: [SettingReader.Compose],
+      helm: "pgbouncer.maxClientConn",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "PGBOUNCER_DEFAULT_POOL_SIZE",
+      type: SettingType.Integer,
+      readBy: [SettingReader.Compose],
+      helm: "pgbouncer.defaultPoolSize",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "PGBOUNCER_MAX_DB_CONNECTIONS",
+      type: SettingType.Integer,
+      readBy: [SettingReader.Compose],
+      helm: "pgbouncer.maxDbConnections",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "PGBOUNCER_SERVER_IDLE_TIMEOUT",
+      type: SettingType.Duration,
+      readBy: [SettingReader.Compose],
+      helm: "pgbouncer.serverIdleTimeoutSeconds",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "PGBOUNCER_QUERY_WAIT_TIMEOUT",
+      type: SettingType.Duration,
+      readBy: [SettingReader.Compose],
+      helm: "pgbouncer.queryWaitTimeoutSeconds",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "DATABASE_SSL_REJECT_UNAUTHORIZED",
+      type: SettingType.Boolean,
+      // Unset: worked out from the others (#12856).
+      description:
+        "Whether PostgreSQL's certificate is checked. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one.",
+      isSecret: false,
+      // The chart sets it from verify, or rejectUnauthorized, its other name (#12856).
+      helm: [
+        "externalPostgres.ssl.verify",
+        "externalPostgres.ssl.rejectUnauthorized",
+      ],
+      template: {
+        value: "false",
+        isNewBlock: true,
+        comment: [
+          "Used to connect to managed postgres providers.",
+          "Fill only what your provider needs.",
+          "DATABASE_SSL_ENABLED=true connects over TLS even with no CA, certificate or",
+          "key. DATABASE_SSL_REJECT_UNAUTHORIZED=true checks the server's certificate:",
+          "signed by the CA in DATABASE_SSL_CA (or, without one, a public CA) for",
+          "DATABASE_HOST. false encrypts, but accepts any certificate, so set it to",
+          "true, with the CA unless a public CA signed it.",
+        ],
+      },
+    },
+    {
+      name: "DATABASE_SSL_CA",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "externalPostgres.ssl.ca",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "DATABASE_SSL_KEY",
+      type: SettingType.Secret,
+      helm: "externalPostgres.ssl.key",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "DATABASE_SSL_CERT",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "externalPostgres.ssl.cert",
+      template: {
+        value: "",
+      },
+    },
+    // TLS with no CA, certificate or key (#12856).
+    {
+      name: "DATABASE_SSL_ENABLED",
+      type: SettingType.Boolean,
+      defaultValue: "false",
+      helm: "externalPostgres.ssl.enabled",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "VALKEY_HOST",
+      type: SettingType.String,
+      helm: "externalValkey.host",
+      template: {
+        value: "valkey",
+        isNewBlock: true,
+        comment: [
+          "Cache / queue settings. The bundled container is Valkey (the BSD-licensed",
+          "fork of Redis 7.2), and any Redis-protocol server works here -- point",
+          "VALKEY_HOST at a managed Redis if you prefer.",
+          "",
+          "These were named REDIS_* until 13.0.0. The old names still work: the app",
+          "falls back to them, the compose service still answers to the hostname `redis`,",
+          "and `npm run update` will not overwrite them. Nothing to do on upgrade.",
+        ],
+      },
+    },
+    {
+      name: "VALKEY_PORT",
+      type: SettingType.Integer,
+      helm: "externalValkey.port",
+      template: {
+        value: "6379",
+      },
+    },
+    {
+      name: "VALKEY_DB",
+      type: SettingType.Integer,
+      defaultValue: "0",
+      min: 0,
+      isAnyNumberForm: true,
+      helm: "externalValkey.database",
+      template: {
+        value: "0",
+      },
+    },
+    {
+      name: "VALKEY_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "externalValkey.username",
+      template: {
+        value: "default",
+      },
+    },
+    {
+      name: "VALKEY_IP_FAMILY",
+      type: SettingType.Enum,
+      values: ["4", "6", "0"],
+      defaultValue: "4",
+      helm: "externalValkey.ipFamily",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "VALKEY_TLS_CA",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "externalValkey.tls.ca",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "VALKEY_TLS_SENTINEL_MODE",
+      type: SettingType.Boolean,
+      defaultValue: "false",
+      helm: "externalValkey.tls.sentinelMode",
+      template: {
+        value: "false",
+      },
+    },
+    // TLS with no CA, the certificate checked against the public CAs (#12856).
+    {
+      name: "VALKEY_TLS_ENABLED",
+      type: SettingType.Boolean,
+      defaultValue: "false",
+      helm: "externalValkey.tls.enabled",
+      template: {
+        value: "",
+        comment: [
+          "true: TLS with no CA, the certificate checked against the public CAs.",
+        ],
+      },
+    },
+    {
+      name: "CLICKHOUSE_BACKGROUND_MAX_BYTES_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_CLUSTER_NAME",
+      type: SettingType.String,
+      defaultValue: "oneuptime",
+    },
+    {
+      name: "CLICKHOUSE_COMPRESSION_RESPONSE",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_CONNECT_NON_FATAL",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_EXPORT_MAX_RESULT_ROWS",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_EXPORT_MAX_ROWS_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_INSERT_JSON_COMPACT",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_IS_HOST_HTTPS",
+      type: SettingType.Boolean,
+      defaultValue: "false",
+    },
+    {
+      name: "CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_READ_HOST",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_READ_MAX_BYTES_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_READ_MAX_RESULT_ROWS",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_READ_MAX_ROWS_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_READ_PASSWORD",
+      type: SettingType.Secret,
+    },
+    {
+      name: "CLICKHOUSE_READ_PORT",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_READ_USER",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "CLICKHOUSE_READ_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "CLICKHOUSE_SHARDING_KEY",
+      type: SettingType.String,
+      isSecret: false,
+    },
+    {
+      name: "CLICKHOUSE_SUGGESTION_MAX_BYTES_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_SUGGESTION_MAX_RESULT_ROWS",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ",
+      type: SettingType.String,
+    },
+    {
+      name: "CLICKHOUSE_TLS_CA",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "CLICKHOUSE_TLS_CERT",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    // TLS (HTTPS) with no CA, certificate or key (#12856).
+    {
+      name: "CLICKHOUSE_TLS_ENABLED",
+      type: SettingType.Boolean,
+      defaultValue: "false",
+      helm: "externalClickhouse.tls.enabled",
+    },
+    {
+      name: "CLICKHOUSE_TLS_KEY",
+      type: SettingType.Secret,
+    },
+    {
+      name: "DATABASE_CONNECTION_MAX_LIFETIME_MS",
+      type: SettingType.Duration,
+      defaultValue: "600000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_CONNECTION_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "5000",
+      min: 1,
+    },
+    {
+      name: "DATABASE_DISABLE_JIT",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+    },
+    {
+      name: "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "60000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_IDLE_SESSION_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "300000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_IDLE_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "30000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_KEEPALIVE_INITIAL_DELAY_MS",
+      type: SettingType.Duration,
+      defaultValue: "10000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_LOCK_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "3000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_MAX_OPEN_CONNECTIONS",
+      type: SettingType.Integer,
+      defaultValue: "50",
+      min: 1,
+    },
+    {
+      name: "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
+      type: SettingType.Integer,
+      min: 0,
+      isMinExcluded: true,
+      isAnyNumberForm: true,
+    },
+    {
+      name: "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "600000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "2000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "900000",
+      min: 0,
+      isAnyNumberForm: true,
+    },
+    {
+      name: "DATABASE_QUERY_TIMEOUT_MS",
+      type: SettingType.Duration,
+      description:
+        "How long OneUptime waits for a PostgreSQL query before it cancels it: DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset.",
+      min: 0,
+    },
+    {
+      name: "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "30000",
+      min: 1,
+    },
+    {
+      name: "DATABASE_READ_REPLICA_HOST",
+      type: SettingType.String,
+    },
+    {
+      name: "DATABASE_READ_REPLICA_PASSWORD",
+      type: SettingType.Secret,
+    },
+    {
+      name: "DATABASE_READ_REPLICA_PORT",
+      type: SettingType.String,
+    },
+    {
+      name: "DATABASE_READ_REPLICA_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "DATABASE_SERVER_AUTO_ARCHIVE_DAYS",
+      type: SettingType.String,
+    },
+    {
+      name: "DATABASE_SERVER_AUTO_CREATE_BUDGET",
+      type: SettingType.String,
+    },
+    {
+      name: "DATABASE_SERVER_COLLECTOR_STALE_MINUTES",
+      type: SettingType.String,
+    },
+    {
+      name: "DATABASE_SERVER_MIN_CALLS",
+      type: SettingType.String,
+    },
+    {
+      name: "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",
+      type: SettingType.Duration,
+      defaultValue: "1000",
+      min: 0,
+    },
+    {
+      name: "DATABASE_STATEMENT_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "30000",
+      min: 0,
+    },
+    {
+      name: "REDIS_COMMAND_TIMEOUT_MS",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_CONNECT_TIMEOUT_MS",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_DB",
+      type: SettingType.String,
+      replacedBy: "VALKEY_DB",
+    },
+    {
+      name: "REDIS_HOST",
+      type: SettingType.String,
+      replacedBy: "VALKEY_HOST",
+    },
+    {
+      name: "REDIS_IP_FAMILY",
+      type: SettingType.String,
+      replacedBy: "VALKEY_IP_FAMILY",
+    },
+    {
+      name: "REDIS_PASSWORD",
+      type: SettingType.Secret,
+      readBy: [SettingReader.App, SettingReader.Datastore],
+      replacedBy: "VALKEY_PASSWORD",
+    },
+    {
+      name: "REDIS_PORT",
+      type: SettingType.String,
+      replacedBy: "VALKEY_PORT",
+    },
+    {
+      name: "REDIS_QUEUE_DB",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_QUEUE_HOST",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_QUEUE_PASSWORD",
+      type: SettingType.Secret,
+    },
+    {
+      name: "REDIS_QUEUE_PORT",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_QUEUE_SENTINELS",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_NAME",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_PASSWORD",
+      type: SettingType.Secret,
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "REDIS_QUEUE_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "REDIS_SENTINELS",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_SENTINEL_NAME",
+      type: SettingType.String,
+    },
+    {
+      name: "REDIS_SENTINEL_PASSWORD",
+      type: SettingType.Secret,
+    },
+    {
+      name: "REDIS_SENTINEL_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "REDIS_TLS_CA",
+      type: SettingType.String,
+      isSecret: true,
+      replacedBy: "VALKEY_TLS_CA",
+    },
+    {
+      name: "REDIS_TLS_CERT",
+      type: SettingType.String,
+      isSecret: true,
+      replacedBy: "VALKEY_TLS_CERT",
+    },
+    {
+      name: "REDIS_TLS_ENABLED",
+      type: SettingType.String,
+      replacedBy: "VALKEY_TLS_ENABLED",
+    },
+    {
+      name: "REDIS_TLS_KEY",
+      type: SettingType.Secret,
+      replacedBy: "VALKEY_TLS_KEY",
+    },
+    {
+      name: "REDIS_TLS_SENTINEL_MODE",
+      type: SettingType.String,
+      replacedBy: "VALKEY_TLS_SENTINEL_MODE",
+    },
+    {
+      name: "REDIS_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+      replacedBy: "VALKEY_USERNAME",
+    },
+    {
+      name: "VALKEY_COMMAND_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "10000",
+      min: 0,
+      isAnyNumberForm: true,
+    },
+    {
+      name: "VALKEY_CONNECT_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "10000",
+      min: 0,
+      isMinExcluded: true,
+      isAnyNumberForm: true,
+    },
+    {
+      name: "VALKEY_QUEUE_DB",
+      type: SettingType.String,
+    },
+    {
+      name: "VALKEY_QUEUE_HOST",
+      type: SettingType.String,
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD",
+      type: SettingType.Secret,
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD_FILE",
+      type: SettingType.String,
+      isSecret: false,
+    },
+    {
+      name: "VALKEY_QUEUE_PORT",
+      type: SettingType.String,
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINELS",
+      type: SettingType.String,
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_NAME",
+      type: SettingType.String,
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD",
+      type: SettingType.Secret,
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD_FILE",
+      type: SettingType.String,
+      isSecret: false,
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "VALKEY_QUEUE_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "VALKEY_SENTINELS",
+      type: SettingType.String,
+    },
+    {
+      name: "VALKEY_SENTINEL_NAME",
+      type: SettingType.String,
+    },
+    {
+      name: "VALKEY_SENTINEL_PASSWORD",
+      type: SettingType.Secret,
+    },
+    {
+      name: "VALKEY_SENTINEL_PASSWORD_FILE",
+      type: SettingType.String,
+      isSecret: false,
+    },
+    {
+      name: "VALKEY_SENTINEL_USERNAME",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "VALKEY_TLS_CERT",
+      type: SettingType.String,
+      isSecret: true,
+    },
+    {
+      name: "VALKEY_TLS_KEY",
+      type: SettingType.Secret,
+    },
+  ] as Array<SettingDefinition>,
+};
+
+export default DatastoresSettings;

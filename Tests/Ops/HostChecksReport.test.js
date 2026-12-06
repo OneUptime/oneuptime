@@ -12,7 +12,8 @@
  *     server said of itself, never where it ran;
  *   - with how often it runs, or null for a run by hand; and when
  *     DOCTOR_SCHEDULE is turned off, that it was;
- *   - it asks the ingress on this server (ONEUPTIME_HTTP_PORT), never HOST,
+ *   - it asks the ingress on this server (ONEUPTIME_HTTP_PORT, or 7848
+ *     while the ingress takes the PROXY protocol), never HOST,
  *     under the name localhost, with the cluster key from config.env in the
  *     clusterkey header, URI-encoded - and with no key of its own it asks
  *     nothing;
@@ -272,6 +273,25 @@ describe("whom it asks, and with what", () => {
     });
 
     expect(fake.asked[0].url).toBe(`http://localhost${HOST_CHECKS_PATH}`);
+  });
+
+  // The ingress takes only the PROXY protocol where ONEUPTIME_HTTP_PORT publishes it then (#12980).
+  test("at 127.0.0.1:7848 while the ingress takes the PROXY protocol, as the doctor asks", async () => {
+    const fake = requestThat();
+
+    await sendHostChecks({
+      settings: new Map([
+        ["ONEUPTIME_SECRET", SECRET],
+        ["ONEUPTIME_HTTP_PORT", "8080"],
+        ["INGRESS_PROXY_PROTOCOL", "true"],
+      ]),
+      body: stoppedBodyOf(),
+      request: fake.request,
+    });
+
+    expect(fake.asked.length).toBe(1);
+    expect(fake.asked[0].url).toBe(`http://127.0.0.1:7848${HOST_CHECKS_PATH}`);
+    expect(fake.asked[0].options.headers.Host).toBe("localhost:7848");
   });
 
   test("no key of its own - empty, or still the placeholder - asks nothing, and says so", async () => {

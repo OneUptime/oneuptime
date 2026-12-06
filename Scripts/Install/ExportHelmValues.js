@@ -78,6 +78,14 @@ const CLICKHOUSE_PAGE =
 const OWN_POSTGRES =
   "the chart's PostgreSQL has its own, and the restore fills its database";
 const OWN_CLICKHOUSE = "the chart's ClickHouse has its own";
+const PROXY_PROTOCOL =
+  "the load balancer in front of this server sends the PROXY protocol from addresses of its own: in front of the chart's gateway, turn it on with your cloud's annotation and set nginx.proxyProtocol.enabled and nginx.proxyProtocol.trustedAddresses, as \"Behind a load balancer that sends the PROXY protocol\" in the chart's docs/configuration.md says";
+const OUTBOUND_PROXY =
+  "the outbound proxy of this server's containers: on Kubernetes, set outboundProxy.httpsProxy, outboundProxy.httpProxy and outboundProxy.noProxy, or HTTPS_PROXY and HTTP_PROXY from a Secret in extraEnv to keep a password out of the pods' specs (\"Behind an outbound proxy\" in the chart's docs/configuration.md)";
+const TRUSTED_CA_FILE =
+  'a file on this server: give the chart the certificates it holds in ssl.trustedCaBundle.pem, or in a ConfigMap or Secret of yours (ssl.trustedCaBundle.existingConfigMap or existingSecret), as "Trust your own certificate authority" in the chart\'s docs/configuration.md says';
+const PROBE_RECEIVER =
+  "a port probe-1 takes syslog, flow records or SNMP traps on, on this server's network: the chart's probes take them inside their pods, where a Service of yours decides how they are reached";
 const OWN_VALKEY = "the chart's Valkey has its own";
 const FOR_EXTERNAL =
   "only for a PostgreSQL that Docker Compose does not run, and DATABASE_HOST names the one it runs";
@@ -209,6 +217,21 @@ const asSize = (text) => {
   return { value: match[1] + unit };
 };
 
+/*
+ * A disk's size (POSTGRES_VOLUME_SIZE_BYTES, #12766): bytes, or a
+ * quantity such as 500G or 500Gi, which the chart reads as config.env
+ * does, so it is carried as it is written.
+ */
+const asDiskSize = (text) => {
+  if (/^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$/.test(text)) {
+    return { value: text };
+  }
+
+  return {
+    reason: `"${text}" is not a size the chart reads, such as 500G, 500Gi or a number of bytes`,
+  };
+};
+
 // The edition IS_ENTERPRISE_EDITION asks for, as the chart's image.type.
 const asEdition = (text) => {
   if (text === "true" || text === "false") {
@@ -288,13 +311,20 @@ const SETTINGS = {
   },
   ONEUPTIME_HTTP_PORT: { reason: COMPOSE_PORT },
   STATUS_PAGE_HTTPS_PORT: { reason: COMPOSE_PORT },
+  ONEUPTIME_OTLP_GRPC_PORT: { reason: COMPOSE_PORT },
   TRUSTED_PROXY_HOPS: {
     reason:
       "it counts the proxies in front of this server, OneUptime's own included: count them again on Kubernetes, where an empty trustedProxyHops counts the chart's own gateway and ingress",
   },
+  INGRESS_PROXY_PROTOCOL: { reason: PROXY_PROTOCOL },
+  INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES: { reason: PROXY_PROTOCOL },
   TRUSTED_GEO_COUNTRY_HEADER: { path: "trustedGeoHeaders.country" },
   TRUSTED_GEO_REGION_HEADER: { path: "trustedGeoHeaders.region" },
   TRUSTED_GEO_CITY_HEADER: { path: "trustedGeoHeaders.city" },
+  HTTPS_PROXY: { reason: OUTBOUND_PROXY },
+  HTTP_PROXY: { reason: OUTBOUND_PROXY },
+  NO_PROXY: { reason: OUTBOUND_PROXY },
+  TRUSTED_CA_CERTIFICATES_FILE: { reason: TRUSTED_CA_FILE },
   STATUS_PAGE_CNAME_RECORD: { path: "statusPage.cnameRecord" },
   DASHBOARD_CNAME_RECORD: { path: "dashboard.cnameRecord" },
   CUSTOM_DOMAIN_CERTIFICATES: {
@@ -317,6 +347,7 @@ const SETTINGS = {
   BACKUP_KEEP_DAYS: { reason: BACKUP_SETTING },
   BACKUP_SCHEDULE: { reason: BACKUP_SETTING },
   BACKUP_AT: { reason: BACKUP_SETTING },
+  BACKUP_VERIFY: { reason: BACKUP_SETTING },
   BACKUP_OFFSITE_DESTINATION: { reason: BACKUP_SETTING },
   BACKUP_OFFSITE_ENDPOINT: { reason: BACKUP_SETTING },
   BACKUP_OFFSITE_REGION: { reason: BACKUP_SETTING },
@@ -515,6 +546,15 @@ const SETTINGS = {
   POSTGRES_MAINTENANCE_WORK_MEM: { reason: POSTGRES_SERVER },
   POSTGRES_AUTOVACUUM_WORK_MEM: { reason: POSTGRES_SERVER },
   POSTGRES_AUTOVACUUM_MAX_WORKERS: { reason: POSTGRES_SERVER },
+  // The size of PostgreSQL's disk, for OneUptime Health (#12766).
+  POSTGRES_VOLUME_SIZE_BYTES: {
+    store: "postgres",
+    bundled: {
+      reason:
+        "the size of the disk Docker Compose's PostgreSQL keeps its data on: the chart tells OneUptime the size of its own PostgreSQL's volume, postgresql.primary.persistence.size",
+    },
+    external: { path: "externalPostgres.volumeSize", as: asDiskSize },
+  },
   // Read where DATABASE_HOST=pgbouncer, to find the PostgreSQL behind it.
   PGBOUNCER_BACKEND_HOST: {
     reason:
@@ -687,6 +727,14 @@ const SETTINGS = {
     path: "probes.one.snmpGetChunkSize",
     as: asInteger,
   },
+  GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED: { reason: PROBE_RECEIVER },
+  GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT: { reason: PROBE_RECEIVER },
   GLOBAL_PROBE_1_ONEUPTIME_URL: {
     reason:
       "where probe-1 reaches OneUptime: the chart's probes reach it inside the cluster",
@@ -730,6 +778,14 @@ const SETTINGS = {
   GLOBAL_PROBE_2_MONITOR_FETCH_LIMIT: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SNMP_GET_CHUNK_SIZE: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SYSLOG_RECEIVER_PORT: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_NETFLOW_RECEIVER_PORT: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_IPFIX_RECEIVER_PORT: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SFLOW_RECEIVER_PORT: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_PORT: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_ONEUPTIME_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY: { reason: PROBE_TWO },
@@ -1694,6 +1750,13 @@ const describeExport = (result, output, configFile) => {
 const main = (argv) => {
   const configFile = process.env.ONEUPTIME_CONFIG_FILE || "config.env";
   const templateFile = path.join(__dirname, "..", "..", "config.example.env");
+  // OneUptime Cloud's settings, and those for developing and testing OneUptime: config.example.env leaves them out (#12851).
+  const cloudTemplateFile = path.join(
+    __dirname,
+    "..",
+    "..",
+    "config.cloud.example.env",
+  );
   const outputIndex = argv.indexOf("--output");
   const output = outputIndex === -1 ? DEFAULT_OUTPUT : argv[outputIndex + 1];
   const force = argv.indexOf("--force") !== -1;
@@ -1719,7 +1782,13 @@ const main = (argv) => {
 
   const result = exportHelmValues(
     readSettings(fs.readFileSync(configFile, "utf8")),
-    readSettings(fs.readFileSync(templateFile, "utf8")),
+    readSettings(
+      fs.readFileSync(templateFile, "utf8") +
+        "\n" +
+        (fs.existsSync(cloudTemplateFile)
+          ? fs.readFileSync(cloudTemplateFile, "utf8")
+          : ""),
+    ),
   );
   const yaml = HEADER.join("\n") + "\n" + toYaml(result.values, 0) + "\n";
 

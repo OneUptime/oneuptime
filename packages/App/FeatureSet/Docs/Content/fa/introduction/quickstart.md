@@ -16,7 +16,7 @@ flowchart TB
 
 ## پیش از شروع
 
-- **یک حساب.** در OneUptime Cloud، در [oneuptime.com](https://oneuptime.com/accounts/register) ثبت‌نام کنید و پیوند ایمیلی را که برایتان می‌فرستد باز کنید. On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. برای نصب، [Docker Compose](/docs/installation/docker-compose) را ببینید.
+- **یک حساب.** در OneUptime Cloud، در [oneuptime.com](https://oneuptime.com/accounts/register) ثبت‌نام کنید و پیوند ایمیلی را که برایتان می‌فرستد باز کنید. در نصب خودتان، نخستین حساب مدیر ارشد می‌شود، و فقط پیوند ثبت‌نامی که توکن راه‌اندازی نصب را در خود دارد می‌تواند آن را بسازد: `npm start` آن پیوند را چاپ می‌کند. برای نصب، [Docker Compose](/docs/installation/docker-compose) را ببینید.
 - **یک وب‌سایت برای پایش.** هر نشانی‌ای که روی HTTP یا HTTPS پاسخ دهد، مانند صفحه اصلی شرکت شما.
 
 ## یک پروژه بسازید

@@ -278,6 +278,8 @@ export const ROOT_ONLY_UPDATE_CHECK_COLUMNS: ReadonlyArray<keyof Model> = [
   "latestReleaseVersion",
   "latestReleasePublishedAt",
   "latestReleaseCheckedAt",
+  "latestReleaseChannel",
+  "newerReleases",
   "securityAdvisories",
   "securityAdvisoriesCheckedAt",
   "securityAdvisoriesEmailed",
