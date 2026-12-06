@@ -3506,6 +3506,9 @@ describe("run as a script", () => {
       "LowRamProfile.js",
       "EditConfig.js",
       "ConfigSettings.js",
+      // The list of every setting, which ConfigSettings.js reads (#12879).
+      "SettingValues.js",
+      "SettingRegistry.json",
       "MergeEnvTemplate.js",
       "ConfigFileAccess.js",
       "VapidKeys.js",

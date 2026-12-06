@@ -64,6 +64,17 @@ and cluster, so a GitOps tool sees no change.
   "fix" "Rename them to VALKEY_* (VALKEY_HOST, VALKEY_PORT, VALKEY_PASSWORD, VALKEY_DB, VALKEY_USERNAME, VALKEY_IP_FAMILY, VALKEY_TLS_CA/CERT/KEY), or move the settings to externalValkey:, the supported way to point at a cache this chart does not run, and run helm upgrade."
 ) -}}
 {{- end -}}
+{{- /* WARNING -- extraEnv names a setting OneUptime does not read (_setting-names.tpl). */ -}}
+{{- $unknownEnv := (include "oneuptime.unknownExtraEnvNames" . | fromJson).names -}}
+{{- if $unknownEnv -}}
+{{- $findings = append $findings (dict
+  "id" "unknown-extra-env"
+  "severity" "warn"
+  "setting" "extraEnv"
+  "words" (printf "extraEnv names a setting OneUptime does not read: %s. Each is in the pod spec and does nothing." (join ", " $unknownEnv))
+  "fix" "Check each name against the settings reference, https://oneuptime.com/docs/self-hosted/settings-reference (npm run config -- check --kubernetes names the setting each probably means), correct or delete it, and run helm upgrade."
+) -}}
+{{- end -}}
 {{- /*
   ACTION REQUIRED -- <release>-nginx is a second way in to OneUptime, around
   your ingress controller or Gateway; WARNING -- trustedProxyHops is below

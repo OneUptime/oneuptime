@@ -242,6 +242,8 @@ import {
   TwilioCallbackKindReading,
 } from "Common/Types/InstallationHealth/TwilioCallbacks";
 import { answerNetworkCheck } from "./AdminHealthNetwork";
+// Every setting, with the value it runs with and where that comes from (#12879).
+import { getSupportBundleSettings } from "Common/Server/Config/EffectiveSettings";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseDoctorHealthSnapshot,
@@ -4220,6 +4222,8 @@ router.get(
         runtime: getRuntimeInfo(),
         config: getRedactedConfig(),
         configWarnings: getRedactedConfigWarnings(),
+        // Every setting of the list, each with where its value comes from; a secret only as set, placeholder or unset (#12879).
+        settings: getSupportBundleSettings() as JSONArray,
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
           : null,

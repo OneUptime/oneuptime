@@ -58,6 +58,7 @@ const { rewriteConfig } = require("./WriteConfig");
 const {
   CONFIG_FILE,
   dockerFindings,
+  HOST_SETTING_NAMES,
   hostFindings,
   isIpAddress,
   isValidLetsEncryptEmail,
@@ -82,6 +83,11 @@ const {
   withoutFindingsSaid,
 } = require("./ChangedDefaults");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+// What OneUptime makes of each value in config.env (#12879).
+const {
+  readSettingRegistry,
+  settingValueFindings,
+} = require("./SettingValues");
 const {
   makePrivate,
   sharedFindingOf,
@@ -860,7 +866,8 @@ const configFindings = (settings, interfaces) => {
   return findings
     .concat(http2Findings(settings))
     .concat(day2ConfigFindings(settings))
-    .concat(logLevelFindings(settings, finding));
+    .concat(logLevelFindings(settings, finding))
+    .concat(valueFindings(settings));
 };
 
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1"];
@@ -881,6 +888,29 @@ const INTEGER_SETTING_NAMES = [
 ];
 const PROBE_INTEGER_KEY_PATTERN =
   /^GLOBAL_PROBE_\d+_(?:MONITORING_WORKERS|MONITOR_FETCH_LIMIT|SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS|CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS)$/;
+
+/*
+ * Pure: each value in config.env OneUptime cannot read, which leaves its
+ * default, and each it reads but spells another way (SettingValues.js,
+ * from the list of every setting, #12879), but for those said in their own
+ * words already: the whole numbers day2ConfigFindings names together, HOST,
+ * HTTP_PROTOCOL and PROVISION_SSL (Preflight's hostFindings) and
+ * NGINX_HTTP2 (http2Findings).
+ */
+const valueFindings = (settings) => {
+  return settingValueFindings(settings, readSettingRegistry())
+    .filter((entry) => {
+      return (
+        INTEGER_SETTING_NAMES.indexOf(entry.name) === -1 &&
+        !PROBE_INTEGER_KEY_PATTERN.test(entry.name) &&
+        HOST_SETTING_NAMES.indexOf(entry.name) === -1 &&
+        entry.name !== "NGINX_HTTP2"
+      );
+    })
+    .map((entry) => {
+      return finding(identityOf(entry), entry.level, entry.message, entry.fix);
+    });
+};
 
 const isLoopbackHostname = (hostname) => {
   const normalized = String(hostname || "")

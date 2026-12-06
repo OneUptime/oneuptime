@@ -68,7 +68,8 @@
     "ingestionBudgets": "ميزانيات الاستيعاب",
     "products": "المنتجات",
     "helpAndSupport": "المساعدة والدعم",
-    "selfMonitoring": "مراقبة نسخة OneUptime هذه"
+    "selfMonitoring": "مراقبة نسخة OneUptime هذه",
+    "configuration": "Configuration"
   },
   "header": {
     "exitAdmin": "الخروج من وضع المسؤول",
@@ -141,7 +142,8 @@
     "settingsIngestionBudgets": "ميزانيات الاستيعاب",
     "settingsProducts": "المنتجات",
     "settingsHelpAndSupport": "المساعدة والدعم",
-    "settingsSelfMonitoring": "مراقبة نسخة OneUptime هذه"
+    "settingsSelfMonitoring": "مراقبة نسخة OneUptime هذه",
+    "settingsConfiguration": "Configuration"
   },
   "pages": {
     "users": {
@@ -709,6 +711,38 @@
         "totalCardTitle": "الميزانية الإجمالية الافتراضية",
         "totalCardDescription": "اختياري. ميزانية يومية وحد معدل موحدان لجميع إشارات القياس عن بُعد لكل مشروع. إعداد المشروع نفسه له الأولوية. اتركه فارغًا لعدم وجود حد.",
         "totalEditButton": "تعديل الميزانية الإجمالية الافتراضية"
+      },
+      "configuration": {
+        "cardTitle": "Configuration",
+        "cardDescription": "Every setting this server runs with: its value, where the value comes from, and the line that changes it. A value OneUptime cannot read, and one that differs between roles, is marked.",
+        "searchPlaceholder": "Search settings by name, such as LOG_LEVEL",
+        "showEverySetting": "Show every setting",
+        "showEverySettingDescription": "Off, the page shows only the settings that were changed, are worth a look, or differ between roles.",
+        "noRolesYet": "OneUptime's processes have not said yet what each runs with, so a value that differs between roles is not shown.",
+        "noSettingMatches": "No setting's name holds what you searched for.",
+        "everySettingAtDefault": "Every setting runs with its default, and none needs a look. Turn on Show every setting to see each one.",
+        "copyAsConfigEnv": "Copy as config.env",
+        "copyAsValuesYaml": "Copy as values.yaml",
+        "columnSetting": "Setting",
+        "columnValue": "Value",
+        "columnSource": "Comes from",
+        "columnChange": "To change it",
+        "sourceDefault": "Its default",
+        "sourceEnvironment": "The environment",
+        "sourceEnvironmentAs": "The environment, as {{name}}",
+        "sourceAdminDashboard": "The Admin Dashboard",
+        "secretSet": "Set",
+        "secretPlaceholder": "The shipped placeholder",
+        "secretUnset": "Unset",
+        "noValue": "None",
+        "valid": "Valid",
+        "startingValue": "The value a new server starts with. Once its page is saved, the page holds the value it runs with.",
+        "appliesLive": "Applies live",
+        "needsNpmStart": "Needs npm start",
+        "needsHelmUpgrade": "Needs helm upgrade",
+        "needsRestart": "Needs npm start / helm upgrade",
+        "needsMoreThanRestart": "Needs more than a restart: see its guide",
+        "differsBetweenRoles": "Differs between roles:"
       }
     },
     "telemetryUsage": {
@@ -6149,5 +6183,6 @@
   "Probe {{probe}} lost its internet access at {{time}} ({{error}}). Its checks of public addresses fail until it is back, and their monitors read as down.": "فقد المسبار {{probe}} وصوله إلى الإنترنت في {{time}} (الخطأ: {{error}}). تفشل فحوصاته للعناوين العامة حتى يعود، وتظهر مراقباتها متوقفة.",
   "Probe agreement": "توافق المسابير",
   "Probe {{probe}} failed {{percent}}% of its checks of {{monitors}} in the last 10 minutes while other probes saw the same monitors up.": "فشل المسبار {{probe}} في {{percent}}% من فحوصاته لـ {{monitors}} خلال آخر 10 دقائق، بينما رأت المسابير الأخرى المراقبات نفسها تعمل.",
-  "Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses.": "قارن ما يستطيع هذا المسبار الوصول إليه بما تستطيعه المسابير الأخرى: قواعد جدار الحماية لديه، ووكيله، ومحلّل DNS، والمسارات إلى عناوين تلك المراقبات."
+  "Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses.": "قارن ما يستطيع هذا المسبار الوصول إليه بما تستطيعه المسابير الأخرى: قواعد جدار الحماية لديه، ووكيله، ومحلّل DNS، والمسارات إلى عناوين تلك المراقبات.",
+  "The server did not answer with its settings.": "The server did not answer with its settings."
 }

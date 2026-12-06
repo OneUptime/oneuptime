@@ -1690,6 +1690,13 @@ const describeExport = (result, output, configFile) => {
 const main = (argv) => {
   const configFile = process.env.ONEUPTIME_CONFIG_FILE || "config.env";
   const templateFile = path.join(__dirname, "..", "..", "config.example.env");
+  // OneUptime Cloud's settings, and those for developing and testing OneUptime: config.example.env leaves them out (#12851).
+  const cloudTemplateFile = path.join(
+    __dirname,
+    "..",
+    "..",
+    "config.cloud.example.env",
+  );
   const outputIndex = argv.indexOf("--output");
   const output = outputIndex === -1 ? DEFAULT_OUTPUT : argv[outputIndex + 1];
   const force = argv.indexOf("--force") !== -1;
@@ -1715,7 +1722,13 @@ const main = (argv) => {
 
   const result = exportHelmValues(
     readSettings(fs.readFileSync(configFile, "utf8")),
-    readSettings(fs.readFileSync(templateFile, "utf8")),
+    readSettings(
+      fs.readFileSync(templateFile, "utf8") +
+        "\n" +
+        (fs.existsSync(cloudTemplateFile)
+          ? fs.readFileSync(cloudTemplateFile, "utf8")
+          : ""),
+    ),
   );
   const yaml = HEADER.join("\n") + "\n" + toYaml(result.values, 0) + "\n";
 

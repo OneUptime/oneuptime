@@ -880,6 +880,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   migrations: string;
   probes: string;
   globalRunners: string;
+  configuration: string;
   projects: string;
   license: string;
   whatsapp: string;
@@ -907,6 +908,11 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
   globalRunners: "/admin/settings/global-runners",
+  /*
+   * Every setting and the value it runs with (#12880); a setting's own row
+   * is "/admin/settings/configuration#<NAME>".
+   */
+  configuration: "/admin/settings/configuration",
   // A project's page is "/admin/projects/<id>".
   projects: "/admin/projects",
   license: "/admin/settings/license",
@@ -3732,6 +3738,7 @@ export default class InstallationHealthUtil {
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
     installKind?: ServerInstallKind | undefined;
+    links?: Array<InstallationHealthLink> | undefined;
   }): InstallationHealthFinding {
     const words: { title: string; words: string; fix: string } =
       INSTALLATION_HEALTH_WORDS[data.id];
@@ -3750,6 +3757,7 @@ export default class InstallationHealthUtil {
         data.guidePath === undefined
           ? InstallationHealthUtil.getGuide(data.id, data.installKind)
           : data.guidePath,
+      links: data.links,
     });
   }
 
@@ -4942,6 +4950,8 @@ export default class InstallationHealthUtil {
           level: InstallationHealthLevel.Warn,
           values: { vars: invalidEnvVars.join(", ") },
           installKind: facts.installKind,
+          // Each setting's row in Settings > Configuration (#12880).
+          links: InstallationHealthUtil.settingLinksOf(invalidEnvVars),
         }),
       );
     }
@@ -5011,6 +5021,39 @@ export default class InstallationHealthUtil {
     }
 
     return [];
+  }
+
+  /*
+   * A link to each setting's row in Settings > Configuration, which says
+   * the value it runs with and the line that changes it (#12880). An entry
+   * starts with a setting's name: the name alone, the name and the roles
+   * that found it (getInvalidEnvVars), or the name and what each process
+   * runs with (getSettingsDifferSpecs).
+   */
+  public static settingLinksOf(
+    entries: Array<string>,
+  ): Array<InstallationHealthLink> {
+    const links: Array<InstallationHealthLink> = [];
+    // The setting's name an entry opens with ("NAME (role)", "NAME=value").
+    const settingName: RegExp = /^[A-Za-z_][A-Za-z0-9_]*/;
+
+    for (const entry of entries) {
+      const name: string = (settingName.exec(entry.trim()) || [""])[0];
+
+      if (
+        name &&
+        !links.some((link: InstallationHealthLink): boolean => {
+          return link.text === name;
+        })
+      ) {
+        links.push({
+          text: name,
+          adminPath: `${INSTALLATION_HEALTH_ADMIN_PATHS.configuration}#${name}`,
+        });
+      }
+    }
+
+    return links;
   }
 
   /*
@@ -7081,6 +7124,13 @@ export default class InstallationHealthUtil {
           guidePath: isMismatch(spec.kind)
             ? INSTALLATION_HEALTH_GUIDES.versions
             : INSTALLATION_HEALTH_GUIDES.processes,
+          // Each setting's row in Settings > Configuration, with its value in each role (#12880).
+          links:
+            spec.kind === ProcessFindingKind.SettingsDiffer
+              ? InstallationHealthUtil.settingLinksOf(
+                  (spec.values["settings"] || "").split("; "),
+                )
+              : undefined,
         });
       },
     );

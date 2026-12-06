@@ -11,8 +11,10 @@
  * ${NAME} in its environment, or by name alone in the x-settings-by-name
  * block, which gives it config.env's value when config.env sets the name
  * and leaves the name out when it does not. A name Compose keeps out on
- * purpose (the system's own, such as PATH or a proxy) is listed in
- * Scripts/Install/ConfigSettings.js, which npm start reads to say so.
+ * purpose (the system's own, such as PATH or a proxy, or one only Compose
+ * itself or the scripts on the server read) is marked so in the list of
+ * every setting (packages/Common/Server/Config/Settings.ts, #12879), which
+ * Scripts/Install/ConfigSettings.js reads for npm start to say so.
  *
  * The server's reads are found with TypeScript's parser
  * (Utils/ServerEnvironmentReads.js), so a setting added to the code and not
@@ -66,17 +68,26 @@ const BUILT_AT_RUN_TIME = {
   // What each process compares with the others (#12763).
   "ProcessRegistry.ts":
     "the settings every process must share (PROCESS_COMPARED_SETTINGS: the two secrets, the databases' names, HOST, HTTP_PROTOCOL and the session replay limit), each read by name elsewhere and in the app's environment",
+  // What each setting of the list runs with, for the support bundle and the Configuration page (#12879).
+  "SettingValues.ts":
+    "every setting of the list (Common/Server/Config/Settings.ts), each read by name elsewhere: what it runs with, and where that comes from",
+  // The value OneUptime could not read, as Settings > Configuration says it (#12880).
+  "ConfigurationPage.ts":
+    "every setting of the list (Common/Server/Config/Settings.ts), each read by name elsewhere: the value it was set to, when OneUptime cannot read it",
 };
 
 /*
- * Kept out of the app on purpose: the system's names and those Compose
- * sets itself. The probe and runner kinds are other programs' names; a
- * name the server reads is never kept out for being one of those.
+ * Kept out of the app on purpose: the system's names, those Compose sets
+ * itself, and OneUptime's own that only Compose or the scripts on the
+ * server read (npm run generate-postgres-migration's
+ * DATABASE_MIGRATIONS_HOST). The probe and runner kinds are other
+ * programs' names; a name the server reads is never kept out for being
+ * one of those.
  */
 const keptOutOfApp = (name) => {
   const kind = notPassedKindOf(name);
 
-  return kind === "platform" || kind === "internal";
+  return kind === "platform" || kind === "internal" || kind === "outside";
 };
 
 /*

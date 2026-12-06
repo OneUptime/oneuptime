@@ -154,6 +154,16 @@ to the `externalValkey:` block, which is the supported way to point at a cache
 this chart does not run. The same applies to any per-service `<service>.extraEnv`
 and to a docker-compose.override.yml that sets REDIS_* by hand.
 {{- end }}
+{{- $unknownEnv := (include "oneuptime.unknownExtraEnvNames" . | fromJson).names }}
+{{- if $unknownEnv }}
+
+WARNING -- extraEnv names a setting OneUptime does not read: {{ join ", " $unknownEnv }}
+
+Each is in the pod spec and does nothing. Check its spelling against the
+settings reference: https://oneuptime.com/docs/self-hosted/settings-reference
+npm run config -- check --kubernetes --namespace {{ .Release.Namespace }}, run
+in a OneUptime checkout, names the setting each probably means.
+{{- end }}
 {{- /*
   The shared Runner (`runner:`) is gone: the bundled global Runner does its AI
   code fixes. values.schema.json still accepts the block, so an old values

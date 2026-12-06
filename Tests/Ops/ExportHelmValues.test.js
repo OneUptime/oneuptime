@@ -48,8 +48,11 @@ const {
   generateLetsEncryptAccountKey,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
+// config.example.env, and config.cloud.example.env for OneUptime Cloud's settings and the tests' (#12851).
 const TEMPLATE = readSettings(
-  fs.readFileSync(path.join(REPO_ROOT, "config.example.env"), "utf8"),
+  fs.readFileSync(path.join(REPO_ROOT, "config.example.env"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(REPO_ROOT, "config.cloud.example.env"), "utf8"),
 );
 const CHART_VALUES = yaml.load(
   fs.readFileSync(path.join(CHART, "values.yaml"), "utf8"),
