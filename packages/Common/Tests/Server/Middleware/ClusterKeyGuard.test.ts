@@ -2390,8 +2390,8 @@ describe("the installation's own tools present the key to their own routes alone
             "\n  isPlaceholderValue,\n",
             "\n  isPlaceholderValue: _isPlaceholderValue,\n",
           ).replace(
-            'const { ingressRequestOf } = require("./FollowIngressPort");',
-            'const { ingressRequestOf } = require("./FollowIngressPort");\nconst isPlaceholderValue = () => false;',
+            '} = require("./FollowIngressPort");',
+            '} = require("./FollowIngressPort");\nconst isPlaceholderValue = () => false;',
           ),
         ).join("\n"),
       ).toContain(
