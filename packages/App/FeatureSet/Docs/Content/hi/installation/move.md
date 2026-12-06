@@ -34,7 +34,7 @@ Enterprise Edition पर, Admin Dashboard के बनाए बैकअप �
 :::steps
 ### config.env को नए सर्वर पर कॉपी करें
 
-नए सर्वर पर, release ब्रांच क्लोन करें, जैसा [OneUptime इंस्टॉल करें](/docs/installation/docker-compose) करता है, और पुराने सर्वर का `config.env` नए फ़ोल्डर में कॉपी करें। `you@old-server:oneuptime` की जगह अपने पुराने सर्वर का पता और फ़ोल्डर रखें:
+नए सर्वर पर, release ब्रांच क्लोन करें, जैसा [OneUptime इंस्टॉल करें](/docs/installation/docker-compose#oneuptime-इंस्टॉल-करें) करता है, और पुराने सर्वर का `config.env` नए फ़ोल्डर में कॉपी करें। `you@old-server:oneuptime` की जगह अपने पुराने सर्वर का पता और फ़ोल्डर रखें:
 
 ```bash
 git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
@@ -46,7 +46,7 @@ chmod 600 oneuptime/config.env
 
 ### पुराने सर्वर को अपडेट करें
 
-पुराने सर्वर को नवीनतम रिलीज़ पर अपडेट करें, जैसा [OneUptime अपडेट करें](/docs/installation/docker-compose) बताता है, ताकि दोनों एक ही संस्करण चलाएँ:
+पुराने सर्वर को नवीनतम रिलीज़ पर अपडेट करें, जैसा [OneUptime अपडेट करें](/docs/installation/docker-compose#oneuptime-अपडेट-करें) बताता है, ताकि दोनों एक ही संस्करण चलाएँ:
 
 ```bash
 git checkout release
@@ -117,7 +117,7 @@ npm run restore -- --no-safety-backup ./db-<date>T<time>Z-v<version>.backup
 npm start
 ```
 
-`npm run restore` जाँचता है कि `ENCRYPTION_SECRET` वही कुंजी है जिससे बैकअप एन्क्रिप्ट किया गया था, और अगर नहीं है तो रुक जाता है। यह बैकअप को एक नए डेटाबेस में रीस्टोर करता है, उसे इस संस्करण तक लाता है, और उसे खाली डेटाबेस की जगह रख देता है। `--no-safety-backup` खाली डेटाबेस का बैकअप नहीं लेता। OneUptime चल नहीं रहा था, इसलिए रीस्टोर उसे शुरू करने का काम `npm start` पर छोड़ देता है, जो **OneUptime is up!** पर ख़त्म होता है। रीस्टोर हर चरण में क्या करता है, इसके लिए [बैकअप और रीस्टोर](/docs/installation/docker-compose) देखें।
+`npm run restore` जाँचता है कि `ENCRYPTION_SECRET` वही कुंजी है जिससे बैकअप एन्क्रिप्ट किया गया था, और अगर नहीं है तो रुक जाता है। यह बैकअप को एक नए डेटाबेस में रीस्टोर करता है, उसे इस संस्करण तक लाता है, और उसे खाली डेटाबेस की जगह रख देता है। `--no-safety-backup` खाली डेटाबेस का बैकअप नहीं लेता। OneUptime चल नहीं रहा था, इसलिए रीस्टोर उसे शुरू करने का काम `npm start` पर छोड़ देता है, जो **OneUptime is up!** पर ख़त्म होता है। रीस्टोर हर चरण में क्या करता है, इसके लिए [बैकअप और रीस्टोर](/docs/installation/docker-compose#बैकअप-और-रीस्टोर) देखें।
 
 ### नए सर्वर की जाँच करें
 
@@ -169,7 +169,7 @@ helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --ver
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
 ```
 
-क्लस्टर को जो चाहिए और Docker Compose को नहीं चाहिए था, जैसे उसका ingress, उसके साथ `-f values.yaml` जोड़ें: [चार्ट इंस्टॉल करें](/docs/installation/kubernetes) देखें। तब तक इंतज़ार करें जब तक `kubectl get pods -n $NAMESPACE` PostgreSQL, ClickHouse और Valkey पॉड को `Running` न दिखाए।
+क्लस्टर को जो चाहिए और Docker Compose को नहीं चाहिए था, जैसे उसका ingress, उसके साथ `-f values.yaml` जोड़ें: [चार्ट इंस्टॉल करें](/docs/installation/kubernetes#चार्ट-इंस्टॉल-करें) देखें। तब तक इंतज़ार करें जब तक `kubectl get pods -n $NAMESPACE` PostgreSQL, ClickHouse और Valkey पॉड को `Running` न दिखाए।
 
 ### Docker Compose को रोकें और उसका बैकअप लें
 
@@ -500,7 +500,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 :::
 
 :::details OneUptime शुरू नहीं होता: ENCRYPTION_SECRET सही कुंजी नहीं है
-नए इंस्टॉलेशन का `ENCRYPTION_SECRET` उस कुंजी से अलग है जिससे आपका डेटा एन्क्रिप्ट किया गया था। पुरानी कुंजी सेट करें, जैसा [जब ENCRYPTION_SECRET डेटाबेस से मेल नहीं खाता](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database) बताता है, और OneUptime फिर से शुरू करें।
+नए इंस्टॉलेशन का `ENCRYPTION_SECRET` उस कुंजी से अलग है जिससे आपका डेटा एन्क्रिप्ट किया गया था। पुरानी कुंजी सेट करें, जैसा [जब ENCRYPTION_SECRET डेटाबेस से मेल नहीं खाता](/docs/self-hosted/secrets#जब-encryption_secret-डेटाबेस-से-मेल-नहीं-खाता) बताता है, और OneUptime फिर से शुरू करें।
 :::
 
 ## अगले कदम

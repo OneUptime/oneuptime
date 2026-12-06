@@ -40,7 +40,7 @@ kubectl get pods
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-`diagnose.sh` भी यही प्रिंट करता है, और पॉड, वॉल्यूम और इनग्रेस की भी जाँच करता है: [समस्या निवारण](/docs/installation/kubernetes) देखें।
+`diagnose.sh` भी यही प्रिंट करता है, और पॉड, वॉल्यूम और इनग्रेस की भी जाँच करता है: [समस्या निवारण](/docs/installation/kubernetes#समस्या-निवारण) देखें।
 :::
 
 ## डेटास्टोर जो जवाब नहीं देते
@@ -913,7 +913,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 :::tabs
 @tab Docker Compose
-आपकी अपनी प्रॉक्सी न होने पर, यह Docker है: IPv6 से आने वाले हर व्यक्ति को वह एक ही पते से OneUptime तक पहुँचाता है। OneUptime के नेटवर्क के लिए IPv6 चालू करें, जैसा [विज़िटर के पते](/docs/installation/docker-compose) दिखाता है।
+आपकी अपनी प्रॉक्सी न होने पर, यह Docker है: IPv6 से आने वाले हर व्यक्ति को वह एक ही पते से OneUptime तक पहुँचाता है। OneUptime के नेटवर्क के लिए IPv6 चालू करें, जैसा [विज़िटर के पते](/docs/installation/docker-compose#विज़िटर-के-पते) दिखाता है।
 
 इसी सर्वर पर आपकी अपनी प्रॉक्सी के पीछे, OneUptime के पोर्ट केवल लूपबैक पते पर प्रकाशित करें, ताकि आगंतुक उस तक केवल प्रॉक्सी के ज़रिए पहुँचें। फिर प्रॉक्सी को गिनें:
 
@@ -923,7 +923,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` आपकी प्रॉक्सी और OneUptime के इनग्रेस को गिनता है: `X-Forwarded-For` में जोड़ने वाली हर अतिरिक्त प्रॉक्सी, जैसे किसी CDN, के लिए एक जोड़ें। फिर `npm start` चलाएँ। प्रॉक्सी किसी दूसरी मशीन पर हो, तो अपने फ़ायरवॉल से केवल प्रॉक्सी को पोर्ट 80 और 443 तक पहुँचने दें। [अपनी ख़ुद की रिवर्स प्रॉक्सी इस्तेमाल करें](/docs/installation/docker-compose) में हर चरण है।
+`TRUSTED_PROXY_HOPS=2` आपकी प्रॉक्सी और OneUptime के इनग्रेस को गिनता है: `X-Forwarded-For` में जोड़ने वाली हर अतिरिक्त प्रॉक्सी, जैसे किसी CDN, के लिए एक जोड़ें। फिर `npm start` चलाएँ। प्रॉक्सी किसी दूसरी मशीन पर हो, तो अपने फ़ायरवॉल से केवल प्रॉक्सी को पोर्ट 80 और 443 तक पहुँचने दें। [अपनी ख़ुद की रिवर्स प्रॉक्सी इस्तेमाल करें](/docs/installation/docker-compose#अपनी-ख़ुद-की-रिवर्स-प्रॉक्सी-इस्तेमाल-करें) में हर चरण है।
 @tab Kubernetes
 जब चार्ट की गेटवे Service `LoadBalancer` या `NodePort` हो, तो गेटवे तक के रास्ते में हर आगंतुक का पता बनाए रखें। इसे अपनी Helm values में सेट करें, फिर `helm upgrade` चलाएँ:
 
@@ -944,9 +944,9 @@ nginx:
 
 :::tabs
 @tab Docker Compose
-आपकी प्रॉक्सी को `/realtime/socket` के लिए `Upgrade` और `Connection` हेडर आगे भेजने होंगे, और कनेक्शन एक मिनट से ज़्यादा समय तक खुले रखने होंगे। [प्रॉक्सी कॉन्फ़िगर करें](/docs/installation/docker-compose) में Caddy, NGINX और Traefik की सेटिंग्स हैं।
+आपकी प्रॉक्सी को `/realtime/socket` के लिए `Upgrade` और `Connection` हेडर आगे भेजने होंगे, और कनेक्शन एक मिनट से ज़्यादा समय तक खुले रखने होंगे। [प्रॉक्सी कॉन्फ़िगर करें](/docs/installation/docker-compose#प्रॉक्सी-कॉन्फ़िगर-करें) में Caddy, NGINX और Traefik की सेटिंग्स हैं।
 @tab Kubernetes
-OneUptime का गेटवे WebSockets आगे भेजता है। अपने खुद के इनग्रेस कंट्रोलर के पीछे, उसके रीड और सेंड टाइमआउट एक मिनट से ऊपर बढ़ाएँ, और उसे WebSockets आगे भेजने दें: [लाइव अपडेट ब्राउज़र तक नहीं पहुँचते](/docs/installation/kubernetes) देखें।
+OneUptime का गेटवे WebSockets आगे भेजता है। अपने खुद के इनग्रेस कंट्रोलर के पीछे, उसके रीड और सेंड टाइमआउट एक मिनट से ऊपर बढ़ाएँ, और उसे WebSockets आगे भेजने दें: [लाइव अपडेट ब्राउज़र तक नहीं पहुँचते](/docs/installation/kubernetes#लाइव-अपडेट-ब्राउज़र-तक-नहीं-पहुँचते) देखें।
 :::
 
 ### TLS प्रमाणपत्र
@@ -1246,7 +1246,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 
 | निष्कर्ष | गाइड |
 | --- | --- |
-| डेटाबेस माइग्रेशन विफल या अब भी चल रहे, और रुका हुआ अपग्रेड | [माइग्रेशन फिर से चलाएँ](/docs/installation/upgrading#run-the-migrations-again) |
+| डेटाबेस माइग्रेशन विफल या अब भी चल रहे, और रुका हुआ अपग्रेड | [माइग्रेशन फिर से चलाएँ](/docs/installation/upgrading#माइग्रेशन-फिर-से-चलाएँ) |
 | बैकग्राउंड जॉब, क्यू वर्कर, शेड्यूल किए गए जॉब और OneUptime की अपनी जाँचें | [जब कोई सर्वर क्यू पर काम नहीं करता](/docs/self-hosted/architecture#जब-कोई-सर्वर-क्यू-पर-काम-नहीं-करता) |
 | बार-बार विफल होने वाले बैकग्राउंड जॉब | [जब बैकग्राउंड जॉब बार-बार विफल होते हैं](/docs/self-hosted/architecture#जब-बैकग्राउंड-जॉब-बार-बार-विफल-होते-हैं) |
 | शेड्यूल किए गए जॉब जो नहीं चलते, बार-बार विफल होते हैं या छोड़ दिए जाते हैं | [जब कोई शेड्यूल किया गया जॉब रुक जाता है या बार-बार विफल होता है](/docs/self-hosted/architecture#जब-कोई-शेड्यूल-किया-गया-जॉब-रुक-जाता-है-या-बार-बार-विफल-होता-है) |
@@ -1256,7 +1256,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | ClickHouse के अस्वीकार किए गए इंसर्ट, केवल-पढ़ने वाली टेबल, Keeper और डिस्ट्रीब्यूटेड इंसर्ट | [जब ClickHouse टेलीमेट्री अस्वीकार करता है](/docs/self-hosted/clickhouse-disk#जब-clickhouse-टेलीमेट्री-अस्वीकार-करता-है) |
 | प्रतिधारण अवधि पार कर चुकी टेलीमेट्री | [प्रतिधारण अवधि पार कर चुकी टेलीमेट्री](/docs/self-hosted/clickhouse-disk#प्रतिधारण-अवधि-पार-कर-चुकी-टेलीमेट्री) |
 | ClickHouse डिस्क के भरने का अनुमान | [जब यह भर जाए](/docs/self-hosted/clickhouse-disk#जब-यह-भर-जाए) |
-| हार्टबीट | [OneUptime पर बाहर से नज़र रखें](/docs/installation/docker-compose), [Kubernetes](/docs/installation/kubernetes) पर |
+| हार्टबीट | [OneUptime पर बाहर से नज़र रखें](/docs/installation/docker-compose#oneuptime-पर-बाहर-से-नज़र-रखें), [Kubernetes](/docs/installation/kubernetes#oneuptime-पर-बाहर-से-नज़र-रखें) पर |
 | डेटा नहीं मिल रहा, और खोई हुई टेलीमेट्री | [जब OneUptime डेटा प्राप्त नहीं कर रहा हो](/docs/monitor/when-oneuptime-is-not-receiving) |
 | पीछे चल रहे ग्लोबल प्रोब, और प्रोब को काम बाँटना | [कोई प्रोब पीछे चल रहा है](/docs/probe/custom-probe#कोई-प्रोब-पीछे-चल-रहा-है) |
 | पता, और उस पर लोगों को मिलने वाला प्रमाणपत्र | [HTTPS चालू करें](/docs/installation/self-hosting-guide#https-चालू-करें) |
@@ -1268,7 +1268,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | इनकमिंग ईमेल | [OneUptime कॉन्फ़िगर करें](/docs/self-hosted/sendgrid-inbound-email#oneuptime-कॉन्फ़िगर-करें) |
 | Twilio कॉलबैक अस्वीकार | [नेटवर्क एक्सेस कॉन्फ़िगर करें](/docs/self-hosted/twilio-integration#3-नेटवर्क-एक्सेस-कॉन्फ़िगर-करें) |
 | Twilio कॉलबैक जो इस सर्वर तक नहीं पहुँचते | [निजी डिप्लॉयमेंट से कॉलबैक प्रकाशित करें](/docs/self-hosted/twilio-integration#निजी-डिप्लॉयमेंट-से-कॉलबैक-प्रकाशित-करें) |
-| Helm चार्ट, Kubernetes पर | [चार्ट किस बारे में चेतावनी देता है](/docs/installation/kubernetes) |
-| टेलीमेट्री लेखन | [वे सेटिंग्स जिनका डिफ़ॉल्ट बदल गया](/docs/installation/upgrading#settings-whose-default-changed) |
+| Helm चार्ट, Kubernetes पर | [चार्ट किस बारे में चेतावनी देता है](/docs/installation/kubernetes#चार्ट-किन-बातों-की-चेतावनी-देता-है) |
+| टेलीमेट्री लेखन | [वे सेटिंग्स जिनका डिफ़ॉल्ट बदल गया](/docs/installation/upgrading#सेटिंग्स-जिनका-डिफ़ॉल्ट-बदला) |
 | संस्करण, चल रहा अपग्रेड, और ऐसा डेटाबेस जिसे किसी नए संस्करण ने माइग्रेट किया | [अपग्रेड करना](/docs/installation/upgrading) |
-| डेटास्टोर संस्करण: OneUptime जिन संस्करणों पर चलता है उनसे पुराने, जिनका जीवनकाल समाप्त हो चुका है, या OneUptime जिन पर परखा गया है उनसे नए | [डेटास्टोर संस्करण](/docs/installation/upgrading#datastore-versions) |
+| डेटास्टोर संस्करण: OneUptime जिन संस्करणों पर चलता है उनसे पुराने, जिनका जीवनकाल समाप्त हो चुका है, या OneUptime जिन पर परखा गया है उनसे नए | [डेटास्टोर संस्करण](/docs/installation/upgrading#डेटास्टोर-संस्करण) |

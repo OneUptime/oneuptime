@@ -219,7 +219,7 @@ Valkey की जगह चल रहा Redis या मैनेज्ड क�
 
 PostgreSQL को किसी नए मेजर संस्करण पर ले जाने के लिए, जिसके लिए एक डंप और एक रीस्टोर चाहिए:
 
-- Docker Compose पर, `npm run upgrade-postgres` OneUptime के अपने PostgreSQL को 15 से 17 पर ले जाता है और पुराना डेटा रखता है, जैसा [PostgreSQL को नए मेजर संस्करण पर ले जाएँ](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) बताता है। नया इंस्टॉलेशन शुरू से 17 चलाता है: PostgreSQL के पहली बार शुरू होने से पहले `npm start` `config.env` में `POSTGRES_VERSION=17` सेट करता है।
+- Docker Compose पर, `npm run upgrade-postgres` OneUptime के अपने PostgreSQL को 15 से 17 पर ले जाता है और पुराना डेटा रखता है, जैसा [PostgreSQL को नए मेजर संस्करण पर ले जाएँ](/docs/installation/docker-compose#postgresql-को-नए-मेजर-संस्करण-पर-ले-जाएँ) बताता है। नया इंस्टॉलेशन शुरू से 17 चलाता है: PostgreSQL के पहली बार शुरू होने से पहले `npm start` `config.env` में `POSTGRES_VERSION=17` सेट करता है।
 - Kubernetes पर, जिस इंस्टॉलेशन में डेटा है, उसके लिए चार्ट का अपना PostgreSQL 15 पर रहता है, क्योंकि PostgreSQL 17 उस पर शुरू नहीं होता। `postgresOperator.cnpg.migrateFrom: standalone` के साथ उसे CloudNativePG पर ले जाना, जो 17 चलाता है, उसे एक डंप और एक रीस्टोर से कॉपी करता है, इसलिए मेजर संस्करणों के पार भी, जैसा [चार्ट की गाइड](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) बताती है। नया इंस्टॉलेशन अपनी पहली शुरुआत से पहले `postgresql.image.tag: "17"` सेट कर सकता है।
 - आपका अपना PostgreSQL वैसे ही आगे बढ़ता है जैसा उसका प्रदाता बताता है। पहले बैकअप लें।
 

@@ -190,7 +190,7 @@ Valkey बंद होने पर, पेज प्रक्रियाओ�
 | `oneuptime.com` | Enterprise लाइसेंस को ऑनलाइन सक्रिय करना | [एंटरप्राइज़ संस्करण](/docs/self-hosted/enterprise) |
 | Let's Encrypt | वे प्रमाणपत्र जो OneUptime खुद मँगाता है: आपके इंस्टॉलेशन के पते के लिए `PROVISION_SSL=true` के साथ (Helm चार्ट में `ssl.provision`), और स्थिति पृष्ठों के अपने डोमेन के लिए | [स्थिति पृष्ठ प्रमाणपत्र](/docs/status-pages/branding-and-domains#ssl-प्रमाणपत्र) |
 | ClamAV के सिग्नेचर अपडेट, `database.clamav.net` से | लोगों की भेजी फ़ाइलों का मैलवेयर स्कैन, जब आप OneUptime के साथ आने वाला ClamAV चालू करते हैं | [मैलवेयर स्कैन](/docs/forms/sharing-and-security#मैलवेयर-स्कैन) |
-| आपका सेट किया हार्टबीट URL, जैसे OneUptime Cloud पर किसी आने वाले अनुरोध मॉनिटर का | OneUptime के बाहर किसी को बताना कि कब वह, उसके डेटाबेस या उसके वर्कर रुक जाते हैं | [OneUptime पर बाहर से नज़र रखें](/docs/installation/docker-compose#watch-oneuptime-from-outside) |
+| आपका सेट किया हार्टबीट URL, जैसे OneUptime Cloud पर किसी आने वाले अनुरोध मॉनिटर का | OneUptime के बाहर किसी को बताना कि कब वह, उसके डेटाबेस या उसके वर्कर रुक जाते हैं | [OneUptime पर बाहर से नज़र रखें](/docs/installation/docker-compose#oneuptime-पर-बाहर-से-नज़र-रखें) |
 
 दूसरी दिशा के कनेक्शन - SendGrid का आने वाला ईमेल पहुँचाना, Slack और Microsoft Teams का वापस कॉल करना - के लिए ingress का इंटरनेट से पहुँच योग्य होना ज़रूरी है। ऐप और प्रोब किन निजी पतों तक पहुँच सकते हैं, यह आप तय करते हैं: देखें [निजी नेटवर्क पहुँच](/docs/self-hosted/private-network-access)।
 

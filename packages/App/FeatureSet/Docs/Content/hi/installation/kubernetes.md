@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-लॉग जो बताता है उसे ठीक करें, फिर माइग्रेशन फिर से चलाएँ, जैसा [माइग्रेशन फिर से चलाएँ](/docs/installation/upgrading#run-the-migrations-again) दिखाता है।
+लॉग जो बताता है उसे ठीक करें, फिर माइग्रेशन फिर से चलाएँ, जैसा [माइग्रेशन फिर से चलाएँ](/docs/installation/upgrading#माइग्रेशन-फिर-से-चलाएँ) दिखाता है।
 
 ### पता नहीं खुलता, या उसके प्रमाणपत्र पर भरोसा नहीं होता
 

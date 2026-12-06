@@ -180,7 +180,7 @@ Kubernetes Deployment `enableServiceLinks: false` भी सेट करता 
 
 प्रोब उस इमेज की रिलीज़ चलाता है जिससे उसे शुरू किया गया था। उसे अपडेट करने के लिए, उसे उसी प्रोब ID और कुंजी के साथ, OneUptime जो रिलीज़ चलाता है उसकी इमेज, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, से फिर से शुरू करें। `oneuptime/probe:release` इमेज हमेशा नवीनतम रिलीज़ होती है, जो किसी सेल्फ़-होस्टेड OneUptime से नई हो सकती है।
 
-जो सर्वर स्टेबल चैनल का पालन करता है, उसका प्रोब इसके बजाय नवीनतम स्टेबल रिलीज़, `oneuptime/probe:stable`, चला सकता है: [रिलीज़ चैनल](/docs/installation/upgrading#release-channels) देखें।
+जो सर्वर स्टेबल चैनल का पालन करता है, उसका प्रोब इसके बजाय नवीनतम स्टेबल रिलीज़, `oneuptime/probe:stable`, चला सकता है: [रिलीज़ चैनल](/docs/installation/upgrading#रिलीज़-चैनल) देखें।
 
 :::tabs
 @tab Docker
