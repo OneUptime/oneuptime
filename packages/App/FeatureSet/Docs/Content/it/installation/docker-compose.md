@@ -932,6 +932,87 @@ Correggi ciò che la riga indica, poi esegui `npm start`. Per far fermare l'app 
 
 Un errore che il codice dell'app non intercetta ferma l'app, e Docker la riavvia: l'app non può sapere che cosa l'errore ha lasciato a metà. Prima di fermarsi, si prende fino a 10 secondi per completare ciò che può. Il suo log contiene allora una riga che inizia con `Uncaught exception` e dice in quale punto del codice è avvenuto l'errore. `npm run doctor -- --logs` la mostra. Per far restare invece l'app in esecuzione dopo un errore del genere, imposta `EXIT_ON_UNCAUGHT_EXCEPTION=false` in `config.env`.
 
+### Read it from a script
+
+For a script, a scheduled check or a support ticket, the doctor prints its run as one JSON document, and exits with the code it exits with without it:
+
+```bash
+npm run --silent doctor -- --json
+```
+
+`--silent` keeps npm's own first lines out of the output. The document follows `Scripts/Install/DoctorReport.schema.json` in the `oneuptime` folder:
+
+| Field | What it holds |
+| --- | --- |
+| `schemaVersion` | `1`. |
+| `tool` | `npm-run-doctor`, `diagnose-sh` for `diagnose.sh` on Kubernetes, or `quickstart-doctor` for the standalone quickstart's doctor. |
+| `version` | The version OneUptime said it runs, or `null` when it did not answer. |
+| `checkedAt` | When the doctor ran, in UTC. |
+| `target` | What it checked: `kind` (`docker-compose`, `docker-compose-quickstart` or `kubernetes`), with the folder and `HOST`, or the context, namespace, release and host. |
+| `findings` | Each finding: its `id`, its `level` (`fix`, `warn`, `note` or `ok`), its `source` (`server` for what OneUptime found of itself, `host` for the doctor's own checks), its `component`, its `title`, its `fix` (or `null`) and its `details`. |
+| `skipped` | Each check that could not run, with why: its `id`, `source`, `component`, `title` and `fix`. |
+| `summary` | The line the doctor ends with. |
+| `exitCode` | `0`, `1` or `2`: the code it exits with. |
+
+Each finding's `id`, such as `disk-low` or `setup-email`, stays the same from version to version, whatever its words say, so match on it, never on `title`. OneUptime's own findings keep the id OneUptime gives them. While `schemaVersion` is `1`, fields and ids may be added, and none is renamed or removed.
+
+For a cron job that should mail only when something is wrong:
+
+```bash
+npm run --silent doctor -- --quiet
+```
+
+It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+
+## Watch OneUptime from outside
+
+OneUptime tells its master admins when its email, its probes or its databases fail, but it tells them from inside. When the server stops, or PostgreSQL, Valkey or the background workers do, nothing inside it can tell anyone. So watch it from somewhere else too: from OneUptime Cloud, from a second OneUptime, or from any uptime service.
+
+### Send a heartbeat
+
+A heartbeat is a request OneUptime sends every minute while it is well: PostgreSQL, ClickHouse and Valkey answer, and a server takes its background jobs. When any of them stops, so do the requests, and whoever watches them is told.
+
+1. On OneUptime Cloud or another OneUptime, [create an Incoming Request monitor](/docs/monitor/incoming-request-monitor#creating-an-incoming-request-monitor) that goes offline when no request comes in, as in [Alert when pings stop](/docs/monitor/incoming-request-monitor#mark-as-offline-if-no-heartbeat-in-10-minutes-a-dead-mans-switch). Copy its heartbeat URL.
+2. Put the URL in `config.env`:
+
+   ```bash title="config.env"
+   SELF_HEARTBEAT_URL=https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+   ```
+
+3. Run `npm start`.
+
+On the standalone quickstart, put the same line in the `.env` file beside `compose.quickstart.yml`, and run `docker compose -f compose.quickstart.yml up -d` again.
+
+Each request is a POST of the OneUptime version the server runs, and nothing else. The top of **OneUptime Health** in the Admin Dashboard shows when the last one was sent and what the URL answered. With `SELF_HEARTBEAT_URL` empty, OneUptime sends none.
+
+The requests carry no secret header, so create the monitor in a project that does not [require a secret on every request](/docs/monitor/incoming-request-monitor#require-a-secret-on-every-request): one that does answers them `401`.
+
+### Check its address
+
+`https://<HOST>/status/health` answers `200` while nothing on **OneUptime Health** needs fixing, and `503` while something does, or while OneUptime cannot tell. It needs no sign-in, so it says no more than `ok`, `degraded` or `unknown`. Point an HTTP monitor at it. To watch one part at a time:
+
+| Address | Answers `200` while |
+| --- | --- |
+| `/status/health` | Nothing on **OneUptime Health** needs fixing. |
+| `/status/ready` | The app is ready, and reaches PostgreSQL and Valkey. |
+| `/status/database` | PostgreSQL answers. |
+| `/status/global-cache` | Valkey answers. |
+| `/status/analytics-database` | ClickHouse answers. |
+
+An address answers only while the server does: when the whole server is down, only the heartbeat's silence says so. Use both.
+
+OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **OneUptime Health** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. The History also shows what changed on the server: each `app` or `worker` process that started, with the version it runs, each version change, each migration run, and each save of the server settings, with the names of the settings and who saved them, never their values. A problem that began within 2 hours after a version change, a settings change or a migration run is shown with it. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
+
+As it starts, the app waits for PostgreSQL, Valkey and ClickHouse until each one answers, instead of restarting. Each time it tries again, its log says which one it waits for, why, and what to check. The doctor shows the same cause:
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+Fix what the line names, then run `npm start`. To have the app stop after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` in `config.env` to that time in milliseconds.
+
+An error that the app's code does not catch stops the app, and Docker starts it again: the app cannot know what the error left half done. Before it stops, it takes up to 10 seconds to finish what it can. Its log then has a line that starts with `Uncaught exception` and says where in the code the error happened. `npm run doctor -- --logs` shows it. To keep the app running after such an error instead, set `EXIT_ON_UNCAUGHT_EXCEPTION=false` in `config.env`.
+
 ## Risoluzione dei problemi
 
 Inizia da `npm run doctor`: indica la maggior parte dei problemi qui sotto, con la loro correzione.
