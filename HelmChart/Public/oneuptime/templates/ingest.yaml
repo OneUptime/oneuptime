@@ -1,11 +1,11 @@
 {{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $ingestEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $ingestEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "ingest" "Configured" $.Values.ingest.resources) | fromYaml }}
-{{- $ingestExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.ingest.extraVolumes) }}
-{{- $ingestExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.ingest.extraVolumeMounts) }}
+{{- $ingestExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.ingest.extraVolumes "Root" $) }}
+{{- $ingestExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.ingest.extraVolumeMounts "Root" $) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
-{{- $ingestExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.ingest.extraEnv) }}
+{{- $ingestExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.ingest.extraEnv "Root" $) }}
 {{- $ingestHpaActive := and (not $.Values.ingest.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.ingest.autoscaling)) "true") }}
 {{- $ingestKedaActive := and (not $.Values.ingest.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "ingest")) }}
 # OneUptime dedicated stateless ingest Deployment
@@ -155,6 +155,7 @@ spec:
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.ingest.nodeMaxHeapMb "Resources" $ingestEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.ingest.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.ingest.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $ingestExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $ingestExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $ingestExtraEnv }}
             {{- $ingestExtraEnv | nindent 12 }}
             {{- end }}

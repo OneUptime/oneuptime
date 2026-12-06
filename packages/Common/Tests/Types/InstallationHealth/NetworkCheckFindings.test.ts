@@ -18,6 +18,7 @@ import {
   NetworkCheckResult,
   NetworkCheckService,
 } from "../../../Types/InstallationHealth/NetworkCheck";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 
 /*
@@ -305,17 +306,16 @@ describe("what the Network check found, on What needs attention", () => {
     );
   });
 
-  test("a certificate not trusted: names who issued it, and NODE_EXTRA_CA_CERTS", () => {
-    const finding: InstallationHealthFinding = onlyFinding(
-      hostOf({
-        service: NetworkCheckService.Slack,
-        host: "slack.com",
-        outcome: NetworkCheckOutcome.TlsFailed,
-        via: "proxy.corp.example:3128",
-        issuer: "Corp Inspection CA (Example Corp)",
-        error: "SELF_SIGNED_CERT_IN_CHAIN",
-      }),
-    );
+  test("a certificate not trusted: names who issued it, and the setting that trusts a certificate authority", () => {
+    const host: NetworkCheckHostResult = hostOf({
+      service: NetworkCheckService.Slack,
+      host: "slack.com",
+      outcome: NetworkCheckOutcome.TlsFailed,
+      via: "proxy.corp.example:3128",
+      issuer: "Corp Inspection CA (Example Corp)",
+      error: "SELF_SIGNED_CERT_IN_CHAIN",
+    });
+    const finding: InstallationHealthFinding = onlyFinding(host);
 
     expect(finding.id).toBe("network-tls-failed-slack-slack.com-443");
     expect(finding.title).toBe("Slack");
@@ -323,9 +323,20 @@ describe("what the Network check found, on What needs attention", () => {
       "OneUptime reached slack.com, but does not trust the certificate it was shown, issued by Corp Inspection CA (Example Corp): something on this network, such as a proxy, may be intercepting TLS.",
     );
     expect(finding.fixSentence).toBe(
-      "If this network inspects TLS, have OneUptime trust its certificate authority with NODE_EXTRA_CA_CERTS; otherwise check that slack.com is the right address.",
+      "If this network inspects TLS, have OneUptime trust its certificate authority: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes. Otherwise check that slack.com is the right address.",
     );
     expect(finding.values["issuer"]).toBe("Corp Inspection CA (Example Corp)");
+
+    // On an install that says which it is, only its own setting (#12974).
+    const onCompose: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate({
+        ...factsWith(resultOf([host])),
+        installKind: ServerInstallKind.DockerCompose,
+      });
+
+    expect(onCompose[0]!.fixSentence).toBe(
+      "If this network inspects TLS, name its certificate authority's PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env and run npm start. Otherwise check that slack.com is the right address.",
+    );
   });
 
   test("a TLS handshake that failed before any certificate was shown: the handshake's words", () => {

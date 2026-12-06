@@ -259,10 +259,21 @@ export enum PushFailureOwner {
 // A device's push that failed, and whose failure it is: thrown with the words it always had.
 export class PushSendFailure extends Error {
   public readonly owner: PushFailureOwner;
+  /*
+   * Expo's code for a ticket it refused ("DeviceNotRegistered"), when it
+   * gave one: what OneUptime Health > Delivery counts the failure by
+   * (NotificationDeliveryReason, #12948).
+   */
+  public readonly expoCode: string | undefined;
 
-  public constructor(message: string, owner: PushFailureOwner) {
+  public constructor(
+    message: string,
+    owner: PushFailureOwner,
+    expoCode?: string | undefined,
+  ) {
     super(message);
     this.owner = owner;
+    this.expoCode = expoCode;
   }
 }
 
@@ -1099,6 +1110,8 @@ export default class PushNotificationService {
         channel: NotificationDeliveryChannel.Push,
         provider: data.provider,
         isOnCallPage: Boolean(data.options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: data.options.projectId,
       },
       (): Promise<T> => {
         return send();
@@ -1717,6 +1730,7 @@ export default class PushNotificationService {
         throw new PushSendFailure(
           PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE,
           PushFailureOwner.Device,
+          EXPO_DEVICE_NOT_REGISTERED,
         );
       }
 
@@ -1727,6 +1741,7 @@ export default class PushNotificationService {
         PushNotificationService.getExpoRefusalOwner(
           typeof code === "string" ? code : undefined,
         ),
+        typeof code === "string" && code ? code : undefined,
       );
     }
 

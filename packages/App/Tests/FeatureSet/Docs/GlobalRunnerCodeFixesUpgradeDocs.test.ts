@@ -581,7 +581,10 @@ describe("the shared Runner is gone from Docker Compose", () => {
 
     expect(composeServices("docker-compose.yml")).toContain("global-runner");
     expect(
-      countOf(source("docker-compose.yml"), "image: oneuptime/runner:"),
+      countOf(
+        source("docker-compose.yml"),
+        "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:",
+      ),
     ).toBe(1);
     expect(
       countOf(

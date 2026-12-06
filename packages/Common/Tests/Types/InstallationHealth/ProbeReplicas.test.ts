@@ -11,11 +11,12 @@ import {
   ProbeReplicaDiagnostics,
   ProbeReplicaIssueKind,
 } from "../../../Types/Probe/ProbeReplicaDiagnostics";
+import { ProbeReplicaPing } from "../../../Types/Probe/ProbeReplicaFacts";
 
 /*
  * The Global Probes page's "Probe replicas" card (#12791): each copy of
  * each connected probe, with its hostname, version, last report and what
- * is wrong with it.
+ * is wrong with it - and what it reported (#12956).
  */
 
 function replica(
@@ -100,6 +101,15 @@ describe("each copy of each probe", () => {
               version: "18.4.0",
               reportedAt: "2026-12-04T10:00:00.000Z",
               issues: [],
+              // And what it reported, drawn under its row (#12956).
+              facts: expect.objectContaining({
+                instanceId: "a",
+                monitorSlotsUsed: 1,
+                monitorSlotsTotal: 50,
+                resultsDropped: 0,
+                longestStallMs: 20,
+                issues: [],
+              }),
             },
             {
               instanceId: "b",
@@ -110,12 +120,61 @@ describe("each copy of each probe", () => {
                 ProbeReplicaIssueKind.BatcherDrops,
                 ProbeReplicaIssueKind.HighEventLoopDrift,
               ],
+              facts: expect.objectContaining({
+                instanceId: "b",
+                resultsDropped: 4,
+                longestStallMs: 3000,
+                issues: [
+                  ProbeReplicaIssueKind.BatcherDrops,
+                  ProbeReplicaIssueKind.HighEventLoopDrift,
+                ],
+              }),
             },
           ],
         },
         { probeId: "p-2", probeName: "US-West", replicas: [] },
       ],
     });
+  });
+
+  test("each copy carries what it reported, which the browser reads back as it was (#12956)", () => {
+    const copies: Array<ProbeReplicaDiagnostics> = [
+      replica({
+        instanceId: "c",
+        hostname: "probe-one-cccc",
+        syntheticSlotsUsed: 4,
+        syntheticWaiterCount: 12,
+        icmpFallbackActive: true,
+        icmpError: "socket: Operation not permitted",
+      }),
+    ];
+    const answer: ProbeReplicasAnswer = getProbeReplicasAnswer({
+      probes: [
+        {
+          probeId: "p-1",
+          probeName: "US-East",
+          replicas: copies,
+          evaluation: evaluateProbeReplicaDiagnostics(copies),
+        },
+      ],
+      totalReplicaCount: 1,
+      unhealthyReplicaCount: 1,
+      issueCountsByKind: {},
+    });
+
+    expect(answer.probes[0]!.replicas[0]!.facts).toMatchObject({
+      hostname: "probe-one-cccc",
+      // Started an hour before its report.
+      startedAt: "2026-12-04T09:00:00.000Z",
+      syntheticSlotsUsed: 4,
+      syntheticSlotsTotal: 4,
+      syntheticWaiting: 12,
+      ping: ProbeReplicaPing.Fallback,
+      pingError: "socket: Operation not permitted",
+    });
+    expect(
+      parseProbeReplicasAnswer(JSON.parse(JSON.stringify(answer)) as unknown),
+    ).toEqual(answer);
   });
 
   test("says when PostgreSQL or Valkey did not answer", () => {

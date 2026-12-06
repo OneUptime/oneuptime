@@ -1,8 +1,14 @@
 import { formatHistoryDuration } from "./FindingsHistoryData";
+import InstallationHealthActionButton from "../../Components/HealthActions/InstallationHealthActionButton";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import {
+  getInstallationHealthAction,
+  INSTALLATION_HEALTH_ACTION_FIELDS,
+  InstallationHealthActionKind,
+} from "Common/Types/InstallationHealth/InstallationHealthActions";
 import { ONEUPTIME_HEALTH_GUIDES } from "Common/Types/InstallationHealth/InstallationHealthGuides";
 import {
   getCancelBackendStatement,
@@ -19,7 +25,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import API from "Common/UI/Utils/API/API";
-import { APP_API_URL } from "Common/UI/Config";
+import { APP_API_URL, IS_ENTERPRISE_EDITION } from "Common/UI/Config";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -36,7 +42,9 @@ import React, {
  * admin here: on the Community Edition this page was only an upsell. This
  * card lists each query that waits, with the query that holds its lock,
  * and the statements that end that one, to run with psql as the guide
- * shows. Only a master admin signed in reads the statements' text
+ * shows - or, on the Enterprise Edition, End Blocking Query, which asks for
+ * the process's ID to be typed first (#12802, HealthActions). Only a
+ * master admin signed in reads the statements' text
  * (Common/Types/InstallationHealth/PostgresLockWaits).
  */
 
@@ -136,7 +144,14 @@ const Statement: FunctionComponent<{
 
 const LockWaitRow: FunctionComponent<{
   wait: PostgresLockWait;
-}> = (props: { wait: PostgresLockWait }): ReactElement => {
+  // Whether it offers End Blocking Query: the Enterprise Edition's.
+  canEnd: boolean;
+  onActed?: (() => void) | undefined;
+}> = (props: {
+  wait: PostgresLockWait;
+  canEnd: boolean;
+  onActed?: (() => void) | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const wait: PostgresLockWait = props.wait;
 
@@ -222,6 +237,22 @@ const LockWaitRow: FunctionComponent<{
             wrapLongLines={true}
           />
         </div>
+        {props.canEnd ? (
+          <InstallationHealthActionButton
+            action={getInstallationHealthAction(
+              InstallationHealthActionKind.TerminatePostgresBackend,
+              {
+                [INSTALLATION_HEALTH_ACTION_FIELDS.pid]: String(
+                  wait.blockingPid,
+                ),
+              },
+            )}
+            onActed={props.onActed}
+            dataTestId="postgres-lock-wait-end-button"
+          />
+        ) : (
+          <></>
+        )}
       </div>
     </li>
   );
@@ -229,7 +260,15 @@ const LockWaitRow: FunctionComponent<{
 
 export const PostgresLockWaitsBody: FunctionComponent<{
   answer: PostgresLockWaitsAnswer;
-}> = (props: { answer: PostgresLockWaitsAnswer }): ReactElement => {
+  // Whether each offers End Blocking Query: on the Enterprise Edition.
+  canEnd?: boolean | undefined;
+  // Once a process was ended: the card reads the lock waits again.
+  onActed?: (() => void) | undefined;
+}> = (props: {
+  answer: PostgresLockWaitsAnswer;
+  canEnd?: boolean | undefined;
+  onActed?: (() => void) | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const answer: PostgresLockWaitsAnswer = props.answer;
 
@@ -265,6 +304,8 @@ export const PostgresLockWaitsBody: FunctionComponent<{
           <LockWaitRow
             key={`${wait.waitingPid}-${wait.blockingPid}`}
             wait={wait}
+            canEnd={props.canEnd ?? IS_ENTERPRISE_EDITION}
+            onActed={props.onActed}
           />
         );
       })}
@@ -326,7 +367,16 @@ const PostgresLockWaits: FunctionComponent = (): ReactElement => {
       );
     }
 
-    return <PostgresLockWaitsBody answer={state.answer} />;
+    return (
+      <PostgresLockWaitsBody
+        answer={state.answer}
+        onActed={() => {
+          setAttempt((count: number): number => {
+            return count + 1;
+          });
+        }}
+      />
+    );
   };
 
   return (

@@ -149,6 +149,10 @@ import AdminHealthRouter, {
 } from "../../API/AdminHealth";
 import { SUPPORT_QUEUE_NAMES } from "../../API/AdminHealthProbes";
 import { MasterAdminApis } from "../../FeatureSet/APIReference/Service/MasterAdminApis";
+import {
+  SUPPORT_BUNDLE_CONTENTS,
+  SupportBundleContent,
+} from "../../FeatureSet/AdminDashboard/src/Pages/Health/SupportBundleContents";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import { EnterpriseServerModuleShape } from "Common/Server/Enterprise/EnterpriseServerModule";
@@ -218,21 +222,31 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * receiving, and the telemetry it lost, #12761) takes a master admin's
  * session only, as /capacity does. /network (what the last Network check
  * found, #12778) takes a master admin's session only too, and answers a
- * POST that runs one (AdminHealthNetwork.test.ts). /clickhouse-mutations
+ * POST that runs one (AdminHealthNetwork.test.ts). /fleet (every global
+ * probe and global Runner, #12966) takes a master admin's session only,
+ * as /versions does (FleetHealthRoute.test.ts). /clickhouse-mutations
  * (ClickHouse's unfinished and failed mutations and its merges) and
  * /probe-replicas (each copy of each probe), where the mutation, insert
  * and probe findings send the admin (#12791), take a master admin's
  * session only too. So do /postgres-lock-waits (each query waiting on a
  * lock, with the statements' text, as /postgres-activity) and
  * /queue-failures (why each queue's jobs failed), where the lock-wait and
- * backlog findings send the admin on every edition (#12785).
+ * backlog findings send the admin on every edition (#12785). So do
+ * /processes (the server's processes and their boots, #12763) and
+ * /running-processes (every running OneUptime process, #12796:
+ * AdminHealthProcesses.test.ts). /capacity/plan (the scale profile that
+ * fits, and the change to it, #12915) takes a master admin's session
+ * only, as /capacity does.
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
+  "/capacity/plan",
   "/clickhouse-capacity",
   "/clickhouse-mutations",
+  "/delivery",
   "/doctor",
   "/findings-history",
+  "/fleet",
   "/instance-health-logs",
   "/job-failures",
   "/logs",
@@ -243,6 +257,7 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/processes",
   "/queue-failures",
   "/receiving",
+  "/running-processes",
   "/scheduled-jobs",
   "/support-bundle",
   "/versions",
@@ -901,10 +916,39 @@ describe("the Community routes answer on every edition", () => {
       ["valkey-memory", "unknown"],
       ["queue-backlog", "unknown"],
       ["postgres-connections", "unknown"],
+      /*
+       * PostgreSQL's disk is a capacity check too (#12766): this server
+       * does not tell its volume's size, so there is nothing to measure.
+       */
+      ["postgres-disk", "unknown"],
       // ClickHouse's disk is a capacity check on every server (#12783).
       ["clickhouse-disk", "unknown"],
       ["probe-backlog", "unknown"],
     ]);
+    expect(typeof result.body["checkedAt"]).toBe("string");
+  });
+
+  test("the capacity plan answers on the Community Edition, and names no profile - each part Unknown, never OK - while its datastores are away", async () => {
+    const result: HttpResult = await get("/capacity/plan");
+
+    expect(result.status).toBe(200);
+    expect(result.body["recommended"]).toBeNull();
+    expect(result.body["reason"]).toBe("unknown");
+    expect(
+      (result.body["fits"] as Array<JSONObject>).map(
+        (row: JSONObject): [unknown, unknown] => {
+          return [row["resource"], row["fit"]];
+        },
+      ),
+    ).toEqual([
+      ["telemetry", "unknown"],
+      ["clickhouse-disk", "unknown"],
+      ["valkey-memory", "unknown"],
+      ["queue-backlog", "unknown"],
+      ["postgres-connections", "unknown"],
+      ["probe-backlog", "unknown"],
+    ]);
+    expect(result.body["changes"]).toEqual([]);
     expect(typeof result.body["checkedAt"]).toBe("string");
   });
 
@@ -1059,6 +1103,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
       expect(result.status).toBe(200);
       expect(Object.keys(result.body).sort()).toEqual(
         [
+          // The Admin Dashboard's settings, as switches, kinds and numbers (#12796).
+          "adminDashboardSettings",
           // Each limit, its last 30 days and when it runs out (#12799).
           "capacity",
           "clickhouse",
@@ -1072,10 +1118,15 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "doctorHistory",
           "generatedAt",
           "globalProbesBehind",
+          "history",
           "instance",
           "logs",
           "migrations",
           "network",
+          // How every project's notifications went, by the hour (#12948).
+          "notificationDelivery",
+          // The outbound proxy, without its password (#12973).
+          "outboundProxy",
           "postgres",
           "postgresClusterHealth",
           "postgresDiagnostics",
@@ -1087,10 +1138,14 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "processes",
           "queueDiagnostics",
           "receivingHistory",
+          // Every running OneUptime process, and Valkey's release (#12796).
+          "runningProcesses",
           "runtime",
           // Every setting, its value and where it comes from (#12879).
           "settings",
           "tlsCertificates",
+          // Your own certificate authorities, never their contents (#12974).
+          "trustedCaCertificates",
           // Twilio's callbacks refused, and those never arriving (#12940).
           "twilioCallbacks",
           // Every part of OneUptime and the release it runs (#12772).
@@ -1141,6 +1196,25 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
         found: false,
       });
     }
+  });
+
+  /*
+   * OneUptime Health > Support Bundle lists what the bundle holds before
+   * it is downloaded (SupportBundleContents, #12796): each of its sections
+   * is on that list, once, so nothing leaves the install unnamed - and the
+   * list names nothing the bundle does not hold.
+   */
+  test("every section of the bundle is on the page's list of what it holds, once", async () => {
+    const result: HttpResult = await get("/support-bundle");
+    const listed: Array<string> = SUPPORT_BUNDLE_CONTENTS.flatMap(
+      (content: SupportBundleContent): Array<string> => {
+        return [...content.keys];
+      },
+    );
+
+    expect(result.status).toBe(200);
+    expect(new Set(listed).size).toBe(listed.length);
+    expect([...listed].sort()).toEqual(Object.keys(result.body).sort());
   });
 });
 

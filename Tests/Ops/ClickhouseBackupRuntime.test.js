@@ -47,6 +47,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RUN = process.env.RUN_COMPOSE_DATABASE_RUNTIME_TESTS === "1";
@@ -177,7 +180,8 @@ function composeClickhouse(settings) {
   }
 
   return {
-    image: /^ {4}image: (\S+)$/m.exec(service)[1],
+    // As Docker Hub names it: IMAGE_REGISTRY is empty here (#12978).
+    image: withoutRegistryPrefix(/^ {4}image: (\S+)$/m.exec(service)[1]),
     environment,
     dropIns: [
       ...service.matchAll(

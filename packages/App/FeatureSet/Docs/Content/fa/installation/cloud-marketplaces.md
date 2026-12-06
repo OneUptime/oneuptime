@@ -102,13 +102,13 @@ serviceAccount:
 kubectl get service --namespace <namespace>
 ```
 
-سرویسی که نامش به `-nginx` ختم می‌شود یک `EXTERNAL-IP` دارد: برای نام دامنهٔ خود یک رکورد DNS بسازید که به آن اشاره کند. نخستین حساب یک نصب تازه، مدیر اصلی آن می‌شود و می‌تواند داشبورد مدیریت را در `/admin` باز کند. Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+سرویسی که نامش به `-nginx` ختم می‌شود یک `EXTERNAL-IP` دارد: برای نام دامنهٔ خود یک رکورد DNS بسازید که به آن اشاره کند. نخستین حساب یک نصب تازه، مدیر اصلی آن می‌شود و می‌تواند داشبورد مدیریت را در `/admin` باز کند. فقط پیوند ثبت‌نامی که توکن راه‌اندازی نصب را در خود دارد می‌تواند آن را بسازد. این دستور پیوند را چاپ می‌کند، با نامی که به نصب داده‌اید به‌جای `<name>`:
 
 ```bash
 echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-Open it and sign up.
+آن را باز کنید و ثبت‌نام کنید.
 
 ظرف یک ساعت، Enterprise Edition روی برچسب نسخه نشان داده می‌شود، با پروانه‌ای که از مارکت‌پلیس شما می‌آید. مدیران اصلی برچسب نسخه را در سرصفحهٔ داشبورد مدیریت و در پانویس Dashboard می‌بینند.
 

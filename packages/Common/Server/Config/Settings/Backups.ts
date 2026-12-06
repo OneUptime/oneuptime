@@ -106,6 +106,16 @@ const BackupsSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "BACKUP_VERIFY",
+      type: SettingType.String,
+      description:
+        "Whether npm run backup checks once a week that a backup restores: weekly, or empty for never.",
+      readBy: [SettingReader.Scripts],
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "BACKUP_OFFSITE_DESTINATION",
       type: SettingType.String,
       description: "Where each backup is copied off this server.",

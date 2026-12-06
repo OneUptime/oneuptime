@@ -1,14 +1,14 @@
 {{- if and $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
 {{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $.Values)) "true" }}
 {{- $appEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "app" "Configured" $.Values.app.resources) | fromYaml }}
-{{- $appExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.app.extraVolumes) }}
-{{- $appExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.app.extraVolumeMounts) }}
+{{- $appExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.app.extraVolumes "Root" $) }}
+{{- $appExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.app.extraVolumeMounts "Root" $) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- /* What the chart found as it rendered, for the Health page (#12860, _chart-findings.tpl). */}}
 {{- $chartFindingsVolume := include "oneuptime.chartFindings.volume" $ }}
 {{- $chartFindingsVolumeMount := include "oneuptime.chartFindings.volumeMount" $ }}
-{{- $appExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.app.extraEnv) }}
+{{- $appExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.app.extraEnv "Root" $) }}
 {{- $appHpaActive := and (not $.Values.app.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.app.autoscaling)) "true") }}
 {{- $appKedaActive := and (not $.Values.app.disableAutoscaler) $.Values.keda.enabled $.Values.app.keda.enabled }}
 # OneUptime app Deployment
@@ -139,6 +139,9 @@ spec:
             # migrate Job again: its label is app: <release>-migrate (#12889).
             - name: HELM_RELEASE_NAME
               value: {{ $.Release.Name | quote }}
+            # The scale profile that runs, and ClickHouse's volume, for
+            # OneUptime Health > Capacity > Plan (#12915).
+            {{- include "oneuptime.env.capacityPlan" $ | nindent 12 }}
             - name: PORT
               value: {{ $.Values.app.ports.http | quote }}
             {{- if and $.Values.app.role (ne (toString $.Values.app.role) "all") }}
@@ -243,6 +246,7 @@ spec:
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.app.nodeMaxHeapMb "Resources" $appEffResources) | nindent 12 }}
             {{- include "oneuptime.chartFindings.env" $ | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.app.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.app.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $appExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $appExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $appExtraEnv }}
             {{- $appExtraEnv | nindent 12 }}
             {{- end }}

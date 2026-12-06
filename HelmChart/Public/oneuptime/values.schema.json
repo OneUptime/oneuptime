@@ -91,7 +91,42 @@
                 },
                 "skipVerification": {
                     "type": "boolean",
-                    "description": "Skip TLS certificate verification for outbound HTTPS requests. Not safe for production."
+                    "description": "Skip TLS certificate verification for outbound HTTPS requests. Not safe for production: to reach servers your own certificate authority signed, use trustedCaBundle."
+                },
+                "trustedCaBundle": {
+                    "type": "object",
+                    "description": "Your own certificate authorities, mounted in every pod that runs OneUptime's code with NODE_EXTRA_CA_CERTS pointing at them (#12974). Set one of pem, existingConfigMap and existingSecret.",
+                    "properties": {
+                        "pem": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The certificates themselves, in PEM form. The chart keeps them in a ConfigMap of its own."
+                        },
+                        "existingConfigMap": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A ConfigMap in the release's namespace that holds the certificates under key."
+                        },
+                        "existingSecret": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A Secret in the release's namespace that holds the certificates under key."
+                        },
+                        "key": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key of existingConfigMap or existingSecret that holds the certificates. Defaults to ca.crt."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -544,6 +579,22 @@
                         "null"
                     ],
                     "minimum": 0
+                },
+                "otlpGrpc": {
+                    "type": "object",
+                    "description": "A second Ingress, for OTLP over gRPC alone, to the Service that serves it (the ingest tier's or the app's), on the names and with the tls of the Ingress for OneUptime.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "annotations": {
+                            "type": [
+                                "object",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -924,6 +975,27 @@
                     },
                     "additionalProperties": false
                 },
+                "proxyProtocol": {
+                    "type": "object",
+                    "description": "The PROXY protocol from a load balancer that ends each connection itself: the gateway takes only connections that open with it, and the visitor's address from those that come from trustedAddresses.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "trustedAddresses": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "description": "IP addresses and CIDR ranges connections reach the gateway's pods from, such as 10.0.0.0/8. Required with enabled.",
+                            "items": {
+                                "type": "string",
+                                "pattern": "^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "serverNamesHash": {
                     "type": "object",
                     "properties": {
@@ -946,6 +1018,15 @@
                         "https": {
                             "type": "integer",
                             "description": "Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with ssl.provision."
+                        },
+                        "otlpGrpc": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 0,
+                            "maximum": 65535,
+                            "description": "Port the gateway's Service takes OTLP over gRPC on, without TLS (the gateway listens on 4317 in its pod). null or 0 closes it."
                         }
                     },
                     "additionalProperties": false
@@ -4039,6 +4120,30 @@
             },
             "additionalProperties": false
         },
+        "outboundProxy": {
+            "type": "object",
+            "properties": {
+                "httpsProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "httpProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "noProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                }
+            },
+            "additionalProperties": false
+        },
         "vapid": {
             "type": "object",
             "properties": {
@@ -4762,6 +4867,19 @@
                         "string",
                         "null"
                     ]
+                },
+                "channel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "release",
+                        "stable",
+                        "",
+                        null
+                    ],
+                    "description": "The release channel the update check offers releases of: release (every release) or stable (the newest release that has been out a week with no fix release). Empty: the one image.tag names, stable for stable and enterprise-stable, else release."
                 }
             },
             "additionalProperties": false
@@ -11409,6 +11527,37 @@
                 "resources": {
                     "type": "object",
                     "description": "The test pod's resources. Empty: requests 50m CPU and 64Mi memory, and a 256Mi memory limit."
+                }
+            },
+            "additionalProperties": false
+        },
+        "doctor": {
+            "type": "object",
+            "description": "The scheduled doctor: a CronJob that checks the cluster as diagnose.sh does and tells OneUptime Health what it found.",
+            "properties": {
+                "schedule": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "everyMinutes": {
+                            "type": "integer",
+                            "enum": [
+                                5,
+                                10,
+                                15,
+                                30,
+                                60
+                            ],
+                            "description": "How often it runs, in minutes. OneUptime Health says so when no report has come for twice that."
+                        },
+                        "resources": {
+                            "type": "object",
+                            "description": "Its pod's resources. Empty: requests 50m CPU and 128Mi memory, a 512Mi memory limit, and under a scale profile a 500m CPU limit."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false

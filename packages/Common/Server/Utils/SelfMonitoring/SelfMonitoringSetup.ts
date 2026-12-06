@@ -35,6 +35,13 @@ import {
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import { getNumbersTakenNameData } from "../../../Types/Database/RequiredUniqueNames";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import {
+  SELF_MONITORING_AUDIT_WORDS,
+  InstanceHealthLogWords,
+  getInstanceHealthLogColumns,
+  getInstanceHealthLogEnglish,
+} from "../../../Types/InstallationHealth/InstanceHealthLogWords";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
   AlertImportItem,
@@ -201,7 +208,13 @@ export default class SelfMonitoringSetup {
 
       await this.record({
         eventType: InstanceHealthLogEventType.SelfMonitoringTurnedOn,
-        message: `Master admin ${data.userId.toString()} turned on Monitor This OneUptime: OneUptime's own services send their metrics, traces and logs (INFO and above) to project ${projectId.toString()} within a minute.`,
+        words: {
+          template: SELF_MONITORING_AUDIT_WORDS.turnedOn,
+          values: {
+            userId: data.userId.toString(),
+            projectId: projectId.toString(),
+          },
+        },
         settings,
       });
 
@@ -224,7 +237,10 @@ export default class SelfMonitoringSetup {
 
       await this.record({
         eventType: InstanceHealthLogEventType.SelfMonitoringTurnedOff,
-        message: `Master admin ${data.userId.toString()} turned off Monitor This OneUptime: OneUptime's own services stop sending their telemetry within a minute. Its project, dashboard and monitors are kept.`,
+        words: {
+          template: SELF_MONITORING_AUDIT_WORDS.turnedOff,
+          values: { userId: data.userId.toString() },
+        },
         settings,
       });
 
@@ -290,16 +306,23 @@ export default class SelfMonitoringSetup {
    */
   private static async record(data: {
     eventType: InstanceHealthLogEventType;
-    message: string;
+    // In English for the server's log; in the reader's on Instance Logs (#12803).
+    words: InstanceHealthLogWords;
     settings: SelfMonitoringSettings;
   }): Promise<void> {
-    logger.info(data.message, OPERATOR_NOTICE);
+    const message: string = getInstanceHealthLogEnglish(data.words);
+
+    logger.info(message, OPERATOR_NOTICE);
 
     try {
+      const columns: { messageTemplate: string; messageValues: JSONObject } =
+        getInstanceHealthLogColumns(data.words);
       const log: InstanceHealthLog = new InstanceHealthLog();
       log.eventType = data.eventType;
       log.status = InstanceHealthLogStatus.Succeeded;
-      log.message = data.message;
+      log.message = message;
+      log.messageTemplate = columns.messageTemplate;
+      log.messageValues = columns.messageValues;
       log.metadata = toSelfMonitoringSettingsJSON(data.settings);
       log.completedAt = new Date();
 

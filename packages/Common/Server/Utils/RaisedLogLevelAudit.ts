@@ -10,6 +10,16 @@ import {
   RAISED_LOG_LEVEL_SERVICE_NAMES,
   RaisedLogLevel,
 } from "../../Types/AdminDashboard/RaisedLogLevel";
+import {
+  RAISED_LOG_LEVEL_AUDIT_SERVICES,
+  RAISED_LOG_LEVEL_AUDIT_WORDS,
+  InstanceHealthLogValue,
+  InstanceHealthLogWords,
+  getInstanceHealthLogColumns,
+  getInstanceHealthLogEnglish,
+  getInstanceHealthLogTerm,
+  getInstanceHealthLogWho,
+} from "../../Types/InstallationHealth/InstanceHealthLogWords";
 
 /*
  * THE AUDIT TRAIL OF RAISED LOG LEVELS (#12835).
@@ -53,17 +63,26 @@ const claimGoingBack: (raise: RaisedLogLevel) => Promise<boolean> = async (
   );
 };
 
-const describe: (raise: RaisedLogLevel) => string = (
+/*
+ * The raise's values in the entry's words (#12803): its service, as each
+ * language says it, its level and its end. A service this version does not
+ * name is said by the name it was stored under.
+ */
+const valuesOf: (
   raise: RaisedLogLevel,
-): string => {
-  return `the log level of the ${RAISED_LOG_LEVEL_SERVICE_NAMES[raise.service] || raise.service} to ${raise.level}`;
-};
+) => Record<string, InstanceHealthLogValue> = (
+  raise: RaisedLogLevel,
+): Record<string, InstanceHealthLogValue> => {
+  const service: string | undefined =
+    RAISED_LOG_LEVEL_AUDIT_SERVICES[raise.service];
 
-// Who did it, as a sentence starts with them.
-const whoDid: (userId: string | null | undefined) => string = (
-  userId: string | null | undefined,
-): string => {
-  return userId ? `Master admin ${userId}` : "A master admin";
+  return {
+    service: service
+      ? getInstanceHealthLogTerm(service, true)
+      : `the ${RAISED_LOG_LEVEL_SERVICE_NAMES[raise.service] || raise.service}`,
+    level: raise.level,
+    until: raise.until,
+  };
 };
 
 const metadataOf: (
@@ -85,21 +104,28 @@ const metadataOf: (
 
 const record: (data: {
   eventType: InstanceHealthLogEventType;
-  message: string;
+  // Written in English for the server's log and the entry's message.
+  words: InstanceHealthLogWords;
   metadata: JSONObject;
   completedAt?: Date | undefined;
 }) => Promise<void> = async (data: {
   eventType: InstanceHealthLogEventType;
-  message: string;
+  words: InstanceHealthLogWords;
   metadata: JSONObject;
   completedAt?: Date | undefined;
 }): Promise<void> => {
-  logger.info(data.message, OPERATOR_NOTICE);
+  const message: string = getInstanceHealthLogEnglish(data.words);
+  const columns: { messageTemplate: string; messageValues: JSONObject } =
+    getInstanceHealthLogColumns(data.words);
+
+  logger.info(message, OPERATOR_NOTICE);
 
   const log: InstanceHealthLog = new InstanceHealthLog();
   log.eventType = data.eventType;
   log.status = InstanceHealthLogStatus.Succeeded;
-  log.message = data.message;
+  log.message = message;
+  log.messageTemplate = columns.messageTemplate;
+  log.messageValues = columns.messageValues;
   log.metadata = data.metadata;
 
   if (data.completedAt) {
@@ -116,7 +142,13 @@ export default class RaisedLogLevelAudit {
   public static async recordRaised(raise: RaisedLogLevel): Promise<void> {
     await record({
       eventType: InstanceHealthLogEventType.LogLevelRaised,
-      message: `${whoDid(raise.raisedByUserId)} raised ${describe(raise)} until ${raise.until}. It goes back to LOG_LEVEL by itself then.`,
+      words: {
+        template: RAISED_LOG_LEVEL_AUDIT_WORDS.raised,
+        values: {
+          ...valuesOf(raise),
+          who: getInstanceHealthLogWho(raise.raisedByUserId),
+        },
+      },
       metadata: metadataOf(raise),
     });
   }
@@ -137,7 +169,13 @@ export default class RaisedLogLevelAudit {
 
     await record({
       eventType: InstanceHealthLogEventType.LogLevelRaiseEnded,
-      message: `${whoDid(data.endedByUserId)} ended the raise of ${describe(data.raise)} before ${data.raise.until}: back to LOG_LEVEL.`,
+      words: {
+        template: RAISED_LOG_LEVEL_AUDIT_WORDS.ended,
+        values: {
+          ...valuesOf(data.raise),
+          who: getInstanceHealthLogWho(data.endedByUserId),
+        },
+      },
       metadata: metadataOf(data.raise, {
         endedByUserId: data.endedByUserId || null,
       }),
@@ -158,7 +196,10 @@ export default class RaisedLogLevelAudit {
 
     await record({
       eventType: InstanceHealthLogEventType.LogLevelRaiseRanOut,
-      message: `The raise of ${describe(raise)} ran out at ${raise.until}: back to LOG_LEVEL.`,
+      words: {
+        template: RAISED_LOG_LEVEL_AUDIT_WORDS.ranOut,
+        values: valuesOf(raise),
+      },
       metadata: metadataOf(raise),
       completedAt: new Date(raise.until),
     });

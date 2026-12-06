@@ -102,7 +102,7 @@ sequenceDiagram
 > [!IMPORTANT]
 > **Value** رمز را کپی کنید، نه **Secret ID** آن را. مقدار، رشتهٔ بلندتر است.
 
-Note when the secret expires, and create the next one before then: an expired secret stops the bot posting in every project. OneUptime Health says so within a day, see [When OneUptime Health says the Microsoft Teams app does not work](#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work).
+زمان انقضای رمز را یادداشت کنید و پیش از آن رمز بعدی را بسازید: رمز منقضی‌شده جلوی انتشار ربات را در همهٔ پروژه‌ها می‌گیرد. سلامت OneUptime ظرف یک روز این را می‌گوید؛ [وقتی سلامت OneUptime می‌گوید برنامهٔ Microsoft Teams کار نمی‌کند](#وقتی-سلامت-oneuptime-میگوید-برنامهٔ-microsoft-teams-کار-نمیکند) را ببینید.
 
 ### گام ۴: یک Bot Service بسازید
 
@@ -393,21 +393,21 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 وقتی `MICROSOFT_TEAMS_APP_CLIENT_ID` یک GUID نباشد، **دانلود فایل zip مانیفست اپلیکیشن** از ساختن بسته خودداری می‌کند، چون Teams برای شناسهٔ برنامه و ربات یک GUID لازم دارد. **Application (client) ID** را دوباره از صفحهٔ نمای کلی ثبت برنامه کپی کنید، آن را تنظیم کنید و پیکربندی را اعمال کنید.
 
-### When OneUptime Health says the Microsoft Teams app does not work
+### وقتی سلامت OneUptime می‌گوید برنامهٔ Microsoft Teams کار نمی‌کند
 
-Before it posts for any project, the bot signs in to Microsoft Entra ID with `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` and `MICROSOFT_TEAMS_APP_TENANT_ID`. When Entra refuses that sign-in, every project's Teams posts fail at once. OneUptime notices at the first post that fails, and checks the app itself once a day, and once an hour while it fails, so **سلامت OneUptime** and **راه‌اندازی سرور** in the Admin Dashboard say so within a day even when nothing is posted. `npm run doctor` prints the same finding, with Entra's code.
+ربات پیش از آنکه برای هر پروژه‌ای منتشر کند، با `MICROSOFT_TEAMS_APP_CLIENT_ID`، `MICROSOFT_TEAMS_APP_CLIENT_SECRET` و `MICROSOFT_TEAMS_APP_TENANT_ID` به Microsoft Entra ID وارد می‌شود. وقتی Entra این ورود را رد کند، انتشارهای Teams همهٔ پروژه‌ها هم‌زمان شکست می‌خورند. OneUptime با نخستین انتشاری که شکست بخورد متوجه می‌شود، و خود برنامه را روزی یک بار، و تا وقتی شکست می‌خورد ساعتی یک بار، بررسی می‌کند، پس **سلامت OneUptime** و **راه‌اندازی سرور** در داشبورد مدیریت حتی وقتی چیزی منتشر نمی‌شود، ظرف یک روز این را می‌گویند. `npm run doctor` همان یافته را همراه کد Entra چاپ می‌کند.
 
-| Entra's code | What it means | What to do |
+| کد Entra | معنای آن | چه باید کرد |
 | --- | --- | --- |
-| `AADSTS7000222` | The client secret has expired. | In the app registration, open **Certificates & secrets** and create a new client secret, as in [Step 3](#گام-۳-یک-رمز-کلاینت-بسازید). Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to its **Value** and apply the configuration, as in [Step 6](#گام-۶-متغیرهای-محیطی-oneuptime-را-پیکربندی-کنید). |
-| `AADSTS7000215` | The secret is not one of the app's: often its **Secret ID** was copied instead of its **Value**. | Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to the secret's **Value**. |
-| `AADSTS700016` | The tenant has no app with this client ID. | Set `MICROSOFT_TEAMS_APP_CLIENT_ID` to the **Application (client) ID** and `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID**, both from the app's **Overview**. |
-| `AADSTS90002` or `AADSTS900023` | Entra knows no tenant by that ID. | Set `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID** on the app's **Overview**. |
-| `AADSTS7000112` | The app is disabled. | Under **Enterprise applications**, open the app's **Properties** and set **Enabled for users to sign-in?** to Yes. |
+| `AADSTS7000222` | رمز کلاینت منقضی شده است. | در ثبت برنامه، **Certificates & secrets** را باز کنید و یک رمز کلاینت تازه بسازید، مانند [گام ۳](#گام-۳-یک-رمز-کلاینت-بسازید). `MICROSOFT_TEAMS_APP_CLIENT_SECRET` را روی **Value** آن بگذارید و پیکربندی را اعمال کنید، مانند [گام ۶](#گام-۶-متغیرهای-محیطی-oneuptime-را-پیکربندی-کنید). |
+| `AADSTS7000215` | این رمز یکی از رمزهای برنامه نیست: اغلب **Secret ID** آن به‌جای **Value** آن کپی شده است. | `MICROSOFT_TEAMS_APP_CLIENT_SECRET` را روی **Value** رمز بگذارید. |
+| `AADSTS700016` | مستأجر هیچ برنامه‌ای با این شناسهٔ کلاینت ندارد. | `MICROSOFT_TEAMS_APP_CLIENT_ID` را روی **Application (client) ID** و `MICROSOFT_TEAMS_APP_TENANT_ID` را روی **Directory (tenant) ID** بگذارید، هر دو از **Overview** برنامه. |
+| `AADSTS90002` یا `AADSTS900023` | Entra هیچ مستأجری با این شناسه نمی‌شناسد. | `MICROSOFT_TEAMS_APP_TENANT_ID` را روی **Directory (tenant) ID** در **Overview** برنامه بگذارید. |
+| `AADSTS7000112` | برنامه غیرفعال است. | در **Enterprise applications**، **Properties** برنامه را باز کنید و **Enabled for users to sign-in?** را روی Yes بگذارید. |
 
-Any other code is shown with Entra's own first sentence. The finding clears at the next sign-in that works: the next post, or the next hourly check.
+هر کد دیگری همراه نخستین جملهٔ خود Entra نشان داده می‌شود. این یافته با ورود موفق بعدی پاک می‌شود: انتشار بعدی، یا بررسی ساعتی بعدی.
 
-When Server Setup says OneUptime could not check the Microsoft Teams app, no answer came from Entra: the outbound proxy or the network refused the request, or Entra was unavailable. That says nothing about the credentials. Check that the server can reach `login.microsoftonline.com` (`login.microsoftonline.us` in a US Government cloud), through the outbound proxy when it has one: the bot asks for its tokens on the proxy's route.
+وقتی راه‌اندازی سرور می‌گوید OneUptime نتوانست برنامهٔ Microsoft Teams را بررسی کند، هیچ پاسخی از Entra نیامده است: پراکسی خروجی یا شبکه درخواست را رد کرده، یا Entra در دسترس نبوده است. این چیزی دربارهٔ اعتبارنامه‌ها نمی‌گوید. بررسی کنید که سرور بتواند به `login.microsoftonline.com` (در یک ابر دولت آمریکا، `login.microsoftonline.us`) برسد، و اگر پراکسی خروجی دارد، از راه آن: ربات توکن‌هایش را از مسیر پراکسی درخواست می‌کند.
 
 ### اتصال کامل نشد
 

@@ -1187,7 +1187,7 @@ describe("your own reverse proxy (#12844)", () => {
     });
   }
 
-  test("a proxy on this server, the answer Enter gives: OneUptime moves to 127.0.0.1:8080 and 127.0.0.1:8443, in the template's place, and the proxy is pointed at it", () => {
+  test("a proxy on this server, the answer Enter gives: OneUptime moves to 127.0.0.1:8080 and 127.0.0.1:8443, and OTLP over gRPC to 127.0.0.1:4317, in the template's place, and the proxy is pointed at it", () => {
     const result = run({
       answers: ["oneuptime.mycompany.io", "3", "", "", ""].join("\n"),
     });
@@ -1200,6 +1200,10 @@ describe("your own reverse proxy (#12844)", () => {
     ]);
     expect(linesOf(result.config, "STATUS_PAGE_HTTPS_PORT")).toEqual([
       "STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443",
+    ]);
+    // Every way in passes the proxy, OTLP over gRPC too (#12977).
+    expect(linesOf(result.config, "ONEUPTIME_OTLP_GRPC_PORT")).toEqual([
+      "ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317",
     ]);
     expect(linesOf(result.config, "TRUSTED_PROXY_HOPS")).toEqual([
       "TRUSTED_PROXY_HOPS=2",
@@ -1239,6 +1243,9 @@ describe("your own reverse proxy (#12844)", () => {
     ]);
     expect(linesOf(result.config, "STATUS_PAGE_HTTPS_PORT")).toEqual([
       "STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443",
+    ]);
+    expect(linesOf(result.config, "ONEUPTIME_OTLP_GRPC_PORT")).toEqual([
+      "ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317",
     ]);
     expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
   });
@@ -1296,6 +1303,9 @@ describe("your own reverse proxy (#12844)", () => {
       expect(linesOf(result.config, "STATUS_PAGE_HTTPS_PORT")).toEqual([
         "STATUS_PAGE_HTTPS_PORT=443",
       ]);
+      expect(linesOf(result.config, "ONEUPTIME_OTLP_GRPC_PORT")).toEqual([
+        "ONEUPTIME_OTLP_GRPC_PORT=4317",
+      ]);
       expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
       expect(result.output).toContain(
         `OneUptime stays on ports 80 and 443 for your proxy on another machine. Let only the proxy reach them, ${AROUND}. See ${REVERSE_PROXY_DOCS_URL}`,
@@ -1337,7 +1347,7 @@ describe("your own reverse proxy (#12844)", () => {
       ]);
       expect(result.output).toContain(said);
       expect(result.output).toContain(
-        "With the proxy on this server, set ONEUPTIME_HTTP_PORT=127.0.0.1:8080 and STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 in config.env, then run npm start.",
+        "With the proxy on this server, set ONEUPTIME_HTTP_PORT=127.0.0.1:8080, STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 and ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in config.env, then run npm start.",
       );
       expect(result.output).toContain(
         `With the proxy on another machine, let only the proxy reach ports 80 and 443, ${AROUND}. See ${REVERSE_PROXY_DOCS_URL}`,
@@ -1372,7 +1382,7 @@ describe("your own reverse proxy (#12844)", () => {
     );
     expect(script).toContain('"${DOCS_URL}#use-your-own-reverse-proxy"');
     expect(guide).toContain(
-      '```ini title="config.env"\nONEUPTIME_HTTP_PORT=127.0.0.1:8080\nSTATUS_PAGE_HTTPS_PORT=127.0.0.1:8443\n```',
+      '```ini title="config.env"\nONEUPTIME_HTTP_PORT=127.0.0.1:8080\nSTATUS_PAGE_HTTPS_PORT=127.0.0.1:8443\nONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317\n```',
     );
   });
 });

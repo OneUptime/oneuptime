@@ -237,6 +237,12 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
   [PRIVATE_NETWORK_PAGE]: {
     Settings: "breadcrumbs.settings",
     "Global LLM Providers": "breadcrumbs.globalLlmProviders",
+    /*
+     * The page that flags certificate checks turned off and names the
+     * setting that trusts your own certificate authority (#12974), a flat
+     * English key of the Admin locales.
+     */
+    "OneUptime Health": "OneUptime Health",
   },
   /*
    * The license page's button, a flat English key of the Admin locales: it
@@ -262,6 +268,12 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
     "View failures": "View failures",
     "Retry All": "Retry All",
     "Discard All": "Discard All",
+    /*
+     * The card of Health > Global Probes that lists each replica of each
+     * probe (#12791), and what each reported (#12956), a flat English key
+     * of the Admin locales.
+     */
+    "Probe replicas": "Probe replicas",
   },
 };
 
@@ -306,6 +318,18 @@ const ADMIN_PATHS: Record<string, Record<string, Array<string | null>>> = {
       null,
       "OneUptime Health",
       "Versions",
+    ],
+    // Every global probe and global Runner on one page (#12966).
+    "Admin Dashboard > OneUptime Health > Fleet": [
+      null,
+      "OneUptime Health",
+      "Fleet",
+    ],
+    // Each replica of each global probe, and what it reported (#12956).
+    "Admin Dashboard > OneUptime Health > Global Probes": [
+      null,
+      "OneUptime Health",
+      "Global Probes",
     ],
     // Each scheduled job's last run, on every edition (#12929).
     "Admin Dashboard > OneUptime Health > Scheduled Jobs": [
