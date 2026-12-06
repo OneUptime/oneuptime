@@ -190,7 +190,7 @@ Valkey 宕机时，该页面无法列出进程，OneUptime 健康状况会把它
 | `oneuptime.com` | 在线激活 Enterprise 许可证 | [企业版](/docs/self-hosted/enterprise) |
 | Let's Encrypt | OneUptime 自行申请的证书：`PROVISION_SSL=true`（Helm Chart 中为 `ssl.provision`）时为你的安装地址申请，以及为状态页的自有域名申请 | [状态页证书](/docs/status-pages/branding-and-domains#ssl-证书) |
 | ClamAV 的特征库更新，来自 `database.clamav.net` | 在你开启 OneUptime 自带的 ClamAV 后，对人们发送的文件进行恶意软件扫描 | [恶意软件扫描](/docs/forms/sharing-and-security#恶意软件扫描) |
-| 你设置的心跳 URL，例如 OneUptime Cloud 上某个入站请求监视器的 URL | 在 OneUptime、它的数据库或 worker 停止时告诉 OneUptime 之外的人 | [从外部监控 OneUptime](/docs/installation/docker-compose#watch-oneuptime-from-outside) |
+| 你设置的心跳 URL，例如 OneUptime Cloud 上某个入站请求监视器的 URL | 在 OneUptime、它的数据库或 worker 停止时告诉 OneUptime 之外的人 | [从外部监控 OneUptime](/docs/installation/docker-compose#从外部监控-oneuptime) |
 
 反方向的连接——SendGrid 投递入站邮件、Slack 和 Microsoft Teams 回调——需要 ingress 能从互联网访问。应用和探测器可以访问哪些私有地址由你决定：请参阅[私有网络访问](/docs/self-hosted/private-network-access)。
 
