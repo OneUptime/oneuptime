@@ -86,6 +86,11 @@ You also need:
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | HTTPS for your instance when OneUptime manages the certificate, and for status pages and dashboards on custom domains. |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | Lets `npm run backup` and `restore.sh` reach PostgreSQL from the server itself. It is published on `127.0.0.1` only. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | The probe's own server. Nothing outside the server needs it. |
+| 5140 (UDP and TCP) | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` / `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` | Syslog receiver (`probe-1` runs on the host network and listens on every address). Set `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED=false` in `config.env` to close it. |
+| 2055 (UDP) | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT` / `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` | NetFlow collector (listens on every address). Set `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED=false` (or port `0`) in `config.env` to close it. |
+| 4739 (UDP) | `probe-1` | `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` / `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` | IPFIX collector (listens on every address). Set `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED=false` (or port `0`) in `config.env` to close it. |
+| 6343 (UDP) | `probe-1` | `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` / `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` | sFlow collector (listens on every address). Set `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED=false` (or port `0`) in `config.env` to close it. |
+| 162 (UDP) | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` / `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED` | SNMP trap receiver (listens on every address when permitted). Set `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` in `config.env` to close it. |
 
 There is also a [video walkthrough](https://youtu.be/j1SWmMW2oL4) of the installation.
 

@@ -16,6 +16,8 @@
  * reach it, and be in config.example.env for an admin to find.
  */
 
+const fs = require("fs");
+const path = require("path");
 const { configExampleSettings, readCompose } = require("./Utils/ComposePorts");
 
 // The compose files that run OneUptime's own probes, and the probes in each.
@@ -25,10 +27,18 @@ const PROBES = [
   ["compose.quickstart.yml", "probe-1", "GLOBAL_PROBE_1"],
 ];
 
-// The settings OneUptime Health names for a probe that is behind.
+// The settings OneUptime Health and Doctor name for a bundled probe.
 const NAMED_SETTINGS = [
   ["PROBE_MONITORING_WORKERS", "MONITORING_WORKERS"],
   ["PROBE_NETWORK_DEVICE_POLL_CONCURRENCY", "NETWORK_DEVICE_POLL_CONCURRENCY"],
+  ["PROBE_SYSLOG_RECEIVER_ENABLED", "SYSLOG_RECEIVER_ENABLED"],
+  ["PROBE_SYSLOG_RECEIVER_PORT", "SYSLOG_RECEIVER_PORT"],
+  ["PROBE_NETFLOW_RECEIVER_ENABLED", "NETFLOW_RECEIVER_ENABLED"],
+  ["PROBE_NETFLOW_RECEIVER_PORT", "NETFLOW_RECEIVER_PORT"],
+  ["PROBE_IPFIX_RECEIVER_PORT", "IPFIX_RECEIVER_PORT"],
+  ["PROBE_SFLOW_RECEIVER_PORT", "SFLOW_RECEIVER_PORT"],
+  ["PROBE_SNMP_TRAP_RECEIVER_ENABLED", "SNMP_TRAP_RECEIVER_ENABLED"],
+  ["PROBE_SNMP_TRAP_RECEIVER_PORT", "SNMP_TRAP_RECEIVER_PORT"],
 ];
 
 function environmentOf(file, service) {
@@ -95,4 +105,38 @@ describe("config.example.env", () => {
       }
     },
   );
+});
+
+describe("passive probe receivers in Docker Compose (#12979)", () => {
+  test("probe-2 defaults passive receivers off so it does not collide with probe-1 on the host network", () => {
+    const env = environmentOf("docker-compose.base.yml", "probe-2");
+    expect(env["PROBE_SYSLOG_RECEIVER_ENABLED"]).toBe(
+      "${GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED:-false}",
+    );
+    expect(env["PROBE_NETFLOW_RECEIVER_ENABLED"]).toBe(
+      "${GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED:-false}",
+    );
+    expect(env["PROBE_SNMP_TRAP_RECEIVER_ENABLED"]).toBe(
+      "${GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED:-false}",
+    );
+  });
+
+  test("docker-compose.low-ram.yml keeps probe-1 syslog and netflow receivers disabled", () => {
+    const env = environmentOf("docker-compose.low-ram.yml", "probe-1");
+    expect(env["PROBE_SYSLOG_RECEIVER_ENABLED"]).toBe("false");
+    expect(env["PROBE_NETFLOW_RECEIVER_ENABLED"]).toBe("false");
+  });
+
+  test("Docker Compose installation guide port table documents probe-1 passive receiver ports", () => {
+    const guide = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../packages/App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+      ),
+      "utf8",
+    );
+    for (const port of ["5140", "2055", "4739", "6343", "162"]) {
+      expect(guide).toContain(`| ${port} `);
+    }
+  });
 });
