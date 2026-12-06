@@ -111,7 +111,7 @@ Sidan **Serverkonfiguration** i Admin Dashboard, på `/admin/setup`, listar vad 
 :::steps
 ### Ställ in e-post
 
-Klicka på **Ställ in e-post**. Den öppnar **Inställningar > Notifieringar > E-post**, där du anger din e-postserver (de flesta använder port `587`) eller din e-postleverantör, och adressen som e-post kommer från. Spara, klicka sedan på **Skicka testmejl** och skicka ett till dig själv.
+Klicka på **Ställ in e-post**. Den öppnar **Inställningar > Aviseringar > E-postmeddelanden**, där du anger din e-postserver (de flesta använder port `587`) eller din e-postleverantör, och adressen som e-post kommer från. Spara, klicka sedan på **Skicka testmejl** och skicka ett till dig själv.
 
 **Det fungerade när** mejlet kommer fram och checklistan markerar E-post som klar. När testet misslyckas visar det vad e-postservern svarade: se [SMTP](/docs/emails/smtp#felsökning).
 
