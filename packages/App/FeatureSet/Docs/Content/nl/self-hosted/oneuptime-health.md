@@ -640,7 +640,7 @@ kubectl get pvc
 Verhoog `clickhouse.persistence.size` en voer `helm upgrade` uit: de chart vergroot het volume ter plaatse wanneer de storage class dat toestaat. Of zet automatisch opschonen aan onder **ClickHouse-capaciteitsbeleid** op de pagina **ClickHouse** van OneUptime-gezondheid.
 :::
 
-Voor een schijf die volgens de voorspelling binnenkort vol is, geldt dezelfde oplossing: [Wanneer de schijf volloopt](/docs/self-hosted/clickhouse-disk#when-it-fills) zegt hoe OneUptime dat voorspelt.
+Voor een schijf die volgens de voorspelling binnenkort vol is, geldt dezelfde oplossing: [Wanneer de schijf volloopt](/docs/self-hosted/clickhouse-disk#wanneer-de-schijf-volloopt) zegt hoe OneUptime dat voorspelt.
 
 ### ClickHouse-schema
 
@@ -667,7 +667,7 @@ Met `migrate.enabled: false` synchroniseren de app-pods het terwijl ze starten: 
 
 ### Auditlogvermeldingen niet opgeslagen
 
-Een worker slaat elke auditlogvermelding op in ClickHouse, en probeert het ongeveer een dag opnieuw wanneer ClickHouse haar weigert. De bevinding zegt hoeveel vermeldingen minstens nog niet zijn opgeslagen: de wachtrij van het auditlog bewaart de taken die ze bevatten, de nieuwste 10.000 taken, tot een hoofdbeheerder ze opnieuw probeert of negeert, en de vermeldingen worden nergens anders opgeslagen. Zoek eerst uit waarom ClickHouse inserts weigert, zoals een schijf zonder ruimte: zie [Wanneer ClickHouse telemetrie weigert](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry). Zodra het ze aanneemt, kiest u **Opnieuw proberen** onder deze bevinding op de eerste pagina van **OneUptime-gezondheid** in het Admin Dashboard. **Negeren** verwijdert ze voorgoed. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#wanneer-auditlogvermeldingen-niet-konden-worden-opgeslagen).
+Een worker slaat elke auditlogvermelding op in ClickHouse, en probeert het ongeveer een dag opnieuw wanneer ClickHouse haar weigert. De bevinding zegt hoeveel vermeldingen minstens nog niet zijn opgeslagen: de wachtrij van het auditlog bewaart de taken die ze bevatten, de nieuwste 10.000 taken, tot een hoofdbeheerder ze opnieuw probeert of negeert, en de vermeldingen worden nergens anders opgeslagen. Zoek eerst uit waarom ClickHouse inserts weigert, zoals een schijf zonder ruimte: zie [Wanneer ClickHouse telemetrie weigert](/docs/self-hosted/clickhouse-disk#wanneer-clickhouse-telemetrie-weigert). Zodra het ze aanneemt, kiest u **Opnieuw proberen** onder deze bevinding op de eerste pagina van **OneUptime-gezondheid** in het Admin Dashboard. **Negeren** verwijdert ze voorgoed. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#wanneer-auditlogvermeldingen-niet-konden-worden-opgeslagen).
 
 :::tabs
 @tab Docker Compose
@@ -1026,7 +1026,7 @@ Corrigeer de waarde in uw Helm-waarden en voer `helm upgrade` uit, of start de a
 
 ### Tweefactorauthenticatie voor hoofdbeheerders
 
-Een hoofdbeheerder kan elke instelling van deze server wijzigen en elk project en elke gebruiker beheren, dus een gestolen wachtwoord zou genoeg zijn om de server over te nemen. De bevinding noemt elke hoofdbeheerder die zich met alleen een wachtwoord aanmeldt. Elk van hen zet tweefactorauthenticatie aan in het eigen profiel in het Dashboard, zoals [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen) laat zien. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
+Een hoofdbeheerder kan elke instelling van deze server wijzigen en elk project en elke gebruiker beheren, dus een gestolen wachtwoord zou genoeg zijn om de server over te nemen. De bevinding noemt elke hoofdbeheerder die zich met alleen een wachtwoord aanmeldt. Elk van hen schakelt tweefactorauthenticatie in op het eigen profiel in het Dashboard, zoals [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen) laat zien. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
 
 :::tabs
 @tab Docker Compose
@@ -1221,28 +1221,28 @@ Deze bevindingen linken naar de handleiding die ze behandelt, voor Docker Compos
 
 | Bevinding | Handleiding |
 | --- | --- |
-| Databasemigraties die mislukten of nog lopen, en een upgrade die stopte | [De migraties opnieuw uitvoeren](/docs/installation/upgrading#run-the-migrations-again) |
+| Databasemigraties die mislukten of nog lopen, en een upgrade die stopte | [De migraties opnieuw uitvoeren](/docs/installation/upgrading#de-migraties-opnieuw-uitvoeren) |
 | Achtergrondtaken, wachtrij-workers, geplande taken en de eigen controles van OneUptime | [Wanneer geen server de wachtrijen afwerkt](/docs/self-hosted/architecture#wanneer-geen-server-de-wachtrijen-afwerkt) |
 | Achtergrondtaken die blijven mislukken | [Wanneer achtergrondtaken blijven mislukken](/docs/self-hosted/architecture#wanneer-achtergrondtaken-blijven-mislukken) |
 | Geplande taken die niet draaien, blijven mislukken of worden overgeslagen | [Wanneer een geplande taak stopt of blijft mislukken](/docs/self-hosted/architecture#wanneer-een-geplande-taak-stopt-of-blijft-mislukken) |
 | Herstarts van processen, geheugen, event loop en ontbrekende processen | [Wanneer een proces steeds opnieuw start](/docs/self-hosted/architecture#wanneer-een-proces-steeds-opnieuw-start) |
 | Gemengde versies, instellingen die per pod verschillen, en de versie van een globale sonde | [Wanneer delen van OneUptime verschillende versies of instellingen draaien](/docs/self-hosted/architecture#wanneer-delen-van-oneuptime-verschillende-versies-of-instellingen-draaien) |
 | Globale Runners | [Wanneer een globale Runner geen heartbeats meer stuurt](/docs/runbooks/agents#wanneer-een-globale-runner-geen-heartbeats-meer-stuurt) |
-| Door ClickHouse geweigerde inserts, alleen-lezen tabellen, Keeper en gedistribueerde inserts | [Wanneer ClickHouse telemetrie weigert](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
-| Telemetrie voorbij de bewaartermijn | [Telemetrie voorbij de bewaartermijn](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
-| ClickHouse-schijf die volgens de voorspelling volloopt | [Wanneer de schijf volloopt](/docs/self-hosted/clickhouse-disk#when-it-fills) |
+| Door ClickHouse geweigerde inserts, alleen-lezen tabellen, Keeper en gedistribueerde inserts | [Wanneer ClickHouse telemetrie weigert](/docs/self-hosted/clickhouse-disk#wanneer-clickhouse-telemetrie-weigert) |
+| Telemetrie voorbij de bewaartermijn | [Telemetrie voorbij de bewaartermijn](/docs/self-hosted/clickhouse-disk#telemetrie-voorbij-de-bewaartermijn) |
+| ClickHouse-schijf die volgens de voorspelling volloopt | [Wanneer de schijf volloopt](/docs/self-hosted/clickhouse-disk#wanneer-de-schijf-volloopt) |
 | Heartbeat | [OneUptime van buitenaf bewaken](/docs/installation/docker-compose#oneuptime-van-buitenaf-bewaken), op [Kubernetes](/docs/installation/kubernetes#oneuptime-van-buitenaf-bewaken) |
 | Geen gegevens ontvangen, en verloren telemetrie | [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) |
 | Globale sondes die achterlopen, en de planning van sondes | [Een sonde loopt achter](/docs/probe/custom-probe#een-sonde-loopt-achter) |
 | Adres, en het certificaat dat mensen daar krijgen | [HTTPS inschakelen](/docs/installation/self-hosting-guide#https-inschakelen) |
 | DNS en netwerk | [Andere uitgaande verbindingen](/docs/self-hosted/private-network-access#andere-uitgaande-verbindingen) |
-| Versleutelingsgeheim | [Wanneer ENCRYPTION_SECRET niet overeenkomt met de database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), en [ENCRYPTION_SECRET roteren](/docs/self-hosted/secrets#rotate-encryption_secret) voor het geheim dat OneUptime meeleverde |
+| Versleutelingsgeheim | [Wanneer ENCRYPTION_SECRET niet overeenkomt met de database](/docs/self-hosted/secrets#wanneer-encryption_secret-niet-overeenkomt-met-de-database), en [ENCRYPTION_SECRET roteren](/docs/self-hosted/secrets#encryption_secret-roteren) voor het geheim dat OneUptime meeleverde |
 | Registratie van globale sondes | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
 | Clustersleutel | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
-| Wachtwoorden van datastores | [Wachtwoorden van datastores](/docs/self-hosted/secrets#datastore-passwords) |
+| Wachtwoorden van datastores | [Wachtwoorden van datastores](/docs/self-hosted/secrets#wachtwoorden-van-datastores) |
 | Inkomende e-mail | [Stel OneUptime in](/docs/self-hosted/sendgrid-inbound-email#stel-oneuptime-in) |
 | Geweigerde Twilio-callbacks | [Configureer netwerktoegang](/docs/self-hosted/twilio-integration#3-configureer-netwerktoegang) |
 | Twilio-callbacks die deze server niet bereiken | [Callbacks publiceren vanuit een privé-installatie](/docs/self-hosted/twilio-integration#callbacks-publiceren-vanuit-een-privé-installatie) |
 | Helm-chart, op Kubernetes | [Waarvoor de chart waarschuwt](/docs/installation/kubernetes#waarvoor-de-chart-waarschuwt) |
-| Schrijfacties van telemetrie | [Instellingen waarvan de standaardwaarde is gewijzigd](/docs/installation/upgrading#settings-whose-default-changed) |
+| Schrijfacties van telemetrie | [Instellingen waarvan de standaardwaarde is gewijzigd](/docs/installation/upgrading#instellingen-waarvan-de-standaardwaarde-is-gewijzigd) |
 | Versie, een upgrade die bezig is, en een database die een nieuwere versie migreerde | [Upgraden](/docs/installation/upgrading) |
