@@ -63,7 +63,7 @@ Når du bliver medlem af et projekt, er disse begivenheder slået til, via e-mai
 
 **Tilføjet som monitorgruppeejer**, på kortet **Monitorer**, og **Tilføjet som Runner-ejer**, på kortet **Dashboards og automatisering**, fortæller dig, når nogen tilføjer dig som ejer af en monitorgruppe eller en Runner.
 
-**Runner status changed**, on the **Dashboards & Automation** card, tells you once when a Runner you own goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner that keeps dropping out and coming back tells you once, not every time. A Runner with no owners tells the Project Owners. After OneUptime itself was down, Runners get 5 minutes to reconnect before any is reported offline.
+**Runner-status ændret**, på kortet **Dashboards og automatisering**, fortæller dig én gang, når en Runner, du ejer, går offline efter 5 minutter uden et heartbeat, og én gang, når den er tilbage. En Runner, der bliver ved med at falde ud og komme tilbage, fortæller dig det én gang, ikke hver gang. En Runner uden ejere giver Projektejerne besked. Efter at OneUptime selv har været nede, får Runnere 5 minutter til at genoprette forbindelsen, før nogen af dem meldes offline.
 
 **Sonde en hovedversion bagud**, på kortet **Sonder**, fortæller dig én gang, når en tilpasset sonde, du ejer, kommer en hovedversion eller mere bagud for OneUptime, med det, den mangler, indtil den bliver opdateret. En sonde uden ejere giver Projektejerne besked.
 
