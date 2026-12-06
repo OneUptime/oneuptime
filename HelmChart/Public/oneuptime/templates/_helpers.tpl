@@ -2102,6 +2102,11 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ include "oneuptime.envValue" $.Values.host }}
 - name: PROVISION_SSL
   value: {{ ternary "true" "false" $provisionSSL | quote }}
+{{- with include "oneuptime.ownCertificate.secret" $ }}
+{{- /* Your own certificate for host, which the gateway serves from ssl.certificate.existingSecret: the app orders none for host (templates/_own-certificate.tpl, #12971). */}}
+- name: SSL_CERTIFICATE_FILE
+  value: {{ printf "%s/tls.crt" (include "oneuptime.ownCertificate.mountPath" $) | quote }}
+{{- end }}
 - name: STATUS_PAGE_CNAME_RECORD
   value: {{ include "oneuptime.envValue" $.Values.statusPage.cnameRecord }}
 - name: DASHBOARD_CNAME_RECORD

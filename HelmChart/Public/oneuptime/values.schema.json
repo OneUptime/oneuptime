@@ -89,6 +89,20 @@
                     "type": "boolean",
                     "description": "Automatically provision a Let's Encrypt certificate for the primary host"
                 },
+                "certificate": {
+                    "type": "object",
+                    "description": "Your own certificate for host, which the gateway serves host over HTTPS with (#12971).",
+                    "properties": {
+                        "existingSecret": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A kubernetes.io/tls Secret in the release's namespace that holds the certificate, followed by its chain, as tls.crt and its private key as tls.key. The gateway picks up new contents without a restart."
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "skipVerification": {
                     "type": "boolean",
                     "description": "Skip TLS certificate verification for outbound HTTPS requests. Not safe for production: to reach servers your own certificate authority signed, use trustedCaBundle."

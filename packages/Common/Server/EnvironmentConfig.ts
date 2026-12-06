@@ -2100,6 +2100,15 @@ export const ProvisionSsl: boolean = parseBooleanEnvVar(
   },
 );
 
+/*
+ * Your own certificate for HOST (SSL_CERTIFICATE_FILE, #12971), which the
+ * ingress serves from its file (Nginx/HostCertificate.js): OneUptime orders
+ * none for HOST while it is set. The app reads only whether it is.
+ */
+export const ServesOwnHostCertificate: boolean = Boolean(
+  (process.env["SSL_CERTIFICATE_FILE"] || "").trim(),
+);
+
 // One year: what browsers and security scanners expect of an HTTPS-only site.
 export const DEFAULT_HSTS_MAX_AGE_SECONDS: number = 365 * 24 * 60 * 60;
 

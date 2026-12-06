@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Caddy, Nginx, 로드 밸런서 같은 리버스 프록시를 이미 쓰고 있나요? `PROVISION_SSL=false`를 그대로 두고, `HTTP_PROTOCOL=https`와 `TRUSTED_PROXY_HOPS=2`를 설정한 뒤 [직접 운영하는 리버스 프록시 사용](/docs/installation/docker-compose#직접-운영하는-리버스-프록시-사용)을 참고하세요.
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 `values.yaml`에 다음 값을 설정한 뒤 적용합니다:
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **제대로 되었다면** `https://oneuptime.example.com`이 인증서 경고 없이 열립니다. 첫 인증서는 보통 몇 분 안에 도착합니다. `localhost`에서 OneUptime을 시험하는 중인가요? 이 단계는 건너뛰세요. 인증서에는 도메인 이름이 필요합니다.

@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Hai già un reverse proxy, come Caddy, Nginx o un bilanciatore di carico? Lascia `PROVISION_SSL=false`, imposta `HTTP_PROTOCOL=https` e `TRUSTED_PROXY_HOPS=2`, e leggi [Usare il tuo reverse proxy](/docs/installation/docker-compose#usare-il-tuo-reverse-proxy).
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 Imposta questi valori in `values.yaml`, poi applicali:
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Ha funzionato quando** `https://oneuptime.example.com` si apre senza avvisi sul certificato. Il primo certificato di solito arriva in pochi minuti. Stai provando OneUptime su `localhost`? Salta questo passaggio: un certificato richiede un nome di dominio.

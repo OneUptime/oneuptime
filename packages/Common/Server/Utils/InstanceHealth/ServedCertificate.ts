@@ -1,4 +1,8 @@
-import { Host, HttpProtocol } from "../../EnvironmentConfig";
+import {
+  Host,
+  HttpProtocol,
+  ServesOwnHostCertificate,
+} from "../../EnvironmentConfig";
 import HostAddressUtil from "../../../Utils/HostAddressUtil";
 import Protocol from "../../../Types/API/Protocol";
 import {
@@ -127,10 +131,14 @@ export default class ServedCertificate {
       return cached.fact;
     }
 
-    const fact: ServedCertificateFact = await ServedCertificate.read({
+    const read: ServedCertificateFact = await ServedCertificate.read({
       target: target,
       now: now,
     });
+    // Your own certificate for HOST (#12971): its fix is yours, not a renewal's.
+    const fact: ServedCertificateFact = ServesOwnHostCertificate
+      ? { ...read, isOwnCertificate: true }
+      : read;
 
     ServedCertificate.cached = {
       key: key,

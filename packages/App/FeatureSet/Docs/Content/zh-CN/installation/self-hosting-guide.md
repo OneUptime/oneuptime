@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 已经在用反向代理，例如 Caddy、Nginx 或负载均衡器？保持 `PROVISION_SSL=false`，设置 `HTTP_PROTOCOL=https` 和 `TRUSTED_PROXY_HOPS=2`，并参见[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理)。
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 在 `values.yaml` 中设置这些值，然后应用它们：
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **已生效的标志：** `https://oneuptime.example.com` 打开时没有证书警告。第一张证书通常几分钟内就会到位。在 `localhost` 上试用 OneUptime？跳过这一步：证书需要域名。

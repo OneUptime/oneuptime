@@ -9,6 +9,7 @@
 
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
+  INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
   InstallationHealthFacts,
   InstallationHealthFinding,
@@ -294,5 +295,86 @@ describe("the certificate people get at HOST, read from the server", () => {
       times: { expiresAt: "2026-12-14T10:00:00.000Z" },
       plurals: { expiresIn: { count: 10 } },
     });
+  });
+});
+
+/*
+ * Your own certificate for HOST (SSL_CERTIFICATE_FILE, #12971): the
+ * ingress serves it, so its temporary certificate means yours cannot be
+ * served, and a certificate is renewed where its files or Secret are, never
+ * at a proxy.
+ */
+describe("the certificate people get at HOST, when it is your own", () => {
+  test("the ingress's temporary certificate says yours cannot be served, and where the reason is", () => {
+    const findings: Array<InstallationHealthFinding> = tlsFindings({
+      servedCertificate: served(ServedCertificateState.Placeholder, {
+        issuer: "OneUptime",
+        daysUntilExpiry: 2,
+        isOwnCertificate: true,
+      }),
+    });
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.id).toBe(
+      InstallationHealthFindingId.TlsServedCertificate,
+    );
+    expect(findings[0]!.sentence).toBe(
+      `People who open https://${HOST} get a temporary certificate, which browsers refuse: the ingress cannot serve your own certificate.`,
+    );
+    expect(findings[0]!.fixSentence).toBe(
+      "The ingress's log says why, as npm run doctor (Docker Compose) and diagnose.sh (Kubernetes) do: a key that is not the certificate's, a certificate that does not cover HOST or has expired, or a file it cannot read. Fix that, and the ingress serves your certificate within a minute or two, with no restart.",
+    );
+  });
+
+  test("one that expires soon is renewed where its files or Secret are, with the words of any other", () => {
+    const own: Array<InstallationHealthFinding> = tlsFindings({
+      servedCertificate: served(ServedCertificateState.ExpiringSoon, {
+        isOwnCertificate: true,
+      }),
+    });
+    const atAProxy: Array<InstallationHealthFinding> = tlsFindings({
+      servedCertificate: served(ServedCertificateState.ExpiringSoon),
+    });
+
+    expect(own[0]!.sentence).toBe(atAProxy[0]!.sentence);
+    expect(own[0]!.level).toBe(atAProxy[0]!.level);
+    expect(own[0]!.fixSentence).toBe(
+      "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name (Docker Compose), or in the Secret ssl.certificate.existingSecret names (Kubernetes): the ingress serves them within a minute or two, with no restart.",
+    );
+  });
+
+  test("one browsers refuse names the chain, and your own certificate authority", () => {
+    const findings: Array<InstallationHealthFinding> = tlsFindings({
+      servedCertificate: served(ServedCertificateState.Untrusted, {
+        reason: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+        isOwnCertificate: true,
+      }),
+    });
+
+    expect(findings[0]!.fixSentence).toContain(
+      "followed by its whole chain, in the file SSL_CERTIFICATE_FILE names",
+    );
+    expect(findings[0]!.fixSentence).toContain("TRUSTED_CA_CERTIFICATES_FILE");
+  });
+
+  test("a valid one says nothing, as any valid one", () => {
+    expect(
+      tlsFindings({
+        servedCertificate: served(ServedCertificateState.Ok, {
+          isOwnCertificate: true,
+        }),
+      }),
+    ).toEqual([]);
+  });
+
+  test("each own wording is for a state that has a finding", () => {
+    for (const state of Object.keys(
+      INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
+    ) as Array<ServedCertificateState>) {
+      expect([
+        state,
+        Boolean(INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS[state]),
+      ]).toEqual([state, true]);
+    }
   });
 });

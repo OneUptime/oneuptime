@@ -4243,6 +4243,131 @@ check_external_address() {
 }
 
 # ---------------------------------------------------------------------------
+# 11b. Your own certificate for host (#12971)
+#
+# With ssl.certificate.existingSecret, the gateway serves host over HTTPS
+# with the certificate and private key in that Secret, which it mounts at
+# /etc/oneuptime/host-certificate and names by SSL_CERTIFICATE_FILE and
+# SSL_CERTIFICATE_KEY_FILE. The chart's notes say when the Secret is not
+# there, or holds no certificate or key; whether the key is the
+# certificate's, and whether the certificate covers host and is valid now,
+# no template can read. The gateway checks that every minute
+# (packages/Nginx/HostCertificate.js), and serves a pair only when it
+# passes: otherwise host keeps the certificate it had, or the gateway's
+# temporary one, which browsers refuse. This runs the same check in a
+# gateway pod, node HostCertificate.js --check, which prints a line for each
+# finding: LEVEL|ID|WHAT IT FOUND|FIX, LEVEL stop, warn or ok. Nothing it
+# prints holds what either file holds. Without the setting, nothing is
+# checked or said. Tests/Ops/DiagnoseOwnCertificate.test.js runs it with a
+# fake kubectl.
+# ---------------------------------------------------------------------------
+
+# Seconds the gateway pod's check may take: it reads two files.
+OWN_CERTIFICATE_TIMEOUT=20
+
+# What to do when the gateway's check gives no fix of its own.
+OWN_CERTIFICATE_FIX="Put a certificate for host, followed by its chain, and its private key in the Secret ssl.certificate.existingSecret names: the gateway serves them within a minute or two."
+
+# Turns the lines of node HostCertificate.js --check into findings: stop is
+# CRIT, warn is WARN, ok is OK. An id that is not kebab-case is read as
+# own-certificate, so --json never carries another.
+report_own_certificate() {
+  local output="$1"
+  local line level id sentence fix found=0
+
+  while IFS= read -r line; do
+    level="${line%%|*}"; line="${line#*|}"
+    id="${line%%|*}"; line="${line#*|}"
+    sentence="${line%%|*}"
+    fix="${line#*|}"
+    case "$id" in
+      ""|-*|*-|*--*|*[!a-z0-9-]*) id="own-certificate" ;;
+    esac
+    case "$level" in
+      stop)
+        found=$((found+1))
+        crit "$sentence"
+        add_finding "CRIT" "$id" "nginx" "$sentence" "${fix:-$OWN_CERTIFICATE_FIX}"
+        ;;
+      warn)
+        found=$((found+1))
+        warn "$sentence"
+        add_finding "WARN" "$id" "nginx" "$sentence" "${fix:-$OWN_CERTIFICATE_FIX}"
+        ;;
+      ok)
+        found=$((found+1))
+        ok "$sentence"
+        ;;
+      none)
+        found=$((found+1))
+        info "$sentence"
+        ;;
+    esac
+  done <<EOF
+$output
+EOF
+
+  if [ "$found" -eq 0 ]; then
+    skipped "The gateway's check of your own certificate for host said nothing this script reads."
+    add_finding "SKIP" "own-certificate-unchecked" "nginx" \
+      "The gateway's check of your own certificate for host (ssl.certificate.existingSecret) said nothing this script reads, so it was not checked" \
+      "Read the gateway's log (kubectl -n $NAMESPACE logs -l app=${RELEASE}-nginx): it says why it cannot serve your certificate, when it cannot. Run the gateway image of the chart's own version (image.tag)."
+  fi
+}
+
+check_own_certificate() {
+  local file
+  # The chart sets it in the gateway only with ssl.certificate.existingSecret.
+  file=$(kc get deployment "${RELEASE}-nginx" \
+    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SSL_CERTIFICATE_FILE")].value}' \
+    2>/dev/null)
+  [ -n "$file" ] || return 0
+
+  section "Your own certificate for host"
+  local pod
+  pod=$(first_ready_pod "app=${RELEASE}-nginx")
+  if [ -z "$pod" ]; then
+    skipped "No running gateway pod, so your own certificate for host was not checked."
+    add_finding "SKIP" "own-certificate-unchecked" "nginx" \
+      "No gateway pod (${RELEASE}-nginx) is running, so whether it can serve your own certificate for host (ssl.certificate.existingSecret) was not checked" \
+      "kubectl -n $NAMESPACE describe pod -l app=${RELEASE}-nginx, and read its events and logs."
+    return
+  fi
+  step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
+
+  local output status=0 why
+  output=$(run_within "$OWN_CERTIFICATE_TIMEOUT" kc_exec "$pod" node /usr/src/app/HostCertificate.js --check) || status=$?
+  if [ -z "$output" ]; then
+    if [ "$status" -eq 124 ]; then
+      why="the gateway pod did not answer within $OWN_CERTIFICATE_TIMEOUT seconds"
+    elif grep -q "Cannot find module" "$KUBE_ERR_FILE" 2>/dev/null; then
+      why="its image has no HostCertificate.js: it is older than the chart"
+    else
+      why=$(kube_error)
+      why="${why:-kubectl exec gave no output}"
+      # Refused (RBAC, or a policy that turns exec away): said once, as
+      # check_server_findings says it.
+      if kube_refused; then
+        ACCESS_EXEC=no
+        refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$why"
+        return
+      fi
+    fi
+    skipped "Could not check your own certificate for host in $pod: $why"
+    add_finding "SKIP" "own-certificate-unchecked" "nginx" \
+      "Could not run node HostCertificate.js --check in the gateway pod $pod ($why), so whether it can serve your own certificate for host (ssl.certificate.existingSecret) was not checked" \
+      "Read the gateway's log (kubectl -n $NAMESPACE logs $pod): it says why it cannot serve your certificate, when it cannot. A gateway image older than the chart serves no certificate of yours at all: run the image of the chart's own version (image.tag)."
+    return
+  fi
+
+  report_own_certificate "$output"
+}
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
@@ -4581,6 +4706,7 @@ check_rollout
 check_chart_findings
 check_server_findings
 check_external_address
+check_own_certificate
 check_images
 check_changed_defaults
 check_resources

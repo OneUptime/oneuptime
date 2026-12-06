@@ -8497,6 +8497,20 @@ describe("npm run doctor -- --json and --quiet (#12821)", () => {
         options: { config: healthyConfig(["INGRESS_PROXY_PROTOCOL=true"]) },
         ids: ["proxy-protocol-trusted-addresses-empty"],
       },
+      // Your own certificate for HOST (#12971), beside PROVISION_SSL=true.
+      {
+        options: {
+          config: healthyConfig([
+            "SSL_CERTIFICATE_FILE=./certs/missing.crt",
+            "SSL_CERTIFICATE_KEY_FILE=/etc/ssl/private/oneuptime.key",
+          ]),
+        },
+        ids: [
+          "own-certificate-with-provision-ssl",
+          "own-certificate-file-missing",
+          "own-certificate-outside-certs-folder",
+        ],
+      },
     ];
 
     for (const run of runs) {

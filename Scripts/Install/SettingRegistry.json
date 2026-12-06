@@ -47,6 +47,8 @@
   "settings": [
     {"name":"HOST","group":"host","type":"string","default":"localhost","restart":"process","readBy":["app"],"helm":"host","owner":"oneuptime","template":"start","templateValue":"localhost"},
     {"name":"PROVISION_SSL","group":"https","type":"boolean","default":"false","isExact":true,"restart":"process","readBy":["app"],"helm":"ssl.provision","owner":"oneuptime","template":"start","templateValue":"false"},
+    {"name":"SSL_CERTIFICATE_FILE","group":"https","type":"string","restart":"process","readBy":["app","ingress","scripts","compose"],"helm":"ssl.certificate.existingSecret","owner":"oneuptime","template":"start","templateValue":""},
+    {"name":"SSL_CERTIFICATE_KEY_FILE","group":"https","type":"string","restart":"process","readBy":["ingress","scripts","compose"],"helm":"ssl.certificate.existingSecret","owner":"oneuptime","template":"start","templateValue":""},
     {"name":"HTTP_PROTOCOL","group":"https","type":"enum","default":"http","values":["http","https"],"isExact":true,"restart":"process","readBy":["app"],"helm":"httpProtocol","owner":"oneuptime","template":"start","templateValue":"http"},
     {"name":"HSTS_MAX_AGE_SECONDS","group":"https","type":"string","restart":"process","readBy":["app"],"helm":null,"owner":"oneuptime","template":"start","templateValue":"31536000"},
     {"name":"LETS_ENCRYPT_NOTIFICATION_EMAIL","group":"https","type":"string","default":"notifications@example.com","restart":"process","readBy":["app"],"helm":"letsEncrypt.email","owner":"oneuptime","template":"start","templateValue":""},

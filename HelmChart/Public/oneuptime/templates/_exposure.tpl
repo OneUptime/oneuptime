@@ -64,12 +64,17 @@ NodePort
 {{- end -}}
 
 {{/*
-HTTP_PROTOCOL: https or http as tls says, or httpProtocol without tls.
+HTTP_PROTOCOL: https or http as tls says, or httpProtocol without tls. With
+your own certificate for host (ssl.certificate.existingSecret, #12971), which
+the gateway serves host over HTTPS with, https, as with tls letsEncrypt:
+oneuptime.ownCertificate.problem refuses it beside any tls.
 */}}
 {{- define "oneuptime.httpProtocol" -}}
 {{- $tls := include "oneuptime.tls" . -}}
 {{- if $tls -}}
 {{- ternary "http" "https" (eq $tls "none") -}}
+{{- else if include "oneuptime.ownCertificate.secret" . -}}
+https
 {{- else -}}
 {{- .Values.httpProtocol -}}
 {{- end -}}
@@ -124,10 +129,12 @@ lookup, so it says the same under helm template.
 {{/*
 Refuses what oneuptime.exposureProblem names, and renders nothing: every
 pod that runs OneUptime (oneuptime.env.common), and the notes, call it
-beside oneuptime.validateHost.
+beside oneuptime.validateHost. Your own certificate's values with it
+(templates/_own-certificate.tpl, #12971).
 */}}
 {{- define "oneuptime.validateExposure" -}}
 {{- with include "oneuptime.exposureProblem" . -}}
 {{- fail . -}}
 {{- end -}}
+{{- include "oneuptime.validateOwnCertificate" . -}}
 {{- end -}}

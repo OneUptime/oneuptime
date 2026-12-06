@@ -1,6 +1,9 @@
 x-common-variables: &common-variables
   HOST: ${HOST}
   PROVISION_SSL: ${PROVISION_SSL}
+  # Your own certificate for HOST (#12971): the ingress serves it from the
+  # certs folder it mounts, and the app orders none for HOST while it is set.
+  SSL_CERTIFICATE_FILE: ${SSL_CERTIFICATE_FILE:-}
 
   HTTP_PROTOCOL: ${HTTP_PROTOCOL}
   # With HTTP_PROTOCOL=https, browsers are told to reach HOST over HTTPS only
@@ -1678,6 +1681,9 @@ services:
       # Your own certificate authorities, as the app takes them, for the
       # sidecar's calls: an ACME server of your own, say (#12974).
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
+      # The private key of your own certificate for HOST, SSL_CERTIFICATE_FILE
+      # (#12971): both are read from the certs folder mounted below.
+      SSL_CERTIFICATE_KEY_FILE: ${SSL_CERTIFICATE_KEY_FILE:-}
       # nginx's worker processes, a number or auto. Empty: one for each CPU
       # core the ingress may use, about 7 MiB each (run.sh).
       # docker-compose.low-ram.yml holds it to 2.
@@ -1732,10 +1738,21 @@ services:
       DATABASE_MAX_OPEN_CONNECTIONS: ${INGRESS_DATABASE_MAX_OPEN_CONNECTIONS:-5}
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
     # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    #
+    # And the certs folder beside config.env, read-only, where
+    # SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name your own
+    # certificate for HOST and its key (#12971): ./certs/oneuptime.crt is
+    # /etc/oneuptime/certs/oneuptime.crt in the ingress. The folder, not the
+    # files, so a certificate renewed by renaming a new file over the old one
+    # is seen without a restart (Nginx/HostCertificate.js).
     volumes:
       - type: bind
         source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
         target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
+      - type: bind
+        source: ./certs
+        target: /etc/oneuptime/certs
         read_only: true
     # An empty or unset ONEUPTIME_HTTP_PORT or STATUS_PAGE_HTTPS_PORT is port
     # 80 or 443, config.example.env's own, which everything on the server

@@ -4,6 +4,7 @@ import {
   Host,
   ProvisionSsl,
   IsDevelopment,
+  ServesOwnHostCertificate,
 } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
 import Domain from "Common/Types/Domain";
@@ -35,6 +36,18 @@ RunCron(
   async () => {
     if (!ProvisionSsl) {
       logger.debug(`${JOB_NAME}: provisioning disabled. Skipping execution.`);
+      return;
+    }
+
+    /*
+     * Your own certificate for HOST (SSL_CERTIFICATE_FILE, #12971): the
+     * ingress serves it, so none is ordered from Let's Encrypt, even beside
+     * PROVISION_SSL=true, which npm start and the Helm chart refuse.
+     */
+    if (ServesOwnHostCertificate) {
+      logger.debug(
+        `${JOB_NAME}: HOST is served with your own certificate (SSL_CERTIFICATE_FILE). Not ordering one from Let's Encrypt.`,
+      );
       return;
     }
 

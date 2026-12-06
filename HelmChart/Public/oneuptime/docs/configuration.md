@@ -409,6 +409,9 @@ gateway's Service is internal, with `nginx.enabled: false`, or for a `host`
 that is `localhost` or an IP address. And it refuses `exposure: loadBalancer`
 or `nodePort` with `nginx.enabled: false`, which runs no gateway.
 
+To have the gateway serve a certificate of your own for `host`, leave `tls`
+empty and see [Use your own certificate](#use-your-own-certificate).
+
 ## Networking & ingress
 
 | Parameter                    | Description                                                          | Default        |
@@ -2285,8 +2288,10 @@ too.
 Set `httpProtocol: https` once people reach OneUptime over HTTPS, whether TLS
 ends at the chart's nginx (`ssl.provision: true`) or at a proxy, load balancer
 or CDN in front of it. `tls: letsEncrypt` or `tls: external` sets it for you
-(see [Exposure and TLS](#exposure-and-tls)). Besides building `https://`
-links, OneUptime then:
+(see [Exposure and TLS](#exposure-and-tls)), and so does your own certificate
+in `ssl.certificate.existingSecret` (see
+[Use your own certificate](#use-your-own-certificate)). Besides building
+`https://` links, OneUptime then:
 
 - keeps sign-in cookies on HTTPS (`Secure`), so a browser never sends a
   session over plain HTTP;
@@ -2312,6 +2317,72 @@ extraEnv:
   - name: HSTS_MAX_AGE_SECONDS
     value: "0"
 ```
+
+## Use your own certificate
+
+The chart's gateway serves `host` over HTTPS with a certificate you already
+have: one your own certificate authority issued, a wildcard certificate, or one
+you bought. No proxy goes in front of it, and nothing is ordered from Let's
+Encrypt for `host`.
+
+| Parameter                         | Description | Default |
+|-----------------------------------|-------------|---------|
+| `ssl.certificate.existingSecret`  | A `kubernetes.io/tls` Secret of yours, in the release's namespace, with the certificate for `host`, followed by its chain, as `tls.crt` and its private key as `tls.key`. | `""` |
+
+Make the Secret from the certificate and its key, each in PEM form, the key
+without a passphrase:
+
+```bash
+kubectl create secret tls oneuptime-tls -n oneuptime \
+  --cert=fullchain.pem --key=privkey.pem
+```
+
+and name it in your values:
+
+```yaml
+host: oneuptime.example.com
+ssl:
+  certificate:
+    existingSecret: oneuptime-tls
+```
+
+The gateway mounts the Secret and serves `host` with it on `nginx.ports.https`.
+`httpProtocol` is then `https`, and OneUptime orders no certificate for `host`.
+Leave `tls` empty and `ssl.provision` off: the chart refuses either beside the
+Secret, and says which to remove. It also refuses the Secret where nobody would
+reach the certificate: with `nginx.enabled: false`, or behind an ingress
+controller or a Gateway that reaches the gateway through an internal Service.
+Give the certificate to your ingress controller (`ingress.tls`) or Gateway
+there instead.
+
+The certificate has to cover `host`: its name, or a wildcard such as
+`*.example.com`. The gateway checks the pair before it serves it: the key is
+the certificate's, the certificate covers `host`, is valid now, and comes
+before its chain. It serves no pair that fails a check: `host` keeps the
+certificate it had, or the gateway's temporary one, which browsers refuse, and
+the gateway's log says why every minute until it is fixed. So does
+[`diagnose.sh`](troubleshooting.md). `helm install` and `helm upgrade` say
+when the Secret is not there, or holds no certificate or key in PEM form. The
+volume is optional, so the gateway starts without the Secret too, and serves
+your certificate once the Secret is there.
+
+To renew the certificate, replace what the Secret holds:
+
+```bash
+kubectl create secret tls oneuptime-tls -n oneuptime \
+  --cert=fullchain.pem --key=privkey.pem \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+The kubelet updates the gateway's copy of the Secret, usually within a minute
+or two, and the gateway serves the new certificate within a minute after
+that, with no restart or `helm upgrade`. A Secret that cert-manager keeps
+renewed works the same way: name the Secret of its `Certificate`.
+
+**OneUptime Health** in the Admin Dashboard warns 14 days before the
+certificate people get at `host` expires, and emails the server admins.
+Status pages and dashboards on custom domains keep certificates of their own:
+free ones with `letsEncrypt.enabled: true`, or one you upload for each domain.
 
 ## SMS and calls (Twilio)
 

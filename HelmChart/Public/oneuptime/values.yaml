@@ -159,6 +159,16 @@ ssl:
   # Automatically provision a Let's Encrypt certificate for the primary host when set to true.
   # If you enable this, please make sure that the host is publicly accessible via port 80 and 443.
   provision: false
+  # Your own certificate for host (#12971): from your certificate authority, a
+  # wildcard, or one you bought. Name a kubernetes.io/tls Secret of yours, in
+  # the release's namespace, that holds it, followed by its chain, as tls.crt
+  # and its private key as tls.key (kubectl create secret tls). The gateway
+  # then serves host over HTTPS with it, on nginx.ports.https, and picks up
+  # new contents of the Secret within a minute or two, with no restart.
+  # Leave provision off and tls empty: OneUptime's links are then https://.
+  # See "Use your own certificate" in docs/configuration.md.
+  certificate:
+    existingSecret: ""
   # Skip TLS certificate verification for outbound HTTPS requests (self-signed certs / internal endpoints).
   # Not safe for production — risk of MITM attacks. To reach servers your own
   # certificate authority signed, give it in trustedCaBundle below instead.

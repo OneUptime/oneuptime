@@ -63,6 +63,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
 | `PROVISION_SSL` | Whether OneUptime gets and renews a certificate for HOST from Let's Encrypt itself. | true or false | `false` | `ssl.provision` | npm start / helm upgrade |
+| `SSL_CERTIFICATE_FILE` | Your own certificate for HOST, followed by its chain: a PEM file in the certs folder beside config.env, which the ingress serves HOST over HTTPS with. | text |  | `ssl.certificate.existingSecret` | npm start / helm upgrade |
+| `SSL_CERTIFICATE_KEY_FILE` | The private key of SSL_CERTIFICATE_FILE, without a passphrase: a PEM file in the certs folder beside config.env. | text |  | `ssl.certificate.existingSecret` | npm start / helm upgrade |
 | `HTTP_PROTOCOL` | How people reach OneUptime: http, or https once it has a certificate. | http or https | `http` | `httpProtocol` | npm start / helm upgrade |
 | `HSTS_MAX_AGE_SECONDS` | How long a browser keeps to HTTPS for HOST once OneUptime has told it to. | text |  | extraEnv | npm start / helm upgrade |
 | `LETS_ENCRYPT_NOTIFICATION_EMAIL` | Where Let's Encrypt writes when a certificate is about to expire. | text | `notifications@example.com` | `letsEncrypt.email` | npm start / helm upgrade |

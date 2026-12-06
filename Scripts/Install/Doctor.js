@@ -103,6 +103,7 @@ const {
   tlsSettingInConfigFindings,
   trustedCaFileFindings,
 } = require("./TrustedCaCertificates");
+const { ownCertificateFindings } = require("./OwnCertificate");
 const {
   makePrivate,
   sharedFindingOf,
@@ -2908,6 +2909,18 @@ const run = async (options) => {
   // The file of your own certificate authorities, as npm start checks it (#12974).
   add(
     trustedCaFileFindings({ settings: settings, cwd: cwd }).map((entry) => {
+      return finding(
+        identityOf(entry),
+        FROM_PREFLIGHT_LEVEL[entry.level] || "warn",
+        entry.message,
+        entry.fix,
+      );
+    }),
+  );
+
+  // Your own certificate for HOST, as npm start checks it (#12971).
+  add(
+    ownCertificateFindings({ settings: settings, cwd: cwd }).map((entry) => {
       return finding(
         identityOf(entry),
         FROM_PREFLIGHT_LEVEL[entry.level] || "warn",
