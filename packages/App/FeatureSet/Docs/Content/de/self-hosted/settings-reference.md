@@ -75,7 +75,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | --- | --- | --- | --- | --- | --- |
 | `ONEUPTIME_SECRET` | Signs what OneUptime's services send each other: the same in every one of them. | a secret |  | `oneuptimeSecret` | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY` | The key a probe of your own registers with. | a secret |  | `registerProbeKey` | npm start / helm upgrade |
-| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
+| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#das-datenbankpasswort-ändern) |
 | `CLICKHOUSE_PASSWORD` | ClickHouse's password. | a secret |  | `externalClickhouse.password`, `clickhouse.auth.password` | npm start / helm upgrade |
 | `VALKEY_PASSWORD` | Valkey's password. | a secret |  | `externalValkey.password`, `valkey.auth.password` | npm start / helm upgrade |
 | `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#encryption_secret-rotieren) |
@@ -84,7 +84,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ONEUPTIME_SETUP_TOKEN` | Only a sign-up link that holds it creates a new server's first account. | a secret |  |  | npm start / helm upgrade |
 | `ALLOW_ENCRYPTION_SECRET_MISMATCH` | Starts OneUptime even when ENCRYPTION_SECRET does not match the one the data was written with. | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_PASSWORD_FILE` | A file that holds CLICKHOUSE_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |
-| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
+| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#das-datenbankpasswort-ändern) |
 | `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#encryption_secret-rotieren) |
 | `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |

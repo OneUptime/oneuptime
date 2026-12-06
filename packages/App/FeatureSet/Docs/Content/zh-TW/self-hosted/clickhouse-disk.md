@@ -35,6 +35,7 @@ ClickHouse 保存伺服器的所有遙測資料：日誌、指標、追蹤、例
 OneUptime 根據 ClickHouse 已知的資訊預測每顆 ClickHouse 磁碟何時會滿：最近七個完整日中，一天的遙測資料在磁碟上占用多少空間，以及一天的資料在被保留期刪除之前會留存多久。因此，一顆仍在增長、但最終會停在保留期所保留之量的磁碟，不會被說成會滿：保留 15 天的遙測資料，在第一天的資料被刪除之後，就不會再讓磁碟增長。
 
 - **OneUptime 健康狀態 > 容量** 和 **OneUptime 健康狀態 > ClickHouse** 會顯示每顆磁碟最近 30 天的狀況，並說明它何時會滿，例如「以每天 40 GB 的速度，它大約 5 天後會填滿」，或它的保留期會讓它停在多少，例如「依它的保留期，它會穩定在 500 GB 中的大約 480 GB」。
+- **OneUptime Health > Capacity**, under **Capacity plan**, says whether the disk has room for half again as much as its data settles at, and the size that does: with the `helm upgrade` that sets it on Kubernetes, or as the size to grow the server's disk to on Docker Compose.
 - 預測會在 14 天內滿的磁碟，無論目前有多滿，都算接近上限：每位主要管理員都會收到說明磁碟何時會滿的電子郵件，而 OneUptime 健康狀態會顯示一則附有日期的 **ClickHouse 磁碟** 發現。在 3 天內會滿時，他們會收到第二封電子郵件（標示為嚴重），而該發現會成為需要修正的問題。透過推播和簡訊傳送的故障通知仍然在使用率達到 90% 時發出。
 - 新伺服器會說明目前還沒有足夠的歷史資料：預測需要磁碟上有三天的遙測資料。
 - 無法讀取 ClickHouse 的 parts 時（例如在沒有回應的節點上），預測會改為讀取磁碟自己的樣本：最近兩週內每天之間變化量的中位數。

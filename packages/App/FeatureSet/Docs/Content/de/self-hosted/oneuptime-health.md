@@ -10,7 +10,7 @@ OneUptime prüft sich alle 5 Minuten selbst: seine Datenbanken, seine Hintergrun
 - [Zustand von ClickHouse](#zustand-von-clickhouse): Abgewiesene Einfügungen, Mutationen, Parts, sein Datenträger und sein Schema.
 - [Telemetrie und Uhren](#telemetrie-und-uhren): Abgewiesene Telemetrie und Uhren, die nicht übereinstimmen.
 - [Sonden](#sonden): Batching, Pings, der synthetische Browser und Replikate.
-- [Adresse und Zertifikate](#adresse-und-zertifikate): Besucheradressen, Live-Aktualisierungen, TLS und die Zertifikate benutzerdefinierter Domains.
+- [Address and certificates](#adresse-und-zertifikate): Visitor addresses, live updates, TLS, your own certificate authority and custom domains' certificates.
 - [Einstellungen, Lizenz und Nachrichten](#einstellungen-lizenz-und-nachrichten): Umgebungsvariablen, Migrationen beim Start, die Zwei-Faktor-Authentifizierung der Master-Admins, die Enterprise-Lizenz, Nachrichtenversand und benutzerdefinierte Kanäle sowie Slack und Microsoft Teams.
 - [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [Prüfungen, die nicht laufen konnten](#prüfungen-die-nicht-laufen-konnten): Wenn OneUptime nicht lesen konnte, was es prüft.
@@ -127,6 +127,8 @@ Einen Pod `my-oneuptime-valkey-queue-0` gibt es nur mit `valkey.queue.enabled`. 
 ### PostgreSQL-Verbindungen
 
 PostgreSQL ist nahe an `max_connections`. Sobald jede Verbindung belegt ist, lehnt es neue ab, und Anfragen und Hintergrundjobs schlagen fehl.
+
+OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once the count is back under 80%.
 
 :::tabs
 @tab Docker Compose
@@ -468,7 +470,9 @@ Das Valkey des Charts startet mit `noeviction`: Behalten Sie das bei, wenn Sie `
 
 ### Arbeitsspeicher von Valkey
 
-Valkey ist nahe an seinem `maxmemory`. Sobald es voll ist, lehnt es Schreibvorgänge ab: Hintergrundjobs können nicht eingereiht werden, und Telemetrie wird abgewiesen.
+Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+
+OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
 
 :::tabs
 @tab Docker Compose
@@ -489,6 +493,8 @@ Erhöhen Sie `valkey.master.resources.limits.memory` (`maxmemory` von Valkey ist
 
 Valkey hat Schlüssel verworfen, um Platz zu schaffen, und mit ihnen Hintergrundjobs, Zähler von Ratenbegrenzungen oder Sperren. Das passiert, wenn die Verdrängungsrichtlinie nicht `noeviction` ist und der Arbeitsspeicher voll ist. Beheben Sie beides, wie in [Verdrängungsrichtlinie von Valkey](#verdrängungsrichtlinie-von-valkey) und [Arbeitsspeicher von Valkey](#arbeitsspeicher-von-valkey).
 
+Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the Master Admin Alert, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+
 :::tabs
 @tab Docker Compose
 ```bash
@@ -503,6 +509,8 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 ### Von Valkey abgelehnte Verbindungen
 
 Valkey hat Verbindungen abgelehnt, weil es `maxclients` erreicht hat. Jede Verbindung einer App, eines Workers und einer Sonde zählt.
+
+As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
 
 :::tabs
 @tab Docker Compose
@@ -541,6 +549,33 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 ```
 
 Ein volles Volume: Erhöhen Sie `valkey.master.persistence.size` und führen Sie dann `helm upgrade` aus.
+:::
+
+### Valkey restarted
+
+The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+
+The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+
+Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
+sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
+npm run logs --services=valkey
+```
+
+To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+@tab Kubernetes
+```bash
+kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
+kubectl describe pod my-oneuptime-valkey-0
+```
+
+To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Zustand von ClickHouse
@@ -924,7 +959,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` zählt Ihren Proxy und den Ingress von OneUptime: Zählen Sie für jeden weiteren Proxy, der an `X-Forwarded-For` anhängt, etwa ein CDN, einen hinzu. Führen Sie dann `npm start` aus. Läuft der Proxy auf einem anderen Rechner, lassen Sie mit Ihrer Firewall nur den Proxy die Ports 80 und 443 erreichen. [Einen eigenen Reverse Proxy verwenden](/docs/installation/docker-compose#einen-eigenen-reverse-proxy-verwenden) enthält jeden Schritt.
+`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#einen-eigenen-reverse-proxy-verwenden) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) shows.
 @tab Kubernetes
 Ist der Gateway-Service des Charts ein `LoadBalancer` oder `NodePort`, erhalten Sie die Adresse jedes Besuchers auf dem Weg zum Gateway. Setzen Sie dies in Ihren Helm-Werten und führen Sie dann `helm upgrade` aus:
 
@@ -936,7 +971,7 @@ nginx:
 
 Hinter Ihrem eigenen Ingress-Controller (`ingress.enabled`) setzen Sie stattdessen `externalTrafficPolicy: Local` am eigenen Service des Controllers. Das Chart macht den Service des Gateways intern, damit der Controller der einzige Zugang ist, und setzt `trustedProxyHops` für die Klasse des Controllers.
 
-Ein Load Balancer, der die Verbindung selbst beendet, etwa ein AWS Classic Load Balancer, zeigt unabhängig von der Richtlinie seine eigene Adresse: Stellen Sie einen Ingress-Controller davor, der das PROXY-Protokoll liest, und lassen Sie Personen über den Ingress des Charts herein. Erhöhen Sie `trustedProxyHops` nicht, um eine geteilte Adresse auszugleichen: Jenseits der Proxys, die ein Besucher tatsächlich durchläuft, liest OneUptime einen Eintrag, den der Besucher selbst schreibt.
+A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
 :::
 
 ### Live-Aktualisierungen
@@ -973,13 +1008,13 @@ Richten Sie den DNS-Eintrag der Domain auf den Load Balancer des Clusters, und l
 
 ### Prüfung von TLS-Zertifikaten
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` schaltet die Zertifikatsprüfung für jede HTTPS-Verbindung ab, die OneUptime aufbaut, sodass jeder im Netzwerk lesen und ändern kann, was es sendet. Vertrauen Sie stattdessen der Zertifizierungsstelle, die Ihr Netzwerk verwendet.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 :::tabs
 @tab Docker Compose
-Entfernen Sie `NODE_TLS_REJECT_UNAUTHORIZED` aus `config.env`. Legen Sie das Zertifikat Ihrer Zertifizierungsstelle in einer Datei ab, und nennen Sie diese mit `NODE_EXTRA_CA_CERTS`. Führen Sie dann `npm start` aus.
+Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
 @tab Kubernetes
-Entfernen Sie `NODE_TLS_REJECT_UNAUTHORIZED` aus Ihren Helm-Werten und jedem `extraEnv`. Binden Sie das Zertifikat Ihrer Zertifizierungsstelle in die Pods ein, und nennen Sie es mit `NODE_EXTRA_CA_CERTS`. Führen Sie dann `helm upgrade` aus.
+Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
 :::
 
 ### Your own certificate authority

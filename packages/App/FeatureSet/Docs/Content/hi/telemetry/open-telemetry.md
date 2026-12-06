@@ -373,7 +373,7 @@ HTTP पर हर सिग्नल का एंडपॉइंट के न
 
 OneUptime वेब ऐप वाले ही होस्ट पर, पोर्ट 443 पर TLS के ज़रिए OTLP/gRPC देता है। `OTEL_EXPORTER_OTLP_PROTOCOL` को `grpc` और `OTEL_EXPORTER_OTLP_ENDPOINT` को `https://oneuptime.com:443` पर सेट करें, और वही `x-oneuptime-token` हेडर भेजें। Collector में `endpoint: oneuptime.com:443` और वही `headers` के साथ `otlp` एक्सपोर्टर इस्तेमाल करें।
 
-सेल्फ़-होस्टेड इंस्टॉलेशन में gRPC केवल HTTPS पर OneUptime तक पहुंचता है: सादा-HTTP (h2c) कनेक्शन अस्वीकार हो जाता है। अगर आपका इंस्टेंस सादे HTTP पर चलता है, तो OTLP/HTTP इस्तेमाल करें।
+A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself, and without TLS on port 4317, the OpenTelemetry default: set `OTEL_EXPORTER_OTLP_ENDPOINT` to `http://your-oneuptime-host:4317`, whose `http://` turns TLS off, or in a collector's `otlp` exporter set `tls.insecure: true`. On port 443 a plain-HTTP (h2c) connection is refused. On Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` publishes port 4317 (see [Send OTLP over gRPC](/docs/installation/docker-compose#send-otlp-over-grpc)), and on Kubernetes, the Helm chart's `nginx.ports.otlpGrpc`.
 
 किसी कुंजी की दो सेटिंग केवल OTLP/HTTP पर लागू होती हैं: उसकी **प्रति मिनट अनुरोध सीमा** और उसका **पिन किया गया सेवा नाम**। gRPC पर भेजा गया डेटा वही `service.name` रखता है जिसके साथ वह भेजा गया था, और सीमा में नहीं गिना जाता।
 

@@ -108,7 +108,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-最後一行會印出還原的 id 和 `RESTORED`。`oneuptime` 是 `config.env` 中的 `CLICKHOUSE_DATABASE`：如果你變更過它，請換成你的值。ClickHouse 要在 PostgreSQL 之前還原，因為還原 PostgreSQL 的步驟最後會啟動 OneUptime。
+The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because OneUptime starts once PostgreSQL is restored, with the `npm start` below.
 
 ### 在新伺服器上還原 PostgreSQL
 
@@ -351,7 +351,7 @@ CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-在 Docker Compose 上，請使用 PostgreSQL 15：`npm run backup` 以 PostgreSQL 15 的 `pg_dump` 傾印，而它無法傾印較新的伺服器。
+On Docker Compose, use the major version your install runs, `POSTGRES_VERSION` in `config.env` (17 on a new install, 15 when it is not set): `npm run backup` dumps with that version's `pg_dump`, which cannot dump a newer server.
 
 ### 停止 OneUptime 並備份 PostgreSQL
 

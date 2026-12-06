@@ -35,7 +35,7 @@ ClickHouse는 서버의 모든 텔레메트리, 즉 로그, 메트릭, 트레이
 OneUptime은 ClickHouse가 이미 알고 있는 것으로 각 ClickHouse 디스크가 언제 가득 찰지 예측합니다. 지난 7일(온전한 하루 기준) 동안 하루치 텔레메트리가 디스크에서 차지하는 크기와, 하루치 텔레메트리가 보존 기간에 따라 삭제되기 전까지 남아 있는 기간입니다. 그래서 보존 기간이 유지하는 양까지 아직 차오르는 중인 디스크는 가득 찬다고 하지 않습니다. 15일 동안 보존되는 텔레메트리는 첫날 분량이 삭제되면 더 이상 디스크를 늘리지 않습니다.
 
 - **OneUptime 상태 > 용량**과 **OneUptime 상태 > ClickHouse**에 각 디스크의 지난 30일이 표시되며, "하루 40 GB씩이면 약 5일 뒤 가득 찹니다"처럼 언제 가득 찰지, 또는 "보존 설정에 따라 500 GB 중 약 480 GB에서 안정됩니다"처럼 보존 기간에 따라 어디에서 머무는지 알려 줍니다.
-- **OneUptime 상태 > 용량**의 **플랜**은 디스크에 데이터가 안정되는 크기의 1.5배를 담을 공간이 있는지와 그만큼 담을 수 있는 크기를 알려 줍니다. Kubernetes에서는 그 크기를 설정하는 `helm upgrade`로, Docker Compose에서는 서버 디스크를 늘릴 크기로 알려 줍니다.
+- **OneUptime Health > Capacity**, under **Capacity plan**, says whether the disk has room for half again as much as its data settles at, and the size that does: with the `helm upgrade` that sets it on Kubernetes, or as the size to grow the server's disk to on Docker Compose.
 - 14일 안에 가득 찰 것으로 예측되는 디스크는 얼마나 찼든 한도에 근접한 것으로 봅니다. 모든 마스터 관리자가 언제 가득 찰지 알려 주는 이메일을 받고, OneUptime 상태에 그 날짜와 함께 **ClickHouse 디스크** 발견 사항이 표시됩니다. 3일 안이면 심각으로 표시된 두 번째 이메일을 받고, 이 발견 사항은 고쳐야 할 것이 됩니다. 푸시와 SMS로 보내는 중단 알림은 여전히 사용률 90%에서 발송됩니다.
 - 새 서버에는 아직 기록이 충분하지 않다고 표시됩니다. 예측하려면 디스크에 3일 치 텔레메트리가 있어야 합니다.
 - 응답하지 않는 노드처럼 ClickHouse의 파트를 읽을 수 없는 곳에서는 대신 디스크 자체의 샘플로 예측합니다. 지난 2주 동안 하루에서 다음 날까지의 변화량의 중앙값입니다.

@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-प्रोब सर्वर का अपना नेटवर्क साझा करते हैं, इसलिए हर प्रोब अपने मेट्रिक्स सिर्फ़ `127.0.0.1` पर, अपने अलग पोर्ट पर परोसता है: `GLOBAL_PROBE_1_PROMETHEUS_PORT` सेट करें, और दूसरे प्रोब के लिए `GLOBAL_PROBE_2_PROMETHEUS_PORT`, और `DISABLE_TELEMETRY_FOR_PROBE=false` से उनकी टेलीमेट्री चालू करें। उसी सर्वर पर चलने वाला Prometheus उन पोर्ट पर `127.0.0.1` को स्क्रेप करता है।
+The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
 
 #### Grafana डैशबोर्ड
 
@@ -399,7 +399,7 @@ OneUptime के अपने PostgreSQL, ClickHouse और Valkey। `db.system
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | काउंटर | `1` | `redis.client` | Valkey से दोबारा कनेक्शन, `redis.client` के हिसाब से: `primary`, क्यू के लिए `bullmq`, किसी क्यू जॉब के बाहर जोड़े गए जॉब के लिए `bullmq-fail-fast`, जिन्हें क्यू वाले Valkey के उपलब्ध न रहने के दौरान अस्वीकार किया जाता है, या `job-data`, उस डेटा के लिए जिसे क्यू में डाले गए जॉब एक अलग क्यू Valkey से पढ़ते हैं |
+| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
 | `oneuptime.redis.connected` | गेज | `1` | `redis.client` | `1` जब तक क्लाइंट Valkey से कनेक्टेड है, `0` जब तक नहीं है |
 | `oneuptime.cache.request.count` | काउंटर | `1` | `cache.tier`, `outcome` | कैश लुकअप, `cache.tier` और `outcome` के हिसाब से: `hit`, `miss` या `error` |
 | `oneuptime.cache.eviction.count` | काउंटर | `1` | `cache.tier`, `reason` | वे एंट्री जिन्हें किसी इन-मेमोरी कैश ने हटा दिया या लेने से मना कर दिया, `reason` के हिसाब से |
@@ -529,7 +529,7 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 | `probe.scheduling.running` | गेज | `1` | `lane` | इस `app` सर्वर पर अभी चल रहे, काम के लिए प्रोब के अनुरोध |
 | `probe.scheduling.slot_wait` | हिस्टोग्राम | `ms` | `lane` | प्रोब के हर अनुरोध ने किसी स्लॉट के लिए कितनी देर प्रतीक्षा की |
 | `probe.scheduling.refused.count` | काउंटर | `1` | `lane`, `reason` | प्रोब के वे अनुरोध जिन्हें व्यस्त होने का जवाब मिला, `reason` के हिसाब से: `queue-full` या `waited-too-long` |
-| `probe.scheduling.reconnect.count` | काउंटर | `1` | `lane` | वे जवाब जिन्होंने किसी प्रोब से फिर से कनेक्ट करने को कहा, क्योंकि अनुरोध किसी स्लॉट की प्रतीक्षा कर रहे थे |
+| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
 | `probe.dispatch.lag` | हिस्टोग्राम | `ms` | — | हर मॉनिटर अपने नियत समय के बाद कितनी देर से अपने प्रोब को सौंपा गया: एक पूरा अंतराल या उससे ज़्यादा का मतलब है एक छूटी हुई जाँच |
 | `probe.monitor_test.wait` | हिस्टोग्राम | `ms` | — | "मॉनिटर का परीक्षण करें" के हर रन ने किसी प्रोब के लिए कितनी देर प्रतीक्षा की |
 

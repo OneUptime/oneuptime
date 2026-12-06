@@ -140,7 +140,7 @@ L'avvio rapido esegue OneUptime da un solo file, per provarlo: per un server su 
 - Limiti di memoria dimensionati sul server: con meno di 16 GB di memoria, impostali tu in `.env`, come mostra l'intestazione del file.
 - Gli overlay low-RAM e scale, il ClamAV incluso e il file append-only di Valkey (`VALKEY_APPEND_ONLY`).
 - OTLP su gRPC sulla porta 4317, che l'installazione completa apre: l'avvio rapido la apre solo finché `.env` imposta `ONEUPTIME_OTLP_GRPC_PORT`, come mostra l'intestazione del file.
-- Una tua autorità di certificazione (`TRUSTED_CA_CERTIFICATES_FILE`): l'avvio rapido non monta alcun file con i suoi certificati.
+- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
 
 Se disponi già di Docker con il plugin Compose v2 e vuoi avviare OneUptime senza clonare il repository né installare Node.js sull'host, scarica il file autonomo `compose.quickstart.yml`, con accanto il profilo seccomp della sonda, e avvialo in quella cartella:
 
@@ -194,6 +194,8 @@ cp config.example.env config.env
 `config.env` conterrà ogni password e chiave della tua installazione. `npm start` lo rende leggibile e scrivibile solo da te (modo `600`) prima di scriverle, e avvisa quando un `config.env` è leggibile da altri utenti del server. Vedi [Tenere i segreti nel tuo archivio dei segreti](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store).
 
 `config.example.env` elenca le impostazioni che la maggior parte delle installazioni cambia. Ogni altra impostazione che il server di OneUptime legge funziona anche in `config.env`, come `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` per il limite di frequenza degli accessi: `npm start` la passa a OneUptime, e un'impostazione che non imposti mantiene il suo valore predefinito.
+
+The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
 
 `npm start` avvisa di un nome in `config.env` che nessuna parte di OneUptime legge, e indica l'impostazione che probabilmente intendevi:
 
@@ -897,7 +899,7 @@ Su un server in cui Docker ha meno di 16 GB di memoria, `npm start` dà a ogni s
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` vale 2048 MB su ogni server in cui viene impostato: spazio per la sonda e un'esecuzione sintetica fino a 1,5 GiB, così `probe-1` fa le sue esecuzioni sintetiche una alla volta, come dice il suo log all'avvio. Non rientra nei quattro quinti, perché il browser di un'esecuzione, di solito da 600 a 900 MiB, occupa la sua memoria solo finché l'esecuzione dura. Finché `config.env` imposta `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` o `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, `npm start` non dà alcun limite a `probe-1`, e lo segnala a ogni avvio: un `config.env` della versione 18.3.0 o precedente li imposta a `4` e `1610612736`, quattro esecuzioni insieme fino a 1,5 GiB ciascuna, che 2048 MB non possono contenere. Svuota entrambi perché il limite venga impostato.
 
-`npm start` compila un'impostazione vuota o mancante, e mantiene un valore che imposti tu: un'impostazione che svuoti viene dimensionata di nuovo all'avvio successivo. Con 16 GB o più non ne imposta nessuna, e ogni servizio mantiene il proprio valore predefinito. Non ne imposta nessuna nemmeno con l'overlay a bassa RAM, che limita da sé ogni container. Un'installazione precedente a queste impostazioni ha `VALKEY_MAX_MEMORY=2gb` in `config.env`, che `npm start` mantiene: quando segnala che i limiti insieme occupano una parte eccessiva della memoria, svuota quell'impostazione.
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM override either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
 
 `npm start` scrive anche in `config.env` la memoria per cui ha dimensionato i limiti, come `ONEUPTIME_MEMORY_SIZED_FOR`. Quando la memoria di Docker cambia di più del 5%, come quando ridimensioni il server, dimensiona di nuovo ogni limite che ha ancora il valore che ha scritto. Con 16 GB o più, e senza l'overlay di scala, li svuota, così ogni servizio torna al proprio valore predefinito. Stampa ogni limite che ha cambiato. Un limite che hai cambiato resta come l'hai impostato; quando è meno della metà di ciò che `npm start` gli darebbe, `npm start` lo segnala a ogni avvio.
 
@@ -976,6 +978,8 @@ Puoi anche regolare con precisione i limiti dei datastore direttamente in `confi
 Con il profilo `pgbouncer`, PostgreSQL vede solo le connessioni che apre il pool di PgBouncer: al massimo `PGBOUNCER_DEFAULT_POOL_SIZE` (200 per impostazione predefinita), con il tetto di `PGBOUNCER_MAX_DB_CONNECTIONS`. Quando sono tutte in uso, le istruzioni attendono in PgBouncer e, dopo `PGBOUNCER_QUERY_WAIT_TIMEOUT` (30 secondi), vengono rifiutate. **Integrità > Capacità** legge il pool di PgBouncer: quando un'istruzione vi ha atteso un secondo, o ci sono istruzioni in attesa in due letture a un secondo di distanza, **Connessioni PostgreSQL** è vicino al suo limite e gli amministratori principali ricevono un'email. Un pool pieno senza nulla in attesa è sano. Aumenta `PGBOUNCER_DEFAULT_POOL_SIZE` in `config.env`, entro `PGBOUNCER_MAX_DB_CONNECTIONS` (450 per impostazione predefinita) e `POSTGRES_MAX_CONNECTIONS` (500 per impostazione predefinita), aumentando anche questi quando serve di più, ed esegui `npm start`. Oppure dai più CPU a PostgreSQL, così ogni istruzione tiene la sua connessione per meno tempo.
 
 Per mantenere l'overlay e i suoi profili con `npm start` e `npm run update`, impostali in `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, e `COMPOSE_PROFILES` con i profili che esegui, come `worker,pgbouncer`. `config.example.env` elenca ogni impostazione che l'overlay legge.
+
+To know whether a server needs the overlay, open **Admin Dashboard → OneUptime Health → Capacity**. Under **Capacity plan**, it holds the telemetry the server took over the last 30 days to the [starting tiers](/docs/installation/sizing#livelli-di-partenza), and prints the `config.env` lines that run the `medium` profile's tiers, merged with the files and profiles `config.env` already names, then `npm start`.
 
 ## Mettere i dati di OneUptime su un disco dedicato
 
@@ -1082,6 +1086,8 @@ Passare a una nuova versione major (dalla 13 alla 14, per esempio) può richiede
 Per seguire invece il canale stable, imposta `APP_TAG=stable` (`enterprise-stable` per la Enterprise Edition) ed esegui `npm run update`: questa cartella segue allora il branch `stable`, che contiene la release più recente uscita da una settimana senza una release correttiva. [Canali di release](/docs/installation/upgrading#canali-di-release) dice di più.
 
 Per passare a una release e restarci, esegui `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: fa il checkout dei file di quella release e imposta `APP_TAG` su di essa, così le immagini della release girano con i suoi file. `npm run update` si ferma prima di cambiare qualsiasi cosa quando l'aggiornamento salterebbe una versione principale, e stampa questo comando per ogni versione principale, una alla volta.
+
+On a server with no internet access, `npm run update` takes the release from a bundle that `air-gap.sh` saved on a machine that reaches GitHub and Docker Hub: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` checks it, loads its images and moves the files to it, with no `docker compose pull`. When `npm run update` cannot reach GitHub and has no bundle, it says so and changes nothing. `IMAGE_REGISTRY` in `config.env` pulls every image from your own registry instead of Docker Hub. See [Docker Compose without internet access](/docs/installation/air-gapped#docker-compose).
 
 Un'impostazione ancora a un valore predefinito che una release successiva ha cambiato di proposito non è un valore tuo: `npm run update` imposta il nuovo valore predefinito, oppure dice cosa è cambiato dove il nuovo valore cambia ciò che fa OneUptime, come elenca [Impostazioni il cui valore predefinito è cambiato](/docs/installation/upgrading#impostazioni-il-cui-valore-predefinito-è-cambiato). `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env` mantiene le impostazioni che indica.
 
@@ -1248,7 +1254,7 @@ Per un job cron che deve inviare un'email solo quando qualcosa non va:
 npm run --silent doctor -- --quiet
 ```
 
-Non stampa nulla quando va tutto bene, e altrimenti ciò che richiede attenzione, prima il più grave, ciascuno con la sua correzione. `--fix` non viene eseguito con `--json` o `--quiet`, perché chiede conferma prima di ogni correzione. Su Kubernetes, `diagnose.sh --json` e `diagnose.sh --quiet` fanno lo stesso, e così il doctor dell'avvio rapido autonomo, con `-T` perché Docker Compose non gli dia un terminale: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix, nor does `--bundle`, whose archive holds the report they do not print. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## Sorvegliare OneUptime dall'esterno
 

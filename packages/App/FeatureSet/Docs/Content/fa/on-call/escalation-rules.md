@@ -88,6 +88,15 @@ flowchart TB
 
 سطحی که وقتی به آن می‌رسد کسی برای خبر کردن ندارد، بی‌درنگ رد می‌شود: سطح بعدی همان لحظه خبر می‌شود، بدون انتظار. چنین سطحی یا پاسخ‌دهنده‌ای ندارد، یا پاسخ‌دهندگانش در آن لحظه کسی برای خبر کردن به دست نمی‌دهند: تیمی بدون عضو، زمان‌بندی‌ای که کسی در آن آنکال نیست، یا افرادی که غایب‌اند و کسی جایشان را پر نمی‌کند، پروژه را ترک کرده‌اند یا اصلاً در دسترس نیستند. وقتی هیچ سطحی کسی برای خبر کردن ندارد، سیاست بی‌درنگ متوقف می‌شود و تکرار نمی‌شود.
 
+A level none of whose pages was delivered is passed at once too. When the carrier or the push service reports that every page a level sent failed (an SMS undelivered, a call that failed, a push notification the phone never got) and the people it paged have nothing left to send, the next level is paged straight away, without waiting out the level's wait. The incident's or alert's feed says so. The level waits as before when any of its pages may still reach somebody:
+
+- a page not reported yet, or still being sent;
+- an email the mail server accepted: OneUptime cannot tell whether it arrived, so it counts as delivered;
+- a call that rang but was not answered: it reached the phone;
+- a person whose rules still have something to send, such as a call after 5 minutes, or a notification that repeats until acknowledged.
+
+A page sent again after a failure is not failed until its last try fails. The last level of the policy always waits out its wait before the policy starts again or stops, so a phone that is off is not paged again within a minute. Paging stops as usual once the incident or alert is acknowledged or resolved.
+
 برای تکرار یک سیاست، روی **ویرایش** در کارت **تکرار سیاست** کلیک کنید، **دوباره از Level 1 شروع کن** را انتخاب کنید و **چند بار دیگر؟** را تنظیم کنید.
 
 ### خلاصه تشدید

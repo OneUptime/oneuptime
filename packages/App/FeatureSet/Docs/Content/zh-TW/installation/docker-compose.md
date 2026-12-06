@@ -82,14 +82,22 @@ Docker 把 OneUptime 的資料庫放在它的資料根目錄 `/var/lib/docker` �
 - **Docker** 以及 **Docker Compose v2** 外掛程式（也就是 `docker compose` 指令）。
 - **Git**，用來取得 OneUptime。
 - **Node.js 和 npm**，用來執行包裝 Docker Compose 的 `npm start` 與 `npm run update` 指令碼。
-- 伺服器上**未被占用的連接埠 80 和 443**。下表列出 OneUptime 在主機上使用的每個連接埠。
+- **Ports 80, 443 and 4317** free on the server. The table below lists every port OneUptime uses on the host.
 
 | 主機連接埠 | 使用者 | 設定 | 用途 |
 | --- | --- | --- | --- |
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | 儀表板、API、遙測資料接收與 Let's Encrypt 驗證。 |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | 當 OneUptime 管理憑證時，為執行個體提供 HTTPS，並為自訂網域上的狀態頁面與儀表板提供 HTTPS。 |
+| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC without TLS, from OpenTelemetry exporters and from your own proxy. Leave the setting empty to close it. See [Send OTLP over gRPC](#send-otlp-over-grpc). |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | 讓 `npm run backup` 和 `restore.sh` 從伺服器本機連到 PostgreSQL。它只發布在 `127.0.0.1` 上。 |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 探測器本身的伺服器。伺服器以外不需要連到它。 |
+| 5140, UDP and TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog from your network devices. See [Network Events](/docs/monitor/network-events). |
+| 2055, 4739 and 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX and sFlow from your network devices. See [Network Traffic](/docs/monitor/network-traffic). |
+| 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP traps. The probe has no privilege for a port below 1024, so on most servers it cannot open this one: set a port above 1024, such as `1162`, and send your devices' traps there. See [Network Device Monitor](/docs/monitor/network-device-monitor). |
+
+`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM override, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
+
+These ports do not have to be free. When another program holds one, that receiver stays off and the rest of OneUptime runs. The probe's log says which port it could not open, and `npm run doctor` names the setting that moves it.
 
 另有一段安裝過程的 [影片導覽](https://youtu.be/j1SWmMW2oL4)。
 
@@ -131,6 +139,8 @@ curl -fsSL https://oneuptime.com/install.sh | \
 - `npm run doctor`，以及 `npm start` 在啟動 OneUptime 前後所做的檢查：快速開始有自己的 doctor，見下文。
 - 依伺服器大小設定的記憶體上限：記憶體少於 16 GB 時，請依檔案開頭的說明，自己在 `.env` 中設定。
 - 低記憶體與擴展覆寫設定、隨附的 ClamAV，以及 Valkey 的 append-only 檔案（`VALKEY_APPEND_ONLY`）。
+- OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
+- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
 
 如果你已經安裝了含 Compose v2 外掛程式的 Docker，並想在不複製儲存庫、也不在主機上安裝 Node.js 的情況下啟動 OneUptime，請下載獨立的 `compose.quickstart.yml` 檔案，並在它旁邊放上探測器的 seccomp 設定檔，然後在該資料夾中啟動它：
 
@@ -184,6 +194,8 @@ cp config.example.env config.env
 `config.env` 將存放你的安裝的每個密碼與金鑰。`npm start` 會在寫入它們之前，讓這個檔案只有你能讀寫（模式 `600`），並在伺服器的其他使用者能讀取 `config.env` 時發出警告。請參閱[將密鑰保存在你的密鑰儲存庫中](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store)。
 
 `config.example.env` 列出大多數安裝會變更的設定。OneUptime 伺服器讀取的其他每項設定也都可以寫在 `config.env` 中，例如用於登入速率限制的 `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50`：`npm start` 會把它傳給 OneUptime，而你沒有設定的設定會保留其預設值。
+
+The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
 
 如果 `config.env` 中有 OneUptime 任何部分都不會讀取的名稱，`npm start` 會發出警告，並指出你可能想用的設定：
 
@@ -315,7 +327,10 @@ npm start
 ```ini title="config.env"
 ONEUPTIME_HTTP_PORT=127.0.0.1:8080
 STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
+ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
+
+The last line keeps OTLP over gRPC on the loopback address too. [Through your own proxy](#through-your-own-proxy) passes it on from your proxy.
 
 探測器使用主機的網路，透過 `http://localhost` 連到 OneUptime。`npm start` 會把它改到 ingress 的新連接埠 `http://localhost:8080`，並加以說明。
 
@@ -406,7 +421,7 @@ server {
 :::
 
 > [!NOTE]
-> 在你自己的代理之後，請透過 OTLP/HTTP（`/otlp`）傳送遙測資料。只有當 OneUptime 自己的 ingress 終止 TLS 時（`PROVISION_SSL=true`），透過 gRPC 的 OTLP 才能抵達 OneUptime。
+> OTLP over HTTP (`/otlp`) reaches OneUptime through your proxy as it is. For OTLP over gRPC, have your proxy pass it on to port 4317: see [Through your own proxy](#through-your-own-proxy).
 
 ## Send OTLP over gRPC
 
@@ -494,12 +509,13 @@ OTLP over HTTP keeps working on `ONEUPTIME_HTTP_PORT`. A `config.env` from befor
 
 ## 訪客位址
 
-OneUptime 依訪客連線時所用的位址來計算每位訪客：登入限制、其他依位址的限制，以及狀態頁和儀表板的 IP 允許清單，都會讀取這個位址。有兩種部署需要一項設定，才能讓這個位址是訪客自己的位址：
+OneUptime counts each visitor by the address they connect from: the sign-in limits, the other limits per address, and the IP allowlists of status pages and dashboards all read it. Three setups need a setting for that address to be the visitor's own:
 
 | 部署 | 設定 |
 | --- | --- |
 | 有人透過 IPv6 存取 OneUptime，例如透過 `AAAA` 記錄 | 在 `docker-compose.override.yml` 中為 OneUptime 的網路開啟 IPv6 |
 | OneUptime 前面有你自己的反向代理 | `TRUSTED_PROXY_HOPS=2`，並且 ingress 發布在 `127.0.0.1` 上（請參閱[使用你自己的反向代理](#使用你自己的反向代理)） |
+| A load balancer that ends each connection itself is in front: DigitalOcean's, Hetzner's, a Linode NodeBalancer, an AWS Classic Load Balancer, HAProxy | `INGRESS_PROXY_PROTOCOL=true`, with the load balancer's addresses (see [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)) |
 
 OneUptime 的網路沒有開啟 IPv6 時，Docker 會用它自己的一個位址把每位透過 IPv6 來的訪客轉交給 OneUptime，OneUptime 就會把他們全部算作同一位訪客：一個人的登入失敗可能會把其他人鎖在外面。開啟 IPv6 需要 Docker Engine 27 或更新版本（`docker version` 會顯示你的版本）。
 
@@ -532,8 +548,6 @@ docker network ls --quiet --filter name=_oneuptime | xargs docker network inspec
 它會輸出 `"EnableIPv6": true,`。
 :::
 
-當多人從同一個私人網路位址登入時，Admin Dashboard 的 **OneUptime 健康狀態** 頁面會指出這一點，並列出可以改變它的設定。
-
 ### Behind a load balancer that sends the PROXY protocol
 
 A load balancer that ends each connection itself passes every visitor on to OneUptime from its own address, so OneUptime counts all of them as one visitor. Most such load balancers can send the PROXY protocol, which names the visitor at the start of each connection: in DigitalOcean's and Hetzner's load balancer settings it is a switch called **Proxy Protocol**, and on a Linode NodeBalancer the **Proxy Protocol** of each port's configuration.
@@ -555,7 +569,7 @@ The [standalone quickstart](#獨立快速開始無需複製無需-nodejs) takes 
 
 To turn it off, empty `INGRESS_PROXY_PROTOCOL` in `config.env`, turn it off at the load balancer, and run `npm start`.
 
-When several people sign in from one private network address, the **OneUptime Health** page of the Admin Dashboard says so, with the setting that changes it.
+當多人從同一個私人網路位址登入時，Admin Dashboard 的 **OneUptime 健康狀態** 頁面會指出這一點，並列出可以改變它的設定。
 
 ## Behind an outbound proxy
 
@@ -885,7 +899,7 @@ MQTT_INGEST_ENABLED=false
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台設定它的伺服器上都是 2048 MB：足以容納探測器和一次最多 1.5 GiB 的合成執行，因此 `probe-1` 一次只進行一次合成執行，啟動時日誌會說明這一點。它不計入那五分之四，因為一次執行的瀏覽器通常佔用 600 到 900 MiB，且只在執行期間佔用記憶體。只要 `config.env` 設定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不給 `probe-1` 設定上限，並在每次啟動時提示：18.3.0 及更早版本的 `config.env` 將它們設為 `4` 和 `1610612736`，即同時進行四次執行、每次最多 1.5 GiB，2048 MB 容納不下。清空這兩項即可設定該上限。
 
-`npm start` 會填入空白或缺少的設定，並保留你設定的值：你清空的設定會在下次啟動時重新計算。記憶體在 16 GB 以上時，它不設定任何值，每個服務保留自己的預設值。使用低記憶體覆寫設定時它也不設定，因為該覆寫設定會自行限制每個容器。在這些設定出現之前安裝的執行個體，在 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 會保留它：當它提示上限合計占記憶體過多時，請清空該設定。
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM override either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
 
 `npm start` 也會把它計算上限時依據的記憶體以 `ONEUPTIME_MEMORY_SIZED_FOR` 寫入 `config.env`。當 Docker 的記憶體變動超過 5% 時（例如你調整了伺服器的大小），它會重新計算每個仍保有它所寫入之值的上限。記憶體在 16 GB 以上且未使用擴展覆寫設定時，它會清空這些上限，讓每個服務重新採用自己的預設值。它會輸出它變更的每個上限。你變更過的上限會保持你設定的值；當它少於 `npm start` 會給的值的一半時，`npm start` 會在每次啟動時提示。
 
@@ -964,6 +978,8 @@ DATABASE_PORT=6432
 使用 `pgbouncer` 設定檔時，PostgreSQL 只會看到 PgBouncer 連線集區開啟的連線：最多 `PGBOUNCER_DEFAULT_POOL_SIZE` 條（預設 200），上限為 `PGBOUNCER_MAX_DB_CONNECTIONS`。這些連線全部在使用中時，陳述式會在 PgBouncer 中等待，並在 `PGBOUNCER_QUERY_WAIT_TIMEOUT`（30 秒）後被拒絕。**健康狀態 > 容量** 會讀取 PgBouncer 的連線集區：一旦有陳述式在其中等待了一秒，或在相隔一秒的兩次讀取時都有陳述式在等待，**PostgreSQL 連線** 就會顯示接近上限，主要管理員也會收到電子郵件。已滿但沒有任何等待的連線集區是健康的。請在 `config.env` 中調高 `PGBOUNCER_DEFAULT_POOL_SIZE`，但不要超過 `PGBOUNCER_MAX_DB_CONNECTIONS`（預設 450）和 `POSTGRES_MAX_CONNECTIONS`（預設 500），需要更多時也一併調高它們，然後執行 `npm start`。或者給 PostgreSQL 更多 CPU，讓每個陳述式占用連線的時間更短。
 
 若要讓覆寫設定及其設定檔在 `npm start` 和 `npm run update` 之後持續生效，請在 `config.env` 中設定它們：`COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`，以及列出你執行之設定檔的 `COMPOSE_PROFILES`，例如 `worker,pgbouncer`。`config.example.env` 列出覆寫設定讀取的每項設定。
+
+To know whether a server needs the overlay, open **Admin Dashboard → OneUptime Health → Capacity**. Under **Capacity plan**, it holds the telemetry the server took over the last 30 days to the [starting tiers](/docs/installation/sizing#起步級別), and prints the `config.env` lines that run the `medium` profile's tiers, merged with the files and profiles `config.env` already names, then `npm start`.
 
 ## 將 OneUptime 的資料放在專屬磁碟上
 
@@ -1070,6 +1086,8 @@ npm run update
 若要改為追蹤穩定通道，請設定 `APP_TAG=stable`（Enterprise Edition 為 `enterprise-stable`）並執行 `npm run update`：這個資料夾之後就會追蹤 `stable` 分支，其中是已發布一週且沒有修正版本的最新版本。[發行通道](/docs/installation/upgrading#發行通道) 有更多說明。
 
 若要移到某個版本並停留在該版本，請執行 `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`：它會簽出該版本的檔案，並把 `APP_TAG` 設為該版本，讓該版本的映像檔搭配它自己的檔案執行。當更新會跳過某個主要版本時，`npm run update` 會在做出任何變更之前停止，並依序為每個主要版本輸出這個指令。
+
+On a server with no internet access, `npm run update` takes the release from a bundle that `air-gap.sh` saved on a machine that reaches GitHub and Docker Hub: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` checks it, loads its images and moves the files to it, with no `docker compose pull`. When `npm run update` cannot reach GitHub and has no bundle, it says so and changes nothing. `IMAGE_REGISTRY` in `config.env` pulls every image from your own registry instead of Docker Hub. See [Docker Compose without internet access](/docs/installation/air-gapped#docker-compose).
 
 仍是某個預設值、而後來的版本刻意變更了該預設值的設定，並不是你自己設定的值：`npm run update` 會設定新的預設值；如果新的預設值會改變 OneUptime 的行為，則會說明變更了什麼，如 [預設值已變更的設定](/docs/installation/upgrading#預設值已變更的設定) 所列。`config.env` 中的 `ONEUPTIME_KEEP_OLD_DEFAULTS` 會保留它指定的設定。
 
@@ -1236,7 +1254,7 @@ npm run --silent doctor -- --json
 npm run --silent doctor -- --quiet
 ```
 
-一切正常時它不輸出任何內容，否則會輸出需要處理的問題，最嚴重的排在最前，每項都附有修正方法。`--fix` 不能與 `--json` 或 `--quiet` 一起執行，因為它在每項修正之前都會詢問。在 Kubernetes 上，`diagnose.sh --json` 和 `diagnose.sh --quiet` 的作用相同；在獨立快速開始上，它的 doctor 也是如此，但要加上 `-T`，讓 Docker Compose 不為它配置終端機：`docker compose -f compose.quickstart.yml run --rm -T doctor --json`。
+It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix, nor does `--bundle`, whose archive holds the report they do not print. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## 從外部監看 OneUptime
 

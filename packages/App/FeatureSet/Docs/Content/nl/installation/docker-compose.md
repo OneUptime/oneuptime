@@ -140,7 +140,7 @@ De snelstart draait OneUptime vanuit één bestand, om het uit te proberen: gebr
 - Geheugenlimieten afgestemd op de server: stel ze bij minder dan 16 GB geheugen zelf in `.env` in, zoals de kop van het bestand laat zien.
 - De overlay voor weinig RAM en de schaal-overlay, de meegeleverde ClamAV en het append-only-bestand van Valkey (`VALKEY_APPEND_ONLY`).
 - OTLP via gRPC op poort 4317, die de volledige installatie opent: de snelstart opent hem alleen zolang `ONEUPTIME_OTLP_GRPC_PORT` in `.env` is ingesteld, zoals de kop van het bestand laat zien.
-- Een eigen certificeringsinstantie (`TRUSTED_CA_CERTIFICATES_FILE`): de snelstart koppelt daar geen bestand voor.
+- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
 
 Als u Docker met de Compose v2-plugin al hebt en OneUptime wilt starten zonder de repository te klonen of Node.js op de host te installeren, downloadt u het zelfstandige bestand `compose.quickstart.yml`, met het seccomp-profiel van de sonde ernaast, en start u het in die map:
 
@@ -577,7 +577,7 @@ Bereikt deze server het internet alleen via een proxy, dan hebben drie delen van
 
 | Wat het internet bereikt | Waar de proxy ervan wordt ingesteld |
 | --- | --- |
-| De app en de globale Runner van OneUptime, en de worker, de kritieke worker en de telemetrie-writer van de schaal-overlay: e-mail- en sms-providers, Slack, Microsoft Teams, webhooks, LLM-providers en Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` en `NO_PROXY` in `config.env` |
+| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
 | De sonde, voor de sites die hij bewaakt | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` en `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
 | Docker, bij het ophalen van de images van OneUptime | De eigen proxy van de Docker-daemon |
 
@@ -665,7 +665,7 @@ npm start
 `npm start` controleert eerst het bestand. Het stopt wanneer het bestand ontbreekt of geen certificaat bevat, en zegt hoeveel certificeringsinstanties OneUptime vertrouwt.
 :::
 
-Docker Compose koppelt het bestand, alleen-lezen, in de app, de ingress, de sondes en de globale Runner, en in de worker, de kritieke worker en de telemetrie-writer van de schaal-overlay. Elk ervan vertrouwt het naast de openbare certificeringsinstanties: voor e-mail, single sign-on, webhooks, LLM-providers, Let's Encrypt en elke monitor. Bij het starten geven de sondes het ook aan de browsers van synthetische monitors. De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt zo'n bestand niet: om een eigen certificeringsinstantie te vertrouwen, draait u OneUptime met het installatieprogramma.
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
 
 Elke container leest het bestand wanneer hij start. Herstart OneUptime nadat u de inhoud van het bestand hebt gewijzigd:
 
@@ -899,7 +899,7 @@ Op een server waar Docker minder dan 16 GB geheugen heeft, geeft `npm start` elk
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` is 2048 MB op elke server waar het wordt ingesteld: ruimte voor de sonde en één synthetische uitvoering van maximaal 1,5 GiB, zodat `probe-1` zijn synthetische uitvoeringen één voor één doet, wat zijn log bij het starten meldt. Het telt niet mee in de vier vijfde, want de browser van een uitvoering, meestal 600 tot 900 MiB, neemt zijn geheugen alleen in zolang de uitvoering loopt. Zolang `config.env` `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` of `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` instelt, geeft `npm start` `probe-1` geen limiet, en meldt het dat bij elke start: een `config.env` uit release 18.3.0 of eerder stelt ze in op `4` en `1610612736`, vier uitvoeringen tegelijk van elk maximaal 1,5 GiB, wat niet in 2048 MB past. Maak beide leeg om de limiet te laten instellen.
 
-`npm start` vult een instelling die leeg is of ontbreekt, en laat een waarde die u instelt staan: een instelling die u leegmaakt, wordt bij de volgende start opnieuw berekend. Met 16 GB of meer stelt het er geen in, en elke service houdt haar eigen standaard. Met de overlay voor weinig RAM stelt het er ook geen in, want die begrenst elke container zelf. Een installatie van vóór deze instellingen heeft `VALKEY_MAX_MEMORY=2gb` in `config.env`, dat `npm start` laat staan: meldt het dat de limieten samen een te groot deel van het geheugen zijn, maak die instelling dan leeg.
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM override either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
 
 `npm start` schrijft ook het geheugen waarvoor het de limieten berekende naar `config.env`, als `ONEUPTIME_MEMORY_SIZED_FOR`. Verandert het geheugen van Docker met meer dan 5%, zoals wanneer u de server groter of kleiner maakt, dan berekent het elke limiet die nog de waarde heeft die het schreef opnieuw. Met 16 GB of meer, en zonder de schaal-overlay, maakt het ze leeg, zodat elke service weer haar eigen standaard neemt. Het toont elke limiet die het veranderde. Een limiet die u veranderde, blijft zoals u hem instelde; is die minder dan de helft van wat `npm start` hem zou geven, dan meldt `npm start` dat bij elke start.
 

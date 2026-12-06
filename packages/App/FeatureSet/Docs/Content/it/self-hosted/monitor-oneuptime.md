@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-Le sonde condividono la rete del server stesso, quindi ciascuna espone le sue metriche solo su `127.0.0.1`, su una porta tutta sua: imposta `GLOBAL_PROBE_1_PROMETHEUS_PORT`, e `GLOBAL_PROBE_2_PROMETHEUS_PORT` per una seconda sonda, e attiva `DISABLE_TELEMETRY_FOR_PROBE=false`. Un Prometheus sullo stesso server fa lo scrape di `127.0.0.1` su quelle porte.
+The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
 
 #### La dashboard di Grafana
 
@@ -399,7 +399,7 @@ PostgreSQL, ClickHouse e Valkey di OneUptime stesso. `db.system.name` indica il 
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Contatore | `1` | `redis.client` | Riconnessioni a Valkey, per `redis.client`: `primary`, `bullmq` per quella delle code, `bullmq-fail-fast` per i job aggiunti al di fuori di un job in coda, che vengono rifiutati mentre il Valkey delle code non è raggiungibile, oppure `job-data` per i dati che i job in coda leggono da un Valkey delle code separato |
+| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` mentre il client è connesso a Valkey, `0` mentre non lo è |
 | `oneuptime.cache.request.count` | Contatore | `1` | `cache.tier`, `outcome` | Ricerche nella cache, per `cache.tier` e `outcome`: `hit`, `miss` o `error` |
 | `oneuptime.cache.eviction.count` | Contatore | `1` | `cache.tier`, `reason` | Voci che una cache in memoria ha scartato o rifiutato, per `reason` |
@@ -529,7 +529,7 @@ Le registrano le sonde, tranne le metriche `probe.scheduling.*`, `probe.dispatch
 | `probe.scheduling.running` | Gauge | `1` | `lane` | Richieste di lavoro delle sonde in corso ora su questo server `app` |
 | `probe.scheduling.slot_wait` | Istogramma | `ms` | `lane` | Quanto ha atteso uno slot ogni richiesta di una sonda |
 | `probe.scheduling.refused.count` | Contatore | `1` | `lane`, `reason` | Richieste delle sonde a cui è stato risposto occupato, per `reason`: `queue-full` o `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Contatore | `1` | `lane` | Risposte che hanno chiesto a una sonda di riconnettersi, con richieste in attesa di uno slot |
+| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
 | `probe.dispatch.lag` | Istogramma | `ms` | — | Con quanto ritardo ogni monitor è stato assegnato alla sua sonda, oltre l'orario previsto: un intervallo intero o più è un controllo saltato |
 | `probe.monitor_test.wait` | Istogramma | `ms` | — | Quanto ha atteso una sonda ogni esecuzione di Testa il monitor |
 

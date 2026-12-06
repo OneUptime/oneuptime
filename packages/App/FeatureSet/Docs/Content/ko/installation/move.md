@@ -108,7 +108,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-마지막 줄은 복원의 ID와 `RESTORED`를 출력합니다. `oneuptime`은 `config.env`의 `CLICKHOUSE_DATABASE`입니다. 이 값을 바꿨다면 그 자리에 바꾼 이름을 넣으세요. PostgreSQL 복원은 끝날 때 OneUptime을 시작하므로, ClickHouse를 PostgreSQL보다 먼저 복원합니다.
+The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because OneUptime starts once PostgreSQL is restored, with the `npm start` below.
 
 ### 새 서버에서 PostgreSQL 복원하기
 
