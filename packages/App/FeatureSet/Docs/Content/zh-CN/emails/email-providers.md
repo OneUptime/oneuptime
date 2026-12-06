@@ -232,6 +232,29 @@ OneUptime 在启动时读取这些变量。如果其中有错误，例如不是�
 - 日志从不保存邮件内容本身，因为密码重置或登录链接会让持有者直接进入。主题中的链接保存为 `[link]`。
 - 只有主管理员可以查看。每封邮件保留 30 天。
 
+## Read bounces and spam complaints
+
+A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+
+- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
+- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
+- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+
+To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+
+| Mail service | In the mail service | Save under **Edit Email Events** |
+| --- | --- | --- |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
+| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+
+An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+
 ## 在邮件或探测器停止时收到通知
 
 当服务器的邮件停止工作、所有全局探测器都停止报告、某个全局探测器滞后（其监视器的检查或其网络设备的轮询频率低于设置），或 App 副本不再把工作分派给探测器（连续几分钟对大多数探测器的工作请求回复繁忙）时，OneUptime 会通知主管理员，恢复正常时再通知一次。探测器全是自定义探测器的服务器也会收到关于 App 副本的通知。在同一页面的 **故障通知** 卡片中选择通知发往何处：

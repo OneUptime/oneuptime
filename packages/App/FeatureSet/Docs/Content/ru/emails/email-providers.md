@@ -232,6 +232,29 @@ OneUptime читает переменные при запуске. Если ка
 - Журнал никогда не хранит само письмо: сброс пароля или ссылка для входа впускает любого, у кого она есть. Ссылка в теме сохраняется как `[link]`.
 - Читать его могут только главные администраторы. Каждое письмо хранится 30 дней.
 
+## Read bounces and spam complaints
+
+A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+
+- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
+- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
+- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+
+To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+
+| Mail service | In the mail service | Save under **Edit Email Events** |
+| --- | --- | --- |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
+| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+
+An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+
 ## Узнавать, когда почта или зонды перестают работать
 
 Когда почта сервера перестаёт работать, ни один глобальный зонд не присылает отчёты, глобальный зонд начинает отставать (его мониторы проверяются, а сетевые устройства опрашиваются реже, чем задано) или App-реплики перестают передавать зондам их работу (несколько минут подряд отвечают «занято» на большинство их запросов на работу), OneUptime уведомляет главных администраторов, а когда всё снова в порядке, — ещё раз. Сервер, у которого все зонды пользовательские, тоже получает уведомления об App-репликах. Куда, выберите в карточке **Уведомления о сбоях** на той же странице:

@@ -79,6 +79,10 @@
 
 アラートと確認応答に内向きのアクセスは不要です。Meta は配信通知と既読通知を `/api/notification/whatsapp/webhook` に送信します。これがないと、Meta がメッセージを受け付けた後に、そのメッセージが配信されたか、読まれたか、失敗したかを OneUptime の WhatsApp ログに表示できません。Meta はすべてのリクエストに署名しますが、固定のアドレスは公開していません。
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack と Microsoft Teams
 
 これらのメッセージのボタン、メニュー、コマンドは、どちらのサービスも公開していないアドレスからサーバーを呼び出します。パスとその公開方法は、[Slack 統合](/docs/self-hosted/slack-integration)と [Microsoft Teams 統合](/docs/self-hosted/microsoft-teams-integration)にあります。

@@ -79,6 +79,10 @@ Quando alguém de plantão pressiona 1 em uma chamada para confirmar o acionamen
 
 Os alertas e as confirmações não precisam de nada de entrada. A Meta envia os status de entrega e de leitura para `/api/notification/whatsapp/webhook`; sem eles, o log de WhatsApp do OneUptime não consegue mostrar se uma mensagem foi entregue, lida ou falhou depois que a Meta a aceitou. A Meta assina cada requisição e não publica endereços fixos.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack e Microsoft Teams
 
 Os botões, os menus e os comandos das mensagens deles chamam o seu servidor a partir de endereços que nenhum dos dois publica. Os caminhos, e como publicá-los, estão em [Integração com Slack](/docs/self-hosted/slack-integration) e [Integração com Microsoft Teams](/docs/self-hosted/microsoft-teams-integration).

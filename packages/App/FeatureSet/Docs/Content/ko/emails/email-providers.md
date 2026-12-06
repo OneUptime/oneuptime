@@ -232,6 +232,29 @@ OneUptime은 시작할 때 변수를 읽습니다. 숫자가 아닌 포트나 �
 - 비밀번호 재설정이나 로그인 링크는 가진 사람 누구나 들어오게 하므로, 로그는 메시지 본문을 저장하지 않습니다. 제목에 있는 링크는 `[link]` 로 저장됩니다.
 - 마스터 관리자만 읽을 수 있습니다. 각 메일은 30일 동안 보관됩니다.
 
+## Read bounces and spam complaints
+
+A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+
+- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
+- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
+- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+
+To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+
+| Mail service | In the mail service | Save under **Edit Email Events** |
+| --- | --- | --- |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
+| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+
+An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+
 ## 이메일이나 프로브가 멈추면 알림 받기
 
 서버의 이메일이 작동을 멈추거나, 모든 글로벌 프로브가 보고를 멈추거나, 글로벌 프로브가 지연되거나(모니터 확인이나 네트워크 디바이스 폴링이 설정보다 덜 자주 일어나면), App 레플리카가 프로브에 작업을 넘기지 않게 되면(몇 분 동안 프로브의 작업 요청 대부분에 사용 중이라고 응답하면), OneUptime은 마스터 관리자에게 알리고 다시 정상이 되면 한 번 더 알립니다. 프로브가 모두 사용자 지정 프로브인 서버도 App 레플리카에 대한 알림을 받습니다. 같은 페이지의 **중단 알림** 카드에서 어디로 보낼지 고릅니다.
