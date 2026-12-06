@@ -812,7 +812,7 @@ ClickHouse 把遥测数据保存在 Docker 卷 `oneuptime_clickhouse` 中。如�
 - **小型实例**：传入 `--with-clickhouse`（运行 `npm run backup -- --with-clickhouse`，或在 `config.env` 中设置 `BACKUP_CLICKHOUSE=true`），将每个 ClickHouse 表导出到 `Backups/clickhouse-<date>T<time>Z-v<version>/`。
 - **大流量遥测（原生 `BACKUP DATABASE`）**：在 `config.env` 中将 `CLICKHOUSE_BACKUP_DESTINATION` 设为 ClickHouse 写入备份的位置，然后运行 `npm run backup -- --clickhouse-native-backup`（或设置 `CLICKHOUSE_NATIVE_BACKUP=true`）。`File('clickhouse-{BACKUP}/')` 无需任何设置，把备份保存在 `oneuptime_clickhouse` 卷中；`S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` 把备份保存在服务器之外。ClickHouse 以压缩形式写入备份，数据行不经过脚本。
 
-`--with-clickhouse` 只把每个存有数据行的表保存一次，不保存建在其上的表和视图，这些由 OneUptime 自己重新创建。数据行以未压缩的形式写入，文件夹空间不足时会拒绝运行。两种方式都不会保存 Security Events 的地址保管库和用户保管库，它们只在 30 天内记录某个地址或用户是谁。
+`--with-clickhouse` 只把每个存有数据行的表保存一次，不保存建在其上的表和视图，这些由 OneUptime 自己重新创建。数据行以未压缩的形式写入，文件夹空间不足时会拒绝运行。两种方式都不会保存安全事件的地址保管库和用户保管库，它们只在 30 天内记录某个地址或用户是谁。
 
 在原生备份的目标中，`{BACKUP}` 会替换为转储的名称，因此每个备份都有自己的位置：ClickHouse 不会覆盖任何备份，所以含有 `{DAY}` 的目标会在一个月后、当天的备份已经存在时失败。`File(...)` 备份需要 ClickHouse 磁盘上有空闲空间，空间不足时会拒绝运行；它会随转储一起删除。S3 中的备份会一直保留，直到存储桶自身的生命周期规则将其删除。密钥绝不会出现在命令行上，也不会出现在备份的输出中。
 
