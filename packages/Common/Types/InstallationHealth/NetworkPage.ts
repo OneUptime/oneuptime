@@ -323,8 +323,9 @@ export const NETWORK_PAGE_WORDS: Readonly<{
 };
 
 /*
- * What the address answered, as `npm run doctor` says it (answerOf):
- * Node's error in words where the doctor has them, else as Node said it.
+ * What the address answered, as `npm run doctor` says it (answerOf, in
+ * Scripts/Install/ServerFindings.js, which every doctor uses): Node's error
+ * in words where the doctor has them, else as Node said it.
  */
 export const NETWORK_PAGE_ANSWER_WORDS: Readonly<Record<string, string>> = {
   ECONNREFUSED: translationKey("connection refused"),
