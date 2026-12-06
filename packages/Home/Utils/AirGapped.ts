@@ -312,7 +312,7 @@ export const AirGappedCapabilities: Array<AirGappedCapability> = [
     key: "telemetry",
     title: "Logs, metrics and traces",
     description:
-      "OpenTelemetry over HTTP, Fluentd and Fluent Bit, syslog and OneUptime's agents send to your install, and ClickHouse in your cluster keeps it all.",
+      "OpenTelemetry over HTTP and gRPC, Fluentd and Fluent Bit, syslog and OneUptime's agents send to your install, and ClickHouse in your cluster keeps it all.",
     link: {
       label: "Architecture",
       href: "/docs/self-hosted/architecture",
