@@ -59,6 +59,8 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "ingested telemetry bytes per team or label with a budget of its own, signal and day, and per resource and signal every five minutes for the usage metrics (#6386, #6355): what was sent, never who sent it",
   "packages/Common/Server/Utils/Telemetry/TelemetryWriterShedMetrics.ts":
     "telemetry writes shed per minute, for the instance's health",
+  "packages/Common/Server/Utils/Telemetry/NotificationDeliveryLedger.ts":
+    "every project's notifications per channel, settings, outcome and reason code, by the minute and the hour, for OneUptime Health's Delivery page (#12948): how messages went, never to whom",
   "packages/Common/Server/Utils/SessionReplay/SessionReplayHealthCounters.ts":
     "session replay refusals per project and reason, for its health page",
   "packages/Common/Server/Utils/Realtime/RealtimeConnectionErrors.ts":

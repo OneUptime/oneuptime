@@ -89,6 +89,12 @@ import TwilioCallbacksUtil, {
 import CustomChannelHealthUtil, {
   CustomChannelHealthFact,
 } from "../CustomNotificationChannel/CustomChannelHealth";
+import NotificationDeliveryLedgerUtil, {
+  NotificationDeliveryFacts,
+} from "../NotificationDelivery/NotificationDeliveryLedger";
+import EmailReputation, {
+  EmailReputationCounts,
+} from "../Email/EmailReputation";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
@@ -656,6 +662,21 @@ export enum InstallationHealthFindingId {
    */
   CustomChannelFailing = "custom-channel-failing",
   /*
+   * On-call pages failing across every project in the last hour (#12948):
+   * at least ON_CALL_PAGES_FAILING_MIN_COUNT, and at least
+   * ON_CALL_PAGES_FAILING_MIN_SHARE of those sent, with their top reasons.
+   */
+  OnCallPagesFailing = "on-call-pages-failing",
+  // On-call policy runs that never started in the last hour, so they paged nobody (#12948).
+  OnCallPolicyRunsNotStarted = "on-call-policy-runs-not-started",
+  /*
+   * The server's own emails of the last 24 hours that recipients marked as
+   * spam, past the rate mail services review an account at (#12950), and
+   * those that bounced for good, past theirs.
+   */
+  EmailComplaintRateHigh = "email-complaint-rate-high",
+  EmailBounceRateHigh = "email-bounce-rate-high",
+  /*
    * The Slack or Microsoft Teams app the server runs with, refused or set
    * up in part (#12944): "workspace-app-failing-<app>-<problem>", one
    * finding a problem.
@@ -728,6 +749,8 @@ export enum InstallationHealthCheck {
   // Twilio's callbacks, refused or not arriving (#12940): listed only when both were read.
   TwilioCallbacks = "twilio-callbacks",
   CustomChannels = "custom-channels",
+  // How every project's on-call pages went in the last hour (#12948): listed only when read.
+  NotificationDelivery = "notification-delivery",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -787,6 +810,9 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   // Twilio's callbacks, refused or not arriving (#12940).
   [InstallationHealthCheck.TwilioCallbacks]: translationKey("Twilio callbacks"),
   [InstallationHealthCheck.CustomChannels]: translationKey("Custom channel"),
+  [InstallationHealthCheck.NotificationDelivery]: translationKey(
+    "Notification delivery",
+  ),
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
 };
@@ -926,6 +952,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   overview: string;
   capacity: string;
   scheduledJobs: string;
+  delivery: string;
   migrations: string;
   probes: string;
   globalRunners: string;
@@ -954,6 +981,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   capacity: "/admin/health/capacity",
   // Every scheduled job and how its runs went, on every edition (#12929).
   scheduledJobs: "/admin/health/scheduled-jobs",
+  // How every project's notifications went, and why they failed (#12948).
+  delivery: "/admin/health/delivery",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
   globalRunners: "/admin/settings/global-runners",
@@ -993,6 +1022,9 @@ const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
   [InstallationHealthCheck.GlobalProbes]:
     INSTALLATION_HEALTH_ADMIN_PATHS.probes,
   [InstallationHealthCheck.ProbeFleet]: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+  // The Delivery page says the same when the counts could not be read (#12948).
+  [InstallationHealthCheck.NotificationDelivery]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
 };
 
 export const INSTALLATION_HEALTH_GUIDES: {
@@ -2467,6 +2499,46 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Check the service at the channel's URL, then select Send test on the Custom Channels page in the Admin Dashboard, under Settings.",
     ),
   },
+  [InstallationHealthFindingId.OnCallPagesFailing]: {
+    title: translationKey("On-call pages"),
+    guide: ONEUPTIME_HEALTH_GUIDES.onCallPagesFailing,
+    words: translationKey(
+      "{{pages}} failed to deliver in the last hour: {{reasons}}.",
+    ),
+    fix: translationKey(
+      "Open Delivery under OneUptime Health to see what each code means and how many projects it affects, then fix the settings or the provider account it names: the server's under Settings, a project's own in that project.",
+    ),
+  },
+  [InstallationHealthFindingId.OnCallPolicyRunsNotStarted]: {
+    title: translationKey("On-call policies"),
+    guide: ONEUPTIME_HEALTH_GUIDES.onCallPolicyRunsNotStarted,
+    words: translationKey(
+      "{{runs}} did not start in the last hour, and paged nobody.",
+    ),
+    fix: translationKey(
+      'The app and worker logs name each policy, the incident, alert or episode it was for, and why: look for "could not be started". That record\'s on-call tab shows the runs that did start.',
+    ),
+  },
+  [InstallationHealthFindingId.EmailComplaintRateHigh]: {
+    title: translationKey("Email spam complaints"),
+    guide: ONEUPTIME_HEALTH_GUIDES.emailBouncesAndSpamComplaints,
+    words: translationKey(
+      "Recipients marked {{complaints}} as spam in the last 24 hours, {{rate}}% of the {{sent}} the server sent. Mail services review an account whose complaint rate passes 0.1%.",
+    ),
+    fix: translationKey(
+      "Send status page emails only to subscribers who asked for them, and keep unsubscribing one click away. At 0.5%, Amazon SES may pause the account, and then every email fails.",
+    ),
+  },
+  [InstallationHealthFindingId.EmailBounceRateHigh]: {
+    title: translationKey("Email bounces"),
+    guide: ONEUPTIME_HEALTH_GUIDES.emailBouncesAndSpamComplaints,
+    words: translationKey(
+      "{{bounces}} bounced for good in the last 24 hours, {{rate}}% of the {{sent}} the server sent. Mail services review an account whose bounce rate reaches 5%.",
+    ),
+    fix: translationKey(
+      "Settings > Emails lists the addresses the mail service refused, and a project's Email Log marks each email that bounced: take those addresses off status page subscribers and notification methods. At 10%, Amazon SES may pause the account, and then every email fails.",
+    ),
+  },
   /*
    * Each problem has words and a fix of its own (WORKSPACE_APP_PROBLEM_WORDS),
    * which its finding says: these are the words of one set up in part.
@@ -2605,6 +2677,26 @@ export const INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS: InstallationHealthPlu
     one: translationKey("{{count}} live updates connection"),
     other: translationKey("{{count}} live updates connections"),
   };
+
+// How many on-call pages failed to deliver in the last hour (#12948).
+export const INSTALLATION_HEALTH_ON_CALL_PAGES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} on-call page"),
+    other: translationKey("{{count}} on-call pages"),
+  };
+
+// How many on-call policy runs never started in the last hour (#12948).
+export const INSTALLATION_HEALTH_ON_CALL_POLICY_RUNS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} on-call policy run"),
+    other: translationKey("{{count}} on-call policy runs"),
+  };
+
+// How many of the server's emails were sent, bounced or marked as spam (#12950).
+export const INSTALLATION_HEALTH_EMAILS: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} email"),
+  other: translationKey("{{count}} emails"),
+};
 
 /*
  * A behind global probe's fix while App replicas refuse the probes their
@@ -3597,6 +3689,12 @@ export interface InstallationHealthFacts {
    * does not ask.
    */
   customChannels?: Array<CustomChannelHealthFact> | null | undefined;
+  /*
+   * How every project's on-call pages went in the last hour, as Valkey
+   * counted them (#12948, NotificationDeliveryLedger): null when they
+   * could not be read; left out by a reader that does not ask.
+   */
+  notificationDelivery?: NotificationDeliveryFacts | null | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -6746,6 +6844,184 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * On-call pages failing across every project in the last hour (#12948):
+   * something to fix once at least ON_CALL_PAGES_FAILING_MIN_COUNT failed
+   * or never arrived, and at least ON_CALL_PAGES_FAILING_MIN_SHARE of those
+   * sent - a few pages to numbers that do not exist are not the server
+   * failing - with their top reasons. And on-call policy runs that never
+   * started, which paged nobody. Each clears an hour after the failures
+   * stop: the counts are read by the minute. Looked into on the Delivery
+   * page.
+   */
+  public static notificationDeliveryFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const delivery: NotificationDeliveryFacts | null | undefined =
+      facts.notificationDelivery;
+
+    if (!delivery) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+
+    if (NotificationDeliveryLedgerUtil.isOnCallPagesFailing(delivery)) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.OnCallPagesFailing
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.OnCallPagesFailing,
+          level: InstallationHealthLevel.Fix,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            reasons: NotificationDeliveryLedgerUtil.describeFailures(delivery),
+          },
+          plurals: {
+            pages: {
+              ...INSTALLATION_HEALTH_ON_CALL_PAGES,
+              count: NotificationDeliveryLedgerUtil.getFailures(
+                delivery.onCallPagesLastHour,
+              ),
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
+        }),
+      );
+    }
+
+    if (delivery.policyRunsNotStartedLastHour > 0) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.OnCallPolicyRunsNotStarted
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.OnCallPolicyRunsNotStarted,
+          level: InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          plurals: {
+            runs: {
+              ...INSTALLATION_HEALTH_ON_CALL_POLICY_RUNS,
+              count: delivery.policyRunsNotStartedLastHour,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
+        }),
+      );
+    }
+
+    findings.push(
+      ...InstallationHealthUtil.emailReputationFindings(
+        delivery.emailReputation,
+      ),
+    );
+
+    return findings;
+  }
+
+  /*
+   * The server's own emails of the last 24 hours that its mail service
+   * said bounced for good, or that recipients marked as spam (#12950):
+   * warned of past the rates mail services review an account at
+   * (EmailReputation), and a thing to fix past those they may pause it
+   * at, when every email fails at once. Only where the server reads the
+   * mail service's events: without them, nothing bounces here.
+   */
+  public static emailReputationFindings(
+    counts: EmailReputationCounts | null | undefined,
+  ): Array<InstallationHealthFinding> {
+    if (!counts) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const percents: {
+      bouncePercent: number | null;
+      complaintPercent: number | null;
+    } = EmailReputation.getRates(counts);
+    const sent: InstallationHealthPlural = {
+      ...INSTALLATION_HEALTH_EMAILS,
+      count: Math.max(counts.sent, counts.bounced + counts.complained),
+    };
+
+    if (
+      EmailReputation.isComplaintRateHigh(counts) &&
+      percents.complaintPercent !== null
+    ) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.EmailComplaintRateHigh
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.EmailComplaintRateHigh,
+          level: EmailReputation.isComplaintRateAtPause(counts)
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            rate: EmailReputation.formatRate(percents.complaintPercent),
+          },
+          plurals: {
+            complaints: {
+              ...INSTALLATION_HEALTH_EMAILS,
+              count: counts.complained,
+            },
+            sent: sent,
+          },
+          adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+        }),
+      );
+    }
+
+    if (
+      EmailReputation.isBounceRateHigh(counts) &&
+      percents.bouncePercent !== null
+    ) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.EmailBounceRateHigh
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.EmailBounceRateHigh,
+          level: EmailReputation.isBounceRateAtPause(counts)
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            rate: EmailReputation.formatRate(percents.bouncePercent),
+          },
+          plurals: {
+            bounces: {
+              ...INSTALLATION_HEALTH_EMAILS,
+              count: counts.bounced,
+            },
+            sent: sent,
+          },
+          adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
    * The Slack or Microsoft Teams app the server runs with, when it does not
    * work (#12944): each problem in its own words, with since when, its fix
    * and the app's guide - an expired Teams client secret, with Entra's
@@ -8766,6 +9042,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.twilioCallbackFindings(facts),
       ...InstallationHealthUtil.customChannelFindings(facts),
+      ...InstallationHealthUtil.notificationDeliveryFindings(facts),
       ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.queueJobFailureFindings(facts),
@@ -8836,6 +9113,12 @@ export default class InstallationHealthUtil {
           // Left out when the global Runners could not be read (#12963).
           case InstallationHealthCheck.GlobalRunners:
             return Boolean(facts.globalRunners);
+          /*
+           * Left out when the counts were not read (#12948): null. One
+           * that could not be read is said above as not run.
+           */
+          case InstallationHealthCheck.NotificationDelivery:
+            return facts.notificationDelivery !== null;
           case InstallationHealthCheck.Processes:
             return Boolean(facts.processes);
           default:

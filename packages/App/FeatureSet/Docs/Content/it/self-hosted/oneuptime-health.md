@@ -1140,6 +1140,66 @@ helm test my-oneuptime --logs
 ```
 :::
 
+### On-call pages failing
+
+On-call pages failed to deliver in the last hour, across every project: the finding says how many, and the codes the providers answered with. **Delivery**, under **OneUptime Health** in the Admin Dashboard, lists each code with what it means, how many projects it affects, and whether those pages went through the server's settings or a project's own. Fix the settings or the provider account the code names: the server's on their page under **Settings** in the Admin Dashboard, and a project's own Twilio account, SMTP server or workspace connection in that project. Each message, and what the provider answered, is in its project's [notification logs](/docs/notifications/notification-logs).
+
+The finding clears an hour after the failures stop:
+
+:::tabs
+@tab Docker Compose
+`npm run doctor` lists it until then:
+
+```bash
+npm run doctor
+```
+@tab Kubernetes
+`helm test` lists it until then:
+
+```bash
+helm test my-oneuptime --logs
+```
+:::
+
+### On-call policies that do not start
+
+On-call policy runs could not be started in the last hour, so they paged nobody: the finding says how many. A run does not start when, for example, the database times out or its policy was deleted a moment before. The log names each run's policy, the incident, alert or episode it was for, and why, on a line with `could not be started`. That record's on-call tab shows the runs that did start: page anyone else it needs by hand. The finding clears an hour after the last run that did not start.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep "could not be started"
+```
+
+Read `npm run logs --services=worker` too when the `worker` containers run.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
+```
+
+Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`.
+:::
+
+### Email bounces and spam complaints
+
+The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
+
+- Bounces: **Addresses the mail server refused**, on the same page, lists each address that bounced, and each project's **Email Log** marks the emails that did. Take those addresses off status page subscribers and notification methods.
+- Spam complaints: send status page emails only to subscribers who asked for them, and keep unsubscribing one click away.
+
+The rates count only the events the server took. A post it refused, and an event it could not save, are in the app's log:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep -i "email event"
+```
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
+```
+:::
+
 ## Checks that could not run
 
 OneUptime says when it could not read what it checks, rather than call it healthy: the clocks of its datastores, whether it refuses telemetry, or whether `ENCRYPTION_SECRET` is the key the database was encrypted with. The reason is in the app's log, on a line that names `AdminHealth`. Most often a datastore did not answer: fix that finding first. Then choose **Re-check**.

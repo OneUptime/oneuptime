@@ -150,6 +150,10 @@ import {
   CustomChannelHealthFact,
   CustomChannelHealthState,
 } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
+import {
+  NotificationDeliveryFacts,
+  NotificationDeliveryLedgerChannel,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryLedger";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -3643,6 +3647,96 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
       expect(
         (await getInstallationHealthFacts(readers())).customChannels,
       ).toBeNull();
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+  test("how every project's on-call pages went is read while Valkey answers; not asked when it does not, and named as not checked when the read fails (#12948)", async () => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+
+    try {
+      let calls: number = 0;
+      const failing: NotificationDeliveryFacts = {
+        onCallPagesLastHour: {
+          sent: 2,
+          failed: 10,
+          notSent: 0,
+          delivered: 0,
+          undelivered: 0,
+          answered: 0,
+          notAnswered: 0,
+        },
+        onCallFailuresLastHour: [
+          {
+            channel: NotificationDeliveryLedgerChannel.SMS,
+            reason: "twilio:20003",
+            count: 10,
+          },
+        ],
+        policyRunsNotStartedLastHour: 0,
+      };
+      const notificationDelivery: NonNullable<
+        InstallationHealthReaders["notificationDelivery"]
+      > = async () => {
+        calls += 1;
+        return failing;
+      };
+
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({ notificationDelivery: notificationDelivery }),
+      );
+
+      expect(facts.notificationDelivery).toEqual(failing);
+      expect(findingIdsOf(facts)).toContain(
+        InstallationHealthFindingId.OnCallPagesFailing,
+      );
+
+      calls = 0;
+
+      const down: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          notificationDelivery: notificationDelivery,
+        }),
+      );
+
+      expect(calls).toBe(0);
+      expect(down.notificationDelivery).toBeNull();
+      expect(down.unchecked).toContainEqual({
+        check: InstallationHealthCheck.NotificationDelivery,
+        reason: InstallationHealthUncheckedReason.DatastoreDown,
+        datastore: InstallationHealthCheck.Valkey,
+      });
+
+      const broken: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          notificationDelivery: async (): Promise<never> => {
+            throw new Error(
+              "Valkey did not answer with the notification counts.",
+            );
+          },
+        }),
+      );
+
+      // Never read as all right (#12759): named, with why.
+      expect(broken.notificationDelivery).toBeNull();
+      expect(broken.unchecked).toContainEqual({
+        check: InstallationHealthCheck.NotificationDelivery,
+        reason: InstallationHealthUncheckedReason.Failed,
+        error: "Valkey did not answer with the notification counts.",
+      });
+      expect(findingIdsOf(broken)).toEqual(["unchecked-notification-delivery"]);
+      expect(InstallationHealthUtil.evaluate(broken)[0]!.adminPath).toBe(
+        "/admin/health/delivery",
+      );
+      expect(InstallationHealthUtil.getChecked(broken)).not.toContain(
+        InstallationHealthCheck.NotificationDelivery,
+      );
     } finally {
       jest.restoreAllMocks();
     }

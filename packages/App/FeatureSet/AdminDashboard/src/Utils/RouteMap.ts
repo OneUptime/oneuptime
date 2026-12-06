@@ -22,6 +22,7 @@ const RouteMap: Dictionary<Route> = {
   // InstallationHealth's version findings link here (INSTALLATION_HEALTH_ADMIN_PATHS).
   [PageMap.HEALTH_VERSIONS]: new Route(`/admin/health/versions`),
   [PageMap.HEALTH_SCHEDULED_JOBS]: new Route(`/admin/health/scheduled-jobs`),
+  [PageMap.HEALTH_DELIVERY]: new Route(`/admin/health/delivery`),
   [PageMap.HEALTH_INSTANCE_LOGS]: new Route(`/admin/health/instance-logs`),
   [PageMap.HEALTH_POSTGRES]: new Route(`/admin/health/postgres`),
   [PageMap.HEALTH_CLICKHOUSE]: new Route(`/admin/health/clickhouse`),

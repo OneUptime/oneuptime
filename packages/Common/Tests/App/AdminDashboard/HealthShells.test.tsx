@@ -748,6 +748,8 @@ describe("Health > Overview (the landing page)", () => {
         PageMap.HEALTH_VERSIONS,
         // Each scheduled job's last run (#12929): the side menu's too.
         PageMap.HEALTH_SCHEDULED_JOBS,
+        // How every project's notifications went (#12948): the side menu's too.
+        PageMap.HEALTH_DELIVERY,
         PageMap.HEALTH_INSTANCE_LOGS,
         PageMap.HEALTH_PROBES,
         PageMap.HEALTH_MIGRATIONS,

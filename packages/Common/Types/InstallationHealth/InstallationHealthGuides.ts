@@ -73,6 +73,9 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   messagingChannel: string;
   customChannel: string;
   outageNotificationsReachNobody: string;
+  onCallPagesFailing: string;
+  onCallPolicyRunsNotStarted: string;
+  emailBouncesAndSpamComplaints: string;
   workspaceApps: string;
   checksThatCouldNotRun: string;
 } = {
@@ -139,6 +142,11 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   outageNotificationsReachNobody: sectionOf(
     "outage-notifications-reach-nobody",
   ),
+  // On-call pages that failed to deliver, and policy runs that never started (#12948).
+  onCallPagesFailing: sectionOf("on-call-pages-failing"),
+  onCallPolicyRunsNotStarted: sectionOf("on-call-policies-that-do-not-start"),
+  // The server's email bounce and spam complaint rates (#12950).
+  emailBouncesAndSpamComplaints: sectionOf("email-bounces-and-spam-complaints"),
   // The Slack and Microsoft Teams apps; each app's own guide is the one each finding links (#12944).
   workspaceApps: sectionOf("slack-and-microsoft-teams"),
   // The checks OneUptime could not run: clocks, refusals, the key check.
