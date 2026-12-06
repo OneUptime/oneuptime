@@ -160,7 +160,7 @@ Uitvoeringslogboeken vind je op drie plekken:
 - onder **Bereikbaarheid → Geavanceerd → Uitvoeringslogboeken**, voor elk beleid, waar directe oproepen vanuit workflows en chat staan als **Directe oproep**;
 - op de pagina **Bereikbaarheidsuitvoeringen** van een incident of een waarschuwing.
 
-Elke rij toont wat de uitvoering startte, wanneer, de **Status** ervan en wie haar bevestigde. **Tijdlijn bekijken** opent de **Tijdlijn van de uitvoering**: elke escalatieregel, wie die opriep, via welk schema en hoe elke oproep afliep. **Gemeld via** toont hoe elke oproep de persoon bereikte: telefoonoproep, sms, e-mail, pushmelding enzovoort. Een schema waarin niemand dienst heeft, toont **Niemand was bereikbaar** in plaats van een persoon. Een niveau dat niemand opriep, zegt waarom, met **Direct doorgegaan** eronder: het beleid heeft er niet op gewacht. Iemand die al door een ander beleid of een rechtstreekse oproep werd opgeroepen, toont **Al opgeroepen**: zie [Als meerdere beleidsregels oproepen](#als-meerdere-beleidsregels-oproepen). In OneUptime Cloud hebben uitvoeringslogboeken het abonnement **Growth** nodig.
+Elke rij toont wat de uitvoering startte, wanneer, de **Status** ervan en wie haar bevestigde. **Tijdlijn bekijken** opent de **Tijdlijn van de uitvoering**: elke escalatieregel, wie die opriep, via welk schema en hoe elke oproep afliep. **Gemeld via** toont hoe elke oproep de persoon bereikte: telefoonoproep, sms, e-mail, pushmelding enzovoort. Een schema waarin niemand dienst heeft, toont **Niemand was bereikbaar** in plaats van een persoon. Een niveau dat niemand opriep, zegt waarom, met **Direct doorgegaan** eronder: het beleid heeft er niet op gewacht. Dat geldt ook voor een niveau waarvan geen enkele oproep is afgeleverd: dat toont **Geen oproep op dit niveau is afgeleverd**. Iemand die al door een ander beleid of een rechtstreekse oproep werd opgeroepen, toont **Al opgeroepen**: zie [Als meerdere beleidsregels oproepen](#als-meerdere-beleidsregels-oproepen). In OneUptime Cloud hebben uitvoeringslogboeken het abonnement **Growth** nodig.
 
 ## Een beleid archiveren of verwijderen
 
@@ -209,6 +209,8 @@ OneUptime brengt lopend beleid één keer per minuut een stap verder, dus een ni
 
 :::details Het volgende niveau werd meteen opgeroepen, zonder wachttijd
 Het niveau ervoor had niemand om op te roepen: geen ontvangers, niemand met dienst in zijn schema's of niemand die bereikbaar was. Een niveau dat niemand oproept, heeft geen wachttijd, dus het volgende niveau wordt opgeroepen zodra het beleid het bereikt. **Tijdlijn bekijken** toont waarom dat niveau niemand opriep.
+
+Of elke oproep die het niveau ervoor verstuurde, is als niet afgeleverd gemeld, zoals een sms die de telecomprovider niet kon afleveren, en de mensen ervan hadden niets meer te versturen: niemand kon de oproep zien om hem te bevestigen. De feed van het incident of de waarschuwing meldt dat, na een regel voor elke mislukte oproep, en **Wie bericht kreeg** bij het incident of de waarschuwing zegt waarom elke oproep mislukte. Zie [Hoe de niveaus mensen oproepen](/docs/on-call/escalation-rules#how-the-levels-page-people).
 :::
 
 :::details Een incident noemt een beleid dat niemand opriep

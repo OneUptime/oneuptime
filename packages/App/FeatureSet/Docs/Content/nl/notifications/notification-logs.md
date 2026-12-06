@@ -7,7 +7,7 @@ Meldingslogboeken tonen elk bericht dat OneUptime voor je project heeft verzonde
 - [Sms](#sms): Bezig met verzenden, dan Verzonden, dan Afgeleverd, zoals de provider het meldt.
 - [Gesprekken](#gesprekken): Bezig met bellen, en dan hoe het gesprek eindigde.
 - [WhatsApp en Telegram](#whatsapp-en-telegram): Wat elke app meldt nadat die een bericht heeft aangenomen.
-- [E-mail, push, webhooks en werkruimten](#e-mail-push-webhooks-en-werkruimten): Succes, of Fout en waarom.
+- [E-mail, push, webhooks en werkruimten](#e-mail-push-webhooks-en-werkruimten): Succes, of Fout en waarom, en of een e-mail onbestelbaar was.
 - [Als een sms op Verzonden blijft staan](#als-een-sms-op-verzonden-blijft-staan): Providers die nooit terugmelden, en meldingen die nooit aankomen.
 :::
 
@@ -23,7 +23,7 @@ Elke status is een label waarvan de kleur zegt waar het bericht is:
 | Geel | Het heeft de telefoon bereikt en niemand nam op, zoals **Gemiste oproep**, of het ging met een waarschuwing. |
 | Rood | Het heeft de persoon niet bereikt, zoals **Niet afgeleverd**, **Mislukt**, **Fout** of **Saldo te laag**. |
 
-Wijs een status aan, tik erop of ga er met de Tab-toets naartoe, en hij zegt wat hij betekent en wat er daarna komt. **Statusbericht bekijken**, in het menu van de rij, toont wat de provider antwoordde, zoals de ID van het bericht of waarom het mislukte. Het filter **Status** van elk tabblad toont elke status die het tabblad kan laten zien, in de volgorde waarin een bericht ze doorloopt.
+Wijs een status aan, tik erop of ga er met de Tab-toets naartoe, en hij zegt wat hij betekent en wat er daarna komt. **Statusbericht bekijken**, in het menu van de rij, toont wat de provider antwoordde, zoals de ID van het bericht of waarom het mislukte. Het filter **Status** van elk tabblad toont elke status die het tabblad kan laten zien, in de volgorde waarin een bericht ze doorloopt. De tabbladen voor sms, telefoonoproepen, WhatsApp, Telegram en webhooks kunnen ook een kolom **Pogingen** tonen: hoeveel pogingen er nodig waren om het bericht over te dragen. Een poging die de provider nooit bereikte, omdat de naam ervan niet kon worden opgezocht of de provider de verbinding weigerde, wordt een seconde of twee later opnieuw gedaan. Een poging die de provider misschien wel heeft bereikt, wordt nooit herhaald, zodat geen enkel bericht twee keer wordt verstuurd.
 
 De kaart **Wie bericht kreeg**, in het overzicht van een incident of een waarschuwing, het resultaat van een testoproep en je **Bereikbaarheidslogboeken** tonen de status van elk bericht op dezelfde manier, in dezelfde kleuren: een gesprek dat nog overgaat, staat daar ook op **Bezig met bellen**, nooit op **Verzonden**, een sms die de provider heeft afgeleverd, staat op **Afgeleverd**, en een WhatsApp-bericht dat is geopend, staat op **Gelezen**. Onder een bericht dat mislukte of niet werd beantwoord, zeggen de kaart "Wie bericht kreeg" en het resultaat van een testoproep in jouw taal waarom: wat de foutcode betekent en wat je kunt doen, met de code gelinkt aan de pagina van Twilio, of hoe het gesprek eindigde.
 
@@ -99,7 +99,11 @@ Telegram meldt niets meer nadat het een bericht heeft aangenomen, dus **Verzonde
 
 ## E-mail, push, webhooks en werkruimten
 
-Deze tabbladen tonen **Succes** of **Fout**. **Succes** is de laatste status: de mailserver heeft de e-mail geaccepteerd, de pushdienst de melding, het adres van de webhook heeft geantwoord dat het het verzoek heeft aangenomen, of de werkruimte heeft gedaan wat er werd gevraagd. OneUptime volgt een e-mail niet meer nadat de mailserver hem heeft geaccepteerd, en een pushmelding gaat naar **Fout** als de pushdienst later meldt dat hij niet is afgeleverd. **Statusbericht bekijken** vertelt waarom een bericht op **Fout** staat, zoals **Reden** dat doet op het tabblad **Werkruimte**.
+Deze tabbladen tonen **Succes** of **Fout**, en een e-mail kan meer zeggen, zoals hieronder. **Succes** betekent dat de mailserver de e-mail heeft geaccepteerd, de pushdienst de melding, het adres van de webhook heeft geantwoord dat het het verzoek heeft aangenomen, of de werkruimte heeft gedaan wat er werd gevraagd, en een pushmelding gaat naar **Fout** als de pushdienst later meldt dat hij niet is afgeleverd.
+
+Waar de server de bounces en spamklachten van zijn maildienst leest (zie [Bounces en spamklachten lezen](/docs/emails/email-providers#read-bounces-and-spam-complaints)), gaat een e-mail die via de eigen instellingen van de server is verstuurd verder dan **Succes**: naar **Afgeleverd** zodra de mailserver van de ontvanger hem aanneemt, naar **Onbestelbaar** als die server hem definitief heeft geweigerd, of naar **Als spam gemarkeerd** als de ontvanger hem zo heeft gemarkeerd. Elders, en voor een e-mail die via de eigen mailserver van je project is verstuurd, is **Succes** de laatste status.
+
+**Statusbericht bekijken** vertelt waarom een bericht op **Fout** of **Onbestelbaar** staat, zoals **Reden** dat doet op het tabblad **Werkruimte**.
 
 ## Als een sms op Verzonden blijft staan
 
