@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **在 OneUptime Cloud 上需要 Growth 方案。** 建立探測器需要它。自行託管的安裝沒有方案限制。
 - **建立探測器的權限。** 專案擁有者、專案管理員和專案成員擁有此權限，角色允許建立探測器的任何人也有。
-- **要監控的網路中的一台機器。** 它需要 Docker、Docker Compose 或 Kubernetes，一條通往探測器要檢查之服務的路由，以及到 `ONEUPTIME_URL` 的對外 HTTPS。 Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
+- **要監控的網路中的一台機器。** 它需要 Docker、Docker Compose 或 Kubernetes，一條通往探測器要檢查之服務的路由，以及到 `ONEUPTIME_URL` 的對外 HTTPS。連到網際網路的對外 HTTPS 是選用的：請參閱 [探測器失去網際網路存取時](#探測器失去網際網路存取時)。
 
 ## 安裝探測器
 
@@ -79,7 +79,7 @@ services:
 
 接著用 `docker compose up -d` 啟動它。
 @tab Kubernetes
-Put the probe's key in a Secret first, so that the Deployment does not hold it:
+請先把探測器的金鑰放進 Secret，讓 Deployment 不必保存它：
 
 ```bash
 kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
@@ -148,13 +148,13 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 主機網路（`--network host`、`network_mode: host`）讓探測器使用主機本身的網路，包括 IPv6。在不使用主機網路執行之前，請先閱讀 [監控 IPv6 目標](#監控-ipv6-目標)。
 
-Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
+每種設定都會在探測器當機後，以及其主機重新啟動後再次啟動探測器：Docker 和 Docker Compose 透過 `unless-stopped` 重新啟動原則（安裝指令碼也會設定它），Kubernetes 則透過其 Deployment。以較舊的指令啟動、沒有 `--restart` 的探測器，在重新開機後會保持停止：請以 `docker update --restart unless-stopped oneuptime-probe` 為它設定此原則。
 
-Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+每種設定都會從這個 OneUptime 所執行版本的映像 `oneuptime/probe:{{PROBE_IMAGE_TAG}}` 啟動探測器，與安裝指令碼和探測器頁面上的指令相同，因此探測器能執行 OneUptime 交給它的每項檢查。這些文件會列出提供它們的 OneUptime 的版本：在自行託管的 OneUptime 上，請在那裡開啟這些文件，或從探測器的頁面複製指令。
 
 不使用主機網路時，例如上方的 Kubernetes Deployment，或 Docker 的橋接網路，探測器的檢查會從主機自身的位址離開機器，而探測器在容器內看不到這個位址。`PROBE_HOST_IP_ADDRESSES` 把這個位址告訴它，讓 [安全事件](/docs/telemetry/security-events) 能將探測器的輪詢、探索與監控檢查認作它自己的工作。Kubernetes Deployment 從 `status.hostIPs` 設定它，其中包含雙堆疊節點的兩個位址；在早於 1.29 的 Kubernetes 上，請使用 `status.hostIP`。在 Docker 橋接網路上，請自行提供主機的位址，例如 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`。
 
-The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
+Kubernetes Deployment 也設定了 `enableServiceLinks: false`。否則 Kubernetes 會為其命名空間中的每個 Service 給探測器一個變數，而名為 `redis`、`database` 或 `clickhouse` 的 Service 會以某個 OneUptime 設定的名稱給它 `REDIS_PORT=tcp://10.96.12.7:6379` 之類的值：探測器會忽略它，並在記錄中說明。在 2Gi 記憶體限制下，探測器一次執行一項合成檢查：[合成監控](/docs/monitor/synthetic-monitor) 說明同時執行更多檢查需要什麼。當 `/status/live` 停止回應時，Kubernetes 會重新啟動探測器；當 `/status/ready` 表示它已連線到 OneUptime 時，Kubernetes 就會將它視為就緒。
 
 ### 確認它已連線
 
@@ -176,7 +176,7 @@ The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kuber
 
 ## 更新探測器
 
-A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
+探測器執行的是它啟動時所用映像的版本。若要更新它，請以相同的探測器 ID 和金鑰，從 OneUptime 所執行版本的映像 `oneuptime/probe:{{PROBE_IMAGE_TAG}}` 再次啟動它。`oneuptime/probe:release` 映像永遠是最新的版本，可能比自行託管的 OneUptime 還新。
 
 :::tabs
 @tab Docker
@@ -188,7 +188,7 @@ docker rm -f oneuptime-probe
 然後再次執行[執行探測器](#執行探測器)中的指令。
 @tab Docker Compose
 
-Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+將 `docker-compose.yml` 中探測器的 `image` 設為 `oneuptime/probe:{{PROBE_IMAGE_TAG}}`，然後：
 
 ```bash
 docker compose pull oneuptime-probe
@@ -199,33 +199,33 @@ docker compose up -d oneuptime-probe
 kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+在 `oneuptime-probe.yaml` 中寫入相同的映像，這樣再次套用該檔案時才會保留它。
 @tab install.sh
 ```bash
 ./oneuptime-probe/update.sh
 ```
 
-`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+`update.sh` 位於探測器的資料夾中，除非您設定了 `ONEUPTIME_PROBE_DIR`，否則是 `./oneuptime-probe`。它會詢問 OneUptime 執行的版本，從該版本的映像啟動探測器，並把版本寫入探測器的 `.env`。無法連到 OneUptime 時，它不會變更任何內容，並會說明這一點。對於在安裝指令碼寫入 `update.sh` 之前安裝的探測器，請以相同的 ID 和金鑰再次執行 `install.sh`。
 
-To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
+若要在沒有人執行 `update.sh` 的情況下讓探測器保持在 OneUptime 的版本，請在執行 `install.sh` 時設定 `ONEUPTIME_PROBE_DAILY_UPDATE=true`：它會把 `update.sh` 加入執行者的 crontab，每天執行一次。
 :::
 
 探測器的頁面在 **探測器狀態** 下顯示它執行的版本。早於 17.1.0 的探測器無法產生[一次性驗證碼密鑰](/docs/monitor/monitor-secrets#使用一次性驗證碼登入)的驗證碼：它的頁面會說明這一點，它檢查的監測器的表單也會。過舊而無法傳送 JSON 陣列、單一值或文字形式的 API 監測器請求本文的探測器也是如此。
 
-A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
+版本比 OneUptime 新的探測器（例如在自行託管的 OneUptime 升級到該版本之前，就從 `oneuptime/probe:release` 啟動的探測器）也會在其頁面上說明這一點，並附上應從哪個 OneUptime 版本的映像啟動它。
 
 當探測器落後 OneUptime 一個或更多主要版本時，它的擁有者會收到一次通知，說明它缺少什麼，並附上本節的連結；沒有擁有者的探測器會通知專案擁有者。只有當它落後於更新的主要版本，或在更新後再次落後時，才會再次通知他們。每個人在 **使用者設定 → 通知設定** 下的 **探測器落後一個主要版本** 中選擇接收方式：預設透過電子郵件。只落後幾個次要版本的探測器會在其頁面上顯示，不會通知任何人。
 
 ## 探測器回報時傳送的內容
 
-Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
+探測器傳送的每個請求都帶有其 ID 和金鑰、它執行的版本以及它能做什麼；它每分鐘回報一次，附上它用來識別自己的位址，以及自上次回報以來它出了什麼問題。除了其檢查的結果，以及其警告和錯誤的內容之外，不會傳送任何其他關於您網路的資訊。
 
 | 欄位 | 傳送時機 | OneUptime 如何使用 |
 | --- | --- | --- |
 | `probeVersion` | 每個請求 | 保存探測器執行的版本。它的頁面與 **自訂探測器** 會在它比 OneUptime 舊時顯示出來，並在它落後一個主要版本時通知其擁有者一次。 |
 | `probeCapabilities` | 每個請求 | 只把探測器能做的工作交給它。需要較新探測器才能執行的檢查會失敗，並附一句提示更新探測器。 |
 | `probeInterfaceAddresses` | 每分鐘一次 | 保存探測器網路介面上的位址，以及 `PROBE_HOST_IP_ADDRESSES` 提供給它的位址。[安全事件](/docs/telemetry/security-events) 據此在您的網路流量中辨識探測器自身的輪詢、探索與監控檢查，封鎖清單也從不封鎖這些位址。迴路、連結本機與多點傳送位址不會保留。 |
-| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
+| `recentProblems` | 回報時，若有新內容 | 僅在 Valkey 中保存 24 小時：探測器記錄的警告和錯誤（最多最近 50 筆）、它每次無法連到 OneUptime 的情況，以及它在啟動時印出的設定（傳送一次，之後每小時一次）。金鑰和密碼會隱藏，與其記錄中相同。它的頁面會在 **最近的問題** 和 **啟動設定** 下向專案擁有者和專案管理員顯示它們。以 `PROBE_SEND_RECENT_LOGS=false` 啟動探測器時不會傳送。 |
 
 OneUptime 也會保存探測器回報時所用的位址，即 OneUptime 看到的位址：如果您的網路有 NAT，就是 NAT 的位址。探測器的頁面會在 **探測器狀態** 下，以 **回報位址** 與 **介面位址** 向能讀取該探測器的人顯示這兩項，尚未回報過的探測器則兩項都不顯示。
 
@@ -337,7 +337,7 @@ spec:
 - **監測器的 HTTP 檢查** ：Website、API、外部狀態頁面、Custom Code、SSL 憑證、合成和網域監測器。SSL 憑證和合成監測器使用 `HTTPS_PROXY_URL`，只設定了 `HTTP_PROXY_URL` 時則使用它。
 - **不包括其他檢查。** Ping、Port、DNS、SNMP 等非 HTTP 的檢查會直接連線。
 
-A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
+`NO_PROXY` 項目可以是主機名稱（`api.internal`）、以點或 `*.` 開頭表示其下所有名稱的網域（`.internal.example.com`）、兩者之一加上 `:port`、位址（`10.0.0.5`、`fd00::5`）、位址範圍（`10.0.0.0/8`、`fd00::/8`），或代表全部的 `*`。範圍只會比對 URL 中含有該範圍內位址的監測器，而不會比對解析到該範圍內的主機名稱：也請列出這類名稱。每個監測器都以相同方式讀取這份清單，探測器會在啟動時為每個無法讀取的項目記錄一則警告，並忽略該項目。小寫名稱 `http_proxy`、`https_proxy` 和 `no_proxy`，以及 `HTTP_PROXY` 和 `HTTPS_PROXY` 也都可以使用。
 
 ## 監控 IPv6 目標
 
@@ -426,7 +426,7 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | 此探測器保存憑證撤銷清單（CRL）所用的記憶體，單位為 MB，最小值為 1。每個 CRL 會保存到其簽發者的下一次更新，最長 1 小時，之後只有在它有變更時才會重新下載。如果你的監測器使用的 CRL 放不下，探測器會提前重新下載其中一些，並且每小時最多記錄一次警告日誌。 |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 探測器同時輪詢的網路裝置數量。輪詢裝置很多的探測器可以調高它。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 探測器在網路監測器檢查失敗後同時執行路由追蹤的最大數量，範圍為 1 到 64。 |
-| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | 設為 `false`，即可在探測器失去原有的網際網路存取期間，回報每一次對公開位址的失敗檢查，而不是保留其結果直到探測器恢復。請參閱 [探測器失去網際網路存取時](#探測器失去網際網路存取時)。 |
 
 合成監測器執行時的限制（同時執行的數量、記憶體和磁碟）請見 [合成監控](/docs/monitor/synthetic-monitor) 頁面。
 
@@ -444,7 +444,7 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 探測器在單次批次請求中傳送給 OneUptime 的最大網路裝置輪詢結果數，範圍 1 到 100。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 探測器傳送未滿批次網路裝置輪詢結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送網路裝置輪詢結果數，範圍 1 到 20000。 |
-| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#探測器回報時傳送的內容). |
+| `PROBE_SEND_RECENT_LOGS` | `true` | 設為 `false`，即可在回報時不傳送探測器記錄的任何警告和錯誤、它無法連到 OneUptime 的時間，或其啟動設定：它們只會留在探測器自己的記錄中。請參閱 [探測器回報時傳送的內容](#探測器回報時傳送的內容)。 |
 
 ### 網路探索
 
@@ -497,12 +497,12 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 
 當探測器送往 OneUptime 的請求不再成功時，探測器會被標記為 `Disconnected`。探測器的記錄會說明每個失敗請求卡在哪裡，因此很少需要猜測。
 
-Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+探測器再次連到 OneUptime 後，您可以在其頁面上讀到相同的內容，而不需要在其主機上開啟 shell。**最近的問題** 會說明它從何時到何時無法連到 OneUptime、有多少請求失敗、請求停滯在哪裡，以及其連線自我測試的結果，並列出它記錄的警告和錯誤。**啟動設定** 會顯示它在啟動時印出的環境資訊區塊。兩者都會向專案擁有者和專案管理員顯示 24 小時；全域探測器的內容則在 Admin Dashboard 的 **OneUptime 健康狀態 > 全域探測器** 下。當探測器無法連到 OneUptime 時，它無法傳送任何內容，因此請閱讀其記錄。
 
 :::steps
 #### 閱讀啟動時印出的環境資訊區塊
 
-Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
+每個探測器在啟動時都會印出一個 JSON 區塊，其中包含它使用的 OneUptime URL、其請求期限、其 Proxy 設定、它繼承的 DNS 解析器、Node/OS 版本，以及是否已停用 TLS 驗證。它的頁面會在 **啟動設定** 下顯示它。回報問題時，請一併附上這個區塊。
 
 #### 找到失敗報告
 
@@ -552,48 +552,48 @@ Every probe prints one JSON block at boot with the OneUptime URL it is using, it
 
 在它的裝置輪詢落後期間，它的頁面會顯示它每分鐘輪詢多少台裝置、要依設定的頻率輪詢每台裝置需要輪詢多少台，以及要跟上進度應把 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 設為多少、執行多少個副本。它的擁有者收到的通知也會說明同樣的內容。對於自行託管的 OneUptime 自己執行的探測器，管理員儀表板中的 OneUptime 健康狀態會說明應設定什麼。
 
-### When a probe loses its internet access
+### 探測器失去網際網路存取時
 
-A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+能連到網際網路的探測器會在啟動時以及每十分鐘檢查自己是否仍能連上：它會透過其 Proxy 設定，以 HTTPS 詢問 google.com、facebook.com、microsoft.com、youtube.com 和 apple.com。當它曾連到其中之一、現在卻一個都連不到時，表示它失去了對外的出路（防火牆或 Proxy 變更、其主機上的 DNS 解析器故障、NAT 閘道中斷），它對公開位址的每項檢查都會因此失敗。這時探測器會：
 
-- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
-- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+- 記錄一行說明此事，並在回報時說明時間與原因：Admin Dashboard 中的 OneUptime 健康狀態會列出它，自訂探測器的頁面也會在 **網際網路存取** 下說明；
+- 保留其對公開位址的失敗檢查結果，直到它再次連到這些網站為止，就像 OneUptime Cloud 的探測器一樣，因此其監測器會保持原本的狀態，而不會同時全部變成停機。失敗的檢查會再次詢問這些網站，因此從第一次失敗就開始保留。對私有位址的檢查（RFC 1918、CGNAT 和 IPv6 唯一本機位址、單一標籤名稱、以 `.local` 或 `.internal` 結尾的名稱，以及解析到這類位址的名稱）仍會回報，每次以「測試監測器」執行的檢查也是如此。
 
-Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+設定 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`，即可照實回報每一次失敗的檢查。自啟動以來從未連到這些網站的探測器（例如位於實體隔離網路中的探測器）絕不會保留結果：它會像以往一樣回報每一項檢查。
 
-When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
+當有多個探測器檢查相同的監測器時，OneUptime 也會指出在其他探測器通過的檢查上失敗的探測器：在至少 10 個、過去 10 分鐘內有其他探測器看到為正常的監測器上，其檢查有超過 80% 失敗。OneUptime 健康狀態會說明這一點，自訂探測器的頁面也會在 **其他探測器** 下說明。
 
 ### 其他問題
 
 :::details 探測器啟動後立即停止
-Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
+它的記錄會指出缺少什麼：`PROBE_KEY is not set`、`Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` 或 `PROBE_ID is not set`。當三者都已設定，但 ID 和金鑰與任何探測器都不相符時，OneUptime 會拒絕它們，探測器會立即停止，並在記錄中附上 OneUptime 的回應：`No probe has this ID and key`。請用 **顯示 ID 和金鑰** 再次複製 ID 和金鑰。
 
-When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
+當 ID 屬於某個探測器，但金鑰不是它的金鑰時，探測器的頁面也會在其連線狀態下說明這一點：探測器上次被拒絕的時間，以及來自哪個位址，保留 24 小時。
 :::
 
-:::details The probe started while OneUptime could not be reached
-It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::details 探測器在無法連到 OneUptime 時啟動
+它會持續嘗試，並在 OneUptime 回應後立即連線：第一次失敗後 30 秒，之後每次失敗後等待時間加倍，最長每 5 分鐘一次。每次失敗都會記錄出了什麼問題以及探測器何時再試，以 `Failed to register probe` 開頭。在它連線之前，`/status/ready` 會回應它尚未註冊。
 :::
 
-:::details The probe is Disconnected after its host restarted
-It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
+:::details 主機重新啟動後，探測器顯示為已中斷
+它啟動時沒有設定重新啟動原則，因此保持停止。請以 `docker start oneuptime-probe` 啟動它，然後以 `docker update --restart unless-stopped oneuptime-probe` 為它設定此原則，讓它在下次重新啟動後自行啟動。
 :::
 
 :::details 探測器一直正常，直到有人重設了它的金鑰
 探測器頁面上的 **重設探測器金鑰** 會產生新金鑰，舊金鑰立即失效。用 **顯示 ID 和金鑰** 複製新金鑰，把它設為 `PROBE_KEY`，然後重新啟動探測器。
 
-Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
+在那之前，探測器的頁面會在其連線狀態下說明這一點：探測器上次被拒絕的時間、來自哪個位址，以及它傳送的金鑰是重設前的那一把。
 :::
 
-:::details A self-hosted global probe shows twice, and the old one stays Disconnected
-A global probe is known by its key alone. Started with a new key, it registers as a new global probe of the same name, and every monitor stays on the old one, which stays **Disconnected**. This happens when the key is generated again, for example by the Helm chart under Argo CD or `helm template` without `gitops: argocd`. The server's log then names the new probe and says what to do. OneUptime never moves the monitors on its own: anyone with `REGISTER_PROBE_KEY` can register a probe of any name, so a name proves nothing. New monitors are no longer given a global probe that has been **Disconnected** for more than a day.
+:::details 自行託管的全域探測器出現兩次，舊的一直顯示為已中斷
+全域探測器只以其金鑰識別。以新金鑰啟動時，它會註冊為同名的新全域探測器，而每個監測器都會留在舊的探測器上，舊探測器則一直處於 **已中斷** 狀態。當金鑰被重新產生時就會發生這種情況，例如 Helm chart 在 Argo CD 下，或在沒有 `gitops: argocd` 的 `helm template` 下。伺服器的記錄這時會列出新的探測器，並說明該怎麼做。OneUptime 絕不會自行移動監測器：任何擁有 `REGISTER_PROBE_KEY` 的人都能以任何名稱註冊探測器，因此名稱無法證明任何事。處於 **已中斷** 狀態超過一天的全域探測器，不會再被指派給新的監測器。
 
-To get the monitors checked again, do one of these in the Admin Dashboard, under **Settings > Global Probes**:
+若要讓監測器再次受到檢查，請在 Admin Dashboard 的 **設定 > 全域探測器** 下執行以下其中一項：
 
-- Give the probe its old key back. Pick **Show ID and Key** on the old row, set that key as the probe's `PROBE_KEY` (the probe's `key` in the Helm chart's values, or `GLOBAL_PROBE_1_KEY` in `config.env`), restart the probe, then delete the new row.
-- Or pick **Move Monitors** on the old row and choose the new probe. Every monitor of the old probe, in every project, moves to it in one step. A monitor that already runs on both keeps both. Then delete the old row.
+- 把舊金鑰還給探測器。在舊的那一列選擇 **顯示 ID 和金鑰**，將該金鑰設為探測器的 `PROBE_KEY`（Helm chart values 中探測器的 `key`，或 `config.env` 中的 `GLOBAL_PROBE_1_KEY`），重新啟動探測器，然後刪除新的那一列。
+- 或者在舊的那一列選擇 **移動監測器**，並選擇新的探測器。舊探測器在每個專案中的每個監測器都會一次移到新探測器。已在兩者上執行的監測器會保留兩者。然後刪除舊的那一列。
 
-Pin the key so it does not change again: with the Helm chart, set the probe's `key` or `existingSecret`, or `gitops: argocd` (see the chart's [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
+固定金鑰，避免它再次變更：使用 Helm chart 時，設定探測器的 `key` 或 `existingSecret`，或設定 `gitops: argocd`（請參閱 chart 的 [Argo CD 與 `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)）。
 :::
 
 :::details 監測器提示無法連到私有位址
