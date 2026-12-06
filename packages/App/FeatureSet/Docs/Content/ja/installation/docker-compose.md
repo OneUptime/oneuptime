@@ -591,7 +591,7 @@ npm start
 The containers are created again with the proxy. `docker compose restart` does not read `config.env` again.
 :::
 
-To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#behind-an-outbound-proxy) for which connections use the proxy.
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#送信プロキシの背後で) for which connections use the proxy.
 
 ## Trust your own certificate authority
 
