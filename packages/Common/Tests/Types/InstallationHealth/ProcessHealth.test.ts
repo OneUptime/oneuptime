@@ -1193,6 +1193,13 @@ describe("settings that differ between processes", () => {
       guidePath: INSTALLATION_HEALTH_GUIDES.versions,
     });
     expect(finding!.sentence).toContain("ENCRYPTION_SECRET");
+    // Each setting links its row in Settings > Configuration (#12880).
+    expect(finding!.links).toEqual([
+      {
+        text: "ENCRYPTION_SECRET",
+        adminPath: "/admin/settings/configuration#ENCRYPTION_SECRET",
+      },
+    ]);
     expect(JSON.stringify(finding)).not.toContain(FINGERPRINT_A);
     expect(JSON.stringify(finding)).not.toContain(FINGERPRINT_B);
   });

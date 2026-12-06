@@ -62,11 +62,12 @@ import vm from "vm";
  *     it is with its own id and key;
  *   - outside the product's code, only the installation's own tools present
  *     it - `npm run doctor` (at the ingress, and inside the app's container),
- *     diagnose.sh, `helm test`, `npm run backup`'s report and the ingress's
- *     certificate fetch, with the ONEUPTIME_SECRET of the installation's own
- *     configuration, URI-encoded as the app presents and compares its own -
- *     to the doctor's POST, the backup run's and the ingress's certificates
- *     alone, at an address of the installation itself, never to HOST
+ *     diagnose.sh, `helm test`, `npm run backup`'s report, a Kubernetes
+ *     install's backup check-in and the ingress's certificate fetch, with
+ *     the ONEUPTIME_SECRET of the installation's own configuration,
+ *     URI-encoded as the app presents and compares its own - to the
+ *     doctor's POST, the backup run's and the ingress's certificates alone,
+ *     at an address of the installation itself, never to HOST
  *     (CLUSTER_KEY_ROUTE_TOOL_CALLERS); nothing else there names the key's
  *     header but tests, documentation and a KEDA parameter nothing uses;
  *   - the check counts the different wrong keys a client sends
@@ -2013,12 +2014,13 @@ describe("the installation's own tools present the key to their own routes alone
    * is one the app refuses from every caller, nor do `helm test` and the
    * doctor's script inside the app's container, nor does the ingress's
    * certificate fetch, which copies the certificates from the database
-   * instead (#12140), nor the quickstart's doctor (#12818). None can import
+   * instead (#12140), nor the quickstart's doctor (#12818), nor a
+   * Kubernetes install's backup check-in (#12904). None can import
    * EnvironmentConfig, so each keeps a copy of isShippedSecretValue: run
    * here beside the original, over the values this repository ships and
    * keys an operator chooses, so the copies never drift apart from it.
    */
-  test("diagnose.sh's pod script, helm test, the doctor's script in the app's container, the quickstart's doctor and the ingress's certificate fetch hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
+  test("diagnose.sh's pod script, helm test, the doctor's script in the app's container, the quickstart's doctor, the ingress's certificate fetch and the backup check-in hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
     const placeholders: Array<string> = textOf("config.example.env")
       .split("\n")
       .filter((line: string): boolean => {
@@ -2071,6 +2073,7 @@ describe("the installation's own tools present the key to their own routes alone
       "Scripts/Install/DoctorInAppContainer.js",
       "Scripts/Install/QuickstartDoctor.js",
       "packages/Nginx/CertificateFetch.js",
+      "packages/App/scripts/backup-check-in.js",
     ]);
 
     for (const entry of copies) {
@@ -2418,7 +2421,10 @@ describe("the installation's own tools present the key to their own routes alone
       });
     }
 
-    // Only the backup script tells the server a backup ran.
+    /*
+     * Only the backup script, and a Kubernetes install's backup check-in
+     * (#12904), tell the server a backup ran.
+     */
     expect(
       CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
         (entry: ClusterKeyRouteToolCaller): boolean => {
@@ -2430,7 +2436,10 @@ describe("the installation's own tools present the key to their own routes alone
       ).map((entry: ClusterKeyRouteToolCaller): string => {
         return entry.tool;
       }),
-    ).toEqual(["Scripts/Install/BackupScriptRun.js"]);
+    ).toEqual([
+      "Scripts/Install/BackupScriptRun.js",
+      "packages/App/scripts/backup-check-in.js",
+    ]);
 
     // Only the ingress asks for the certificates nginx serves.
     expect(

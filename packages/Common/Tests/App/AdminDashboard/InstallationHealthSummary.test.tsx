@@ -175,6 +175,10 @@ import {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import { INSTALLATION_HEALTH_POSTGRES_WORDS } from "../../../Types/InstallationHealth/PostgresFindings";
+import { INSTALLATION_HEALTH_POSTGRES_DISK_SENTENCES } from "../../../Types/InstallationHealth/PostgresDisk";
+import { INSTALLATION_HEALTH_PGBOUNCER_SENTENCES } from "../../../Types/InstanceCapacity/PgBouncerPools";
+import { INSTALLATION_HEALTH_DATASTORE_ERROR_SENTENCES } from "../../../Types/InstallationHealth/DatastoreErrors";
 import {
   INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
   INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
@@ -1848,6 +1852,12 @@ const CARD_WORDS: Array<string> = [
   INSTANCE_CHANGE_COPY.moreChanges.other,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
+  // What the PostgreSQL findings say beyond their catalogue (#12770).
+  ...INSTALLATION_HEALTH_POSTGRES_WORDS,
+  // And what PostgreSQL's disk and its slots say, and their fixes (#12766).
+  ...INSTALLATION_HEALTH_POSTGRES_DISK_SENTENCES,
+  // And the PostgreSQL connections fix behind PgBouncer (#12913).
+  ...INSTALLATION_HEALTH_PGBOUNCER_SENTENCES,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
@@ -1903,6 +1913,8 @@ const CARD_WORDS: Array<string> = [
   // A read or a ping that ran out of time, and its seconds (#12760).
   INSTALLATION_HEALTH_SECONDS.other,
   ...Object.values(INSTALLATION_HEALTH_SLOW_PING_WORDS),
+  // Why a datastore does not answer, and its fix for the install (#12767).
+  ...INSTALLATION_HEALTH_DATASTORE_ERROR_SENTENCES,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   // A failing channel's words with why (#12942).
   ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),

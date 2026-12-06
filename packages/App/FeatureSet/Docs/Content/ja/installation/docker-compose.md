@@ -99,6 +99,23 @@ Docker keeps OneUptime's databases under its data root, `/var/lib/docker`, on th
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+管理者アカウントのメールアドレスとパスワード、メールサーバーも尋ねます。どちらも Enter で飛ばせます。OneUptime が起動すると、`npm run finish-setup` を実行します。これは管理者アカウント、HTTPS、メール（管理者へのテストメール送信を含む）、プローブ、バックアップを確認し、Let's Encrypt の証明書のように自動で揃うものを数分待ちます。最後に、済んでいない項目ごとにやるべきことを示す 1 つのまとめを表示します。もう一度確認するには、`oneuptime` フォルダーで `npm run finish-setup` を実行します。
+
+cloud-init などから質問なしでインストールするには、回答を環境変数で渡します。インストーラーの先頭のコメントにすべて載っています。次のコマンドは Let's Encrypt による HTTPS、管理者アカウント、メールを設定し、サインアップをオフにします。
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
 On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
 
 本番環境ではこの方法で OneUptime を実行してください。インストーラーは下の[リポジトリ全体からのインストール](#リポジトリ全体からのインストール)をセットアップし、`npm run update`、`npm run backup`、`npm run restore`、`npm run doctor` がその運用を支えます。[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要)は OneUptime を試すためのものです。
@@ -467,6 +484,18 @@ systemctl list-timers oneuptime-backup.timer
 
 In a crontab, `crontab -l` shows it. To back up at another time, set `BACKUP_AT` in `config.env` (such as `BACKUP_AT=01:30`) and run `npm start`. To turn the schedule off, set `BACKUP_SCHEDULE=off` and run `npm start`. `npm run doctor` says when the schedule is missing or out of date, and `npm run doctor -- --fix` puts it back. `npm start` schedules nothing while the Enterprise Edition's scheduled backups are on, or while a cron job of your own runs `npm run backup`. `backup.sh` and `restore.sh` run from their own folder, so `bash /opt/oneuptime/backup.sh` works from any folder.
 
+### Check that a backup restores
+
+A backup that was written is not yet a backup that restores. To check one, run:
+
+```bash
+npm run backup -- --verify
+```
+
+After the backup, it restores the dump into a scratch PostgreSQL in Docker, with `pg_restore --exit-on-error`, counts its projects, and removes the scratch PostgreSQL. Nothing OneUptime uses changes. When the dump does not restore, the run says why and ends with an error, and the dump is kept. Set `BACKUP_VERIFY=weekly` in `config.env`, and the nightly backup checks its dump once a week, and every night after a check that did not pass.
+
+The check needs free disk space where Docker keeps its data, for a second copy of the database. When there is not enough, or Docker cannot start the scratch PostgreSQL, the check does not run: the run says why and ends with an error, and the backup is kept. Each check tells OneUptime how it went, so Server Setup shows when a backup last restored and how long the restore took. With `BACKUP_VERIFY=weekly` and no check passed in 30 days, Server Setup says the backups are not proven restorable.
+
 ### バックアップをサーバーの外にコピーする
 
 データベースと同じディスクにあるバックアップは、そのディスクが失われると一緒に失われます。
@@ -777,6 +806,8 @@ npm run update
 
 再起動のとき、Docker はアプリに停止のための 1 分間を与えます。アプリはその時間で実行中のバックグラウンドジョブを終わらせ、保持しているデータを保存します。その 1 分の終わり近くになっても実行中のジョブは止められ、数分後にキューがもう一度開始します。
 
+`npm run update` はイメージを取得する前に、Docker がイメージを置くディスクに新しいイメージのための空きがあるかを確認します。目安は、いま動いている OneUptime のイメージと同じくらいの容量に、データベース用の 2 GB を足した分です。足りない場合は何も変更する前に停止し、どれだけ空ければよいかを表示します。`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` を使うと、それでも更新します。新しいリリースが起動したら、どのコンテナーも使っていない以前のリリースのイメージを削除するので、更新のたびにディスクが埋まっていくことはありません。削除するのは OneUptime のイメージと、このインストールが実行したイメージだけで、コンテナーが使っているイメージやボリュームは決して削除しません。残しておくには、`npm run update -- --keep-old-images` を実行するか、`config.env` に `ONEUPTIME_KEEP_OLD_IMAGES=true` を設定します。`npm run cleanup` は、実行するたびにそれらを削除します。
+
 新しいメジャーバージョンへの移行 (たとえば 13 から 14) では、さらに作業が必要な場合があります。始める前に [OneUptime のアップグレード](/docs/installation/upgrading) を読んでください。
 
 `config.env` の `APP_TAG=release` は、常に Community Edition の最新リリースを取得します。特定のバージョンにとどまるには、`APP_TAG` にその番号 (例: `14.0.22`) を設定します。Enterprise Edition のタグは `enterprise-release` と `enterprise-14.0.22` です。
@@ -858,7 +889,7 @@ When a start fails, because Docker Compose could not start a container or OneUpt
 
 When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
 
-Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
+Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.
 
 各サービスの最近のエラーもサービス名付きで表示するには、次を実行します。
 

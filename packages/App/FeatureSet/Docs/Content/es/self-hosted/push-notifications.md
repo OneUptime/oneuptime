@@ -39,7 +39,7 @@ Las notificaciones Web Push siguen usando claves VAPID y el protocolo Web Push.
 
 ## Configuración autoalojada
 
-Con la aplicación móvil oficial y el relé predeterminado, el servidor no necesita credenciales de Expo. Para la entrega directa por Expo, configura `EXPO_ACCESS_TOKEN` con credenciales adecuadas para el proyecto de Expo de tu aplicación. Web Push requiere `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT`.
+Con la aplicación móvil oficial y el relé predeterminado, el servidor no necesita credenciales de Expo. Para la entrega directa por Expo, configura `EXPO_ACCESS_TOKEN` con credenciales adecuadas para el proyecto de Expo de tu aplicación. Web Push necesita un par de claves VAPID, y OneUptime crea uno propio.
 
 | Variable | Valor de Helm | Predeterminado | Qué hace |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Con la aplicación móvil oficial y el relé predeterminado, el servidor no nece
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Vacío | Reenvía los push móviles de otros servidores de OneUptime con el `EXPO_ACCESS_TOKEN` de este servidor. Vacío significa desactivado, salvo que `BILLING_ENABLED` sea `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Vacío | La mitad pública del par de claves con el que se suscriben los navegadores. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Vacío | La mitad privada, que firma cada Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Una dirección de contacto en la que los servicios push de los navegadores pueden localizarte. |
+| `VAPID_SUBJECT` | `vapid.subject` | Vacío | Una dirección de contacto en la que los servicios push de los navegadores pueden localizarte: una dirección `https://`, o `mailto:` y una dirección de correo electrónico. Vacío significa `https://` y tu `HOST`. |
 
-Genera un par de claves VAPID una sola vez con `npx web-push generate-vapid-keys` y consérvalo: los navegadores que se suscribieron con un par de claves dejan de recibir push cuando cambia.
+Mientras las dos claves estén vacías, OneUptime crea el par por sí mismo: `npm start` escribe uno en `config.env`, y en cualquier otro lugar, como en Kubernetes, OneUptime crea uno en su primer arranque y lo guarda en su base de datos, con la clave privada cifrada. Para usar un par propio, define las dos claves. Conserva el par: los navegadores que se suscribieron con un par de claves dejan de recibir push cuando cambia.
 
 :::tabs
 @tab Docker Compose

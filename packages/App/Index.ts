@@ -18,6 +18,8 @@ import AppMetricsAPI from "./API/Metrics";
 import AdminHealthAPI from "./API/AdminHealth";
 import StatusHealthAPI from "./API/StatusHealth";
 import AdminLogLevelAPI from "./API/AdminLogLevel";
+// Settings > Configuration: every setting and the value it runs with (#12880).
+import AdminConfigurationAPI from "./API/AdminConfiguration";
 import RaisedLogLevelStore, {
   raisedLogLevelServicesOf,
 } from "Common/Server/Utils/RaisedLogLevelStore";
@@ -43,6 +45,7 @@ import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import { Datastore } from "Common/Server/Infrastructure/DatastoreWait";
 import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
+import InstanceVapidKeyService from "Common/Server/Services/InstanceVapidKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
 import Redis from "Common/Server/Infrastructure/Redis";
@@ -251,6 +254,15 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * and it refuses a token signed with it.
      */
     await InstanceTokenSigningKeyService.loadTokenSigningKey();
+
+    /*
+     * Before anything pushes to a browser or serves env.js: an installation
+     * whose environment sets neither VAPID key pushes to browsers with a key
+     * pair of its own, kept in Postgres and shared by every app and worker
+     * process (VapidKeys, #12843). Never stops the boot: without a pair,
+     * browser push is off and the setup checklist says so.
+     */
+    await InstanceVapidKeyService.loadVapidKeys();
 
     /*
      * An installation whose ONEUPTIME_SECRET is unset or a value the
@@ -581,6 +593,13 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * OneUptime Health > Diagnostic Logs (App/API/AdminLogLevel.ts, #12835).
      */
     expressApp.use("/api/admin/log-level", AdminLogLevelAPI);
+
+    /*
+     * Every setting and the value it runs with, where it comes from and the
+     * line that changes it: master admins, in Settings > Configuration
+     * (App/API/AdminConfiguration.ts, #12880).
+     */
+    expressApp.use("/api/admin/configuration", AdminConfigurationAPI);
 
     /*
      * Monitor This OneUptime: master admins turn on, in Admin Dashboard >

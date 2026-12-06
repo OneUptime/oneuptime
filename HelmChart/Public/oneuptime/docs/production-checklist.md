@@ -171,6 +171,24 @@ So that an upgrade happens only when you choose it:
   says how, how much each way of backing up can lose, and what losing each
   volume costs.
 
+- [ ] **Have your backups tell OneUptime when they run.** OneUptime cannot see
+  your snapshots unless they tell it, and until they do, the Backups item of
+  the Admin Dashboard's **Server Setup** page cannot say whether they run.
+  With `postgresOperator.cnpg.backup.enabled`, the chart tells it about
+  CloudNativePG's backups itself, every hour; set
+  `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false` to stop it.
+  Any other backup runs this each time it finishes, with `failed` in place of
+  `succeeded` when it failed. It runs in the app pod, which holds the cluster
+  key:
+
+  ```console
+  kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+  ```
+
+  See
+  [Tell OneUptime about your backups](https://oneuptime.com/docs/installation/kubernetes#tell-oneuptime-about-your-backups)
+  for a Velero hook and a backup script that run it.
+
 ### Watch OneUptime from outside
 
 OneUptime tells its master admins about itself from inside: when the cluster,
@@ -423,6 +441,14 @@ own, give the chart its limit so it can check, with
   `-pooler`, Supabase Supavisor) instead.
 - **Or raise `max_connections`**: see
   [Increasing max_connections](../../../Docs/Postgres.md#increasing-max_connections-for-postgres).
+
+OneUptime Health, Health > Capacity and the master admins' alerts count the
+connections the same way: every connection to PostgreSQL, other roles' too,
+such as a managed service's monitoring and replication
+(`pg_stat_database.numbackends`), against `max_connections` less the slots
+PostgreSQL keeps for superusers (`superuser_reserved_connections`, and
+`reserved_connections` from PostgreSQL 16). OneUptime is refused
+`too many clients` once only those slots are left.
 
 If the app logs `Probe scheduling is at its limit`, or queue jobs fail with
 `timeout exceeded when trying to connect`, the database is slower than the

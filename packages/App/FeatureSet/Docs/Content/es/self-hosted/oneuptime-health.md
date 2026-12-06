@@ -5,7 +5,7 @@ OneUptime se comprueba a sí mismo cada 5 minutos: sus bases de datos, sus traba
 :::cards
 - [Antes de empezar](#antes-de-empezar): Dónde se listan los hallazgos y los comandos que usa esta página.
 - [Almacenes de datos que no responden](#almacenes-de-datos-que-no-responden): PostgreSQL, ClickHouse y Valkey.
-- [Salud de PostgreSQL](#salud-de-postgresql): Las conexiones, las esperas de bloqueo, la edad de los ID de transacción, la réplica de lectura, un pooler y el certificado TLS de PostgreSQL.
+- [PostgreSQL health](#postgresql-health): Connections, OneUptime's pool, lock waits, long transactions, table bloat, transaction ID age, the disk and replication slots, the read replica, a pooler and PostgreSQL's TLS certificate.
 - [Salud de Valkey](#salud-de-valkey): Su política de expulsión, su memoria, sus conexiones y el guardado en disco.
 - [Salud de ClickHouse](#salud-de-clickhouse): Las inserciones rechazadas, las mutaciones, las partes, su disco y su esquema.
 - [Telemetría y relojes](#telemetría-y-relojes): La telemetría rechazada y los relojes que no coinciden.
@@ -48,6 +48,8 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 ### PostgreSQL no responde
 
 PostgreSQL guarda los proyectos, los monitores, los incidentes, las páginas de estado y los usuarios. Mientras no responde, OneUptime no puede leer ni guardar nada. Las causas habituales, de la más probable a la menos: su contenedor o su pod se detuvo o se reinicia una y otra vez, su disco está lleno, la contraseña con la que se conecta OneUptime no es la de PostgreSQL, se quedó sin memoria o todas las conexiones están ocupadas.
+
+When the finding says PostgreSQL's disk is full, see [PostgreSQL disk](#postgresql-disk). When it says OneUptime's pool is full while PostgreSQL answers, PostgreSQL runs: see [PostgreSQL connection pool](#postgresql-connection-pool).
 
 :::tabs
 @tab Docker Compose
@@ -144,6 +146,29 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 Define `pgbouncer.enabled: true` en tus valores de Helm. O aumenta `max_connections` de PostgreSQL y reduce `deployment.databaseMaxOpenConnections`, las conexiones que abre cada pod. Luego ejecuta `helm upgrade`.
 :::
 
+### PostgreSQL connection pool
+
+Each OneUptime process opens at most a set number of connections to PostgreSQL, its pool: 50 by default. The pool was full as the check began and as it ended, and queries waited for a connection. A query that waits too long fails. Slow or blocked queries that hold their connections are the usual cause: **PostgreSQL lock waits** and **PostgreSQL long transactions** name the sessions in their way, so fix those first. When the queries of a process wait until they fail, its **PostgreSQL** finding says the pool is full while PostgreSQL answers, and this fix holds for it too.
+
+:::tabs
+@tab Docker Compose
+See which containers hold connections, in what state, and the queries that have run longest:
+
+```bash
+echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+If OneUptime needs more connections, set `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` higher than 50, its default, keeping every container's pool within PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`). Then run `npm start`.
+@tab Kubernetes
+See which pods hold connections, in what state, and the queries that have run longest:
+
+```bash
+echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+If OneUptime needs more connections, raise `deployment.databaseMaxOpenConnections` in your Helm values, or a component's own `databaseMaxOpenConnections`, keeping every pod's pool within PostgreSQL's `max_connections`. Then run `helm upgrade`.
+:::
+
 ### Esperas de bloqueo en PostgreSQL
 
 Hay consultas que esperan bloqueos que tienen otras consultas. Las solicitudes y los trabajos en segundo plano que necesitan las mismas filas esperan con ellas. La causa habitual es una transacción larga, o una consulta que quedó en ejecución tras detenerse el proceso que la lanzó.
@@ -179,6 +204,78 @@ echo "SELECT pg_terminate_backend(<blocking_pid>);" | kubectl exec -i my-oneupti
 ```
 :::
 
+### PostgreSQL long transactions
+
+A transaction has been open for more than an hour, so vacuum cannot remove the rows it may still see: tables and their indexes grow, and queries slow down. OneUptime's own sessions cannot hold one open that long. Another client of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a reporting tool, a prepared transaction nobody committed, or a replication slot whose standby or consumer fell behind. The finding names which: the session, with its process ID; the prepared transaction, with its gid; or the replication slot. Past 6 hours, or once it holds vacuum back by more than 100 million transaction IDs, it is something to fix. Let a backup or a restore finish unless it is stuck, and never end a session that runs a OneUptime migration: one ended halfway starts over on the next start.
+
+:::tabs
+@tab Docker Compose
+List the transactions open longest, and the prepared transactions:
+
+```bash
+echo "SELECT pid, now() - xact_start AS open_for, usename, application_name, client_addr, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SELECT gid, prepared, owner FROM pg_prepared_xacts;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+End the session the finding names with its process ID, which rolls back its transaction. Commit or roll back a prepared transaction with its gid, as the application that prepared it would:
+
+```bash
+echo "SELECT pg_terminate_backend(<pid>);" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+echo "ROLLBACK PREPARED '<gid>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Drop a replication slot whose standby or consumer is gone as [PostgreSQL replication slot](#postgresql-replication-slot) shows.
+@tab Kubernetes
+List the transactions open longest, and the prepared transactions:
+
+```bash
+echo "SELECT pid, now() - xact_start AS open_for, usename, application_name, client_addr, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SELECT gid, prepared, owner FROM pg_prepared_xacts;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+End the session the finding names with its process ID, which rolls back its transaction. Commit or roll back a prepared transaction with its gid, as the application that prepared it would:
+
+```bash
+echo "SELECT pg_terminate_backend(<pid>);" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+echo "ROLLBACK PREPARED '<gid>';" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Drop a replication slot whose standby or consumer is gone as [PostgreSQL replication slot](#postgresql-replication-slot) shows.
+:::
+
+### PostgreSQL table bloat
+
+A table holds more than a million dead rows, over a fifth of its live rows, and vacuum has not cleaned it for a day. Dead rows are what updates and deletes leave behind until vacuum removes them: until then, the table and its indexes grow, and the queries that read it slow down. When something holds vacuum back, the finding names it: end that first, as [PostgreSQL long transactions](#postgresql-long-transactions) shows, since vacuum cannot remove a row that is still held.
+
+:::tabs
+@tab Docker Compose
+See the tables with the most dead rows, when each was last vacuumed, and whether autovacuum is on:
+
+```bash
+echo "SELECT relname, n_dead_tup, n_live_tup, last_autovacuum, last_vacuum FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10; SHOW autovacuum;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Vacuum the table the finding names:
+
+```bash
+echo 'VACUUM (VERBOSE, ANALYZE) "<table>";' | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+@tab Kubernetes
+See the tables with the most dead rows, when each was last vacuumed, and whether autovacuum is on:
+
+```bash
+echo "SELECT relname, n_dead_tup, n_live_tup, last_autovacuum, last_vacuum FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10; SHOW autovacuum;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Vacuum the table the finding names:
+
+```bash
+echo 'VACUUM (VERBOSE, ANALYZE) "<table>";' | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+:::
+
 ### Edad de ID de transacción de PostgreSQL
 
 PostgreSQL numera las transacciones y debe congelar las filas antiguas antes de que se agoten los números. Cuando autovacuum no da abasto, el ID de transacción más antiguo crece hacia el límite, en el que PostgreSQL deja de aceptar escrituras para proteger los datos. Las causas habituales: autovacuum está desactivado o es demasiado lento, o una transacción que lleva mucho tiempo abierta le impide congelar filas.
@@ -208,6 +305,64 @@ Termina una transacción que lleva horas abierta con `pg_terminate_backend(<pid>
 ```bash
 echo 'VACUUM (FREEZE, VERBOSE) "<table>";' | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
+:::
+
+### PostgreSQL disk
+
+PostgreSQL's volume is filling up, or PostgreSQL refused a write because its disk is full. Every incident, alert, monitor status change and on-call event is saved in PostgreSQL. Once its disk is full, it refuses every write, and it stops once it cannot write its WAL: OneUptime stops with it. OneUptime counts every database and the WAL against the size of the volume: worth a look from 80% used, something to fix from 90%. **Health > Capacity** emails the master admins too. A refused write is reported for 10 minutes after the last one, on any install. When a replication slot that nothing uses keeps WAL on the volume, the finding names it: see [PostgreSQL replication slot](#postgresql-replication-slot).
+
+:::tabs
+@tab Docker Compose
+The bundled PostgreSQL keeps its data in the `postgres` volume, on the server's own disk, which the **ClickHouse disk** finding already watches. See how full the disk is, and what takes the room:
+
+```bash
+df -h
+echo "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database ORDER BY pg_database_size(datname) DESC; SELECT pg_size_pretty(sum(size)) AS wal FROM pg_ls_waldir();" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Free space on the server's disk, or grow it. When PostgreSQL has a disk of its own, set `POSTGRES_VOLUME_SIZE_BYTES` in `config.env` to its size (`500G`, `500Gi`, or bytes) and run `npm start`, so OneUptime can say how full it is. Set it again when you grow the disk.
+@tab Kubernetes
+The chart tells OneUptime the size of PostgreSQL's volume: `postgresql.primary.persistence.size` (25Gi by default), or `postgresOperator.cnpg.persistence.size` with CloudNativePG. For a PostgreSQL of your own, set `externalPostgres.volumeSize` to the size of its disk. See how full the volume is, and whether its StorageClass can grow it:
+
+```bash
+kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresql/data
+kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
+```
+
+Raise the size in your Helm values and run `helm upgrade`: the volume grows in place when its StorageClass allows volume expansion. Grow your own PostgreSQL's disk where it runs, then set `externalPostgres.volumeSize` to its new size.
+:::
+
+### PostgreSQL replication slot
+
+A replication slot keeps every WAL segment its standby or consumer has not received yet. When nothing uses the slot any more, such as a standby that was removed or a backup or change-data-capture tool that stopped, it keeps them for good, and PostgreSQL's disk fills. The finding names a slot nothing uses that keeps more than 1 GB of WAL, and calls it something to fix past 10 GB or a fifth of the volume. Drop it only when nothing needs it any more. If a standby or a tool still needs it, bring that back so it catches up.
+
+:::tabs
+@tab Docker Compose
+List the slots, whether something uses each, and the WAL each keeps:
+
+```bash
+echo "SELECT slot_name, slot_type, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC NULLS LAST;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Drop the slot the finding names:
+
+```bash
+echo "SELECT pg_drop_replication_slot('<slot>');" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+@tab Kubernetes
+List the slots, whether something uses each, and the WAL each keeps:
+
+```bash
+echo "SELECT slot_name, slot_type, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC NULLS LAST;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Drop the slot the finding names:
+
+```bash
+echo "SELECT pg_drop_replication_slot('<slot>');" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+With your own PostgreSQL, run the same statements with your own client.
 :::
 
 ### Réplica de lectura de PostgreSQL

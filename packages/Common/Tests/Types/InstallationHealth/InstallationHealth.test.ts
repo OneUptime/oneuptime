@@ -33,6 +33,7 @@ import InstallationHealthUtil, {
   InstallationHealthFinding,
   InstallationHealthFindingId,
   InstallationHealthLevel,
+  InstallationHealthPostgresSnapshot,
   InstallationHealthProduct,
   InstallationHealthProducts,
   InstallationHealthUnchecked,
@@ -104,6 +105,12 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { InstallationHealthDatastoreErrorKind } from "../../../Types/InstallationHealth/DatastoreErrors";
+import {
+  INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
+  PostgresVolumeSource,
+} from "../../../Types/InstallationHealth/PostgresDisk";
+import { INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX } from "../../../Types/InstanceCapacity/PgBouncerPools";
 import fs from "fs";
 import {
   BackupScriptOffsiteOutcome,
@@ -876,6 +883,30 @@ describe("ClickHouse's disk", () => {
     expect(only(withFree(5)).level).toBe(InstallationHealthLevel.Fix);
   });
 
+  /*
+   * #12845: on Docker Compose, Docker keeps the images of earlier releases
+   * on the same disk, so removing them comes before growing the disk or
+   * keeping less telemetry; a server that cannot tell how it was installed
+   * names that step for Docker Compose.
+   */
+  test("on Docker Compose the fix removes the images of earlier releases first; on Kubernetes it does not", () => {
+    const fixOn: (installKind: ServerInstallKind) => string | null = (
+      installKind: ServerInstallKind,
+    ): string | null => {
+      return only({ ...withFree(5), installKind: installKind }).fixSentence;
+    };
+
+    expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+      "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+    );
+    expect(fixOn(ServerInstallKind.Kubernetes)).not.toContain(
+      "npm run cleanup",
+    );
+    expect(fixOn(ServerInstallKind.Unknown)).toContain(
+      "On Docker Compose, run npm run cleanup on the server first",
+    );
+  });
+
   test("the fix names the Helm value on Kubernetes, the server's disk on Docker Compose, and both ways when the server cannot tell (#12783)", () => {
     const fixOn: (installKind: ServerInstallKind | undefined) => string = (
       installKind: ServerInstallKind | undefined,
@@ -1151,6 +1182,190 @@ describe("ClickHouse's disk", () => {
     expect(InstallationHealthUtil.formatBytes(8.44 * GB)).toBe("8.4\u00A0GB");
     expect(InstallationHealthUtil.formatBytes(120.4 * GB)).toBe("120\u00A0GB");
     expect(InstallationHealthUtil.formatBytes(-1)).toBe("0\u00A0MB");
+  });
+});
+
+/*
+ * PostgreSQL's disk (#12766): how full its volume is where the install
+ * tells its size, a replication slot nothing uses keeping WAL on it, and a
+ * write PostgreSQL refused for its disk.
+ */
+describe("PostgreSQL's disk", () => {
+  const GI: number = 1024 * 1024 * 1024;
+  const REFUSED: { at: string; error: string } = {
+    at: "2026-11-10T09:28:00.000Z",
+    error: 'could not extend file "base/16384/2619": No space left on device',
+  };
+
+  const findingOf: (
+    facts: InstallationHealthFacts,
+    id: string,
+  ) => InstallationHealthFinding | undefined = (
+    facts: InstallationHealthFacts,
+    id: string,
+  ): InstallationHealthFinding | undefined => {
+    return InstallationHealthUtil.evaluate(facts).find(
+      (finding: InstallationHealthFinding): boolean => {
+        return finding.id === id;
+      },
+    );
+  };
+
+  const helmFacts: (
+    usedBytes: number,
+    overrides?: Partial<InstallationHealthFacts>,
+  ) => InstallationHealthFacts = (
+    usedBytes: number,
+    overrides: Partial<InstallationHealthFacts> = {},
+  ): InstallationHealthFacts => {
+    return healthyFacts({
+      postgresHealth: {
+        disk: {
+          sizeBytes: 25 * GI,
+          source: PostgresVolumeSource.Chart,
+          databasesBytes: usedBytes - GI,
+          walBytes: GI,
+        },
+        idleSlot: null,
+      },
+      ...overrides,
+    });
+  };
+
+  test("on Helm, 21Gi of a 25Gi volume is worth a look, naming the volume and the value to raise", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      helmFacts(21 * GI),
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      title: "PostgreSQL disk",
+      sentence:
+        "PostgreSQL's volume is 84% full: 23\u00A0GB of 27\u00A0GB. When it fills, PostgreSQL refuses every write, and OneUptime stops working.",
+      fixSentence:
+        "Raise postgresql.primary.persistence.size in your Helm values and run helm upgrade: PostgreSQL's volume grows in place when its StorageClass allows volume expansion.",
+    });
+    expect(findingOf(helmFacts(23 * GI), "postgres-disk")?.level).toBe(
+      InstallationHealthLevel.Fix,
+    );
+    expect(findingOf(helmFacts(19 * GI), "postgres-disk")).toBeUndefined();
+  });
+
+  test("a stock Docker Compose install, which tells no size, gets no second disk finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      installKind: ServerInstallKind.DockerCompose,
+      postgresHealth: { disk: null, idleSlot: null },
+    });
+
+    expect(
+      findingOf(facts, InstallationHealthFindingId.PostgresDisk),
+    ).toBeUndefined();
+  });
+
+  test("a slot nothing uses keeping 2 GB of WAL is worth a look, naming it and the command that drops it", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      healthyFacts({
+        postgresHealth: {
+          disk: null,
+          idleSlot: {
+            name: "old_standby",
+            type: "physical",
+            retainedBytes: 2 * GB,
+          },
+        },
+      }),
+      InstallationHealthFindingId.PostgresSlotRetainingWal,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      title: "PostgreSQL replication slot",
+      sentence:
+        "Replication slot old_standby, which nothing uses, keeps 2\u00A0GB of WAL on PostgreSQL's disk, and keeps more until it is used again or dropped.",
+    });
+    expect(finding?.fixSentence).toContain(
+      "SELECT pg_drop_replication_slot('old_standby')",
+    );
+  });
+
+  test("a slot keeping more WAL than the threshold is named in the disk's own finding, not twice", () => {
+    const facts: InstallationHealthFacts = helmFacts(22 * GI);
+
+    facts.postgresHealth!.idleSlot = {
+      name: "old_standby",
+      type: "physical",
+      retainedBytes: 12 * GB,
+    };
+
+    const findings: Array<string> = ids(InstallationHealthUtil.evaluate(facts));
+    const disk: InstallationHealthFinding | undefined = findingOf(
+      facts,
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(findings).not.toContain(
+      InstallationHealthFindingId.PostgresSlotRetainingWal,
+    );
+    expect(disk?.level).toBe(InstallationHealthLevel.Fix);
+    expect(disk?.sentence).toContain(
+      "Replication slot old_standby, which nothing uses, keeps 12\u00A0GB of WAL on it.",
+    );
+    expect(disk?.fixSentence).toContain(
+      "SELECT pg_drop_replication_slot('old_standby')",
+    );
+  });
+
+  test("a write PostgreSQL refused for its disk is said while it answers, on any install", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      healthyFacts({
+        installKind: ServerInstallKind.DockerCompose,
+        postgresDiskFullWrite: REFUSED,
+      }),
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Fix,
+      sentence:
+        'PostgreSQL refused a write of OneUptime\'s at 2026-11-10 09:28 UTC because its disk is full (could not extend file "base/16384/2619": No space left on device). While it is full, it refuses every write, and OneUptime stops working.',
+    });
+  });
+
+  test("once it does not answer, its own finding says the disk stopped it, instead of the generic words", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      isPostgresConnected: false,
+      postgresDiskFullWrite: REFUSED,
+      datastoreErrors: [
+        {
+          check: InstallationHealthCheck.Postgres,
+          kind: InstallationHealthDatastoreErrorKind.Refused,
+          error: "connect ECONNREFUSED 10.0.0.5:5432",
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      facts,
+      InstallationHealthFindingId.Postgres,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Fix,
+      title: "PostgreSQL",
+      words: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
+    });
+    expect(finding?.sentence).toContain("2026-11-10 09:28 UTC");
+    // Not said twice: the disk's own finding is for a PostgreSQL that answers.
+    expect(
+      findingOf(facts, InstallationHealthFindingId.PostgresDisk),
+    ).toBeUndefined();
+
+    // A wrong password is not what a full disk explains: its own words.
+    facts.datastoreErrors![0]!.kind =
+      InstallationHealthDatastoreErrorKind.Authentication;
+    expect(
+      findingOf(facts, InstallationHealthFindingId.Postgres)?.words,
+    ).not.toBe(INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped);
   });
 });
 
@@ -2745,18 +2960,108 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).toEqual([]);
     });
 
-    test("PostgreSQL blocked queries warn below 5 and are a Fix at 5+", () => {
+    // PgBouncer's pools hold PostgreSQL's count where large installs' sit (#12913).
+    test("behind PgBouncer, PostgreSQL connections are only something to fix, from 90%, with the pools' fix", () => {
+      const behindPgBouncer: (
+        totalConnections: number,
+        installKind?: ServerInstallKind,
+      ) => InstallationHealthFacts = (
+        totalConnections: number,
+        installKind: ServerInstallKind = ServerInstallKind.Unknown,
+      ): InstallationHealthFacts => {
+        return healthyFacts({
+          isBehindPgBouncer: true,
+          installKind: installKind,
+          postgresHealth: {
+            totalConnections: totalConnections,
+            maxConnections: 100,
+          },
+        });
+      };
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT - 1),
+        ),
+      ).toEqual([]);
+
+      const fix: InstallationHealthFinding = only(
+        behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT),
+      );
+
+      expect(fix.id).toBe(InstallationHealthFindingId.PostgresConnections);
+      expect(fix.level).toBe(InstallationHealthLevel.Fix);
+      expect(fix.sentence).toBe(
+        "PostgreSQL is using 90 of 100 connections (90%), risking connection refusal under load.",
+      );
+      expect(fix.fix).toBe(
+        INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.both,
+      );
+      expect(fix.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.postgres);
+
+      for (const installKind of [
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+      ] as const) {
+        expect(
+          only(behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT, installKind))
+            .fix,
+        ).toBe(
+          INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.byInstallKind[
+            installKind
+          ],
+        );
+      }
+
+      // It runs PgBouncer: never told to turn it on.
+      for (const installKind of [
+        ServerInstallKind.Unknown,
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+      ]) {
+        expect(
+          only(behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT, installKind))
+            .fixSentence,
+        ).not.toMatch(/enable pgbouncer|run pgbouncer|turn on pgbouncer/i);
+      }
+    });
+
+    // Of waits longer than 30 seconds, for a lock that is not advisory (#12780).
+    test("PostgreSQL lock waits warn once one has lasted 5 minutes and are a Fix at 5+", () => {
+      const lockWaits: (
+        waitingLong: number,
+        waitingVeryLong: number,
+      ) => InstallationHealthPostgresSnapshot = (
+        waitingLong: number,
+        waitingVeryLong: number,
+      ): InstallationHealthPostgresSnapshot => {
+        return {
+          lockWaits: {
+            waitingLong: waitingLong,
+            waitingVeryLong: waitingVeryLong,
+            longestWaitSeconds: waitingVeryLong > 0 ? 400 : 60,
+            blocker: null,
+            advisoryWaits: 0,
+            advisoryHolder: null,
+          },
+        };
+      };
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({ postgresHealth: lockWaits(2, 0) }),
+        ),
+      ).toEqual([]);
+
       const warn: InstallationHealthFinding = only(
-        healthyFacts({ postgresHealth: { blockedQueries: 2 } }),
+        healthyFacts({ postgresHealth: lockWaits(2, 1) }),
       );
       expect(warn.id).toBe(InstallationHealthFindingId.PostgresBlockedQueries);
       expect(warn.level).toBe(InstallationHealthLevel.Warn);
 
       const fix: InstallationHealthFinding = only(
         healthyFacts({
-          postgresHealth: {
-            blockedQueries: POSTGRES_BLOCKED_QUERIES_FIX_COUNT,
-          },
+          postgresHealth: lockWaits(POSTGRES_BLOCKED_QUERIES_FIX_COUNT, 0),
         }),
       );
       expect(fix.level).toBe(InstallationHealthLevel.Fix);
@@ -4324,6 +4629,14 @@ describe("the runtime checks, in every process (#12772)", () => {
     expect(finding.sentence).toBe(
       "Invalid environment variable values fell back to defaults: DATABASE_MAX_OPEN_CONNECTIONS (worker).",
     );
+    // Each links its row in Settings > Configuration (#12880).
+    expect(finding.links).toEqual([
+      {
+        text: "DATABASE_MAX_OPEN_CONNECTIONS",
+        adminPath:
+          "/admin/settings/configuration#DATABASE_MAX_OPEN_CONNECTIONS",
+      },
+    ]);
   });
 
   test("a check that applies to every process names none, and the answering process's own still counts without them", () => {

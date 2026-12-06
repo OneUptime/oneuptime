@@ -387,6 +387,32 @@ export default class ClickhouseBackupEngine {
     return readNumber(rows[0] || {}, "count");
   }
 
+  // How many rows a database's tables hold on this node, as ClickHouse counts them.
+  public async countRows(database: string): Promise<number> {
+    const rows: Array<JSONObject> = await this.rows(
+      `SELECT sum(total_rows) AS count FROM system.tables WHERE database = ${clickhouseString(database)}`,
+    );
+
+    return readNumber(rows[0] || {}, "count");
+  }
+
+  /*
+   * The free space on the default disk of the node with the least of it:
+   * a restore of the telemetry database writes its parts to every node.
+   * Throws when no node lists that disk, rather than answer no space.
+   */
+  public async getFreeSpaceInBytes(): Promise<number> {
+    const rows: Array<JSONObject> = await this.rows(
+      `SELECT min(free_space) AS bytes, count() AS disks FROM clusterAllReplicas(${clickhouseString(this.cluster)}, system.disks) WHERE name = 'default'`,
+    );
+
+    if (readNumber(rows[0] || {}, "disks") === 0) {
+      throw new Error("ClickHouse lists no default disk in system.disks");
+    }
+
+    return readNumber(rows[0] || {}, "bytes");
+  }
+
   /*
    * Starts a backup of the telemetry database to a folder at the
    * destination and returns at once; waitFor follows it. A structure-only

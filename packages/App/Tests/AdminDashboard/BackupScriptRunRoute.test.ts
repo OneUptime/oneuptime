@@ -34,6 +34,7 @@ import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import { BACKUP_SCRIPT_RUN_URL_PATH } from "Common/Types/Backup/BackupScriptRun";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "Common/Types/ServerSetup/ServerSetupKubernetesBackups";
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_BACKUP_SCRIPT_WORDS,
   ServerSetupCheckId,
@@ -413,6 +414,110 @@ describe("over HTTP", () => {
         )
       ).status,
     ).toBe(400);
+
+    expect(writes).toEqual([]);
+  });
+
+  /*
+   * #12904: a Kubernetes install's own backups report the same way - the
+   * chart's CronJob for CloudNativePG's, any other tool in the app's pod,
+   * both through scripts/backup-check-in.js - with when the backup
+   * finished. The Backups item is
+   * measured from the first report, with no admin's click, and goes out of
+   * date once none has finished for a week, however often the last one is
+   * reported again.
+   */
+  test("a Kubernetes install's report: kept at when its backup finished, and the Backups item is done in its words", async () => {
+    const finishedAt: string = new Date(
+      Date.now() - 2 * 60 * 60 * 1000,
+    ).toISOString();
+    const result: Asked = await tell(
+      ClusterKeyAuthorization.getClusterKeyHeaders(),
+      { succeeded: true, finishedAt: finishedAt, source: "kubernetes" },
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body["at"]).toBe(finishedAt);
+    expect(writes).toEqual([
+      {
+        at: finishedAt,
+        succeeded: true,
+        sizeInBytes: null,
+        source: "kubernetes",
+      },
+    ]);
+
+    const measured: ServerSetupCheckResult = await backups();
+
+    expect(measured.status).toBe(ServerSetupStatus.Done);
+    expect(measured.backupMadeBy).toBe("kubernetes");
+    expect(measured.time).toBe(finishedAt);
+    expect(ServerSetupChecklistUtil.getStatusWords(measured)).toBe(
+      SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done,
+    );
+  });
+
+  test("the last backup reported again and again, once a week old, reads as out of date", async () => {
+    const lastFinished: string = new Date(
+      Date.now() - 8 * 24 * 60 * 60 * 1000,
+    ).toISOString();
+
+    for (let hour: number = 0; hour < 3; hour++) {
+      expect(
+        (
+          await tell(ClusterKeyAuthorization.getClusterKeyHeaders(), {
+            succeeded: true,
+            finishedAt: lastFinished,
+            source: "kubernetes",
+          })
+        ).status,
+      ).toBe(200);
+    }
+
+    const measured: ServerSetupCheckResult = await backups();
+
+    expect(measured.status).toBe(ServerSetupStatus.Stale);
+    expect(measured.time).toBe(lastFinished);
+    expect(measured.backupMadeBy).toBe("kubernetes");
+  });
+
+  test("a report of an older backup than the one kept leaves it, and writes nothing", async () => {
+    await tell(ClusterKeyAuthorization.getClusterKeyHeaders(), {
+      succeeded: true,
+      source: "kubernetes",
+    });
+
+    const kept: JSONObject = stored!;
+    const result: Asked = await tell(
+      ClusterKeyAuthorization.getClusterKeyHeaders(),
+      {
+        succeeded: false,
+        finishedAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+        source: "kubernetes",
+      },
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body["at"]).toBe(kept["at"]);
+    expect(result.body["succeeded"]).toBe(true);
+    expect(writes).toHaveLength(1);
+    expect((await backups()).status).toBe(ServerSetupStatus.Done);
+  });
+
+  test("a finishedAt that is not a time, or a source it does not know, is refused with what to send, and nothing is written", async () => {
+    for (const body of [
+      { succeeded: true, finishedAt: "last night", source: "kubernetes" },
+      { succeeded: true, source: "velero" },
+    ]) {
+      const result: Asked = await tell(
+        ClusterKeyAuthorization.getClusterKeyHeaders(),
+        body,
+      );
+
+      expect(result.status).toBe(400);
+      expect(result.body["error"]).toContain("finishedAt");
+      expect(result.body["error"]).toContain("kubernetes");
+    }
 
     expect(writes).toEqual([]);
   });

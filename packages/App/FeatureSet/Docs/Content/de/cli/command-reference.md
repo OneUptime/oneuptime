@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Prüft CLI-Zugangsdaten, Servererreichbarkeit, Versionsabgleich zwischen CLI und Server, Authentifizierung sowie `/api/admin/health/doctor` bei Verwendung eines Admin-Schlüssels.
+Prüft CLI-Zugangsdaten, Servererreichbarkeit, Versionsabgleich zwischen CLI und Server, Authentifizierung und, mit einem Master-API-Schlüssel, was die eigenen Prüfungen des Servers gefunden haben: die Befunde, die „OneUptime-Zustand“ im Admin-Dashboard auflistet, aus `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+Die Prüfung `server-health` schlägt fehl, wenn der Server einen Befund zum Beheben auflistet, etwa dass PostgreSQL nicht antwortet, und der Befehl endet dann mit dem Code 1. Sie warnt, wenn ein Befund nur einen Blick wert ist oder eine der Prüfungen des Servers nicht laufen konnte, und sie gilt nur dann als bestanden, wenn der Server nichts Falsches gefunden hat. Jeder Befund wird unter der Prüfung mit seiner Lösung ausgegeben. Mit jedem anderen API-Schlüssel wird die Prüfung übersprungen.
+
+Mit `--json` hat die Prüfung `server-health` eine Liste `findings`, jeder Eintrag mit der stabilen `id` des Servers (etwa `postgres` oder `setup-email`), `level` (`fix` oder `warn`), `title`, `sentence`, `fix` und `link` (die Seite des Admin-Dashboards oder die Anleitung, wo er behoben wird), sowie eine Liste `unchecked` der Prüfungen, die nicht laufen konnten, jede mit `check`, `title` und `sentence`.
 
 ### `oneuptime logs`
 

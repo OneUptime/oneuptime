@@ -11,6 +11,8 @@
  * ReplacePlaceholderSecrets.js sets every other one. (The quick start used to
  * run a sed loop for that. Only GNU sed runs it - macOS's stops on it - and an
  * install that skipped it ran on keys that are public in this repository.)
+ * It also gives config.env a browser push key pair, which the template leaves
+ * empty, so there is no `npx web-push` step either (#12843).
  *
  * These tests hold every README to that block, hold `npm start` to the steps
  * the block leaves to it, and run the block's config step and those steps for
@@ -24,6 +26,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const GenerateDatabasePassword = require("../../Scripts/Install/GenerateDatabasePassword");
 const ReplacePlaceholderSecrets = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const VapidKeys = require("../../Scripts/Install/VapidKeys");
 const Preflight = require("../../Scripts/Install/Preflight");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -44,6 +47,11 @@ const HOST_LINE = `sed -i.bak "s/^HOST=.*/HOST=${Preflight.HOST_PLACEHOLDER}/" c
 const UP_LINE = "OneUptime is up!";
 const RANDOM_VALUE = /^[0-9a-f]{64}$/;
 const README_TRANSLATION = /^README\.[\w-]+\.md$/;
+// The template's browser push keys, empty, and the half of the pair each is.
+const VAPID_LINES = {
+  "VAPID_PUBLIC_KEY=": "publicKey",
+  "VAPID_PRIVATE_KEY=": "privateKey",
+};
 
 const EXPECTED_QUICK_START = [
   "# 1. Clone the release branch",
@@ -343,13 +351,22 @@ describe("running the quick start on config.example.env, up to npm start's secre
     expect(config).not.toContain(PLACEHOLDER_MARK);
   });
 
-  test("gives every placeholder its own random value, and changes no other line", () => {
+  test("gives every placeholder its own random value, the browser push keys a pair, and changes no other line", () => {
     const before = template.split("\n");
     const after = config.split("\n");
     const values = [];
+    const keyPair = {};
 
     expect(after).toHaveLength(before.length);
     for (let index = 0; index < before.length; index++) {
+      if (Object.prototype.hasOwnProperty.call(VAPID_LINES, before[index])) {
+        expect(after[index].startsWith(before[index])).toBe(true);
+        keyPair[VAPID_LINES[before[index]]] = after[index].slice(
+          before[index].length,
+        );
+        continue;
+      }
+
       if (!before[index].includes(PLACEHOLDER)) {
         expect(after[index]).toBe(before[index]);
         continue;
@@ -366,6 +383,8 @@ describe("running the quick start on config.example.env, up to npm start's secre
       expect(value).toMatch(RANDOM_VALUE);
     }
     expect(new Set(values).size).toBe(values.length);
+    expect(Object.keys(keyPair).sort()).toEqual(["privateKey", "publicKey"]);
+    expect(VapidKeys.isVapidKeyPair(keyPair)).toBe(true);
   });
 
   test("asks Docker whether PostgreSQL has a database, before setting its password, without its image (#12850)", () => {
@@ -375,11 +394,12 @@ describe("running the quick start on config.example.env, up to npm start's secre
     ]);
   });
 
-  test("says what it set in two lines, and warns about nothing", () => {
+  test("says what it set in three lines, and warns about nothing", () => {
     expect(warnings).toEqual([]);
     expect(logs).toEqual([
       GenerateDatabasePassword.ENCRYPTION_SECRET_MESSAGES["with-password"],
       ReplacePlaceholderSecrets.describeReplacedSecrets(replaced),
+      ReplacePlaceholderSecrets.describeMadeVapidKeys(),
     ]);
     expect(replaced).toEqual(
       expect.arrayContaining([

@@ -28,6 +28,12 @@
 # that fails leaves the backup as it is, says so, and ends the run with an
 # error.
 #
+# Pass --verify to check that the dump restores, or set BACKUP_VERIFY=weekly
+# in config.env to check one a week (#12907): it is restored into a scratch
+# PostgreSQL in Docker, its projects counted, and the scratch PostgreSQL
+# removed (Scripts/Install/BackupVerify.sh). A dump that does not restore, or
+# a check that cannot run, ends the run with an error; the dump is kept.
+#
 # Pass --with-clickhouse (or set BACKUP_CLICKHOUSE=true) to also export
 # ClickHouse analytics tables alongside the PostgreSQL dump: each table that
 # holds rows, once (#12901), which restore.sh --with-clickhouse restores.
@@ -66,15 +72,21 @@ fi
 # What of ClickHouse is backed up, and how (#12909).
 # shellcheck source=Scripts/Install/BackupClickhouse.sh
 . ./Scripts/Install/BackupClickhouse.sh
+# Whether a dump restores, when --verify or BACKUP_VERIFY asks (#12907).
+# shellcheck source=Scripts/Install/BackupVerify.sh
+. ./Scripts/Install/BackupVerify.sh
 
 WITH_CLICKHOUSE="${BACKUP_CLICKHOUSE:-false}"
 USE_CLICKHOUSE_NATIVE_BACKUP="${CLICKHOUSE_NATIVE_BACKUP:-false}"
 CH_BACKUP_DEST="${CLICKHOUSE_BACKUP_DESTINATION:-}"
 # The nightly run npm start schedules (#12897), rather than one run by hand.
 SCHEDULED="false"
+# Check that this run's dump restores (#12907).
+VERIFY="false"
 for arg in "$@"; do
     case "$arg" in
         --scheduled) SCHEDULED="true" ;;
+        --verify) VERIFY="true" ;;
         --with-clickhouse) WITH_CLICKHOUSE="true" ;;
         --clickhouse-native-backup)
             WITH_CLICKHOUSE="true"
@@ -365,14 +377,50 @@ if [ "$BACKUP_DUMPED" = "true" ] && [ -n "${BACKUP_OFFSITE_DESTINATION:-}" ]; th
     fi
 fi
 
+# Whether the dump restores (#12907): --verify checks this run's, and
+# BACKUP_VERIFY=weekly in config.env one when no check passed in the last
+# week. VERIFY_OUTCOME is what OneUptime is told: ok, failed when the dump
+# does not restore, unchecked when the check could not run, or nothing when
+# none ran. Anything but ok ends the run with an error; the dump is kept
+# either way, and was copied off the server first.
+VERIFY_OUTCOME=""
+VERIFY_SECONDS=""
+VERIFY_WEEKLY="false"
+case "$(printf '%s' "${BACKUP_VERIFY:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    weekly) VERIFY_WEEKLY="true" ;;
+    "" | off) ;;
+    *) echo "No weekly restore check: BACKUP_VERIFY is \"${BACKUP_VERIFY:-}\" in config.env, which is neither weekly nor empty." ;;
+esac
+VERIFY_NOW="$(date -u +%s)"
+if [ "$BACKUP_DUMPED" = "true" ] && { [ "$VERIFY" = "true" ] || { [ "$VERIFY_WEEKLY" = "true" ] && backup_verify_is_due "$BACKUP_FOLDER" "$VERIFY_NOW"; }; }; then
+    backup_verify_dump "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$(backup_verify_database_size)"
+    VERIFY_OUTCOME="$BACKUP_VERIFY_OUTCOME"
+    VERIFY_SECONDS="$BACKUP_VERIFY_SECONDS"
+
+    if [ "$VERIFY_OUTCOME" = "ok" ]; then
+        backup_verify_mark_passed "$BACKUP_FOLDER" "$VERIFY_NOW"
+    else
+        BACKUP_EXIT=1
+    fi
+fi
+
 # Tell OneUptime how it went, so the Admin Dashboard's Server Setup reads the
 # server's backups rather than asking (Scripts/Install/BackupScriptRun.js),
-# why a run was refused (#12897), and how its copy off the server went
-# (#12899). It never changes the backup or this script's exit status, and
-# Node.js is needed for it alone.
+# why a run was refused (#12897), how its copy off the server went (#12899),
+# and how its restore check went (#12907). It never changes the backup or
+# this script's exit status, and Node.js is needed for it alone.
 BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME" --offsite="$OFFSITE_OUTCOME")
 if [ -n "$BACKUP_REFUSED" ]; then
     BACKUP_REPORT_OPTIONS+=(--refused=no-room)
+fi
+if [ -n "$VERIFY_OUTCOME" ]; then
+    BACKUP_REPORT_OPTIONS+=(--verified="$VERIFY_OUTCOME")
+fi
+if [ -n "$VERIFY_SECONDS" ]; then
+    BACKUP_REPORT_OPTIONS+=(--verify-seconds="$VERIFY_SECONDS")
+fi
+if [ "$VERIFY_WEEKLY" = "true" ]; then
+    BACKUP_REPORT_OPTIONS+=(--verify-weekly=true)
 fi
 if command -v node >/dev/null 2>&1; then
     node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" "${BACKUP_REPORT_OPTIONS[@]}" || true

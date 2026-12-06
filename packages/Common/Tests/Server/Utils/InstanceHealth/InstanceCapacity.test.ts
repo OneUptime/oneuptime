@@ -9,6 +9,7 @@ import WorkerQueues from "../../../../Server/Infrastructure/WorkerQueues";
 import MonitorProbeService from "../../../../Server/Services/MonitorProbeService";
 import ProbeService from "../../../../Server/Services/ProbeService";
 import * as ClickhouseCapacity from "../../../../Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
+import * as PgBouncerPools from "../../../../Server/Utils/InstanceHealth/PgBouncerPools";
 import logger from "../../../../Server/Utils/Logger";
 import {
   getWaitingSinceMs,
@@ -17,13 +18,22 @@ import {
   readGlobalProbeBacklog,
   readInstanceCapacityFacts,
   readOldestWaitingMs,
+  readPgBouncer,
   readPostgresConnections,
+  readPostgresDisk,
   readQueueWaits,
   readTelemetryWriterShedding,
   readValkeyMemory,
   WaitingJobsQueue,
   withReadTimeout,
 } from "../../../../Server/Utils/InstanceHealth/InstanceCapacity";
+import {
+  POSTGRES_CONNECTION_COUNTS_SQL,
+  POSTGRES_DATABASES_SIZE_SQL,
+  POSTGRES_WAL_SIZE_SQL,
+} from "../../../../Server/Utils/InstanceHealth/PostgresReadings";
+import { PostgresVolumeSource } from "../../../../Types/InstallationHealth/PostgresDisk";
+import { InstanceCapacityPgBouncerReading } from "../../../../Types/InstanceCapacity/PgBouncerPools";
 import {
   INSTANCE_CAPACITY_QUEUES,
   InstanceCapacityFacts,
@@ -475,19 +485,23 @@ describe("PostgreSQL's connections", () => {
       );
   };
 
-  test("client backends against max_connections", async () => {
+  /*
+   * As the doctor, the alerts and the Enterprise check count them (#12770):
+   * every role's backends, masked ones included, against max_connections
+   * less the slots reserved for superusers.
+   */
+  test("every role's backends against what OneUptime's role can open", async () => {
     const query: Mock<Query> = jest.fn<Query>(async () => {
-      return [{ inUse: 41, max: 100 }];
+      return [
+        { max_connections: "100", reserved_connections: "3", backends: "61" },
+      ];
     });
 
     useDataSource(query);
 
-    expect(await readPostgresConnections()).toEqual({ inUse: 41, max: 100 });
-    expect(String(query.mock.calls[0]![0])).toContain(
-      "backend_type = 'client backend'",
-    );
-    expect(String(query.mock.calls[0]![0])).toContain(
-      "current_setting('max_connections')",
+    expect(await readPostgresConnections()).toEqual({ inUse: 61, max: 97 });
+    expect(String(query.mock.calls[0]![0])).toBe(
+      POSTGRES_CONNECTION_COUNTS_SQL,
     );
   });
 
@@ -504,10 +518,147 @@ describe("PostgreSQL's connections", () => {
 
     useDataSource(
       jest.fn<Query>(async () => {
-        return [{ inUse: "x", max: 0 }];
+        return [{ max_connections: null, backends: "x" }];
       }),
     );
     expect(await readPostgresConnections()).toBeNull();
+  });
+});
+
+describe("PostgreSQL's disk (#12766)", () => {
+  type Query = (sql: string) => Promise<unknown>;
+
+  const GI: number = 1024 * 1024 * 1024;
+  // The chart's own PostgreSQL, its volume 25Gi.
+  const CHART_ENV: Record<string, string> = {
+    POSTGRES_VOLUME_SIZE_BYTES: String(25 * GI),
+    POSTGRES_VOLUME_SIZE_SETTING: "postgresql.primary.persistence.size",
+  };
+
+  // Answers the databases' size, and the WAL's or the error it fails with.
+  const useDataSource: (data: {
+    databasesBytes: string;
+    wal: string | Error;
+  }) => Mock<Query> = (data: {
+    databasesBytes: string;
+    wal: string | Error;
+  }): Mock<Query> => {
+    const query: Mock<Query> = jest.fn<Query>(async (sql: string) => {
+      if (sql === POSTGRES_WAL_SIZE_SQL) {
+        if (data.wal instanceof Error) {
+          throw data.wal;
+        }
+
+        return [{ bytes: data.wal }];
+      }
+
+      return [{ bytes: data.databasesBytes }];
+    });
+
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({ isInitialized: true, query } as never);
+
+    return query;
+  };
+
+  test("what its databases and WAL take of the volume the chart sized", async () => {
+    const query: Mock<Query> = useDataSource({
+      databasesBytes: String(20 * GI),
+      wal: String(GI),
+    });
+
+    expect(await readPostgresDisk(CHART_ENV)).toEqual({
+      totalBytes: 25 * GI,
+      usedBytes: 21 * GI,
+      source: PostgresVolumeSource.Chart,
+    });
+    expect(
+      query.mock.calls.map((call: Array<unknown>) => {
+        return call[0];
+      }),
+    ).toEqual([POSTGRES_DATABASES_SIZE_SQL, POSTGRES_WAL_SIZE_SQL]);
+  });
+
+  test("WAL a role may not read counts as none", async () => {
+    useDataSource({
+      databasesBytes: String(20 * GI),
+      wal: new Error("permission denied for function pg_ls_waldir"),
+    });
+
+    expect(await readPostgresDisk(CHART_ENV)).toEqual({
+      totalBytes: 25 * GI,
+      usedBytes: 20 * GI,
+      source: PostgresVolumeSource.Chart,
+    });
+  });
+
+  test("a size the install does not tell is nothing to measure, and PostgreSQL is not asked", async () => {
+    const query: Mock<Query> = useDataSource({
+      databasesBytes: "1",
+      wal: "1",
+    });
+
+    expect(await readPostgresDisk({})).toEqual({
+      totalBytes: null,
+      usedBytes: null,
+    });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  test("no database, or databases that cannot be read, is null", async () => {
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue(null as never);
+    expect(await readPostgresDisk(CHART_ENV)).toBeNull();
+
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
+      isInitialized: true,
+      query: jest.fn<Query>(async () => {
+        throw new Error("could not write to file: No space left on device");
+      }),
+    } as never);
+    expect(await readPostgresDisk(CHART_ENV)).toBeNull();
+  });
+});
+
+describe("PgBouncer's pools (#12913)", () => {
+  const READING: InstanceCapacityPgBouncerReading = {
+    clientsWaiting: [2, 3],
+    maxWaitMs: 1500,
+    serverConnections: 180,
+    poolSize: 180,
+  };
+
+  test("are read where OneUptime reaches PostgreSQL through PgBouncer", async () => {
+    const read: SpyInstance<typeof PgBouncerPools.readPgBouncerPoolsReading> =
+      jest
+        .spyOn(PgBouncerPools, "readPgBouncerPoolsReading")
+        .mockResolvedValue(READING);
+
+    expect(await readPgBouncer({ DATABASE_POOLER: "pgbouncer" })).toEqual(
+      READING,
+    );
+    expect(await readPgBouncer({ DATABASE_HOST: "pgbouncer" })).toEqual(
+      READING,
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test("are not asked where it reaches PostgreSQL directly", async () => {
+    const read: SpyInstance<typeof PgBouncerPools.readPgBouncerPoolsReading> =
+      jest.spyOn(PgBouncerPools, "readPgBouncerPoolsReading");
+
+    expect(await readPgBouncer({ DATABASE_HOST: "postgres" })).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("a PgBouncer that fails is null, never healthy", async () => {
+    jest
+      .spyOn(PgBouncerPools, "readPgBouncerPoolsReading")
+      .mockRejectedValue(new Error("connect ECONNREFUSED 10.0.0.7:6432"));
+
+    expect(await readPgBouncer({ DATABASE_POOLER: "pgbouncer" })).toBeNull();
   });
 });
 
@@ -700,7 +851,9 @@ describe("everything the checks read", () => {
     jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
       isInitialized: true,
       query: jest.fn(async () => {
-        return [{ inUse: 10, max: 100 }];
+        return [
+          { max_connections: "103", reserved_connections: "3", backends: "10" },
+        ];
       }),
     } as never);
     jest.spyOn(ProbeService, "findBy").mockResolvedValue([] as never);
@@ -727,6 +880,8 @@ describe("everything the checks read", () => {
         return { queue, oldestWaitingMs: null };
       }),
       postgres: { inUse: 10, max: 100 },
+      // A test's environment does not tell the size of PostgreSQL's volume (#12766).
+      postgresDisk: { totalBytes: null, usedBytes: null },
       clickhouseDisks: null,
       clickhouseDiskSettings: { isNotificationOn: true, nearLimitPercent: 85 },
       probes: [],

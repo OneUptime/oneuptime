@@ -39,7 +39,7 @@ Web Push-varslinger bruker fortsatt VAPID-nøkler og Web Push-protokollen.
 
 ## Selvhostet oppsett
 
-Med den offisielle mobilappen og standardreléet trenger ikke serveren påloggingsdetaljer for Expo. For direkte levering via Expo konfigurerer du `EXPO_ACCESS_TOKEN` med påloggingsdetaljer som passer til Expo-prosjektet til appen din. Web Push krever `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` og `VAPID_SUBJECT`.
+Med den offisielle mobilappen og standardreléet trenger ikke serveren påloggingsdetaljer for Expo. For direkte levering via Expo konfigurerer du `EXPO_ACCESS_TOKEN` med påloggingsdetaljer som passer til Expo-prosjektet til appen din. Web Push krever et VAPID-nøkkelpar, og OneUptime lager sitt eget.
 
 | Variabel | Helm-verdi | Standard | Hva den gjør |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Med den offisielle mobilappen og standardreléet trenger ikke serveren påloggin
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Tom | Videresender mobile pusher for andre OneUptime-servere, med `EXPO_ACCESS_TOKEN` til denne serveren. Tom betyr av, med mindre `BILLING_ENABLED` er `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Tom | Den offentlige halvdelen av nøkkelparet som nettlesere abonnerer med. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Tom | Den private halvdelen, som signerer hver Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | En kontaktadresse som push-tjenestene til nettleserne kan nå deg på. |
+| `VAPID_SUBJECT` | `vapid.subject` | Tom | En kontaktadresse som push-tjenestene til nettleserne kan nå deg på: en `https://`-adresse, eller `mailto:` og en e-postadresse. Tom betyr `https://` og din `HOST`. |
 
-Generer et VAPID-nøkkelpar én gang med `npx web-push generate-vapid-keys`, og ta vare på det: Nettlesere som abonnerte med ett nøkkelpar, slutter å motta pusher når det endres.
+Så lenge begge nøklene er tomme, lager OneUptime nøkkelparet selv: `npm start` skriver et inn i `config.env`, og alle andre steder, som på Kubernetes, lager OneUptime et ved første oppstart og tar vare på det i databasen sin, med den private nøkkelen kryptert. Vil du bruke ditt eget nøkkelpar, setter du begge nøklene. Ta vare på nøkkelparet: Nettlesere som abonnerte med ett nøkkelpar, slutter å motta pusher når det endres.
 
 :::tabs
 @tab Docker Compose

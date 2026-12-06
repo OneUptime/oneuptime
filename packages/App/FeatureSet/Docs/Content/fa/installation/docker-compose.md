@@ -99,6 +99,23 @@ Docker keeps OneUptime's databases under its data root, `/var/lib/docker`, on th
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+همچنین ایمیل و گذرواژهٔ حساب مدیر و سرور ایمیل شما را می‌پرسد؛ از هر کدام می‌توانید با Enter بگذرید. وقتی OneUptime بالا آمد، `npm run finish-setup` را اجرا می‌کند. این فرمان حساب مدیر، HTTPS، ایمیل (با یک ایمیل آزمایشی به مدیر)، پراب و پشتیبان‌ها را بررسی می‌کند و چند دقیقه برای آنچه خودبه‌خود می‌رسد، مانند گواهی Let's Encrypt، صبر می‌کند. در پایان یک خلاصه می‌آورد که برای هر موردی که هنوز انجام نشده می‌گوید چه باید کرد. برای بررسی دوباره، `npm run finish-setup` را در پوشهٔ `oneuptime` اجرا کنید.
+
+برای نصب بدون پرسش، مثلاً از cloud-init، پاسخ‌ها را به‌صورت متغیرهای محیطی بدهید. توضیحات بالای اسکریپت نصب همهٔ آن‌ها را فهرست می‌کند. این فرمان HTTPS با Let's Encrypt، حساب مدیر و ایمیل را راه‌اندازی می‌کند و ثبت‌نام را خاموش می‌کند:
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
 On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
 
 OneUptime را در محیط تولید این‌گونه اجرا کنید: نصب‌کننده [نصب کامل از مخزن](#نصب-کامل-از-مخزن) را که در ادامه آمده راه می‌اندازد و `npm run update`، `npm run backup`، `npm run restore` و `npm run doctor` آن را در حال کار نگه می‌دارند. [شروع سریع مستقل](#شروع-سریع-مستقل-بدون-کلون-بدون-nodejs) برای امتحان کردن OneUptime است.
@@ -467,6 +484,18 @@ systemctl list-timers oneuptime-backup.timer
 
 In a crontab, `crontab -l` shows it. To back up at another time, set `BACKUP_AT` in `config.env` (such as `BACKUP_AT=01:30`) and run `npm start`. To turn the schedule off, set `BACKUP_SCHEDULE=off` and run `npm start`. `npm run doctor` says when the schedule is missing or out of date, and `npm run doctor -- --fix` puts it back. `npm start` schedules nothing while the Enterprise Edition's scheduled backups are on, or while a cron job of your own runs `npm run backup`. `backup.sh` and `restore.sh` run from their own folder, so `bash /opt/oneuptime/backup.sh` works from any folder.
 
+### Check that a backup restores
+
+A backup that was written is not yet a backup that restores. To check one, run:
+
+```bash
+npm run backup -- --verify
+```
+
+After the backup, it restores the dump into a scratch PostgreSQL in Docker, with `pg_restore --exit-on-error`, counts its projects, and removes the scratch PostgreSQL. Nothing OneUptime uses changes. When the dump does not restore, the run says why and ends with an error, and the dump is kept. Set `BACKUP_VERIFY=weekly` in `config.env`, and the nightly backup checks its dump once a week, and every night after a check that did not pass.
+
+The check needs free disk space where Docker keeps its data, for a second copy of the database. When there is not enough, or Docker cannot start the scratch PostgreSQL, the check does not run: the run says why and ends with an error, and the backup is kept. Each check tells OneUptime how it went, so Server Setup shows when a backup last restored and how long the restore took. With `BACKUP_VERIFY=weekly` and no check passed in 30 days, Server Setup says the backups are not proven restorable.
+
 ### پشتیبان‌ها را به بیرون از سرور کپی کنید
 
 پشتیبانی که روی همان دیسک پایگاه داده است، با از دست رفتن آن دیسک از بین می‌رود.
@@ -777,6 +806,8 @@ npm run update
 
 هنگام راه‌اندازی دوباره، Docker یک دقیقه به برنامه فرصت می‌دهد تا متوقف شود. برنامه از این زمان برای تمام کردن کارهای پس‌زمینه‌ای که در حال اجرا دارد و ذخیرهٔ داده‌هایی که نگه داشته استفاده می‌کند. کاری که نزدیک پایان آن دقیقه هنوز در حال اجرا باشد متوقف می‌شود و صف پس از چند دقیقه آن را دوباره شروع می‌کند.
 
+پیش از گرفتن ایمیج‌ها، `npm run update` بررسی می‌کند که دیسکی که Docker ایمیج‌هایش را روی آن نگه می‌دارد برای ایمیج‌های تازه جا داشته باشد: تقریباً به اندازهٔ ایمیج‌های OneUptime که اکنون اجرا می‌شوند، و ۲ GB بیشتر برای پایگاه‌های داده. اگر جای کمتری باشد، پیش از هر تغییری متوقف می‌شود و می‌گوید چه مقدار باید آزاد کنید؛ `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` با این حال به‌روزرسانی می‌کند. وقتی نسخهٔ تازه بالا آمد، ایمیج‌های نسخه‌های پیشین را که هیچ کانتینری از آن‌ها استفاده نمی‌کند حذف می‌کند تا دیسک با هر به‌روزرسانی پرتر نشود. فقط ایمیج‌های OneUptime و ایمیج‌هایی را که این نصب اجرا کرده است حذف می‌کند؛ هرگز ایمیجی را که کانتینری از آن استفاده می‌کند حذف نمی‌کند، و هرگز یک ولوم را. برای نگه داشتن آن‌ها، `npm run update -- --keep-old-images` را اجرا کنید یا `ONEUPTIME_KEEP_OLD_IMAGES=true` را در `config.env` بگذارید. `npm run cleanup` هر بار که اجرایش کنید آن‌ها را حذف می‌کند.
+
 رفتن به یک نسخهٔ اصلی تازه (برای نمونه از ۱۳ به ۱۴) ممکن است کار بیشتری بخواهد: پیش از شروع، [ارتقای OneUptime](/docs/installation/upgrading) را بخوانید.
 
 `APP_TAG=release` در `config.env` همیشه تازه‌ترین نسخهٔ Community Edition را می‌گیرد. برای ماندن روی یک نسخه، `APP_TAG` را روی شمارهٔ آن بگذارید، مانند `14.0.22`. برای Enterprise Edition، برچسب‌ها `enterprise-release` و `enterprise-14.0.22` هستند.
@@ -858,7 +889,7 @@ When a start fails, because Docker Compose could not start a container or OneUpt
 
 When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
 
-Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
+Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.
 
 برای دیدن خطاهای اخیر هر سرویس هم، هر کدام با نام سرویس:
 

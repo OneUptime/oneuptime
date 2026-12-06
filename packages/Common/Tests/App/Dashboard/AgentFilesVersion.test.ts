@@ -200,6 +200,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * 0.165.3: the memory limiter looking once a second, the exporter's
    * retries and queue bounded, and the collectors' container memory limits
    * and GOMEMLIMIT (#12456).
+   * 0.165.4: the PowerStore exporter's busybox base image digest again, as
+   * quay.io deleted the one it was pinned to (#12999).
    */
   {
     kind: AgentKind.StorageArrayAgent,
@@ -222,8 +224,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       // Dell PowerScale's, over SNMP (#11233).
       "agents/StorageArrayAgent/otel-collector-config.powerscale.yaml",
     ],
-    version: "0.165.3",
-    digest: "b675a5cce0a9fd8d91868e40ee2478c2ac616f6f40cd626dfe258d16a0cc5694",
+    version: "0.165.4",
+    digest: "9acdb56e4ec0675fc01edd89f770a51e53748b9f7177c5e0e43ca2b70eca62ef",
   },
   /*
    * Its files first ship in 18.0.0 (17.3.0 has no XCP-ng agent), so a change
@@ -753,12 +755,13 @@ describe("the Database agent after its readings of Galera and Data Observability
  * (#11233) on the same collector (0.165.1): an agent on 0.165.0's files
  * runs none of their collectors, so it must show a sign. Every config of
  * every platform stamps the agent's one version. Then the PowerStore
- * exporter's base image (0.165.2), and the memory limiter's, the
- * exporter's and the containers' limits (0.165.3, #12456).
+ * exporter's base image (0.165.2), the memory limiter's, the exporter's and
+ * the containers' limits (0.165.3, #12456), and the exporter's base image
+ * again (0.165.4, #12999).
  */
 describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell PowerScale", () => {
-  test("its files report 0.165.3 and run collector 0.165.0", () => {
-    expect(STORAGE_ARRAY_AGENT_VERSION).toBe("0.165.3");
+  test("its files report 0.165.4 and run collector 0.165.0", () => {
+    expect(STORAGE_ARRAY_AGENT_VERSION).toBe("0.165.4");
     expect(STORAGE_ARRAY_AGENT_COLLECTOR_VERSION).toBe("0.165.0");
     expect(AGENT_KINDS[AgentKind.StorageArrayAgent].collectorVersion).toBe(
       STORAGE_ARRAY_AGENT_COLLECTOR_VERSION,
@@ -783,7 +786,7 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
    * without a new version: every config stamps the one version, whichever
    * platform's runs.
    */
-  test("every collector config it ships stamps 0.165.3, PowerStore's syslog collector's too", () => {
+  test("every collector config it ships stamps 0.165.4, PowerStore's syslog collector's too", () => {
     const agentDirectory: string = path.join(
       REPO_ROOT,
       "agents",
@@ -817,8 +820,14 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
     }
   });
 
-  test("an agent on collector 0.161.0's files or on 0.165.0 to 0.165.2 is told to upgrade", () => {
-    for (const agentVersion of ["0.161.0", "0.165.0", "0.165.1", "0.165.2"]) {
+  test("an agent on collector 0.161.0's files or on 0.165.0 to 0.165.3 is told to upgrade", () => {
+    for (const agentVersion of [
+      "0.161.0",
+      "0.165.0",
+      "0.165.1",
+      "0.165.2",
+      "0.165.3",
+    ]) {
       expect(
         getAgentVersionState({
           kind: AgentKind.StorageArrayAgent,
@@ -827,7 +836,7 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.165.3",
+        latestVersion: "0.165.4",
       });
     }
   });
@@ -837,7 +846,7 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
       expect(
         getAgentVersionState({
           kind: AgentKind.StorageArrayAgent,
-          agentVersion: "0.165.3",
+          agentVersion: "0.165.4",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);

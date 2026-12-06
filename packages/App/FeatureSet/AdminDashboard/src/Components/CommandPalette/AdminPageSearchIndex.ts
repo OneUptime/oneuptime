@@ -520,6 +520,17 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     iconColor: "slate",
     keywords: ["master api key", "admin api", "token", "api key"],
   },
+  // Every setting the server runs with, and the line that changes it (#12880).
+  {
+    id: "admin-settings-configuration",
+    page: PageMap.SETTINGS_CONFIGURATION,
+    title: "Configuration",
+    category: "Settings",
+    breadcrumb: ["Settings", "Server"],
+    icon: IconProp.Settings,
+    iconColor: "slate",
+    keywords: ["config.env", "values.yaml", "environment", "setting"],
+  },
   {
     id: "admin-settings-self-monitoring",
     page: PageMap.SETTINGS_SELF_MONITORING,

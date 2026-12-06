@@ -3506,8 +3506,12 @@ describe("run as a script", () => {
       "LowRamProfile.js",
       "EditConfig.js",
       "ConfigSettings.js",
+      // The list of every setting, which ConfigSettings.js reads (#12879).
+      "SettingValues.js",
+      "SettingRegistry.json",
       "MergeEnvTemplate.js",
       "ConfigFileAccess.js",
+      "VapidKeys.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -3603,7 +3607,9 @@ describe("npm start", () => {
     expect(steps.indexOf(COMPOSE_UP_STEP)).toBeGreaterThan(0);
     // Not a hook: npm skips pre- and post-scripts under ignore-scripts.
     expect(ROOT_PACKAGE.scripts.prestart).toBeUndefined();
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
   });
 
   /*

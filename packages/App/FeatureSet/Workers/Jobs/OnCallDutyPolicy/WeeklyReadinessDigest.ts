@@ -2,6 +2,8 @@ import RunCron from "../../Utils/Cron";
 import DatabaseConfig from "Common/Server/DatabaseConfig";
 import OnCallDutyPolicyService from "Common/Server/Services/OnCallDutyPolicyService";
 import OnCallReadinessService, {
+  ReadinessCoverageCell,
+  ReadinessMethod,
   ReadinessStatus,
   ReadinessSummary,
   UserReadiness,
@@ -408,6 +410,24 @@ const buildProjectDigest: BuildProjectDigestFunction = (data: {
   const escapedProjectName: string = escapeHtml(data.projectName);
   const escapedLink: string = escapeHtml(data.readinessLink);
 
+  /*
+   * Reachable, and Needs setup for one reason or two: a severity with no rule
+   * of theirs, or the last pages sent to one of their methods not delivered
+   * (#12946). Somebody with no gap is here only for the second, and a sentence
+   * about rules would be false about them, so they have a section of their
+   * own; somebody with both is with the gaps, their reasons saying the rest.
+   */
+  const notDelivered: Array<UserReadiness> = data.partiallyReady.filter(
+    (user: UserReadiness): boolean => {
+      return !hasRuleGaps(user) && hasUndeliveredMethods(user);
+    },
+  );
+  const withGaps: Array<UserReadiness> = data.partiallyReady.filter(
+    (user: UserReadiness): boolean => {
+      return !notDelivered.includes(user);
+    },
+  );
+
   const lines: Array<string> = [];
 
   /*
@@ -430,7 +450,7 @@ const buildProjectDigest: BuildProjectDigestFunction = (data: {
     );
   }
 
-  if (data.partiallyReady.length > 0) {
+  if (withGaps.length > 0) {
     /*
      * What "a gap" MEANS depends on a project setting, so the sentence that
      * describes it has to read the setting. With the fallback on, an uncovered
@@ -441,11 +461,21 @@ const buildProjectDigest: BuildProjectDigestFunction = (data: {
      */
     lines.push(
       [
-        `<b>Reachable, but with gaps (${data.partiallyReady.length})</b>`,
+        `<b>Reachable, but with gaps (${withGaps.length})</b>`,
         data.isFallbackEnabled
           ? `These people have no notification rule for some of what could page them. Those pages fall back to whatever they have verified, which ignores everything they configured about how and when they want to be reached.`
           : `This project has the on-call notification fallback switched OFF, so a page with no matching rule is not delivered on another channel - it is dropped. For these people, the gaps below are silent pages.`,
-        renderResponderList(data.partiallyReady),
+        renderResponderList(withGaps),
+      ].join("<br/>"),
+    );
+  }
+
+  if (notDelivered.length > 0) {
+    lines.push(
+      [
+        `<b>Reachable, but their last pages were not delivered (${notDelivered.length})</b>`,
+        `The last pages sent to one of their methods were not delivered, for a reason that is theirs: the number may have changed hands, the phone may be off, or they replied STOP. Pages are still sent there and may never arrive; their other methods still reach them.`,
+        renderResponderList(notDelivered),
       ].join("<br/>"),
     );
   }
@@ -473,7 +503,9 @@ const buildProjectDigest: BuildProjectDigestFunction = (data: {
   const subject: string =
     data.notReachable.length > 0
       ? `[Action Required] ${data.notReachable.length} on-call ${pluralizeResponder(data.notReachable.length)} in ${data.projectName} cannot be paged`
-      : `${data.partiallyReady.length} on-call ${pluralizeResponder(data.partiallyReady.length)} in ${data.projectName} ${data.partiallyReady.length === 1 ? "has" : "have"} gaps in their notification rules`;
+      : withGaps.length > 0
+        ? `${withGaps.length} on-call ${pluralizeResponder(withGaps.length)} in ${data.projectName} ${withGaps.length === 1 ? "has" : "have"} gaps in their notification rules`
+        : `The last pages to ${notDelivered.length} on-call ${pluralizeResponder(notDelivered.length)} in ${data.projectName} were not delivered`;
 
   return {
     subject: subject,
@@ -523,6 +555,24 @@ const renderResponderList: RenderResponderListFunction = (
   }
 
   return lines.join("<br/>");
+};
+
+// Whether a severity could page them that no rule of theirs covers.
+const hasRuleGaps: (user: UserReadiness) => boolean = (
+  user: UserReadiness,
+): boolean => {
+  return user.coverage.some((cell: ReadinessCoverageCell): boolean => {
+    return !cell.hasRule && !cell.isOptOut;
+  });
+};
+
+// Whether the last pages sent to a method of theirs were not delivered (#12946).
+const hasUndeliveredMethods: (user: UserReadiness) => boolean = (
+  user: UserReadiness,
+): boolean => {
+  return user.methods.some((method: ReadinessMethod): boolean => {
+    return method.isUndelivered === true;
+  });
 };
 
 type PluralizeResponderFunction = (count: number) => string;

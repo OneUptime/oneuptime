@@ -1,0 +1,135 @@
+import {
+  SettingDefinition,
+  SettingGroupDefinition,
+  SettingOwner,
+  SettingType,
+} from "../../../Types/Configuration/Setting";
+
+const InternalSettings: SettingGroupDefinition = {
+  id: "internal",
+  title: "Set by OneUptime for each container",
+  template: null,
+  settings: [
+    {
+      name: "APP_ROLE",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "DISABLE_TELEMETRY",
+      type: SettingType.Boolean,
+      description:
+        "Whether a service leaves out sending its own traces, logs and metrics. OneUptime sets it for each service from DISABLE_TELEMETRY_FOR_APP, DISABLE_TELEMETRY_FOR_PROBE and the like.",
+      defaultValue: "false",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENABLED_FEATURES",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENABLE_PROFILING",
+      type: SettingType.Boolean,
+      description:
+        "Whether a service sends profiles of its own code. OneUptime sets it for each service from ENABLE_PROFILING_FOR_APP, ENABLE_PROFILING_FOR_PROBE and the like.",
+      defaultValue: "false",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_AWS_REGION",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
+      type: SettingType.Secret,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS",
+      type: SettingType.String,
+      description:
+        "How long a service has to finish its work as it stops, in milliseconds. OneUptime sets it for each service, inside the time Docker Compose or Kubernetes gives it before stopping it.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "INSTALLED_WITH",
+      type: SettingType.String,
+      description:
+        "How this server was installed, for the guides it links to: the compose files and the Helm chart each set it.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "NODE_ENV",
+      type: SettingType.String,
+      defaultValue: "production",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "ONEUPTIME_URL",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "PORT",
+      type: SettingType.String,
+      description:
+        "The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on.",
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "PROBE_INGEST_URL",
+      type: SettingType.String,
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "RUN_DATABASE_MIGRATIONS_ON_BOOT",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+      owner: SettingOwner.Internal,
+    },
+  ] as Array<SettingDefinition>,
+};
+
+export default InternalSettings;

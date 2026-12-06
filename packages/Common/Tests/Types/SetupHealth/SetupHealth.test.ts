@@ -967,6 +967,11 @@ describe("responders, from Readiness", () => {
       SetupHealthResponderReason.NoVerifiedMethod,
       "Ben Ito has no verified notification method, so pages don't reach them.",
     ],
+    // Their methods are verified, and the last pages sent to them were not delivered (#12946).
+    [
+      SetupHealthResponderReason.PagesNotDelivered,
+      "The last pages sent to Ben Ito were not delivered, so pages don't reach them.",
+    ],
   ])(
     "somebody nothing reaches (%s), on any policy, can't be paged",
     (reason: SetupHealthResponderReason, sentence: string) => {
