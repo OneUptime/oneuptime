@@ -21,8 +21,9 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
        * No banner saying what this dashboard is: the header's "Admin
        * Dashboard" label and the trail every page starts with say it
        * (#9041). A banner here is only for what a master admin must act on:
-       * while the server cannot send email, or its global probes have all
-       * stopped reporting, what is not happening and where to fix it.
+       * while the server cannot send email, its SMS, calls or push fail
+       * (#12938), or its global probes have all stopped reporting, what is
+       * not happening and where to fix it.
        */}
       <ServerSendingTopAlert
         emailSettingsLink={RouteUtil.populateRouteParams(
@@ -30,6 +31,12 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         )}
         globalProbesLink={RouteUtil.populateRouteParams(
           RouteMap[PageMap.SETTINGS_PROBES] as Route,
+        )}
+        callAndSmsSettingsLink={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.SETTINGS_CALL_AND_SMS] as Route,
+        )}
+        pushSettingsLink={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.SETTINGS_PUSH_NOTIFICATIONS] as Route,
         )}
       />
       <MasterPage

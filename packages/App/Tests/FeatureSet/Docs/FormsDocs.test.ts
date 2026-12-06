@@ -1409,8 +1409,10 @@ describe("Forms docs", () => {
       );
       // Two of them, the files ceiling's, since forms took files.
       expect(settings.length).toBe(10);
-      expect(source).toContain("process.env[`FORM_${name}`]");
-      expect(source).toContain("process.env[`INCIDENT_FORM_${name}`]");
+      // FORM_<name>, else INCIDENT_FORM_<name>, else the default (#12876).
+      expect(source).toContain(
+        "return parseIntEnvVar(\n    `FORM_${name}`,\n    parseIntEnvVar(`INCIDENT_FORM_${name}`, fallback),\n  );",
+      );
 
       const rows: Array<Array<string>> = firstTable(
         sectionOf(readPage(SHARING_PAGE), 3, "Rate limits"),

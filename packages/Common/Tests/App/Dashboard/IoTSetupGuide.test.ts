@@ -930,8 +930,9 @@ describe("the MQTT endpoint facts match the server", () => {
     expect(telemetryConfig).toContain(
       'export const MQTT_INGEST_PORT: number = parseBatchSize( "MQTT_INGEST_PORT", 1883, );',
     );
+    // On unless set to false, in any case, by the shared parser (#12876).
     expect(telemetryConfig).toContain(
-      'process.env["MQTT_INGEST_ENABLED"] !== "false"',
+      'export const MQTT_INGEST_ENABLED: boolean = parseBooleanEnvVar( "MQTT_INGEST_ENABLED", true, );',
     );
     expect(readRepoFile("config.example.env")).toContain(
       "MQTT_INGEST_PORT=1883",

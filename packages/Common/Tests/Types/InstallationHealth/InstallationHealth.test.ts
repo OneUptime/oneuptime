@@ -16,6 +16,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS,
@@ -48,6 +49,7 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import {
   ClickhouseInsertRefusalCode,
   ClickhouseReplicasState,
@@ -230,6 +232,18 @@ function healthyFacts(
       },
     ],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Twilio's callbacks: none refused, and none waited for (#12940).
+    twilioCallbacks: {
+      kinds: [],
+      unanswered: {
+        sms: 0,
+        calls: 0,
+        newestUnansweredAt: null,
+        newestAnsweredAt: null,
+      },
+      isOnCallCallsInUse: false,
+      readAt: EARLIER,
+    },
     // Every process read, and none restarting (#12763).
     processes: {
       checkedAt: EARLIER,
@@ -1493,7 +1507,7 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-backups");
-    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
       "Failing: the last backup failed on 2026-11-10 09:30 UTC for lack of disk space.",
     );
@@ -1516,7 +1530,7 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-backups");
-    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
       "Failing: the last backup, on 2026-11-10 09:30 UTC, was not copied off the server.",
     );
@@ -1546,6 +1560,48 @@ describe("the server setup checklist, in its own words", () => {
         }),
       ).toEqual([]);
     }
+  });
+
+  // #12788: backups set up that failed or stopped are something to fix; never set up, a warning.
+  test("backups that failed or stopped are something to fix", () => {
+    const dayMs: number = 24 * 60 * 60 * 1000;
+    const levelOf: (overrides: Partial<ServerSetupFacts>) => string = (
+      overrides: Partial<ServerSetupFacts>,
+    ): string => {
+      return only(healthyFacts({ serverSetup: checklist(overrides) })).level;
+    };
+
+    expect(
+      levelOf({
+        lastBackup: null,
+        lastScriptBackup: {
+          at: new Date(Date.now() - dayMs).toISOString(),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(
+      levelOf({
+        lastBackup: null,
+        lastScriptBackup: {
+          at: new Date(Date.now() - 8 * dayMs).toISOString(),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(
+      levelOf({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "disk full",
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(levelOf({ lastBackup: null })).toBe(InstallationHealthLevel.Warn);
   });
 
   test("a failing channel that says no why, or not whom it was sent through, says since when alone", () => {
@@ -1665,6 +1721,31 @@ describe("a failing channel says why, and one that pages people is to fix", () =
     );
     expect(finding.sentence).toBe(
       "Failing: SMS or calls sent since 2026-11-10 09:30 UTC were not delivered. Twilio said: Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+    );
+  });
+
+  test("SMS whose Twilio account was refused when the credentials were checked: to fix, and says when they were checked (#12949)", () => {
+    const CHECKED: string = "2026-11-11T07:00:00.000Z";
+    const REFUSED: string =
+      "Twilio error 20003: Twilio did not accept the account's credentials.";
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, REFUSED, {
+            credentialsCheckedAt: CHECKED,
+            isCredentialsRefused: true,
+          }),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-sms-and-calls");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.credentialsRefused,
+    );
+    expect(finding.sentence).toBe(
+      `Failing: Twilio refused this server's credentials when they were checked on 2026-11-11 07:00 UTC. Twilio said: ${REFUSED}`,
     );
   });
 
@@ -3366,7 +3447,8 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         `${InstallationHealthFindingId.ProbeInvertedBatching}-p-1`,
         `${InstallationHealthFindingId.ProbeIcmpUnavailable}-p-1`,
         `${InstallationHealthFindingId.ProbePlaywrightUnavailable}-p-1`,
-        `${InstallationHealthFindingId.ProbeReplicaDegraded}-p-1`,
+        // One for each kind of trouble, named for it (#12791).
+        `${InstallationHealthFindingId.ProbeReplicaDegraded}-dropped-results-p-1`,
       ]);
 
       for (const finding of findings) {
@@ -3379,12 +3461,16 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[0]!.sentence).toContain("5");
       expect(findings[1]!.fixSentence).toContain("CAP_NET_RAW");
       expect(findings[2]!.fixSentence).toContain("/dev/shm");
-      expect(findings[3]!.sentence).toContain("degraded replicas");
+      // The copy it was on, how many results it lost, and where to read why.
+      expect(findings[3]!.sentence).toBe(
+        "Probe US-East dropped 14 check results it could not hand to OneUptime, on probe-pod-1: their monitors missed those checks.",
+      );
+      expect(findings[3]!.fixSentence).toContain("the probe's log says which");
     });
   });
 
   describe("Runtime config, TLS, License, Sending & Proxy traps", () => {
-    test("shared visitor addresses warn and point to Host settings", () => {
+    test("shared visitor addresses warn, and link their guide rather than a page that is not about them", () => {
       const finding: InstallationHealthFinding = only(
         healthyFacts({
           sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
@@ -3396,7 +3482,11 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(finding.level).toBe(InstallationHealthLevel.Warn);
       expect(finding.sentence).toContain("10.0.0.1");
       expect(finding.fixSentence).toContain("TRUSTED_PROXY_HOPS");
-      expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.host);
+      // /admin/settings/host draws Settings > Authentication (#12791).
+      expect(finding.adminPath).toBe(null);
+      expect(finding.guidePath).toBe(
+        ONEUPTIME_HEALTH_GUIDES.sharedVisitorAddress,
+      );
     });
 
     test("insecure TLS bypass, shipped encryption secret (non-dev only), and invalid env vars", () => {
@@ -3562,6 +3652,200 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
           ),
         ),
       ).not.toContain(InstallationHealthFindingId.EncryptionSecretUnchecked);
+    });
+
+    /*
+     * #12774: what the app says once at boot of its secrets and incoming
+     * email, on the card too, by the setting's name.
+     */
+    test("a REGISTER_PROBE_KEY OneUptime refuses is something to fix: no global probe can register, and the fix says where to set it on each install", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ runtimeConfig: { isRegisterProbeKeyShipped: true } }),
+      );
+
+      expect(finding.id).toBe("shipped-probe-key");
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.title).toBe("Global probe registration");
+      expect(finding.sentence).toBe(
+        "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.",
+      );
+      expect(finding.fixSentence).toContain("in config.env and run npm start");
+      expect(finding.fixSentence).toContain(
+        "as registerProbeKey in your Helm values and run helm upgrade",
+      );
+      expect(finding.guidePath).toBe(
+        "/docs/self-hosted/secrets#register_probe_key",
+      );
+    });
+
+    test("once an admin chose to do without global probes, a refused REGISTER_PROBE_KEY is only worth a look", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: checklist({
+              globalProbes: { total: 0, reporting: 0 },
+              choices: {
+                choices: {
+                  [ServerSetupCheckId.Probes]: {
+                    kind: ServerSetupChoiceKind.Skipped,
+                    at: EARLIER,
+                    byUserId: null,
+                  },
+                },
+                hiddenBy: {},
+              },
+            }),
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ShippedProbeKey,
+      ]);
+      expect(findings[0]!.level).toBe(InstallationHealthLevel.Warn);
+
+      // Expected while the step is open: none reporting is the refusal's doing.
+      const open: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: checklist({
+              globalProbes: { total: 1, reporting: 0 },
+            }),
+          }),
+        );
+
+      expect(
+        open.find((entry: InstallationHealthFinding): boolean => {
+          return entry.id === InstallationHealthFindingId.ShippedProbeKey;
+        })?.level,
+      ).toBe(InstallationHealthLevel.Fix);
+
+      // The checklist unread: expected, as both installs run global probes.
+      expect(
+        only(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: null,
+          }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+    });
+
+    test("a refused ONEUPTIME_SECRET and public datastore passwords are worth a look, naming the settings and never a value", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isClusterKeyShipped: true,
+              shippedDatastorePasswords: [
+                "DATABASE_PASSWORD",
+                " CLICKHOUSE_PASSWORD ",
+                "DATABASE_PASSWORD",
+                // A value handed over by mistake is never shown.
+                "please-change-this-to-random-value",
+                "",
+              ],
+            },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ShippedClusterKey,
+        InstallationHealthFindingId.ShippedDatastorePassword,
+      ]);
+
+      const clusterKey: InstallationHealthFinding = findings[0]!;
+
+      expect(clusterKey.level).toBe(InstallationHealthLevel.Warn);
+      expect(clusterKey.title).toBe("Cluster key");
+      expect(clusterKey.sentence).toContain("ONEUPTIME_SECRET");
+      expect(clusterKey.fixSentence).toContain(
+        "as oneuptimeSecret in your Helm values and run helm upgrade",
+      );
+      expect(clusterKey.guidePath).toBe(
+        "/docs/self-hosted/secrets#oneuptime_secret",
+      );
+
+      const passwords: InstallationHealthFinding = findings[1]!;
+
+      expect(passwords.level).toBe(InstallationHealthLevel.Warn);
+      expect(passwords.values).toEqual({
+        settings: "DATABASE_PASSWORD, CLICKHOUSE_PASSWORD",
+      });
+      expect(passwords.sentence).toBe(
+        "These datastore passwords still hold a value shipped in the OneUptime repository, which is public: DATABASE_PASSWORD, CLICKHOUSE_PASSWORD.",
+      );
+      expect(JSON.stringify(findings)).not.toContain("please-change-this");
+      expect(passwords.guidePath).toBe(
+        "/docs/self-hosted/secrets#datastore-passwords",
+      );
+
+      // Nothing to name, nothing to say.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isClusterKeyShipped: false,
+              shippedDatastorePasswords: ["not a setting"],
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("incoming email with no webhook secret is something to fix: every email is refused, in development too", () => {
+      for (const isDevelopment of [false, true]) {
+        const finding: InstallationHealthFinding = only(
+          healthyFacts({
+            runtimeConfig: { isInboundEmailSecretMissing: true, isDevelopment },
+          }),
+        );
+
+        expect(finding.id).toBe("inbound-email-secret-missing");
+        expect(finding.level).toBe(InstallationHealthLevel.Fix);
+        expect(finding.title).toBe("Incoming email");
+        expect(finding.sentence).toBe(
+          "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder, so OneUptime refuses every email delivered to the inbound domain: none reaches an Incoming Email monitor or a workflow.",
+        );
+        expect(finding.fixSentence).toContain(
+          "as inboundEmail.webhookSecret in your Helm values and run helm upgrade",
+        );
+        expect(finding.guidePath).toBe(
+          "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
+        );
+      }
+    });
+
+    test("the secrets the app says at boot are silent in development, as the encryption secret is, and say nothing from a server from before them", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isRegisterProbeKeyShipped: true,
+              isClusterKeyShipped: true,
+              shippedDatastorePasswords: ["DATABASE_PASSWORD"],
+              isDevelopment: true,
+            },
+          }),
+        ),
+      ).toEqual([]);
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isRegisterProbeKeyShipped: false,
+              isClusterKeyShipped: false,
+              shippedDatastorePasswords: [],
+              isInboundEmailSecretMissing: false,
+            },
+          }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(healthyFacts({ runtimeConfig: {} })),
+      ).toEqual([]);
     });
 
     test("TLS certificates: expired (Fix), repeated ACME renewal failures (Fix), expiring soon (Warn)", () => {
@@ -3798,6 +4082,62 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).toEqual(answer);
     });
 
+    test("a messaging channel whose credentials were refused when they were checked says when, in the reader's zone (#12949)", () => {
+      const CHECKED: string = "2026-11-11T07:00:00.000Z";
+      const facts: InstallationHealthFacts = healthyFacts({
+        extendedSendingChannels: [
+          {
+            channel: "telegram",
+            state: ServerSendingState.Failing,
+            lastFailure:
+              "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+            failingSince: EARLIER,
+            isCredentialsRefused: true,
+            credentialsCheckedAt: CHECKED,
+          },
+        ],
+      });
+      const finding: InstallationHealthFinding = only(facts);
+
+      expect(finding.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS,
+      );
+      expect(finding.times).toEqual({ checkedAt: CHECKED });
+      expect(finding.sentence).toBe(
+        "Telegram refused this server's credentials when they were checked on 2026-11-11 07:00 UTC: Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+
+      // A time that is none: since when it fails, as before.
+      const older: InstallationHealthFinding = only(
+        healthyFacts({
+          extendedSendingChannels: [
+            {
+              channel: "telegram",
+              state: ServerSendingState.Failing,
+              lastFailure: "Unauthorized",
+              failingSince: EARLIER,
+              isCredentialsRefused: true,
+              credentialsCheckedAt: "not a time",
+            },
+          ],
+        }),
+      );
+
+      expect(older.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+      );
+
+      // And it survives the trip to the doctor and back.
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        { facts: facts, addressProof: null, checkedAt: EARLIER },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+      ).toEqual(answer);
+    });
+
     test("getAnswer records all new checks and parseAnswer round-trips every Day 2 finding", () => {
       const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
         {
@@ -3947,7 +4287,12 @@ describe("the runtime checks, in every process (#12772)", () => {
         INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.InsecureTlsBypass]
           .title,
       words: INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS.tlsBypass,
-      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+      /*
+       * /admin/settings/host draws Settings > Authentication, which says
+       * nothing of it: it links no page, and its guide says how (#12791).
+       */
+      adminPath: null,
+      guidePath: ONEUPTIME_HEALTH_GUIDES.tlsCertificateVerification,
     });
     expect(finding.sentence).toBe(
       "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections of these processes: worker (oneuptime-worker-1).",

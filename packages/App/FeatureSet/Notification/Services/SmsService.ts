@@ -74,6 +74,7 @@ import ProjectSendingOutcomes from "Common/Server/Utils/ProjectSending/ProjectSe
 import SmsLog from "Common/Models/DatabaseModels/SmsLog";
 import Twilio from "twilio";
 import TwilioHttpClient from "../Utils/TwilioHttpClient";
+import TwilioRequestTries from "../Utils/TwilioRequestTries";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
 import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
 import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
@@ -215,6 +216,13 @@ export default class SmsService {
      */
     let isServersOwnSms: boolean = false;
     let hasReachedProvider: boolean = false;
+    /*
+     * Set once the gateway or Twilio took the SMS: it went out, whatever
+     * fails after, and its log says so (#12947).
+     */
+    let isTakenByProvider: boolean = false;
+    // The requests made to Twilio for it, for its log (#12947).
+    const twilioTries: TwilioRequestTries = new TwilioRequestTries();
 
     try {
       message = Text.trimLines(message);
@@ -681,6 +689,7 @@ export default class SmsService {
 
         smsLog.status = SmsStatus.Sent;
         smsLog.statusMessage = result.message;
+        isTakenByProvider = true;
       } else {
         if (!client || !fromNumber) {
           // Not reached: an SMS with no gateway was refused above without an account.
@@ -695,12 +704,18 @@ export default class SmsService {
         // Handed to Twilio from here on.
         hasReachedProvider = true;
 
-        const twillioMessage: MessageInstance = await client.messages.create({
-          body: message,
-          to: to.toString(),
-          from: fromNumber.toString(), // From a valid Twilio number
-          ...(statusCallbackUrl ? { statusCallback: statusCallbackUrl } : {}),
-        });
+        const twillioMessage: MessageInstance = await twilioTries.run(
+          (): Promise<MessageInstance> => {
+            return client.messages.create({
+              body: message,
+              to: to.toString(),
+              from: fromNumber.toString(), // From a valid Twilio number
+              ...(statusCallbackUrl
+                ? { statusCallback: statusCallbackUrl }
+                : {}),
+            });
+          },
+        );
 
         /*
          * messages.create resolves once Twilio accepts the message (typically status
@@ -711,6 +726,7 @@ export default class SmsService {
           SmsService.mapProviderStatusToSmsStatus(twillioMessage.status) ||
           SmsStatus.Sent;
         smsLog.statusMessage = getMessageIdStatusMessage(twillioMessage.sid);
+        isTakenByProvider = !SmsService.isFailureStatus(smsLog.status);
 
         // Accepted - unless Twilio answered with a status that already failed.
         if (SmsService.isFailureStatus(smsLog.status)) {
@@ -773,59 +789,76 @@ export default class SmsService {
         });
       }
     } catch (e: any) {
-      smsLog.smsCostInUSDCents = 0;
-      smsLog.status = SmsStatus.Error;
-      smsLog.statusMessage =
-        e && e.message ? e.message.toString() : e.toString();
-
-      /*
-       * Twilio SDK errors expose a numeric `code` (e.g. 21211). Surface it so
-       * operators can see exactly why a send was rejected.
-       */
-      if (!isGatewayFailure && e && (e.code || e.code === 0)) {
-        smsLog.errorCode = e.code.toString();
-      }
-
-      logger.error("SMS message failed to send.");
-      logger.error(smsLog.statusMessage);
-
-      /*
-       * The server's own gateway or Twilio account refused it, or was not
-       * reached: whose it is by Twilio's code, so one number's refusal is
-       * kept with that number and never says SMS fails (#12941).
-       */
-      if (hasReachedProvider && isServersOwnSms) {
-        const failure: TwilioSendFailureOutcome =
-          TwilioSendError.getServerSendFailure({
-            error: e,
-            statusMessage: smsLog.statusMessage!,
-            recipient: to.toString(),
-          });
-
-        await ServerSendingOutcomes.recordFailed(
-          ServerSendingChannel.SMS,
-          failure.reason,
-          { scope: failure.scope, recipient: failure.recipient },
+      if (isTakenByProvider) {
+        /*
+         * The gateway or Twilio took the SMS: it went out (#12947). What
+         * failed after leaves it sent, at its cost - an SMS said not sent
+         * might be sent again - and is the server's own, for its log.
+         */
+        logger.error(
+          "SMS message went out; something failed after the provider took it.",
         );
-      }
+        logger.error(e);
+      } else {
+        smsLog.smsCostInUSDCents = 0;
+        smsLog.status = SmsStatus.Error;
+        smsLog.statusMessage =
+          e && e.message ? e.message.toString() : e.toString();
 
-      // Twilio's refusal keeps its words on the way out (TwilioSendError).
-      smsError = TwilioSendError.toSendError(e, TwilioSendKind.SMS) as Error;
+        /*
+         * Twilio SDK errors expose a numeric `code` (e.g. 21211). Surface it so
+         * operators can see exactly why a send was rejected.
+         */
+        if (!isGatewayFailure && e && (e.code || e.code === 0)) {
+          smsLog.errorCode = e.code.toString();
+        }
 
-      /*
-       * The project's own Twilio config refused it, or was not reached:
-       * written on that config, for its owners (ProjectSendingStatus,
-       * #12937). A refusal of this one number is not the config's.
-       */
-      if (hasReachedProvider && !isServersOwnSms) {
-        await ProjectSendingOutcomes.recordTwilioFailed({
-          projectId: options.projectId,
-          config: options.customTwilioConfig,
-          kind: TwilioMessageKind.SMS,
-          error: e,
-          reason: smsLog.statusMessage,
-        });
+        logger.error("SMS message failed to send.");
+        logger.error(smsLog.statusMessage);
+
+        /*
+         * The server's own gateway or Twilio account refused it, or was not
+         * reached: whose it is by Twilio's code, so one number's refusal is
+         * kept with that number and never says SMS fails (#12941).
+         */
+        if (hasReachedProvider && isServersOwnSms) {
+          const failure: TwilioSendFailureOutcome =
+            TwilioSendError.getServerSendFailure({
+              error: e,
+              statusMessage: smsLog.statusMessage!,
+              recipient: to.toString(),
+            });
+
+          await ServerSendingOutcomes.recordFailed(
+            ServerSendingChannel.SMS,
+            failure.reason,
+            { scope: failure.scope, recipient: failure.recipient },
+          );
+        }
+
+        // Twilio's refusal keeps its words on the way out (TwilioSendError).
+        smsError = TwilioSendError.toSendError(e, TwilioSendKind.SMS) as Error;
+
+        /*
+         * The project's own Twilio config refused it, or was not reached:
+         * written on that config, for its owners (ProjectSendingStatus,
+         * #12937). A refusal of this one number is not the config's.
+         */
+        if (hasReachedProvider && !isServersOwnSms) {
+          await ProjectSendingOutcomes.recordTwilioFailed({
+            projectId: options.projectId,
+            config: options.customTwilioConfig,
+            kind: TwilioMessageKind.SMS,
+            error: e,
+            reason: smsLog.statusMessage,
+          });
+        }
       }
+    }
+
+    // How many times it was handed to Twilio, when it was (#12947).
+    if (twilioTries.count > 0) {
+      smsLog.attempts = twilioTries.count;
     }
 
     if (options.projectId) {
@@ -852,6 +885,7 @@ export default class SmsService {
               statusMessage: smsLog.statusMessage!,
               smsCostInUSDCents: smsLog.smsCostInUSDCents!,
               ...(smsLog.errorCode ? { errorCode: smsLog.errorCode } : {}),
+              ...(smsLog.attempts ? { attempts: smsLog.attempts } : {}),
             },
             expectedData: {
               status: SmsStatus.Sending,
@@ -869,6 +903,7 @@ export default class SmsService {
             id: smsLogId,
             data: {
               smsCostInUSDCents: smsLog.smsCostInUSDCents!,
+              ...(smsLog.attempts ? { attempts: smsLog.attempts } : {}),
             },
           });
         }

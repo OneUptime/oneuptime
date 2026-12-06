@@ -33,6 +33,13 @@ import { addResourceSubcommands, discoverResources } from "./ResourceCommands";
 import { getResourceSubcommands } from "../Utils/ResourceFields";
 import { createSpinner, Spinner } from "../Utils/Spinner";
 import {
+  ServerHealthFinding,
+  ServerHealthUnchecked,
+  ServerHealthVerdict,
+  serverHealthLinesOf,
+  serverHealthVerdictOf,
+} from "../Utils/ServerHealth";
+import {
   FOLLOW_MAX_IDLE_INTERVAL_SECONDS,
   nextFollowCursor,
   nextFollowIntervalSeconds,
@@ -87,6 +94,9 @@ export interface DoctorCheck {
   name: string;
   status: "pass" | "warn" | "fail" | "skip";
   detail: string;
+  // server-health's: what the server's own checks found, and which could not run (#12810).
+  findings?: Array<ServerHealthFinding> | undefined;
+  unchecked?: Array<ServerHealthUnchecked> | undefined;
 }
 
 export function parseSinceDuration(
@@ -1091,14 +1101,17 @@ export function registerOperatorCommands(program: Command): void {
             });
 
             if (doctorResult.status === "ok") {
-              const overall: string =
-                typeof doctorResult.data?.["status"] === "string"
-                  ? doctorResult.data["status"]
-                  : "healthy";
+              // What OneUptime Health lists: fail on a finding to fix (#12810).
+              const verdict: ServerHealthVerdict = serverHealthVerdictOf(
+                doctorResult.data,
+                creds.apiUrl,
+              );
               checks.push({
                 name: "server-health",
-                status: overall.toLowerCase() === "healthy" ? "pass" : "warn",
-                detail: `Admin doctor status: ${overall}`,
+                status: verdict.status,
+                detail: verdict.detail,
+                findings: verdict.findings,
+                unchecked: verdict.unchecked,
               });
             } else if (doctorResult.status === "skipped") {
               checks.push({
@@ -1142,6 +1155,36 @@ export function registerOperatorCommands(program: Command): void {
                   name: check.name,
                   status: check.status,
                   detail: check.detail,
+                  // The server's findings, each with its stable id (#12810).
+                  ...(check.findings
+                    ? {
+                        findings: check.findings.map(
+                          (finding: ServerHealthFinding): JSONObject => {
+                            return {
+                              id: finding.id,
+                              level: finding.level,
+                              title: finding.title,
+                              sentence: finding.sentence,
+                              fix: finding.fix,
+                              link: finding.link,
+                            };
+                          },
+                        ),
+                      }
+                    : {}),
+                  ...(check.unchecked
+                    ? {
+                        unchecked: check.unchecked.map(
+                          (entry: ServerHealthUnchecked): JSONObject => {
+                            return {
+                              check: entry.check,
+                              title: entry.title,
+                              sentence: entry.sentence,
+                            };
+                          },
+                        ),
+                      }
+                    : {}),
                 };
               }),
             },
@@ -1156,6 +1199,15 @@ export function registerOperatorCommands(program: Command): void {
           console.log(
             `${formatDoctorStatus(check.status, noColor)} ${check.name}: ${check.detail}`,
           );
+
+          // Under server-health, each of the server's findings and its fix.
+          for (const line of serverHealthLinesOf(
+            check.findings || [],
+            check.unchecked || [],
+          )) {
+            // eslint-disable-next-line no-console
+            console.log(line);
+          }
         }
       }
 

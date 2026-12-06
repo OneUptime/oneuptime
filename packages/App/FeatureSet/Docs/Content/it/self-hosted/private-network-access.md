@@ -136,7 +136,7 @@ outboundConnections:
 
 Questa impostazione non si applica a un provider di LLM globale, che configura un amministratore invece di un progetto (con le variabili `GLOBAL_LLM_PROVIDER_*`, il valore `vllm.globalProvider` del chart Helm, oppure nel Pannello amministratore in **Impostazioni** > **Fornitori LLM globali**): un provider del genere può comunque raggiungere indirizzi privati, anche se loopback e link-local restano rifiutati anche per lui.
 
-Solo il valore esatto `true` la attiva. Su un'istanza con `BILLING_ENABLED=true` è sempre attiva, qualunque cosa imposti. Non cambia quali destinazioni consentono le impostazioni dei webhook sopra o l'impostazione delle sonde sotto; ogni barriera si configura per conto suo. Cambia invece come vengono formulati i rifiuti, anche per webhook e richieste dei flussi di lavoro: se è attiva, un nome host rifiutato viene segnalato senza dire in che cosa si è risolto (vedi [Verificare che funzioni](#verificare-che-funzioni)).
+`true` la attiva, scritto in maiuscolo o minuscolo; qualsiasi altro valore la lascia disattivata, e OneUptime registra un avviso che lo nomina. Su un'istanza con `BILLING_ENABLED=true` è sempre attiva, qualunque cosa imposti. Non cambia quali destinazioni consentono le impostazioni dei webhook sopra o l'impostazione delle sonde sotto; ogni barriera si configura per conto suo. Cambia invece come vengono formulati i rifiuti, anche per webhook e richieste dei flussi di lavoro: se è attiva, un nome host rifiutato viene segnalato senza dire in che cosa si è risolto (vedi [Verificare che funzioni](#verificare-che-funzioni)).
 
 Con Docker Compose, `config.env` ha una riga `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (aggiungila se il tuo `config.env` è precedente). Cambia quella riga in `true` invece di aggiungerne una seconda, poi esegui `npm run start` perché i container vengano ricreati con il nuovo valore; `docker compose restart` non rilegge `config.env`. Su Kubernetes, impostala nel file dei valori e aggiorna la release; il chart la passa ai pod dell'applicazione e del worker.
 
@@ -179,6 +179,8 @@ Attivarlo **non** apre loopback, link-local né l'endpoint dei metadati del clou
 
 > [!WARNING]
 > Lascialo disattivato sulle sonde che gestisci per conto di altre persone.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#connettersi-tramite-un-proxy).
 
 ## Verificare che funzioni
 

@@ -21,9 +21,28 @@
 #   ./diagnose.sh -n my-namespace                # specify namespace
 #   ./diagnose.sh -n my-namespace -r my-release  # specify helm release name
 #   ./diagnose.sh --context staging              # a kubectl context, not the current one
+#   ./diagnose.sh --logs                         # and the errors each pod logged in the last hour
+#   ./diagnose.sh --logs --since 6h              # in the last 6 hours (90m, 2d)
+#   ./diagnose.sh --logs --component nginx       # of one component's pods
 #   ./diagnose.sh --no-color                     # disable color output
 #   ./diagnose.sh --output report.txt            # custom report file
 #   ./diagnose.sh --exit-zero                    # exit 0 whatever it finds
+#   ./diagnose.sh --json                         # the run as one JSON document
+#   ./diagnose.sh --quiet                        # nothing when all is well
+#
+# --json prints only the run as one JSON document, each finding with its
+# stable id, OneUptime's own with the id OneUptime gives them: the shape of
+# npm run doctor -- --json, Scripts/Install/DoctorReport.schema.json in the
+# repository. --quiet prints nothing when every check ran and none found
+# anything critical or worth a warning, else only those. With either, the
+# report file is written only when --output names one.
+#
+# With --logs it also shows the errors each of OneUptime's pods logged, as
+# npm run doctor -- --logs does on Docker Compose: every replica, its init
+# containers, and the run a restart replaced, whose log says why it
+# stopped. Each line comes with its pod and its time, the last 10 of each
+# component (a pod's app label: app, nginx, clickhouse, migrate...).
+# --since and --component read the logs too.
 #
 # Exit codes, the same as npm run doctor's on Docker Compose:
 #   0  every check ran, and none found anything CRITICAL
@@ -61,7 +80,15 @@ KUBE_CONTEXT=""
 USE_COLOR=1
 REPORT_FILE=""
 LOG_LOOKBACK_LINES=500
+# --logs (#12811): the errors each pod logged since how long ago, as
+# kubectl logs --since takes it (logs_since_of), and of which component's
+# pods, every component's when empty.
+SHOW_LOGS=0
+LOGS_SINCE=1h
+LOGS_COMPONENT=""
 EXIT_ZERO=0
+# text, or json and quiet (--json, --quiet): what standard output gets (#12821).
+REPORT_MODE=text
 
 # The comment block at the top of this file, without its "# ".
 usage() {
@@ -77,20 +104,73 @@ option_value() {
   fi
 }
 
+# --since as kubectl logs --since takes it, or empty when it names no time:
+# a duration (90m, 6h, 1h30m, 1.5h, 45s), or days (2d), which kubectl takes
+# as hours (48h).
+logs_since_of() {
+  local given="$1" count
+  if printf '%s' "$given" | grep -Eq '^[0-9]+[dhms]$'; then
+    count=$(printf '%s' "$given" | sed 's/^0*//; s/.$//')
+    [ -n "$count" ] || return 0
+    case "$given" in
+      *d) printf '%sh' "$((count * 24))" ;;
+      *)  printf '%s%s' "$count" "${given#"${given%?}"}" ;;
+    esac
+  elif printf '%s' "$given" | grep -Eq '^([0-9]+(\.[0-9]+)?[hms])+$' && printf '%s' "$given" | grep -q '[1-9]'; then
+    printf '%s' "$given"
+  fi
+}
+
+# A --since in words: "in the last hour", "in the last 6 hours", "in the
+# last 2 days", "in the last 1h30m".
+logs_window_words() {
+  local since="$1" count unit
+  if ! printf '%s' "$since" | grep -Eq '^[0-9]+[hms]$'; then
+    printf 'in the last %s' "$since"
+    return 0
+  fi
+  count=${since%?}
+  case "$since" in
+    *h) unit=hour ;;
+    *m) unit=minute ;;
+    *)  unit=second ;;
+  esac
+  if [ "$unit" = hour ] && [ "$count" -ge 48 ] && [ $((count % 24)) -eq 0 ]; then
+    count=$((count / 24))
+    unit=day
+  fi
+  if [ "$count" = 1 ]; then
+    printf 'in the last %s' "$unit"
+  else
+    printf 'in the last %s %ss' "$count" "$unit"
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     -n|--namespace) option_value "$@"; NAMESPACE="$2"; shift 2 ;;
     -r|--release)   option_value "$@"; RELEASE="$2"; shift 2 ;;
     --context)      option_value "$@"; KUBE_CONTEXT="$2"; shift 2 ;;
+    --logs)         SHOW_LOGS=1; shift ;;
+    --since)        option_value "$@"; LOGS_SINCE="$2"; SHOW_LOGS=1; shift 2 ;;
+    --component)    option_value "$@"; LOGS_COMPONENT="$2"; SHOW_LOGS=1; shift 2 ;;
     --output)       option_value "$@"; REPORT_FILE="$2"; shift 2 ;;
     --no-color)     USE_COLOR=0; shift ;;
     --exit-zero)    EXIT_ZERO=1; shift ;;
+    --json)         REPORT_MODE=json; shift ;;
+    --quiet)        [ "$REPORT_MODE" = "json" ] || REPORT_MODE=quiet; shift ;;
     -h|--help)      usage ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-if [ ! -t 1 ]; then
+if [ -z "$(logs_since_of "$LOGS_SINCE")" ]; then
+  echo "--since $LOGS_SINCE is not a time to read the logs from. Give how far back to read, such as --since 30m, --since 6h or --since 2d." >&2
+  exit 2
+fi
+LOGS_SINCE=$(logs_since_of "$LOGS_SINCE")
+
+if [ ! -t 1 ] || [ "$REPORT_MODE" != "text" ]; then
   USE_COLOR=0
 fi
 
@@ -106,16 +186,27 @@ TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 TS_FILE=$(date -u +"%Y%m%d-%H%M%S")
 if [ -z "$REPORT_FILE" ]; then
   REPORT_FILE="oneuptime-diagnostic-${TS_FILE}.txt"
+  # --json and --quiet write no report file unless --output names one (#12821).
+  [ "$REPORT_MODE" = "text" ] || REPORT_FILE=/dev/null
 fi
 
 # Findings storage. Each entry: "SEVERITY|COMPONENT|MESSAGE|ACTION"
 # Bash 3.2 compatible (no associative arrays).
 FINDINGS=()
+# At the same place as each, its stable id and whose it is: host, or server
+# for one OneUptime made of itself, with OneUptime's id (#12821).
+FINDING_IDS=()
+FINDING_SOURCES=()
 
 add_finding() {
-  # $1=severity (CRIT|WARN|SKIP|INFO|OK)  $2=component  $3=message  $4=action
-  # SKIP is a check that could not run: the run then exits 2, not 0.
-  FINDINGS+=("$1|$2|$3|$4")
+  # $1=severity (CRIT|WARN|SKIP|INFO|OK)  $2=id  $3=component  $4=message
+  # $5=action  [$6=source, host unless server]
+  # SKIP is a check that could not run: the run then exits 2, not 0. The id
+  # is kebab-case and stays the same from run to run, whatever the words
+  # say: --json names the finding by it.
+  FINDINGS+=("$1|$3|$4|$5")
+  FINDING_IDS+=("$2")
+  FINDING_SOURCES+=("${6:-host}")
 }
 
 # ---------------------------------------------------------------------------
@@ -131,10 +222,25 @@ skipped()   { printf "  ${C_YEL}SKIP${C_RST}  %s\n" "$*"; }
 info()      { printf "  ${C_DIM}info${C_RST}  %s\n" "$*"; }
 note()      { printf "  ${C_DIM}%s${C_RST}\n" "$*"; }
 
-# Capture all output to report file too. Use tee via process substitution.
-exec > >(tee "$REPORT_FILE") 2>&1
+# Where the report is, said last: not with --json or --quiet, whose output
+# is theirs alone (#12821).
+report_saved() {
+  [ "$REPORT_MODE" = "text" ] || return 0
+  echo
+  echo "Report saved to: $REPORT_FILE"
+}
 
-trap 'echo; echo "Report saved to: $REPORT_FILE"' EXIT
+# Capture all output to report file too. Use tee via process substitution.
+# With --json or --quiet, to the report file alone: standard output, kept
+# as file descriptor 3, gets what finish prints of the run.
+exec 3>&1
+if [ "$REPORT_MODE" = "text" ]; then
+  exec > >(tee "$REPORT_FILE") 2>&1
+else
+  exec > "$REPORT_FILE" 2>&1
+fi
+
+trap 'report_saved' EXIT
 
 # ---------------------------------------------------------------------------
 # kubectl helpers
@@ -143,11 +249,15 @@ trap 'echo; echo "Report saved to: $REPORT_FILE"' EXIT
 require_kubectl() {
   if ! command -v kubectl >/dev/null 2>&1; then
     echo "ERROR: kubectl not found on PATH" >&2
+    add_finding "SKIP" "kubectl-missing" "kubectl" "kubectl is not on PATH, so nothing could be checked" \
+      "Install kubectl, with access to the cluster OneUptime runs in, then run this again."
     finish 2
   fi
   if ! kube version --client=true --output=json >/dev/null 2>&1 && \
      ! kube version --client >/dev/null 2>&1; then
     echo "ERROR: kubectl is not working" >&2
+    add_finding "SKIP" "kubectl-not-working" "kubectl" "kubectl does not run (kubectl version --client failed), so nothing could be checked" \
+      "Run kubectl version --client and fix what it says, then run this again."
     finish 2
   fi
 }
@@ -176,7 +286,7 @@ start_kube_errors() {
   WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oneuptime-diagnose.XXXXXX" 2>/dev/null) || WORK_DIR=""
   if [ -n "$WORK_DIR" ]; then
     KUBE_ERR_FILE="$WORK_DIR/kubectl-error"
-    trap 'rm -rf "$WORK_DIR"; echo; echo "Report saved to: $REPORT_FILE"' EXIT
+    trap 'rm -rf "$WORK_DIR"; report_saved' EXIT
   fi
 }
 
@@ -216,7 +326,7 @@ ACCESS_PVCS=yes
 
 # What each needs, for the checks that skip without it.
 EXEC_CHECKS="OneUptime's own checks, the address people open, PostgreSQL, ClickHouse, Valkey, and how full their volumes are"
-LOGS_CHECKS="the app, worker and probe logs, nginx's access log, and the log of a container that stopped"
+LOGS_CHECKS="each OneUptime component's log, nginx's access log, and the log of a container that stopped"
 EVENTS_CHECKS="the namespace's recent warning events"
 PVCS_CHECKS="the PersistentVolumeClaims, and how full they are"
 
@@ -257,9 +367,21 @@ kubectl_words() {
 # can-i, $3 = the checks it leaves out, $4 = kubectl's refusal, when a
 # check met one rather than asking first.
 refused_access() {
-  local what="$1" asked="$2" checks="$3" why="${4:-}"
+  local what="$1" asked="$2" checks="$3" why="${4:-}" id
+  # Its id names what Kubernetes refused (#12821).
+  case "$asked" in
+    *exec*) id="access-exec-refused" ;;
+    *log*) id="access-logs-refused" ;;
+    *events*) id="access-events-refused" ;;
+    *persistentvolumeclaims*) id="access-volumes-refused" ;;
+    *horizontalpodautoscalers*) id="access-autoscalers-refused" ;;
+    *jobs*) id="access-jobs-refused" ;;
+    *deployments*) id="access-deployments-refused" ;;
+    *replicasets*) id="access-replicasets-refused" ;;
+    *) id="access-refused" ;;
+  esac
   skipped "Kubernetes does not let you $what in $NAMESPACE${why:+ ($why)}, so these are not checked: $checks"
-  add_finding "SKIP" "access" \
+  add_finding "SKIP" "$id" "access" \
     "Kubernetes does not let you $what in namespace $NAMESPACE${why:+ ($why)}, so these were not checked: $checks" \
     "Ask your cluster's admin to let you $what in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs), then run it again. To see what you may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE"
 }
@@ -270,25 +392,25 @@ not_allowed() {
 }
 
 # A check's kubectl call failed, and not because Kubernetes refused it: said,
-# with kubectl's error, as a check that could not run. $1 = component,
-# $2 = what it could not do.
+# with kubectl's error, as a check that could not run. $1 = its id,
+# $2 = component, $3 = what it could not do.
 could_not() {
   local why
   why=$(kube_error)
   why="${why:-kubectl gave no reason}"
-  skipped "Could not $2: $why"
-  add_finding "SKIP" "$1" "Could not $2 ($why)" \
+  skipped "Could not $3: $why"
+  add_finding "SKIP" "$1" "$2" "Could not $3 ($why)" \
     "Run this again. If it fails the same way, kubectl's error says what stopped it."
 }
 
-# A check that read an object with its error captured ($3, kubectl's first
+# A check that read an object with its error captured ($4, kubectl's first
 # line) could not read it, and not because it is not there: said as a check
-# that could not run, as could_not does. $1 = component, $2 = what it could
-# not read and what is left unchecked.
+# that could not run, as could_not does. $1 = its id, $2 = component, $3 =
+# what it could not read and what is left unchecked.
 could_not_read() {
-  local why="${3:-kubectl gave no reason}"
-  skipped "Could not read $2: $why"
-  add_finding "SKIP" "$1" "Could not read $2 ($why)" \
+  local why="${4:-kubectl gave no reason}"
+  skipped "Could not read $3: $why"
+  add_finding "SKIP" "$1" "$2" "Could not read $3 ($why)" \
     "Run this again. If kubectl's error says Kubernetes refused it, the Role in the chart's docs/troubleshooting.md gives all this script needs."
 }
 
@@ -347,14 +469,20 @@ require_cluster() {
     *"context \""*"\" does not exist"*)
       echo "ERROR: kubectl has no context named ${KUBE_CONTEXT}: $said" >&2
       echo "kubectl config get-contexts lists the ones it has." >&2
+      add_finding "SKIP" "kube-context-missing" "cluster" "kubectl has no context named ${KUBE_CONTEXT} ($said), so nothing could be checked" \
+        "kubectl config get-contexts lists the ones it has: pass one with --context."
       ;;
     *Unauthorized*|*"must be logged in"*|*"getting credentials"*|"error: EOF")
       echo "ERROR: the cluster of context $ctx did not accept your credentials: $said" >&2
       echo "Sign in to it again, or renew the token your kubeconfig holds, and run this again." >&2
+      add_finding "SKIP" "cluster-credentials-refused" "cluster" "The cluster of context $ctx did not accept your credentials ($said), so nothing could be checked" \
+        "Sign in to it again, or renew the token your kubeconfig holds, and run this again."
       ;;
     *)
       echo "ERROR: the cluster of context $ctx cannot be reached: $said" >&2
       echo "Check that its address is right and reachable from here (a VPN, a bastion), and run this again." >&2
+      add_finding "SKIP" "cluster-unreachable" "cluster" "The cluster of context $ctx cannot be reached ($said), so nothing could be checked" \
+        "Check that its address is right and reachable from here (a VPN, a bastion), and run this again."
       ;;
   esac
   finish 2
@@ -387,6 +515,9 @@ find_namespace() {
     echo "ERROR: OneUptime runs in more than one namespace:" >&2
     printf '%s\n' "$found" | sed 's/^/  /' >&2
     echo "Pass the one to check: ./diagnose.sh --namespace <name>" >&2
+    add_finding "SKIP" "namespace-ambiguous" "cluster" \
+      "OneUptime runs in more than one namespace ($(printf '%s\n' "$found" | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')), so nothing was checked" \
+      "Pass the one to check: ./diagnose.sh --namespace <name>"
     finish 2
   fi
   NAMESPACE="$found"
@@ -396,6 +527,9 @@ find_namespace() {
       echo "Kubernetes did not let you list pods in every namespace ($why), and the context's namespace, $own, runs none of OneUptime's." >&2
     fi
     echo "Pass --namespace <name>." >&2
+    add_finding "SKIP" "namespace-not-found" "cluster" \
+      "Could not find the namespace OneUptime runs in${why:+: Kubernetes did not let you list pods in every namespace ($why), and the context's namespace, $own, runs none of OneUptime's}, so nothing was checked" \
+      "Pass --namespace <name>."
     finish 2
   fi
 }
@@ -411,6 +545,9 @@ check_access() {
   if [ "$(can_i list pods)" = "no" ]; then
     echo "ERROR: Kubernetes does not let you list pods in namespace $NAMESPACE, so nothing here can be checked." >&2
     echo "Ask your cluster's admin for the Role in the chart's docs/troubleshooting.md, which gives all this script needs. To see what you may do: $(kubectl_words) auth can-i --list -n $NAMESPACE" >&2
+    add_finding "SKIP" "access-pods-refused" "access" \
+      "Kubernetes does not let you list pods in namespace $NAMESPACE, so nothing could be checked" \
+      "Ask your cluster's admin for the Role in the chart's docs/troubleshooting.md, which gives all this script needs. To see what you may do: $(kubectl_words) auth can-i --list -n $NAMESPACE"
     finish 2
   fi
   ACCESS_EXEC=$(can_i create pods --subresource=exec)
@@ -428,6 +565,9 @@ check_access() {
   # read their password, and what kubectl said when they could not.
   return 0
 }
+
+# The kubectl context checked, as discover reads it, for --json (#12821).
+KUBE_CONTEXT_NAME="$KUBE_CONTEXT"
 
 # A field of the JSON helm prints, as "name":"value": the value, or empty.
 # $1 = the field, $2 = the JSON.
@@ -477,6 +617,7 @@ discover() {
   else
     ctx=$(kube config current-context 2>/dev/null || echo "unknown")
   fi
+  KUBE_CONTEXT_NAME="$ctx"
   step "kube context : $ctx"
   step "started at   : $TS"
   step "bash         : ${BASH_VERSION}"
@@ -511,40 +652,131 @@ discover() {
 # 1. Pod health
 # ---------------------------------------------------------------------------
 
+# OneUptime's pods (#12813): those labelled appname=oneuptime, and those of
+# the release that carry no such label - the ClickHouse and Keeper pods of a
+# release installed before they had it (app.kubernetes.io/instance), and the
+# pods CloudNativePG and the Altinity operator make for it (cnpg.io/cluster,
+# clickhouse.altinity.com/chi). The namespace's pods are read once, for the
+# pod listing and kubectl top.
+ONEUPTIME_PODS_JSONPATH='{range .items[*]}R|{.metadata.name}|{.status.phase}|{.spec.nodeName}|{range .status.conditions[?(@.type=="Ready")]}{.status}{end}|{.metadata.labels.appname}|{.metadata.labels.app}|{.metadata.labels.app\.kubernetes\.io/instance}|{.metadata.labels.app\.kubernetes\.io/name}|{.metadata.labels.cnpg\.io/cluster}|{.metadata.labels.clickhouse\.altinity\.com/chi}|{.status.reason}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}{"\n"}{end}{end}'
+
+# Of the namespace's pods, OneUptime's, a line each,
+#   P|name|phase|node|ready|component|reason
+# then one per init container (I) and container (C), in the pod's order:
+#   I|name|restarts|waiting reason
+# A component is a pod's app label without "<release>-" (app, probe-one,
+# clickhouse), else what its operator or app.kubernetes.io/name names it.
+ONEUPTIME_POD_LINES=""
+# The names of the namespace's other pods, a line each.
+OTHER_POD_NAMES=""
+# Whether they were read: no, yes, or failed (kube_error says why).
+ONEUPTIME_PODS_READ=no
+
+read_oneuptime_pods() {
+  local listed
+  if ! listed=$(kc get pods -o jsonpath="$ONEUPTIME_PODS_JSONPATH" 2>"$KUBE_ERR_FILE"); then
+    ONEUPTIME_PODS_READ=failed
+    return 1
+  fi
+  ONEUPTIME_POD_LINES=$(printf '%s\n' "$listed" | awk -F'|' -v release="$RELEASE" '
+    $1 == "R" {
+      ours = ($6 == "oneuptime" || $8 == release || $10 == release "-postgresql-cnpg" || $11 == release "-clickhouse-altinity")
+      if (!ours) next
+      if (index($7, release "-") == 1) component = substr($7, length(release) + 2)
+      else if ($10 == release "-postgresql-cnpg") component = "postgresql"
+      else if ($11 == release "-clickhouse-altinity") component = "clickhouse"
+      else if ($9 != "") component = $9
+      else if ($7 != "") component = $7
+      else component = $2
+      print "P|" $2 "|" $3 "|" $4 "|" $5 "|" component "|" $12
+      next
+    }
+    ours && ($1 == "I" || $1 == "C") { print }')
+  OTHER_POD_NAMES=$(printf '%s\n' "$listed" | awk -F'|' -v release="$RELEASE" '
+    $1 == "R" && !($6 == "oneuptime" || $8 == release || $10 == release "-postgresql-cnpg" || $11 == release "-clickhouse-altinity") { print $2 }')
+  ONEUPTIME_PODS_READ=yes
+}
+
+# Whether OneUptime's pods could be read: read the first time it is asked.
+oneuptime_pods_listed() {
+  if [ "$ONEUPTIME_PODS_READ" = no ]; then
+    read_oneuptime_pods
+  fi
+  [ "$ONEUPTIME_PODS_READ" = yes ]
+}
+
+# OneUptime's pods, a name a line.
+oneuptime_pod_names() {
+  printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' '$1 == "P" { print $2 }'
+}
+
+# The components of OneUptime's pods, a name a line, each once (#12811):
+# from their app labels, so each probe, nginx and the datastores are among
+# them. Given a name, those it names: itself, or the components it starts
+# ("probe" names probe-one and probe-two).
+oneuptime_components() {
+  printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' -v only="${1:-}" '
+    $1 == "P" && !seen[$6]++ && (only == "" || $6 == only || index($6, only "-") == 1) { print $6 }'
+}
+
+# The first pod of a component whose Ready condition is True, else the
+# first Running one, or empty: the pod first_ready_pod picks, of OneUptime's
+# pods as they were read.
+component_ready_pod() {
+  printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' -v component="$1" '
+    $1 == "P" && $6 == component && $3 == "Running" {
+      if ($5 == "True") { print $2; ready = 1; exit }
+      if (running == "") running = $2
+    }
+    END { if (!ready && running != "") print running }'
+}
+
+# What kubectl printed of the namespace's pods (a table, kubectl top) without
+# the rows of pods that are not OneUptime's: its header and its own words
+# stay. A row starts with its pod's name.
+without_other_pods() {
+  awk -v others="$(printf '%s\n' "$OTHER_POD_NAMES" | tr '\n' ' ')" '
+    BEGIN { n = split(others, list, " "); for (i = 1; i <= n; i++) other[list[i]] = 1 }
+    !($1 in other)'
+}
+
 check_pod_health() {
   section "Pod health"
-  local all_pods
-  if ! all_pods=$(kc get pods -l appname=oneuptime -o wide 2>"$KUBE_ERR_FILE"); then
+  if ! oneuptime_pods_listed; then
     local why
     why=$(kube_error)
     why="${why:-kubectl gave no reason}"
     skipped "Could not list the pods: $why"
-    add_finding "SKIP" "cluster" \
+    add_finding "SKIP" "pods-unchecked" "cluster" \
       "Could not list OneUptime's pods in namespace $NAMESPACE ($why), so their health was not checked" \
       "Run '$(kubectl_words) -n $NAMESPACE get pods' and fix what it says, then run this again."
     return
   fi
-  if [ -z "$all_pods" ]; then
+  if [ -z "$ONEUPTIME_POD_LINES" ]; then
     crit "No OneUptime pods found in namespace $NAMESPACE."
-    add_finding "CRIT" "cluster" \
-      "No pods found with label appname=oneuptime in namespace $NAMESPACE" \
+    add_finding "CRIT" "pods-missing" "cluster" \
+      "No pods found with label appname=oneuptime or app.kubernetes.io/instance=$RELEASE in namespace $NAMESPACE" \
       "Verify the helm release is installed: helm -n $NAMESPACE list"
     return
   fi
-  echo "$all_pods" | sed 's/^/    /'
+  local all_pods
+  if all_pods=$(kc get pods -o wide 2>/dev/null); then
+    printf '%s\n' "$all_pods" | without_other_pods | sed 's/^/    /'
+  else
+    oneuptime_pod_names | sed 's/^/    /'
+  fi
   read_events
 
   # Pending pods no node was found for. (One with a node waits for its init
   # containers, its image or its volumes: check_pod_signals says which.)
   local pending
-  pending=$(kc get pods -l appname=oneuptime \
-    --field-selector=status.phase=Pending,spec.nodeName= \
-    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null)
+  pending=$(printf '%s\n' "$ONEUPTIME_POD_LINES" \
+    | awk -F'|' '$1 == "P" && $3 == "Pending" && $4 == "" { printf "%s ", $2 }')
   if [ -n "$pending" ]; then
     local scheduler
     scheduler=$(latest_event Pod "${pending%% *}" FailedScheduling)
     crit "Pods stuck Pending: $pending"
-    add_finding "CRIT" "scheduler" \
+    add_finding "CRIT" "pods-pending" "scheduler" \
       "Pods are Pending and not scheduled: $pending${scheduler:+(the scheduler says: $scheduler)}" \
       "Run 'kubectl -n $NAMESPACE describe pod <name>' for each; common causes are insufficient CPU/memory in the cluster or PVCs that cannot bind. Add nodes or relax resource requests in values.yaml."
   fi
@@ -607,7 +839,7 @@ check_encryption_secret_logs() {
 
   if [ -n "$stopped" ]; then
     crit "ENCRYPTION_SECRET is not the key this database was encrypted with: $stopped"
-    add_finding "CRIT" "encryption-secret" \
+    add_finding "CRIT" "encryption-secret-mismatch" "encryption-secret" \
       "ENCRYPTION_SECRET is not the key this database was encrypted with, so these pods stopped at start: $stopped. Stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match." \
       "Set ENCRYPTION_SECRET back to the value it had when the data was written: the chart's encryptionSecret, the encryption-secret key of the ${RELEASE}-secrets Secret, or your secret store (externalSecrets.encryptionSecret). Then run helm upgrade. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database"
   fi
@@ -700,7 +932,8 @@ latest_event() {
 
 # Every pod in the namespace, a line each (P), then one per init container
 # (I) and container (C), then its Ready condition (R). The namespace whole:
-# ClickHouse's pods and CloudNativePG's carry no appname label.
+# the ClickHouse pods of a release installed before #12813 carry no appname
+# label.
 POD_SIGNALS_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.status.reason}|{.spec.nodeName}|{.metadata.deletionTimestamp}|{.status.message}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.conditions[?(@.type=="Ready")]}R|{.status}|{.lastTransitionTime}{"\n"}{end}{end}'
 
 # The nodes the namespace's pods run on, space-separated, as
@@ -782,7 +1015,7 @@ crash_cause() {
 check_pod_signals() {
   local signals now
   if ! signals=$(kc get pods -o jsonpath="$POD_SIGNALS_JSONPATH" 2>"$KUBE_ERR_FILE"); then
-    could_not "pods" "read the pods' containers"
+    could_not "pod-containers-unchecked" "pods" "read the pods' containers"
     return
   fi
   now=$(date -u +%s)
@@ -867,11 +1100,11 @@ check_pod_signals() {
               crit "$pod: $kind $name is in $waiting"
               crash_cause "$pod" "$name" "$tag" "$ended" "$how"
               if [ "$tag" = "I" ]; then
-                add_finding "CRIT" "$pod" \
+                add_finding "CRIT" "init-container-crashing" "$pod" \
                   "$kind $name is in $waiting, so the pod never starts${how:+: its last run ended with $how}${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
                   "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous. OneUptime's init containers wait for PostgreSQL, ClickHouse or Valkey: one that keeps failing has not reached them."
               else
-                add_finding "CRIT" "$pod" \
+                add_finding "CRIT" "container-crashing" "$pod" \
                   "$kind $name is in $waiting${how:+: its last run ended with $how}${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
                   "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous, and kubectl -n $NAMESPACE describe pod $pod. It is usually a setting or Secret it needs, a migration that failed, or a database it cannot reach."
               fi
@@ -881,7 +1114,7 @@ check_pod_signals() {
           ErrImagePull|ImagePullBackOff|ErrImageNeverPull|InvalidImageName)
             flagged=1
             crit "$pod: $kind $name cannot pull its image ($waiting)"
-            add_finding "CRIT" "$pod" \
+            add_finding "CRIT" "image-pull-failing" "$pod" \
               "$kind $name cannot pull its image ($waiting)${waiting_message:+: $waiting_message}" \
               "Check the image it names: image.tag and image.registry in values.yaml (global.imageRegistry when you mirror images, as an air-gapped install does), and that its node may pull from that registry (imagePullSecrets for a private one). kubectl -n $NAMESPACE describe pod $pod shows the pull error."
             continue
@@ -889,7 +1122,7 @@ check_pod_signals() {
           CreateContainerConfigError|CreateContainerError|PreCreateHookError|PreStartHookError|PostStartHookError)
             flagged=1
             crit "$pod: $kind $name could not be created ($waiting)"
-            add_finding "CRIT" "$pod" \
+            add_finding "CRIT" "container-not-created" "$pod" \
               "$kind $name could not be created ($waiting)${waiting_message:+: $waiting_message}" \
               "The message names what it lacks, often a Secret or ConfigMap key: kubectl -n $NAMESPACE describe pod $pod shows it."
             continue
@@ -909,7 +1142,7 @@ check_pod_signals() {
               killed=", killed $(span_words "$since") ago"
             fi
             crit "$pod: OOMKilled ($kind $name${killed}, restarted $times)"
-            add_finding "CRIT" "$pod" \
+            add_finding "CRIT" "container-oom-killed" "$pod" \
               "OOMKilled — container memory limit too low ($kind $name${killed}, restarted ${restarts:-0}x)" \
               "Raise the container's memory limit in values.yaml for this component and run 'helm upgrade'. For clickhouse/postgresql/valkey, also raise the JVM/buffer-cache settings if applicable."
             continue
@@ -930,7 +1163,7 @@ check_pod_signals() {
           if [ -n "$recent" ]; then
             crash_cause "$pod" "$name" "$tag" "$ended" "$how"
           fi
-          add_finding "WARN" "$pod" \
+          add_finding "WARN" "container-restarting" "$pod" \
             "$kind $name restarted $times (last reason: ${last_reason:-unknown})$last_run${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
             "Check 'kubectl -n $NAMESPACE logs $pod -c $name --previous' and 'kubectl -n $NAMESPACE describe pod $pod' for the termination cause."
         fi
@@ -951,7 +1184,7 @@ check_pod_signals() {
           fi
         fi
         crit "$pod is Running but not Ready for $since: $probe"
-        add_finding "CRIT" "$pod" \
+        add_finding "CRIT" "pod-not-ready" "$pod" \
           "Running but not Ready for $since: $probe" \
           "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready while PostgreSQL, ClickHouse or Valkey cannot be reached."
         ;;
@@ -967,7 +1200,7 @@ check_pod_signals() {
       evicted="$evicted; and $((n_evicted - 3)) more"
     fi
     warn "$n_evicted $were evicted"
-    add_finding "WARN" "pods" \
+    add_finding "WARN" "pods-evicted" "pods" \
       "$n_evicted $were evicted from $nodes: $evicted" \
       "Kubernetes evicts pods when a node runs short of memory or disk: give OneUptime's components memory requests near what they use (resources.requests in values.yaml), or add nodes. Evicted pods stay listed until deleted: kubectl -n $NAMESPACE delete pod --field-selector=status.phase=Failed"
   fi
@@ -992,7 +1225,7 @@ check_pod_signals() {
       *" $name "*) severity="CRIT" ;;
     esac
     warn "$name: $event_reason: $event_message"
-    add_finding "$severity" "$name" \
+    add_finding "$severity" "volume-mount-failing" "$name" \
       "$event_reason $(span_words $((now - at))) ago: $(printf '%s' "$event_message" | cut -c 1-300)" \
       "kubectl -n $NAMESPACE describe pod $name names the volume, and kubectl -n $NAMESPACE describe pvc its claim. A volume still attached to a node that went away, or a storage driver in trouble, are the usual causes."
   done <<< "$POD_EVENTS"
@@ -1024,7 +1257,7 @@ check_node_conditions() {
       *)
         ready=$(printf '%s' "$all" | sed -n 's/.*|Ready=\([^|]*\)|.*/\1/p')
         crit "Node $node is NotReady (Ready=${ready:-missing})"
-        add_finding "CRIT" "node/$node" \
+        add_finding "CRIT" "node-not-ready" "node/$node" \
           "Node $node, which runs OneUptime's pods, is NotReady (Ready=${ready:-missing})" \
           "kubectl describe node $node says why: its kubelet stopped, its network, or its own memory or disk. Its pods are moved after about five minutes; until then they cannot be reached."
         ;;
@@ -1037,17 +1270,17 @@ check_node_conditions() {
       warn "Node $node has $condition"
       case "$condition" in
         MemoryPressure)
-          add_finding "WARN" "node/$node" \
+          add_finding "WARN" "node-memory-pressure" "node/$node" \
             "Node $node, which runs OneUptime's pods, has MemoryPressure: it evicts pods to free memory" \
             "Give OneUptime's components memory requests near what they use (resources.requests in values.yaml), move the databases to nodes of their own, or add nodes."
           ;;
         DiskPressure)
-          add_finding "WARN" "node/$node" \
+          add_finding "WARN" "node-disk-pressure" "node/$node" \
             "Node $node, which runs OneUptime's pods, has DiskPressure: it evicts pods and removes images to free its disk" \
             "Free space on the node's own disk (images, container logs, emptyDir volumes: kubectl describe node $node), or give it a larger one. Volumes of PersistentVolumeClaims are not on it."
           ;;
         PIDPressure)
-          add_finding "WARN" "node/$node" \
+          add_finding "WARN" "node-pid-pressure" "node/$node" \
             "Node $node, which runs OneUptime's pods, has PIDPressure: it is short of process IDs" \
             "kubectl describe node $node; find the pod that starts processes without end, or raise the node's pid limit."
           ;;
@@ -1199,7 +1432,7 @@ check_migrate_job() {
     if kube_refused; then
       refused_access "list Jobs" "list jobs.batch" "whether the migrate Job of an upgrade failed or runs on" "$(kube_error)"
     else
-      could_not "migrate" "list the migrate Jobs"
+      could_not "migrate-jobs-unchecked" "migrate" "list the migrate Jobs"
     fi
     return
   fi
@@ -1245,7 +1478,7 @@ check_migrate_job() {
       if [ -n "$hook" ]; then
         stopped="so helm stopped the upgrade at its migrations (a $hook hook, migrate.hook: true), before the new release's pods rolled out"
       fi
-      add_finding "CRIT" "job/$job" \
+      add_finding "CRIT" "migrate-job-failed" "job/$job" \
         "The migrate Job $job failed${reason:+ ($reason)}, $stopped${MIGRATE_JOB_LINE:+. Its log says: $MIGRATE_JOB_LINE}" \
         "$fix Then run the migrate Job again (restarting pods does not): $(migrate_rerun_words "$image" "$job")"
       ;;
@@ -1263,13 +1496,13 @@ check_migrate_job() {
       if [ -n "$ran" ] && [ "$ran" -gt "$MIGRATE_SLOW_AFTER" ]; then
         warn "The migrate Job $job has run for $(span_words "$ran")"
         migrate_job_log "$job"
-        add_finding "WARN" "job/$job" \
+        add_finding "WARN" "migrate-job-slow" "job/$job" \
           "The migrate Job $job has run for $(span_words "$ran")$retried: until it is done, the new release's pods wait for its migrations while the old ones keep serving${MIGRATE_JOB_LAST:+. The last line of its log: $MIGRATE_JOB_LAST}" \
           "Follow it: $(kubectl_words) -n $NAMESPACE logs -f job/$job. A data migration of a large table can take this long; a log that has not moved for a while points at a lock or at a database that does not answer (see the PostgreSQL and ClickHouse checks below)."
       elif [ "$failed" -gt 0 ]; then
         warn "A pod of the migrate Job $job failed ($tries), and the Job tries again"
         migrate_job_log "$job" "Failed"
-        add_finding "WARN" "job/$job" \
+        add_finding "WARN" "migrate-job-retrying" "job/$job" \
           "The migrate Job $job is trying its migrations again: its pods failed $tries${MIGRATE_JOB_LINE:+. Its log says: $MIGRATE_JOB_LINE}" \
           "Each try runs the migrations that are left, up to migrate.backoffLimit tries. An error that comes back the same way each time will not go away by itself: fix what it names, then run the migrate Job again: $(migrate_rerun_words "$image" "$job")"
       else
@@ -1310,7 +1543,7 @@ check_deployment_rollouts() {
     if kube_refused; then
       refused_access "list Deployments" "list deployments.apps" "whether an upgrade's rollout has stalled" "$(kube_error)"
     else
-      could_not "rollout" "list the Deployments"
+      could_not "deployments-unchecked" "rollout" "list the Deployments"
     fi
     return
   fi
@@ -1345,7 +1578,7 @@ check_deployment_rollouts() {
     if kube_refused; then
       refused_access "list ReplicaSets" "list replicasets.apps" "whether an upgrade's rollout has stalled" "$(kube_error)"
     else
-      could_not "rollout" "list the ReplicaSets"
+      could_not "replicasets-unchecked" "rollout" "list the ReplicaSets"
     fi
     return
   fi
@@ -1455,7 +1688,7 @@ check_deployment_rollouts() {
       crit "$what$old"
     fi
     [ -n "$wait_line" ] && step "        $stalled_pod says: $wait_line"
-    add_finding "$severity" "deployment/$name" \
+    add_finding "$severity" "rollout-stalled" "deployment/$name" \
       "$what$old${wait_line:+. A new pod says: $wait_line}" \
       "$action"
   done <<< "$rolling"
@@ -1485,7 +1718,7 @@ check_images() {
   section "Images"
   local listed
   if ! listed=$(kc get pods -l appname=oneuptime -o jsonpath="$POD_IMAGES_JSONPATH" 2>"$KUBE_ERR_FILE"); then
-    could_not "images" "read the images OneUptime's pods run"
+    could_not "images-unchecked" "images" "read the images OneUptime's pods run"
     return
   fi
 
@@ -1600,7 +1833,7 @@ EOF
       W\|*)
         IFS='|' read -r kind repo_name said <<< "$line"
         warn "The pods of $repo_name do not all run one image of it: $said"
-        add_finding "WARN" "images" \
+        add_finding "WARN" "images-differ" "images" \
           "The pods of $repo_name do not all run one image of it, so they may run different releases of OneUptime: $said" \
           "Find why not every pod was replaced: $(kubectl_words) -n $NAMESPACE rollout status deployment/<name> for the Deployments of the pods named, and $(kubectl_words) -n $NAMESPACE describe pod <name> for one that does not start. A moving tag (image.tag: release, with pullPolicy: Always) is pulled again whenever a pod restarts: pin image.tag to a release in your Helm values, as the packaged chart does, and run helm upgrade."
         ;;
@@ -1617,14 +1850,21 @@ EOF
 check_resources() {
   section "Resource usage"
 
+  # OneUptime's pods of the namespace's (#12813): -l appname=oneuptime
+  # alone leaves out the ClickHouse pods of a release installed before they
+  # carried that label. When the pods could not be read, that label's.
   local top_out
-  top_out=$(kc top pods -l appname=oneuptime --no-headers 2>&1)
+  if oneuptime_pods_listed; then
+    top_out=$(kc top pods --no-headers 2>&1 | without_other_pods)
+  else
+    top_out=$(kc top pods -l appname=oneuptime --no-headers 2>&1)
+  fi
   case "$top_out" in
     *"(Forbidden)"*)
       local why
       why=$(printf '%s\n' "$top_out" | grep '(Forbidden)' | tail -n 1 | cut -c1-300)
       skipped "Could not read the pods' CPU and memory: $why"
-      add_finding "SKIP" "metrics" \
+      add_finding "SKIP" "pod-metrics-unchecked" "metrics" \
         "Could not read the pods' CPU and memory ($why), so their use against their limits was not checked" \
         "Ask your cluster's admin to let you get and list pods.metrics.k8s.io in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs). To see what you may do: $(kubectl_words) auth can-i list pods.metrics.k8s.io -n $NAMESPACE"
       return
@@ -1632,7 +1872,7 @@ check_resources() {
   esac
   if echo "$top_out" | grep -qiE "metrics.*not available|metrics-server|error"; then
     warn "kubectl top is unavailable (metrics-server not installed?)"
-    add_finding "WARN" "cluster" \
+    add_finding "WARN" "metrics-server-missing" "cluster" \
       "metrics-server not available — cannot measure pod CPU/memory" \
       "Install metrics-server: kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml"
     return
@@ -1661,7 +1901,7 @@ check_resources() {
       local cpu_pct=$(( cpu_m * 100 / cpu_limit ))
       if [ "$cpu_pct" -ge 90 ]; then
         warn "$pod CPU at ${cpu_pct}% of limit"
-        add_finding "WARN" "$pod" \
+        add_finding "WARN" "pod-cpu-near-limit" "$pod" \
           "CPU usage at ${cpu_pct}% of configured limit — likely throttling" \
           "Raise the CPU limit for this component in values.yaml, or scale horizontally by increasing replicaCount / enabling HPA."
       fi
@@ -1670,12 +1910,12 @@ check_resources() {
       local mem_pct=$(( mem_mi * 100 / mem_limit ))
       if [ "$mem_pct" -ge 90 ]; then
         crit "$pod memory at ${mem_pct}% of limit — OOM risk"
-        add_finding "CRIT" "$pod" \
+        add_finding "CRIT" "pod-memory-near-limit" "$pod" \
           "Memory at ${mem_pct}% of configured limit — imminent OOMKill risk" \
           "Raise the memory limit for this component in values.yaml and run 'helm upgrade'."
       elif [ "$mem_pct" -ge 75 ]; then
         warn "$pod memory at ${mem_pct}% of limit"
-        add_finding "WARN" "$pod" \
+        add_finding "WARN" "pod-memory-high" "$pod" \
           "Memory at ${mem_pct}% of configured limit" \
           "Consider raising the memory limit before it becomes critical."
       fi
@@ -1696,12 +1936,12 @@ check_resources() {
       local name
       name=$(echo "$nline" | awk '{print $1}')
       if [ -n "$cpu_pct" ] && [ "$cpu_pct" -ge 85 ] 2>/dev/null; then
-        add_finding "WARN" "node/$name" \
+        add_finding "WARN" "node-cpu-high" "node/$name" \
           "Node CPU at ${cpu_pct}%" \
           "Add nodes to the cluster or reduce request counts on heavy workloads (e.g., scale down probe replicas)."
       fi
       if [ -n "$mem_pct" ] && [ "$mem_pct" -ge 85 ] 2>/dev/null; then
-        add_finding "WARN" "node/$name" \
+        add_finding "WARN" "node-memory-high" "node/$name" \
           "Node memory at ${mem_pct}%" \
           "Add nodes or move heavy workloads (clickhouse, postgresql) to a dedicated node pool."
       fi
@@ -1751,7 +1991,7 @@ check_postgres() {
   fi
   if [ -z "$pod" ]; then
     info "No in-cluster PostgreSQL found (external Postgres?). Skipping."
-    add_finding "INFO" "postgresql" \
+    add_finding "INFO" "postgres-external" "postgresql" \
       "No in-cluster PostgreSQL detected" \
       "If using externalPostgres, check the managed DB's monitoring console for slow queries, CPU, and connection saturation."
     return
@@ -1771,7 +2011,7 @@ check_postgres() {
   user="postgres"
   if [ -z "$pw" ]; then
     skipped "Could not read postgres password from secret ${secret}${why:+: $why}"
-    add_finding "SKIP" "postgresql" \
+    add_finding "SKIP" "postgres-unchecked" "postgresql" \
       "Could not read postgres password from Secret ${secret}${why:+ ($why)}, so its connections, queries, size and cache were not checked" \
       "Verify secret '${secret}' exists, holds ${secret_key}, and your kubeconfig can read it (kubectl auth can-i get secrets -n $NAMESPACE)."
     return
@@ -1788,12 +2028,12 @@ check_postgres() {
     step "connections: ${conn_used}/${conn_max} (${pct}%)"
     if [ "$pct" -ge 90 ]; then
       crit "Postgres connection pool near exhaustion: ${conn_used}/${conn_max}"
-      add_finding "CRIT" "postgresql" \
+      add_finding "CRIT" "postgres-connections" "postgresql" \
         "Connection pool at ${pct}% (${conn_used}/${conn_max})" \
         "Raise max_connections in values.yaml — edit the postgresql.primary.configuration block (StatefulSet) or postgresOperator.cnpg.parameters.max_connections (CloudNativePG operator). Or check app/worker for connection leaks. Also confirm pgbouncer is in front if you have many app replicas."
     elif [ "$pct" -ge 70 ]; then
       warn "Postgres connections at ${pct}%"
-      add_finding "WARN" "postgresql" \
+      add_finding "WARN" "postgres-connections" "postgresql" \
         "Connection pool at ${pct}% (${conn_used}/${conn_max})" \
         "Monitor; if it climbs further, bump max_connections or add pgbouncer."
     fi
@@ -1809,7 +2049,7 @@ check_postgres() {
     worst=$(echo "$long_queries" | head -n1 | awk -F'|' '{print $2}' | tr -d ' ')
     if [ -n "$worst" ] && [ "$worst" -ge 60 ] 2>/dev/null; then
       warn "Longest active query has been running ${worst}s"
-      add_finding "WARN" "postgresql" \
+      add_finding "WARN" "postgres-long-running-query" "postgresql" \
         "A query has been running for ${worst}s" \
         "Inspect with: kubectl -n $NAMESPACE exec $pod -- psql -U $user -d $db -c \"SELECT * FROM pg_stat_activity WHERE state != 'idle' ORDER BY query_start;\". Add an index, kill the query, or tune the offending app code path."
     fi
@@ -1821,7 +2061,7 @@ check_postgres() {
   if [ -n "$bloat" ]; then
     warn "Tables with high dead-tuple counts (autovacuum may be falling behind):"
     echo "$bloat" | sed 's/^/      /'
-    add_finding "WARN" "postgresql" \
+    add_finding "WARN" "postgres-dead-tuples" "postgresql" \
       "Tables have >50k dead tuples — autovacuum may not be keeping up" \
       "Run 'VACUUM (VERBOSE, ANALYZE) <table>' on the worst offenders. Long-term: tune autovacuum (autovacuum_vacuum_scale_factor=0.05, autovacuum_naptime=15s) in values.yaml."
   fi
@@ -1840,7 +2080,7 @@ check_postgres() {
     local hit_int=${cache_hit%.*}
     if [ -n "$hit_int" ] && [ "$hit_int" -lt 95 ] 2>/dev/null; then
       warn "Postgres cache hit ratio ${cache_hit}% is low (target >99%)"
-      add_finding "WARN" "postgresql" \
+      add_finding "WARN" "postgres-cache-hit-low" "postgresql" \
         "Cache hit ratio ${cache_hit}% — shared_buffers likely too small for working set" \
         "Raise shared_buffers (rule of thumb: 25% of pod memory) in values.yaml — edit the postgresql.primary.configuration block (StatefulSet) or postgresOperator.cnpg.parameters.shared_buffers (CloudNativePG operator). Also bump effective_cache_size to ~50%."
     fi
@@ -1861,7 +2101,7 @@ check_clickhouse() {
   fi
   if [ -z "$pod" ]; then
     info "No in-cluster Clickhouse found (external Clickhouse?). Skipping."
-    add_finding "INFO" "clickhouse" \
+    add_finding "INFO" "clickhouse-external" "clickhouse" \
       "No in-cluster Clickhouse detected" \
       "If using externalClickhouse, check its query_log and disk usage directly."
     return
@@ -1882,7 +2122,7 @@ check_clickhouse() {
       local why
       why=$(kube_error)
       skipped "Could not read ClickHouse's password from secret ${RELEASE}-clickhouse${why:+: $why}"
-      add_finding "SKIP" "clickhouse" \
+      add_finding "SKIP" "clickhouse-unchecked" "clickhouse" \
         "Could not read ClickHouse's password from Secret ${RELEASE}-clickhouse${why:+ ($why)}, so its queries, tables, slow queries and merges were not checked" \
         "Run this with a kubeconfig that can read Secrets in $NAMESPACE (kubectl auth can-i get secrets -n $NAMESPACE)."
       return
@@ -1907,7 +2147,7 @@ check_clickhouse() {
     # ${worst%.*} strips decimals.
     if [ -n "$worst" ] && [ "${worst%.*}" -ge 30 ] 2>/dev/null; then
       warn "Clickhouse has a query running for ${worst}s"
-      add_finding "WARN" "clickhouse" \
+      add_finding "WARN" "clickhouse-long-running-query" "clickhouse" \
         "A Clickhouse query has been running ${worst}s" \
         "Check system.query_log for the pattern. Common fixes: add a PRIMARY KEY column to the WHERE clause, lower the dashboard time range, or shorten retention so tables stay smaller."
     fi
@@ -1921,12 +2161,12 @@ check_clickhouse() {
     step "disk: $df_out"
     if [ -n "$used_pct" ] && [ "$used_pct" -ge 85 ] 2>/dev/null; then
       crit "Clickhouse disk at ${used_pct}% full"
-      add_finding "CRIT" "clickhouse" \
+      add_finding "CRIT" "clickhouse-disk" "clickhouse" \
         "Clickhouse data disk at ${used_pct}% full" \
         "Resize the PVC (clickhouse.persistence.size in values.yaml), or shorten retention. Telemetry retention per project is set in the OneUptime UI under Project Settings → Telemetry."
     elif [ -n "$used_pct" ] && [ "$used_pct" -ge 70 ] 2>/dev/null; then
       warn "Clickhouse disk at ${used_pct}%"
-      add_finding "WARN" "clickhouse" \
+      add_finding "WARN" "clickhouse-disk" "clickhouse" \
         "Clickhouse data disk at ${used_pct}% full" \
         "Plan to expand the PVC or reduce retention soon."
     fi
@@ -1948,7 +2188,7 @@ check_clickhouse() {
   if [ -n "$slow" ]; then
     warn "Slow Clickhouse queries in the last hour (>5s):"
     echo "$slow" | sed 's/^/      /'
-    add_finding "WARN" "clickhouse" \
+    add_finding "WARN" "clickhouse-slow-queries" "clickhouse" \
       "Slow Clickhouse queries (>5s) observed in the last hour" \
       "Open Clickhouse system.query_log for full context. Often caused by dashboards with wide time ranges or missing index columns. Consider lowering default dashboard ranges and tuning Clickhouse merge_tree settings."
   fi
@@ -1959,7 +2199,7 @@ check_clickhouse() {
     --query "SELECT count() FROM system.merges" | tr -d ' \r')
   if [ -n "$merges" ] && [ "$merges" -ge 10 ] 2>/dev/null; then
     warn "Clickhouse merge backlog: $merges in-flight merges"
-    add_finding "WARN" "clickhouse" \
+    add_finding "WARN" "clickhouse-merges-backlog" "clickhouse" \
       "Clickhouse has $merges merges in flight — ingest may be outrunning compaction" \
       "Check insert volume; consider batching inserts (larger batches via OTel Collector) or raising background_pool_size."
   fi
@@ -2010,7 +2250,7 @@ check_valkey() {
   fi
   if [ -z "$pod" ]; then
     info "No in-cluster cache found (external Valkey/Redis?). Skipping."
-    add_finding "INFO" "valkey" \
+    add_finding "INFO" "valkey-external" "valkey" \
       "No in-cluster cache detected" \
       "If using externalValkey (or the deprecated externalRedis), check its INFO memory and stats from the managed console."
     return
@@ -2039,7 +2279,7 @@ check_valkey() {
   # one is a password this could not get.
   if [ -z "$pw" ] && [ -n "$why" ]; then
     skipped "Could not read the cache's password from secret ${RELEASE}-valkey: $why"
-    add_finding "SKIP" "valkey" \
+    add_finding "SKIP" "valkey-unchecked" "valkey" \
       "Could not read the cache's password from Secret ${RELEASE}-valkey ($why), so its memory, evictions and queues were not checked" \
       "Run this with a kubeconfig that can read Secrets in $NAMESPACE (kubectl auth can-i get secrets -n $NAMESPACE)."
     return
@@ -2071,14 +2311,14 @@ check_valkey() {
     step "memory pct : ${pct}% of maxmemory"
     if [ "$pct" -ge 85 ]; then
       warn "Valkey memory at ${pct}% of maxmemory"
-      add_finding "WARN" "valkey" \
+      add_finding "WARN" "valkey-memory" "valkey" \
         "Valkey memory at ${pct}% of maxmemory" \
         "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
     fi
   fi
   if [ -n "$evicted" ] && [ "$evicted" -gt 0 ] 2>/dev/null; then
     crit "Valkey has evicted ${evicted} keys — cache or queue data is being lost"
-    add_finding "CRIT" "valkey" \
+    add_finding "CRIT" "valkey-evictions" "valkey" \
       "Valkey has evicted ${evicted} keys" \
       "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
   fi
@@ -2185,7 +2425,7 @@ report_queue_depth() {
     local queue="${key#bull:}"
     queue="${queue%:wait}"
     if critical_workers_take "$pod" "$queue"; then
-      add_finding "WARN" "worker" "Queue $key has $depth jobs waiting" "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount."
+      add_finding "WARN" "queue-backlog" "worker" "Queue $key has $depth jobs waiting" "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount."
       return
     fi
     case "$(queue_jobs_run_by "$pod")" in
@@ -2199,7 +2439,7 @@ report_queue_depth() {
         fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount. While worker.enabled is false, the app pods run the jobs: raise app.replicaCount, or turn the worker tier on."
         ;;
     esac
-    add_finding "WARN" "worker" "Queue $key has $depth jobs waiting" "$fix"
+    add_finding "WARN" "queue-backlog" "worker" "Queue $key has $depth jobs waiting" "$fix"
   fi
 }
 
@@ -2260,6 +2500,59 @@ volume_from_kubelet() {
   KUBELET_VOLUME="$volumes (from the kubelet of $node: df could not run in $pod)"
 }
 
+# A claim that names no StorageClass takes the cluster's default one, and
+# with no class the default it never binds (#12866). claim_waits_for_default
+# says whether the claim $1 is one of those, and the cluster's classes, read
+# once, give CLASS_WAIT_WHY and CLASS_WAIT_FIX for its finding. A claim of
+# the empty class ("", which a storageClass of "-" asks for) binds only to a
+# volume made for it, so it is not one. StorageClasses are the cluster's, so
+# a kubeconfig of one namespace usually may not list them: that is said, not
+# counted as a check that could not run, and the claim gets the finding of
+# any claim that is Pending.
+CLASS_WAIT_READ=""
+CLASS_WAIT_WHY=""
+CLASS_WAIT_FIX=""
+
+read_default_class() {
+  [ -z "$CLASS_WAIT_READ" ] || return 0
+  CLASS_WAIT_READ=yes
+  local classes
+  if ! classes=$(kube get storageclass \
+      -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}|{.metadata.annotations.storageclass\.beta\.kubernetes\.io/is-default-class}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    info "The cluster's StorageClasses were not read: $(kube_error)"
+    return 0
+  fi
+  local name ga beta names="" count=0
+  while IFS='|' read -r name ga beta; do
+    [ -n "$name" ] || continue
+    if [ "$ga" = "true" ] || [ "$beta" = "true" ]; then
+      return 0
+    fi
+    names="${names:+$names, }$name"
+    count=$((count + 1))
+  done <<< "$classes"
+  if [ "$count" -eq 0 ]; then
+    CLASS_WAIT_WHY="and the cluster has none, so nothing makes a volume for it"
+    CLASS_WAIT_FIX="Install a storage provisioner that makes a default StorageClass (your platform's CSI driver; on a single node, local-path-provisioner): Kubernetes gives that class to the claims that wait, and they bind. Or make a PersistentVolume with no class for each claim yourself."
+    return 0
+  fi
+  local pick="<name>"
+  if [ "$count" -eq 1 ]; then
+    pick="$names"
+  fi
+  CLASS_WAIT_WHY="so it waits for the cluster's default one, and none of the cluster's classes ($names) is the default"
+  CLASS_WAIT_FIX="Make one the default, and Kubernetes gives it to the claims that wait: $(kubectl_words) patch storageclass $pick -p '{\"metadata\":{\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"true\"}}}'. Or set global.storageClass: $pick in values.yaml and install again: a claim keeps the class it was made with, so after helm uninstall delete the claims that are Pending."
+}
+
+claim_waits_for_default() {
+  case "$(kc get pvc "$1" -o jsonpath='{.spec}' 2>/dev/null)" in
+    *'"storageClassName":'*) return 1 ;;
+  esac
+  read_default_class
+  [ -n "$CLASS_WAIT_WHY" ]
+}
+
 check_storage() {
   section "Storage / PVCs"
   local pvcs
@@ -2271,7 +2564,7 @@ check_storage() {
     if kube_refused; then
       refused_access "list PersistentVolumeClaims" "list persistentvolumeclaims" "$PVCS_CHECKS" "$(kube_error)"
     else
-      could_not "storage" "list the PersistentVolumeClaims"
+      could_not "volumes-unchecked" "storage" "list the PersistentVolumeClaims"
     fi
     return
   fi
@@ -2282,13 +2575,20 @@ check_storage() {
   echo "$pvcs" | sed 's/^/    /'
 
   # A claim that never bound: the pod that mounts it cannot start.
-  local claims claim claim_phase claim_event
-  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}{"\n"}{end}' 2>/dev/null)
-  while IFS='|' read -r claim claim_phase; do
+  local claims claim claim_phase claim_class claim_event
+  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}|{.spec.storageClassName}{"\n"}{end}' 2>/dev/null)
+  while IFS='|' read -r claim claim_phase claim_class; do
     [ "$claim_phase" = "Pending" ] || continue
     claim_event=$(latest_event PersistentVolumeClaim "$claim")
+    if [ -z "$claim_class" ] && claim_waits_for_default "$claim"; then
+      crit "PVC $claim is Pending: it names no StorageClass, $CLASS_WAIT_WHY"
+      add_finding "CRIT" "volume-claim-no-default-class" "storage" \
+        "PersistentVolumeClaim $claim is Pending, and so is the pod that mounts it: it names no StorageClass, $CLASS_WAIT_WHY" \
+        "$CLASS_WAIT_FIX"
+      continue
+    fi
     crit "PVC $claim is Pending${claim_event:+: $claim_event}"
-    add_finding "CRIT" "storage" \
+    add_finding "CRIT" "volume-claim-pending" "storage" \
       "PersistentVolumeClaim $claim is Pending${claim_event:+: $claim_event}" \
       "kubectl -n $NAMESPACE describe pvc $claim says why: often no default StorageClass (set global.storageClass in values.yaml), a provisioner that failed, or no volume in the zone of the pod's node. The pod that mounts it cannot start until it binds."
   done <<< "$claims"
@@ -2297,7 +2597,7 @@ check_storage() {
   # component|label selector|data path|the setting that sizes the volume.
   # The chart mounts Postgres' data at /var/lib/postgresql/data (this looked
   # at Bitnami's old /bitnami/postgresql, found nothing, and skipped it), and
-  # its ClickHouse pods carry app.kubernetes.io labels, not app=.
+  # its ClickHouse pods carry app.kubernetes.io labels (app= only since #12813).
   local mounts=(
     "postgresql|app=${RELEASE}-postgresql|/var/lib/postgresql/data|postgresql.primary.persistence.size"
     "postgresql|cnpg.io/cluster=${RELEASE}-postgresql-cnpg,cnpg.io/instanceRole=primary|/var/lib/postgresql/data|postgresOperator.cnpg.persistence.size"
@@ -2333,12 +2633,12 @@ check_storage() {
     step "$comp ($path): $df_line"
     if [ -n "$pct" ] && [ "$pct" -ge 90 ] 2>/dev/null; then
       crit "$comp PVC at ${pct}% full"
-      add_finding "CRIT" "$comp" \
+      add_finding "CRIT" "disk-low" "$comp" \
         "$comp data volume at ${pct}% full" \
         "Raise ${size_key} in values.yaml and run 'helm upgrade': the volume grows in place when its storage class allows expansion (kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion)."
     elif [ -n "$pct" ] && [ "$pct" -ge 75 ] 2>/dev/null; then
       warn "$comp PVC at ${pct}%"
-      add_finding "WARN" "$comp" \
+      add_finding "WARN" "disk-low" "$comp" \
         "$comp data volume at ${pct}% full" \
         "Plan to grow it before it fills up: raise ${size_key} and run 'helm upgrade'."
     fi
@@ -2346,7 +2646,7 @@ check_storage() {
 }
 
 # ---------------------------------------------------------------------------
-# 7. Logs scan (app, worker, probe)
+# 7. Logs scan (a ready pod of each component)
 # ---------------------------------------------------------------------------
 
 # As it starts, a pod waits for PostgreSQL, Valkey and ClickHouse, and its log
@@ -2366,7 +2666,7 @@ datastore_wait_finding() {
   cause=$(printf '%s' "$line" | sed -E 's/^Waiting for [A-Za-z]+ at [^ ]+: //; s/\. .*$//')
   check=$(printf '%s' "$line" | sed -nE 's/.*\. (Check .*\.) Trying again in [0-9]+ s\.$/\1/p')
 
-  add_finding "CRIT" "$comp" \
+  add_finding "CRIT" "service-waiting-for-datastore" "$comp" \
     "$comp is waiting for $datastore at $address: $cause" \
     "${check:-Check that $datastore is running, and read its log.} The pod is live and not ready until it connects."
 }
@@ -2388,16 +2688,19 @@ check_logs() {
     not_allowed "read pod logs"
     return
   fi
-  local components="app worker critical-worker telemetry-writer ingest probe global-runner home"
+  # Each component of OneUptime's pods, from their app labels (#12811):
+  # nginx, ingest, the telemetry writer, the critical workers (#12914), each
+  # probe and the datastores too, where a list written here missed some and
+  # named one long gone.
+  if ! oneuptime_pods_listed; then
+    skipped "Not checked: OneUptime's pods could not be listed."
+    return
+  fi
+  local components comp
+  components=$(oneuptime_components)
   for comp in $components; do
     local pod
-    pod=$(first_ready_pod "app=${RELEASE}-${comp}")
-    if [ -z "$pod" ]; then
-      # Probes have suffixes — try a glob via grep on names.
-      pod=$(kc get pod -l appname=oneuptime \
-        -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}' \
-        2>/dev/null | grep -E "^${RELEASE}-${comp}" | head -n1)
-    fi
+    pod=$(component_ready_pod "$comp")
     [ -z "$pod" ] && continue
 
     # A log that could not be read is not a log without errors.
@@ -2408,7 +2711,7 @@ check_logs() {
         refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
         return
       fi
-      could_not "$comp" "read the $comp log ($pod)"
+      could_not "logs-unchecked" "$comp" "read the $comp log ($pod)"
       continue
     fi
     datastore_wait_finding "$comp" "$log"
@@ -2426,27 +2729,182 @@ check_logs() {
       echo "$errs" | sed 's/^/      /'
       # Heuristic findings.
       if echo "$errs" | grep -qi "ECONNREFUSED"; then
-        add_finding "WARN" "$comp" \
+        add_finding "WARN" "log-connection-refused" "$comp" \
           "Connection refused errors in $comp logs" \
           "Identify the unreachable service from the logs. Common targets: postgres, clickhouse, valkey — check those pods are Running."
       fi
       if echo "$errs" | grep -qi "timeout"; then
-        add_finding "WARN" "$comp" \
+        add_finding "WARN" "log-timeouts" "$comp" \
           "Timeout errors in $comp logs" \
           "Check whether the slow dependency is the database (see Postgres/Clickhouse sections) or an external HTTP target."
       fi
       if echo "$errs" | grep -qi "slow query"; then
-        add_finding "WARN" "$comp" \
+        add_finding "WARN" "log-slow-queries" "$comp" \
           "Slow query warnings in $comp logs" \
           "Cross-reference timestamps with the Postgres pg_stat_activity or Clickhouse query_log output above to identify the offending query."
       fi
       if echo "$errs" | grep -qiE "out of memory|JavaScript heap"; then
-        add_finding "CRIT" "$comp" \
+        add_finding "CRIT" "log-out-of-memory" "$comp" \
           "Out-of-memory errors in $comp logs" \
           "Raise the memory limit for $comp in values.yaml (resources.limits.memory): its Node.js heap follows it, at three quarters of the limit. A --max-old-space-size set in its NODE_OPTIONS (extraEnv) overrides that."
       fi
     fi
   done
+}
+
+# ---------------------------------------------------------------------------
+# 7b. --logs: the errors every OneUptime pod logged (#12811)
+# ---------------------------------------------------------------------------
+
+# How many of each component's errors --logs shows: its last ones.
+LOGS_ERRORS_SHOWN=10
+
+# The errors of a container's log, as kubectl logs --timestamps prints it: a
+# line "N|<how many>", then the last LOGS_ERRORS_SHOWN of them, a line each,
+# "<time>|<who>|<line>": the time kubelet gave it to the nanosecond, to sort
+# by; $1, who logged it; and the line, after that time unless it starts with
+# a time of its own (OneUptime's, nginx's, PostgreSQL's, ClickHouse's), as
+# npm run doctor -- --logs shows a line. A line is an error when it says so
+# in the words crash_cause looks for (ERROR_WORDS), and is no stack frame. A
+# LOG_FORMAT=json line reads as its level, reference and message (#12829),
+# whose keys are no words of the line.
+log_errors_of() {
+  sed -E \
+    -e 's/^([^ ]+ )\{"time":"[^"]*","level":"([A-Z]+)",("service":"[^"]*",)?"message":"(([^"\\]|\\.)*)","reference":"([^"]*)".*$/\1\2 [ref \6] \4/' \
+    -e 's/^([^ ]+ )\{"time":"[^"]*","level":"([A-Z]+)",("service":"[^"]*",)?"message":"(([^"\\]|\\.)*)".*$/\1\2 \4/' \
+  | awk -v who="$1" -v most="$LOGS_ERRORS_SHOWN" '
+    BEGIN { most = most + 0 }
+    {
+      time = $1
+      text = substr($0, length(time) + 2)
+      if (text ~ /^[ \t]+at /) next
+      if ((" " tolower(text) " ") !~ /[^a-z0-9_](error|fatal|exception|panic|failed|unhandled)[^a-z0-9_]/) next
+      # kubelet leaves out the trailing zeros of a fraction of a second.
+      fraction = ""
+      if (substr(time, 20, 1) == ".") { fraction = substr(time, 21); sub(/[^0-9].*$/, "", fraction) }
+      key = substr(time, 1, 19) "." substr(fraction "000000000", 1, 9)
+      if (text !~ /^[0-9][0-9][0-9][0-9][^0-9][0-9][0-9][^0-9][0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) {
+        if (substr(time, 11, 1) == "T") text = substr(time, 1, 10) " " substr(time, 12, 8) " UTC  " text
+        else text = time "  " text
+      }
+      count++
+      kept[count % most] = key "|" who "|" substr(text, 1, 300)
+    }
+    END {
+      print "N|" count + 0
+      for (i = (count > most ? count - most + 1 : 1); i <= count; i++) print kept[i % most]
+    }'
+}
+
+# What read_log_errors found of a component's containers: their errors, as
+# log_errors_of gives them without the count, and how many there were.
+LOG_ERRORS=""
+LOG_ERRORS_COUNT=0
+
+# Reads the errors of a container's log for --logs into LOG_ERRORS.
+# $1 = who logged it, as shown; $2 = pod; $3 = container; $4 = previous for
+# the run a restart replaced. Fails when Kubernetes refused it, said once.
+read_log_errors() {
+  local who="$1" pod="$2" container="$3" previous="${4:-}" errors count why failed=0
+  # Read as it comes, never held whole: a busy nginx logs hundreds of
+  # megabytes in a day. Under pipefail the pipe fails when kubectl does.
+  if [ "$previous" = previous ]; then
+    errors=$(kc logs "$pod" -c "$container" --previous --timestamps --since="$LOGS_SINCE" 2>"$KUBE_ERR_FILE" | log_errors_of "$who") || failed=$?
+  else
+    errors=$(kc logs "$pod" -c "$container" --timestamps --since="$LOGS_SINCE" 2>"$KUBE_ERR_FILE" | log_errors_of "$who") || failed=$?
+  fi
+  if [ "$failed" -ne 0 ]; then
+    if kube_refused; then
+      ACCESS_LOGS=no
+      refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+      return 1
+    fi
+    why=$(kube_error)
+    # The kubelet keeps one run before the last, while the pod lives.
+    if [ "$previous" = previous ] && printf '%s' "$why" | grep -q 'not found'; then
+      return 0
+    fi
+    info "Could not read the log of $who: ${why:-kubectl gave no reason}"
+    return 0
+  fi
+  count=$(printf '%s\n' "$errors" | sed -n '1s/^N|//p')
+  LOG_ERRORS_COUNT=$((LOG_ERRORS_COUNT + ${count:-0}))
+  LOG_ERRORS=$(printf '%s\n%s' "$LOG_ERRORS" "$(printf '%s\n' "$errors" | sed '1d')")
+}
+
+# --logs: the errors each of OneUptime's pods logged in the window, of every
+# container (init containers too) and of the run a restart replaced, whose
+# log says why it stopped. The last LOGS_ERRORS_SHOWN of each component,
+# each line with its pod and its time, as npm run doctor -- --logs shows
+# each service's on Docker Compose.
+check_recent_errors() {
+  [ "$SHOW_LOGS" = 1 ] || return 0
+  local window
+  window=$(logs_window_words "$LOGS_SINCE")
+  section "Errors logged ${window}${LOGS_COMPONENT:+ by $LOGS_COMPONENT}"
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    not_allowed "read pod logs"
+    return
+  fi
+  if ! oneuptime_pods_listed; then
+    skipped "Not read: OneUptime's pods could not be listed."
+    return
+  fi
+  local components
+  components=$(oneuptime_components "$LOGS_COMPONENT")
+  if [ -z "$components" ]; then
+    local known
+    known=$(oneuptime_components | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+    skipped "No OneUptime pod is of component $LOGS_COMPONENT. Its components: ${known:-none}."
+    add_finding "SKIP" "logs-component-unknown" "logs" \
+      "No OneUptime pod is of component $LOGS_COMPONENT, so no log was read" \
+      "Run it again with --component and one of: ${known:-none}."
+    return
+  fi
+  local comp containers pod container restarts waiting who pods_read
+  for comp in $components; do
+    LOG_ERRORS=""
+    LOG_ERRORS_COUNT=0
+    # Each container of the component's pods: pod|container|restarts|waiting
+    # reason|who, who being the pod for its first container, the pod and
+    # the container for an init container or another.
+    containers=$(printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' -v component="$comp" '
+      $1 == "P" { ours = ($6 == component); pod = $2; first = 1; next }
+      !ours { next }
+      $1 == "C" && first { print pod "|" $2 "|" $3 "|" $4 "|" pod; first = 0; next }
+      $1 == "I" || $1 == "C" { print pod "|" $2 "|" $3 "|" $4 "|" pod "/" $2 }')
+    pods_read=$(printf '%s\n' "$containers" | cut -d '|' -f 1 | grep -v '^$' | sort -u | wc -l | tr -d ' ')
+    while IFS='|' read -r pod container restarts waiting who; do
+      [ -n "$container" ] || continue
+      # One that waits to start and never ran has no log yet. One that
+      # waits to start again (CrashLoopBackOff) shows its last run's.
+      if [ -z "$waiting" ] || [ "${restarts:-0}" != 0 ]; then
+        read_log_errors "$who" "$pod" "$container" || return
+      fi
+      # The run a restart replaced, while the container runs again.
+      if [ -z "$waiting" ] && [ "${restarts:-0}" != 0 ]; then
+        read_log_errors "$who (previous)" "$pod" "$container" previous || return
+      fi
+    done <<EOF
+$containers
+EOF
+    local pods_word="pods"
+    [ "$pods_read" = 1 ] && pods_word="pod"
+    if [ "$LOG_ERRORS_COUNT" -eq 0 ]; then
+      ok "$comp ($pods_read $pods_word): no errors"
+      continue
+    fi
+    if [ "$LOG_ERRORS_COUNT" -gt "$LOGS_ERRORS_SHOWN" ]; then
+      warn "$comp ($pods_read $pods_word): $LOG_ERRORS_COUNT errors, the last $LOGS_ERRORS_SHOWN:"
+    elif [ "$LOG_ERRORS_COUNT" -eq 1 ]; then
+      warn "$comp ($pods_read $pods_word): 1 error:"
+    else
+      warn "$comp ($pods_read $pods_word): $LOG_ERRORS_COUNT errors:"
+    fi
+    printf '%s\n' "$LOG_ERRORS" | grep -v '^$' | LC_ALL=C sort -t '|' -k 1,1 | tail -n "$LOGS_ERRORS_SHOWN" \
+      | awk -F'|' '{ print "      " $2 "  " substr($0, length($1) + length($2) + 3) }'
+  done
+  note "To read the logs whole: $(kubectl_words) logs -n $NAMESPACE -l appname=oneuptime --all-containers --prefix --timestamps --since=$LOGS_SINCE --tail=-1"
 }
 
 # ---------------------------------------------------------------------------
@@ -2460,7 +2918,7 @@ check_autoscaling() {
     if kube_refused; then
       refused_access "list HorizontalPodAutoscalers" "list horizontalpodautoscalers.autoscaling" "the HorizontalPodAutoscalers" "$(kube_error)"
     else
-      could_not "autoscaling" "list the HorizontalPodAutoscalers"
+      could_not "autoscaling-unchecked" "autoscaling" "list the HorizontalPodAutoscalers"
     fi
     hpa=""
   fi
@@ -2473,7 +2931,7 @@ check_autoscaling() {
     if [ -n "$maxed" ]; then
       warn "HPAs at max replicas (cannot scale further):"
       echo "$maxed" | sed 's/^/      /'
-      add_finding "WARN" "autoscaling" \
+      add_finding "WARN" "autoscaling-at-max" "autoscaling" \
         "One or more HPAs are pinned at maxReplicas — cannot scale further" \
         "Raise maxReplicas in values.yaml for the affected component, or investigate why load is sustained at the cap."
     fi
@@ -2510,7 +2968,7 @@ check_gateway_address() {
         info "No Service ${RELEASE}-nginx: the chart's gateway is off (nginx.enabled), so it has no address to check."
         ;;
       *)
-        could_not_read "nginx" "the Service ${RELEASE}-nginx, so this does not check its address" "$(printf '%s\n' "$service" | head -n1)"
+        could_not_read "gateway-service-unchecked" "nginx" "the Service ${RELEASE}-nginx, so this does not check its address" "$(printf '%s\n' "$service" | head -n1)"
         ;;
     esac
     return
@@ -2539,13 +2997,13 @@ EOF
   local describe="kubectl describe service ${RELEASE}-nginx --namespace ${NAMESPACE}"
   if [ -n "$pool" ]; then
     warn "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>): MetalLB has given it none from the pool ${pool}"
-    add_finding "WARN" "nginx" \
+    add_finding "WARN" "gateway-address-pending" "nginx" \
       "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>), so nobody reaches OneUptime through it: MetalLB has given it none from the pool ${pool}." \
       "${describe} shows MetalLB's reason. Check that MetalLB runs, and that the pool ${pool} exists and has an address no other Service holds (kubectl get ipaddresspools --all-namespaces). The chart creates that pool from metalLb.ipAddressPool.addresses: see \"MetalLB\" in the chart's docs/configuration.md."
     return
   fi
   warn "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>)"
-  add_finding "WARN" "nginx" \
+  add_finding "WARN" "gateway-address-pending" "nginx" \
     "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>), so nobody reaches OneUptime through it." \
     "${describe} shows why. In a cloud, the cloud's load balancer gives it one. On bare metal, or a cluster without a load balancer, nothing does: install MetalLB and set metalLb.ipAddressPool (see \"MetalLB\" in the chart's docs/configuration.md), or set nginx.service.type to NodePort. Then run helm upgrade."
 }
@@ -2632,12 +3090,12 @@ judge_visitor_hops() {
   elif [ -n "$exposed" ]; then
     if [ -n "$hops" ] && [ "$hops" -ge 2 ]; then
       crit "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}, and TRUSTED_PROXY_HOPS is ${hops}"
-      add_finding "CRIT" "$area" \
+      add_finding "CRIT" "trusted-proxy-hops-spoofable" "$area" \
         "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, and with TRUSTED_PROXY_HOPS at ${hops} whoever connects to it directly chooses the address OneUptime sees: IP allowlists and sign-in limits stop meaning anything." \
         "$close_it"
     else
       warn "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}"
-      add_finding "WARN" "$area" \
+      add_finding "WARN" "gateway-exposed-around-proxy" "$area" \
         "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, so TRUSTED_PROXY_HOPS stays at ${hops:-1} and OneUptime sees everyone who comes through ${the_proxy} at one address." \
         "$close_it"
     fi
@@ -2652,7 +3110,7 @@ judge_visitor_hops() {
       info "Could not read TRUSTED_PROXY_HOPS from the Deployment ${RELEASE}-app"
     elif [ "$hops" -lt "$needed" ]; then
       warn "TRUSTED_PROXY_HOPS is ${hops}, below the ${at_least}${needed} ${front} needs"
-      add_finding "WARN" "$area" \
+      add_finding "WARN" "trusted-proxy-hops-too-low" "$area" \
         "TRUSTED_PROXY_HOPS is ${hops}, below the ${at_least}${needed} that visitors who come through ${described} need, so OneUptime sees them all at one address: one visitor's failed sign-ins lock out the others, and IP allowlists match nobody." \
         "Remove trustedProxyHops from your Helm values so the chart sets it ${sets_from}, or set it to ${needed} (1 more for each proxy or CDN in front of ${the_proxy}), and make the gateway's Service internal (nginx.service.type ClusterIP). Then run helm upgrade."
     else
@@ -2674,7 +3132,7 @@ check_routing() {
         info "No Ingress ${RELEASE}-ingress: visitors come in through the gateway's Service, ${RELEASE}-nginx."
         ;;
       *)
-        could_not_read "ingress" "the Ingress ${RELEASE}-ingress, so this does not check it" "$(printf '%s\n' "$ingress" | head -n1)"
+        could_not_read "ingress-unchecked" "ingress" "the Ingress ${RELEASE}-ingress, so this does not check it" "$(printf '%s\n' "$ingress" | head -n1)"
         ;;
     esac
     return
@@ -2710,7 +3168,7 @@ EOF
         which_limit="its proxy-body-size annotation"
       fi
       warn "The Ingress lets ingress-nginx refuse request bodies over ${limit:-1m}"
-      add_finding "WARN" "ingress" \
+      add_finding "WARN" "ingress-body-size-limit" "ingress" \
         "The Ingress lets ingress-nginx refuse request bodies over ${limit:-1m} (${which_limit}): OpenTelemetry batches, profiles and attachments over it fail with HTTP 413 before they reach OneUptime." \
         "Set nginx.ingress.kubernetes.io/proxy-body-size to 50m in ingress.annotations, or remove it from your Helm values so the chart sets it for className nginx. Then run helm upgrade."
     elif [ "$bytes" -eq 0 ]; then
@@ -2774,7 +3232,7 @@ check_route_status() {
         fi
         ;;
       *)
-        could_not_read "gateway-api" "the ${label} ${name}, so this does not check it" "$(printf '%s\n' "$parents" | head -n1)"
+        could_not_read "gateway-route-unchecked" "gateway-api" "the ${label} ${name}, so this does not check it" "$(printf '%s\n' "$parents" | head -n1)"
         ;;
     esac
     return
@@ -2782,7 +3240,7 @@ check_route_status() {
 
   if [ -z "$parents" ]; then
     warn "No Gateway has taken the ${label} ${name}"
-    add_finding "WARN" "gateway-api" \
+    add_finding "WARN" "gateway-route-unattached" "gateway-api" \
       "No Gateway has taken the ${label} ${name}: its status names none, so no controller routes anyone by it. gatewayApi.parentRefs may name a Gateway that does not exist, or one whose controller is not running." \
       "Check that kubectl get gateways --all-namespaces lists the Gateway gatewayApi.parentRefs names, and that it is PROGRAMMED. ${describe} shows the route as the cluster has it."
     return
@@ -2793,19 +3251,19 @@ check_route_status() {
     [ -n "${gateway}${accepted}${resolved}" ] || continue
     if [ "$accepted" = "False" ]; then
       crit "The Gateway ${gateway} refuses the ${label} ${name}: ${accepted_reason:-no reason given}"
-      add_finding "CRIT" "gateway-api" \
+      add_finding "CRIT" "gateway-route-refused" "gateway-api" \
         "The Gateway ${gateway} refuses the ${label} ${name} (Accepted False, ${accepted_reason:-no reason given}), so nobody reaches OneUptime that way: $(route_reason_words "$accepted_reason")." \
         "${describe} gives the Gateway's own words. Then set gatewayApi.parentRefs and gatewayApi.hostnames to a listener and names the Gateway takes, or change the Gateway, and run helm upgrade."
     elif [ "$resolved" = "False" ]; then
       crit "The Gateway ${gateway} cannot reach the Service the ${label} ${name} forwards to: ${resolved_reason:-no reason given}"
-      add_finding "CRIT" "gateway-api" \
+      add_finding "CRIT" "gateway-route-backend-unresolved" "gateway-api" \
         "The Gateway ${gateway} accepts the ${label} ${name} but cannot reach the Service it forwards to (ResolvedRefs False, ${resolved_reason:-no reason given}), so it answers every request with an error: $(route_reason_words "$resolved_reason")." \
         "${describe} gives the Gateway's own words; kubectl get services --namespace ${NAMESPACE} lists the Services the chart made."
     elif [ "$accepted" = "True" ]; then
       ok "The Gateway ${gateway} takes the ${label} ${name}"
     else
       warn "The Gateway ${gateway} has not accepted the ${label} ${name} yet (${accepted:-no Accepted condition}${accepted_reason:+, ${accepted_reason}})"
-      add_finding "WARN" "gateway-api" \
+      add_finding "WARN" "gateway-route-pending" "gateway-api" \
         "The Gateway ${gateway} has not accepted the ${label} ${name} yet (${accepted:-no Accepted condition}${accepted_reason:+, ${accepted_reason}}), so nobody may reach OneUptime that way." \
         "Run diagnose again in a minute. If it stays, ${describe} gives the Gateway's own words."
     fi
@@ -2828,7 +3286,7 @@ check_gateway_routes() {
         info "No HTTPRoute ${RELEASE}-http: people do not come in through Gateway API routes (gatewayApi.enabled)."
         ;;
       *)
-        could_not_read "gateway-api" "the HTTPRoute ${RELEASE}-http, so this does not check the routes" "$(printf '%s\n' "$backend" | head -n1)"
+        could_not_read "gateway-routes-unchecked" "gateway-api" "the HTTPRoute ${RELEASE}-http, so this does not check the routes" "$(printf '%s\n' "$backend" | head -n1)"
         ;;
     esac
     return
@@ -2870,7 +3328,7 @@ check_ingress() {
       ACCESS_LOGS=no
       refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
     else
-      could_not "nginx" "read nginx's access log ($pod)"
+      could_not "nginx-log-unchecked" "nginx" "read nginx's access log ($pod)"
     fi
     return
   fi
@@ -2883,7 +3341,7 @@ check_ingress() {
     local total_5xx
     total_5xx=$(echo "$errs" | awk '{s+=$1} END{print s+0}')
     if [ "$total_5xx" -ge 50 ]; then
-      add_finding "WARN" "nginx" \
+      add_finding "WARN" "nginx-errors" "nginx" \
         "$total_5xx 5xx/499 responses in last 2000 log lines" \
         "Trace 5xx to the upstream service (app/probe/api). 499 = client disconnected before response, usually means app is too slow — check app pod CPU and DB queries."
     fi
@@ -2916,8 +3374,10 @@ check_ingress() {
 # ---------------------------------------------------------------------------
 
 # Run with node inside the app pod. Prints one line a finding,
-# LEVEL|TITLE|WHAT IS WRONG|FIX, then UNCHECKED|CHECKS|WHY for each reason
-# checks could not run that are no finding of their own and
+# LEVEL|TITLE|WHAT IS WRONG|FIX|ID, ID OneUptime's own (#12821), then
+# UNCHECKED|CHECKS|WHY for each reason checks could not run that are no
+# finding of their own, UNCHECKED_CHECK|CHECK|TITLE|WHY for each of those
+# checks, for --json, and
 # UNCHECKED_COUNT|<could not run>|<ran> (#12759), VERSION|<version> and
 # PROOF|<a proof only this installation answers, for the address check
 # after it>; SKIP|WHY|FIX when the pod's key is one the app refuses, so
@@ -2927,6 +3387,12 @@ check_ingress() {
 SERVER_FINDINGS_SCRIPT='
 const port = process.env.PORT || "3002";
 const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
+/*
+ * "1" when this script has said what the chart found in your values itself,
+ * from the ConfigMap they are rendered into (check_chart_findings, #12860):
+ * the copy the app reads from the same ConfigMap is then left out.
+ */
+const chartFindingsSaid = process.argv[1] === "1";
 /*
  * The rule of EnvironmentConfig.isShippedSecretValue, which this pod cannot
  * import: unset or blank, "secret", or a "please-change-this" placeholder.
@@ -2964,7 +3430,12 @@ if (!isShippedSecretValue(secret)) {
         if (finding.level !== "fix" && finding.level !== "warn") {
           continue;
         }
-        console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].join("|"));
+        if (chartFindingsSaid && String(finding.id || "").indexOf("chart-configuration-") === 0) {
+          continue;
+        }
+        // Its id, which --json names it by (#12821), then its guide when it has one (#12794).
+        const guide = typeof finding.guidePath === "string" && finding.guidePath.indexOf("/") === 0 ? clean("https://oneuptime.com" + finding.guidePath) : "";
+        console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence), clean(finding.id)].concat(guide ? [guide] : []).join("|"));
       }
       if (Array.isArray(answer.unchecked)) {
         const findingIds = (answer.findings || []).map((finding) => finding && finding.id);
@@ -2974,6 +3445,7 @@ if (!isShippedSecretValue(secret)) {
             continue;
           }
           const title = clean(entry.title || entry.check);
+          console.log("UNCHECKED_CHECK|" + clean(entry.check) + "|" + title + "|" + clean(entry.sentence));
           const group = groups.find((other) => other.sentence === entry.sentence);
           if (group) {
             group.titles.push(title);
@@ -2994,7 +3466,7 @@ if (!isShippedSecretValue(secret)) {
         const isSaved = p.source === "saved";
         const namesOf = (list) => list.map((item) => clean(typeof item === "string" ? item : item && (item.title || item.key || item.name))).filter(Boolean).join(", ");
         if (!isSaved && unknownNames.length > 0) {
-          console.log(["warn", "Products", clean("SERVER_PRODUCTS names what OneUptime does not know, so it left " + (unknownNames.length === 1 ? "it" : "them") + " out: " + unknownNames.join(", ") + "."), "Use everything, monitoring-and-status-pages, incident-response, or valid product keys in SERVER_PRODUCTS (products in Helm values) and run helm upgrade."].join("|"));
+          console.log(["warn", "Products", clean("SERVER_PRODUCTS names what OneUptime does not know, so it left " + (unknownNames.length === 1 ? "it" : "them") + " out: " + unknownNames.join(", ") + "."), "Use everything, monitoring-and-status-pages, incident-response, or valid product keys in SERVER_PRODUCTS (products in Helm values) and run helm upgrade.", "products-unknown-names"].join("|"));
         }
         if (switchedOff.length > 0) {
           const count = p.onCount + " of " + p.switchableCount + " on";
@@ -3035,11 +3507,16 @@ SERVER_ADDRESS_PROOF=""
 # then adds no finding of its own (#12931).
 SERVER_FINDINGS_ANSWERED=false
 
+# The version OneUptime said it runs, and each of its checks that could not
+# run, as CHECK|TITLE|WHY: for --json (#12821).
+SERVER_VERSION=""
+SERVER_UNCHECKED=()
+
 # Turns the script's lines into findings: fix is CRIT, warn is WARN, and a
 # check that could not run INFO (#12759).
 report_server_findings() {
   local output="$1"
-  local line level title sentence fix found=0 checked=""
+  local line level title sentence fix id source guide found=0 checked=""
   local unchecked=0 ran=0 unchecked_lines=""
 
   while IFS= read -r line; do
@@ -3047,20 +3524,42 @@ report_server_findings() {
       fix\|*|warn\|*)
         level="${line%%|*}"; line="${line#*|}"
         title="${line%%|*}"; line="${line#*|}"
-        sentence="${line%%|*}"
-        fix="${line#*|}"
+        sentence="${line%%|*}"; line="${line#*|}"
+        fix="${line%%|*}"
+        id=""
+        # The guide that explains it, after its id (#12794).
+        guide=""
+        case "$line" in
+          *\|*)
+            line="${line#*|}"
+            id="${line%%|*}"
+            case "$line" in
+              *\|*) guide="${line#*|}" ;;
+            esac
+            ;;
+        esac
+        # OneUptime's own finding, with its id; the line on products is the
+        # script's, as npm run doctor's is (#12821).
+        source=server
+        case "$id" in
+          products-*) source=host ;;
+        esac
         found=$((found+1))
         if [ "$level" = "fix" ]; then
           crit "$title: $sentence"
-          add_finding "CRIT" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}"
+          add_finding "CRIT" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "$source"
         else
           warn "$title: $sentence"
-          add_finding "WARN" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}"
+          add_finding "WARN" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "$source"
         fi
         ;;
       VERSION\|*)
         SERVER_FINDINGS_ANSWERED=true
+        SERVER_VERSION="${line#VERSION|}"
         [ -n "${line#VERSION|}" ] && info "OneUptime ${line#VERSION|}"
+        ;;
+      UNCHECKED_CHECK\|*)
+        SERVER_UNCHECKED+=("${line#UNCHECKED_CHECK|}")
         ;;
       PRODUCT_NOTE\|*)
         [ -n "${line#PRODUCT_NOTE|}" ] && info "${line#PRODUCT_NOTE|}"
@@ -3085,12 +3584,12 @@ report_server_findings() {
         sentence="${line%%|*}"
         fix="${line#*|}"
         warn "$sentence"
-        add_finding "WARN" "app" "$sentence" "$fix"
+        add_finding "WARN" "server-key-placeholder" "app" "$sentence" "$fix"
         return
         ;;
       ERROR\|*)
         warn "OneUptime could not say how it is: ${line#ERROR|}"
-        add_finding "WARN" "app" "OneUptime could not say how its databases, migrations and setup are (${line#ERROR|})" \
+        add_finding "WARN" "server-not-answering" "app" "OneUptime could not say how its databases, migrations and setup are (${line#ERROR|})" \
           "Read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
         return
         ;;
@@ -3106,7 +3605,7 @@ EOF
     title="${line%%|*}"
     sentence="${line#*|}"
     info "$title: $sentence"
-    add_finding "INFO" "$title" "$sentence" "See Admin > OneUptime Health, and read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
+    add_finding "INFO" "server-checks-not-run" "$title" "$sentence" "See Admin > OneUptime Health, and read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
   done <<EOF
 $unchecked_lines
 EOF
@@ -3170,7 +3669,7 @@ check_server_findings() {
   pod=$(first_ready_pod "app=${RELEASE}-app")
   if [ -z "$pod" ]; then
     crit "No running app pod, so OneUptime cannot say how it is."
-    add_finding "CRIT" "app" "No app pod is running" \
+    add_finding "CRIT" "app-pod-missing" "app" "No app pod is running" \
       "kubectl -n $NAMESPACE describe pod -l app=${RELEASE}-app, and read its events and logs."
     return
   fi
@@ -3181,7 +3680,7 @@ check_server_findings() {
   fi
 
   local output status=0
-  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT") || status=$?
+  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID") || status=$?
   if [ "$status" -eq 124 ]; then
     # Stopped: said as the app not answering, never as no node to run.
     output="${output:+$output
@@ -3198,7 +3697,7 @@ check_server_findings() {
       return
     fi
     skipped "Could not run node in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
-    add_finding "SKIP" "app" \
+    add_finding "SKIP" "server-unchecked" "app" \
       "Could not run node in the app pod $pod ($APP_EXEC_ERROR), so OneUptime could not say how its databases, migrations, queues and setup are" \
       "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE), or see Admin > OneUptime Health."
     return
@@ -3210,6 +3709,132 @@ check_server_findings() {
 # Why check_server_findings could not run node in the app pod, so the
 # address check, which runs node there too, does not say so twice.
 APP_EXEC_ERROR=""
+
+# ---------------------------------------------------------------------------
+# 10b. What the chart found wrong with your values (#12860)
+#
+# The warnings helm install and helm upgrade print once, at the end of their
+# output (NOTES.txt): they scroll away in a CI log, and Argo CD, which renders
+# the chart with helm template, never shows them. The chart also renders them
+# into the ConfigMap <release>-chart-findings, findings.txt one line a
+# finding: SEVERITY|ID|WHAT IS WRONG|FIX. Read with kubectl alone, before
+# OneUptime's own checks, so they are said when no app pod runs too; the app
+# reads the same ConfigMap, and its copy is then left out.
+# ---------------------------------------------------------------------------
+
+# 1 once the chart's findings were read here, for check_server_findings.
+CHART_FINDINGS_SAID=0
+
+# Turns findings.txt's lines into findings: fix is CRIT, warn is WARN.
+report_chart_findings() {
+  local output="$1"
+  local line level chart_id id sentence fix found=0
+
+  while IFS= read -r line; do
+    case "$line" in
+      fix\|*|warn\|*)
+        level="${line%%|*}"; line="${line#*|}"
+        chart_id="${line%%|*}"
+        # Its id, as OneUptime's own checks name the same finding (#12821).
+        id="chart-configuration${chart_id:+-$chart_id}"
+        line="${line#*|}"
+        sentence="${line%%|*}"
+        fix="${line#*|}"
+        found=$((found+1))
+        if [ "$level" = "fix" ]; then
+          crit "$sentence"
+          add_finding "CRIT" "$id" "Helm chart" "$sentence" "${fix:-Change it in your Helm values and run helm upgrade.}"
+        else
+          warn "$sentence"
+          add_finding "WARN" "$id" "Helm chart" "$sentence" "${fix:-Change it in your Helm values and run helm upgrade.}"
+        fi
+        ;;
+    esac
+  done <<EOF
+$output
+EOF
+
+  if [ "$found" -eq 0 ]; then
+    ok "The chart found nothing wrong with your values when it last rendered them"
+  fi
+}
+
+check_chart_findings() {
+  section "What the chart found in your values"
+  local output
+  if ! output=$(kc get configmap "${RELEASE}-chart-findings" -o 'jsonpath={.data.findings\.txt}' 2>/dev/null); then
+    info "No ${RELEASE}-chart-findings ConfigMap could be read: the chart is from before it (the next helm upgrade adds it), or you may not read ConfigMaps in ${NAMESPACE}."
+    return
+  fi
+  CHART_FINDINGS_SAID=1
+
+  report_chart_findings "$output"
+}
+
+# ---------------------------------------------------------------------------
+# 10c. Settings whose default changed (#12836)
+#
+# The chart's values.yaml set telemetryWaitForAsyncInsert to false from
+# 11.6.0, and 18.1.0 changed it to true. A values file copied from an older
+# chart keeps false through every upgrade, as if someone had chosen it:
+# OneUptime then acknowledges telemetry, audit log entries and metrics before
+# ClickHouse has stored them, and a write ClickHouse refuses, or holds when it
+# stops, is lost. OneUptime's own checks say so (Telemetry writes, the
+# finding telemetry-fire-and-forget) when they run; read here from the
+# environment the chart gives OneUptime's pods, it is said when they cannot
+# too, as npm run doctor says it of config.env
+# (Scripts/Install/ChangedDefaults.js).
+# ---------------------------------------------------------------------------
+
+check_changed_defaults() {
+  section "Settings whose default changed"
+  local listed why
+  if ! listed=$(kc get pods -l appname=oneuptime \
+    -o jsonpath='{range .items[*]}{.metadata.name}{range .spec.containers[*]}{"|"}{.env[?(@.name=="TELEMETRY_WAIT_FOR_ASYNC_INSERT")].value}{end}{"\n"}{end}' \
+    2>"$KUBE_ERR_FILE"); then
+    why=$(kube_error)
+    why="${why:-kubectl gave no reason}"
+    skipped "Could not read OneUptime's pods ($why), so their settings were not checked."
+    add_finding "SKIP" "telemetry-writes-unchecked" "Telemetry writes" \
+      "Could not read OneUptime's pods ($why), so whether they acknowledge telemetry before ClickHouse has stored it was not checked" \
+      "Run '$(kubectl_words) -n $NAMESPACE get pods -l appname=oneuptime' and fix what it says, then run this again."
+    return
+  fi
+  # A line a pod: its name, then each container's value, the last of two
+  # being the one it runs with (extraEnv). Off as OneUptime reads it
+  # (AnalyticsDatabaseService): false or 0, in any case.
+  local off value
+  off=$(printf '%s\n' "$listed" | awk -F'|' '
+    {
+      for (i = 2; i <= NF; i++) {
+        n = split($i, values, " ")
+        if (n > 0 && (tolower(values[n]) == "false" || values[n] == "0")) { count++; if (value == "") value = values[n]; break }
+      }
+    }
+    END { if (count) print count "|" value }')
+  if [ -z "$off" ]; then
+    ok "telemetryWaitForAsyncInsert: OneUptime acknowledges telemetry once ClickHouse has stored it"
+    return
+  fi
+  value="${off#*|}"
+  off="${off%%|*}"
+  local pods_word="pods run"
+  [ "$off" = 1 ] && pods_word="pod runs"
+  local said=0 f
+  for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+    case "$f" in
+      "WARN|Telemetry writes|"*|"CRIT|Telemetry writes|"*) said=1 ;;
+    esac
+  done
+  if [ "$said" = 1 ]; then
+    info "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0: $off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value, as OneUptime's own checks said above (Telemetry writes)."
+    return
+  fi
+  warn "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0: $off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value, so OneUptime acknowledges telemetry before ClickHouse has stored it."
+  add_finding "WARN" "telemetry-fire-and-forget" "Telemetry writes" \
+    "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0 ($off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value), so OneUptime acknowledges telemetry, audit log entries and metrics before ClickHouse has stored them: a write ClickHouse refuses, or holds when it stops, is lost" \
+    "Set telemetryWaitForAsyncInsert to true in your Helm values, or remove it (true is the default since 18.1.0), and run helm upgrade, so each write is acknowledged once ClickHouse has stored it. https://oneuptime.com/docs/installation/upgrading#settings-whose-default-changed"
+}
 
 # ---------------------------------------------------------------------------
 # 11. The address people open, and its certificate (#7051)
@@ -3242,7 +3867,7 @@ EXTERNAL_MAX_TIME=10
 # Run with node inside the app pod, with the address proof as its argument
 # (empty without one). Prints HOST|<host>|<http or https> first when there
 # is an address to check, then one line a finding:
-# LEVEL|TITLE|WHAT IT SAW|FIX, LEVEL fix, warn, ok or info.
+# LEVEL|TITLE|WHAT IT SAW|FIX|ID, LEVEL fix, warn, ok or info (ID: #12821).
 EXTERNAL_ADDRESS_SCRIPT='
 const dns = require("dns");
 const http = require("http");
@@ -3250,12 +3875,12 @@ const https = require("https");
 const net = require("net");
 const tls = require("tls");
 const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
-const say = (level, title, sentence, fix) => {
-  console.log([level, title, clean(sentence), clean(fix)].join("|"));
+const say = (level, title, sentence, fix, id) => {
+  console.log([level, title, clean(sentence), clean(fix), id].join("|"));
 };
 /* kubectl exec waits for this script: it never takes longer than this. */
 setTimeout(() => {
-  say("warn", "Address", "Checking the address took longer than 30 seconds and was stopped.", "Run this script again. If it stops again, the address does not answer from inside the cluster.");
+  say("warn", "Address", "Checking the address took longer than 30 seconds and was stopped.", "Run this script again. If it stops again, the address does not answer from inside the cluster.", "address-check-timed-out");
   process.exit(0);
 }, 30000).unref();
 const WORDS = {
@@ -3352,7 +3977,7 @@ const checkCertificate = async () => {
   const presented = await certificateOf();
   const certificateFix = "With cert-manager, kubectl describe certificate -A shows why it was not issued or renewed. With ssl.provision, the worker and app pod logs say why: look for CoreSSL.";
   if (presented.error) {
-    say("warn", "HTTPS", "From inside the cluster, " + hostname + " does not answer over HTTPS on port " + port + " (" + wordsOf(presented.error) + ").", "If people can open " + base + " from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. If they cannot, check that the load balancer or ingress for " + hostname + " listens on port " + port + ".");
+    say("warn", "HTTPS", "From inside the cluster, " + hostname + " does not answer over HTTPS on port " + port + " (" + wordsOf(presented.error) + ").", "If people can open " + base + " from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. If they cannot, check that the load balancer or ingress for " + hostname + " listens on port " + port + ".", "https-not-answering");
     return;
   }
   const certificate = presented.certificate;
@@ -3363,32 +3988,32 @@ const checkCertificate = async () => {
   const until = isDated ? validTo.toISOString().slice(0, 10) : "an unknown date";
   const daysLeft = isDated ? Math.floor((validTo.getTime() - Date.now()) / DAY) : null;
   if (daysLeft !== null && daysLeft < 0) {
-    say("fix", "HTTPS", "The certificate " + hostname + " presents expired on " + until + ", so browsers refuse it.", certificateFix);
+    say("fix", "HTTPS", "The certificate " + hostname + " presents expired on " + until + ", so browsers refuse it.", certificateFix, "certificate-expired");
   } else if (presented.isForAnotherName) {
-    say("fix", "HTTPS", "The certificate " + hostname + " presents is not for it: it is for " + (names.length > 0 ? listOf(names) : "no host name") + ", from " + issuer + ", so browsers refuse it.", "Have a certificate issued for " + hostname + ": name it in the tls hosts of your Ingress, or set ssl.provision for host in your Helm values. " + certificateFix);
+    say("fix", "HTTPS", "The certificate " + hostname + " presents is not for it: it is for " + (names.length > 0 ? listOf(names) : "no host name") + ", from " + issuer + ", so browsers refuse it.", "Have a certificate issued for " + hostname + ": name it in the tls hosts of your Ingress, or set ssl.provision for host in your Helm values. " + certificateFix, "certificate-wrong-name");
   } else if (!presented.authorized) {
-    say("fix", "HTTPS", "Browsers do not trust the certificate " + hostname + " presents: " + wordsOf(presented.reason) + " (from " + issuer + ").", "If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: " + certificateFix);
+    say("fix", "HTTPS", "Browsers do not trust the certificate " + hostname + " presents: " + wordsOf(presented.reason) + " (from " + issuer + ").", "If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: " + certificateFix, "certificate-untrusted");
   } else if (daysLeft !== null && daysLeft < WARN_DAYS) {
-    say("warn", "HTTPS", "The certificate for " + hostname + " expires on " + until + ", in " + daysLeft + " days, and has not been renewed yet.", certificateFix);
+    say("warn", "HTTPS", "The certificate for " + hostname + " expires on " + until + ", in " + daysLeft + " days, and has not been renewed yet.", certificateFix, "certificate-expiring");
   } else {
-    say("ok", "HTTPS", "The certificate for " + hostname + ", from " + issuer + ", covers " + listOf(names) + " and is valid until " + until + ".", "");
+    say("ok", "HTTPS", "The certificate for " + hostname + ", from " + issuer + ", covers " + listOf(names) + " and is valid until " + until + ".", "", "certificate-valid");
   }
 };
 const checkReach = async () => {
   if (!proof) {
-    say("info", "Address", "Whether " + base + " reaches this OneUptime was not checked: OneUptime did not answer its own checks above.", "");
+    say("info", "Address", "Whether " + base + " reaches this OneUptime was not checked: OneUptime did not answer its own checks above.", "", "address-reach-unchecked");
     return;
   }
   const reached = await get(base + "/status-page-api/custom-domain-readiness/" + proof);
   if (reached.error) {
-    say("warn", "Address", "From inside the cluster, " + base + " could not be opened (" + wordsOf(reached.error) + ").", "If people can open it from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. If they cannot, point " + hostname + " at the external address of the load balancer or ingress people reach OneUptime through.");
+    say("warn", "Address", "From inside the cluster, " + base + " could not be opened (" + wordsOf(reached.error) + ").", "If people can open it from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. If they cannot, point " + hostname + " at the external address of the load balancer or ingress people reach OneUptime through.", "address-unreachable-from-cluster");
     return;
   }
   if (reached.status !== 200) {
-    say("fix", "Address", base + " answers (HTTP " + reached.status + "), but not as this OneUptime, so people who open it do not reach this installation.", "Point " + hostname + " at the external address of the load balancer or ingress people reach this OneUptime through, and check that it passes every request for " + hostname + " on to OneUptime.");
+    say("fix", "Address", base + " answers (HTTP " + reached.status + "), but not as this OneUptime, so people who open it do not reach this installation.", "Point " + hostname + " at the external address of the load balancer or ingress people reach this OneUptime through, and check that it passes every request for " + hostname + " on to OneUptime.", "address-not-this-oneuptime");
     return;
   }
-  say("ok", "Address", "From inside the cluster, " + base + " reaches this OneUptime.", "");
+  say("ok", "Address", "From inside the cluster, " + base + " reaches this OneUptime.", "", "address-reaches");
   const seen = reached.json && typeof reached.json.request === "object" ? reached.json.request : null;
   if (!seen) {
     return;
@@ -3398,32 +4023,32 @@ const checkReach = async () => {
     const as = reachedAs ? "as " + reachedAs : "with no host name it could read";
     const hostFix = "Have it pass on the Host header the browser sent: ingress-nginx, Traefik and cloud load balancers do unless told otherwise. Look for an upstream-vhost annotation or a Host rewrite on the route to OneUptime.";
     if (reachedAs === "localhost" || reachedAs === "ingress") {
-      say("warn", "Address", "The ingress or load balancer in front of OneUptime changes the host name: a request to " + base + " reached OneUptime " + as + ". The dashboard still opens, but status pages and dashboards on their own domains cannot be served through it.", hostFix);
+      say("warn", "Address", "The ingress or load balancer in front of OneUptime changes the host name: a request to " + base + " reached OneUptime " + as + ". The dashboard still opens, but status pages and dashboards on their own domains cannot be served through it.", hostFix, "proxy-rewrites-host");
     } else {
-      say("fix", "Address", "The ingress or load balancer in front of OneUptime changes the host name: a request to " + base + " reached OneUptime " + as + ", so people who open " + base + " are told OneUptime is not set up for that address, and signing in fails.", hostFix);
+      say("fix", "Address", "The ingress or load balancer in front of OneUptime changes the host name: a request to " + base + " reached OneUptime " + as + ", so people who open " + base + " are told OneUptime is not set up for that address, and signing in fails.", hostFix, "proxy-rewrites-host");
     }
   }
   if (protocol === "https" && seen.isHttps === false) {
-    say("warn", "Address", "The ingress or load balancer that ends TLS in front of OneUptime drops X-Forwarded-Proto: OneUptime took an HTTPS request to " + base + " for plain HTTP. Links it writes for status pages start with http://, the sign-in cookies of status pages and dashboards on custom domains are not kept on HTTPS, and Twilio calls to incoming call policies are refused.", "Have it send X-Forwarded-Proto: https. ingress-nginx sends it when it ends TLS itself; behind a load balancer that ends TLS before it, set use-forwarded-headers to true in the ingress-nginx ConfigMap.");
+    say("warn", "Address", "The ingress or load balancer that ends TLS in front of OneUptime drops X-Forwarded-Proto: OneUptime took an HTTPS request to " + base + " for plain HTTP. Links it writes for status pages start with http://, the sign-in cookies of status pages and dashboards on custom domains are not kept on HTTPS, and Twilio calls to incoming call policies are refused.", "Have it send X-Forwarded-Proto: https. ingress-nginx sends it when it ends TLS itself; behind a load balancer that ends TLS before it, set use-forwarded-headers to true in the ingress-nginx ConfigMap.", "proxy-drops-forwarded-proto");
   }
 };
 const main = async () => {
   if (!shape) {
-    say("warn", "Address", "host in your Helm values (" + (clean(host) || "empty") + ") is not a host name, so the address people open was not checked.", "Set host to the domain people open OneUptime at, such as oneuptime.example.com, then run helm upgrade.");
+    say("warn", "Address", "host in your Helm values (" + (clean(host) || "empty") + ") is not a host name, so the address people open was not checked.", "Set host to the domain people open OneUptime at, such as oneuptime.example.com, then run helm upgrade.", "host-invalid");
     return;
   }
   if (isLoopback) {
-    say("warn", "Address", "host in your Helm values is " + hostname + ": the links OneUptime sends lead nowhere, and people who open it at any other address are told it is not set up for that address.", "Set host to the domain people open OneUptime at, such as oneuptime.example.com, then run helm upgrade.");
+    say("warn", "Address", "host in your Helm values is " + hostname + ": the links OneUptime sends lead nowhere, and people who open it at any other address are told it is not set up for that address.", "Set host to the domain people open OneUptime at, such as oneuptime.example.com, then run helm upgrade.", "host-loopback");
     return;
   }
   console.log("HOST|" + host + "|" + protocol);
   if (!isIp) {
     const resolved = await lookup(hostname);
     if (resolved.error) {
-      say("warn", "Address", "From inside the cluster, " + hostname + " does not resolve (" + wordsOf(resolved.error) + "), so it was not opened from here.", "If it resolves elsewhere, nothing is wrong. If not, create a DNS record for " + hostname + " that points at the external address of the load balancer or ingress people reach OneUptime through.");
+      say("warn", "Address", "From inside the cluster, " + hostname + " does not resolve (" + wordsOf(resolved.error) + "), so it was not opened from here.", "If it resolves elsewhere, nothing is wrong. If not, create a DNS record for " + hostname + " that points at the external address of the load balancer or ingress people reach OneUptime through.", "host-does-not-resolve");
       return;
     }
-    say("ok", "Address", hostname + " resolves to " + listOf(resolved.addresses) + " inside the cluster.", "");
+    say("ok", "Address", hostname + " resolves to " + listOf(resolved.addresses) + " inside the cluster.", "", "host-resolves");
   }
   if (protocol === "https") {
     await checkCertificate();
@@ -3432,7 +4057,7 @@ const main = async () => {
 };
 main()
   .catch((error) => {
-    say("warn", "Address", "The address could not be checked (" + clean(error && error.message) + ").", "Run this script again.");
+    say("warn", "Address", "The address could not be checked (" + clean(error && error.message) + ").", "Run this script again.", "address-check-failed");
   })
   .then(() => process.exit(0));
 '
@@ -3444,7 +4069,7 @@ EXTERNAL_PROTOCOL=""
 # Turns the script's lines into findings: fix is CRIT, warn is WARN.
 report_external_address() {
   local output="$1"
-  local line level title sentence fix
+  local line level title sentence fix id
 
   while IFS= read -r line; do
     case "$line" in
@@ -3456,11 +4081,15 @@ report_external_address() {
       fix\|*|warn\|*|ok\|*|info\|*)
         level="${line%%|*}"; line="${line#*|}"
         title="${line%%|*}"; line="${line#*|}"
-        sentence="${line%%|*}"
-        fix="${line#*|}"
+        sentence="${line%%|*}"; line="${line#*|}"
+        fix="${line%%|*}"
+        id=""
+        case "$line" in
+          *\|*) id="${line#*|}" ;;
+        esac
         case "$level" in
-          fix)  crit "$sentence"; add_finding "CRIT" "$title" "$sentence" "$fix" ;;
-          warn) warn "$sentence"; add_finding "WARN" "$title" "$sentence" "$fix" ;;
+          fix)  crit "$sentence"; add_finding "CRIT" "$id" "$title" "$sentence" "$fix" ;;
+          warn) warn "$sentence"; add_finding "WARN" "$id" "$title" "$sentence" "$fix" ;;
           ok)   ok "$sentence" ;;
           *)    info "$sentence" ;;
         esac
@@ -3508,32 +4137,32 @@ check_address_from_here() {
         ok "From this computer, ${base} reaches this OneUptime."
       else
         crit "From this computer, ${base} answers (HTTP ${code}), but not as this OneUptime."
-        add_finding "CRIT" "Address" \
+        add_finding "CRIT" "address-not-this-oneuptime-from-here" "Address" \
           "From this computer, ${base} answers (HTTP ${code}), but not as this OneUptime, so people who open it do not reach this installation." \
           "Point ${host} at the external address of the load balancer or ingress people reach this OneUptime through, and check that it passes every request for ${host} on to OneUptime."
       fi
       ;;
     6)
       warn "From this computer, ${host} does not resolve."
-      add_finding "WARN" "Address" "From this computer, ${host} does not resolve." "$dns_fix"
+      add_finding "WARN" "host-does-not-resolve-from-here" "Address" "From this computer, ${host} does not resolve." "$dns_fix"
       ;;
     7)
       warn "From this computer, nothing answers at ${base} (${message:-connection refused})."
-      add_finding "WARN" "Address" "From this computer, nothing answers at ${base} (${message:-connection refused})." "$reach_fix"
+      add_finding "WARN" "address-refused-from-here" "Address" "From this computer, nothing answers at ${base} (${message:-connection refused})." "$reach_fix"
       ;;
     28)
       warn "From this computer, ${base} did not answer within ${EXTERNAL_MAX_TIME} seconds."
-      add_finding "WARN" "Address" "From this computer, ${base} did not answer within ${EXTERNAL_MAX_TIME} seconds." "$reach_fix"
+      add_finding "WARN" "address-timed-out-from-here" "Address" "From this computer, ${base} did not answer within ${EXTERNAL_MAX_TIME} seconds." "$reach_fix"
       ;;
     35|51|53|54|58|59|60|77|80|82|83|90|91)
       crit "From this computer, the certificate of ${base} is refused: ${message:-curl could not set up HTTPS}"
-      add_finding "CRIT" "HTTPS" \
+      add_finding "CRIT" "certificate-refused-from-here" "HTTPS" \
         "From this computer, the certificate of ${base} is refused (${message:-curl could not set up HTTPS}), so browsers here warn about it." \
         "With cert-manager, kubectl describe certificate -A shows why it was not issued or renewed. With ssl.provision, the worker and app pod logs say why: look for CoreSSL."
       ;;
     *)
       warn "From this computer, ${base} could not be opened (${message:-curl exit ${status}})."
-      add_finding "WARN" "Address" "From this computer, ${base} could not be opened (${message:-curl exit ${status}})." "$reach_fix"
+      add_finding "WARN" "address-unreachable-from-here" "Address" "From this computer, ${base} could not be opened (${message:-curl exit ${status}})." "$reach_fix"
       ;;
   esac
 }
@@ -3562,7 +4191,7 @@ check_external_address() {
     why=$(kube_error)
     why="${why:-kubectl exec gave no output}"
     skipped "Could not run node in $pod, so the address was not checked: $why"
-    add_finding "SKIP" "Address" \
+    add_finding "SKIP" "address-unchecked" "Address" \
       "Could not run node in the app pod $pod ($why), so the address people open was not checked" \
       "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE)."
     return
@@ -3687,12 +4316,220 @@ exit_code() {
   echo "$code"
 }
 
-# Ends the run with this code, or 0 with --exit-zero.
-finish() {
-  if [ "$EXIT_ZERO" = "1" ]; then
-    exit 0
+# ---------------------------------------------------------------------------
+# --json and --quiet (#12821)
+#
+# --json prints the run as one JSON document, of the shape npm run doctor
+# -- --json prints too (Scripts/Install/DoctorReport.schema.json; its
+# DoctorReport.js says why): each finding with its stable id, OneUptime's
+# own with the id OneUptime gives them. CRITICAL is "fix", WARNING "warn"
+# and INFO "note"; what the summary lists under COULD NOT CHECK, and each
+# of OneUptime's own checks that could not run, are "skipped". --quiet
+# prints nothing when every check ran and none found anything critical or
+# worth a warning, else only those, as the summary lists them.
+# ---------------------------------------------------------------------------
+
+# The summary's counts in one line.
+findings_summary() {
+  local f n_crit=0 n_warn=0 n_skip=0 n_info=0 warnings="warnings"
+  for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+    case "$f" in
+      CRIT\|*) n_crit=$((n_crit+1)) ;;
+      WARN\|*) n_warn=$((n_warn+1)) ;;
+      SKIP\|*) n_skip=$((n_skip+1)) ;;
+      INFO\|*) n_info=$((n_info+1)) ;;
+    esac
+  done
+  if [ $((n_crit + n_warn + n_skip + n_info)) -eq 0 ]; then
+    echo "No issues detected by automated checks."
+    return
   fi
-  exit "$1"
+  [ "$n_warn" -eq 1 ] && warnings="warning"
+  echo "$n_crit critical, $n_warn $warnings, $n_skip could not check, $n_info info."
+}
+
+# A text on one line, with no tab or other control character, for
+# JSON_REPORT_SCRIPT: in JSON_TEXT, as a function's output would cost a
+# subshell for each field.
+JSON_TEXT=""
+json_clean() {
+  local text="$1"
+  JSON_TEXT="${text//[[:cntrl:]]/ }"
+}
+
+# Run with awk: reads the run a line at a time, its fields between tabs -
+# "top" and a name and its value, "finding" and its id, level, source,
+# component, title and fix, "skipped" and its id, source, component, title
+# and fix - and writes the JSON document. A character at a time, so no
+# awk's own reading of backslashes in gsub comes into it.
+JSON_REPORT_SCRIPT='
+function quoted(text,    out, i, c) {
+  out = ""
+  for (i = 1; i <= length(text); i++) {
+    c = substr(text, i, 1)
+    if (c == "\\" || c == "\"") {
+      out = out "\\"
+    }
+    out = out c
+  }
+  return "\"" out "\""
+}
+function orNull(text) {
+  return text == "" ? "null" : quoted(text)
+}
+function idOf(text) {
+  text = tolower(text)
+  gsub(/[^a-z0-9]+/, "-", text)
+  gsub(/^-+/, "", text)
+  gsub(/-+$/, "", text)
+  return quoted(text == "" ? "unidentified" : text)
+}
+function list(name, entries, count,    i, sep) {
+  if (count == 0) {
+    print "  \"" name "\": [],"
+    return
+  }
+  print "  \"" name "\": ["
+  for (i = 1; i <= count; i++) {
+    sep = (i < count) ? "," : ""
+    print entries[i] sep
+  }
+  print "  ],"
+}
+BEGIN {
+  FS = "\t"
+  findings = 0
+  skips = 0
+}
+$1 == "top" {
+  top[$2] = $3
+  next
+}
+$1 == "finding" {
+  findings++
+  found[findings] = "    {\n      \"id\": " idOf($2) ",\n      \"level\": " quoted($3) ",\n      \"source\": " quoted($4) ",\n      \"component\": " orNull($5) ",\n      \"title\": " quoted($6) ",\n      \"fix\": " orNull($7) ",\n      \"details\": []\n    }"
+  next
+}
+$1 == "skipped" {
+  skips++
+  skipped[skips] = "    {\n      \"id\": " idOf($2) ",\n      \"source\": " quoted($3) ",\n      \"component\": " orNull($4) ",\n      \"title\": " quoted($5) ",\n      \"fix\": " orNull($6) "\n    }"
+  next
+}
+END {
+  print "{"
+  print "  \"schemaVersion\": 1,"
+  print "  \"tool\": \"diagnose-sh\","
+  print "  \"version\": " orNull(top["version"]) ","
+  print "  \"checkedAt\": " quoted(top["checkedAt"]) ","
+  print "  \"target\": {"
+  print "    \"kind\": \"kubernetes\","
+  print "    \"context\": " orNull(top["context"]) ","
+  print "    \"namespace\": " orNull(top["namespace"]) ","
+  print "    \"release\": " orNull(top["release"]) ","
+  print "    \"folder\": null,"
+  print "    \"host\": " orNull(top["host"])
+  print "  },"
+  list("findings", found, findings)
+  list("skipped", skipped, skips)
+  print "  \"summary\": " quoted(top["summary"]) ","
+  print "  \"exitCode\": " (top["exitCode"] + 0)
+  print "}"
+}
+'
+
+# What --json prints: the run, ending with `code`.
+print_json_report() {
+  local code="$1" f rest comp msg action level id source entry index=0
+  {
+    json_clean "$SERVER_VERSION"; printf 'top\tversion\t%s\n' "$JSON_TEXT"
+    printf 'top\tcheckedAt\t%s\n' "$TS"
+    json_clean "$KUBE_CONTEXT_NAME"; printf 'top\tcontext\t%s\n' "$JSON_TEXT"
+    json_clean "$NAMESPACE"; printf 'top\tnamespace\t%s\n' "$JSON_TEXT"
+    json_clean "$RELEASE"; printf 'top\trelease\t%s\n' "$JSON_TEXT"
+    json_clean "$EXTERNAL_HOST"; printf 'top\thost\t%s\n' "$JSON_TEXT"
+    json_clean "$(findings_summary)"; printf 'top\tsummary\t%s\n' "$JSON_TEXT"
+    printf 'top\texitCode\t%s\n' "$code"
+    for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+      id="${FINDING_IDS[$index]:-}"
+      source="${FINDING_SOURCES[$index]:-host}"
+      index=$((index+1))
+      case "$f" in
+        CRIT\|*) level=fix ;;
+        WARN\|*) level=warn ;;
+        INFO\|*) level=note ;;
+        SKIP\|*) level=skipped ;;
+        *) continue ;;
+      esac
+      # Listed under skipped a check at a time, from SERVER_UNCHECKED.
+      [ "$id" = "server-checks-not-run" ] && continue
+      rest="${f#*|}"; comp="${rest%%|*}"; rest="${rest#*|}"
+      msg="${rest%%|*}"; action="${rest#*|}"
+      json_clean "$id"; id="$JSON_TEXT"
+      json_clean "$comp"; comp="$JSON_TEXT"
+      json_clean "$msg"; msg="$JSON_TEXT"
+      json_clean "$action"; action="$JSON_TEXT"
+      if [ "$level" = "skipped" ]; then
+        printf 'skipped\t%s\t%s\t%s\t%s\t%s\n' "$id" "$source" "$comp" "$msg" "$action"
+      else
+        printf 'finding\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$level" "$source" "$comp" "$msg" "$action"
+      fi
+    done
+    for entry in ${SERVER_UNCHECKED[@]+"${SERVER_UNCHECKED[@]}"}; do
+      json_clean "${entry%%|*}"; id="$JSON_TEXT"
+      entry="${entry#*|}"
+      json_clean "${entry%%|*}"; comp="$JSON_TEXT"
+      json_clean "${entry#*|}"; msg="$JSON_TEXT"
+      printf 'skipped\t%s\tserver\t%s\t%s\t\n' "$id" "$comp" "$msg"
+    done
+  } | LC_ALL=C awk "$JSON_REPORT_SCRIPT"
+}
+
+# What --quiet prints: the findings that need attention, worst first, as
+# the summary lists them, with the checks of OneUptime's own that could not
+# run; nothing when there are none.
+print_attention() {
+  local sev label f rest comp msg action id index said=0
+  for sev in CRIT WARN SKIP INFO; do
+    index=0
+    for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+      id="${FINDING_IDS[$index]:-}"
+      index=$((index+1))
+      [ "${f%%|*}" = "$sev" ] || continue
+      # Of the notes, only the checks of OneUptime's own that could not run.
+      [ "$sev" != "INFO" ] || [ "$id" = "server-checks-not-run" ] || continue
+      if [ "$said" -eq 0 ]; then
+        echo "What needs attention in OneUptime${NAMESPACE:+ in namespace $NAMESPACE}:"
+        said=1
+      fi
+      rest="${f#*|}"; comp="${rest%%|*}"; rest="${rest#*|}"
+      msg="${rest%%|*}"; action="${rest#*|}"
+      label="$sev"
+      [ "$sev" = "INFO" ] && label="info"
+      printf '  %-4s  [%s] %s\n' "$label" "$comp" "$msg"
+      if [ -n "$action" ]; then
+        printf '        action: %s\n' "$action"
+      fi
+    done
+  done
+  if [ "$said" -eq 1 ]; then
+    echo
+    findings_summary
+  fi
+}
+
+# Ends the run with this code, or 0 with --exit-zero: with --json, the run
+# as one JSON document first, and with --quiet what needs attention, on
+# standard output (file descriptor 3).
+finish() {
+  local code="$1"
+  if [ "$EXIT_ZERO" = "1" ]; then
+    code=0
+  fi
+  case "$REPORT_MODE" in
+    json) print_json_report "$code" >&3 ;;
+    quiet) print_attention >&3 ;;
+  esac
+  exit "$code"
 }
 
 # ---------------------------------------------------------------------------
@@ -3710,15 +4547,18 @@ discover
 check_pod_health
 check_encryption_secret_logs
 check_rollout
+check_chart_findings
 check_server_findings
 check_external_address
 check_images
+check_changed_defaults
 check_resources
 check_postgres
 check_clickhouse
 check_valkey
 check_storage
 check_logs
+check_recent_errors
 check_autoscaling
 check_gateway_address
 check_routing

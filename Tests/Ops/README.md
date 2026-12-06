@@ -58,7 +58,9 @@ Test" workflow provides both:
   turns on `ComposeDatabaseRuntime.test.js`, which starts PostgreSQL from
   `docker-compose.yml` for real (on a free port, in a project of its own that
   it removes with its volume), and `ComposeDatastorePasswordRuntime.test.js`,
-  which does the same with its ClickHouse and Valkey (they publish no port).
+  which does the same with its ClickHouse and Valkey (they publish no port),
+  and `ClickhouseBackupRuntime.test.js`, which runs `backup.sh` and
+  `restore.sh` against ClickHouse as `docker-compose.base.yml` runs it.
   The workflow sets it on the jest step, and the first suite checks that it
   does.
 - **docker, the App image, and the datastore images.**
@@ -234,6 +236,25 @@ passphrase is on a command line, or in what the scripts print.
 (`Scripts/Install/BackupOffsiteCheck.js`, tested in
 `BackupOffsiteCheck.test.js`), is run the same way.
 
+ClickHouse's part (`Scripts/Install/BackupClickhouse.sh`) runs against a
+stand-in `clickhouse-client` that records each statement and the password it
+was given. `--with-clickhouse` exports each table that holds rows once - no
+Distributed table, view or Security Events vault (#12901, #12909) - deletes
+an export that fails half way, and is refused when the folder has no room
+for it. `restore.sh --with-clickhouse` restores into
+`<database>_restore_<time>`, drops the live database's materialized views,
+sets it aside as `<database>_old_<time>` and switches, before `npm run
+migrate`; each step that fails, before or after the switch, leaves
+ClickHouse's database as it was, or says how to put it back. Security
+Events' vaults are listed in both the script and `AnalyticsTableName.ts`, and
+a test fails when the two lists differ. The native backup
+(`--clickhouse-native-backup`, #12902) goes to `clickhouse-client` on its
+standard input, runs in the background and is followed in `system.backups`;
+an S3 destination's keys are on no command line and hidden in what ClickHouse
+answers; the record beside the dump says where it went, and
+`restore.sh --clickhouse-native-restore` restores it beside ClickHouse's
+database, then switches, as it restores an export.
+
 The scripts and the library are also checked with `bash -n`, and with
 `shellcheck` when it is on PATH (skipped, not failed, when it is not).
 
@@ -251,6 +272,29 @@ not own it) each leave the database as it was. Docker Compose's
 part (stopping and starting OneUptime, `npm run migrate` in the app's image,
 Valkey) is stubbed; the stubbed migration runs N+1's SQL on the database
 `restore.sh` names.
+
+### `ClickhouseBackupRuntime.test.js`
+
+`backup.sh --with-clickhouse` and `restore.sh --with-clickhouse` against a
+real ClickHouse (`RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`), run as
+`docker-compose.base.yml` runs it - its image, environment and drop-ins - with
+a throwaway `postgres:15` beside it (#12901, #12909). ClickHouse holds
+OneUptime's kind of schema: Local tables under Distributed tables, two
+aggregates fed by materialized views, 250 days of rows (a partition each),
+and Security Events' vaults. The export holds the four tables that hold rows,
+nothing else; after the data changes, the restore gives back exactly what was
+backed up - `count()` of every Local table, `countMerge` and `sumMerge` of
+every aggregate - with each view once, the Distributed tables made again and
+the vaults empty, and keeps the database it replaced as `oneuptime_old_<time>`.
+After ClickHouse restarts, a new row is counted once. A restore whose
+migration fails leaves ClickHouse's database as it was. `docker compose exec
+... clickhouse` runs in the ClickHouse container; the stubbed `npm run
+migrate` makes the Distributed tables, views and vaults. ClickHouse's password
+is never on a command line. `backup.sh
+--clickhouse-native-backup=File('clickhouse-{BACKUP}/')`, in ClickHouse's own
+volume, and `restore.sh --clickhouse-native-restore` give back the same, and a
+native backup to S3 that ClickHouse cannot make says why with no key in its
+output or on a command line (#12902).
 
 ### `ComposeDataStorePorts.test.js`
 
@@ -2406,23 +2450,23 @@ two at a time, after installing Common (whose esbuild reads the configs), with
 
 ### `DashboardOfflineUiShards.test.js`
 
-App Test runs Event Overview and the OpenStack pages in thirds, and the
+App Test runs Event Overview in quarters, the OpenStack pages in thirds, and the
 Workflow Builder suite, Model Tables, Monitor Overview and Security Operations
 in halves, one part per Dashboard Offline UI group: a group's matrix sets
-`<suite>_shard` ("1/2", "2/2", or "1/3" to "3/3"), the job's env hands it to the
-suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
+`<suite>_shard` ("1/2", "2/2", "1/3" to "3/3", or "1/4" to "4/4"), the job's env
+hands it to the suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
 `WORKFLOW_BUILDER_SHARD`, `MODEL_TABLES_SHARD`, `MONITOR_OVERVIEW_SHARD`,
 `OPENSTACK_PAGES_SHARD`, `SECURITY_OPERATIONS_SHARD`), and the config passes it
 to Playwright's `shard`. The suite holds every part to running once, in a group
 that runs that suite and sets its key, with one count of parts; the env to
 naming the config's own variable, empty where a group sets none (the whole
 suite, as before); and each config to sharding by that variable. It reads each
-part's config as Playwright does, in a process of its own with the group's
-value (a config reads the environment when it is loaded), and holds it to the
-whole suite's config but for Playwright's `shard` and `fullyParallel`: a config
-never picks a part's tests by lists of its own, so the parts add up to the
-suite. Security Operations' `testIgnore`, the specs its two sibling suites
-run, is the same in every part.
+part's config as Playwright does, in a process of its own with the group's value
+(a config reads the environment when it is loaded), and holds it to the whole
+suite's config but for Playwright's `shard` and `fullyParallel`: a config never
+picks a part's tests by lists of its own, so the parts add up to the suite.
+Security Operations' `testIgnore`, the specs its two sibling suites run, is the
+same in every part.
 
 ### `E2EFixtureRouters.test.js`
 

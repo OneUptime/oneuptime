@@ -3,6 +3,7 @@ import ServerAlertsUtil, {
   ServerAlertBackgroundWorkSignal,
   ServerAlertChannel,
   ServerAlertCondition,
+  ServerAlertMessage,
   ServerAlertPlan,
   ServerAlertSettings,
   ServerAlertState,
@@ -164,16 +165,20 @@ describe("background work, as master admins are told of it", () => {
     ).toBe(null);
   });
 
-  test("the first look only notes where it stands", () => {
+  test("work stopped at the first look is told once (#12787)", () => {
     const plan: ServerAlertPlan = planFor(
       {},
       ServerAlertsUtil.evaluateBackgroundWork(STOPPED),
     );
 
-    expect(plan.messages).toEqual([]);
+    expect(
+      plan.messages.map((message: ServerAlertMessage): ServerAlertSubject => {
+        return message.subject;
+      }),
+    ).toContain(ServerAlertSubject.BackgroundWork);
     expect(plan.hasStateChanged).toBe(true);
     expect(plan.state[ServerAlertSubject.BackgroundWork]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
     );
   });
 

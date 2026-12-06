@@ -25,7 +25,10 @@ import OnCallPageLinks from "../../../Server/Utils/OnCall/OnCallPageLinks";
 import OnCallPageLinkToken from "../../../Server/Utils/OnCall/OnCallPageLinkToken";
 import OnCallPagePassOn from "../../../Server/Utils/OnCall/OnCallPagePassOn";
 import Response from "../../../Server/Utils/Response";
-import TwilioCallbackRefusalLog from "../../../Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackRefusalLog, {
+  TwilioCallbackKind,
+} from "../../../Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "../../../Server/Utils/TwilioCallbackHealth";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import ProjectCallSMSConfig from "../../../Models/DatabaseModels/ProjectCallSMSConfig";
 import UserOnCallLogTimeline from "../../../Models/DatabaseModels/UserOnCallLogTimeline";
@@ -49,7 +52,14 @@ import {
   serverTwilioRow,
   signedTwilioRequest,
 } from "../TestingUtils/TwilioSignedRequests";
-import { beforeAll, beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "@jest/globals";
 
 /*
  * A KEY PRESSED ON AN ON-CALL CALL REACHES THE PAGE ONLY AS TWILIO SIGNED IT
@@ -560,6 +570,51 @@ describe("a key Twilio did not sign acknowledges nothing, escalates nothing, say
     expect(Response.sendErrorResponse).toHaveBeenCalledTimes(1);
     expect(findConfigsSpy).not.toHaveBeenCalled();
     expect(findGlobalConfigSpy).not.toHaveBeenCalled();
+  });
+});
+
+// What Admin Health says of Twilio's callbacks (#12940).
+describe("a key press, for OneUptime Health", () => {
+  let acceptedSpy: jest.SpyInstance;
+  let refusedSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    TwilioCallbackHealth.clear();
+    acceptedSpy = jest.spyOn(TwilioCallbackHealth, "recordAccepted");
+    refusedSpy = jest.spyOn(TwilioCallbackHealth, "recordRefused");
+  });
+
+  afterEach(() => {
+    TwilioCallbackHealth.clear();
+  });
+
+  test("signed: noted as a keypad callback that reached this server", async () => {
+    await press({ digits: "1" });
+
+    expect(acceptedSpy).toHaveBeenCalledWith(TwilioCallbackKind.Keypad);
+    expect(refusedSpy).not.toHaveBeenCalled();
+  });
+
+  test("refused: counted as a keypad press, with why - none of the address's tokens, no auth token, no whole account SID", async () => {
+    const { request } = await press({
+      digits: "1",
+      signedWith: "an-auth-token-nobody-here-holds",
+    });
+
+    expect(acceptedSpy).not.toHaveBeenCalled();
+    expect(refusedSpy).toHaveBeenCalledTimes(1);
+    expect(refusedSpy.mock.calls[0]![0]).toMatchObject({
+      kind: TwilioCallbackKind.Keypad,
+    });
+
+    const counted: string = JSON.stringify(refusedSpy.mock.calls);
+
+    expect(counted).toContain(
+      `https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/${ITEM.toString()}?token=…`,
+    );
+    expect(counted).not.toContain(request.query["token"]!);
+    expect(counted).not.toContain(SERVER_ACCOUNT.authToken);
+    expect(counted).not.toContain(SERVER_ACCOUNT.accountSid);
   });
 });
 

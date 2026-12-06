@@ -131,7 +131,7 @@ Until a domain is verified and its certificate is in place, its row has a **DNS 
 
 ### Reading the Status column
 
-The **Status** column says where each domain is on its way to HTTPS, in one of ten states, the same as on status pages. When an order failed, the reason is on the line below. Before a domain stops opening over HTTPS for a cause only your project can fix, the project's owners get an email about it, as they do for a status page's domains.
+The **Status** column says where each domain is on its way to HTTPS, in one of ten states, the same as on status pages. When an order failed, the reason is on the line below. Before a domain stops opening over HTTPS for a cause only your project can fix, the Project Owners get an email about it, as they do for a status page's domains.
 
 | What the Status column says | What it means |
 | --- | --- |

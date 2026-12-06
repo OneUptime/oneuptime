@@ -220,16 +220,10 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Health log",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.Logs,
+    // A record of what was notified and pruned, not log lines (#12830).
+    icon: IconProp.ClipboardDocumentList,
     iconColor: "emerald",
-    keywords: [
-      "instance logs",
-      "server logs",
-      "stdout",
-      "stderr",
-      "capacity notifications",
-      "pruning",
-    ],
+    keywords: ["instance logs", "capacity notifications", "pruning"],
   },
   {
     id: "admin-health-postgres",
@@ -279,8 +273,13 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     breadcrumb: ["OneUptime Health"],
     icon: IconProp.Logs,
     iconColor: "emerald",
+    // The log lines themselves, on every edition (#12830).
     keywords: [
       "service logs",
+      "server logs",
+      "application logs",
+      "stdout",
+      "stderr",
       "diagnostics",
       "health logs",
       "logs",
@@ -520,6 +519,22 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     icon: IconProp.Code,
     iconColor: "slate",
     keywords: ["master api key", "admin api", "token", "api key"],
+  },
+  {
+    id: "admin-settings-self-monitoring",
+    page: PageMap.SETTINGS_SELF_MONITORING,
+    title: "Monitor This OneUptime",
+    category: "Settings",
+    breadcrumb: ["Settings", "Server"],
+    icon: IconProp.Heartbeat,
+    iconColor: "slate",
+    keywords: [
+      "self monitoring",
+      "own telemetry",
+      "opentelemetry",
+      "otlp",
+      "watch oneuptime",
+    ],
   },
 ];
 

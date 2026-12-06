@@ -11,6 +11,7 @@ import {
   getClickhouseCapacitySeedVariables,
   readClickhouseCapacitySeed,
 } from "Common/Types/InstanceCapacity/ClickhouseCapacitySeed";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 
 const WHOLE_NUMBER: RegExp = /^\d+$/;
 
@@ -128,7 +129,7 @@ export default class UpdateGlobalConfigFromEnv extends DataMigrationBase {
          */
         ...(smtpHost ? { smtpHost: Hostname.fromString(smtpHost) } : {}),
         ...(smtpPort ? { smtpPort: smtpPort } : {}),
-        isSMTPSecure: process.env["SMTP_IS_SECURE"] === "true",
+        isSMTPSecure: parseBooleanEnvVar("SMTP_IS_SECURE", false),
         smtpFromEmail:
           process.env["SMTP_FROM_EMAIL"] || process.env["SMTP_EMAIL"] || "",
         smtpFromName: process.env["SMTP_FROM_NAME"] || "",
@@ -136,7 +137,7 @@ export default class UpdateGlobalConfigFromEnv extends DataMigrationBase {
         emailServerType: emailServerType,
 
         // diable signup
-        disableSignup: process.env["DISABLE_SIGNUP"] === "true",
+        disableSignup: parseBooleanEnvVar("DISABLE_SIGNUP", false),
 
         sendgridApiKey: process.env["SENDGRID_API_KEY"] || "",
       },

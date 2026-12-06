@@ -40,7 +40,11 @@ import ObjectID from "../../../Types/ObjectID";
  *     job, and the job is tried again for about a day (JOB_ATTEMPTS,
  *     JOB_BACKOFF_MS), where the recorder used to log the refusal and lose
  *     the entry. A job that still fails is kept with the queue's failed
- *     jobs (Queue.getFinishedJobRetention).
+ *     jobs (Queue.getFinishedJobRetention), however old - the startup
+ *     sweep leaves them (Queue.keepsFailedJobsOnStartup) - and OneUptime
+ *     Health says how many entries they hold, with Retry and Discard
+ *     (QueueFailedJobs, #12933). A retried job's entries are timed when a
+ *     worker stores them, as any other's.
  *   - A server that stops once the change has returned loses nothing: the
  *     entries are in Valkey, for whichever worker is up.
  *

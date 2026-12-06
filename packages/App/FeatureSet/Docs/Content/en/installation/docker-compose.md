@@ -109,7 +109,7 @@ The quickstart runs OneUptime from one file, for trying it out: for a server you
 
 - `npm run update`, which adds new settings, sets changed defaults and stops before an update skips a major version: [Update the quickstart](#update-the-quickstart) downloads the file again instead.
 - `npm run backup` and `npm run restore`, and what Server Setup in the Admin Dashboard shows of their backups: [Back up the quickstart](#back-up-the-quickstart) does it by hand.
-- `npm run doctor`, and the checks `npm start` makes before and after it starts OneUptime.
+- `npm run doctor`, and the checks `npm start` makes before and after it starts OneUptime: the quickstart has a doctor of its own, below.
 - Memory limits sized to the server: with less than 16 GB of memory, set them in `.env` yourself, as the file's header shows.
 - The low-RAM and scale overlays, the bundled ClamAV, and Valkey's append-only file (`VALKEY_APPEND_ONLY`).
 
@@ -128,6 +128,18 @@ Then create the admin account with the sign-up link the app writes to its log on
 
 ```bash
 docker compose -f compose.quickstart.yml logs app | grep "Create the admin account at"
+```
+
+When something does not work, run the quickstart's doctor beside `compose.quickstart.yml`. It runs on OneUptime's own image, on the quickstart's network, so it needs neither the repository nor Node.js:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm doctor
+```
+
+It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
 ### Full repository install
@@ -472,6 +484,8 @@ It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<v
 
 Each run tells OneUptime how it went, so Server Setup in the Admin Dashboard shows when the last backup finished, and says so when a backup failed or the last one is more than a week old. A run whose dump failed says so and ends with an error, so a cron job can tell.
 
+A backup that fails, or none made for a week, is something to fix in OneUptime Health, and master admins are told by their [Outage Notifications](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop), and once more when backups work again.
+
 ### Check the nightly backup
 
 `npm start` schedules `npm run backup` every day at 03:00, this server's time: with a systemd timer, `oneuptime-backup.timer`, when it runs as root, else in `/etc/cron.d/oneuptime-backup`, else in your crontab. Each scheduled run writes what it did to `Backups/backup.log`, and leaves 2 GB free on the disk besides its dump (a tenth of a disk smaller than 20 GB): when there is less room, it makes no dump, and Server Setup says the backup failed for lack of disk space. Where it is a systemd timer, this says when it runs next:
@@ -535,9 +549,17 @@ Put the server's own private address in place of `10.0.0.5`, never a public one,
 ClickHouse keeps your telemetry in the `oneuptime_clickhouse` Docker volume. To back up ClickHouse alongside PostgreSQL:
 
 - **Small instances**: pass `--with-clickhouse` (`npm run backup -- --with-clickhouse`, or set `BACKUP_CLICKHOUSE=true` in `config.env`) to export each ClickHouse table to `Backups/clickhouse-<date>T<time>Z-v<version>/`.
-- **Large telemetry volumes (native `BACKUP DATABASE`)**: set `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` to a ClickHouse backup target such as `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` or `Disk('backups', 'clickhouse-{DAY}')`, and run `npm run backup -- --clickhouse-native-backup` (or set `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse writes directly to object storage or the backup disk without streaming rows through stdout; `{DAY}` and `{TIMESTAMP}` placeholders are expanded automatically.
+- **Large telemetry volumes (native `BACKUP DATABASE`)**: set `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` to where ClickHouse writes the backup, and run `npm run backup -- --clickhouse-native-backup` (or set `CLICKHOUSE_NATIVE_BACKUP=true`). `File('clickhouse-{BACKUP}/')` keeps it in the `oneuptime_clickhouse` volume, with nothing to set up; `S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` keeps it off the server. ClickHouse writes it compressed, without streaming rows through the script.
+
+`--with-clickhouse` saves each table that holds rows once, not the tables and views over them, which OneUptime makes again itself. It writes the rows uncompressed, and a run is refused when the folder has no room for them. Neither way saves Security Events' address and user vaults, which keep who an address or a user was for 30 days only.
+
+In a native backup's destination, `{BACKUP}` becomes the dump's name, which gives each backup a place of its own: ClickHouse writes over no backup, and a destination with `{DAY}` fails a month on, when that day's backup is there already. A `File(...)` backup needs room on ClickHouse's disk, and a run is refused when there is too little; it is deleted with its dump. One in S3 stays until the bucket's own lifecycle rules delete it. The keys are never on a command line, or in what the backup prints.
 
 When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
+To restore ClickHouse with PostgreSQL, run `npm run restore -- --with-clickhouse`. It restores the export into a new ClickHouse database, and only then puts that in the place of OneUptime's, which it keeps as `oneuptime_old_<time>`, without its materialized views. If a step fails, ClickHouse's database stays as it was. Once you are happy with the restored data, drop the old one with the command the restore prints at the end.
+
+To restore a native backup instead, run `npm run restore -- --clickhouse-native-restore`: it is restored the same way. The backup writes where it went, without its keys, beside the dump in `Backups/clickhouse-<date>T<time>Z-v<version>/native-backup.txt`, so one in S3 is restored with the keys in `CLICKHOUSE_BACKUP_DESTINATION`. `--with-clickhouse` restores it too when the backup has no export. To restore one from somewhere else, name it: `npm run restore -- --clickhouse-native-restore="File('clickhouse-2026-12-01T0215Z-v18.3.0/')"`.
 
 To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.
 
@@ -788,6 +810,8 @@ The new settings go at the end of `config.env`, under a line that names the rele
 
 Docker gives the app a minute to stop as it restarts. The app uses it to finish the background jobs it is running and to save the data it holds. A job still running near the end of that minute is stopped, and the queue starts it again after a few minutes.
 
+The new release's database migrations run as the app starts, before it answers. Most take seconds. One that builds an index on a large table, or waits for a lock, can take many minutes. Docker gives the app 20 minutes to be ready, and starts `ingress`, `probe-1` and `global-runner` once it is. Meanwhile `npm run doctor` names the migration that runs, with the app's last lines, and the app's `/status/ready` answers `503` with its name and since when. Let it finish: restarting the app rolls the migration back, and the next start runs it again. If the migrations take longer than 20 minutes, `npm run update` stops with `dependency failed to start`, and the doctor says which one still runs. When it is done, run `npm start` to start the rest.
+
 Moving to a new major version (13 to 14, for example) can need more: read [Upgrading OneUptime](/docs/installation/upgrading) before you start.
 
 `APP_TAG=release` in `config.env` always pulls the latest release of the Community Edition. To stay on one version, set `APP_TAG` to its number, such as `14.0.22`. For the Enterprise Edition, the tags are `enterprise-release` and `enterprise-14.0.22`.
@@ -830,6 +854,8 @@ docker compose -f compose.quickstart.yml up -d
 ```
 
 Download the file each time: it carries each release's settings and their defaults, which the new images need. Before you move to a new major version, read [Upgrading OneUptime](/docs/installation/upgrading).
+
+As with `npm run update`, the new release's database migrations run as the app starts: `up -d` waits up to 20 minutes for them, and starts `ingress`, `probe-1` and `global-runner` once the app is ready. If it stops with `dependency failed to start` while `docker compose -f compose.quickstart.yml logs app` still says `Still applying`, let the migration finish, then run `docker compose -f compose.quickstart.yml up -d` again.
 
 ### Back up the quickstart
 
@@ -903,6 +929,38 @@ It first fixes `config.env` as `npm start` would: a key or datastore password st
 In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM override. For those it says what to do.
 
 It exits with `1` when something marked ✗ needs fixing, so a script can run it. The Admin Dashboard shows what OneUptime sees of itself at the top of **OneUptime Health**, and on Kubernetes `HelmChart/Public/diagnose.sh` prints it, then checks the address people open and its certificate. Each line OneUptime writes to its logs starts with the time it was written, in UTC, and its level. A line written while answering a request also carries that request's reference, the one an error message shows the person whose request failed: search the logs for it to find every line of that request.
+
+### Read it from a script
+
+For a script, a scheduled check or a support ticket, the doctor prints its run as one JSON document, and exits with the code it exits with without it:
+
+```bash
+npm run --silent doctor -- --json
+```
+
+`--silent` keeps npm's own first lines out of the output. The document follows `Scripts/Install/DoctorReport.schema.json` in the `oneuptime` folder:
+
+| Field | What it holds |
+| --- | --- |
+| `schemaVersion` | `1`. |
+| `tool` | `npm-run-doctor`, `diagnose-sh` for `diagnose.sh` on Kubernetes, or `quickstart-doctor` for the standalone quickstart's doctor. |
+| `version` | The version OneUptime said it runs, or `null` when it did not answer. |
+| `checkedAt` | When the doctor ran, in UTC. |
+| `target` | What it checked: `kind` (`docker-compose`, `docker-compose-quickstart` or `kubernetes`), with the folder and `HOST`, or the context, namespace, release and host. |
+| `findings` | Each finding: its `id`, its `level` (`fix`, `warn`, `note` or `ok`), its `source` (`server` for what OneUptime found of itself, `host` for the doctor's own checks), its `component`, its `title`, its `fix` (or `null`) and its `details`. |
+| `skipped` | Each check that could not run, with why: its `id`, `source`, `component`, `title` and `fix`. |
+| `summary` | The line the doctor ends with. |
+| `exitCode` | `0`, `1` or `2`: the code it exits with. |
+
+Each finding's `id`, such as `disk-low` or `setup-email`, stays the same from version to version, whatever its words say, so match on it, never on `title`. OneUptime's own findings keep the id OneUptime gives them. While `schemaVersion` is `1`, fields and ids may be added, and none is renamed or removed.
+
+For a cron job that should mail only when something is wrong:
+
+```bash
+npm run --silent doctor -- --quiet
+```
+
+It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## Watch OneUptime from outside
 

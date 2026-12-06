@@ -44,15 +44,8 @@ const SECRET_SETTINGS = [
 // The most lines of what the test said that a finding shows: the last ones.
 const DETAIL_LINES = 12;
 
-// A finding, as Doctor.js prints them: { level: "fix" | "warn" | "note" | "ok", message, fix, details }.
-const finding = (level, message, fix, details) => {
-  return {
-    level: level,
-    message: message,
-    fix: fix || null,
-    details: details || [],
-  };
-};
+// A finding, as Doctor.js prints them, with its id (DoctorFinding.js, #12821).
+const { finding } = require("./DoctorFinding");
 
 // <text>, with the value of each of SECRET_SETTINGS in <env> taken out.
 const hidden = (text, env) => {
@@ -128,6 +121,7 @@ const checkOffsite = (options) => {
     return {
       findings: [
         finding(
+          "backup-offsite-ok",
           "ok",
           `Backups are copied off this server: ${said.length ? said[said.length - 1] : "npm run backup wrote, read, listed and deleted a test file at BACKUP_OFFSITE_DESTINATION."}`,
         ),
@@ -139,6 +133,7 @@ const checkOffsite = (options) => {
     return {
       findings: [
         finding(
+          "backup-offsite-failing",
           "warn",
           "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION: each backup stays on this server only, and each run ends with an error.",
           "Check BACKUP_OFFSITE_DESTINATION and the BACKUP_OFFSITE_* settings beside it in config.env, as the test says above, then run npm run doctor again.",
@@ -162,6 +157,7 @@ const checkOffsite = (options) => {
   return {
     findings: [
       finding(
+        "backup-offsite-unchecked",
         "note",
         `Whether npm run backup can copy backups off this server, to BACKUP_OFFSITE_DESTINATION, could not be checked: ${hidden(why, env)}.`,
         null,

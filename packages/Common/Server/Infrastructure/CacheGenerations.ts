@@ -3,6 +3,7 @@ import InMemoryTTLCache from "./InMemoryTTLCache";
 import Redis, { ClientType } from "./Redis";
 import ValkeySubscriptions, { ChannelHandler } from "./ValkeySubscriptions";
 import logger from "../Utils/Logger";
+import { parseBooleanEnvVar } from "../Utils/EnvParse";
 import { randomBytes } from "crypto";
 
 /*
@@ -355,7 +356,7 @@ export default class CacheGenerations {
   }
 
   private static ensurePubSubSubscribed(): void {
-    if (process.env["CACHE_GENERATIONS_PUBSUB_ENABLED"] === "false") {
+    if (!parseBooleanEnvVar("CACHE_GENERATIONS_PUBSUB_ENABLED", true)) {
       return;
     }
 
@@ -479,7 +480,7 @@ export default class CacheGenerations {
     key: string,
     token: string,
   ): void {
-    if (process.env["CACHE_GENERATIONS_PUBSUB_ENABLED"] === "false") {
+    if (!parseBooleanEnvVar("CACHE_GENERATIONS_PUBSUB_ENABLED", true)) {
       return;
     }
 

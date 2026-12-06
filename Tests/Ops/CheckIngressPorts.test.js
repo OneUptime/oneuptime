@@ -140,12 +140,24 @@ describe("TRUSTED_PROXY_HOPS, read as OneUptime reads it", () => {
       "utf8",
     );
 
-    expect(source).toContain('process.env["TRUSTED_PROXY_HOPS"]');
-    expect(source).toContain(
-      'if (rawValue === undefined || rawValue.trim() === "") {\n    return 1;\n  }',
+    /*
+     * By the shared parser since #12876: unset or blank is the default, 1,
+     * and so is a value that is not a whole number of 0 or more.
+     */
+    const parser = fs.readFileSync(
+      path.join(REPO_ROOT, "packages/Common/Server/Utils/EnvParse.ts"),
+      "utf8",
     );
+
     expect(source).toContain(
-      "!Number.isFinite(parsedValue) ||\n    !Number.isInteger(parsedValue) ||\n    parsedValue < 0",
+      'parseNumberEnvVar(\n  "TRUSTED_PROXY_HOPS",\n  1,\n  { min: 0, isInteger: true },\n);',
+    );
+    expect(parser).toContain(
+      'return rawValue === undefined || rawValue.trim() === ""\n    ? undefined\n    : rawValue;',
+    );
+    expect(parser).toContain("const value: number = Number(rawValue.trim());");
+    expect(parser).toContain(
+      "!Number.isFinite(value) ||\n    (options?.isInteger && !Number.isSafeInteger(value))",
     );
   });
 });

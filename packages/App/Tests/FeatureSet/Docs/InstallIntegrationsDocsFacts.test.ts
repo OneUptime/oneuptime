@@ -164,6 +164,7 @@ const SOURCES: Record<string, string> = {
   postgresMigrationList: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrationList.ts`,
   chartValues: `${CHART}/values.yaml`,
   chartHelpers: `${CHART}/templates/_helpers.tpl`,
+  chartScaleProfiles: `${CHART}/templates/_scale-profiles.tpl`,
   chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
   chartKedaScaledObjects: `${CHART}/templates/keda-scaledobjects.yaml`,
   kedaGuide: "HelmChart/Docs/Keda.md",
@@ -710,28 +711,29 @@ function chartDefine(name: string): string {
 }
 
 /*
- * What each scale profile sets, as oneuptime.scale.config writes it: a block
- * of YAML for each profile, after the line that picks it.
+ * What each scale profile sets, as templates/_scale-profiles.tpl defines it
+ * (#12870): a define of YAML for each profile, oneuptime.scale.profile.<name>,
+ * which oneuptime.scale.config includes.
  */
 function chartScaleProfiles(): Record<string, Record<string, unknown>> {
   const config: string = chartDefine("oneuptime.scale.config");
-  const picks: Array<RegExpMatchArray> = Array.from(
-    config.matchAll(/^\{\{- (?:else )?if eq \$scale "([a-z]+)" \}\}$/gm),
+  const defines: Array<RegExpMatchArray> = Array.from(
+    readSource("chartScaleProfiles").matchAll(
+      /^\{\{- define "oneuptime\.scale\.profile\.([a-z]+)" -\}\}\n([\s\S]*?)^\{\{- end -\}\}$/gm,
+    ),
   );
-  const last: number = config.indexOf("{{- else }}\n{}");
   const profiles: Record<string, Record<string, unknown>> = {};
 
-  expect(last).toBeGreaterThan(-1);
+  expect(config).toContain(
+    '{{- include (printf "oneuptime.scale.profile.%s" $scale) . -}}',
+  );
 
-  picks.forEach((pick: RegExpMatchArray, index: number): void => {
-    const from: number = (pick.index as number) + pick[0].length;
-    const to: number = picks[index + 1]?.index ?? last;
-
-    profiles[pick[1] as string] = jsYaml.load(config.slice(from, to)) as Record<
+  for (const define of defines) {
+    profiles[define[1] as string] = jsYaml.load(define[2] as string) as Record<
       string,
       unknown
     >;
-  });
+  }
 
   return profiles;
 }
@@ -1017,7 +1019,12 @@ function expectEnvironmentTableHeld(page: string, heading: string): number {
 
     expect({
       variable,
-      readByServer: environmentConfig.includes(`process.env["${variable}"]`),
+      // Read as it is, or by one of the shared parsers (#12876).
+      readByServer:
+        environmentConfig.includes(`process.env["${variable}"]`) ||
+        new RegExp(`\\bparse[A-Za-z]+EnvVar\\(\\s*"${variable}"`).test(
+          environmentConfig,
+        ),
       setByChart: chartEnvBlock(variable).includes(`$.Values.${helmValue}`),
     }).toEqual({ variable, readByServer: true, setByChart: true });
   }
@@ -1502,8 +1509,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(readSource("baseCompose")).toContain(
       "DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}",
     );
+    // Read by the shared parser since #12876: true, in any case, turns sign-up off.
     expect(readSource("globalConfigFromEnv")).toContain(
-      'disableSignup: process.env["DISABLE_SIGNUP"] === "true",',
+      'disableSignup: parseBooleanEnvVar("DISABLE_SIGNUP", false),',
     );
   });
 
@@ -2021,15 +2029,20 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(config.get("PROVISION_SSL")).toBe("false");
     expect(config.get("HTTP_PROTOCOL")).toBe("http");
     expect(config.get("TRUSTED_PROXY_HOPS")).toBe("1");
+    /*
+     * Read by the shared parsers since #12876: PROVISION_SSL and HTTP_PROTOCOL
+     * exactly as written, as the ingress and the frontends read them, and
+     * TRUSTED_PROXY_HOPS a whole number of 0 or more, else 1.
+     */
     expect(environmentConfig).toContain(
-      'process.env["PROVISION_SSL"] === "true"',
+      'parseBooleanEnvVar(\n  "PROVISION_SSL",\n  false,\n  {\n    isExact: true,\n  },\n);',
     );
     expect(environmentConfig).toContain(
-      'process.env["HTTP_PROTOCOL"] === "https"',
+      'parseEnumEnvVar("HTTP_PROTOCOL", ["http", "https"], "http", {\n    isExact: true,\n  }) === "https"',
     );
-    expect(
-      blockFrom(environmentConfig, "export const TrustedProxyHops", "})();"),
-    ).toContain("return 1;");
+    expect(environmentConfig).toContain(
+      'parseNumberEnvVar(\n  "TRUSTED_PROXY_HOPS",\n  1,\n  { min: 0, isInteger: true },\n);',
+    );
 
     expect(page).toContain(
       "| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |",

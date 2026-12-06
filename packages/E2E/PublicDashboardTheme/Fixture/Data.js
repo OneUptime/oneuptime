@@ -34,6 +34,7 @@ import { ObjectType } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import { DashboardVariableType } from "Common/Types/Dashboard/DashboardVariable";
+import { isPublicDashboardImagesByRouteRequest } from "Common/Types/Dashboard/PublicDashboardImages";
 import DashboardIncidentListComponentUtil from "Common/Utils/Dashboard/Components/DashboardIncidentListComponent";
 import DashboardAlertListComponentUtil from "Common/Utils/Dashboard/Components/DashboardAlertListComponent";
 import DashboardMonitorListComponentUtil from "Common/Utils/Dashboard/Components/DashboardMonitorListComponent";
@@ -281,6 +282,17 @@ export const buildBoard = (name, withVariables) => {
  * ------------------------------------------------------------------------
  */
 
+/*
+ * The logo and the logo for the dark theme. The app asks /metadata and
+ * /view-config to name each image by its file ({ images: "routes" },
+ * #12479) and draws it from its own route,
+ * /public-dashboard-api/{logo,dark-theme-logo}/<dashboard>?v=<file>, which
+ * server.js serves. Asked without it, as the app asked before, the API
+ * answers with each image's bytes.
+ */
+const LOGO_FILE_ID = "f1000000-0000-4000-8000-000000000001";
+const DARK_LOGO_FILE_ID = "f1000000-0000-4000-8000-000000000002";
+
 const LOGO = {
   file: LOGO_DATA_URL.slice(LOGO_DATA_URL.indexOf(",") + 1),
   fileType: "image/svg+xml",
@@ -291,7 +303,12 @@ export const DARK_LOGO = {
   fileType: "image/svg+xml",
 };
 
-export const metadataAnswer = (dashboardId, isUnlocked, signedInAs) => {
+export const metadataAnswer = (
+  dashboardId,
+  isUnlocked,
+  signedInAs,
+  requestBody,
+) => {
   const scenario = getScenario(dashboardId);
 
   if (!scenario || !scenario.answers) {
@@ -323,10 +340,12 @@ export const metadataAnswer = (dashboardId, isUnlocked, signedInAs) => {
     isPublicDashboard: true,
     enableMasterPassword: scenario.hasPassword,
     pageTitle: TITLE,
-    faviconFile: null,
     description: isPromptOnly ? "" : "Live health of Acme's production",
     pageDescription: isPromptOnly ? "" : "Live health of Acme's production",
-    logoFile: isPromptOnly ? null : LOGO,
+    // No favicon; the logo only once the visitor may view the dashboard.
+    ...(isPublicDashboardImagesByRouteRequest(requestBody)
+      ? { faviconFileId: null, logoFileId: isPromptOnly ? null : LOGO_FILE_ID }
+      : { faviconFile: null, logoFile: isPromptOnly ? null : LOGO }),
     // Whether visitors sign in first, and who has: asked every load.
     requireSignIn: scenario.requiresSignIn,
     signedInAs: scenario.requiresSignIn ? signedInAs || null : null,
@@ -348,6 +367,7 @@ export const viewConfigAnswer = (
   boardName,
   withVariables,
   withDarkLogo,
+  requestBody,
 ) => {
   return {
     status: 200,
@@ -357,8 +377,15 @@ export const viewConfigAnswer = (
       description: "Live health of Acme's production",
       pageTitle: TITLE,
       pageDescription: "Live health of Acme's production",
-      logoFile: LOGO,
-      darkThemeLogoFile: withDarkLogo ? DARK_LOGO : null,
+      ...(isPublicDashboardImagesByRouteRequest(requestBody)
+        ? {
+            logoFileId: LOGO_FILE_ID,
+            darkThemeLogoFileId: withDarkLogo ? DARK_LOGO_FILE_ID : null,
+          }
+        : {
+            logoFile: LOGO,
+            darkThemeLogoFile: withDarkLogo ? DARK_LOGO : null,
+          }),
       dashboardViewConfig: JSONFunctions.serialize(
         buildBoard(boardName, withVariables),
       ),

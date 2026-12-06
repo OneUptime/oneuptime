@@ -6,6 +6,8 @@ import {
 import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
 import ProbeCapabilityCheck from "../ProbeCapabilityCheck";
+import ProbeEgress from "../ProbeEgress";
+import ProbeEgressTarget from "../ProbeEgressTarget";
 import ProbeResponseBatcher from "./ProbeResponseBatcher";
 import MonitorCheckBudget from "./MonitorCheckBudget";
 import ApiMonitor, { APIResponse } from "./MonitorTypes/ApiMonitor";
@@ -554,14 +556,28 @@ export default class MonitorUtil {
       let result: ProbeMonitorResponse | null = null;
 
       try {
-        result = await this.probeMonitorStep({
-          monitorType: monitor.monitorType!,
-          monitorId: monitor.id!,
-          monitorStep: monitorStep,
-          projectId: monitor.projectId!,
-          defaultMonitorStatusId:
-            monitor.monitorSteps.data?.defaultMonitorStatusId,
-        });
+        /*
+         * Run on schedule: while this probe has lost the internet access
+         * it had, a failed check of a public address is held (ProbeEgress,
+         * #12957) - never one of a Test Monitor run.
+         */
+        result = await ProbeEgress.runForCheck(
+          ProbeEgressTarget.getTarget({
+            monitorId: monitor.id!.toString(),
+            monitorType: monitor.monitorType!,
+            monitorStep: monitorStep,
+          }),
+          () => {
+            return this.probeMonitorStep({
+              monitorType: monitor.monitorType!,
+              monitorId: monitor.id!,
+              monitorStep: monitorStep,
+              projectId: monitor.projectId!,
+              defaultMonitorStatusId:
+                monitor.monitorSteps!.data?.defaultMonitorStatusId,
+            });
+          },
+        );
       } catch (err) {
         result = this.getStepThrewResult({
           what: "Monitor",

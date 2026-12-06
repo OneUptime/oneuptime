@@ -151,9 +151,9 @@ const TIERS = [
   {
     service: "worker",
     setting: "DISABLE_QUEUE_WORKERS",
-    // EnvironmentConfig.ts: "true" alone turns the app's queue workers off.
+    // EnvironmentConfig.ts: true, in any case, turns the app's queue workers off.
     handsWork: (value) => {
-      return value === "true";
+      return value.toLowerCase() === "true";
     },
     replicas: "WORKER_REPLICAS",
     hands: "leaves the queues to worker containers",
@@ -435,7 +435,12 @@ const runningFindings = (options) => {
     .filter(Boolean);
   const containers = options.containers || [];
   const findings = unknownFindings(values, "warn").map((entry) => {
-    return { level: entry.level, message: entry.message, fix: null };
+    return {
+      id: "scale-tier-unknown",
+      level: entry.level,
+      message: entry.message,
+      fix: null,
+    };
   });
   const missing = tiersHandedWork(values).filter((entry) => {
     return !entry.elsewhere && services.indexOf(entry.tier.service) === -1;
@@ -481,12 +486,16 @@ const runningFindings = (options) => {
 
     if (runs(tier.service)) {
       findings.push({
+        id: "scale-tier-left-out",
+        component: tier.service,
         level: "warn",
         message: `${tier.service} containers run, and ${tier.setting}=${entry.value} hands them work, but COMPOSE_FILE and COMPOSE_PROFILES in config.env leave the ${tier.service} service out: the next npm start or npm run update stops before it starts anything.`,
         fix: `Add ${listed(settings)} to config.env, then run npm start.`,
       });
     } else {
       findings.push({
+        id: "scale-tier-not-running",
+        component: tier.service,
         level: "fix",
         message: `${tier.setting}=${entry.value} ${tier.hands}, and none runs: this Compose project has no ${tier.service} service, so ${tier.does}.`,
         fix: `${fixFor(entry, settings)} Then run npm start.`,

@@ -194,6 +194,8 @@ export function toInstanceHealthCheckResult(
       ? `${record.title}: near the limit. ${record.measure} ${record.forecast}`
       : `${record.title}: near the limit. ${record.measure}`,
     resolvedMessage: `${record.title}: healthy again. ${record.measure}`,
+    // The email that says it is over (#12788).
+    resolvedSubject: withHost(`Healthy again: ${email.title}`),
     observedPercent: InstanceCapacityUtil.getObservedPercent(result),
     thresholdPercent: InstanceCapacityUtil.getNearLimitPercent(
       result.check,

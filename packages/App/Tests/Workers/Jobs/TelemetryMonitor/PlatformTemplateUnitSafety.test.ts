@@ -1,5 +1,6 @@
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
@@ -583,21 +584,45 @@ function mockTelemetry(input: {
    * Grouped: one raw row per series per minute of the window, labelled
    * with every group-by key. A series holds one value throughout, so its
    * verdict is that value's.
+   *
+   * Answered as the database answers a read of raw rows: newest first when
+   * the read sorts by time descending, and no more rows than its limit.
+   * The worker reads them for the Affected Resources breakdown - the newest
+   * 100 (scanAffectedResources) - and to see whether a resource still
+   * reports (one). Answered every row of the window, each breakdown walked
+   * thousands of rows, most of this suite's time: on a slow runner the
+   * OpenStack case passed the 30 seconds a test has. Every series has a row
+   * in every minute, so the newest 100 rows name every one of them, at the
+   * one value it holds.
    */
   metricFindBy.mockImplementation(async (args: unknown) => {
-    const query: {
-      name: string;
-      time: { startValue: Date; endValue: Date };
-    } = (
-      args as {
-        query: { name: string; time: { startValue: Date; endValue: Date } };
-      }
-    ).query;
-    const offset: number = offsetFor(query.name);
+    const read: {
+      query: { name: string; time: { startValue: Date; endValue: Date } };
+      sort?: { time?: SortOrder } | undefined;
+      limit?: number | undefined;
+    } = args as {
+      query: { name: string; time: { startValue: Date; endValue: Date } };
+      sort?: { time?: SortOrder } | undefined;
+      limit?: number | undefined;
+    };
+    const offset: number = offsetFor(read.query.name);
+    const minutes: Array<Date> = minutesOfWindow(read.query.time);
     const rows: Array<JSONObject> = [];
 
-    for (const minute of minutesOfWindow(query.time)) {
-      SAMPLE_VALUES.forEach((_value: number, seriesIndex: number) => {
+    if (read.sort?.time === SortOrder.Descending) {
+      minutes.reverse();
+    }
+
+    for (const minute of minutes) {
+      for (
+        let seriesIndex: number = 0;
+        seriesIndex < SAMPLE_VALUES.length;
+        seriesIndex++
+      ) {
+        if (read.limit !== undefined && rows.length >= read.limit) {
+          return rows;
+        }
+
         const attributes: JSONObject = {};
         for (const key of groupByKeys) {
           attributes[key] = `series-${seriesIndex}`;
@@ -607,7 +632,7 @@ function mockTelemetry(input: {
           value: SAMPLE_VALUES[(seriesIndex + offset) % SAMPLE_VALUES.length]!,
           attributes: attributes,
         });
-      });
+      }
     }
 
     return rows;

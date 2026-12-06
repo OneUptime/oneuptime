@@ -29,6 +29,15 @@ metadata:
 spec:
   instances: {{ include "oneuptime.cnpg.instances" . }}
   imageName: {{ $cnpg.imageName | default "ghcr.io/cloudnative-pg/postgresql:17" | quote }}
+  # The pods get no label from the cluster's own metadata: these labels
+  # CloudNativePG puts on each object it makes, updating the pods in place.
+  # The label every other OneUptime pod carries, so `kubectl get pods -l
+  # appname=oneuptime` and diagnose.sh list PostgreSQL too (#12813). Not
+  # app=<release>-postgresql: that names the built-in StatefulSet's pod,
+  # whose Secret and checks are not these.
+  inheritedMetadata:
+    labels:
+      appname: oneuptime
   {{- if .Values.imagePullSecrets }}
   # The chart-wide pull secrets, for a PostgreSQL image in a private registry.
   imagePullSecrets:

@@ -183,6 +183,8 @@ x-common-runtime-variables: &common-runtime-variables
   DATABASE_SSL_KEY: ${DATABASE_SSL_KEY}
   DATABASE_SSL_CERT: ${DATABASE_SSL_CERT}
   DATABASE_SSL_REJECT_UNAUTHORIZED: ${DATABASE_SSL_REJECT_UNAUTHORIZED}
+  # TLS with no CA, certificate or key (#12856).
+  DATABASE_SSL_ENABLED: ${DATABASE_SSL_ENABLED:-}
   LETS_ENCRYPT_NOTIFICATION_EMAIL: ${LETS_ENCRYPT_NOTIFICATION_EMAIL}
   LETS_ENCRYPT_ACCOUNT_KEY: ${LETS_ENCRYPT_ACCOUNT_KEY}
   CUSTOM_DOMAIN_CERTIFICATES: ${CUSTOM_DOMAIN_CERTIFICATES:-}
@@ -198,6 +200,8 @@ x-common-runtime-variables: &common-runtime-variables
   VALKEY_IP_FAMILY: ${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}
   VALKEY_TLS_CA: ${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}
   VALKEY_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
+  # TLS with no CA, certificate or key (#12856); no image before it reads it.
+  VALKEY_TLS_ENABLED: ${VALKEY_TLS_ENABLED:-}
 
   # Deprecated mirrors, carrying the identical value. The app reads VALKEY_* and
   # only falls back to these, so they are dead weight for a matching image --
@@ -512,6 +516,7 @@ x-settings-by-name: &settings-by-name
   CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ:
   CLICKHOUSE_TLS_CA:
   CLICKHOUSE_TLS_CERT:
+  CLICKHOUSE_TLS_ENABLED:
   CLICKHOUSE_TLS_KEY:
   CLOUD_APP_RETENTION_DAYS:
   CLOUD_INSTANCE_STALE_MINUTES:
@@ -719,6 +724,7 @@ x-settings-by-name: &settings-by-name
   REDIS_SENTINEL_PASSWORD:
   REDIS_SENTINEL_USERNAME:
   REDIS_TLS_CERT:
+  REDIS_TLS_ENABLED:
   REDIS_TLS_KEY:
   REGISTER_PROBE_KEY_FILE:
   RUNBOOK_CONCURRENCY:
@@ -1211,7 +1217,18 @@ services:
       interval: 15s
       timeout: 10s
       retries: 10
-      start_period: 120s
+      # As long as an upgrade's database migrations may take (#12924): they
+      # run as the app starts, before it is ready, and one may wait up to 10
+      # minutes for a lock (DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS). Marked
+      # unhealthy first, the app stopped `npm run update` half way, with
+      # ingress, probe-1 and global-runner, which start once it is healthy,
+      # already removed. The first check that passes ends the start period,
+      # so the app still turns healthy within 15 s of being ready; an app
+      # never ready is marked unhealthy after the 10 retries that follow it.
+      # Meanwhile /status/ready names the migration and how long it has run.
+      # No start_interval: it needs Docker Engine 25, and OneUptime runs on
+      # 20.10 and later. compose.quickstart.yml's app has the same window.
+      start_period: 20m
     logging:
       driver: "json-file"
       options:

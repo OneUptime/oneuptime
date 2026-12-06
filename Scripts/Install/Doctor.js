@@ -101,6 +101,8 @@ const {
 } = require("./UncheckedChecks");
 const { scheduleBackups } = require("./BackupSchedule");
 const { checkOffsite } = require("./BackupOffsiteCheck");
+const { finding } = require("./DoctorFinding");
+const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
 
 /*
  * WHY
@@ -197,6 +199,14 @@ const { checkOffsite } = require("./BackupOffsiteCheck");
  *                                it whole or not at all), then offers each
  *                                fix it can make, made on a yes: --yes says
  *                                yes to all (DoctorFixes.js, #12826)
+ *   npm run --silent doctor -- --json
+ *                                the run as one JSON document, each finding
+ *                                with its stable id, for scripts and
+ *                                monitoring (DoctorReport.js, #12821)
+ *   npm run --silent doctor -- --quiet
+ *                                nothing when all is well, else what needs
+ *                                attention: for cron (--silent keeps npm's
+ *                                own lines out of both)
  *
  * `npm start` ends with `--after-start`: the configuration checks and the
  * server's answer (its preflight checked Docker and the disk, and the
@@ -273,20 +283,13 @@ const TROUBLESHOOTING_COVERAGE = {
 };
 
 /*
- * A finding: { level: "fix" | "warn" | "note" | "ok", message, fix,
- * details }. `fix` is the exact fix, on the line under it; `details` are
- * lines shown under that (a service's log). A note is a fact worth knowing
- * that is no fault - a product an admin switched off: always shown, after
- * what needs attention, and never counted.
+ * A finding: { id, level: "fix" | "warn" | "note" | "ok", message, fix,
+ * details }, made by DoctorFinding.js's `finding`, with the stable id
+ * --json names it by (#12821). `fix` is the exact fix, on the line under
+ * it; `details` are lines shown under that (a service's log). A note is a
+ * fact worth knowing that is no fault - a product an admin switched off:
+ * always shown, after what needs attention, and never counted.
  */
-const finding = (level, message, fix, details) => {
-  return {
-    level: level,
-    message: message,
-    fix: fix || null,
-    details: details || [],
-  };
-};
 
 /*
  * A note that `npm start` says too (isReminder): a setting meant to be set
@@ -294,8 +297,10 @@ const finding = (level, message, fix, details) => {
  * says no other note, so it is said at the start after each upgrade, when
  * it is likeliest to be time to set it back.
  */
-const reminder = (message) => {
-  return Object.assign(finding("note", message), { isReminder: true });
+const reminder = (identity, message) => {
+  return Object.assign(finding(identity, "note", message), {
+    isReminder: true,
+  });
 };
 
 /*
@@ -353,6 +358,7 @@ const http2Findings = (settings) => {
   if (setting === "off") {
     return [
       reminder(
+        "http2-off",
         `HTTP/2 is off for ${host} (NGINX_HTTP2=${value} in ${CONFIG_FILE}), so OTLP over gRPC to it is refused. Restarts and upgrades keep it off: once OneUptime's ingress runs a fixed nginx, set NGINX_HTTP2=on and run npm start.`,
       ),
     ];
@@ -361,6 +367,7 @@ const http2Findings = (settings) => {
   if (setting === "unknown") {
     return [
       finding(
+        "http2-setting-unknown",
         "warn",
         `NGINX_HTTP2 in ${CONFIG_FILE} is ${value}, which the ingress reads as neither on nor off, so HTTP/2 stays on for ${host}.`,
         "To turn it off, set NGINX_HTTP2=off, then run npm start. To keep it on, set NGINX_HTTP2=on.",
@@ -378,9 +385,18 @@ const FROM_PREFLIGHT_LEVEL = {
   note: "note",
 };
 
+// The id, and what it is about, of an entry another module made (#12821).
+const identityOf = (entry) => {
+  return { id: entry.id, component: entry.component };
+};
+
 const fromPreflight = (list) => {
   return list.map((entry) => {
-    return finding(FROM_PREFLIGHT_LEVEL[entry.level] || "warn", entry.message);
+    return finding(
+      identityOf(entry),
+      FROM_PREFLIGHT_LEVEL[entry.level] || "warn",
+      entry.message,
+    );
   });
 };
 
@@ -453,6 +469,7 @@ const encryptionSecretMismatchFindings = (
   if (keyFile) {
     return [
       finding(
+        "encryption-secret-mismatch",
         "fix",
         `ENCRYPTION_SECRET, read from ${keyFile} (ENCRYPTION_SECRET_FILE in ${CONFIG_FILE}), is not the key this database was encrypted with, so ${stopped.join(", ")} stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.`,
         `Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database`,
@@ -462,6 +479,7 @@ const encryptionSecretMismatchFindings = (
 
   return [
     finding(
+      "encryption-secret-mismatch",
       "fix",
       `ENCRYPTION_SECRET in ${CONFIG_FILE} is not the key this database was encrypted with, so ${stopped.join(", ")} stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.`,
       `Set ENCRYPTION_SECRET in ${CONFIG_FILE} back to the value it had when the data was written (your config.env backup or your secret store), then run npm start. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database`,
@@ -594,6 +612,7 @@ const configNotWrittenFinding = (error) => {
         : `Make ${CONFIG_FILE} writable, then run npm run doctor -- --fix again.`;
 
   return finding(
+    "config-not-written",
     "fix",
     `${CONFIG_FILE} could not be changed, so it is as it was: ${why || String((error && error.message) || error)}${why ? ` (${code})` : ""}.`,
     fix,
@@ -628,6 +647,7 @@ const sslConfigFindings = (settings) => {
   if (keyInConfig && !accountKey) {
     findings.push(
       finding(
+        "lets-encrypt-account-key-missing",
         "fix",
         `PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in ${CONFIG_FILE} is empty, so Let's Encrypt certificate orders cannot reuse a pinned account key across restarts.`,
         "Run npm run doctor -- --fix (or npm start) to generate and save a valid ACME account key in config.env.",
@@ -636,6 +656,7 @@ const sslConfigFindings = (settings) => {
   } else if (keyInConfig && !isValidLetsEncryptAccountKey(accountKey)) {
     findings.push(
       finding(
+        "lets-encrypt-account-key-invalid",
         "fix",
         `PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in ${CONFIG_FILE} is not a valid base64-encoded PEM private key.`,
         "Clear LETS_ENCRYPT_ACCOUNT_KEY= and run npm run doctor -- --fix (or npm start) to generate a valid key.",
@@ -646,6 +667,7 @@ const sslConfigFindings = (settings) => {
   if (!email) {
     findings.push(
       finding(
+        "lets-encrypt-email-missing",
         "warn",
         `PROVISION_SSL=true, but LETS_ENCRYPT_NOTIFICATION_EMAIL in ${CONFIG_FILE} is empty.`,
         `Set LETS_ENCRYPT_NOTIFICATION_EMAIL in ${CONFIG_FILE} to an email address you monitor for renewal notices, then run npm start.`,
@@ -654,6 +676,7 @@ const sslConfigFindings = (settings) => {
   } else if (!isValidLetsEncryptEmail(email)) {
     findings.push(
       finding(
+        "lets-encrypt-email-invalid",
         "warn",
         `PROVISION_SSL=true, but LETS_ENCRYPT_NOTIFICATION_EMAIL in ${CONFIG_FILE} is ${email}, which Let's Encrypt rejects as an invalid contact address.`,
         `Set LETS_ENCRYPT_NOTIFICATION_EMAIL in ${CONFIG_FILE} to a real email address you monitor, then run npm start.`,
@@ -688,8 +711,9 @@ const configFindings = (settings, interfaces) => {
 
   // What npm start gives a value of its own on any start.
   const placeholders = GENERATED_SECRETS.filter(isPlaceholder);
+  const decisions = datastorePasswordDecisions(settings);
 
-  for (const decision of datastorePasswordDecisions(settings)) {
+  for (const decision of decisions) {
     if (decision.decision === "generate") {
       for (const name of decision.entry.passwordSettings) {
         if (isPlaceholder(name) && placeholders.indexOf(name) === -1) {
@@ -699,12 +723,51 @@ const configFindings = (settings, interfaces) => {
     }
   }
 
+  /*
+   * The OneUptime Health findings the server says of the same settings
+   * (#12774), said here in place of them (withoutFindingsSaid): the
+   * datastore passwords' only while every one the server names is said
+   * here, which a password for a datastore OneUptime does not run is not.
+   */
+  const covers = [];
+  /*
+   * The server's finding of each of these secrets. A name here is a key
+   * alone: the doctor reads ONEUPTIME_SECRET's value once, where it presents
+   * it (ClusterKeyGuard).
+   */
+  const findingOfSecret = {
+    REGISTER_PROBE_KEY: "shipped-probe-key",
+    ONEUPTIME_SECRET: "shipped-cluster-key",
+  };
+
+  for (const name of Object.keys(findingOfSecret)) {
+    if (placeholders.indexOf(name) !== -1) {
+      covers.push(findingOfSecret[name]);
+    }
+  }
+
+  if (
+    (isPlaceholder("DATABASE_PASSWORD") ||
+      decisions.some((decision) => {
+        return decision.decision === "generate";
+      })) &&
+    !decisions.some((decision) => {
+      return decision.decision === "external";
+    })
+  ) {
+    covers.push("shipped-datastore-password");
+  }
+
   if (placeholders.length > 0) {
     findings.push(
-      finding(
-        "fix",
-        `${placeholders.join(", ")} in ${CONFIG_FILE} ${placeholders.length === 1 ? "is" : "are"} still the placeholder config.example.env ships, which everybody knows.`,
-        "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+      Object.assign(
+        finding(
+          "secrets-placeholder",
+          "fix",
+          `${placeholders.join(", ")} in ${CONFIG_FILE} ${placeholders.length === 1 ? "is" : "are"} still the placeholder config.example.env ships, which everybody knows.`,
+          "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+        ),
+        { covers: covers },
       ),
     );
   }
@@ -716,10 +779,14 @@ const configFindings = (settings, interfaces) => {
    */
   if (isPlaceholder("DATABASE_PASSWORD")) {
     findings.push(
-      finding(
-        "warn",
-        `DATABASE_PASSWORD in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
-        `Change it in PostgreSQL and in ${CONFIG_FILE} together: ${DOCS_URL}#change-the-database-password`,
+      Object.assign(
+        finding(
+          "database-password-placeholder",
+          "warn",
+          `DATABASE_PASSWORD in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
+          `Change it in PostgreSQL and in ${CONFIG_FILE} together: ${DOCS_URL}#change-the-database-password`,
+        ),
+        { covers: covers },
       ),
     );
   }
@@ -727,6 +794,7 @@ const configFindings = (settings, interfaces) => {
   if (isPlaceholder("ENCRYPTION_SECRET")) {
     findings.push(
       finding(
+        "shipped-encryption-secret",
         "warn",
         `ENCRYPTION_SECRET in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
         `On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. On an install that already stores credentials, rotate it with npm run rotate-encryption-secret: changing the value alone makes stored credentials unreadable. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#rotate-encryption_secret`,
@@ -758,6 +826,7 @@ const configFindings = (settings, interfaces) => {
     if (placeholderCnames.length > 0) {
       findings.push(
         finding(
+          "custom-domain-cname-placeholder",
           "warn",
           `${placeholderCnames.join(" and ")} in ${CONFIG_FILE} still ${placeholderCnames.length === 1 ? "points" : "point"} at the example placeholder ${SHIPPED_CNAME_PLACEHOLDER}, so custom domain verification will instruct users to point at the wrong target.`,
           `Run npm run doctor -- --fix (or set ${placeholderCnames.join(" and ")} to ${hostname} in ${CONFIG_FILE}) and run npm start.`,
@@ -780,6 +849,7 @@ const configFindings = (settings, interfaces) => {
   if (brokenBackupPasswords.length > 0) {
     findings.push(
       finding(
+        "backup-password-placeholder",
         "warn",
         `${brokenBackupPasswords.join(" and ")} in ${CONFIG_FILE} ${brokenBackupPasswords.length === 1 ? "holds" : "hold"} an unexpanded or placeholder password.`,
         `Run npm run doctor -- --fix (or leave ${brokenBackupPasswords.join(" and ")} empty in ${CONFIG_FILE} so backup.sh and restore.sh inherit DATABASE_PASSWORD automatically).`,
@@ -861,6 +931,7 @@ const day2ConfigFindings = (settings) => {
       if (workers > 10 && fetchLimit < 10) {
         findings.push(
           finding(
+            "probe-workers-fetch-limit",
             "warn",
             `${workersKey}=${workers} is paired with ${fetchKey}=${fetchLimit} in ${CONFIG_FILE}: many probe workers with a tiny fetch batch size multiply poll round-trips and starve classic-monitor throughput.`,
             `Lower ${workersKey} (for example 5-10) and raise ${fetchKey} (for example 20-100) in ${CONFIG_FILE}, then run npm start.`,
@@ -876,6 +947,7 @@ const day2ConfigFindings = (settings) => {
   ) {
     findings.push(
       finding(
+        "insecure-tls-bypass",
         "warn",
         `NODE_TLS_REJECT_UNAUTHORIZED=0 in ${CONFIG_FILE} disables TLS certificate verification globally for every outbound HTTPS request (webhooks, OIDC/SSO, email, cloud APIs, and monitors).`,
         `Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from ${CONFIG_FILE}. To trust a private or corporate CA, set NODE_EXTRA_CA_CERTS=/path/to/ca.pem instead, then run npm start.`,
@@ -893,6 +965,7 @@ const day2ConfigFindings = (settings) => {
   if (protocol === "https" && hostname && isLoopbackHostname(hostname)) {
     findings.push(
       finding(
+        "https-with-loopback-host",
         "warn",
         `HTTP_PROTOCOL=https is paired with loopback HOST=${rawHost} in ${CONFIG_FILE}, which breaks Secure sign-in cookies over plain HTTP and can trap browsers in an HSTS redirect loop.`,
         `Set HTTP_PROTOCOL=http for local testing on ${rawHost}, or point HOST at a real domain served over HTTPS in ${CONFIG_FILE}, then run npm start.`,
@@ -930,6 +1003,7 @@ const day2ConfigFindings = (settings) => {
   if (invalidNumeric.length > 0) {
     findings.push(
       finding(
+        "setting-not-an-integer",
         "warn",
         `Non-integer numeric ${invalidNumeric.length === 1 ? "setting" : "settings"} in ${CONFIG_FILE}: ${invalidNumeric.join(", ")}. Timeouts and pool/worker limits must be plain integers without units.`,
         `Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_STATEMENT_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in ${CONFIG_FILE}, then run npm start.`,
@@ -1133,6 +1207,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
     if (!container) {
       findings.push(
         finding(
+          { id: "service-no-container", component: service },
           "fix",
           `The ${service} service is not running: it has no container.`,
           "Run npm start to start every service.",
@@ -1177,6 +1252,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       const serviceLogs = logsOf(service);
       findings.push(
         finding(
+          { id: "service-oom-killed", component: service },
           "fix",
           `The ${service} service was killed by the out-of-memory killer (OOMKilled). Its last lines:`,
           outOfMemoryAdvice(settings),
@@ -1187,6 +1263,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       const serviceLogs = logsOf(service);
       findings.push(
         finding(
+          { id: "service-restarting", component: service },
           "fix",
           `The ${service} service keeps restarting, so it never stays up. Its last lines:`,
           `${logFix}${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
@@ -1205,6 +1282,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
 
       findings.push(
         finding(
+          { id: "service-stopped", component: service },
           "fix",
           `The ${service} service stopped${how}. Its last lines:`,
           `${logFix} Then run npm start to start it again.${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
@@ -1229,6 +1307,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       const serviceLogs = logsOf(service);
       findings.push(
         finding(
+          { id: "service-unhealthy", component: service },
           "fix",
           `The ${service} service runs, but fails its health check. Its last lines:`,
           `${logFix}${probePortHint(serviceLogs)}`,
@@ -1238,6 +1317,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
     } else if (health === "starting") {
       findings.push(
         finding(
+          { id: "service-starting", component: service },
           "warn",
           `The ${service} service is still starting.`,
           "Wait a minute, then run npm run doctor again.",
@@ -1250,7 +1330,11 @@ const serviceFindings = (services, containers, logsOf, settings) => {
 
   if (healthy.length > 0 && healthy.length === services.length) {
     findings.push(
-      finding("ok", `Every service is running: ${healthy.join(", ")}.`),
+      finding(
+        "services-running",
+        "ok",
+        `Every service is running: ${healthy.join(", ")}.`,
+      ),
     );
   }
 
@@ -1659,13 +1743,16 @@ const notReadyReasonOf = (response) => {
  */
 const ingressFindings = (ingressUrl, response) => {
   if (response && response.status === 200) {
-    return [finding("ok", `OneUptime answers at ${ingressUrl}.`)];
+    return [
+      finding("ingress-ready", "ok", `OneUptime answers at ${ingressUrl}.`),
+    ];
   }
 
   const reason = notReadyReasonOf(response);
 
   return [
     finding(
+      "ingress-not-ready",
       "fix",
       reason
         ? `OneUptime is not ready at ${ingressUrl} on this server (${answerOf(response)}: ${reason}), so nobody can use it.`
@@ -1695,6 +1782,17 @@ const serverFixOf = (entry, publicUrl) => {
 };
 
 /*
+ * Where a finding the server answered is explained, with the commands that
+ * confirm and fix it (#12794): its guide, on a line of its own, unless its
+ * fix line ends with it already.
+ */
+const serverGuideOf = (entry, fix) => {
+  const guide = entry.guidePath ? `${GUIDES_ORIGIN}${entry.guidePath}` : null;
+
+  return guide && String(fix || "").indexOf(guide) === -1 ? guide : null;
+};
+
+/*
  * Pure: what to say about the server's own answer to POST
  * /api/admin/health/doctor: each of its findings, or why it did not answer.
  */
@@ -1707,6 +1805,7 @@ const serverFindings = (response, publicUrl) => {
      */
     return [
       finding(
+        "server-not-answering",
         "fix",
         response && response.error === "ETIMEDOUT"
           ? `OneUptime did not answer its own health check within ${REQUEST_TIMEOUT_MS / 1000} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.`
@@ -1719,6 +1818,7 @@ const serverFindings = (response, publicUrl) => {
   if (response.status === 404) {
     return [
       finding(
+        "server-too-old",
         "warn",
         "This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.",
         "Update OneUptime with npm run update, then run npm run doctor again.",
@@ -1729,6 +1829,7 @@ const serverFindings = (response, publicUrl) => {
   if (response.status === 400 || response.status === 401) {
     return [
       finding(
+        "server-key-refused",
         "warn",
         `OneUptime did not accept ONEUPTIME_SECRET from ${CONFIG_FILE}, so it runs with another one and the doctor cannot ask it how it is.`,
         `Run npm start, so OneUptime runs with the settings in ${CONFIG_FILE}.`,
@@ -1736,9 +1837,26 @@ const serverFindings = (response, publicUrl) => {
     ];
   }
 
+  /*
+   * Asked inside the app's container: it runs with a key it refuses from
+   * every caller, which the script there held back (DoctorInAppContainer.js).
+   */
+  if (response.skipped) {
+    return [
+      // diagnose.sh's id for the same key in the app pod (#12821).
+      finding(
+        "server-key-placeholder",
+        "warn",
+        "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        `Set ONEUPTIME_SECRET in ${CONFIG_FILE} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
+      ),
+    ];
+  }
+
   if (response.status !== 200 || !response.json) {
     return [
       finding(
+        "server-answer-unreadable",
         "warn",
         `OneUptime could not say how its databases, migrations, queues and setup are (${answerOf(response)}).`,
         "Read the app's log with npm run logs --services=app.",
@@ -1758,11 +1876,20 @@ const serverFindings = (response, publicUrl) => {
       continue;
     }
 
+    const fix = serverFixOf(entry, publicUrl);
+    const guide = serverGuideOf(entry, fix);
+
+    // With the server's own id, which --json keeps (#12821), and its guide (#12794).
     findings.push(
-      finding(
-        entry.level,
-        `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
-        serverFixOf(entry, publicUrl),
+      Object.assign(
+        finding(
+          { id: entry.id, component: entry.title },
+          entry.level,
+          `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
+          fix,
+        ),
+        { source: "server", sentence: entry.sentence },
+        guide ? { guide: guide } : {},
       ),
     );
   }
@@ -1774,7 +1901,7 @@ const serverFindings = (response, publicUrl) => {
    */
   for (const note of uncheckedNotesOf(answer)) {
     findings.push(
-      Object.assign(finding("note", note.message), {
+      Object.assign(finding("server-checks-not-run", "note", note.message), {
         uncheckedCount: note.count,
         serverCheckedCount: note.checkedCount,
       }),
@@ -1794,6 +1921,7 @@ const serverFindings = (response, publicUrl) => {
 
     findings.push(
       finding(
+        "server-healthy",
         "ok",
         isQueueWorkersChecked
           ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
@@ -1804,6 +1932,7 @@ const serverFindings = (response, publicUrl) => {
     if (!isQueueWorkersChecked) {
       findings.push(
         finding(
+          "queue-workers-unchecked",
           "note",
           "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check.",
         ),
@@ -1816,6 +1945,7 @@ const serverFindings = (response, publicUrl) => {
   if (version.current && !version.isUpdateAvailable) {
     findings.push(
       finding(
+        "version-current",
         "ok",
         version.latest
           ? `OneUptime ${version.current}, the latest release.`
@@ -1875,7 +2005,13 @@ const productsFindings = (products, publicUrl) => {
   const isSaved = products.source === "saved";
 
   if (switchedOff.length === 0) {
-    findings.push(finding("ok", "Products: every product is switched on."));
+    findings.push(
+      finding(
+        "products-all-on",
+        "ok",
+        "Products: every product is switched on.",
+      ),
+    );
   } else {
     const count = `${products.onCount} of ${products.switchableCount} on`;
     const where = isSaved
@@ -1884,6 +2020,7 @@ const productsFindings = (products, publicUrl) => {
 
     findings.push(
       finding(
+        "products-switched-off",
         "note",
         products.presetTitle
           ? `Products: ${products.presetTitle} (${count}), ${where}.`
@@ -1896,6 +2033,7 @@ const productsFindings = (products, publicUrl) => {
   if (!isSaved && unknownNames.length > 0) {
     findings.push(
       finding(
+        "products-unknown-names",
         "warn",
         `SERVER_PRODUCTS in ${CONFIG_FILE} names what OneUptime does not know, so it left ${unknownNames.length === 1 ? "it" : "them"} out: ${unknownNames.join(", ")}.`,
         `Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See ${PRODUCTS_GUIDE}`,
@@ -1906,6 +2044,7 @@ const productsFindings = (products, publicUrl) => {
   if (products.isTelemetryIngestionStopped && offByIngestion.length > 0) {
     findings.push(
       finding(
+        "telemetry-ingestion-stopped",
         "note",
         `Telemetry ingestion is stopped (DISABLE_TELEMETRY_INGESTION=true), so ${productList(offByIngestion)} ${offByIngestion.length === 1 ? "is" : "are"} off for every project.`,
       ),
@@ -1915,6 +2054,7 @@ const productsFindings = (products, publicUrl) => {
   if (products.shouldSuggestStoppingIngestion) {
     findings.push(
       finding(
+        "telemetry-ingestion-unneeded",
         "note",
         `Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: set DISABLE_TELEMETRY_INGESTION=true in ${CONFIG_FILE}, then run npm start.`,
       ),
@@ -1931,12 +2071,15 @@ const productsFindings = (products, publicUrl) => {
  */
 const addressFindings = (publicUrl, response) => {
   if (response && response.status === 200) {
-    return [finding("ok", `${publicUrl} reaches this OneUptime.`)];
+    return [
+      finding("address-reaches", "ok", `${publicUrl} reaches this OneUptime.`),
+    ];
   }
 
   if (response && !response.error) {
     return [
       finding(
+        "address-not-this-oneuptime",
         "fix",
         `${publicUrl} answers (${answerOf(response)}), but not as this OneUptime, so people who open it do not reach this server.`,
         "Point HOST's DNS record at this server. If a proxy is in front, have it pass every request on to OneUptime, with the host name the browser asked for.",
@@ -1946,6 +2089,7 @@ const addressFindings = (publicUrl, response) => {
 
   return [
     finding(
+      "address-unreachable-from-server",
       "warn",
       `This server could not open ${publicUrl} (${answerOf(response)}).`,
       "If people can open it from elsewhere, nothing is wrong: some networks do not let a server reach its own public address. If they cannot, point HOST's DNS record at this server and open ports 80 and 443 in its firewall.",
@@ -2024,11 +2168,13 @@ const proxyFindings = (publicUrl, host, response) => {
     findings.push(
       INGRESS_OWN_NAMES.indexOf(reached) !== -1
         ? finding(
+            "proxy-rewrites-host",
             "warn",
             `A proxy in front of OneUptime changes the host name: a request to ${publicUrl} reached OneUptime ${as}. The dashboard still opens, but status pages and dashboards on their own domains cannot be served through this proxy.`,
             `${hostFix} See ${PROXY_GUIDE}`,
           )
         : finding(
+            "proxy-rewrites-host",
             "fix",
             `A proxy in front of OneUptime changes the host name: a request to ${publicUrl} reached OneUptime ${as}, so people who open ${publicUrl} get "OneUptime is not set up for this address", and signing in fails.`,
             `${hostFix} See ${PROXY_GUIDE}`,
@@ -2039,6 +2185,7 @@ const proxyFindings = (publicUrl, host, response) => {
   if (publicUrl.indexOf("https:") === 0 && seen.isHttps === false) {
     findings.push(
       finding(
+        "proxy-drops-forwarded-proto",
         "warn",
         `A proxy in front of OneUptime drops X-Forwarded-Proto: OneUptime took an HTTPS request to ${publicUrl} for plain HTTP. Links it writes for status pages start with http://, the sign-in cookies of status pages and dashboards on custom domains are not kept on HTTPS, and Twilio's calls to incoming call policies are refused.`,
         `Have the proxy send X-Forwarded-Proto: https. Caddy, Traefik and cloud load balancers send it; in Nginx add proxy_set_header X-Forwarded-Proto $scheme; See ${PROXY_GUIDE}`,
@@ -2049,6 +2196,7 @@ const proxyFindings = (publicUrl, host, response) => {
   if (findings.length === 0) {
     findings.push(
       finding(
+        "proxy-passes-host",
         "ok",
         `Requests to ${publicUrl} reach OneUptime with their host name${publicUrl.indexOf("https:") === 0 ? " and as HTTPS" : ""}.`,
       ),
@@ -2072,6 +2220,7 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   if (!certificate || certificate.error) {
     return [
       finding(
+        "https-not-answering",
         "fix",
         `PROVISION_SSL=true, but ${hostname} does not answer over HTTPS on port 443 (${answerOf(certificate)}).`,
         logFix,
@@ -2085,6 +2234,7 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   if (!certificate.authorized) {
     return [
       finding(
+        "certificate-not-issued",
         "fix",
         `The certificate for ${hostname} is not issued yet: browsers warn about the one the ingress serves now (${certificate.authorizationError || "not trusted"}).${sslLog.length > 0 ? " The app's last lines about it:" : ""}`,
         logFix,
@@ -2103,6 +2253,7 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   if (daysLeft < 0) {
     return [
       finding(
+        "certificate-expired",
         "fix",
         `The certificate for ${hostname} expired on ${when}.`,
         logFix,
@@ -2114,6 +2265,7 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   if (daysLeft < CERTIFICATE_WARN_DAYS) {
     return [
       finding(
+        "certificate-expiring",
         "warn",
         `The certificate for ${hostname} expires on ${when}, in ${daysLeft} days, and has not been renewed yet.`,
         logFix,
@@ -2124,6 +2276,7 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
 
   return [
     finding(
+      "certificate-valid",
       "ok",
       `The certificate for ${hostname}${certificate.issuer ? `, from ${certificate.issuer},` : ""} is valid until ${when}.`,
     ),
@@ -2139,6 +2292,7 @@ const diskFindings = (freeBytes, rootDirectory, totalBytes) => {
   ) {
     return [
       finding(
+        "disk-low",
         "fix",
         `The disk at ${rootDirectory}, where Docker keeps OneUptime's images and databases, is nearly full: ${Math.round(freeBytes / (1000 * 1000))} MB free. The databases stop when it fills.`,
         FREE_DISK_FIX,
@@ -2208,7 +2362,29 @@ const linesOf = (entry) => {
     lines.push(`      Fix: ${entry.fix}`);
   }
 
+  // Where it is explained, with the commands that confirm and fix it (#12794).
+  if (entry.guide) {
+    lines.push(`      Guide: ${entry.guide}`);
+  }
+
   return lines;
+};
+
+/*
+ * Pure: what --json prints of a run of npm run doctor in `folder`
+ * (DoctorReport.js, #12821). given: { folder, host, now, findings, answer
+ * (the server's answer to the doctor, or null), exitCode }.
+ */
+const composeReportOf = (given) => {
+  return doctorReportOf({
+    tool: "npm-run-doctor",
+    checkedAt: given.now,
+    target: { kind: "docker-compose", folder: given.folder, host: given.host },
+    findings: given.findings,
+    answer: given.answer,
+    summary: summaryOf(given.findings),
+    exitCode: given.exitCode,
+  });
 };
 
 const defaultRunCommand = (command, args, options) => {
@@ -2375,8 +2551,17 @@ const run = async (options) => {
   const given = options || {};
   const cwd = given.cwd || process.cwd();
   const env = given.env || process.env;
-  const log = given.log || console.log;
   const argv = given.argv || process.argv.slice(2);
+  /*
+   * --json: the run as one JSON document, and nothing else (DoctorReport.js);
+   * --quiet: nothing when all is well, else what needs attention (#12821).
+   * Either way what the checks print on their way is not shown, and the
+   * exit code is the one the run ends with without them.
+   */
+  const asJson = argv.indexOf("--json") !== -1;
+  const quiet = !asJson && argv.indexOf("--quiet") !== -1;
+  const say = given.log || console.log;
+  const log = asJson || quiet ? () => {} : say;
   const request = given.request || defaultRequest;
   const certificate = given.certificate || defaultCertificate;
   const now = given.now || new Date();
@@ -2405,35 +2590,85 @@ const run = async (options) => {
         ? DEFAULT_REFERENCE_SINCE
         : DEFAULT_SINCE
       : sinceOf(givenSince);
+  // HOST, and the server's answer to the doctor, for --json's report, once read.
+  let reportHost = null;
+  let serverAnswer = null;
+
+  /*
+   * How a run ends: as printed on the way, or with --json the report, and
+   * with --quiet what needs attention. Returns the exit code.
+   */
+  const ended = (code, endFindings) => {
+    if (asJson) {
+      say(
+        JSON.stringify(
+          composeReportOf({
+            folder: cwd,
+            host: reportHost,
+            now: now,
+            findings: endFindings,
+            answer: serverAnswer,
+            exitCode: code,
+          }),
+          null,
+          2,
+        ),
+      );
+    } else if (quiet) {
+      const lines = quietLinesOf(endFindings, summaryOf(endFindings), linesOf);
+
+      if (lines.length > 0) {
+        say(lines.join("\n"));
+      }
+    }
+
+    return code;
+  };
+  // A run that stops at its start, on this finding.
+  const stop = (code, entry) => {
+    log(linesOf(entry).join("\n"));
+    return ended(code, [entry]);
+  };
 
   if (since === null) {
-    log(
-      linesOf(
-        finding(
-          "fix",
-          givenSince
-            ? `--since ${givenSince} is not a time to read the logs from.`
-            : "--since needs how far back to read the logs.",
-          "Give how far back to read, such as --since 30m, --since 6h or --since 2d, or a date, such as --since 2026-12-04.",
-        ),
-      ).join("\n"),
+    return stop(
+      2,
+      finding(
+        "doctor-option-invalid",
+        "fix",
+        givenSince
+          ? `--since ${givenSince} is not a time to read the logs from.`
+          : "--since needs how far back to read the logs.",
+        "Give how far back to read, such as --since 30m, --since 6h or --since 2d, or a date, such as --since 2026-12-04.",
+      ),
     );
-    return 2;
   }
 
   if (givenReference !== undefined && reference === null) {
-    log(
-      linesOf(
-        finding(
-          "fix",
-          givenReference
-            ? `--reference ${givenReference} is not a reference.`
-            : "--reference needs the reference to look for.",
-          "Give the reference the error message shows, such as --reference 1a2b3c4d.",
-        ),
-      ).join("\n"),
+    return stop(
+      2,
+      finding(
+        "doctor-option-invalid",
+        "fix",
+        givenReference
+          ? `--reference ${givenReference} is not a reference.`
+          : "--reference needs the reference to look for.",
+        "Give the reference the error message shows, such as --reference 1a2b3c4d.",
+      ),
     );
-    return 2;
+  }
+
+  // --fix asks before each fix it makes, and says what it did: no report (#12821).
+  if (shouldFix && (asJson || quiet)) {
+    return stop(
+      2,
+      finding(
+        "doctor-option-invalid",
+        "fix",
+        `--fix asks before each fix it makes, and says what it changed, so it does not run with ${asJson ? "--json" : "--quiet"}.`,
+        "Run npm run doctor -- --fix on its own, then check again.",
+      ),
+    );
   }
 
   // Said before the checks, which take a few seconds, under what npm start printed.
@@ -2451,24 +2686,25 @@ const run = async (options) => {
   const configPath = path.join(cwd, CONFIG_FILE);
 
   if (!fs.existsSync(configPath)) {
-    log(
-      linesOf(
-        finding(
-          "fix",
-          `${CONFIG_FILE} is missing, so this folder holds no OneUptime to check.`,
-          "Run npm run doctor in the oneuptime folder that npm start ran in.",
-        ),
-      ).join("\n"),
+    return stop(
+      afterStart ? 0 : 1,
+      finding(
+        "config-missing",
+        "fix",
+        `${CONFIG_FILE} is missing, so this folder holds no OneUptime to check.`,
+        "Run npm run doctor in the oneuptime folder that npm start ran in.",
+      ),
     );
-    return afterStart ? 0 : 1;
   }
 
   // A config.env this user cannot read: whose it is (ConfigFileAccess.js).
   const unreadable = unreadableFindingOf(configPath, "npm run doctor");
 
   if (unreadable) {
-    log(linesOf(finding("fix", unreadable.message, unreadable.fix)).join("\n"));
-    return afterStart ? 0 : 1;
+    return stop(
+      afterStart ? 0 : 1,
+      finding("config-unreadable", "fix", unreadable.message, unreadable.fix),
+    );
   }
 
   let rawConfig = fs.readFileSync(configPath, "utf8");
@@ -2528,6 +2764,7 @@ const run = async (options) => {
   }
 
   const settings = readSettings(rawConfig);
+  reportHost = String(settings.get("HOST") || "").trim() || null;
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
   // ...and the files WithConfig.sh hands it (ComposeFiles.js).
@@ -2571,14 +2808,21 @@ const run = async (options) => {
   const shared = sharedFindingOf(configPath);
 
   if (shared) {
-    add([finding("warn", shared.message, shared.fix)]);
+    add([
+      finding("config-readable-by-others", "warn", shared.message, shared.fix),
+    ]);
   }
 
   // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
   add(
     settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
       (entry) => {
-        return finding(entry.level, entry.message, entry.fix);
+        return finding(
+          identityOf(entry),
+          entry.level,
+          entry.message,
+          entry.fix,
+        );
       },
     ),
   );
@@ -2588,9 +2832,12 @@ const run = async (options) => {
     add(
       changedDefaultFindings(rawConfig, readTemplateSettings(cwd)).map(
         (entry) => {
-          return Object.assign(finding(entry.level, entry.message, entry.fix), {
-            covers: entry.covers,
-          });
+          return Object.assign(
+            finding(identityOf(entry), entry.level, entry.message, entry.fix),
+            {
+              covers: entry.covers,
+            },
+          );
         },
       ),
     );
@@ -2751,7 +2998,14 @@ const run = async (options) => {
           },
           appTag: composeEnv.APP_TAG,
         }).map((entry) => {
-          return finding(entry.level, entry.message, entry.fix, entry.details);
+          // With the id each has (#12821).
+          return finding(
+            { id: entry.id, component: entry.component },
+            entry.level,
+            entry.message,
+            entry.fix,
+            entry.details,
+          );
         }),
       );
 
@@ -2764,7 +3018,12 @@ const run = async (options) => {
           runCommand: runInCwd,
           cwd: cwd,
         }).map((entry) => {
-          return finding(entry.level, entry.message, entry.fix);
+          return finding(
+            identityOf(entry),
+            entry.level,
+            entry.message,
+            entry.fix,
+          );
         }),
       );
 
@@ -2859,6 +3118,7 @@ const run = async (options) => {
     add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
 
     if (answer && answer.status === 200 && answer.json) {
+      serverAnswer = answer.json;
       addressProof = answer.json.addressProof || null;
       areScheduledBackupsOn = answer.json.areScheduledBackupsOn;
       // Which products the server switches off (#7481).
@@ -2869,24 +3129,22 @@ const run = async (options) => {
      * Not ready at the ingress, or no ingress to answer: the app's own
      * diagnosis, asked inside its container with the key it runs with,
      * which never leaves it; and each datastore's, asked inside theirs,
-     * when the app cannot give it (DoctorInContainers.js, #12808).
+     * when the app cannot give it (DoctorInContainers.js, #12808). The
+     * script in the container holds back a key the app refuses from every
+     * caller itself: config.env's key is for the request above alone
+     * (ClusterKeyGuard).
      */
     const inside =
-      runningServices.indexOf(APP_SERVICE) !== -1 &&
-      secret &&
-      !isPlaceholderValue(secret)
-        ? askTheApp(runInCwd, DOCTOR_PATH)
-        : null;
+      runningServices.indexOf(APP_SERVICE) !== -1 ? askTheApp(runInCwd) : null;
 
     if (inside && inside.status === 200 && inside.json) {
+      serverAnswer = inside.json;
       add(serverFindings(inside, publicUrl));
       add(productsFindings(inside.json.products, publicUrl));
     } else {
       if (inside && (inside.skipped || inside.status === 404)) {
         // It runs with a key it refuses from everyone, or has no doctor's endpoint.
-        add(
-          serverFindings(inside.skipped ? { status: 401 } : inside, publicUrl),
-        );
+        add(serverFindings(inside, publicUrl));
       }
 
       add(
@@ -3011,6 +3269,19 @@ const run = async (options) => {
   const shown = problems.concat(notes).concat(showAll ? ofLevel("ok") : []);
   const summary = summaryOf(findings);
 
+  // --json and --quiet end here, with the code the run ends with without them (#12821).
+  if (asJson || quiet) {
+    return ended(
+      !afterStart &&
+        problems.some((entry) => {
+          return entry.level === "fix";
+        })
+        ? 1
+        : 0,
+      findings,
+    );
+  }
+
   if (afterStart) {
     if (problems.length === 0) {
       // No pass while a check of the server's could not run (#12759).
@@ -3108,10 +3379,26 @@ if (require.main === module) {
       process.exitCode = code;
     })
     .catch((error) => {
-      console.log(
-        `The doctor could not finish (${error && error.message ? error.message : error}).`,
-      );
+      const said = `The doctor could not finish (${error && error.message ? error.message : error}).`;
+
       process.exitCode = process.argv.indexOf("--after-start") !== -1 ? 0 : 2;
+      // With --json, still one JSON document (#12821).
+      console.log(
+        process.argv.indexOf("--json") !== -1
+          ? JSON.stringify(
+              composeReportOf({
+                folder: process.cwd(),
+                host: null,
+                now: new Date(),
+                findings: [finding("doctor-failed", "fix", said)],
+                answer: null,
+                exitCode: process.exitCode,
+              }),
+              null,
+              2,
+            )
+          : said,
+      );
     });
 }
 
@@ -3150,6 +3437,7 @@ module.exports = {
   publicUrlOf,
   ingressFindings,
   serverFixOf,
+  serverGuideOf,
   serverFindings,
   productsFindings,
   addressFindings,

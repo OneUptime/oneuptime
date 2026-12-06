@@ -57,6 +57,20 @@ export default abstract class Redis {
   private static bullMqClient: RedisClient | null = null;
 
   /*
+   * The queue Valkey, for a job added outside a queue job (QueueUnavailable,
+   * #12923). The shared BullMQ client above never gives a command up, so an
+   * add through it waited for as long as the queue Valkey was away, and ran
+   * when it came back. This one holds nothing for later: a command sent
+   * while it is not ready fails at once (enableOfflineQueue false), one in
+   * flight as its connection drops fails then and is never sent again
+   * (maxRetriesPerRequest 0, autoResendUnfulfilledCommands false), and each
+   * has the command timeout. Made when an add first asks for it, and
+   * connected then, by us rather than by BullMQ: a Queue whose first connect
+   * BullMQ made and saw fail stays failed after Valkey is back.
+   */
+  private static bullMqFailFastClient: RedisClient | null = null;
+
+  /*
    * The queue Valkey, for the data a queued job reads, while the queue Valkey
    * is separate (isQueueValkeySeparate): a payload stored under a key that
    * its job carries (TelemetryBodyStore), or a list a job works through
@@ -352,6 +366,70 @@ export default abstract class Redis {
     return this.bullMqClient;
   }
 
+  public static getBullMQFailFastOptions(): RedisOptions {
+    return {
+      ...this.getRedisOptions({ useQueueOverrides: true }),
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 0,
+      autoResendUnfulfilledCommands: false,
+    };
+  }
+
+  /*
+   * The fail-fast client (see bullMqFailFastClient), made and connected when
+   * first asked for. Null where Valkey is not connected - a test, a script -
+   * and jobs are added through the shared BullMQ connection, as before.
+   */
+  public static getBullMqFailFastClient(): RedisClient | null {
+    if (!this.client) {
+      return null;
+    }
+
+    if (
+      this.bullMqFailFastClient &&
+      this.bullMqFailFastClient.status !== "end"
+    ) {
+      return this.bullMqFailFastClient;
+    }
+
+    const client: RedisClient = new RedisClient(
+      this.getBullMQFailFastOptions(),
+    );
+
+    /*
+     * At debug: the shared BullMQ client says the same of the same Valkey,
+     * and QueueUnavailable says once what its adds do meanwhile.
+     */
+    client.on("error", (error: Error) => {
+      logger.debug("Valkey BullMQ fail-fast connection error:");
+      logger.debug(error);
+    });
+    client.on("reconnecting", (delay: number) => {
+      logger.debug(
+        `Reconnecting Valkey BullMQ fail-fast connection (delay: ${delay}ms)...`,
+      );
+      this.recordReconnect("bullmq-fail-fast");
+    });
+    client.on("ready", () => {
+      logger.debug("Valkey BullMQ fail-fast connection ready.");
+    });
+    client.on("close", () => {
+      logger.debug("Valkey BullMQ fail-fast connection closed.");
+    });
+    client.on("end", () => {
+      logger.debug("Valkey BullMQ fail-fast connection ended.");
+    });
+
+    this.bullMqFailFastClient = client;
+
+    // ioredis keeps reconnecting it after a first connect that fails.
+    client.connect().catch((err: unknown) => {
+      logger.debug(err);
+    });
+
+    return client;
+  }
+
   /*
    * The job-data client (see jobDataClient), connecting in the background:
    * a process that starts while the queue Valkey is away still starts, and
@@ -411,7 +489,7 @@ export default abstract class Redis {
   }
 
   private static recordReconnect(
-    clientRole: "primary" | "bullmq" | "job-data",
+    clientRole: "primary" | "bullmq" | "bullmq-fail-fast" | "job-data",
   ): void {
     try {
       if (
@@ -539,6 +617,13 @@ export default abstract class Redis {
             });
           }
 
+          if (this.bullMqFailFastClient) {
+            entries.push({
+              client: "bullmq-fail-fast",
+              connected: this.bullMqFailFastClient.status === "ready" ? 1 : 0,
+            });
+          }
+
           if (this.jobDataClient) {
             entries.push({
               client: "job-data",
@@ -645,6 +730,11 @@ export default abstract class Redis {
     if (this.bullMqClient) {
       this.bullMqClient.disconnect();
       this.bullMqClient = null;
+    }
+
+    if (this.bullMqFailFastClient) {
+      this.bullMqFailFastClient.disconnect();
+      this.bullMqFailFastClient = null;
     }
 
     if (this.jobDataClient) {
