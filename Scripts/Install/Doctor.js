@@ -78,6 +78,7 @@ const {
   resourceFindings,
   splitHost,
 } = require("./Preflight");
+const { imageRegistryFindings } = require("./ImageRegistry");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { probeReceiverPortHint } = require("./ProbeReceiverPorts");
@@ -725,15 +726,16 @@ const sslConfigFindings = (settings) => {
 /*
  * Pure: config.env's settings in, what to say about them out. Preflight's
  * checks of HOST, HTTP_PROTOCOL and PROVISION_SSL, of the ingress's ports
- * and of the PROXY protocol (ProxyProtocolCheck.js), every generated secret
- * that still holds config.example.env's placeholder, Let's Encrypt
- * account/contact configuration, and HTTP/2 turned off for HOST.
+ * and of the PROXY protocol (ProxyProtocolCheck.js), IMAGE_REGISTRY's, every
+ * generated secret that still holds config.example.env's placeholder, Let's
+ * Encrypt account/contact configuration, and HTTP/2 turned off for HOST.
  */
 const configFindings = (settings, interfaces) => {
   const findings = fromPreflight(
     pickedPortFindings(settings).concat(
       hostFindings(settings, interfaces),
       proxyProtocolFindings(settings),
+      imageRegistryFindings(settings),
     ),
   ).concat(sslConfigFindings(settings));
 

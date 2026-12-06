@@ -99,7 +99,7 @@ describe("the English upgrade note on the bundled global Runner", () => {
 describe("the note is true to the install", () => {
   it("Docker Compose runs the global-runner service unless GLOBAL_RUNNER_REPLICAS is 0", () => {
     expect(source("docker-compose.yml")).toContain(
-      "  global-runner:\n    image: oneuptime/runner:${APP_TAG}\n",
+      "  global-runner:\n    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:${APP_TAG}\n",
     );
     expect(source("docker-compose.base.yml")).toContain(
       "      replicas: ${GLOBAL_RUNNER_REPLICAS:-1}\n",

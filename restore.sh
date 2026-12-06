@@ -168,8 +168,9 @@ DATABASE_RESTORE_USERNAME="${DATABASE_RESTORE_USERNAME:-postgres}"
 # The image pg_restore, pg_dump and psql run from: the PostgreSQL
 # docker-compose.base.yml runs (POSTGRES_VERSION in config.env, 15 on an
 # install made before it), as pg_restore cannot read a dump a newer major
-# version made (#12893).
-POSTGRES_IMAGE="postgres:${POSTGRES_VERSION:-15}"
+# version made (#12893), and from IMAGE_REGISTRY when config.env names one,
+# as Compose's (#12978).
+POSTGRES_IMAGE="${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}"
 DATABASE_RESTORE_FILENAME="${DATABASE_RESTORE_FILENAME:-}"
 
 # Resolve DATABASE_RESTORE_PASSWORD: empty or an unexpanded literal

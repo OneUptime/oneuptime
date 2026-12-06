@@ -115,6 +115,15 @@ const DockerComposeSettings: SettingGroupDefinition = {
       type: SettingType.String,
       readBy: [SettingReader.Scripts],
     },
+    {
+      // npm run update and rollback from a release bundle (Scripts/Install/ReleaseBundle.js, #12978).
+      name: "ONEUPTIME_UPDATE_BUNDLE",
+      type: SettingType.String,
+      description:
+        "The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network.",
+      readBy: [SettingReader.Scripts],
+      guide: "/docs/installation/air-gapped#update-from-a-bundle",
+    },
   ] as Array<SettingDefinition>,
 };
 

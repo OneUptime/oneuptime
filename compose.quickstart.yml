@@ -39,6 +39,7 @@
 #   STATUS_PAGE_HTTPS_PORT=443
 #   ONEUPTIME_OTLP_GRPC_PORT=4317   # OTLP over gRPC without TLS; unset: closed
 #   APP_TAG=release            # or enterprise-release
+#   IMAGE_REGISTRY=registry.example.com   # every image from your registry
 # Put a value with a $ or a # in it in single quotes, or Compose reads them
 # as a variable and a comment:
 #   GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'
@@ -835,7 +836,7 @@ services:
   # .env). Server secrets and probe/runner keys live in separate volumes so
   # probe-1 and global-runner never receive database or encryption credentials.
   init-secrets:
-    image: alpine:3.22
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}alpine:3.22
     restart: "no"
     # The probe's seccomp profile, here too: every service waits for this
     # one, so a folder without compose.quickstart.seccomp.json stops the
@@ -895,7 +896,7 @@ services:
     logging: *default-logging
 
   valkey:
-    image: valkey/valkey:9.1-alpine
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine
     restart: always
     stop_grace_period: 60s
     networks:
@@ -938,7 +939,7 @@ services:
     logging: *default-logging
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.7.38.18
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7.38.18
     restart: always
     stop_grace_period: 60s
     networks:
@@ -986,7 +987,7 @@ services:
     logging: *default-logging
 
   postgres:
-    image: postgres:15
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15
     restart: always
     stop_grace_period: 60s
     shm_size: ${POSTGRES_SHM_SIZE:-512m}
@@ -1067,7 +1068,7 @@ services:
     logging: *default-logging
 
   app:
-    image: oneuptime/app:${APP_TAG:-release}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG:-release}
     restart: always
     stop_grace_period: 60s
     networks:
@@ -1125,7 +1126,7 @@ services:
     logging: *default-logging
 
   ingress:
-    image: oneuptime/nginx:${APP_TAG:-release}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/nginx:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
     networks:
@@ -1179,7 +1180,7 @@ services:
     logging: *default-logging
 
   probe-1:
-    image: oneuptime/probe:${APP_TAG:-release}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/probe:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
     # All the memory the probe may take, its synthetic checks' browsers too,
@@ -1250,7 +1251,7 @@ services:
     logging: *default-logging
 
   global-runner:
-    image: oneuptime/runner:${APP_TAG:-release}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
     networks:
@@ -1298,7 +1299,7 @@ services:
   # Docker socket only when the command hands it over. See the header, and
   # Scripts/Install/QuickstartDoctor.js in the repository.
   doctor:
-    image: oneuptime/app:${APP_TAG:-release}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG:-release}
     profiles:
       - doctor
     restart: "no"

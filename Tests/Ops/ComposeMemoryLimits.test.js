@@ -38,6 +38,9 @@ const {
 } = require("./Utils/ComposePorts");
 const { parseXml, childrenNamed } = require("./Utils/Xml");
 const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
+const {
   MB,
   REPORT,
   scriptsOf,
@@ -113,7 +116,7 @@ describe("each Node.js service takes its heap's ceiling from its own setting", (
       .map((compose) => {
         return Object.entries(compose.services)
           .filter(([, service]) => {
-            return nodeImages.test(String(service.image || ""));
+            return nodeImages.test(withoutRegistryPrefix(service.image));
           })
           .map(([name]) => {
             return name;

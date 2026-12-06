@@ -14,6 +14,7 @@ const {
 } = require("./FollowIngressPort");
 const { MARKS, listed } = require("./StartOutput");
 const { rewriteConfig } = require("./WriteConfig");
+const { ownImageFilterArgs } = require("./ImageRegistry");
 
 /*
  * WHY
@@ -621,14 +622,16 @@ const startFixOf = (context, fileArgs, recreated) => {
  * the new release) is removed by its ID.
  */
 const oldImagesFixOf = (context) => {
-  const images = context.run("docker", [
-    "image",
-    "ls",
-    "--filter",
-    `reference=${ONEUPTIME_IMAGES}`,
-    "--format",
-    "{{.ID}} {{.Repository}}:{{.Tag}}",
-  ]);
+  const images = context.run(
+    "docker",
+    ["image", "ls"].concat(
+      // oneuptime/*, and the same under IMAGE_REGISTRY (#12978).
+      context.settings
+        ? ownImageFilterArgs(context.settings)
+        : ["--filter", `reference=${ONEUPTIME_IMAGES}`],
+      ["--format", "{{.ID}} {{.Repository}}:{{.Tag}}"],
+    ),
+  );
   const used = context.run("docker", ["ps", "--all", "--format", "{{.Image}}"]);
 
   if (!succeeded(images) || !succeeded(used)) {

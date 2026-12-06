@@ -1304,7 +1304,9 @@ describe("backup.sh tells OneUptime how it went", () => {
 describe("backup.sh and restore.sh P0 self-hosting fixes (#11687)", () => {
   // #12893: the major version docker-compose.base.yml runs, 15 on an install made before POSTGRES_VERSION.
   test("pins the PostgreSQL docker-compose.base.yml runs and never invokes sudo", () => {
-    const image = 'POSTGRES_IMAGE="postgres:${POSTGRES_VERSION:-15}"';
+    // From the registry IMAGE_REGISTRY names, when config.env names one (#12978).
+    const image =
+      'POSTGRES_IMAGE="${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}"';
 
     expect(backupCode).toContain(image);
     expect(backupCode).not.toContain("postgres:latest");

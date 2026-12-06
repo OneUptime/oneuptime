@@ -36,6 +36,8 @@
 # It reads backup.sh's DATABASE_BACKUP_* settings for the live database's
 # size. Bash 3.2 or later, POSIX awk and date, and Docker.
 
+# Pulled from IMAGE_REGISTRY when config.env names one, as the compose
+# files' images are (#12978).
 BACKUP_VERIFY_IMAGE="postgres:15"
 # A check is due once none passed in this long: six and a half days.
 BACKUP_VERIFY_DUE_SECONDS=561600
@@ -71,7 +73,7 @@ backup_verify_mark_passed() {
 backup_verify_database_size() {
     PGPASSWORD="$DATABASE_BACKUP_PASSWORD" docker run --net=host --rm \
         -e PGPASSWORD \
-        "$BACKUP_VERIFY_IMAGE" /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
+        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_VERIFY_IMAGE" /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
         --no-psqlrc --no-align --tuples-only --command="SELECT pg_database_size(current_database())" 2>/dev/null |
         tr -cd '0-9' || true
 }
@@ -133,8 +135,8 @@ backup_verify_dump() {
         --label="oneuptime.restore-check=$folder" \
         -e POSTGRES_HOST_AUTH_METHOD=trust \
         --volume="$folder:/backups:ro" \
-        "$BACKUP_VERIFY_IMAGE" > /dev/null; then
-        echo "Restore check not run: Docker did not start a scratch PostgreSQL ($BACKUP_VERIFY_IMAGE). The backup is kept; what Docker said is above."
+        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_VERIFY_IMAGE" > /dev/null; then
+        echo "Restore check not run: Docker did not start a scratch PostgreSQL (${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_VERIFY_IMAGE). The backup is kept; what Docker said is above."
         backup_verify_done "$name"
         return 0
     fi
