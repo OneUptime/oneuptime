@@ -85,7 +85,7 @@ export const INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX: Readonly<{
   invertedBatching: string;
 }> = {
   devicePollsCopies: translationKey(
-    "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, more than one copy of it can. To keep up, set {{setting}} in config.env to {{value}} and give it the CPU to match, then run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
+    "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set {{setting}} in config.env to {{value}} and give it the CPU to match, then run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
   ),
   invertedBatching: translationKey(
     "Raise {{fetchLimitSetting}} (for example 50) and lower {{workersSetting}} in config.env to keep throughput with fewer database queries.",
