@@ -978,7 +978,7 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | 나머지를 버리기 전에 분당 전달하는 트랩 수입니다. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | 프로브의 SNMPv3 엔진 ID로, 5에서 32옥텟의 hex 값입니다. 이 프로브가 대체하는 수신기의 엔진 ID를 유지할 때만 설정하세요. | 프로브의 ID에서 파생 |
 
-With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
+[사용자 지정 프로브](/docs/probe/custom-probe) 페이지의 모든 설정이 사용하는 호스트 네트워킹에서는 프로브가 호스트 자체 주소로 트랩을 받습니다. 호스트 네트워킹을 쓰지 않는다면 트랩이 프로브에 도달할 수 있도록 UDP 포트를 게시하세요:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
