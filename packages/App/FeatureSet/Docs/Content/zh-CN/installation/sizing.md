@@ -204,7 +204,7 @@ Chart 内置的数据存储默认以 **单实例** 运行，每个 `scale` 配�
 
 遥测数据量会因应用日志的详细程度、命名空间数量、抓取间隔以及是否在某处开启了 DEBUG 日志而相差极大。请把上面的档位当作起点：**从您的环境中至少采集四周的数据**，测量每种信号每天的实际 GB 数，再根据真实数据确定保留期和存储规模。
 
-OneUptime 运行后，**Admin Dashboard → OneUptime 健康状况 → 容量** 会在 **套餐** 下为您测量这些数据。它会累加最近 30 天中每一天的遥测数据量，算出 ClickHouse 磁盘最终稳定在多少，并把这两者连同容量检查一起与上面的起步档位对照。它会指出合适的 `scale` 配置档，说明它测量了什么以及测量了哪些天，并打印要做的更改：在 Kubernetes 上，是一条设置 `scale` 的 `helm upgrade`，如果 ClickHouse 的卷容纳不下其数据稳定值的 1.5 倍，还会设置卷的大小；在 Docker Compose 上，是 `npm start` 之前要添加到 `config.env` 的几行。
+OneUptime 运行后，**Admin Dashboard → OneUptime 健康状况 → 容量** 会在 **容量规划** 下为您测量这些数据。它会累加最近 30 天中每一天的遥测数据量，算出 ClickHouse 磁盘最终稳定在多少，并把这两者连同容量检查一起与上面的起步档位对照。它会指出合适的 `scale` 配置档，说明它测量了什么以及测量了哪些天，并打印要做的更改：在 Kubernetes 上，是一条设置 `scale` 的 `helm upgrade`，如果 ClickHouse 的卷容纳不下其数据稳定值的 1.5 倍，还会设置卷的大小；在 Docker Compose 上，是 `npm start` 之前要添加到 `config.env` 的几行。
 
 ## 后续步骤
 
