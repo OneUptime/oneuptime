@@ -346,7 +346,7 @@ När projektets offentliga anteckningar behöver godkännas och du slår på Sla
 
 - **Koppla från** kopplar bara från ditt eget Slack-konto och tar samtidigt bort din aviseringsmetod för Slack.
 - **Avinstallera OneUptime från Slack**, på **Projektinställningar** > **Arbetsyta** > **Slack**, kopplar från projektet. OneUptime slutar publicera i Slack, och menyerna **Arbetsyta** slutar visa det. Aviseringsreglerna och sammanfattningarna sparas tills du ansluter igen.
-- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **Fungerar inte** at once, and the Projektägare and Projektadministratör are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
+- När en Slack-administratör avinstallerar OneUptime från arbetsytan eller återkallar dess åtkomst kopplas ingenting från i OneUptime. Projektets Slack-kort visar **Fungerar inte** direkt, och Projektägarna och Projektadministratörerna får e-post. Tryck på **Anslut igen** på kortet för att installera det igen: aviseringsreglerna och sammanfattningarna behålls.
 
 > [!WARNING]
 > Att avinstallera kopplar också från varje medlems eget Slack-konto i projektet, och tar bort aviseringsmetoderna för Slack och de jourregler som använde dem. De som larmades i Slack larmas via sina andra aviseringsmetoder tills de lägger till Slack igen.
@@ -369,10 +369,10 @@ Det OneUptime sparar av detta — arbetsytans namn, dess kanaler, de Slack-konto
 Kontrollera regelns villkor med **Testa regel**: om testet kommer fram matchade inte regelns villkor händelsen. Om det inte gör det säger **Testet misslyckades** varför. För en privat kanal måste du först bjuda in OneUptime-appen till den i Slack. Varje meddelande som OneUptime publicerar, och varje meddelande som Slack avvisade, visas i **Projektinställningar** > **Aviseringar** > **Aviseringsloggar**, på fliken **Arbetsyta**. För ett meddelande som Slack avvisade säger **Orsak** varför och vad du kan göra.
 :::
 
-:::details The Slack card or a rule says Not working
-The project's Slack card says **Fungerar inte**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The Projektägare and Projektadministratör are emailed once each time it happens, and **Inställningarnas hälsa** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+:::details Slack-kortet eller en regel visar Fungerar inte
+Projektets Slack-kort visar **Fungerar inte**, sedan när och vad Slack svarade, när Slack avvisar varje inlägg som OneUptime gör för projektet: appen avinstallerades (`app_uninstalled`), dess token återkallades (`token_revoked`) eller arbetsytan inaktiverades (`account_inactive`). Projektägarna och Projektadministratörerna får e-post en gång varje gång det händer, och **Inställningarnas hälsa** listar det. Tryck på **Anslut igen** på kortet: aviseringsreglerna behålls och publicerar igen när Slack är anslutet.
 
-A rule whose channel refuses its posts says **Fungerar inte** on its card and in **Aviseringsregler**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
+En regel vars kanal avvisar dess inlägg visar **Fungerar inte** på sitt kort och under **Aviseringsregler**, med kanalen och vad Slack svarade: `is_archived`, `channel_not_found` eller `not_in_channel`, eller `team_access_not_granted` för en arbetsyta i din organisation som OneUptime har tagits bort från. Återställ kanalen från arkivet, bjud in OneUptime-appen till den igen eller välj en annan kanal på regeln. Nästa inlägg som går ut där rensar det, och det gör även en ändring av regeln. När Slack är upptaget (`ratelimited`, `service_unavailable`) markeras ingenting.
 :::
 
 :::details Någon saknas i en regels kanal

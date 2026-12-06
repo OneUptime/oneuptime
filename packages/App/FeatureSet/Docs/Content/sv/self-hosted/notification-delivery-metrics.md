@@ -29,7 +29,7 @@ Varje meddelande räknas i `notification.send.count`, på varje kanal, inte bara
 
 ## Slå på dem
 
-Ingenting registreras förrän OneUptime har en OpenTelemetry-exportör: utan en kostar mätvärdena ingenting och sparas ingenstans. Rikta den mot ett OneUptime-projekt, med en Server-[intagningsnyckel](/docs/telemetry/ingestion-keys) från det projektet, eller mot valfri backend som tar emot OTLP över HTTP.
+Ingenting registreras förrän OneUptime har en OpenTelemetry-exportör: utan en kostar mätvärdena ingenting och sparas ingenstans. Rikta den mot ett OneUptime-projekt, med en Server-[intagningsnyckel](/docs/telemetry/ingestion-keys) från det projektet, eller mot valfri backend som tar emot OTLP över HTTP. Med eller utan en räknar sidan Leverans under OneUptime-hälsa i administratörspanelen alla projekts meddelanden från det senaste dygnet, och varför de misslyckades.
 
 :::tabs
 @tab Kubernetes
@@ -124,15 +124,17 @@ Ett meddelande till en statussidesprenumerants egen webhook räknas en gång, oa
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Tills samtalet besvarades, eller annars tog slut |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Inte tidsmätt: ett kvitto säger om Apple eller Google tog emot pushen, inte när |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Tills Meta rapporterar statusen |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Tills e-posttjänsten rapporterar det |
 
-Ett samtal som ringde ut, var upptaget eller avvisades är `not_answered`. En push till en app som inte längre finns är `undelivered`, och ett läst WhatsApp-meddelande räknas som levererat. `notification.provider.config` är `project` bara för SMS och samtal på ett projekts eget Twilio-konto.
+Ett samtal som ringde ut, var upptaget eller avvisades är `not_answered`. En push till en app som inte längre finns är `undelivered`, ett läst WhatsApp-meddelande räknas som levererat, och ett e-postmeddelande som studsade för gott är `undelivered`. Ett e-postmeddelande som markerats som spam räknas bara för klagomålsfrekvensen: det kom fram. `notification.provider.config` är `project` bara för SMS och samtal på ett projekts eget Twilio-konto.
 
 Statusar kommer bara där leverantören kan rapportera dem:
 
 - SMS och samtal: via Twilio, när Twilio kan nå din server på dess `HOST` (se [Twilio-integration](/docs/self-hosted/twilio-integration#3-konfigurera-nätverksåtkomst)). SMS- och samtalsgatewayen rapporterar inga.
 - WhatsApp: när Metas webhook är inställd för din installation.
 - Push: från Expos kvitton, som OneUptime läser ungefär 15 minuter efter pushen, även via push-reläet. Installationen som skickade pushen räknar den.
-- E-post, Telegram, webhooks, chatt och anpassade kanaler rapporterar ingen slutlig status.
+- E-post: för ett e-postmeddelande som skickats via serverns egna inställningar, när servern läser sin e-posttjänsts händelser (se [Läs studsar och skräppostanmälningar](/docs/emails/email-providers#read-bounces-and-spam-complaints)).
+- Telegram, webhooks, chatt och anpassade kanaler rapporterar ingen slutlig status.
 
 ## Så tidsmäts ett larm
 

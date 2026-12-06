@@ -7,7 +7,7 @@ Aviseringsloggar visar varje meddelande som OneUptime har skickat för ditt proj
 - [Sms](#sms): Skickar, sedan Skickat, sedan Levererade, så som operatören rapporterar det.
 - [Samtal](#samtal): Ringer, och sedan hur samtalet slutade.
 - [WhatsApp och Telegram](#whatsapp-och-telegram): Vad varje app rapporterar efter att den tagit emot ett meddelande.
-- [E-post, push, webhooks och arbetsytor](#e-post-push-webhooks-och-arbetsytor): Framgång, eller Fel och varför.
+- [E-post, push, webhooks och arbetsytor](#e-post-push-webhooks-och-arbetsytor): Framgång, eller Fel och varför, och om ett e-postmeddelande studsade.
 - [När ett sms blir kvar på Skickat](#när-ett-sms-blir-kvar-på-skickat): Operatörer som aldrig rapporterar tillbaka, och rapporter som aldrig kommer fram.
 :::
 
@@ -23,7 +23,7 @@ Varje status är en etikett vars färg visar var meddelandet är:
 | Gul | Det nådde telefonen och ingen svarade, som **Missat samtal**, eller så gick det ut med en varning. |
 | Röd | Det nådde inte personen, som **Inte levererat**, **Misslyckades**, **Fel** eller **För lågt saldo**. |
 
-Peka på en status, tryck på den eller gå till den med Tabb-tangenten, så säger den vad den betyder och vad som kommer sedan. **Visa statusmeddelande** i radens meny visar vad leverantören svarade, som meddelandets ID eller varför det misslyckades. Filtret **Status** på varje flik listar varje status som fliken kan visa, i den ordning ett meddelande går igenom dem.
+Peka på en status, tryck på den eller gå till den med Tabb-tangenten, så säger den vad den betyder och vad som kommer sedan. **Visa statusmeddelande** i radens meny visar vad leverantören svarade, som meddelandets ID eller varför det misslyckades. Filtret **Status** på varje flik listar varje status som fliken kan visa, i den ordning ett meddelande går igenom dem. Flikarna för sms, samtal, WhatsApp, Telegram och webhooks kan också visa en kolumn **Försök**: hur många försök det tog att lämna över meddelandet. Ett försök som aldrig nådde leverantören, för att dess namn inte gick att slå upp eller för att den nekade anslutningen, görs igen en eller två sekunder senare. Ett försök som kan ha nått den görs aldrig igen, så inget meddelande skickas två gånger.
 
 Kortet **Vem som fick besked** i översikten för en incident eller ett larm, resultatet av ett testlarm och dina **Jourloggar** visar varje meddelandes status på samma sätt, i samma färger: ett samtal som fortfarande ringer står som **Ringer** även där, aldrig som **Skickat**, ett sms som operatören har levererat står som **Levererade**, och ett WhatsApp-meddelande som har öppnats står som **Läst**. Under ett meddelande som misslyckades eller inte besvarades säger kortet "Vem som fick besked" och resultatet av ett testlarm på ditt språk varför: vad felkoden betyder och vad du kan göra, med koden länkad till Twilios sida, eller hur samtalet slutade.
 
@@ -99,7 +99,11 @@ Telegram rapporterar inget efter att det tagit emot ett meddelande, så **Skicka
 
 ## E-post, push, webhooks och arbetsytor
 
-De här flikarna visar **Framgång** eller **Fel**. **Framgång** är den sista statusen: e-postservern tog emot e-postmeddelandet, push-tjänsten aviseringen, webhookens adress svarade att den tagit emot begäran, eller arbetsytan gjorde det som efterfrågades. OneUptime följer inte ett e-postmeddelande efter att e-postservern tagit emot det, och en push-avisering går till **Fel** om push-tjänsten senare rapporterar att den inte levererades. **Visa statusmeddelande** visar varför ett meddelande är **Fel**, så som **Orsak** gör på fliken **Arbetsyta**.
+De här flikarna visar **Framgång** eller **Fel**, och ett e-postmeddelande kan visa mer, som nedan. **Framgång** betyder att e-postservern tog emot e-postmeddelandet, push-tjänsten tog emot aviseringen, webhookens adress svarade att den tagit emot begäran, eller arbetsytan gjorde det som efterfrågades, och en push-avisering går till **Fel** om push-tjänsten senare rapporterar att den inte levererades.
+
+Där servern läser sin e-posttjänsts studsar och skräppostanmälningar (se [Läs studsar och skräppostanmälningar](/docs/emails/email-providers#read-bounces-and-spam-complaints)) går ett e-postmeddelande som skickats via serverns egna inställningar vidare från **Framgång**: till **Levererade** när mottagarens e-postserver tar emot det, till **Studsat** om den servern avvisade det för gott, eller till **Markerat som spam** om mottagaren markerade det så. Annars, och för ett e-postmeddelande som skickats via ditt projekts egen e-postserver, är **Framgång** dess sista status.
+
+**Visa statusmeddelande** visar varför ett meddelande är **Fel** eller **Studsat**, så som **Orsak** gör på fliken **Arbetsyta**.
 
 ## När ett sms blir kvar på Skickat
 
