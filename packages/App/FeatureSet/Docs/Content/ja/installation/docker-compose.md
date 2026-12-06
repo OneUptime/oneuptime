@@ -191,7 +191,7 @@ OneUptime の設定はすべて `config.env` にあります。サンプルか�
 cp config.example.env config.env
 ```
 
-`config.env` には、インストールのすべてのパスワードとキーが入ります。`npm start` は、それらを書き込む前に、ファイルを自分だけが読み書きできるようにし (モード `600`)、サーバーのほかのユーザーが読める `config.env` について警告します。[シークレットをシークレットストアに保管する](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store) を参照してください。
+`config.env` には、インストールのすべてのパスワードとキーが入ります。`npm start` は、それらを書き込む前に、ファイルを自分だけが読み書きできるようにし (モード `600`)、サーバーのほかのユーザーが読める `config.env` について警告します。[シークレットをシークレットストアに保管する](/docs/self-hosted/hardening#シークレットをシークレットストアに保管する) を参照してください。
 
 `config.example.env` には、ほとんどのインストールが変更する設定が並んでいます。OneUptime のサーバーが読み取るほかのすべての設定も `config.env` で使えます。たとえば、サインインのレート制限の `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` です: `npm start` がそれを OneUptime に渡し、設定しなかったものは既定値のままです。
 
@@ -686,7 +686,7 @@ Docker Compose は 一台のサーバーで各サービスを一つずつ実行�
 
 | 項目 | やること |
 | --- | --- |
-| **シークレット** | `config.env` に `please-change-this-to-random-value` のプレースホルダーが残っていない。[ランダムなシークレットを生成する](#ランダムなシークレットを生成する) を参照してください。プレースホルダーの `DATABASE_PASSWORD` のまま起動したインストールは [データベースのパスワードを変更する](#データベースのパスワードを変更する) を参照してください。`config.env` を読めるのは自分だけ: サーバーのほかのユーザーが読める場合は `npm run doctor` が伝え、`npm run doctor -- --fix` がそれを変えます。[シークレットをシークレットストアに保管する](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store) を参照してください。 |
+| **シークレット** | `config.env` に `please-change-this-to-random-value` のプレースホルダーが残っていない。[ランダムなシークレットを生成する](#ランダムなシークレットを生成する) を参照してください。プレースホルダーの `DATABASE_PASSWORD` のまま起動したインストールは [データベースのパスワードを変更する](#データベースのパスワードを変更する) を参照してください。`config.env` を読めるのは自分だけ: サーバーのほかのユーザーが読める場合は `npm run doctor` が伝え、`npm run doctor -- --fix` がそれを変えます。[シークレットをシークレットストアに保管する](/docs/self-hosted/hardening#シークレットをシークレットストアに保管する) を参照してください。 |
 | **HTTPS** | OneUptime に HTTPS でアクセスでき、`HTTP_PROTOCOL=https` が設定されている。 [HTTPS を設定する](#https-を設定する) を参照してください。 |
 | **サインアップ** | チームのアカウントがそろったら、Admin Dashboard の **設定 > 認証** で **サインアップを許可** をオフにする。 |
 | **サインインリンク** | サインインページでは、サインイン用のリンクをメールで受け取れます。これにはメールサーバーが必要です。不要な場合は、Admin Dashboard の **設定 > 認証** で **メールで送信したリンクでのサインインを許可** をオフにする。 [メールで届いたリンクでサインインする](/docs/introduction/your-account#メールで届いたリンクでサインインする) を参照してください。 |
