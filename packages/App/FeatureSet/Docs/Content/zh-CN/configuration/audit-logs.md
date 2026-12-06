@@ -151,7 +151,7 @@ OneUptime 因为有人要求而做的以下事情，也会记录为该人的更�
 :::details 审计日志中缺少某项更改
 检查该资源是否列在[记录哪些内容](#记录哪些内容)中，以及更改是否发生在开启审计日志之后。OneUptime 自身做出的更改只有在打开**存储系统事件**时才会被记录。
 
-自托管时，ClickHouse 无法存储的条目会一直保留，直到主管理员重试它：Admin Dashboard 中 OneUptime 健康状况的第一页会显示有多少这样的条目，并提供重试。请参阅[审计日志条目无法存储时](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored)。
+自托管时，ClickHouse 无法存储的条目会一直保留，直到主管理员重试它：Admin Dashboard 中 OneUptime 健康状况的第一页会显示有多少这样的条目，并提供重试。请参阅[审计日志条目无法存储时](/docs/self-hosted/architecture#审计日志条目无法存储时)。
 :::
 
 ## 后续步骤
