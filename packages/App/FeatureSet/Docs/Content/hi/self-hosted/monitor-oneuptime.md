@@ -188,7 +188,7 @@ scrape_configs:
 
 #### Grafana डैशबोर्ड
 
-चार्ट का डैशबोर्ड, OneUptime रिपॉज़िटरी में `HelmChart/Public/oneuptime/files/grafana-dashboard.json`, किसी भी Grafana में इंपोर्ट हो जाता है: **Dashboards** खोलें, **New** और फिर **Import** पर क्लिक करें, और इसे पेस्ट करें। यह उस Prometheus डेटा सोर्स के बारे में पूछता है जो OneUptime को स्क्रेप करता है, और इसमें अनुरोधों, जॉब और क्यू, प्रोसेस, डेटाबेस, टेलीमेट्री इंजेस्ट और सूचनाओं की एक-एक पंक्ति है। इसके पैनल इन क्वेरी से शुरू होते हैं:
+चार्ट का डैशबोर्ड, OneUptime रिपॉज़िटरी में `HelmChart/Public/oneuptime/files/grafana-dashboard.json`, किसी भी Grafana में आयात हो जाता है: **Dashboards** खोलें, **New** और फिर **Import** पर क्लिक करें, और इसे पेस्ट करें। यह उस Prometheus डेटा सोर्स के बारे में पूछता है जो OneUptime को स्क्रेप करता है, और इसमें अनुरोधों, जॉब और क्यू, प्रोसेस, डेटाबेस, टेलीमेट्री इंजेस्ट और सूचनाओं की एक-एक पंक्ति है। इसके पैनल इन क्वेरी से शुरू होते हैं:
 
 ```text title="PromQL"
 # Requests per second
