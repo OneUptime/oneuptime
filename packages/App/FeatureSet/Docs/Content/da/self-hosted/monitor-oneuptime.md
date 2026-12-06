@@ -391,7 +391,7 @@ OneUptimes egen PostgreSQL, ClickHouse og Valkey. `db.system.name` nævner datab
 | `db.client.lock_contention.count` | Tæller | `1` | `db.system.name`, `db.response.status_code` | PostgreSQL-låsetimeouts (55P03) og deadlocks (40P01) |
 | `db.client.timeout.count` | Tæller | `1` | `db.system.name`, `reason` | Forespørgsler, og ventetider på en forbindelse, der fik timeout |
 | `db.client.connection.count` | Måler | `1` | `db.system.name`, `db.pool.role`, `state` | Hver pools PostgreSQL-forbindelser, efter `state`: `used`, `idle`, eller `pending` for en forespørgsel, der venter på en |
-| `oneuptime.db.read_replica.read.count` | Tæller | `1` | `db.system.name`, `outcome` | Læsninger, som læsereplikaen betjente, eller som blev på den primære, efter `outcome` |
+| `oneuptime.db.read_replica.read.count` | Tæller | `1` | `db.system.name`, `outcome` | Læsninger, som læsekopien betjente, eller som blev på den primære, efter `outcome` |
 | `oneuptime.db.queue_job_connections.running` | Måler | `1` | — | PostgreSQL-forbindelser, som baggrundsjob holder nu, inden for deres andel af poolen |
 | `oneuptime.db.queue_job_connections.waiting` | Måler | `1` | — | Baggrundsjob, der nu venter på en PostgreSQL-forbindelse fra deres andel |
 
