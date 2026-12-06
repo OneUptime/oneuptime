@@ -12,6 +12,7 @@ OneUptime prüft sich alle 5 Minuten selbst: seine Datenbanken, seine Hintergrun
 - [Sonden](#sonden): Batching, Pings, der synthetische Browser und Replikate.
 - [Adresse und Zertifikate](#adresse-und-zertifikate): Besucheradressen, Live-Aktualisierungen, TLS und die Zertifikate benutzerdefinierter Domains.
 - [Einstellungen, Lizenz und Nachrichten](#einstellungen-lizenz-und-nachrichten): Umgebungsvariablen, Migrationen beim Start, die Zwei-Faktor-Authentifizierung der Master-Admins, die Enterprise-Lizenz, Nachrichtenversand und benutzerdefinierte Kanäle sowie Slack und Microsoft Teams.
+- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [Prüfungen, die nicht laufen konnten](#prüfungen-die-nicht-laufen-konnten): Wenn OneUptime nicht lesen konnte, was es prüft.
 - [Befunde mit eigener Anleitung](#befunde-mit-eigener-anleitung): Migrationen und Upgrades, Hintergrundjobs und geplante Jobs, Prozesse und Releases, die abgewiesenen Einfügungen und die Aufbewahrung von ClickHouse, die Geheimnisse, der Heartbeat, das Netzwerk, die Callbacks von Twilio und Updates.
 :::
@@ -1247,6 +1248,59 @@ npm run logs --services=app | grep -i "email event"
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
+:::
+
+## Seen from the host and the cluster
+
+OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+
+- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
+- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+
+### Seen from the host or the cluster
+
+Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Fix what it says. The next report leaves out what is fixed, and the finding goes.
+@tab Kubernetes
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+:::
+
+### No report from the scheduled doctor
+
+OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+
+:::tabs
+@tab Docker Compose
+See whether the schedule runs, and why a run did not report:
+
+```bash
+systemctl status oneuptime-doctor.timer
+journalctl -u oneuptime-doctor.service -n 50
+npm run doctor -- --report
+```
+
+Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+@tab Kubernetes
+See the CronJob's last runs, and read one's log:
+
+```bash
+kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
+kubectl logs job/<job>
+```
+
+To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
 :::
 
 ## Prüfungen, die nicht laufen konnten

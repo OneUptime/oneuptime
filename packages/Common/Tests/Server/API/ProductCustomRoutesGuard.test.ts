@@ -1486,9 +1486,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * product. #12802: a master admin running a finding's fix (turning
          * on ClickHouse pruning, a test email, retrying failed jobs, the
          * pending migrations, killing a mutation, ending a blocking
-         * process).
+         * process). #12820: what the scheduled doctor saw on the server or
+         * in the cluster, posted with the cluster key alone by npm run
+         * doctor -- --report and the chart's doctor CronJob - the server's
+         * own health, of no one product.
          */
-        "packages/App/API/AdminHealth.ts": 8,
+        "packages/App/API/AdminHealth.ts": 9,
         /*
          * #12835: a master admin raising one kind of service's log level
          * for a while, and ending the raise early (OneUptime Health >

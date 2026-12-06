@@ -1,0 +1,193 @@
+# Guards templates/doctor-cron-job.yaml, the scheduled doctor (#12820): a
+# CronJob that runs files/scheduled-doctor.js, which runs the release's own
+# diagnose.sh --scheduled --json and posts what it found to OneUptime Health
+# with the cluster key. Its Role reads, in the release's namespace alone, and
+# never a Secret, pods/exec or pods/log. Tests/Ops/HelmScheduledDoctor.test.js
+# runs the script against a stand-in app, and Tests/Ops/DiagnoseScheduled.test.js
+# runs diagnose.sh --scheduled under this Role.
+suite: scheduled doctor
+templates:
+  - templates/doctor-cron-job.yaml
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: renders a ServiceAccount, a Role, its RoleBinding and the CronJob, by default
+    asserts:
+      - hasDocuments:
+          count: 4
+      - isKind:
+          of: ServiceAccount
+        documentIndex: 0
+      - isKind:
+          of: Role
+        documentIndex: 1
+      - isKind:
+          of: RoleBinding
+        documentIndex: 2
+      - isKind:
+          of: CronJob
+        documentIndex: 3
+      - equal:
+          path: metadata.name
+          value: oneuptime-doctor
+        documentIndex: 3
+
+  - it: gives its Role no Secret, no exec and no log, and only get and list
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: oneuptime
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["pods", "events", "persistentvolumeclaims"]
+              verbs: ["get", "list"]
+            - apiGroups: ["batch"]
+              resources: ["jobs"]
+              verbs: ["get", "list"]
+            - apiGroups: ["apps"]
+              resources: ["deployments", "replicasets"]
+              verbs: ["get", "list"]
+            - apiGroups: ["autoscaling"]
+              resources: ["horizontalpodautoscalers"]
+              verbs: ["get", "list"]
+
+  - it: binds the Role to the CronJob's own ServiceAccount
+    asserts:
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: oneuptime-doctor
+        documentIndex: 2
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: oneuptime-doctor
+              namespace: oneuptime
+        documentIndex: 2
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.serviceAccountName
+          value: oneuptime-doctor
+        documentIndex: 3
+
+  - it: runs every 15 minutes, one run at a time, on the Runner image, with the chart's script as it is
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.schedule
+          value: "*/15 * * * *"
+      - equal:
+          path: spec.concurrencyPolicy
+          value: Forbid
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.restartPolicy
+          value: Never
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          pattern: "/runner:"
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value: ["node", "-e"]
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: "/api/admin/health/host-checks"
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_DOCTOR_APP_URL
+            value: http://oneuptime-app.oneuptime.svc.cluster.local:3002
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_DOCTOR_EVERY_MINUTES
+            value: "15"
+      - equal:
+          path: spec.jobTemplate.spec.template.metadata.labels.appname
+          value: oneuptime
+
+  - it: runs every hour on the hour
+    set:
+      doctor.schedule.everyMinutes: 60
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.schedule
+          value: "0 * * * *"
+
+  - it: asks for a little, with a memory limit and no CPU limit, as the stock install's Node.js containers do
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+
+  - it: takes a CPU limit under a scale profile, as every profile's Node.js containers do
+    set:
+      scale: small
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+  - it: takes its own resources
+    set:
+      doctor.schedule.resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          memory: 1Gi
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+
+  - it: renders nothing when turned off
+    set:
+      doctor.schedule.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing without the app it reports to
+    set:
+      app.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

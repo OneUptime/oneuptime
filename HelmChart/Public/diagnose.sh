@@ -31,6 +31,7 @@
 #   ./diagnose.sh --include-queries              # show the SQL of the queries running
 #   ./diagnose.sh --json                         # the run as one JSON document
 #   ./diagnose.sh --quiet                        # nothing when all is well
+#   ./diagnose.sh --scheduled --json             # as the chart's doctor CronJob runs it
 #
 # --json prints only the run as one JSON document, each finding with its
 # stable id, OneUptime's own with the id OneUptime gives them: the shape of
@@ -38,6 +39,14 @@
 # repository. --quiet prints nothing when every check ran and none found
 # anything critical or worth a warning, else only those. With either, the
 # report file is written only when --output names one.
+#
+# --scheduled runs only the checks the chart's doctor CronJob makes
+# (#12820), which posts its --json to OneUptime Health: those its Role lets
+# it make, reading the namespace's pods, events, Jobs, Deployments,
+# ReplicaSets, PersistentVolumeClaims and HorizontalPodAutoscalers, with no
+# exec, no pod log and no Secret. What needs those is left out, not counted
+# as a check that could not run, and no finding quotes what a container
+# wrote. It does not run with --bundle, whose archive holds a whole run.
 #
 # With --logs it also shows the errors each of OneUptime's pods logged, as
 # npm run doctor -- --logs does on Docker Compose: every replica, its init
@@ -108,6 +117,8 @@ BUNDLE=0
 INCLUDE_QUERIES=0
 # text, or json and quiet (--json, --quiet): what standard output gets (#12821).
 REPORT_MODE=text
+# --scheduled (#12820): the checks of the chart's doctor CronJob alone.
+SCHEDULED=0
 
 # The comment block at the top of this file, without its "# ".
 usage() {
@@ -180,6 +191,7 @@ while [ $# -gt 0 ]; do
     --include-queries) INCLUDE_QUERIES=1; shift ;;
     --json)         REPORT_MODE=json; shift ;;
     --quiet)        [ "$REPORT_MODE" = "json" ] || REPORT_MODE=quiet; shift ;;
+    --scheduled)    SCHEDULED=1; shift ;;
     -h|--help)      usage ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -196,6 +208,13 @@ LOGS_SINCE=$(logs_since_of "$LOGS_SINCE")
 # them, rather than an archive without it (#12797).
 if [ "$BUNDLE" = "1" ] && [ "$REPORT_MODE" != "text" ]; then
   echo "--bundle puts the report it prints in the archive it writes, so it does not run with --$REPORT_MODE. Run $0 --bundle on its own, and attach the archive it writes." >&2
+  exit 2
+fi
+
+# --scheduled makes the chart's doctor CronJob's checks alone (#12820), and
+# --bundle's archive holds what a whole run says: refused together.
+if [ "$BUNDLE" = "1" ] && [ "$SCHEDULED" = "1" ]; then
+  echo "--scheduled makes only the checks of the chart's doctor CronJob, so it does not run with --bundle. Run $0 --bundle on its own, and attach the archive it writes." >&2
   exit 2
 fi
 
@@ -397,6 +416,12 @@ kubectl_words() {
 # check met one rather than asking first.
 refused_access() {
   local what="$1" asked="$2" checks="$3" why="${4:-}" id
+  # The doctor CronJob's Role gives neither, by design (--scheduled, #12820).
+  if [ "$SCHEDULED" = 1 ]; then
+    case "$asked" in
+      *exec*|*log*) return 0 ;;
+    esac
+  fi
   # Its id names what Kubernetes refused (#12821).
   case "$asked" in
     *exec*) id="access-exec-refused" ;;
@@ -583,6 +608,12 @@ check_access() {
   ACCESS_LOGS=$(can_i get pods --subresource=log)
   ACCESS_EVENTS=$(can_i list events)
   ACCESS_PVCS=$(can_i list persistentvolumeclaims)
+  # --scheduled (#12820): the checks that exec into a pod or read its log do
+  # not run, whatever the Role gives.
+  if [ "$SCHEDULED" = 1 ]; then
+    ACCESS_EXEC=no
+    ACCESS_LOGS=no
+  fi
 
   [ "$ACCESS_EXEC" = "no" ] && refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS"
   [ "$ACCESS_LOGS" = "no" ] && refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS"
@@ -988,6 +1019,8 @@ CRASH_LINE=""
 crash_cause() {
   local pod="$1" container="$2" statuses="containerStatuses" ended="" left log="" errors=""
   CRASH_LINE=""
+  # --scheduled (#12820): what a container wrote stays out of the report.
+  [ "$SCHEDULED" = 1 ] && return 0
   if [ "$3" = "I" ]; then
     statuses="initContainerStatuses"
   fi
@@ -5463,6 +5496,28 @@ finish() {
 }
 
 # ---------------------------------------------------------------------------
+# --scheduled (#12820)
+#
+# The chart's doctor CronJob (templates/doctor-cron-job.yaml) runs this every
+# few minutes and posts its --json to OneUptime Health, which lists what it
+# found under "Seen from the cluster" and tells master admins of a new
+# finding to fix. These are the checks its Role lets it make: OneUptime's own
+# checks, which OneUptime makes itself, and those that exec into a pod or
+# read a log are left out.
+# ---------------------------------------------------------------------------
+
+run_scheduled_checks() {
+  discover
+  check_pod_health
+  check_rollout
+  check_images
+  check_storage
+  check_autoscaling
+  print_summary
+  finish "$(exit_code)"
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -5472,6 +5527,11 @@ if [ "${DIAGNOSE_SOURCE_ONLY:-}" = "1" ]; then
 fi
 
 start_kube_errors
+
+# The chart's doctor CronJob's run (--scheduled, #12820): its checks alone.
+if [ "$SCHEDULED" = 1 ]; then
+  run_scheduled_checks
+fi
 
 discover
 check_pod_health

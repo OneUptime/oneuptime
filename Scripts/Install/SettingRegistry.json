@@ -139,6 +139,7 @@
     {"name":"ENVIRONMENT","group":"docker-compose","type":"string","restart":"process","readBy":["compose"],"owner":"oneuptime","template":"advanced","templateValue":"production"},
     {"name":"COMPOSE_PROJECT_NAME","group":"docker-compose","type":"string","restart":"process","readBy":["compose"],"owner":"oneuptime","template":"advanced","templateValue":"oneuptime"},
     {"name":"ONEUPTIME_COMPOSE_OVERLAY","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime","template":"advanced","templateValue":""},
+    {"name":"DOCTOR_SCHEDULE","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime","template":"advanced","templateValue":"15m"},
     {"name":"ONEUPTIME_CONFIG_FILE","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},
     {"name":"ONEUPTIME_KEEP_OLD_DEFAULTS","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},
     {"name":"ONEUPTIME_KEEP_OLD_IMAGES","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime"},

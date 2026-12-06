@@ -1338,6 +1338,7 @@ import { AddInstanceIngestLossCounts1809205000000 } from "./1809205000000-AddIns
 import { AddInstanceHealthFindingHistory1809210000000 } from "./1809210000000-AddInstanceHealthFindingHistory";
 import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstanceChangeEvent";
 import { AddInstanceHealthLogMessageWords1809217000000 } from "./1809217000000-AddInstanceHealthLogMessageWords";
+import { AddHostChecksToGlobalConfig1809224000000 } from "./1809224000000-AddHostChecksToGlobalConfig";
 import { AddSelfMonitoringToGlobalConfig1809233000000 } from "./1809233000000-AddSelfMonitoringToGlobalConfig";
 import { AddInstanceVapidKey1809244000000 } from "./1809244000000-AddInstanceVapidKey";
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
@@ -2703,6 +2704,7 @@ export default [
   AddInstanceHealthFindingHistory1809210000000,
   AddInstanceChangeEvent1809210010000,
   AddInstanceHealthLogMessageWords1809217000000,
+  AddHostChecksToGlobalConfig1809224000000,
   AddSelfMonitoringToGlobalConfig1809233000000,
   AddInstanceVapidKey1809244000000,
   AddLastMigratedVersionToGlobalConfig1809254000000,

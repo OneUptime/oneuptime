@@ -1371,4 +1371,14 @@ module.exports = {
   shellWord,
   timeOf,
   writtenForOf,
+  // What the scheduled doctor's schedule is put in place with too (DoctorSchedule.js, #12820).
+  DOCKER_SETTINGS,
+  SCHEDULABLE_FOLDER,
+  SCHEDULABLE_VALUE,
+  defaultEffects,
+  ran,
+  readCrontab,
+  saidBy,
+  systemdWord,
+  writeCrontab,
 };

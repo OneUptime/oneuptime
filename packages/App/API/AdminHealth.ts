@@ -79,6 +79,8 @@ import {
 import { QueueFailedJobsAction } from "Common/Types/InstallationHealth/QueueFailedJobsHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
+import HostChecksStore from "Common/Server/Utils/InstanceHealth/HostChecksStore";
+import { answerHostChecks } from "./AdminHealthHostChecks";
 import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
 import ProcessHealthUtil, {
   ProcessFleet,
@@ -119,6 +121,9 @@ import {
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import HostChecksUtil, {
+  HostChecksFact,
+} from "Common/Types/InstallationHealth/HostChecks";
 import UpdateAvailableHealthUtil, {
   InstallationHealthUpdate,
 } from "Common/Types/InstallationHealth/UpdateAvailableHealth";
@@ -2028,6 +2033,11 @@ export interface InstallationHealthReaders
    */
   selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
   /*
+   * The scheduled doctor's last reports from the host and the cluster, as
+   * OneUptime Health says them now (#12820): none where no doctor reports.
+   */
+  hostChecks?: () => Promise<Array<HostChecksFact>>;
+  /*
    * Every server process and how its boots ended (#12763), from what each
    * writes to Valkey; null when Valkey could not be read.
    */
@@ -3118,6 +3128,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
   },
+  hostChecks: (): Promise<Array<HostChecksFact>> => {
+    return HostChecksStore.readFacts(OneUptimeDate.getCurrentDate());
+  },
   processes: (): Promise<ProcessFleet | null> => {
     return ProcessRegistry.read();
   },
@@ -3744,6 +3757,20 @@ export async function getInstallationHealthFacts(
     });
 
   /*
+   * What the scheduled doctor last reported from the host and the cluster,
+   * which PostgreSQL keeps (#12820): a check, named when it could not run,
+   * so its findings are never taken for cleared.
+   */
+  const hostChecksRead: Promise<Array<HostChecksFact> | null> =
+    reads.ask<Array<HostChecksFact> | null>({
+      check: InstallationHealthCheck.HostChecks,
+      what: "the scheduled doctor's last reports",
+      read: readers.hostChecks,
+      fallback: null,
+      needs: [postgres],
+    });
+
+  /*
    * The version each datastore that answered runs (#12893), read beside the
    * rest, within the read deadline (#12760).
    */
@@ -4297,6 +4324,7 @@ export async function getInstallationHealthFacts(
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     twilioCallbacks: await twilioCallbacksRead,
+    hostChecks: await hostChecksRead,
     customChannels: customChannels,
     notificationDelivery: await notificationDeliveryRead,
     version: {
@@ -4415,7 +4443,12 @@ const answerInstallationHealth: (options: {
             answer: kept,
             mismatch: getOpenedAddressMismatch(req.query["openedAt"]),
           })
-        : kept;
+        : /*
+           * The doctors that ask with the POST check the host and the
+           * cluster themselves: what the scheduled doctor reported of them
+           * is left out, or they would say it twice (#12820).
+           */
+          HostChecksUtil.withoutReportedChecks(kept);
 
       /*
        * The fixes this server runs itself, on the findings the Admin
@@ -4568,6 +4601,32 @@ router.post(
         at: run.at,
         succeeded: run.succeeded,
       });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * The scheduled doctor's reports (#12820, AdminHealthHostChecks): what
+ * `npm run doctor -- --report` saw on the Docker Compose server, and the
+ * Helm chart's doctor CronJob in the cluster, or that a schedule was
+ * turned off. The cluster key only, as /backup-run takes it.
+ */
+router.post(
+  "/host-checks",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        await answerHostChecks(req.body),
+      );
     } catch (err) {
       return next(err);
     }

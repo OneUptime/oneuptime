@@ -63,12 +63,14 @@ import vm from "vm";
  *   - outside the product's code, only the installation's own tools present
  *     it - `npm run doctor` (at the ingress, and inside the app's container),
  *     diagnose.sh, `helm test`, `npm run backup`'s report, a Kubernetes
- *     install's backup check-in and the ingress's certificate fetch, with
- *     the ONEUPTIME_SECRET of the installation's own configuration,
- *     URI-encoded as the app presents and compares its own - to the
- *     doctor's POST, the support bundle's (their --bundle, #12797), the
- *     backup run's and the ingress's certificates alone, at an address of
- *     the installation itself, never to HOST
+ *     install's backup check-in, the scheduled doctor's report (`npm run
+ *     doctor -- --report` and the chart's doctor CronJob, #12820) and the
+ *     ingress's certificate fetch, with the ONEUPTIME_SECRET of the
+ *     installation's own configuration, URI-encoded as the app presents and
+ *     compares its own - to the doctor's POST, the support bundle's (their
+ *     --bundle, #12797), the backup run's, the host checks' and the
+ *     ingress's certificates alone, at an address of the installation
+ *     itself, never to HOST
  *     (CLUSTER_KEY_ROUTE_TOOL_CALLERS); nothing else there names the key's
  *     header but tests, documentation and a KEDA parameter nothing uses;
  *   - the check counts the different wrong keys a client sends
@@ -954,12 +956,17 @@ const BACKUP_RUN_ROUTE_KEY: string =
 const INGRESS_CERTIFICATES_ROUTE_KEY: string =
   'POST packages/App/API/IngressCertificates.ts "/certificates"';
 
+// The scheduled doctor saying what it saw on the host or in the cluster (#12820): the fifth.
+const HOST_CHECKS_ROUTE_KEY: string =
+  'POST packages/App/API/AdminHealth.ts "/host-checks"';
+
 // The routes the installation's own tools call, and no others.
 const TOOL_ROUTE_KEYS: Array<string> = [
   DOCTOR_ROUTE_KEY,
   SUPPORT_BUNDLE_ROUTE_KEY,
   BACKUP_RUN_ROUTE_KEY,
   INGRESS_CERTIFICATES_ROUTE_KEY,
+  HOST_CHECKS_ROUTE_KEY,
 ];
 
 // How the key travels: URI-encoded with JavaScript's own function, as getClusterKey() encodes it.
@@ -2041,13 +2048,14 @@ describe("the installation's own tools present the key to their own routes alone
    * doctor's scripts inside the app's container - for its checks and for
    * the support bundle (#12797) - nor does the ingress's certificate fetch,
    * which copies the certificates from the database instead (#12140), nor
-   * the quickstart's doctor (#12818), nor a Kubernetes install's backup
+   * the quickstart's doctor (#12818), nor the chart's scheduled doctor,
+   * which reports nothing then (#12820), nor a Kubernetes install's backup
    * check-in (#12904). None can import EnvironmentConfig, so each keeps a
    * copy of isShippedSecretValue: run here beside the original, over the
    * values this repository ships and keys an operator chooses, so the
    * copies never drift apart from it.
    */
-  test("diagnose.sh's pod scripts, helm test, the doctor's scripts in the app's container, the quickstart's doctor, the ingress's certificate fetch and the backup check-in hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
+  test("diagnose.sh's pod scripts, helm test, the doctor's scripts in the app's container, the quickstart's doctor, the chart's scheduled doctor, the ingress's certificate fetch and the backup check-in hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
     const placeholders: Array<string> = textOf("config.example.env")
       .split("\n")
       .filter((line: string): boolean => {
@@ -2097,6 +2105,7 @@ describe("the installation's own tools present the key to their own routes alone
       "Scripts/Install/DoctorInAppContainer.js",
       "Scripts/Install/SupportBundleInAppContainer.js",
       "Scripts/Install/QuickstartDoctor.js",
+      "HelmChart/Public/oneuptime/files/scheduled-doctor.js",
       "packages/Nginx/CertificateFetch.js",
       "packages/App/scripts/backup-check-in.js",
     ]);
@@ -2492,7 +2501,7 @@ describe("the installation's own tools present the key to their own routes alone
     });
   });
 
-  test("the tools call the doctor's POST, the support bundle's, the backup run's or the ingress's certificates, and no other route that takes the key", () => {
+  test("the tools call the doctor's POST, the support bundle's, the backup run's, the host checks' or the ingress's certificates, and no other route that takes the key", () => {
     // The tools' routes, which the route finder finds, and nothing else.
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
       expect({
@@ -2563,6 +2572,23 @@ describe("the installation's own tools present the key to their own routes alone
         return entry.tool;
       }),
     ).toEqual(["packages/Nginx/CertificateFetch.js"]);
+
+    // Only the scheduled doctor says what it saw on the host or in the cluster.
+    expect(
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return (
+            `${entry.route.method} ${entry.route.file} ${entry.route.path}` ===
+            HOST_CHECKS_ROUTE_KEY
+          );
+        },
+      ).map((entry: ClusterKeyRouteToolCaller): string => {
+        return entry.tool;
+      }),
+    ).toEqual([
+      "Scripts/Install/HostChecksReport.js",
+      "HelmChart/Public/oneuptime/files/scheduled-doctor.js",
+    ]);
 
     for (const key of TOOL_ROUTE_KEYS) {
       expect(

@@ -423,6 +423,10 @@ const SETTINGS = {
     reason:
       "the memory npm start sized Docker's limits for on this server: on Kubernetes, the chart's scale and each service's resources size the pods",
   },
+  DOCTOR_SCHEDULE: {
+    reason:
+      "how often npm start has npm run doctor check this server and report to OneUptime Health: on Kubernetes, the chart's doctor CronJob checks the cluster, as doctor.schedule says",
+  },
   APP_NODE_MAX_HEAP_MB: { path: "app.nodeMaxHeapMb", as: asInteger },
   INGRESS_NODE_MAX_HEAP_MB: { path: "nginx.nodeMaxHeapMb", as: asInteger },
   GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {
