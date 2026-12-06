@@ -113,7 +113,7 @@ describe("a global probe that stopped reporting while another still reports", ()
       "Global probe Probe-2 has not reported since 2026-12-04 11:54 UTC. 12 monitors are checked by no other probe, and 3 monitors are checked from fewer probes than set.",
     );
     expect(findings[0]!.fixSentence).toBe(
-      "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors on the Global Probes page, and delete it.",
+      "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors under Settings > Global Probes, and delete it.",
     );
     // The reader's language and plural, in the Admin Dashboard.
     expect(findings[0]!.plurals).toEqual({

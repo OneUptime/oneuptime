@@ -1713,7 +1713,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}.",
     ),
     fix: translationKey(
-      "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors on the Global Probes page, and delete it.",
+      "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors under Settings > Global Probes, and delete it.",
     ),
   },
   [InstallationHealthFindingId.ProbeWorkRefused]: {
@@ -2311,7 +2311,7 @@ export const INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS: {
 // The fix of a global probe that stopped while no monitor uses it (#12953).
 export const INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX: string =
   translationKey(
-    "Start the probe again if you still need it (its log says why it stopped), or delete it on the Global Probes page: no monitor uses it.",
+    "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it.",
   );
 
 // The monitors a global probe that stopped leaves checked by no other probe (#12953).
