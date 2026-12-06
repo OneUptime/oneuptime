@@ -1346,8 +1346,9 @@ describe("the release channel APP_TAG names (#12895)", () => {
         channelBranch: "stable",
       }),
     ).toEqual({ stopped: true });
+    // git's own words say which: no such branch yet, or no way to the remote.
     expect(out.lines).toEqual([
-      "  ✗ git fetch could not get origin/stable, the branch of the stable channel APP_TAG names, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.",
+      "  ✗ git fetch could not get origin/stable, the branch of the stable channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the stable channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.",
     ]);
     // A branch the remote may not have stays out of what git fetches.
     expect(git.commands()).not.toContain(
