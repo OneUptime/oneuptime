@@ -142,6 +142,8 @@ A coluna **Status** diz em que ponto cada domínio está a caminho do HTTPS, em 
 | Certificado emitido, renovado automaticamente. | Pronto. O domínio serve o certificado por HTTPS, e o OneUptime o renova. |
 | Certificado emitido, mas a renovação falhou. Continuamos tentando. | O domínio ainda serve um certificado válido, mas a última renovação falhou, pelo motivo na linha de baixo. O OneUptime tenta de novo bem antes de o certificado expirar. |
 | Usa o seu certificado carregado. | O registro está verificado, e o domínio é servido com o certificado que você carregou. |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | Verificado. Usa o HTTPS do seu próprio proxy. | Numa instalação auto-hospedada sem chave de conta do Let's Encrypt, o registro está verificado e o domínio está no ar. O HTTPS dele fica por conta do seu próprio proxy, a menos que você envie um certificado. |
 
 Se uma solicitação falha, as causas comuns são um registro CAA no seu domínio que não permite `letsencrypt.org` e, numa instalação auto-hospedada, um servidor que o Let's Encrypt não consegue alcançar na porta 80.

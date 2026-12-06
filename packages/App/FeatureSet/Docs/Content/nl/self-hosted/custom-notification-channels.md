@@ -187,6 +187,14 @@ Een verzoek telt als afgeleverd wanneer uw dienst binnen 10 seconden antwoordt m
 
 De uitkomst van elke poging staat in het bereikbaarheidslogboek van de persoon, met de naam van het kanaal en de status waarmee uw dienst antwoordde, nooit de URL. Een oproep die niet wordt afgeleverd, stopt het bereikbaarheidsbeleid niet: als niemand bevestigt, escaleert het zoals gewoonlijk. Houd verderop in uw regels een e-mail- of sms-regel als uw dienst de enige manier is om mensen te bereiken.
 
+### When a Channel Stops Delivering
+
+On the **Aangepaste kanalen** page, each channel's **Status** says how its pages go. **Mislukt** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#bericht-krijgen-als-e-mail-of-de-sondes-stoppen), and once more when the channels deliver again.
+
+The next page or **Test verzenden** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## Testverzoeken
 
 **Test verzenden**, op de pagina in het Admin Dashboard of bij iemands meldingsmethoden, stuurt een verzoek met `event` op `test`, de persoon die erop drukte als `user`, en `notificationId`, `record` en `actions` op `null`. Gebruik het om uw dienst uit te proberen voordat er een echte oproep binnenkomt.

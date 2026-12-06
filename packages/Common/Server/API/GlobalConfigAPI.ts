@@ -13,7 +13,13 @@ import MasterAdminAuthorization from "../Middleware/MasterAdminAuthorization";
 import CallAndSmsGatewayTest, {
   CallAndSmsGatewayTestResult,
 } from "../Utils/CallAndSmsGatewayTest";
-import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
+import ServerSendingStatus, {
+  ServerExtendedChannelHealthStatus,
+} from "../Utils/ServerSending/ServerSendingStatus";
+import {
+  ServerMessagingChannelStatus,
+  ServerMessagingChannelStatusAnswer,
+} from "../../Types/ServerSending/ServerMessagingChannelStatus";
 import ServerEmailLogReader from "../Utils/ServerSending/ServerEmailLogReader";
 import { ServerEmailLogAnswer } from "../../Types/Email/ServerEmailLog";
 import { SERVER_CHANNEL_SETUP_SELECT } from "../Utils/ServerSending/ServerChannelSetup";
@@ -220,6 +226,55 @@ export default class GlobalConfigAPI extends BaseAPI<
         try {
           const answer: ServerSendingStatusAnswer =
             await ServerSendingStatus.getAnswer();
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/messaging-channel-status - where the server's
+     * WhatsApp and Telegram stand (#12951): each channel's state, when a
+     * message last went out, since when it fails and what was last
+     * answered - what Admin Health says, for the channel's own settings
+     * page (Types/ServerSending/ServerMessagingChannelStatus). Master
+     * admins only, as /sending-status.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/messaging-channel-status`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statuses: Array<ServerExtendedChannelHealthStatus> =
+            await ServerSendingStatus.getExtendedChannelStatuses();
+
+          const answer: ServerMessagingChannelStatusAnswer = {
+            channels: statuses.map(
+              (
+                status: ServerExtendedChannelHealthStatus,
+              ): ServerMessagingChannelStatus => {
+                return {
+                  channel: status.channel,
+                  state: status.state,
+                  lastWorkedAt: status.lastWorkedAt,
+                  failingSince: status.failingSince,
+                  lastFailure: status.lastFailure,
+                  // The last check of its credentials (#12949).
+                  credentialsCheckedAt: status.credentialsCheckedAt || null,
+                  credentialsUnchecked: status.credentialsUnchecked || null,
+                  isCredentialsRefused: status.isCredentialsRefused === true,
+                };
+              },
+            ),
+          };
 
           return Response.sendJsonObjectResponse(
             req,

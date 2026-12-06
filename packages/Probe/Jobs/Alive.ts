@@ -1,6 +1,11 @@
-import { PROBE_HOST_IP_ADDRESSES, PROBE_INGEST_URL } from "../Config";
+import {
+  ONEUPTIME_BASE_URL,
+  PROBE_HOST_IP_ADDRESSES,
+  PROBE_INGEST_URL,
+} from "../Config";
 import Register from "../Services/Register";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeSelfMonitoring from "../Utils/ProbeSelfMonitoring";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_1M_MAX_MS,
 } from "../Utils/ProbeCronJitter";
@@ -14,6 +19,8 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import BasicCron from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
+import { applyRaisedLogLevel } from "Common/Server/Utils/RaisedLogLevel";
+import { readRaisedLogLevelFromAnswer } from "Common/Types/AdminDashboard/RaisedLogLevel";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import ProbeInterfaceAddressesUtil, {
@@ -129,6 +136,19 @@ export async function checkAliveAndReport(): Promise<void> {
 
     if (result.isSuccess()) {
       ProbePendingWorkGate.updateFromAliveResponse(result.data);
+      /*
+       * The level to log at, as the server says now (#12835): one a master
+       * admin raised for the global probes, or LOG_LEVEL.
+       */
+      applyRaisedLogLevel(readRaisedLogLevelFromAnswer(result.data));
+      /*
+       * Whether to send this probe's own telemetry to the project that
+       * watches OneUptime, as the server says now (#12833).
+       */
+      ProbeSelfMonitoring.applyAliveAnswer({
+        answer: result.data,
+        baseUrl: ONEUPTIME_BASE_URL.toString(),
+      });
       ProbeReadiness.markAliveSuccess();
       logger.debug("Probe update sent to server successfully.");
     } else {

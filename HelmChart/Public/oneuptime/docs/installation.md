@@ -58,6 +58,15 @@ global:
   storageClass: "standard"
 ```
 
+Without one, the volumes wait for a default class, and so do the databases.
+`helm install` checks for you: when the cluster has no default class, it ends
+with a warning that lists the classes, and the commands that make one the
+default or install again with it named. To check, it lists the cluster's
+StorageClasses, which belong to the cluster: when you may act in one
+namespace alone, Kubernetes refuses, and `helm install` fails with
+`storageclasses.storage.k8s.io is forbidden`. Then name a class as above, or
+add `global.storageClassCheck: false`.
+
 ## 3. Install the chart
 
 ```console
@@ -65,10 +74,59 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-`helm install` ends by printing the address to open. Once the pods are running
-(`kubectl get pods`), open it and sign up: the first account becomes the admin
-of this OneUptime. For the full list of settings you can put in `values.yaml`,
-see the [Configuration reference](configuration.md).
+`helm install` ends by printing the address to open, and the command that
+prints the sign-up link that creates the admin account:
+
+```console
+echo "http://<host>/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Once the pods are running (`kubectl get pods`), open that link and sign up.
+The first account becomes the admin of this OneUptime, and only a link that
+holds the server's setup token can create it. To have OneUptime create the
+account as it starts instead, set `firstAdmin`: see
+[The admin account](configuration.md#the-admin-account). For the full list of
+settings you can put in `values.yaml`, see the
+[Configuration reference](configuration.md).
+
+Installing with Argo CD instead? Add `gitops: argocd` to the values, so that
+OneUptime's keys and database passwords are made once in the cluster rather
+than anew on every render: see
+[Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
+## On bare metal
+
+The chart's gateway Service, `my-oneuptime-nginx`, is a `LoadBalancer`
+Service, which a cloud gives an address. On bare metal, or any cluster
+without a load balancer of its own, it shows `EXTERNAL-IP <pending>` until
+something gives it one:
+
+```console
+kubectl get service my-oneuptime-nginx
+```
+
+Either:
+
+- **Give it an address with MetalLB.** Install
+  [MetalLB](https://metallb.io/installation/), then give the chart addresses
+  on your nodes' network that nothing else uses, not even a node:
+
+  ```yaml
+  metalLb:
+    ipAddressPool:
+      enabled: true
+      addresses:
+        - 192.0.2.10/32
+  ```
+
+  The chart creates a MetalLB address pool of them, has MetalLB announce it,
+  and the gateway Service takes its address from it. Point `host`'s DNS
+  record at that address. See [MetalLB](configuration.md#metallb).
+- **Or use a node port.** With `nginx.service.type: NodePort`, people reach
+  OneUptime on a port of every node, from 30000 to 32767 by default: see
+  [Serve OneUptime on another port](#serve-oneuptime-on-another-port). An
+  ingress controller of your own also works: see
+  [Use your own ingress controller](configuration.md#use-your-own-ingress-controller).
 
 ## Serve OneUptime on another port
 
@@ -117,10 +175,11 @@ Before you settle on another port, check these:
   `host: 192.0.2.10:31234`, and upgrade.
 - **An Ingress.** With `ingress.enabled: true`, people come in through your
   Ingress controller, on its ports, and the Ingress forwards them to
-  `nginx.ports.http` by itself. When `host` has a port, also list the name
-  without it under `ingress.hosts` (`- host: oneuptime.example.com`):
-  otherwise the Ingress takes its rule from `host`, and Kubernetes refuses a
-  rule with a port.
+  `nginx.ports.http` by itself. Its rule is for `host` without the port,
+  which Kubernetes refuses in a rule. See
+  [Use your own ingress controller](configuration.md#use-your-own-ingress-controller).
+  Gateway API routes (`gatewayApi.enabled: true`) do the same through a
+  Gateway of yours: see [Use Gateway API](configuration.md#use-gateway-api).
 - **Let's Encrypt.** Let's Encrypt checks that you own a name by connecting to
   it on port 80, so `ssl.provision: true` and certificates for status pages
   on custom domains work only while port 80 reaches the gateway. For HTTPS on
@@ -144,10 +203,34 @@ helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-We release frequently — often several times a day — and upgrades are usually
-safe. Always read the [release notes](https://github.com/OneUptime/oneuptime/releases)
-and the [Upgrade notes](upgrade-notes.md) before upgrading, since breaking
-changes are documented there.
+Upgrade with your values file, or with `--reset-then-reuse-values` (Helm
+3.14+) if you set values with `--set`. Not with `--reuse-values`: it keeps the
+previous chart's defaults, its `image.tag` among them, so OneUptime stays on
+the version it ran. When that happens, the upgrade's notes warn, name the
+`image.tag` left behind and print the command that fixes it.
+
+Upgrade one major version at a time. `helm upgrade` refuses to take a release
+from 16.x straight to 18.x, and so does the migration Job, before it migrates
+anything: each major version's migrations are written against the state the
+one before it leaves. Take the latest chart of each major version in turn, and
+let its migration Job finish before the next:
+
+```console
+# The chart's versions are OneUptime's
+helm search repo oneuptime/oneuptime --versions
+
+helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml --version <latest 17.x>
+```
+
+To skip one anyway, with a backup you have checked, set
+`migrate.allowMajorSkip: true` for that upgrade, and back to `false` after it.
+
+We release frequently — often several times a day — and upgrades within a
+major version are usually safe. Always read the
+[release notes](https://github.com/OneUptime/oneuptime/releases) and the
+[Upgrade notes](upgrade-notes.md) before upgrading, since breaking changes are
+documented there, and before each major version
+[what it asks of you](upgrade-notes.md#major-versions).
 
 ## Uninstalling
 
@@ -156,6 +239,48 @@ To remove the `my-oneuptime` release:
 ```console
 helm uninstall my-oneuptime
 ```
+
+`helm uninstall` leaves your data in the namespace on purpose. It keeps:
+
+- the Secrets that hold OneUptime's keys and the database passwords:
+  `my-oneuptime-secrets` (the encryption key, the cluster key and the probe
+  keys), `my-oneuptime-postgresql`, `my-oneuptime-clickhouse` and
+  `my-oneuptime-valkey`, and `my-oneuptime-valkey-queue`,
+  `my-oneuptime-postgresql-cnpg-superuser`, `my-oneuptime-clickhouse-altinity`
+  and `my-oneuptime-altinity-clickhouse-operator` when you turned those on;
+- the databases' volumes: `data-my-oneuptime-postgresql-0`, and the others
+  named `data-my-oneuptime-...`.
+
+A later `helm install my-oneuptime` in the same namespace picks up where the
+last one stopped. It reuses the kept keys and passwords, so the databases
+accept OneUptime again and it reads what it stored. Its install notes name the
+Secrets it reused.
+
+Back up the encryption key before you uninstall, and keep the copy outside
+the cluster. Without it, nothing OneUptime encrypted can be read, nobody can
+sign in with a password, and every API, probe and ingestion key stops working
+([Keep your keys](https://oneuptime.com/docs/installation/kubernetes#keep-your-keys)):
+
+```console
+kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.encryption-secret}' | base64 --decode
+```
+
+To start fresh instead, with new keys and empty databases, delete the kept
+Secrets and the volumes together after the uninstall. Deleting only the
+Secrets locks the next install out of the kept databases, and deleting a
+volume deletes its data for good:
+
+```console
+kubectl delete secret --ignore-not-found my-oneuptime-secrets \
+  my-oneuptime-postgresql my-oneuptime-clickhouse my-oneuptime-valkey my-oneuptime-redis \
+  my-oneuptime-valkey-queue my-oneuptime-postgresql-cnpg-superuser \
+  my-oneuptime-clickhouse-altinity my-oneuptime-altinity-clickhouse-operator
+kubectl get pvc -o name | grep -E '/data-my-oneuptime-(postgresql|clickhouse-shard0|clickhouse-keeper|valkey|valkey-queue|vllm)-[0-9]+$' | xargs kubectl delete
+```
+
+With CloudNativePG or the Altinity operator, the database is kept too, as
+below: delete its `Cluster` or `ClickHouseInstallation`, and the
+ClickHouseInstallation's volumes, as [Databases](databases.md) says.
 
 > **Heads up:** if you enabled a bundled operator (CloudNativePG or Altinity),
 > `helm uninstall` keeps the database itself (the chart marks it

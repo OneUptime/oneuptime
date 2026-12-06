@@ -72,6 +72,8 @@ A fleet of **10 clusters**, each with about 10 nodes and 100 pods logging at INF
 
 Storage scales **linearly with retention**: a 90-day window costs about three times a 30-day one.
 
+Once the server runs, **Admin Dashboard → OneUptime Health → Capacity** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### Memory and disk type
 
 - **Use NVMe or SSD.** Telemetry is write-heavy with bursts of aggregation reads; ClickHouse on spinning disks struggles.
@@ -104,7 +106,7 @@ Beyond the datastores, size the stateless workloads. Until you set their `resour
 
 Each runs Node.js, which sizes its heap to the memory limit of its container (`resources.limits.memory`): 75% of the limit, at least 256 MB and at most 8096 MB. Without a limit, the heap can grow to 8096 MB. The rest of the limit is for the memory Node.js uses outside its heap. To choose the heap yourself, set `NODE_OPTIONS` to `--max-old-space-size=` followed by a size in MB, in the service's `extraEnv` (with Docker Compose, in the service's `environment`, in an override file). It takes precedence over the size the limit gives.
 
-The chart bundles **KEDA**, so the app, workers, probes and the global Runner can scale on their queue backlog. Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example). With a `scale` profile, `keda.enabled` alone is enough for the workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA. On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Services that KEDA does not manage can use a CPU or memory autoscaler instead (`autoscaling`).
+The chart bundles **KEDA**, so the app, workers, probes and the global Runner can scale on their queue backlog. Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example). With a `scale` profile, `keda.enabled` alone is enough for the workers, the critical workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA. On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Services that KEDA does not manage can use a CPU or memory autoscaler instead (`autoscaling`).
 
 You don't have to set up sticky sessions for the app's replicas. A page opens its live updates as one WebSocket: a single request, after which the connection stays with the app pod that answered it. On a network that blocks WebSockets, the browser falls back to HTTP long-polling, whose requests all have to reach the same app pod, and the ingress gateway keeps them on one: its answer to the first sets the `oneuptime_realtime_route` cookie, which names the app pod that answered, and the page's later requests go to that pod for as long as it runs. It does so through its connection pools to the app: with `nginx.upstreamKeepalive.enabled: false`, it sends each request to any app pod, and long-polling works with one app replica only. If your own ingress controller sends requests to the app in the gateway's place (`nginx.enabled: false`), give `/realtime` cookie affinity there.
 
@@ -173,16 +175,16 @@ These tiers size the OneUptime backend. The agent you install on each monitored 
 
 ## High availability
 
-The chart's built-in datastores run as **single instances** by default. For production high availability:
+The chart's built-in datastores run as **single instances** by default, under every `scale` profile. On a new install, `highAvailability: true` makes PostgreSQL and ClickHouse highly available in one setting:
 
 | Datastore | For high availability |
 | --- | --- |
-| **PostgreSQL** | Turn on the bundled [CloudNativePG](https://cloudnative-pg.io) operator (`postgresOperator.cnpg.enabled`) with **3 instances** (`postgresOperator.cnpg.instances`): a primary and two hot standbys, with automatic failover. |
-| **ClickHouse** | Turn on the bundled [Altinity](https://github.com/Altinity/clickhouse-operator) operator (`clickhouseOperator.altinity.enabled`) with **2 or more replicas per shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Its bundled ClickHouse Keeper runs **3 nodes** for quorum. Add shards (`shardsCount`) once one node's disk or memory is the limit. |
-| **Valkey** | The chart does not replicate it. Point OneUptime at an external managed Redis or Valkey with automatic failover (`externalValkey`). OneUptime connects to a single host and port, so use the service's primary endpoint, not a cluster-mode one. |
+| **PostgreSQL** | `highAvailability: true` runs it on the bundled [CloudNativePG](https://cloudnative-pg.io) operator (`postgresOperator.cnpg.enabled`) with **3 instances** (`postgresOperator.cnpg.instances`): a primary and two hot standbys, with automatic failover. |
+| **ClickHouse** | `highAvailability: true` runs it on the bundled [Altinity](https://github.com/Altinity/clickhouse-operator) operator (`clickhouseOperator.altinity.enabled`) with **2 or more replicas per shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Its bundled ClickHouse Keeper runs **3 nodes** for quorum. Add shards (`shardsCount`) once one node's disk or memory is the limit. |
+| **Valkey** | `highAvailability: true` gives the queues a Valkey of their own, on a volume, but the chart does not replicate Valkey: the cache stays a **single pod**. For a cache that fails over, point OneUptime at a Redis or Valkey of your own with Sentinel (`externalValkey.sentinel`), or at a managed service's primary endpoint (`externalValkey`), not a cluster-mode one. |
 
 > [!WARNING]
-> Turning on either operator for an existing install starts a new, empty database: neither one copies the data of the single-instance database it replaces. Migrate your data as the chart's guides describe — for [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) and for [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
+> `highAvailability: true` moves no data. On an existing install, the single-instance databases stay where they are, and the install notes print the upgrade that moves each one onto its operator, as the chart's guides describe — for [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) and for [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Turning on either operator yourself would start a new, empty database, so the chart refuses it until the data moves.
 
 ## Retention and how it affects storage
 

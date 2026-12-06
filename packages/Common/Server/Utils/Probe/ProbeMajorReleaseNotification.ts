@@ -10,6 +10,7 @@ import {
   ProbeFeature,
   ProbeMajorReleaseLag,
 } from "../../../Types/Probe/ProbeReportedVersion";
+import ProbeImage from "../../../Types/Probe/ProbeImage";
 import PushNotificationMessage from "../../../Types/PushNotification/PushNotificationMessage";
 import { SMSMessage } from "../../../Types/SMS/SMS";
 import { WhatsAppMessagePayload } from "../../../Types/WhatsApp/WhatsAppMessage";
@@ -39,8 +40,11 @@ import { createWhatsAppMessageFromTemplate } from "../WhatsAppTemplateUtil";
  *
  * No sentence names the release a feature first shipped in, as no "update
  * the probe" sentence does (#10798, Types/Probe/ProbeCapability): it says
- * to update to the latest release, which has every feature a release has
- * shipped. The versions it names are the probe's and OneUptime's own.
+ * to update to the release OneUptime runs, which has every feature
+ * OneUptime hands a probe - from that release's image, or with the update.sh
+ * install.sh wrote (#12960). The newest image can be newer than a
+ * self-hosted OneUptime. The versions it names are the probe's and
+ * OneUptime's own.
  *
  * Pure: the job reads the probe, its owners and the links, and sends.
  */
@@ -224,6 +228,8 @@ export default class ProbeMajorReleaseNotification {
         data.lag,
       ),
       serverRelease: data.lag.serverRelease,
+      // The image of that release, which the probe starts from (#12960).
+      probeImage: ProbeImage.getImage(data.lag.serverRelease),
       majorReleasesBehind: data.lag.majorReleasesBehind.toString(),
       projectName: data.projectName,
       hasMissedFeatures: data.missedFeatures.length > 0 ? "true" : "",
@@ -255,7 +261,7 @@ export default class ProbeMajorReleaseNotification {
     const callRequestMessage: CallRequestMessage = {
       data: [
         {
-          sayMessage: `This is a message from OneUptime. ${summary} Update the probe to the latest OneUptime release. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+          sayMessage: `This is a message from OneUptime. ${summary} Update the probe to the release OneUptime runs. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
         },
       ],
     };

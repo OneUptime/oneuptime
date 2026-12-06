@@ -78,6 +78,26 @@ read_setting() {
     printf '%s' "$value"
 }
 
+# A value ($1) as it goes in a link's query: every byte but A-Z, a-z, 0-9 and
+# ._~- written as %XX. The setup token npm start makes is hex, which it keeps.
+url_encode() {
+    local value="$1"
+    local encoded=""
+    local character
+    local index
+    local LC_ALL=C
+
+    for ((index = 0; index < ${#value}; index++)); do
+        character="${value:index:1}"
+        case "$character" in
+            [A-Za-z0-9._~-]) encoded+="$character" ;;
+            *) encoded+=$(printf '%%%02X' "'$character") ;;
+        esac
+    done
+
+    printf '%s' "$encoded"
+}
+
 # Where a setting ($1) publishes one of the ingress's ports on this server, as
 # Compose publishes it: a port alone ("8080"), or an address and a port
 # ("127.0.0.1:8080", "[::1]:8080", "::1:8080", "10.0.0.5:8080"). Like Compose,
@@ -288,6 +308,7 @@ while [ "$consecutive_ok" -lt "$REQUIRED_CONSECUTIVE_OK" ]; do
     if [ "$attempts" -ge "$MAX_STABILITY_ATTEMPTS" ]; then
         echo "❌ Error: backend never stayed ready for ${REQUIRED_CONSECUTIVE_OK} checks in a row."
         echo "   It answered at least once, so this is a backend that is flapping rather than one that is down."
+        echo "   Run npm run doctor to see why, and how to fix it."
         exit 1
     fi
 
@@ -321,16 +342,30 @@ echo "🚀 OneUptime is up! 🚀"
 echo ""
 
 # Where people open it: HOST, over HTTP_PROTOCOL, as every link OneUptime
-# builds. The first account a new install's sign-up page creates is its admin.
+# builds. A new install's first account becomes its admin, and only a sign-up
+# link that holds the server's setup token (ONEUPTIME_SETUP_TOKEN, #12837)
+# creates it: this prints that link. Without a token of its own in config.env
+# (none, or config.example.env's placeholder, which the server never takes),
+# the server uses one it makes, and writes the link that holds it to the app's
+# log: this says where.
 OPEN_HOST=$(read_setting HOST)
 OPEN_PROTOCOL=$(read_setting HTTP_PROTOCOL)
+SETUP_TOKEN=$(read_setting ONEUPTIME_SETUP_TOKEN)
 
 if [ "$OPEN_PROTOCOL" != "https" ]; then
     OPEN_PROTOCOL="http"
 fi
 
+case "$SETUP_TOKEN" in
+    *please-change-this* | secret) SETUP_TOKEN="" ;;
+esac
+
 if [ -n "$OPEN_HOST" ]; then
-    echo "Open ${OPEN_PROTOCOL}://${OPEN_HOST} in your browser. On a new install, sign up at ${OPEN_PROTOCOL}://${OPEN_HOST}/accounts/register: the first account becomes the admin of this OneUptime."
+    if [ -n "$SETUP_TOKEN" ]; then
+        echo "Open ${OPEN_PROTOCOL}://${OPEN_HOST} in your browser. On a new install, create its admin account at ${OPEN_PROTOCOL}://${OPEN_HOST}/accounts/register?setup=$(url_encode "$SETUP_TOKEN") - only this link, which holds the server's setup token, can create the first account."
+    else
+        echo "Open ${OPEN_PROTOCOL}://${OPEN_HOST} in your browser. On a new install, create its admin account with the sign-up link the app wrote to its log: sh Scripts/Install/WithConfig.sh docker compose logs app | grep \"Create the admin account at\""
+    fi
     # The server's setup checklist: email, HTTPS, sign-ups and the rest (#6824).
     echo "Then finish setting up this server: ${OPEN_PROTOCOL}://${OPEN_HOST}/admin/setup"
 

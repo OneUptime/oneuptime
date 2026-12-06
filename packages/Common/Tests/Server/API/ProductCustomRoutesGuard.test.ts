@@ -1467,10 +1467,30 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * people for help (Settings > Help and Support).
          */
         "packages/Common/Server/API/GlobalConfigAPI.ts": 8,
-        "packages/Common/Server/API/ProbeAPI.ts": 1,
+        /*
+         * #12952: Move Monitors, a master admin's move of every monitor of
+         * one global probe to another, beside the global probes' list.
+         */
+        "packages/Common/Server/API/ProbeAPI.ts": 2,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
-        "packages/App/API/AdminHealth.ts": 3,
+        /*
+         * #12778: a master admin running the Network check from the Health
+         * page. #12933: a master admin retrying or discarding a queue's
+         * failed jobs from it.
+         */
+        "packages/App/API/AdminHealth.ts": 6,
+        /*
+         * #12835: a master admin raising one kind of service's log level
+         * for a while, and ending the raise early (OneUptime Health >
+         * Diagnostic Logs): the server's own logging, of no one product.
+         */
+        "packages/App/API/AdminLogLevel.ts": 2,
+        /*
+         * #12833: Monitor This OneUptime, a master admin turning on or off
+         * the project that watches this OneUptime (Settings).
+         */
+        "packages/App/API/AdminSelfMonitoring.ts": 1,
         "packages/App/FeatureSet/Notification/API/BroadcastEmail.ts": 2,
         /*
          * #7380: Notification/API/ServerAwsIdentity.ts, beside it, registers

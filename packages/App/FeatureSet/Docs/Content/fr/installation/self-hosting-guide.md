@@ -44,6 +44,8 @@ npm start
 ```
 
 **Cela a fonctionné quand** `npm start` se termine par **OneUptime is up!** et l'adresse à ouvrir. Le premier démarrage prend plusieurs minutes, pendant que Docker télécharge les images. Si `npm start` s'arrête avant, il dit quoi changer. [Docker Compose](/docs/installation/docker-compose) donne tous les détails.
+
+Pour seulement essayer OneUptime, le [démarrage rapide autonome](/docs/installation/docker-compose#démarrage-rapide-autonome-sans-clonage-sans-nodejs) le démarre à partir d'un seul fichier, sans clonage ni Node.js, mais sans les scripts qui le mettent à jour, le sauvegardent et le vérifient.
 @tab Kubernetes
 Créez un `values.yaml` avec votre nom de domaine ou votre adresse IP, sans `http://` :
 
@@ -91,20 +93,20 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Pour terminer TLS sur votre propre contrôleur d'ingress à la place, laissez `ssl.provision` désactivé et réglez seulement `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Cela a fonctionné quand** `https://oneuptime.example.com` s'ouvre sans avertissement de certificat. Le premier certificat arrive en général en quelques minutes. Vous essayez OneUptime sur `localhost` ? Sautez cette étape : un certificat demande un nom de domaine.
 
 ## Créer le compte administrateur
 
-Ouvrez votre adresse, comme `https://oneuptime.example.com`, et inscrivez-vous. Le premier compte d'un nouveau serveur en devient l'administrateur principal, qui peut ouvrir l'Admin Dashboard à `/admin`.
+Open the sign-up link that holds your server's setup token, and sign up. Le premier compte d'un nouveau serveur en devient l'administrateur principal, qui peut ouvrir l'Admin Dashboard à `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **Cela a fonctionné quand** `/admin` ouvre l'Admin Dashboard. Tant que l'e-mail, HTTPS ou le choix sur les inscriptions restent ouverts, il s'ouvre sur **Terminez la configuration de ce serveur**.
 
 ## Terminer la configuration du serveur
 
-La page **Configuration du serveur** de l'Admin Dashboard, à `/admin/setup`, liste ce dont un nouveau serveur a besoin, le plus important d'abord. L'e-mail, HTTPS et qui peut s'inscrire sont obligatoires. Les SMS et les appels, une sonde globale, les sauvegardes et les vérifications de mise à jour sont recommandés. Chaque élément a un bouton qui ouvre l'endroit où il se règle, et `npm start` se termine en affichant l'adresse de cette page.
+La page **Configuration du serveur** de l'Admin Dashboard, à `/admin/setup`, liste ce dont un nouveau serveur a besoin, le plus important d'abord. L'e-mail, HTTPS et qui peut s'inscrire sont obligatoires. L'authentification à deux facteurs pour chaque administrateur principal, les SMS et les appels, une sonde globale, les sauvegardes et les vérifications de mise à jour sont recommandés : chaque administrateur principal active l'authentification à deux facteurs dans son propre profil, dans le Dashboard, et d'ici là, la liste et la page Santé OneUptime nomment ceux qui ne l'ont pas encore fait. Chaque élément a un bouton qui ouvre l'endroit où il se règle, et `npm start` se termine en affichant l'adresse de cette page.
 
 :::steps
 ### Configurer l'e-mail
@@ -143,7 +145,7 @@ Il vérifie chaque conteneur, `config.env`, que `HOST` atteint ce serveur, le ce
 Lancez le script de diagnostic du chart contre votre cluster, comme le montre le [guide de dépannage du chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it). Il ne fait que lire, et se termine par un résumé de ce qu'il a trouvé, le plus grave d'abord.
 :::
 
-**Cela a fonctionné quand** le doctor se termine par **Everything looks right.** et sort avec `0`. Il sort avec `1` quand quelque chose est à corriger, et avec `2` quand il n'a pas pu faire ses vérifications. Sur Kubernetes, le résumé n'a aucun constat `CRITICAL`.
+**Cela a fonctionné quand** le doctor se termine par **Everything looks right.** et sort avec `0`. Il sort avec `1` quand quelque chose est à corriger, et avec `2` quand il n'a pas pu faire ses vérifications. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Surveiller quelque chose et être alerté
 

@@ -56,13 +56,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.Values.globalRunner.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.globalRunner.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.globalRunner.podSecurityContext "User" "node" "Indent" 6) }}
       {{- with ($.Values.globalRunner.affinity | default $.Values.affinity) }}
       affinity: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -113,21 +107,30 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- if $.Values.globalRunner.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.globalRunner.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.globalRunner.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
+            # Its own, or the chart-wide one (#12835).
             - name: LOG_LEVEL
-              value: {{ include "oneuptime.envValue" $.Values.logLevel }}
+              value: {{ include "oneuptime.envValue" ($.Values.globalRunner.logLevel | default $.Values.logLevel) }}
+            - name: LOG_FORMAT
+              value: {{ include "oneuptime.envValue" $.Values.logFormat }}
             - name: PORT
               value: {{ $.Values.globalRunner.ports.http | squote }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+              {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.openTelemetryExporter).existingSecret "KeyOf" "headersKey" "Key" "headers") }}
+              {{- . | nindent 14 }}
+              {{- else }}
+              {{- /* From <release>-integrations when set, and the revision restarts the Runner when they change (#12865). */}}
+              {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS") }}
+              {{- . | nindent 14 }}
+              {{- else }}
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
+              {{- end }}
+              {{- end }}
+            {{- with include "oneuptime.integrations.revisionEnv" (dict "Values" $.Values "Names" (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
             {{- if $.Values.openTelemetryExporter.metricsTemporality }}
@@ -150,6 +153,10 @@ spec:
               value: "00000000-0000-0000-0000-000000000002"
             - name: ONEUPTIME_RUNNER_KEY
               {{- include "oneuptime.globalRunnerKeyValue" $ | nindent 14 }}
+            {{- /* Restarts the Runner when globalRunner.key, set in the values, changes. */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "global-runner-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: ONEUPTIME_RUNNER_CONCURRENCY
               value: {{ $.Values.globalRunner.concurrency | squote }}
             {{- /*
@@ -168,6 +175,7 @@ spec:
               value: {{ $.Values.globalRunner.enableProfiling | quote }}
             {{- end }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.globalRunner.nodeMaxHeapMb "Resources" $runnerEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.globalRunner.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "ExtraEnv" $.Values.globalRunner.extraEnv) | nindent 12 }}
             {{- with $.Values.globalRunner.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

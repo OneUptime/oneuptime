@@ -47,14 +47,14 @@ Deze pagina beschrijft wat elke editie bevat, hoe u de Enterprise Edition draait
 | IP-toelatingslijsten voor statuspagina's, openbare dashboards en formulieren | Nee | Ja | Abonnement Scale en hoger |
 | Toegangsbeheer voor statuspagina's: hoe lang lezers van een privé-statuspagina aangemeld blijven, en wie zich kan abonneren | Nee | Ja | Abonnement Scale en hoger |
 | "Powered by OneUptime" verbergen op statuspagina's | Nee | Ja | Abonnement Scale en hoger |
-| **Health**-dashboards van het beheer: overzicht van de instantie, achtergrondwachtrijen, instantielogs, PostgreSQL, Valkey, ClickHouse-cluster, diagnoselogs en telemetrie-inname | Nee | Ja | Niet van toepassing |
+| **Health**-dashboards van het beheer: overzicht van de instantie, achtergrondwachtrijen, PostgreSQL, Valkey, ClickHouse-cluster, diagnoselogs en telemetrie-inname | Nee | Ja | Niet van toepassing |
 | **Query Console** van het beheer | Nee | Ja | Niet beschikbaar |
 | Health-alerts voor PostgreSQL en Valkey (Redis) | Nee | Ja | Niet van toepassing |
 | [Back-ups](/docs/installation/backups) van PostgreSQL en ClickHouse naar uw eigen opslag, volgens een schema, met terugzetten | Nee | Ja | Niet van toepassing |
 | [Aangepaste meldingskanalen](/docs/self-hosted/custom-notification-channels): mensen oproepen via uw eigen dienst, zoals de app van uw bedrijf | Nee | Ja | Niet van toepassing |
 | [Sessieduur](/docs/self-hosted/session-length): hoe lang mensen aangemeld blijven, en hoe lang zonder OneUptime te gebruiken | Nee | Ja | Niet van toepassing |
 | Capaciteitsweergave van ClickHouse, capaciteitsalerts en automatisch opschonen van de schijf | Ja | Ja | Niet van toepassing |
-| Migratiestatus, supportbundel en globale sondes in het Admin-dashboard | Ja | Ja | Niet van toepassing |
+| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | Ja | Ja | Niet van toepassing |
 | Beheer van de Enterprise-licentie, de plaatsen en de instanties | Nee | Ja | Niet van toepassing |
 
 Single sign-on omvat "Require SSO to sign in" voor projecten, privé-statuspagina's en de hele instantie, in beide edities.

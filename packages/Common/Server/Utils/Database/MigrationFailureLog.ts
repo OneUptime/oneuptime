@@ -3,6 +3,7 @@ import { DataSource, DataSourceOptions } from "typeorm";
 import logger from "../Logger";
 import { AppVersion } from "../../EnvironmentConfig";
 import SchemaMigrationList from "../../Infrastructure/Postgres/SchemaMigrationList";
+import { SchemaMigrationRunnerLockTimeoutError } from "../../Infrastructure/Postgres/SchemaMigrationRunnerLock";
 
 /*
  * Records migrations that FAILED to apply into the "MigrationFailure" table so
@@ -17,6 +18,11 @@ import SchemaMigrationList from "../../Infrastructure/Postgres/SchemaMigrationLi
 export enum MigrationFailureType {
   PostgresSchema = "PostgresSchema",
   DataMigration = "DataMigration",
+  /*
+   * A startup migration (Workers/StartupMigrations), run on every start:
+   * its failures stand until a later start runs it (#12891).
+   */
+  StartupMigration = "StartupMigration",
 }
 
 // Keep a single row bounded so a pathological error/stack can't bloat the table.
@@ -120,6 +126,28 @@ export async function recordMigrationFailure(
 }
 
 /*
+ * Delete one migration's failed attempts once it has run (#12891): a startup
+ * migration runs on every start, so its failure stands only until a later
+ * start runs it. Best-effort, as recording one is: never throws.
+ */
+export async function clearMigrationFailures(
+  dataSource: DataSource,
+  input: { migrationName: string; migrationType: MigrationFailureType },
+): Promise<void> {
+  try {
+    await dataSource.query(
+      `DELETE FROM "MigrationFailure" WHERE "migrationType" = $1 AND "migrationName" = $2`,
+      [input.migrationType, input.migrationName],
+    );
+  } catch (err) {
+    logger.debug(
+      `Could not clear the recorded failures of "${input.migrationName}" (${input.migrationType}); continuing.`,
+    );
+    logger.debug(err);
+  }
+}
+
+/*
  * The TypeORM schema runner (migrationsRun) applies migrations in ascending
  * timestamp order and halts at the first failure, so the FIRST defined
  * migration not yet in the `migrations` table is exactly the one that failed.
@@ -142,6 +170,15 @@ export async function recordSchemaMigrationFailureBestEffort(
   if (
     (dataSourceOptions as { migrationsRun?: boolean }).migrationsRun !== true
   ) {
+    return;
+  }
+
+  /*
+   * Nor when this process never got its turn at the migrations: another one
+   * applied them the whole time it waited (SchemaMigrationRunnerLock), and no
+   * migration failed.
+   */
+  if (originalError instanceof SchemaMigrationRunnerLockTimeoutError) {
     return;
   }
 

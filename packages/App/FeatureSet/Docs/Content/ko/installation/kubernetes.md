@@ -25,6 +25,31 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **제대로 되었다면** `kubectl get pods`가 모든 파드를 `Running`으로 보여 주고, 그 주소에서 OneUptime이 열립니다. 그다음은 [자체 호스팅 가이드](/docs/installation/self-hosting-guide)에서 이어집니다: HTTPS, 관리자 계정, 그리고 이메일, SMS, 전화.
 
+To check it from inside the cluster, run `helm test my-oneuptime --logs`. It asks OneUptime what is wrong with itself, such as a database it cannot reach or a migration that failed, and prints each problem with its fix. The setup steps a new server still has open, such as email and HTTPS, are listed and do not fail it.
+
+### Create the admin account
+
+The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+
+```bash
+echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
+```
+
+```yaml title="values.yaml"
+firstAdmin:
+  email: you@example.com
+  existingSecret:
+    name: oneuptime-first-admin
+```
+
+Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+
 ## 데이터 백업하기
 
 OneUptime은 클러스터의 영구 볼륨에 데이터를 보관합니다. PostgreSQL에는 프로젝트, 모니터, 인시던트, 상태 페이지, 사용자가, ClickHouse에는 로그, 트레이스, 메트릭이 들어 있습니다. 다음 방법 중 하나로 두 가지 모두를 클러스터 밖의 스토리지에 백업하세요:
@@ -48,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 이 일정으로 PostgreSQL이 매일 03:00에 백업됩니다. CloudNativePG는 오래된 볼륨 스냅샷을 지우지 않으므로, 더 이상 필요 없는 스냅샷은 직접 지우세요.
 
-OneUptime은 OneUptime 밖에서 만든 백업을 볼 수 없습니다. 백업이 실행되기 시작하면 Admin Dashboard의 **서버 설정** 페이지에서 백업 항목의 **이 서버는 백업되고 있습니다**를 클릭하세요.
+OneUptime은 OneUptime 밖에서 만든 백업을 볼 수 없습니다. 백업이 실행되기 시작하면 Admin Dashboard의 **서버 설정** 페이지에서 백업 항목의 **이 서버는 백업되고 있습니다**를 클릭하세요. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## 키 보관하기
 
@@ -65,4 +90,5 @@ encryptionSecret: <random string>
 - [자체 호스팅 가이드](/docs/installation/self-hosting-guide): 빈 클러스터에서 호출을 보내는 서버까지.
 - [업그레이드](/docs/installation/upgrading): 업그레이드할 때마다 먼저 백업합니다.
 - [백업](/docs/installation/backups): 엔터프라이즈 에디션의 예약 백업.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

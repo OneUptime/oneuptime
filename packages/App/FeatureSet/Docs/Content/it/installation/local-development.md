@@ -66,7 +66,7 @@ Chiede la tua password di sudo, poi costruisce le immagini e avvia i container i
 
 ### Aprire OneUptime
 
-Apri `http://localhost` e registrati. Il primo account diventa l'amministratore principale, che può aprire l'Admin Dashboard su `http://localhost/admin`.
+Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. Il primo account diventa l'amministratore principale, che può aprire l'Admin Dashboard su `http://localhost/admin`.
 :::
 
 ## Lavorare sul codice

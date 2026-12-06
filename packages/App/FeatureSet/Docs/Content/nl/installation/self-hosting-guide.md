@@ -44,6 +44,8 @@ npm start
 ```
 
 **Het is gelukt als** `npm start` eindigt met **OneUptime is up!** en het adres om te openen. De eerste start duurt enkele minuten, terwijl Docker de images downloadt. Stopt `npm start` eerder, dan zegt het wat u moet wijzigen. [Docker Compose](/docs/installation/docker-compose) heeft alle details.
+
+Alleen om OneUptime uit te proberen start de [zelfstandige snelstart](/docs/installation/docker-compose#zelfstandige-snelstart-geen-clone-geen-nodejs) het vanuit één bestand, zonder clone en zonder Node.js, maar zonder de scripts die het bijwerken, er een back-up van maken en het controleren.
 @tab Kubernetes
 Maak een `values.yaml` met uw domeinnaam of IP-adres, zonder `http://`:
 
@@ -91,20 +93,20 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Om TLS in plaats daarvan bij een eigen ingress controller te laten eindigen, laat u `ssl.provision` uit en zet u alleen `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Het is gelukt als** `https://oneuptime.example.com` opent zonder certificaatwaarschuwing. Het eerste certificaat komt meestal binnen een paar minuten. Probeert u OneUptime op `localhost`? Sla deze stap over: een certificaat vraagt een domeinnaam.
 
 ## Het beheerdersaccount aanmaken
 
-Open uw adres, zoals `https://oneuptime.example.com`, en registreer u. Het eerste account op een nieuwe server wordt de hoofdbeheerder ervan, die het Admin Dashboard op `/admin` kan openen.
+Open the sign-up link that holds your server's setup token, and sign up. Het eerste account op een nieuwe server wordt de hoofdbeheerder ervan, die het Admin Dashboard op `/admin` kan openen. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **Het is gelukt als** `/admin` het Admin Dashboard opent. Zolang e-mail, HTTPS of de keuze over registraties nog openstaan, opent het op **Rond de inrichting van deze server af**.
 
 ## De server afmaken
 
-De pagina **Serverinstelling** van het Admin Dashboard, op `/admin/setup`, somt op wat een nieuwe server nodig heeft, het belangrijkste eerst. E-mail, HTTPS en wie zich mag registreren zijn verplicht. Sms en oproepen, een globale sonde, back-ups en updatecontroles worden aanbevolen. Elk punt heeft een knop die de plek opent waar het wordt ingesteld, en `npm start` eindigt met het adres van deze pagina.
+De pagina **Serverinstelling** van het Admin Dashboard, op `/admin/setup`, somt op wat een nieuwe server nodig heeft, het belangrijkste eerst. E-mail, HTTPS en wie zich mag registreren zijn verplicht. Tweefactorauthenticatie voor elke hoofdbeheerder, sms en oproepen, een globale sonde, back-ups en updatecontroles worden aanbevolen: elke hoofdbeheerder zet tweefactorauthenticatie aan in het eigen profiel in het Dashboard, en tot die tijd noemen de checklist en de pagina OneUptime-gezondheid wie dat nog niet heeft gedaan. Elk punt heeft een knop die de plek opent waar het wordt ingesteld, en `npm start` eindigt met het adres van deze pagina.
 
 :::steps
 ### E-mail instellen
@@ -143,7 +145,7 @@ Hij controleert elke container, `config.env`, of `HOST` deze server bereikt, het
 Voer het diagnosescript van de chart uit tegen uw cluster, zoals de [probleemoplossingsgids van de chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) laat zien. Het leest alleen, en eindigt met een samenvatting van wat het vond, het ergste eerst.
 :::
 
-**Het is gelukt als** de doctor eindigt met **Everything looks right.** en stopt met `0`. Hij stopt met `1` als er iets te verhelpen is, en met `2` als hij zijn controles niet kon uitvoeren. Op Kubernetes heeft de samenvatting geen enkele bevinding `CRITICAL`.
+**Het is gelukt als** de doctor eindigt met **Everything looks right.** en stopt met `0`. Hij stopt met `1` als er iets te verhelpen is, en met `2` als hij zijn controles niet kon uitvoeren. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Iets bewaken en gealarmeerd worden
 

@@ -1,0 +1,607 @@
+"use strict";
+
+/**
+ * platform.preset (#12859): every pod the chart renders passes Pod Security
+ * "restricted".
+ *
+ * A namespace that enforces restricted refused every pod the chart ran, and
+ * even baseline refused the probe, which adds NET_RAW for ping: the probe
+ * Deployment made no pod, and monitors stopped being checked. platform.preset
+ * (templates/_security-context.tpl) gives each pod what restricted,
+ * OpenShift's restricted-v2 SCC and GKE Autopilot ask for. These tests render
+ * the whole chart under each preset, with everything a preset can run turned
+ * on (the operators of highAvailability and the database moves included, with
+ * the values docs/configuration.md gives them under "Pod Security"), and hold
+ * every pod spec to the rules of
+ * https://kubernetes.io/docs/concepts/security/pod-security-standards/ as
+ * Kubernetes 1.33 checks them:
+ *
+ *   - restricted and gke-autopilot: every container runs as a user Kubernetes
+ *     can check is not root, by number (an image's USER node is a name, and
+ *     the kubelet refuses to start a runAsNonRoot container whose user it
+ *     cannot check);
+ *   - openshift: no pod asks for a user, group or fsGroup, which
+ *     restricted-v2 assigns from the namespace's range and refuses outside it.
+ *
+ * tests/platform-preset_test.yaml in the chart holds each pod's contexts, the
+ * Jobs that render only against a cluster, the guards and NOTES.
+ */
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
+const { REPO_ROOT } = require("./Utils/ComposePorts");
+
+const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
+const CONFIGURATION_DOC = path.join(CHART, "docs", "configuration.md");
+
+// --- Pod Security Standards --------------------------------------------------
+
+// Baseline's capabilities: restricted adds NET_BIND_SERVICE alone.
+const RESTRICTED_ADDED_CAPABILITIES = ["NET_BIND_SERVICE"];
+
+// The sysctls every level allows ("safe" sysctls).
+const SAFE_SYSCTLS = new Set([
+  "kernel.shm_rmid_forced",
+  "net.ipv4.ip_local_port_range",
+  "net.ipv4.ip_unprivileged_port_start",
+  "net.ipv4.tcp_syncookies",
+  "net.ipv4.ping_group_range",
+  "net.ipv4.ip_local_reserved_ports",
+  "net.ipv4.tcp_keepalive_time",
+  "net.ipv4.tcp_fin_timeout",
+  "net.ipv4.tcp_keepalive_intvl",
+  "net.ipv4.tcp_keepalive_probes",
+]);
+
+const RESTRICTED_VOLUME_TYPES = new Set([
+  "configMap",
+  "csi",
+  "downwardAPI",
+  "emptyDir",
+  "ephemeral",
+  "persistentVolumeClaim",
+  "projected",
+  "secret",
+]);
+
+const SECCOMP_TYPES = new Set(["RuntimeDefault", "Localhost"]);
+
+const SELINUX_TYPES = new Set([
+  "",
+  "container_t",
+  "container_init_t",
+  "container_kvm_t",
+  "container_engine_t",
+]);
+
+function containersOf(spec) {
+  return [
+    ...(spec.initContainers || []),
+    ...(spec.containers || []),
+    ...(spec.ephemeralContainers || []),
+  ];
+}
+
+// What Pod Security restricted refuses in a pod spec, one line each.
+function restrictedProblemsOf(spec) {
+  const problems = [];
+  const pod = spec.securityContext || {};
+
+  for (const field of ["hostNetwork", "hostPID", "hostIPC"]) {
+    if (spec[field]) {
+      problems.push(`sets ${field}`);
+    }
+  }
+
+  if ((pod.windowsOptions || {}).hostProcess) {
+    problems.push("is a Windows HostProcess pod");
+  }
+
+  for (const volume of spec.volumes || []) {
+    const type = Object.keys(volume).find((key) => {
+      return key !== "name";
+    });
+
+    if (!RESTRICTED_VOLUME_TYPES.has(type)) {
+      problems.push(`volume ${volume.name} is a ${type} volume`);
+    }
+  }
+
+  for (const sysctl of pod.sysctls || []) {
+    if (!SAFE_SYSCTLS.has(sysctl.name)) {
+      problems.push(`sets the unsafe sysctl ${sysctl.name}`);
+    }
+  }
+
+  if (pod.seLinuxOptions) {
+    if (!SELINUX_TYPES.has(pod.seLinuxOptions.type || "")) {
+      problems.push(`SELinux type ${pod.seLinuxOptions.type}`);
+    }
+
+    if (pod.seLinuxOptions.user || pod.seLinuxOptions.role) {
+      problems.push("sets an SELinux user or role");
+    }
+  }
+
+  if ((pod.appArmorProfile || {}).type === "Unconfined") {
+    problems.push("runs AppArmor unconfined");
+  }
+
+  if (pod.runAsUser === 0) {
+    problems.push("runs as root (runAsUser 0)");
+  }
+
+  for (const container of containersOf(spec)) {
+    const own = container.securityContext || {};
+    const name = `container ${container.name}`;
+
+    if (own.privileged) {
+      problems.push(`${name} is privileged`);
+    }
+
+    if (own.allowPrivilegeEscalation !== false) {
+      problems.push(`${name} does not set allowPrivilegeEscalation: false`);
+    }
+
+    const runAsNonRoot =
+      own.runAsNonRoot !== undefined ? own.runAsNonRoot : pod.runAsNonRoot;
+
+    if (runAsNonRoot !== true) {
+      problems.push(`${name} does not run with runAsNonRoot: true`);
+    }
+
+    if (own.runAsUser === 0) {
+      problems.push(`${name} runs as root (runAsUser 0)`);
+    }
+
+    const seccomp = (own.seccompProfile || pod.seccompProfile || {}).type;
+
+    if (!SECCOMP_TYPES.has(seccomp)) {
+      problems.push(
+        `${name} has no RuntimeDefault or Localhost seccomp profile`,
+      );
+    }
+
+    const capabilities = own.capabilities || {};
+
+    if (!(capabilities.drop || []).includes("ALL")) {
+      problems.push(`${name} does not drop ALL capabilities`);
+    }
+
+    for (const added of capabilities.add || []) {
+      if (!RESTRICTED_ADDED_CAPABILITIES.includes(added)) {
+        problems.push(`${name} adds the ${added} capability`);
+      }
+    }
+
+    if (own.procMount && own.procMount !== "Default") {
+      problems.push(`${name} sets procMount ${own.procMount}`);
+    }
+
+    if ((own.windowsOptions || {}).hostProcess) {
+      problems.push(`${name} is a Windows HostProcess container`);
+    }
+
+    if (own.seLinuxOptions) {
+      if (!SELINUX_TYPES.has(own.seLinuxOptions.type || "")) {
+        problems.push(`${name} SELinux type ${own.seLinuxOptions.type}`);
+      }
+
+      if (own.seLinuxOptions.user || own.seLinuxOptions.role) {
+        problems.push(`${name} sets an SELinux user or role`);
+      }
+    }
+
+    if ((own.appArmorProfile || {}).type === "Unconfined") {
+      problems.push(`${name} runs AppArmor unconfined`);
+    }
+
+    for (const port of container.ports || []) {
+      if (port.hostPort) {
+        problems.push(`${name} uses host port ${port.hostPort}`);
+      }
+    }
+  }
+
+  return problems;
+}
+
+// --- Rendering ---------------------------------------------------------------
+
+const HELM = spawnSync("helm", ["version", "--short"], { encoding: "utf8" });
+const HELM_MISSING = Boolean(HELM.error) || HELM.status !== 0;
+
+if (HELM_MISSING && !process.env.CI) {
+  // eslint-disable-next-line no-console
+  console.warn(
+    "The chart's pods were not checked against Pod Security: helm is not on PATH (CI has it, see .github/workflows/test.ops.yaml).",
+  );
+}
+
+const describeWithHelm =
+  HELM_MISSING && !process.env.CI ? describe.skip : describe;
+
+/*
+ * The YAML values docs/configuration.md gives under "Pod Security" for the
+ * chart key they start with: what the guard asks for, and what the
+ * renders below use.
+ */
+function documentedValues(topKey) {
+  const text = fs.readFileSync(CONFIGURATION_DOC, "utf8");
+  const section = text.split("\n### Pod Security\n")[1].split("\n### ")[0];
+  const blocks = [...section.matchAll(/```yaml\n([\s\S]*?)```/g)].map(
+    (match) => {
+      return match[1];
+    },
+  );
+  const block = blocks.find((candidate) => {
+    return candidate.startsWith(`${topKey}:\n`);
+  });
+
+  if (!block) {
+    throw new Error(
+      `docs/configuration.md gives no ${topKey} values under "Pod Security"`,
+    );
+  }
+
+  return yaml.load(block);
+}
+
+// Everything a preset can run (nginx.sysctlTuning and cronJobs.e2e it refuses).
+function everything(preset) {
+  return {
+    platform: { preset },
+    worker: { enabled: true, keda: { enabled: true } },
+    telemetryWriter: { enabled: true },
+    ingest: { enabled: true },
+    pgbouncer: { enabled: true },
+    clamav: { enabled: true },
+    testServer: { enabled: true },
+    keda: { enabled: true },
+    cronJobs: { cleanup: { enabled: true } },
+    vllm: {
+      enabled: true,
+      podSecurityContext: { runAsUser: 2000, runAsGroup: 2000, fsGroup: 2000 },
+    },
+    encryptionSecretRotation: {
+      runJob: true,
+      previousSecret: { existingSecret: { name: "previous-encryption" } },
+    },
+  };
+}
+
+/*
+ * highAvailability, with its operators (KEDA, CloudNativePG and Altinity's
+ * ClickHouse operator) and the values docs/configuration.md gives them for
+ * the preset. With `moving`, each database moves onto its operator: the
+ * cutover's Jobs.
+ */
+function highAvailability(preset, moving = false) {
+  const step = moving
+    ? { migrateFrom: "standalone", migrateStep: "cutover" }
+    : {};
+  const values = {
+    ...everything(preset),
+    highAvailability: true,
+    postgresOperator: { cnpg: { enabled: true, ...step } },
+    clickhouseOperator: { altinity: { enabled: true, ...step } },
+  };
+
+  if (preset === "restricted") {
+    Object.assign(values, documentedValues("altinity-clickhouse-operator"));
+  }
+
+  if (preset === "openshift") {
+    Object.assign(values, documentedValues("cloudnative-pg"));
+  }
+
+  return values;
+}
+
+// What Argo CD renders: the Jobs that make the keys and sync the volumes.
+function argoCd(preset) {
+  return { ...everything(preset), gitops: "argocd" };
+}
+
+const rendered = new Map();
+
+/*
+ * Each pod spec of the chart rendered with these values: where it is (kind,
+ * name, and a ClickHouse pod template's name), the template it came from,
+ * and the spec.
+ */
+function podSpecsOf(values) {
+  const key = JSON.stringify(values);
+
+  if (rendered.has(key)) {
+    return rendered.get(key);
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pod-security-"));
+  const file = path.join(dir, "values.json");
+
+  try {
+    fs.writeFileSync(file, JSON.stringify(values));
+
+    const result = spawnSync(
+      "helm",
+      [
+        "template",
+        "oneuptime",
+        CHART,
+        "--namespace",
+        "oneuptime",
+        "--values",
+        file,
+      ],
+      { encoding: "utf8", maxBuffer: 128 * 1024 * 1024 },
+    );
+
+    expect({
+      status: result.status,
+      error: result.status === 0 ? "" : result.stderr,
+    }).toEqual({ status: 0, error: "" });
+
+    const specs = [];
+
+    for (const text of result.stdout.split(/^---$/m)) {
+      const source = (/^# Source: (\S+)/m.exec(text) || [])[1] || "";
+      const document = yaml.load(text);
+
+      if (!document || !document.spec) {
+        continue;
+      }
+
+      const add = (suffix, spec) => {
+        specs.push({
+          where: `${document.kind}/${document.metadata.name}${suffix}`,
+          source,
+          spec: spec || {},
+        });
+      };
+
+      switch (document.kind) {
+        case "Pod":
+          add("", document.spec);
+          break;
+        case "Deployment":
+        case "StatefulSet":
+        case "DaemonSet":
+        case "ReplicaSet":
+        case "Job":
+          add("", document.spec.template.spec);
+          break;
+        case "CronJob":
+          add("", document.spec.jobTemplate.spec.template.spec);
+          break;
+        case "ClickHouseInstallation":
+        case "ClickHouseKeeperInstallation":
+          for (const template of (document.spec.templates || {}).podTemplates ||
+            []) {
+            add(` pod template ${template.name}`, template.spec);
+          }
+          break;
+        default:
+          break;
+      }
+    }
+
+    rendered.set(key, specs);
+
+    return specs;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function problemsByPod(specs) {
+  const problems = {};
+
+  for (const { where, spec } of specs) {
+    const found = restrictedProblemsOf(spec);
+
+    if (found.length > 0) {
+      problems[where] = found;
+    }
+  }
+
+  return problems;
+}
+
+// The pods of the chart's own templates, not of its subcharts (the operators).
+function chartsOwn(specs) {
+  return specs.filter(({ source }) => {
+    return source.startsWith("oneuptime/templates/");
+  });
+}
+
+/*
+ * The containers that run with runAsNonRoot but without a user number. The
+ * kubelet can only check a number is not root, and does not start such a
+ * container when its image's USER is a name, as OneUptime's images' node is.
+ * KEDA's own images run as a number (USER 65532:65532), so its pods need none.
+ */
+function unnumberedUsers(specs) {
+  const unnumbered = [];
+
+  for (const { where, source, spec } of specs) {
+    if (source.startsWith("oneuptime/charts/keda/")) {
+      continue;
+    }
+
+    const pod = spec.securityContext || {};
+
+    for (const container of containersOf(spec)) {
+      const own = container.securityContext || {};
+      const runAsNonRoot =
+        own.runAsNonRoot !== undefined ? own.runAsNonRoot : pod.runAsNonRoot;
+      const user = own.runAsUser !== undefined ? own.runAsUser : pod.runAsUser;
+
+      if (runAsNonRoot === true && !(Number.isInteger(user) && user > 0)) {
+        unnumbered.push(`${where} container ${container.name}`);
+      }
+    }
+  }
+
+  return unnumbered;
+}
+
+// Each user, group or fsGroup a pod or container asks for.
+function fixedIdentities(specs) {
+  const fixed = [];
+
+  for (const { where, spec } of specs) {
+    const contexts = [
+      ["pod", spec.securityContext || {}],
+      ...containersOf(spec).map((container) => {
+        return [`container ${container.name}`, container.securityContext || {}];
+      }),
+    ];
+
+    for (const [name, context] of contexts) {
+      for (const field of ["runAsUser", "runAsGroup", "fsGroup"]) {
+        if (context[field] !== undefined && context[field] !== null) {
+          fixed.push(`${where} ${name} ${field}`);
+        }
+      }
+    }
+  }
+
+  return fixed;
+}
+
+function names(specs) {
+  return specs.map(({ where }) => {
+    return where;
+  });
+}
+
+// Every render below, of a preset.
+function allRenders(preset) {
+  return [
+    everything(preset),
+    highAvailability(preset),
+    highAvailability(preset, true),
+    argoCd(preset),
+  ];
+}
+
+const PRESETS = ["restricted", "gke-autopilot", "openshift"];
+
+// --- Tests -------------------------------------------------------------------
+
+describeWithHelm("platform.preset passes Pod Security restricted", () => {
+  test("the check finds what restricted refuses without a preset, so it checks something", () => {
+    const problems = problemsByPod(podSpecsOf(everything("")));
+
+    expect(problems["Deployment/oneuptime-probe-one"]).toEqual(
+      expect.arrayContaining([
+        "container oneuptime-probe-one adds the NET_RAW capability",
+        "container oneuptime-probe-one does not run with runAsNonRoot: true",
+      ]),
+    );
+    expect(problems["Deployment/oneuptime-app"]).toEqual(
+      expect.arrayContaining([
+        "container oneuptime-app does not set allowPrivilegeEscalation: false",
+      ]),
+    );
+  });
+
+  test.each(PRESETS)("%s: renders the pods the checks below read", (preset) => {
+    const rendered = names(podSpecsOf(everything(preset)));
+
+    expect(rendered).toEqual(
+      expect.arrayContaining([
+        "Deployment/oneuptime-app",
+        "Deployment/oneuptime-nginx",
+        "Deployment/oneuptime-probe-one",
+        "Deployment/oneuptime-worker",
+        "Deployment/oneuptime-global-runner",
+        "Deployment/oneuptime-telemetry-writer",
+        "Deployment/oneuptime-ingest",
+        "Deployment/oneuptime-test-server",
+        "Deployment/oneuptime-clamav",
+        "Deployment/oneuptime-pgbouncer",
+        "Deployment/keda-operator",
+        "StatefulSet/oneuptime-postgresql",
+        "StatefulSet/oneuptime-clickhouse-shard0",
+        "StatefulSet/oneuptime-valkey",
+        "StatefulSet/oneuptime-vllm",
+        "Job/oneuptime-migrate-1",
+        "Job/oneuptime-rotate-encryption-secret-1",
+        "CronJob/cleanup-crashloopbackoff-pods",
+        "CronJob/cleanup-completed-pods",
+        "Pod/oneuptime-test",
+      ]),
+    );
+    expect(names(podSpecsOf(highAvailability(preset)))).toEqual(
+      expect.arrayContaining([
+        "Deployment/oneuptime-cloudnative-pg",
+        "Deployment/oneuptime-altinity-clickhouse-operator",
+        "Job/oneuptime-altinity-clickhouse-operator-crd-install",
+        "ClickHouseInstallation/oneuptime-clickhouse-altinity pod template clickhouse-pod-template",
+        "StatefulSet/oneuptime-clickhouse-keeper",
+        "StatefulSet/oneuptime-valkey-queue",
+      ]),
+    );
+    expect(names(podSpecsOf(highAvailability(preset, true)))).toEqual(
+      expect.arrayContaining([
+        "Job/oneuptime-postgresql-move",
+        "Job/oneuptime-clickhouse-move",
+      ]),
+    );
+    expect(names(podSpecsOf(argoCd(preset)))).toEqual(
+      expect.arrayContaining([
+        "Job/oneuptime-secrets-generate",
+        "Job/oneuptime-storage-sync",
+      ]),
+    );
+  });
+
+  test.each(PRESETS)(
+    "%s: every pod the chart runs passes restricted, under highAvailability, while the databases move and as Argo CD renders it",
+    (preset) => {
+      for (const values of allRenders(preset)) {
+        expect(problemsByPod(chartsOwn(podSpecsOf(values)))).toEqual({});
+      }
+    },
+  );
+
+  test.each(PRESETS)("%s: KEDA's pods pass restricted", (preset) => {
+    expect(problemsByPod(podSpecsOf(everything(preset)))).toEqual({});
+  });
+
+  /*
+   * Under openshift and gke-autopilot the operators keep their own contexts,
+   * which restricted-v2 and GKE Autopilot admit as they are.
+   */
+  test("restricted: the operators of highAvailability pass it too, with the values docs/configuration.md gives Altinity's", () => {
+    expect(problemsByPod(podSpecsOf(highAvailability("restricted")))).toEqual(
+      {},
+    );
+    expect(
+      problemsByPod(podSpecsOf(highAvailability("restricted", true))),
+    ).toEqual({});
+  });
+
+  test.each(["restricted", "gke-autopilot"])(
+    "%s: every container that runs with runAsNonRoot runs as a user number",
+    (preset) => {
+      for (const values of allRenders(preset)) {
+        expect(unnumberedUsers(podSpecsOf(values))).toEqual([]);
+      }
+    },
+  );
+
+  test("openshift: no pod asks for a user, group or fsGroup, which restricted-v2 assigns", () => {
+    for (const values of allRenders("openshift")) {
+      // vLLM's are the person's own (vllm.podSecurityContext), not the chart's.
+      values.vllm.podSecurityContext = { runAsNonRoot: true };
+
+      expect(fixedIdentities(podSpecsOf(values))).toEqual([]);
+    }
+  });
+});

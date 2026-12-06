@@ -9,6 +9,7 @@ import {
   UnexplainedErrorKind,
   UnexplainedErrorWords,
 } from "../../../../Types/Exception/UnexplainedError";
+import { withReferenceInCommand } from "../../../Helpers/WhereToLookWithReference";
 import "@testing-library/jest-dom";
 import {
   act,
@@ -207,8 +208,9 @@ describe("a server failure with its reference", () => {
 
     drawSentence(WITH_REFERENCE);
 
+    // The logs command with the reference filled in (#12824).
     expect(screen.getByTestId("error-where-to-look")).toHaveTextContent(
-      `${UnexplainedErrorWords.adminWhereToLookWithReference} ${UnexplainedErrorWords.openHealth}`,
+      `${withReferenceInCommand(UnexplainedErrorWords.adminWhereToLookWithReference, REFERENCE)} ${UnexplainedErrorWords.openHealth}`,
     );
     expect(screen.getByTestId("error-open-health")).toHaveAttribute(
       "href",
@@ -245,7 +247,7 @@ describe("a server failure with its reference", () => {
     expect(sentence.lastElementChild).toBe(whereToLook);
     expect(whereToLook).toHaveClass("block");
     expect(sentence.textContent).toBe(
-      `${UnexplainedErrorWords.serverWhy} ${UnexplainedErrorWords.serverNextWithReferenceSelfHosted} ${REFERENCE}. Showing the last known status; this page retries on its own.${UnexplainedErrorWords.adminWhereToLookWithReference} ${UnexplainedErrorWords.openHealth}`,
+      `${UnexplainedErrorWords.serverWhy} ${UnexplainedErrorWords.serverNextWithReferenceSelfHosted} ${REFERENCE}. Showing the last known status; this page retries on its own.${withReferenceInCommand(UnexplainedErrorWords.adminWhereToLookWithReference, REFERENCE)} ${UnexplainedErrorWords.openHealth}`,
     );
   });
 });

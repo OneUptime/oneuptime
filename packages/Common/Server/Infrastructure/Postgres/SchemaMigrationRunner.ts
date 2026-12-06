@@ -3,9 +3,19 @@ import {
   PostgresMigrationLockTimeoutMs,
 } from "../../EnvironmentConfig";
 import { scrubMigrationErrorText } from "../../Utils/Database/MigrationFailureLog";
-import logger from "../../Utils/Logger";
+import { formatMigrationDuration } from "../../Utils/Database/MigrationProgressLog";
+import {
+  MigrationRunRecorder,
+  MigrationRunStep,
+} from "../../Utils/Database/MigrationRunRecorder";
+import logger, { OPERATOR_NOTICE } from "../../Utils/Logger";
+import { MigrationRunPhase } from "../../../Types/Database/MigrationRun";
 import SchemaMigrationList from "./SchemaMigrationList";
+import SchemaMigrationProgress, {
+  SchemaMigrationStart,
+} from "./SchemaMigrationProgress";
 import Sleep from "../../../Types/Sleep";
+import SchemaMigrationRunnerLock from "./SchemaMigrationRunnerLock";
 import {
   DataSource,
   DataSourceOptions,
@@ -68,6 +78,15 @@ import {
  * - Each strong lock a migration takes is held while it waits for the next
  *   one, so a migration touching several busy tables blocks the first while
  *   it waits for the last. Keep migrations on busy tables small.
+ *
+ * WHAT IT SAYS
+ *
+ * At every LOG_LEVEL but OFF (#12884): how many migrations it applies, each
+ * one as it starts and is done, with its place and how long it took, and
+ * every 30 seconds while one runs longer, whether it waits for a lock and
+ * whose (SchemaMigrationProgress). A migration rolled back for a lock, and
+ * the open transactions that may hold it, are said at every level too: an
+ * upgrade waiting on them is what an operator has to know of.
  */
 
 export interface SchemaMigrationLockPolicy {
@@ -99,6 +118,9 @@ export const LOCK_CONTENTION_ERROR_CODES: ReadonlyArray<string> = [
 
 /* How many of the oldest open transactions a lock failure lists. */
 const OPEN_TRANSACTIONS_LISTED: number = 5;
+
+/* The migration a lock failure names when the pending list cannot be read. */
+const UNKNOWN_MIGRATION_NAME: string = "(unknown migration)";
 
 export class SchemaMigrationLockTimeoutError extends Error {
   public readonly migrationName: string;
@@ -141,6 +163,25 @@ interface WaitingMigration {
   name: string;
   since: number;
   attempts: number;
+}
+
+export interface SchemaMigrationRunOptions {
+  /*
+   * A connection besides the migrations' own - the app's pool - from which
+   * the heartbeat of a migration that runs long sees whether it waits for a
+   * lock, and whose (SchemaMigrationProgress). Without it the heartbeat
+   * says how long it has run, and no more.
+   */
+  observer?: DataSource | null | undefined;
+  // How often a migration that runs long says so: 30 seconds.
+  heartbeatIntervalInMs?: number | undefined;
+  /*
+   * The run's row every build reads (MigrationRunRecorder, #12883): told
+   * which migration starts, and how the step ends, through `observer`.
+   * PostgresDatabase.connect hands the process's own. Without it nothing
+   * is written.
+   */
+  recorder?: MigrationRunRecorder | null | undefined;
 }
 
 export default class SchemaMigrationRunner {
@@ -221,6 +262,7 @@ export default class SchemaMigrationRunner {
   public static async runPendingMigrations(
     options: DataSourceOptions,
     policy: SchemaMigrationLockPolicy = SCHEMA_MIGRATION_LOCK_POLICY,
+    runOptions: SchemaMigrationRunOptions = {},
   ): Promise<Array<string>> {
     const migrating: DataSourceOptions = SchemaMigrationList.listsMigrations(
       options,
@@ -238,7 +280,19 @@ export default class SchemaMigrationRunner {
 
     try {
       await this.applySessionLockTimeout(dataSource, policy);
-      return await this.applyPendingMigrations(dataSource, policy);
+      /*
+       * In this process's turn: processes that start together take turns,
+       * so two never apply the same migration (SchemaMigrationRunnerLock).
+       */
+      return await SchemaMigrationRunnerLock.applyInTurn({
+        options: this.getDataSourceOptions(migrating, policy),
+        readPending: (): Promise<Array<string> | null> => {
+          return this.getPendingMigrationNames(dataSource);
+        },
+        apply: (): Promise<Array<string>> => {
+          return this.applyPendingMigrations(dataSource, policy, runOptions);
+        },
+      });
     } finally {
       // A failure to close must not replace the migration's own outcome.
       await dataSource.destroy().catch((error: unknown) => {
@@ -258,6 +312,7 @@ export default class SchemaMigrationRunner {
   public static async applyPendingMigrations(
     dataSource: DataSource,
     policy: SchemaMigrationLockPolicy = SCHEMA_MIGRATION_LOCK_POLICY,
+    runOptions: SchemaMigrationRunOptions = {},
   ): Promise<Array<string>> {
     // null when it could not be read: the run goes ahead regardless.
     const pendingAtStart: Array<string> | null =
@@ -279,15 +334,88 @@ export default class SchemaMigrationRunner {
           ? `at most ${policy.lockTimeoutInMs} ms`
           : "without limit"
       } for a lock; a migration that runs out is rolled back and retried.`,
+      OPERATOR_NOTICE,
     );
 
-    let waiting: WaitingMigration | null = null;
+    /*
+     * And in the run's row, through the app's pool, for every build to read:
+     * during an upgrade the old release's pods say how far it is (#12883).
+     */
+    const recorder: MigrationRunRecorder | null = runOptions.recorder || null;
+    const step: MigrationRunStep | null = recorder
+      ? recorder.beginStep({
+          phase: MigrationRunPhase.PostgresSchema,
+          dataSource: runOptions.observer,
+        })
+      : null;
+
+    // Each migration, as it starts, runs long and is done (#12884).
+    const progress: SchemaMigrationProgress = new SchemaMigrationProgress({
+      pendingAtStart: pendingAtStart,
+      observer: runOptions.observer,
+      heartbeatIntervalInMs: runOptions.heartbeatIntervalInMs,
+      onMigrationStarted: recorder
+        ? (migration: SchemaMigrationStart): void => {
+            recorder.migrationStarted(migration);
+          }
+        : undefined,
+    }).watch(dataSource);
+
     let lastRun: Array<Migration> = [];
+
+    try {
+      lastRun = await this.runUntilApplied(dataSource, policy, progress);
+    } catch (error) {
+      // Before connect() drops the pool it is written through.
+      await recorder?.fail(error);
+      throw error;
+    } finally {
+      progress.stop();
+    }
+
+    if (recorder && step) {
+      await recorder.endStep(step);
+    }
+
+    const pendingAtEnd: Array<string> | null =
+      await this.getPendingMigrationNames(dataSource);
+    const applied: Array<string> =
+      pendingAtStart && pendingAtEnd
+        ? pendingAtStart.filter((name: string): boolean => {
+            return !pendingAtEnd.includes(name);
+          })
+        : lastRun.map((migration: Migration): string => {
+            return migration.name;
+          });
+
+    logger.info(
+      `Applied ${applied.length} schema migration(s) in ${Math.round(
+        (Date.now() - startedAt) / 1000,
+      )} s.`,
+      OPERATOR_NOTICE,
+    );
+
+    return applied;
+  }
+
+  /*
+   * TypeORM's runner, again from the migration it stopped at for as long as
+   * it stops on a lock (see above). Returns what its last run applied.
+   */
+  private static async runUntilApplied(
+    dataSource: DataSource,
+    policy: SchemaMigrationLockPolicy,
+    progress: SchemaMigrationProgress,
+  ): Promise<Array<Migration>> {
+    let waiting: WaitingMigration | null = null;
 
     for (;;) {
       try {
-        lastRun = await dataSource.runMigrations({ transaction: "each" });
-        break;
+        const lastRun: Array<Migration> = await dataSource.runMigrations({
+          transaction: "each",
+        });
+        progress.runSucceeded();
+        return lastRun;
       } catch (error) {
         if (!this.isLockContentionError(error)) {
           throw error;
@@ -300,7 +428,7 @@ export default class SchemaMigrationRunner {
          */
         const name: string =
           (await this.getPendingMigrationNames(dataSource))?.[0] ||
-          "(unknown migration)";
+          UNKNOWN_MIGRATION_NAME;
         const now: number = Date.now();
 
         if (!waiting || waiting.name !== name) {
@@ -336,6 +464,16 @@ export default class SchemaMigrationRunner {
           )} (${this.getStatementHead(error)}). Another transaction holds a lock it needs; retrying in ${delayInMs} ms (attempt ${
             waiting.attempts + 1
           }). App queries on the table are not held up meanwhile.`,
+          OPERATOR_NOTICE,
+        );
+
+        progress.retrying(
+          name === UNKNOWN_MIGRATION_NAME ? null : name,
+          `waiting for a lock another session holds (rolled back ${
+            waiting.attempts
+          } time${waiting.attempts === 1 ? "" : "s"} for it so far, and tried again for ${formatMigrationDuration(
+            policy.retryTimeoutInMs,
+          )} at most)`,
         );
 
         if (waiting.attempts === 1) {
@@ -345,25 +483,6 @@ export default class SchemaMigrationRunner {
         await Sleep.sleep(delayInMs);
       }
     }
-
-    const pendingAtEnd: Array<string> | null =
-      await this.getPendingMigrationNames(dataSource);
-    const applied: Array<string> =
-      pendingAtStart && pendingAtEnd
-        ? pendingAtStart.filter((name: string): boolean => {
-            return !pendingAtEnd.includes(name);
-          })
-        : lastRun.map((migration: Migration): string => {
-            return migration.name;
-          });
-
-    logger.info(
-      `Applied ${applied.length} schema migration(s) in ${Math.round(
-        (Date.now() - startedAt) / 1000,
-      )} s.`,
-    );
-
-    return applied;
   }
 
   public static isLockContentionError(error: unknown): boolean {
@@ -479,6 +598,7 @@ export default class SchemaMigrationRunner {
       if (transactions.length === 0) {
         logger.warn(
           "No transaction in this database has been open for longer than a migration lock wait; the locks were held by a stream of shorter ones.",
+          OPERATOR_NOTICE,
         );
         return;
       }
@@ -502,6 +622,7 @@ export default class SchemaMigrationRunner {
           }; last statement: ${scrubMigrationErrorText(
             (transaction.query || "").replace(/\s+/g, " ").trim(),
           )}`,
+          OPERATOR_NOTICE,
         );
       }
     } catch (error) {

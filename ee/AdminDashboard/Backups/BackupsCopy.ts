@@ -171,6 +171,8 @@ export const BackupsCopy: {
   restoreBackupFirstTitle: string;
   restoreBackupFirstText: string;
   restoreWithoutBackupWarning: string;
+  restoreAcknowledgeEncryptionSecretTitle: string;
+  restoreAcknowledgeEncryptionSecretText: string;
   restoreWhileRunningTitle: string;
   restoreWhileRunningText: string;
   restoreSignInText: string;
@@ -407,6 +409,12 @@ export const BackupsCopy: {
   ),
   restoreWithoutBackupWarning: translationKey(
     "Without a backup first, this restore cannot be undone.",
+  ),
+  restoreAcknowledgeEncryptionSecretTitle: translationKey(
+    "Restore it with this installation's ENCRYPTION_SECRET",
+  ),
+  restoreAcknowledgeEncryptionSecretText: translationKey(
+    "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty and OneUptime may not start.",
   ),
   restoreWhileRunningTitle: translationKey("While it restores"),
   restoreWhileRunningText: translationKey(

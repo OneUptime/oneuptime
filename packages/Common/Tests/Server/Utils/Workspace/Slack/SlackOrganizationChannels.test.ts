@@ -23,6 +23,7 @@ import {
   WorkspaceChannel,
   WorkspaceSendMessageResponse,
 } from "../../../../../Server/Utils/Workspace/WorkspaceBase";
+import { WorkspacePostRefusalScope } from "../../../../../Server/Utils/Workspace/WorkspacePostRefusal";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
 import URL from "../../../../../Types/API/URL";
 import OneUptimeDate from "../../../../../Types/Date";
@@ -1575,6 +1576,11 @@ describe("sendMessage", () => {
         },
         error:
           "The Slack channel #north-only was not found. If it is a private channel, invite OneUptime's bot to it in Slack.",
+        // The rule's channel refuses its posts, and is marked so (#12939).
+        refusal: {
+          scope: WorkspacePostRefusalScope.Channel,
+          code: "channel_not_found",
+        },
       },
     ]);
   });
@@ -1606,6 +1612,15 @@ describe("sendMessage", () => {
     expect(postedIn()).toEqual([]);
     expect(methodCalls("conversations.list")).toHaveLength(0);
     expect(response.threads).toEqual([]);
+    /*
+     * One workspace of the organization, not the whole installation: the
+     * rule's channels are marked, not the project's connection (#12939).
+     */
+    const notAdded: { scope: WorkspacePostRefusalScope; code: string } = {
+      scope: WorkspacePostRefusalScope.Channel,
+      code: "team_access_not_granted",
+    };
+
     expect(response.errors).toEqual([
       {
         channel: {
@@ -1615,6 +1630,7 @@ describe("sendMessage", () => {
           teamId: EAST.id,
         },
         error: NOT_ADDED_TO_EAST,
+        refusal: notAdded,
       },
       {
         channel: {
@@ -1624,6 +1640,7 @@ describe("sendMessage", () => {
           teamId: EAST.id,
         },
         error: NOT_ADDED_TO_EAST,
+        refusal: notAdded,
       },
     ]);
   });

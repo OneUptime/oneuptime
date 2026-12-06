@@ -892,6 +892,11 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       CUSTOM_PROBE,
       "| `ONEUPTIME_URL` | Where OneUptime is: `https://oneuptime.com`, or your own installation's URL.",
     ),
+    fact(
+      "at the release your install runs",
+      CUSTOM_PROBE,
+      "Each setup starts the probe from the image of the release this OneUptime runs",
+    ),
   ],
   "monitoring/step/private-addresses": [
     fact(
@@ -1690,9 +1695,14 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "status-pages/caption": [
     fact(
-      "a self-hosted install without one issues no free certificates",
+      "with none of these, a self-hosted install issues no free certificates",
       BRANDING,
-      "(`letsEncrypt.accountKey` in the Helm chart), issues no free certificates",
+      "With none of these, it issues no free certificates.",
+    ),
+    fact(
+      "Leave ssl.provision and letsEncrypt.enabled off",
+      BRANDING,
+      "`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` in the Helm chart)",
     ),
   ],
   "status-pages/faq/0": [
@@ -2012,7 +2022,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "A probe on the device network runs the image you mirrored",
       CUSTOM_PROBE,
-      "-d oneuptime/probe:release",
+      "-d oneuptime/probe:{{PROBE_IMAGE_TAG}}",
     ),
   ],
   "network-monitoring/proof/0": [
@@ -2150,6 +2160,11 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "so devices can reach its ports",
       CUSTOM_PROBE,
       "Inside a container, a port is reachable from other machines only with host networking or when you publish it.",
+    ),
+    fact(
+      "at the release your install runs",
+      CUSTOM_PROBE,
+      "Each setup starts the probe from the image of the release this OneUptime runs",
     ),
   ],
   "network-monitoring/step/point-devices": [
@@ -3425,13 +3440,19 @@ function expectLinesIn(
   }
 }
 
-// A page shows its own host and registry where the docs show oneuptime.com's.
+/*
+ * A page shows its own host and registry where the docs show oneuptime.com's,
+ * and a probe's release as <version> where the docs name the release of the
+ * OneUptime that serves them (#12960).
+ */
 function asTheDocsWriteIt(line: string): string {
   return line
     .split("https://oneuptime.example.com")
     .join("https://oneuptime.com")
     .split("registry.example.com/oneuptime/")
-    .join("oneuptime/");
+    .join("oneuptime/")
+    .split("oneuptime/probe:<version>")
+    .join("oneuptime/probe:{{PROBE_IMAGE_TAG}}");
 }
 
 describe("the code each page shows is the code the docs and the chart give", () => {

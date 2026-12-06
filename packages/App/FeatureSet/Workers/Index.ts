@@ -207,6 +207,8 @@ import "./Jobs/CoreSsl/ProvisionPrimaryDomain";
  * renewal runs above leave alone.
  */
 import "./Jobs/Certificates/RemoveExpiredUnownedCertificates";
+// Tells each project's owners of its custom domains' certificates (#12983).
+import "./Jobs/Certificates/NotifyCustomDomainOwners";
 
 // Status Page Announcements
 import "./Jobs/StatusPageOwners/SendAnnouncementCreatedNotification";
@@ -223,6 +225,8 @@ import "./Jobs/WorkspaceNotificationSummary/SendSummary";
 
 // Microsoft Teams: save pinned / megaphoned channel messages as notes
 import "./Jobs/MicrosoftTeams/SyncReactionNotes";
+// Microsoft Teams: check once a day that the server's Teams app can still sign in
+import "./Jobs/MicrosoftTeams/CheckApp";
 import "./Jobs/WorkspaceUserGroup/SyncUserGroups";
 
 // Video calls: keep the sign-ins of connections made by signing in from expiring
@@ -259,6 +263,13 @@ import "./Jobs/PushNotification/CheckExpoPushReceipts";
  * can link a Telegram account.
  */
 import "./Jobs/Telegram/PollUpdates";
+
+/*
+ * The server's own credentials - its Twilio account, mail provider,
+ * WhatsApp and Telegram - checked once a day without sending (#12949).
+ * Without it, a revoked token reads "Working" until a page fails.
+ */
+import "./Jobs/ServerSending/CheckServerCredentials";
 import "./Jobs/Workflow/TimeoutJobs";
 
 /*
@@ -274,6 +285,14 @@ import "./Jobs/Runbook/TimeoutStuckExecutions";
  * many Workers run it.
  */
 import "./Jobs/Runbook/StartScheduledRuns";
+
+/*
+ * Queues again, every five minutes, a run left Scheduled whose job in the
+ * Runbook queue was lost - Valkey restarted and kept nothing - and fails one
+ * lost too often or for a day, so no run holds its runbook's schedule up for
+ * good. A run whose job still waits is left alone.
+ */
+import "./Jobs/Runbook/RequeueLostScheduledRuns";
 
 /*
  * Status page subscriber notifications are sent inside a single queue job
@@ -298,6 +317,12 @@ import "./Jobs/Probe/SendOwnerAddedNotification";
 import "./Jobs/Probe/UpdateConnectionStatus";
 import "./Jobs/Probe/UpdateBehind";
 import "./Jobs/Probe/NotifyMajorReleaseBehind";
+
+/*
+ * Runners: connectionStatus aged out, and their owners told once when one
+ * goes offline and once when it is back (#12963).
+ */
+import "./Jobs/Runner/UpdateLiveStatus";
 
 // Probe Status monitors: one incident when a probe a project watches goes offline.
 import "./Jobs/ProbeStatusMonitor/CheckProbeStatus";
@@ -381,6 +406,21 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
+// The certificate people get at HOST, whoever ends TLS (#12970).
+import "./Jobs/InstanceHealth/EvaluateServedCertificate";
+
+/*
+ * What needs attention, checked every five minutes on every edition and
+ * kept: the answer OneUptime Health serves, and the history of each
+ * finding (#12786).
+ */
+import "./Jobs/InstanceHealth/RecordFindings";
+
+/*
+ * The heartbeat someone outside OneUptime watches (#12784): every minute,
+ * to SELF_HEARTBEAT_URL, while the datastores answer and the queues move.
+ */
+import "./Jobs/InstanceHealth/SendSelfHeartbeat";
 
 // Derived / recording-rule metrics.
 import "./Jobs/Metrics/ComputeRecordingRules";
@@ -616,11 +656,12 @@ import "./Jobs/InstanceUpdate/CheckForNewVersion";
  * its global probes stop working, and when they work again (#6879).
  */
 import "./Jobs/ServerAlerts/TellMasterAdmins";
+import { startServerAlertsStandby } from "./Jobs/ServerAlerts/ServerAlertsStandby";
 
 // Tells oneuptime.com once a day which URL and version this install runs.
 import "./Jobs/InstanceCheckIn/CheckIn";
 
-import AnalyticsTableManagement from "./Utils/AnalyticsDatabase/TableManegement";
+import ClickhouseSchemaSync from "./Utils/AnalyticsDatabase/ClickhouseSchemaSync";
 import RunDatabaseMigrations from "./Utils/DataMigration";
 import RunStartupMigrations from "./Utils/StartupMigration";
 import runWorkerJob from "./Utils/RunWorkerJob";
@@ -667,6 +708,14 @@ const WorkersFeatureSet: FeatureSet = {
        */
       await EnterpriseLoader.registerWorkerJobs();
 
+      /*
+       * Master admins' alerts, run by this server itself when no server has
+       * run them from the queues for minutes (#12784): the app's servers
+       * keep telling master admins while no worker takes jobs, under the
+       * job's own lease, so each change is told once.
+       */
+      startServerAlertsStandby();
+
       // attach bull board to the app, gated behind ENABLE_QUEUE_DASHBOARD
       if (EnableQueueDashboard) {
         if (!QueueDashboardSecret) {
@@ -686,9 +735,10 @@ const WorkersFeatureSet: FeatureSet = {
        * Postgres/ClickHouse data migrations are all owned by the dedicated
        * migrate Job whenever one is deployed. Helm sets
        * RUN_DATABASE_MIGRATIONS_ON_BOOT=false on runtime (app/worker) pods so the
-       * Job — not every replica — runs them. That gate is also what serializes
-       * data migrations now that the runner takes no advisory lock of its own
-       * (see Utils/DataMigration.ts). So gate ALL of it behind the same flag.
+       * Job — not every replica — runs them; where every replica does
+       * (migrate.enabled: false, docker compose), the replicas take turns at
+       * the data migrations through the runner's advisory lock (see
+       * Utils/DataMigration.ts). So gate ALL of it behind the same flag.
        *
        * Why schema sync is gated too (not just data migrations): every analytics
        * DDL statement is `ON CLUSTER`. If each booting replica re-issues it, a
@@ -705,9 +755,12 @@ const WorkersFeatureSet: FeatureSet = {
        * Job finishes. The Postgres schema has no such window any more: a pod
        * waits at boot for the Postgres migrations its code needs
        * (PostgresDatabase.connect()), and the Job applies those before it syncs
-       * these tables, so this one lasts about as long as that sync. The boot
-       * self-heal of a wiped ClickHouse volume also becomes "re-run the migrate
-       * Job".
+       * these tables. It then waits for that sync too, while the Job's run of
+       * its release says it has not got past it (ClickhouseSchemaSyncWait,
+       * #12891), within what is left of the same timeout and never failing the
+       * start: the window is left where no run says so, as on a pod that starts
+       * before the Job has written one. The boot self-heal of a wiped
+       * ClickHouse volume also becomes "re-run the migrate Job".
        *
        * Deployments WITHOUT a dedicated migrate Job leave the flag at its default
        * (true) and keep the original behavior: every boot reconciles the schema
@@ -723,9 +776,11 @@ const WorkersFeatureSet: FeatureSet = {
        * probes, queues, or cron scheduling.
        */
       if (RunDatabaseMigrationsOnBoot) {
-        // create tables + materialized views in the analytics database
-        await AnalyticsTableManagement.createTables();
-        await AnalyticsTableManagement.createMaterializedViews();
+        /*
+         * create tables + materialized views in the analytics database, with
+         * what the sync could not do kept for the Migrations page (#12891)
+         */
+        await ClickhouseSchemaSync.run();
 
         RunDatabaseMigrations().catch((err: Error) => {
           logger.error("Error running database migrations", {

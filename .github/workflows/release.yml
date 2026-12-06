@@ -200,6 +200,35 @@ jobs:
           helm lint kubernetes-agent --set clusterName=ci-render-check
           helm template kubernetes-agent --values kubernetes-agent/values.yaml --set clusterName=ci-render-check > /dev/null
 
+      # Everything in HelmChart/Public is copied to OneUptime/helm-chart and
+      # served at https://helm-chart.oneuptime.com, so a shell script there is
+      # one anybody can pipe into a root shell. Only the scripts the docs give
+      # are published: the VM installer that used to sit there deleted the
+      # server's apt sources and could no longer install the chart (#12869).
+      # A script is a .sh or .bash file, or any file that starts with #!.
+      # Tests/Ops/HelmChartPublishedScripts runs this step.
+      - name: Publish only the shell scripts the docs give
+        working-directory: ./HelmChart/Public
+        run: |
+          allowed="diagnose.sh kubernetes-agent/troubleshoot.sh"
+          unexpected=""
+          while IFS= read -r -d '' file; do
+            file="${file#./}"
+            case "$file" in
+              *.sh|*.bash) ;;
+              *) [ "$(head -c 2 "$file" | tr -d '\000')" = "#!" ] || continue ;;
+            esac
+            case " ${allowed} " in
+              *" ${file} "*) ;;
+              *) unexpected="${unexpected} ${file}" ;;
+            esac
+          done < <(find . -type f -print0)
+          if [ -n "$unexpected" ]; then
+            echo "::error title=Shell script not published::HelmChart/Public would publish${unexpected} at https://helm-chart.oneuptime.com, and only ${allowed} are published there. Move the script out of HelmChart/Public, or add it to this list once the docs give it and a test covers it."
+            exit 1
+          fi
+          echo "HelmChart/Public publishes these shell scripts only: ${allowed}"
+
   # Publishes the charts only after push-release-tags has moved `release`.
   #
   # The kubernetes-agent chart installs the Kubernetes AI agent by default, as
@@ -291,6 +320,15 @@ jobs:
             grep -qx "  tag: \"${IMAGE_TAG}\"" oneuptime/values.yaml
             sed -i 's/^  pullPolicy: Always$/  pullPolicy: IfNotPresent/' oneuptime/values.yaml
             grep -qx '  pullPolicy: IfNotPresent' oneuptime/values.yaml
+            # chartDefaultsVersion, as the kubernetes-agent chart's below: the
+            # version of the chart its values.yaml comes with. The notes
+            # compare it with the chart's version and warn a release that
+            # renders with an older chart's defaults - what
+            # `helm upgrade --reuse-values` does - so it kept that chart's
+            # image.tag and still runs the old OneUptime. The step fails if
+            # the stamp does not land.
+            sed -i 's/^chartDefaultsVersion: .*/chartDefaultsVersion: "${{needs.read-version.outputs.major_minor}}"/' oneuptime/values.yaml
+            grep -qx 'chartDefaultsVersion: "${{needs.read-version.outputs.major_minor}}"' oneuptime/values.yaml
             helm lint oneuptime
             helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
             echo "OneUptime Helm Chart Package created successfully"
@@ -344,6 +382,13 @@ jobs:
           done
           cp -r ./Public/* ../../helm-chart
           echo "Package copied successfully"
+          # cp only adds files, so a file HelmChart/Public no longer has stays
+          # served until it is removed here by name. install.sh was a VM
+          # installer that deleted the server's apt sources and could not
+          # install the current chart (#12869).
+          for retired in install.sh; do
+            rm -f "../../helm-chart/${retired}"
+          done
           # Index only the chart archives this run packaged, merged into the
           # existing index.yaml, so every earlier chart version keeps its
           # original created timestamp (#11714).
@@ -1895,6 +1940,8 @@ jobs:
       - test-e2e-release-saas
       - test-e2e-release-self-hosted
       - test-e2e-release-enterprise
+      # The release before runs on the schema this release leaves (#12888).
+      - test-previous-release-on-new-schema
     runs-on: ubuntu-latest
     # Moves the `release` tags, so it runs only for `release`, as every job
     # that publishes does: a workflow_dispatch from another branch used to
@@ -2478,6 +2525,245 @@ jobs:
           name: e2e-shard-timings-${{ github.job }}-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ./packages/E2E/test-results/shard-timings.json
           if-no-files-found: warn
+          retention-days: 7
+
+  # The release before this one, on the database this one migrated (#12888).
+  #
+  # The release before runs on the new schema: during a Helm rollout its pods
+  # serve until the new ones replace them, and after a rollback it runs there
+  # until a backup is restored. Its writes name every column it maps, so a
+  # migration that dropped, renamed or retyped one fails them ("column ...
+  # does not exist"). Tests/Ops/SchemaMigrationContracts holds each new
+  # migration to the rule (Docs/migrations/README.md, "The release before
+  # keeps working"). This job runs the release before on one database, as an
+  # upgrade and a rollback do:
+  #
+  #   1. the release before on a new database, and its own smoke specs from
+  #      its own e2e image: they pass there, and leave rows to migrate;
+  #   2. this release on that database: its app runs its migrations, as on an
+  #      upgrade;
+  #   3. the release before's services again, on this release's schema and
+  #      datastores, and the same specs.
+  #
+  # A spec that passes in step 1 and fails in step 3 fails on this release's
+  # schema. One that fails in step 1 says nothing about it, and the job stops
+  # there.
+  #
+  # push-release-tags waits for it. RELEASING.md says what to do when it fails.
+  test-previous-release-on-new-schema:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # The builds of the images this release's stack boots (docker-compose.yml),
+    # as for test-e2e-release-self-hosted. The release before's are published.
+    needs: [app-docker-image-build, probe-docker-image-build, runner-docker-image-build, nginx-docker-image-build, read-version]
+    # Three boots, and two runs of the specs of at most 30 minutes each.
+    timeout-minutes: 120
+    env:
+      # One compose project for both checkouts, so each stack finds the
+      # volumes of the other. config.env names the same one.
+      COMPOSE_PROJECT_NAME: oneuptime
+      # This release's in step 3: every other service is the release before's.
+      DATASTORES: '^(postgres|clickhouse|valkey|redis)$'
+      # The release before's specs this runs, those of them it has: sign-up
+      # and sign-in, a project, its monitors, an incident and its on-call,
+      # teams, labels, scheduled maintenance, a public status page, and the
+      # health and status endpoints. About 12 minutes on chromium.
+      SMOKE_SPECS: >-
+        Tests/Accounts/Register.spec.ts
+        Tests/Accounts/Login.spec.ts
+        Tests/Dashboard/CreateProject.spec.ts
+        Tests/Dashboard/CreateMonitors.spec.ts
+        Tests/Dashboard/MonitorIncidentOnCall.spec.ts
+        Tests/Dashboard/Teams.spec.ts
+        Tests/Dashboard/Labels.spec.ts
+        Tests/Dashboard/ScheduledMaintenance.spec.ts
+        Tests/Dashboard/StatusPagePublic.spec.ts
+        Tests/App/HealthEndpoints.spec.ts
+        Tests/Api/Status.spec.ts
+      # A boot on a new database runs every migration first: up to 15 minutes
+      # for the first answer (Tests/Scripts/endpoint-status.sh).
+      ENDPOINT_STATUS_RETRIES: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/actions/free-disk-space
+            Clickhouse
+            Scripts/GHA
+            Scripts/Install
+            Scripts/Release
+            Tests/Scripts
+            packages/E2E
+            packages/Probe
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+        with:
+          aggressive: true
+          tool-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      # The newest release tag below this version. This release's own tags
+      # are its Community ones, as their amd64 builds pushed them (-amd64; see
+      # above test-e2e-release-saas).
+      - name: Find the release before
+        id: previous
+        run: |
+          set -euo pipefail
+          VERSION="${{needs.read-version.outputs.major}}.${{needs.read-version.outputs.minor}}.${{needs.read-version.outputs.patch}}"
+          PREVIOUS="$(node ./Scripts/Release/PreviousRelease.js "${VERSION}")"
+          echo "The release before ${VERSION} is ${PREVIOUS}."
+          echo "version=${PREVIOUS}" >> "$GITHUB_OUTPUT"
+          echo "PREVIOUS_RELEASE=${PREVIOUS}" >> "$GITHUB_ENV"
+          THIS_RELEASE="${{needs.read-version.outputs.major_minor}}"
+          echo "THIS_RELEASE_TAG=${THIS_RELEASE//+/-}-amd64" >> "$GITHUB_ENV"
+      # Its compose files, config template, status checks and specs, in a
+      # folder beside this checkout, which the job runs from.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.previous.outputs.version }}
+          path: previous-release
+          sparse-checkout: |
+            Clickhouse
+            Scripts/Install
+            Tests/Scripts
+            packages/E2E
+            packages/Probe
+      # config.env as its `npm run prerun` writes it: its template, with a
+      # random value for each secret.
+      - name: Configure the release before
+        working-directory: previous-release
+        run: |
+          set -euo pipefail
+          touch config.env
+          node ./Scripts/Install/MergeEnvTemplate.js
+          node ./Scripts/Install/ReplacePlaceholderSecrets.js
+          sed -i "s/^APP_TAG=.*/APP_TAG=${PREVIOUS_RELEASE}/" config.env
+          grep -qx "APP_TAG=${PREVIOUS_RELEASE}" config.env
+          SPECS=()
+          for spec in ${SMOKE_SPECS}; do
+            if [ -f "packages/E2E/${spec}" ]; then
+              SPECS+=("${spec}")
+            else
+              echo "::notice::${PREVIOUS_RELEASE} has no packages/E2E/${spec}; the job runs the other smoke specs."
+            fi
+          done
+          if [ "${#SPECS[@]}" -eq 0 ]; then
+            echo "::error::${PREVIOUS_RELEASE} has none of the smoke specs this job runs (SMOKE_SPECS): name some it has."
+            exit 1
+          fi
+          echo "PREVIOUS_RELEASE_SPECS=${SPECS[*]}" >> "$GITHUB_ENV"
+      - name: "Step 1: start the release before on a new database"
+        working-directory: previous-release
+        run: |
+          set -euo pipefail
+          export $(grep -v '^#' config.env | xargs)
+          source ../Scripts/GHA/retry.sh
+          retry_registry_read "Pulling the release before's images and its e2e image" \
+            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml up --remove-orphans -d
+          bash ./Tests/Scripts/status-check.sh http://localhost
+      - name: "Step 1: the release before's smoke specs, on its own schema"
+        working-directory: previous-release
+        run: |
+          set -euo pipefail
+          export $(grep -v '^#' config.env | xargs)
+          read -r -a SPECS <<< "${PREVIOUS_RELEASE_SPECS}"
+          if ! docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e.yml run --rm e2e \
+            npx playwright test --project=chromium --global-timeout=1800000 "${SPECS[@]}"; then
+            bash ../Tests/Scripts/dump-container-logs.sh docker-compose.yml
+            echo "::error::${PREVIOUS_RELEASE}'s smoke specs fail on its own schema, before this release touched the database: that says nothing about this release's migrations. See RELEASING.md, \"When the release run fails\"."
+            exit 1
+          fi
+      # config.env stays where it is when OneUptime is upgraded, and gets what
+      # this release's template adds, as `npm run prerun` does it.
+      - name: "Step 2: configure this release over the release before's config.env"
+        run: |
+          set -euo pipefail
+          cp previous-release/config.env config.env
+          node ./Scripts/Install/MergeEnvTemplate.js
+          node ./Scripts/Install/ReplacePlaceholderSecrets.js
+          sed -i "s/^APP_TAG=.*/APP_TAG=${THIS_RELEASE_TAG}/" config.env
+          grep -qx "APP_TAG=${THIS_RELEASE_TAG}" config.env
+      # Its app runs its migrations as it starts. The database still has the
+      # users step 1 signed up, or the two stacks do not share their volumes.
+      - name: "Step 2: start this release on the release before's database"
+        run: |
+          set -euo pipefail
+          export $(grep -v '^#' config.env | xargs)
+          sql() {
+            docker compose -f docker-compose.yml exec -T postgres \
+              psql -v ON_ERROR_STOP=1 -U "$DATABASE_USERNAME" -d "$DATABASE_NAME" -qtAX -c "$1"
+          }
+          BEFORE="$(sql 'SELECT count(*) FROM "migrations"')"
+          source ./Scripts/GHA/retry.sh
+          retry_registry_read "Pulling this release's images" \
+            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml pull
+          docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml up --remove-orphans -d
+          bash ./Tests/Scripts/status-check.sh http://localhost
+          AFTER="$(sql 'SELECT count(*) FROM "migrations"')"
+          USERS="$(sql 'SELECT count(*) FROM "User"')"
+          if [ "${USERS}" -eq 0 ]; then
+            echo "::error::This release started on a database with no user, not on the one step 1 signed up on: the two stacks do not share their volumes (COMPOSE_PROJECT_NAME)."
+            exit 1
+          fi
+          echo "This release ran $((AFTER - BEFORE)) schema migration(s) on the release before's database:"
+          sql "SELECT \"name\" FROM \"migrations\" ORDER BY \"id\" DESC LIMIT $((AFTER - BEFORE))"
+          echo "THIS_RELEASE_MIGRATIONS=${AFTER}" >> "$GITHUB_ENV"
+      - name: "Step 3: stop this release, but for its datastores"
+        run: |
+          set -euo pipefail
+          export $(grep -v '^#' config.env | xargs)
+          SERVICES="$(docker compose -f docker-compose.yml config --services | grep -Ev "${DATASTORES}")"
+          # One word a service: the list splits on purpose.
+          # shellcheck disable=SC2086
+          docker compose -f docker-compose.yml stop ${SERVICES}
+      # config.env as this release left it, as after a rollback, and the
+      # release before's services on this release's datastores, as in a
+      # rollout. No migration is undone: the database keeps this release's.
+      - name: "Step 3: start the release before on this release's schema"
+        working-directory: previous-release
+        run: |
+          set -euo pipefail
+          cp ../config.env config.env
+          sed -i "s/^APP_TAG=.*/APP_TAG=${PREVIOUS_RELEASE}/" config.env
+          grep -qx "APP_TAG=${PREVIOUS_RELEASE}" config.env
+          export $(grep -v '^#' config.env | xargs)
+          SERVICES="$(docker compose -f docker-compose.yml config --services | grep -Ev "${DATASTORES}")"
+          # shellcheck disable=SC2086
+          docker compose -f docker-compose.yml up -d --no-deps ${SERVICES}
+          bash ./Tests/Scripts/status-check.sh http://localhost
+          MIGRATIONS="$(docker compose -f docker-compose.yml exec -T postgres \
+            psql -v ON_ERROR_STOP=1 -U "$DATABASE_USERNAME" -d "$DATABASE_NAME" -qtAX -c 'SELECT count(*) FROM "migrations"')"
+          if [ "${MIGRATIONS}" -lt "${THIS_RELEASE_MIGRATIONS}" ]; then
+            echo "::error::The release before started on a database with ${MIGRATIONS} schema migrations, not on the one this release left with ${THIS_RELEASE_MIGRATIONS}."
+            exit 1
+          fi
+          if [ "${MIGRATIONS}" -gt "${THIS_RELEASE_MIGRATIONS}" ]; then
+            echo "::warning::The release before ran $((MIGRATIONS - THIS_RELEASE_MIGRATIONS)) schema migration(s) this release does not have, on this release's schema: a rollback runs them too."
+          fi
+      - name: "Step 3: the release before's smoke specs, on this release's schema"
+        working-directory: previous-release
+        run: |
+          set -euo pipefail
+          export $(grep -v '^#' config.env | xargs)
+          read -r -a SPECS <<< "${PREVIOUS_RELEASE_SPECS}"
+          if ! docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e.yml run --rm e2e \
+            npx playwright test --project=chromium --global-timeout=1800000 "${SPECS[@]}"; then
+            bash ../Tests/Scripts/dump-container-logs.sh docker-compose.yml
+            echo "::error::${PREVIOUS_RELEASE}'s smoke specs pass on its own schema and fail on the one this release's migrations leave: a migration of this release drops, renames or retypes what ${PREVIOUS_RELEASE} still uses. The app's errors above name it. See Docs/migrations/README.md, \"The release before keeps working\", and RELEASING.md."
+            exit 1
+          fi
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-results-${{ github.job }}-${{ github.run_attempt }}
+          path: |
+            ./previous-release/packages/E2E/playwright-report
+            ./previous-release/packages/E2E/test-results
+            ./previous-release/packages/E2E/container-logs
           retention-days: 7
 
   # The self-hosted ENTERPRISE stack, on the release pipeline. The job on main

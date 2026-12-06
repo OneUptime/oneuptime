@@ -61,6 +61,7 @@ const ANSWER = {
       fixSentence: null,
     },
   ],
+  checked: ["postgres", "clickhouse", "valkey", "queue-workers"],
   version: { current: "14.0.100" },
 };
 
@@ -70,6 +71,8 @@ const ANSWER_LINES = [
   // A bar or a line break in the words cannot break a line apart.
   "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.",
   "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|",
+  // What the app checked: the queues' workers among them (#12927).
+  "CHECKED|postgres,clickhouse,valkey,queue-workers",
   "VERSION|14.0.100",
 ];
 
@@ -84,9 +87,9 @@ const KEYS_TO_ENCODE = [
   ["letters beyond Latin-1", "clé-du-cluster-ä-ø-漢字-🔑"],
 ];
 
-const runNode = (script, env) => {
+const runNode = (script, env, args) => {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["-e", script], {
+    const child = spawn(process.execPath, ["-e", script, ...(args || [])], {
       env: Object.assign({ PATH: process.env.PATH }, env),
     });
     let stdout = "";
@@ -207,6 +210,51 @@ describe("the script the app pod runs", () => {
     expect(output.trim().split("\n")).toEqual(ANSWER_LINES);
   });
 
+  /*
+   * The chart's findings (#12860): the app reads them from the ConfigMap
+   * diagnose.sh has read them from already, so they are said once.
+   */
+  test("leaves out the app's copy of the chart's findings once diagnose.sh has said them, and only then", async () => {
+    const original = ANSWER.findings;
+    try {
+      ANSWER.findings = [
+        ...original,
+        {
+          id: "chart-configuration-legacy-cache-extra-env",
+          level: "fix",
+          title: "Helm chart",
+          sentence:
+            "extraEnv sets REDIS_HOST, which no longer reach the cache.",
+          fixSentence: "Rename them to VALKEY_* and run helm upgrade.",
+        },
+        {
+          id: "chart-configuration",
+          level: "warn",
+          title: "Helm chart",
+          sentence: "OneUptime could not read what the Helm chart found.",
+          fixSentence: "Run helm upgrade.",
+        },
+      ];
+      const env = { PORT: String(port), ONEUPTIME_SECRET: SECRET };
+
+      const said = (await runNode(podScript(), env, ["1"])).trim().split("\n");
+      const unsaid = (await runNode(podScript(), env, ["0"]))
+        .trim()
+        .split("\n");
+
+      expect(said.join("\n")).not.toContain("REDIS_HOST");
+      // That the app could not read them is the app's own to say.
+      expect(said).toContain(
+        "warn|Helm chart|OneUptime could not read what the Helm chart found.|Run helm upgrade.",
+      );
+      expect(unsaid).toContain(
+        "fix|Helm chart|extraEnv sets REDIS_HOST, which no longer reach the cache.|Rename them to VALKEY_* and run helm upgrade.",
+      );
+    } finally {
+      ANSWER.findings = original;
+    }
+  });
+
   test.each(KEYS_TO_ENCODE)(
     "a key with %s goes URI-encoded, as the app compares it, and the app's findings are printed",
     async (_characters, key) => {
@@ -260,6 +308,65 @@ describe("the script the app pod runs", () => {
     });
 
     expect(output.trim().startsWith("ERROR|")).toBe(true);
+  });
+
+  /*
+   * #12760: an app that takes the question and does not answer - a
+   * datastore that hangs, an app older than its own deadlines - is given up
+   * on after 20 seconds, said as the ERROR line. Here a module node loads
+   * first makes those 20 seconds 50 ms, and notes what the script asked for.
+   */
+  test("an app that takes the question but does not answer within 20 seconds is said so", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-hang-"));
+    const preload = path.join(directory, "short-deadline.js");
+    const asked = path.join(directory, "asked.txt");
+    const sockets = [];
+    const hanging = http.createServer(() => {
+      // Takes the question, and never answers.
+    });
+
+    fs.writeFileSync(
+      preload,
+      [
+        // The script's 20 seconds, in 50 ms; every other timer as it is.
+        "const setTimeoutOf = global.setTimeout;",
+        "global.setTimeout = (callback, ms, ...rest) => {",
+        "  if (ms === 20000) {",
+        `    require("fs").appendFileSync(${JSON.stringify(asked)}, ms + "\\n");`,
+        "    return setTimeoutOf(callback, 50, ...rest);",
+        "  }",
+        "  return setTimeoutOf(callback, ms, ...rest);",
+        "};",
+      ].join("\n"),
+    );
+    hanging.on("connection", (socket) => {
+      sockets.push(socket);
+    });
+    await new Promise((resolve) => {
+      hanging.listen(0, "127.0.0.1", resolve);
+    });
+
+    try {
+      const output = await runNode(podScript(), {
+        PORT: String(hanging.address().port),
+        ONEUPTIME_SECRET: SECRET,
+        NODE_OPTIONS: `--require "${preload}"`,
+      });
+
+      expect(output.trim()).toBe(
+        "ERROR|the app did not answer within 20 seconds; a datastore may be hanging",
+      );
+      expect(fs.readFileSync(asked, "utf8").trim()).toBe("20000");
+    } finally {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+
+      await new Promise((resolve) => {
+        hanging.close(resolve);
+      });
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   /*
@@ -363,6 +470,77 @@ describe("the script the app pod runs", () => {
     }
   });
 
+  /*
+   * #12759: the checks that could not run. One whose own read failed is a
+   * finding, printed as every other; the rest a line for each reason,
+   * naming its checks; then how many could not run, and how many ran.
+   */
+  test("the checks that could not run: a line for each reason that is no finding of its own, then how many could not run and ran", async () => {
+    const original = {
+      findings: ANSWER.findings,
+      unchecked: ANSWER.unchecked,
+    };
+
+    try {
+      ANSWER.findings = [
+        ...original.findings,
+        {
+          id: "unchecked-clickhouse-disk",
+          level: "warn",
+          title: "ClickHouse disk",
+          sentence: "Could not be checked: Timeout error.",
+          fixSentence: "Read the app's log for the reason, then check again.",
+        },
+      ];
+      ANSWER.unchecked = [
+        {
+          check: "clickhouse-disk",
+          title: "ClickHouse disk",
+          sentence: "Could not be checked: Timeout error.",
+        },
+        {
+          check: "migrations",
+          title: "Database migrations",
+          sentence: "Could not be checked, as PostgreSQL does not answer.",
+        },
+        {
+          check: "version",
+          title: "Version",
+          sentence: "Could not be checked, as PostgreSQL does not answer.",
+        },
+        // A bar or a line break cannot break a line apart.
+        {
+          check: "queue-workers",
+          title: "Queue | workers",
+          sentence:
+            "Could not be checked:\nValkey did not list its connections.",
+        },
+        null,
+      ];
+
+      const lines = (
+        await runNode(podScript(), {
+          PORT: String(port),
+          ONEUPTIME_SECRET: SECRET,
+        })
+      )
+        .trim()
+        .split("\n");
+
+      expect(lines).toEqual([
+        ...ANSWER_LINES.slice(0, 3),
+        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+        "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED|Queue workers|Could not be checked: Valkey did not list its connections.",
+        "UNCHECKED_COUNT|5|4",
+        ...ANSWER_LINES.slice(3),
+      ]);
+    } finally {
+      ANSWER.findings = original.findings;
+      ANSWER.unchecked = original.unchecked;
+    }
+  });
+
   test("it holds no single quote, which would end the shell string it lives in", () => {
     expect(podScript()).not.toContain("'");
   });
@@ -394,8 +572,7 @@ describe("the script the app pod runs", () => {
       expect(
         lines.some((line) => {
           return (
-            line.startsWith("warn|Products|") &&
-            line.includes("bogus-product")
+            line.startsWith("warn|Products|") && line.includes("bogus-product")
           );
         }),
       ).toBe(true);
@@ -510,6 +687,10 @@ const findingsOf = (stdout) => {
     });
 };
 
+// Why who works the queues could not be checked, where Valkey does not list its connections (#12759).
+const UNLISTED_CONNECTIONS =
+  "Could not be checked: Valkey did not list its connections (CLIENT LIST), so whether a server takes jobs from each queue is not known. Some managed Valkey and Redis services never list them.";
+
 const hasBash = spawnSync("bash", ["--version"]).status === 0;
 const describeWithBash = hasBash ? describe : describe.skip;
 
@@ -543,6 +724,125 @@ describeWithBash("diagnose.sh reads them", () => {
     );
   });
 
+  /*
+   * #12927: with no consumer, a scheduled-job queue shows nothing waiting
+   * while nothing runs. The queues are moving only where the app read that
+   * a server takes jobs from each, their scheduled jobs on time.
+   */
+  test("nothing wrong says the queues are moving only where the app read who works them", () => {
+    const checked = runCheck(
+      "oneuptime-app-abc",
+      "CHECKED|postgres,clickhouse,valkey,queue-workers\nVERSION|14.0.108\n",
+    );
+
+    expect(findingsOf(checked.stdout)).toEqual([]);
+    expect(checked.stdout).toContain(
+      "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up",
+    );
+    expect(checked.stdout).not.toContain("could not be read");
+
+    // Valkey refused CLIENT LIST, or the app is older than the check.
+    for (const lines of [
+      "CHECKED|postgres,clickhouse,valkey\nVERSION|14.0.108\n",
+      "VERSION|14.0.108\n",
+    ]) {
+      const unread = runCheck("oneuptime-app-abc", lines);
+
+      expect(findingsOf(unread.stdout)).toEqual([]);
+      expect(unread.stdout).not.toContain("the queues are moving");
+      expect(unread.stdout).toContain(
+        "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up",
+      );
+      expect(unread.stdout).toContain(
+        "info  Whether a server takes jobs from the background queues could not be read",
+      );
+    }
+  });
+
+  /*
+   * #12759: a check that could not run is never read as a pass. The
+   * passing line is said only when every check ran.
+   */
+  test("a check that could not run is an info line and finding naming it, with how many ran, and no passing line", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        `UNCHECKED|Queue workers|${UNLISTED_CONNECTIONS}`,
+        "UNCHECKED_COUNT|1|23",
+        "CHECKED|postgres,clickhouse,valkey",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      `INFO|Queue workers|${UNLISTED_CONNECTIONS}|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200`,
+    ]);
+    expect(result.stdout).toContain(
+      `info  Queue workers: ${UNLISTED_CONNECTIONS}`,
+    );
+    expect(result.stdout).toContain(
+      "info  Nothing wrong found in 23 of the server's 24 checks; 1 could not run.",
+    );
+    expect(result.stdout).not.toContain("OK    PostgreSQL");
+  });
+
+  test("checks that could not run beside a finding: each named, and neither a passing line nor how many ran", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "fix|PostgreSQL|PostgreSQL does not answer, so OneUptime cannot read or save anything.|Check that PostgreSQL is running.",
+        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+        "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED_COUNT|3|21",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "CRIT|PostgreSQL|PostgreSQL does not answer, so OneUptime cannot read or save anything.|Check that PostgreSQL is running.",
+      "WARN|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+      "INFO|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+    ]);
+    expect(result.stdout).not.toContain("OK    PostgreSQL");
+    expect(result.stdout).not.toContain("Nothing wrong found");
+  });
+
+  test("every check ran: the passing line", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "UNCHECKED_COUNT|0|24",
+        "CHECKED|postgres,clickhouse,valkey,queue-workers",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([]);
+    expect(result.stdout).toContain(
+      "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up",
+    );
+    expect(result.stdout).not.toContain("could not run");
+  });
+
+  test("a queue no server works is critical, naming the queues and the worker deployment", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "fix|Queue workers|No server takes jobs from these queues: WorkerCritical. On-call paging, escalations and heartbeat checks are not running.|The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app=oneuptime-worker and kubectl logs deploy/oneuptime-worker.",
+        "CHECKED|postgres,clickhouse,valkey,queue-workers",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "CRIT|Queue workers|No server takes jobs from these queues: WorkerCritical. On-call paging, escalations and heartbeat checks are not running.|The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app=oneuptime-worker and kubectl logs deploy/oneuptime-worker.",
+    ]);
+    expect(result.stdout).toContain(
+      "CRIT  Queue workers: No server takes jobs from these queues: WorkerCritical.",
+    );
+    expect(result.stdout).not.toContain("the queues are moving");
+  });
+
   test("an app that could not say is a warning with the command that shows its log", () => {
     const result = runCheck(
       "oneuptime-app-abc",
@@ -552,6 +852,103 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(findingsOf(result.stdout)).toEqual([
       "WARN|app|OneUptime could not say how its databases, migrations and setup are (the app answered HTTP 400)|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
     ]);
+  });
+
+  /*
+   * #12760: the pod's script gives up on the app after 20 seconds, and the
+   * kubectl exec that runs it is stopped after SERVER_FINDINGS_TIMEOUT
+   * (30), in bash alone, as macOS has no timeout(1): diagnose.sh goes on,
+   * and says the app did not answer rather than that node could not run.
+   */
+  const runInShell = (directory, lines) => {
+    return spawnSync(
+      "bash",
+      [
+        "--norc",
+        "-c",
+        [
+          `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+          "NAMESPACE=oneuptime",
+          "RELEASE=oneuptime",
+          ...lines,
+        ].join("\n"),
+      ],
+      {
+        cwd: directory,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME: directory },
+      },
+    );
+  };
+
+  test("run_within stops a command that takes longer, answering 124 as timeout(1) does, with what it printed", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-rw-"));
+
+    try {
+      const startedAt = Date.now();
+      const result = runInShell(directory, [
+        "slow() { echo started; sleep 20; echo never; }",
+        "fast() { echo done; return 3; }",
+        'output=$(run_within 1 slow); echo "slow: $? $output"',
+        'output=$(run_within 5 fast); echo "fast: $? $output"',
+      ]);
+
+      expect(result.stdout).toContain("slow: 124 started\n");
+      expect(result.stdout).toContain("fast: 3 done\n");
+      expect(Date.now() - startedAt).toBeLessThan(10000);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("run_within with no sleep to run lets the command run to its end, rather than stopping it at once", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-rw-"));
+
+    try {
+      const result = runInShell(directory, [
+        // The command's own sleep by its path; none on the PATH for run_within.
+        'pause="$(command -v sleep)"',
+        `PATH="${directory}"`,
+        'work() { "$pause" 1; echo done; }',
+        'output=$(run_within 5 work); echo "work: $? $output"',
+      ]);
+
+      expect(result.stdout).toContain("work: 0 done\n");
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("an app pod whose script does not end in time is a warning that it did not answer, and nothing passes", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-slow-"));
+
+    try {
+      const startedAt = Date.now();
+      const result = runInShell(directory, [
+        "SERVER_FINDINGS_TIMEOUT=2",
+        `first_ready_pod() { printf '%s' "oneuptime-app-abc"; }`,
+        "kc_exec() { sleep 20; echo 'VERSION|14.0.108'; }",
+        "check_server_findings",
+        'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+      ]);
+
+      expect(Date.now() - startedAt).toBeLessThan(10000);
+      expect(findingsOf(result.stdout)).toEqual([
+        "WARN|app|OneUptime could not say how its databases, migrations and setup are (the app pod did not answer within 2 seconds)|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+      ]);
+      expect(result.stdout).not.toContain("Could not run node");
+      expect(result.stdout).not.toContain("OK    PostgreSQL");
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("the app pod's script is run under SERVER_FINDINGS_TIMEOUT, 30 seconds", () => {
+    expect(SOURCE).toContain("\nSERVER_FINDINGS_TIMEOUT=30\n");
+    // With whether the chart's findings were said already (#12860).
+    expect(SOURCE).toContain(
+      'output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID")',
+    );
   });
 
   test("a key the app refuses is one warning in the script's own words, naming the Helm value and the fix, never an HTTP 401 and the log", () => {
@@ -612,12 +1009,15 @@ describeWithBash("diagnose.sh reads them", () => {
     ]);
   });
 
-  test("the main run asks it right after pod health", () => {
+  test("the main run asks it right after pod health, the pods' logs of ENCRYPTION_SECRET (#12874), the upgrade's rollout (#12807) and the chart's findings (#12860)", () => {
     const main = SOURCE.slice(SOURCE.lastIndexOf("\ndiscover\n"));
 
-    expect(main.split("\n").slice(1, 4)).toEqual([
+    expect(main.split("\n").slice(1, 7)).toEqual([
       "discover",
       "check_pod_health",
+      "check_encryption_secret_logs",
+      "check_rollout",
+      "check_chart_findings",
       "check_server_findings",
     ]);
   });
@@ -647,30 +1047,30 @@ describeWithBash("diagnose.sh reads them", () => {
         `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
         "NAMESPACE=oneuptime",
         "RELEASE=oneuptime",
-        'first_ready_pod() {',
+        "first_ready_pod() {",
         '  case "$1" in',
         '    "app=oneuptime-app") printf "%s" "oneuptime-app-0" ;;',
         '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
         '    *) printf "" ;;',
-        '  esac',
-        '}',
+        "  esac",
+        "}",
         'secret_value() { printf ""; }',
-        'kc_exec() {',
+        "kc_exec() {",
         '  local pod="$1"; shift',
         '  if [ "$pod" = "oneuptime-app-0" ]; then',
         '    case "$*" in',
         '      "printenv VALKEY_QUEUE_HOST") printf "queue-valkey.internal" ;;',
         '      "printenv VALKEY_QUEUE_PORT") printf "6380" ;;',
         '      *) printf "" ;;',
-        '    esac',
-        '    return 0',
-        '  fi',
+        "    esac",
+        "    return 0",
+        "  fi",
         '  case "$*" in',
         '    *"--version") return 0 ;;',
         '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
         '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
-        '  esac',
-        '}',
+        "  esac",
+        "}",
         "check_valkey",
         'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
       ].join("\n");
@@ -701,37 +1101,37 @@ describeWithBash("diagnose.sh reads them", () => {
         `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
         "NAMESPACE=oneuptime",
         "RELEASE=oneuptime",
-        'first_ready_pod() {',
+        "first_ready_pod() {",
         '  case "$1" in',
         '    "app=oneuptime-app") printf "%s" "oneuptime-app-0" ;;',
         '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
         '    "app=oneuptime-valkey-queue") printf "%s" "oneuptime-valkey-queue-0" ;;',
         '    *) printf "" ;;',
-        '  esac',
-        '}',
+        "  esac",
+        "}",
         'secret_value() { printf ""; }',
-        'kc_exec() {',
+        "kc_exec() {",
         '  local pod="$1"; shift',
         '  if [ "$pod" = "oneuptime-app-0" ]; then',
         '    case "$*" in',
         '      "printenv VALKEY_QUEUE_HOST") printf "oneuptime-valkey-queue" ;;',
         '      *) printf "" ;;',
-        '    esac',
-        '    return 0',
-        '  fi',
+        "    esac",
+        "    return 0",
+        "  fi",
         '  if [ "$pod" = "oneuptime-valkey-queue-0" ]; then',
         '    case "$*" in',
         '      *"--scan"*) printf "bull:telemetry:wait\\n" ;;',
         '      *"LLEN bull:telemetry:wait"*) printf "1500\\n" ;;',
-        '    esac',
-        '    return 0',
-        '  fi',
+        "    esac",
+        "    return 0",
+        "  fi",
         '  case "$*" in',
         '    *"--version") return 0 ;;',
         '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
         '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
-        '  esac',
-        '}',
+        "  esac",
+        "}",
         "check_valkey",
         'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
       ].join("\n");
@@ -747,11 +1147,296 @@ describeWithBash("diagnose.sh reads them", () => {
         "BullMQ wait queues on dedicated Queue Valkey (oneuptime-valkey-queue-0)",
       );
       expect(result.stdout).toContain("bull:telemetry:wait -> 1500");
+      // The app pod runs the jobs here: never worker.replicaCount (#12931).
       expect(findingsOf(result.stdout)).toEqual([
-        "WARN|worker|Queue bull:telemetry:wait has 1500 jobs waiting|Scale up the worker deployment (replicaCount in values.yaml) or check worker logs for stuck/failed jobs.",
+        "WARN|worker|Queue bull:telemetry:wait has 1500 jobs waiting|The app pods run the background jobs while worker.enabled is false: raise app.replicaCount (app.keda.maxReplicas with KEDA), or turn the worker tier on.",
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
 });
+
+/*
+ * What the chart found wrong with its values as it rendered (#12860): read
+ * from the ConfigMap <release>-chart-findings with kubectl alone, before
+ * OneUptime's own checks, which then leave out the app's copy. diagnose.sh's
+ * functions are sourced with a fake kc (configMapLines, or a failure when
+ * null) and the fakes runCheck uses.
+ */
+const runChartCheck = (configMapLines) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-chart-"));
+  const linesFile = path.join(directory, "findings.txt");
+
+  if (configMapLines !== null) {
+    fs.writeFileSync(linesFile, configMapLines);
+  }
+
+  try {
+    const script = [
+      `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+      "NAMESPACE=oneuptime",
+      "RELEASE=oneuptime",
+      `kc() { echo "$@" > "${directory}/kc-args.txt"; [ -f "${linesFile}" ] || return 1; cat "${linesFile}"; }`,
+      `first_ready_pod() { printf '%s' "oneuptime-app-abc"; }`,
+      `kc_exec() { echo "$@" > "${directory}/exec-args.txt"; echo "VERSION|14.0.108"; }`,
+      "check_chart_findings",
+      "check_server_findings",
+      'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+    ].join("\n");
+    const result = spawnSync("bash", ["--norc", "-c", script], {
+      cwd: directory,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: directory },
+    });
+    const read = (name) => {
+      const file = path.join(directory, name);
+
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "";
+    };
+
+    return {
+      stdout: result.stdout,
+      status: result.status,
+      kcArgs: read("kc-args.txt"),
+      execArgs: read("exec-args.txt"),
+    };
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+/*
+ * check_valkey with 1500 jobs in one queue (bull:Worker:wait unless one is
+ * given), the app pod's environment given, after the lines given (#12931).
+ */
+const runQueueCheck = (appEnv, before, queueKey = "bull:Worker:wait") => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-qd-"));
+
+  try {
+    const appPod = appEnv === null ? "" : "oneuptime-app-0";
+    const printenv = Object.entries(appEnv || {}).map(([name, value]) => {
+      // As it is: a value such as "-critical" is no option of printf's.
+      return `      "printenv ${name}") printf '%s' "${value}" ;;`;
+    });
+    const script = [
+      `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+      "NAMESPACE=oneuptime",
+      "RELEASE=oneuptime",
+      ...(before || []),
+      "first_ready_pod() {",
+      '  case "$1" in',
+      `    "app=oneuptime-app") printf "%s" "${appPod}" ;;`,
+      '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
+      '    *) printf "" ;;',
+      "  esac",
+      "}",
+      'secret_value() { printf ""; }',
+      "kc_exec() {",
+      '  local pod="$1"; shift',
+      '  if [ "$pod" = "oneuptime-app-0" ]; then',
+      '    case "$*" in',
+      ...printenv,
+      '      *) printf "" ;;',
+      "    esac",
+      "    return 0",
+      "  fi",
+      '  case "$*" in',
+      '    *"--version") return 0 ;;',
+      '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
+      '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
+      `    *"--scan"*) printf "${queueKey}\\n" ;;`,
+      `    *"LLEN ${queueKey}"*) printf "1500\\n" ;;`,
+      "  esac",
+      "}",
+      "check_valkey",
+      'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+    ].join("\n");
+
+    return spawnSync("bash", ["--norc", "-c", script], {
+      cwd: directory,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: directory },
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+describeWithBash(
+  "diagnose.sh reads what the chart found in your values",
+  () => {
+    test("each finding of findings.txt, something to fix critical and the rest a warning, each with its fix", () => {
+      const result = runChartCheck(
+        [
+          "fix|inbound-email-webhook-secret-missing|inboundEmail.domain is set, but inboundEmail.webhookSecret is empty or a placeholder, so incoming email is refused.|Set inboundEmail.webhookSecret and run helm upgrade.",
+          "warn|image-tag-floating|image.tag is release, which moves to every new OneUptime release.|Set image.tag to a version and run helm upgrade.",
+          "warn|no-fix-given|Something worth a look.|",
+        ].join("\n"),
+      );
+
+      expect(result.status).toBe(0);
+      // From the ConfigMap, with kubectl alone.
+      expect(result.kcArgs).toBe(
+        "get configmap oneuptime-chart-findings -o jsonpath={.data.findings\\.txt}",
+      );
+      expect(findingsOf(result.stdout)).toEqual([
+        "CRIT|Helm chart|inboundEmail.domain is set, but inboundEmail.webhookSecret is empty or a placeholder, so incoming email is refused.|Set inboundEmail.webhookSecret and run helm upgrade.",
+        "WARN|Helm chart|image.tag is release, which moves to every new OneUptime release.|Set image.tag to a version and run helm upgrade.",
+        "WARN|Helm chart|Something worth a look.|Change it in your Helm values and run helm upgrade.",
+      ]);
+      expect(result.stdout).toContain(
+        "CRIT  inboundEmail.domain is set, but inboundEmail.webhookSecret is empty",
+      );
+      // OneUptime's own checks then leave out the app's copy.
+      expect(result.execArgs.endsWith(" 1")).toBe(true);
+    });
+
+    test("none is one passing line, and the app's copy is still left out", () => {
+      const result = runChartCheck("");
+
+      expect(findingsOf(result.stdout)).toEqual([]);
+      expect(result.stdout).toContain(
+        "OK    The chart found nothing wrong with your values when it last rendered them",
+      );
+      expect(result.execArgs.endsWith(" 1")).toBe(true);
+    });
+
+    test("a ConfigMap it cannot read is said, never taken for nothing wrong, and the app's copy is kept", () => {
+      const result = runChartCheck(null);
+
+      expect(findingsOf(result.stdout)).toEqual([]);
+      expect(result.stdout).toContain(
+        "info  No oneuptime-chart-findings ConfigMap could be read: the chart is from before it (the next helm upgrade adds it), or you may not read ConfigMaps in oneuptime.",
+      );
+      expect(result.stdout).not.toContain("The chart found nothing wrong");
+      expect(result.execArgs.endsWith(" 0")).toBe(true);
+    });
+  },
+);
+
+describeWithBash(
+  "diagnose.sh's queue depths, beside OneUptime's own checks (#12931)",
+  () => {
+    const WORKERS_FIX =
+      "Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.";
+    const APP_FIX =
+      "The app pods run the background jobs while worker.enabled is false: raise app.replicaCount (app.keda.maxReplicas with KEDA), or turn the worker tier on.";
+
+    test("an app pod that leaves the jobs to the worker tier: the workers' values", () => {
+      const result = runQueueCheck({ DISABLE_QUEUE_WORKERS: "true" });
+
+      expect(result.status).toBe(0);
+      expect(findingsOf(result.stdout)).toEqual([
+        `WARN|worker|Queue bull:Worker:wait has 1500 jobs waiting|${WORKERS_FIX}`,
+      ]);
+    });
+
+    test("an app pod that runs the jobs: the app's values, never worker.replicaCount", () => {
+      const result = runQueueCheck({
+        DISABLE_QUEUE_WORKERS: "false",
+        APP_ROLE: "all",
+      });
+
+      expect(findingsOf(result.stdout)).toEqual([
+        `WARN|worker|Queue bull:Worker:wait has 1500 jobs waiting|${APP_FIX}`,
+      ]);
+    });
+
+    // The app and worker pods leave the critical queues to the critical worker pods (#12914).
+    const CRITICAL_WORKERS_FIX =
+      "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount.";
+
+    test("a critical queue the app pods leave to the critical worker pods: the critical workers' values (#12914)", () => {
+      for (const [workerQueues, queue] of [
+        ["-critical", "WorkerCritical"],
+        [" -Critical ", "MonitorIngest"],
+        ["Telemetry,-monitoringest", "MonitorIngest"],
+      ]) {
+        const key = `bull:${queue}:wait`;
+        const result = runQueueCheck(
+          { DISABLE_QUEUE_WORKERS: "true", WORKER_QUEUES: workerQueues },
+          [],
+          key,
+        );
+
+        expect(result.status).toBe(0);
+        expect(findingsOf(result.stdout)).toEqual([
+          `WARN|worker|Queue ${key} has 1500 jobs waiting|${CRITICAL_WORKERS_FIX}`,
+        ]);
+      }
+    });
+
+    test("a queue the critical workers do not take, or a pod that leaves none to them: the workers' values (#12914)", () => {
+      for (const [workerQueues, queue] of [
+        ["-critical", "Worker"],
+        ["-critical", "WorkerNotifications"],
+        ["", "WorkerCritical"],
+        ["critical", "WorkerCritical"],
+        ["-MonitorIngest", "WorkerCritical"],
+      ]) {
+        const key = `bull:${queue}:wait`;
+
+        expect(
+          findingsOf(
+            runQueueCheck(
+              { DISABLE_QUEUE_WORKERS: "true", WORKER_QUEUES: workerQueues },
+              [],
+              key,
+            ).stdout,
+          ),
+        ).toEqual([
+          `WARN|worker|Queue ${key} has 1500 jobs waiting|${WORKERS_FIX}`,
+        ]);
+      }
+    });
+
+    test("no pod to ask: both, with when each applies", () => {
+      const result = runQueueCheck(null);
+
+      expect(findingsOf(result.stdout)).toEqual([
+        "WARN|worker|Queue bull:Worker:wait has 1500 jobs waiting|Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount. While worker.enabled is false, the app pods run the jobs: raise app.replicaCount, or turn the worker tier on.",
+      ]);
+    });
+
+    test("once OneUptime answered its own checks, which judge every queue by how long its oldest job waited, the depth is only listed", () => {
+      const result = runQueueCheck({ DISABLE_QUEUE_WORKERS: "true" }, [
+        'report_server_findings "VERSION|18.4.0"',
+      ]);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("bull:Worker:wait -> 1500");
+      expect(result.stdout).toContain(
+        "OneUptime's own checks above name each queue the workers are behind on, by how long its oldest job has waited.",
+      );
+      expect(findingsOf(result.stdout)).toEqual([]);
+    });
+
+    test("the script's own fixes are the words OneUptime's checks use on Kubernetes", () => {
+      const words = fs.readFileSync(
+        path.join(
+          REPO_ROOT,
+          "packages/Common/Types/InstanceCapacity/QueueWait.ts",
+        ),
+        "utf8",
+      );
+
+      expect(words).toContain(
+        '"Let more workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}."',
+      );
+      expect(words).toContain(
+        '"The app pods run the background jobs while {{workerEnabled}} is false: raise {{appReplicaCount}} ({{appKedaMaxReplicas}} with KEDA), or turn the worker tier on."',
+      );
+      expect(SOURCE).toContain(WORKERS_FIX);
+      expect(SOURCE).toContain(APP_FIX);
+      // The critical workers' (#12914), and the queues the chart leaves to them.
+      expect(words).toContain(
+        '"Let more critical workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}."',
+      );
+      expect(SOURCE).toContain(CRITICAL_WORKERS_FIX);
+      expect(SOURCE).toContain(
+        "WorkerCritical|MonitorIngest|TelemetryMonitorEvaluation|RecordCreatedFollowUp)",
+      );
+    });
+  },
+);

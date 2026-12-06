@@ -39,7 +39,12 @@ import WorkspaceBase, {
   WorkspaceThread,
 } from "../WorkspaceBase";
 import WorkspaceChannelNotFound from "../WorkspaceChannelNotFound";
+import WorkspacePostRefusalUtil, {
+  WorkspacePostRefusal,
+  WorkspacePostRefusalScope,
+} from "../WorkspacePostRefusal";
 import SlackRefusal, { SlackRefusalException } from "./SlackRefusal";
+import { SLACK_WORKSPACE_NOT_ADDED_ERROR } from "./SlackChannelMembers";
 import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
 import SlackifyMarkdown from "slackify-markdown";
 import { DropdownOption } from "../../../../UI/Components/Dropdown/Dropdown";
@@ -2025,8 +2030,11 @@ export default class SlackUtil extends WorkspaceBase {
      * workspace the rule picks no longer has OneUptime, or Slack has no
      * channel of that name the bot can see.
      */
-    const channelErrors: Array<{ channel: WorkspaceChannel; error: string }> =
-      [];
+    const channelErrors: Array<{
+      channel: WorkspaceChannel;
+      error: string;
+      refusal: WorkspacePostRefusal;
+    }> = [];
 
     // Resolve channel names efficiently
     for (let channelName of data.workspaceMessagePayload.channelNames) {
@@ -2070,6 +2078,11 @@ export default class SlackUtil extends WorkspaceBase {
             teamId: err.teamId,
           },
           error: err.message,
+          // The channel's, not the connection's: it works in the other workspaces.
+          refusal: {
+            scope: WorkspacePostRefusalScope.Channel,
+            code: SLACK_WORKSPACE_NOT_ADDED_ERROR,
+          },
         });
 
         continue;
@@ -2105,6 +2118,11 @@ export default class SlackUtil extends WorkspaceBase {
             workspaceType: WorkspaceType.Slack,
             channelName: channelName,
           }),
+          // The rule's channel takes none of its posts (#12939).
+          refusal: {
+            scope: WorkspacePostRefusalScope.Channel,
+            code: "channel_not_found",
+          },
         });
       }
     }
@@ -2261,6 +2279,9 @@ export default class SlackUtil extends WorkspaceBase {
           sendMsgLogAttributes,
         );
         logger.error(e, sendMsgLogAttributes);
+        const refusal: WorkspacePostRefusal | null =
+          WorkspacePostRefusalUtil.ofSlack(e);
+
         workspaspaceMessageResponse.errors!.push({
           channel: channel,
           error: await this.getPostErrorText({
@@ -2268,6 +2289,7 @@ export default class SlackUtil extends WorkspaceBase {
             error: e,
             teamId: channel.teamId || data.workspaceMessagePayload.teamId,
           }),
+          ...(refusal ? { refusal: refusal } : {}),
         });
       }
     }

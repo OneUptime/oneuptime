@@ -3,14 +3,24 @@
 
 global:
   storageClass:
+  # When no class is named for the databases' volumes (storageClass above, or
+  # their own), helm install reads the cluster's StorageClasses, and when none
+  # is the default it says so after installing, with the command that makes
+  # one the default or names it: those volumes would wait for one, Pending.
+  # StorageClasses are the cluster's: with a role limited to one namespace,
+  # Kubernetes refuses the read and helm install fails with
+  # "storageclasses.storage.k8s.io is forbidden". Then name a class above, or
+  # set this to false.
+  storageClassCheck: true
   clusterDomain: &global-cluster-domain cluster.local
   # One registry for every image the chart runs, in place of Docker Hub: set
   # it to the registry you mirror the images into, as an air-gapped install
   # does (registry.example.com, or with a path, registry.example.com/mirror).
   # OneUptime's images then come from <imageRegistry>/<image.repository>/<name>
-  # (image.registry is not used), and the bundled PostgreSQL, ClickHouse,
-  # Valkey, PgBouncer, vLLM and kubectl images from <imageRegistry>/<their
-  # repository>, so keep the names and tags when you mirror. A repository that
+  # (image.registry is not used; the chart's kubectl Jobs run the Runner's),
+  # and the bundled PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images
+  # from <imageRegistry>/<their repository>, so keep the names and tags when
+  # you mirror. A repository that
   # already names a registry (ghcr.io/..., or one you wrote yourself) and every
   # entry of image.overrides and global.azure.images are used as written. The
   # operators this chart can install (KEDA, CloudNativePG and the Altinity
@@ -31,6 +41,26 @@ global:
 # oneuptime,example.com.
 host: localhost
 httpProtocol: http
+
+# Set to argocd when Argo CD installs this chart. Argo CD renders the chart
+# with `helm template`, which cannot read the cluster, so a key the chart
+# generates into the manifests would be a new random one on every render: a
+# new encryption key, database passwords the databases refuse, new probes.
+# With argocd:
+#   - a hook Job makes the keys and the database passwords in the cluster
+#     (secrets.generateInCluster below) and never changes one that exists;
+#   - the migrate Job is an Argo CD Sync hook, so a new version syncs;
+#   - a hook Job does in the cluster what helm upgrade does from it: grows a
+#     database's disk when you raise its size, makes a database StatefulSet
+#     whose volume template changes (a size, a storage class) again, keeping
+#     its pod and data, and refuses a database-layout change while the data
+#     is on the other side (allowDatabaseLayoutChange below).
+# An application that already runs keeps its keys: the hook marks its Secrets
+# for Argo CD to keep (Prune=false) before they leave the manifest. Leave it
+# empty for helm install / helm upgrade, and for Flux, which installs through
+# Helm itself and keeps the keys as helm upgrade does. See "Argo CD and helm
+# template" in docs/configuration.md.
+gitops: ""
 
 # One-flag sizing profile: "" (stock single-node defaults), "small", "medium",
 # "large", or "petabyte".
@@ -56,11 +86,34 @@ scale: ""
 # StatefulSets and the operator-managed databases (postgresOperator.cnpg,
 # clickhouseOperator.altinity) while the data is still in the other layout:
 # the new layout starts empty, so OneUptime would come up with no users,
-# monitors or history. Move the data first
-# (HelmChart/Docs/MigratePostgresStandaloneToOperator.md); its last step passes
-# this check by itself. Set true for one upgrade to switch anyway, for
-# instance to start empty on purpose.
+# monitors or history. Move the data with the operator's migrateFrom value
+# (postgresOperator.cnpg.migrateFrom, clickhouseOperator.altinity.migrateFrom;
+# HelmChart/Docs/MigratePostgresStandaloneToOperator.md), which this check
+# lets through. Set true for one upgrade to switch anyway, for instance to
+# start empty on purpose.
 allowDatabaseLayoutChange: false
+
+# Highly available databases with one setting (docs/databases.md), to pair
+# with a scale profile from medium up. It installs the CloudNativePG and
+# Altinity operators, and on a new install runs PostgreSQL on CloudNativePG (a
+# primary and two standbys) and ClickHouse on the Altinity operator (two
+# replicas, and a three-node ClickHouse Keeper), each with a
+# PodDisruptionBudget, and turns on the queue Valkey (valkey.queue). The cache
+# Valkey stays a single pod; point OneUptime at a replicated one of your own
+# with externalValkey.sentinel.
+#
+# It never moves data. On an install whose data is in the built-in PostgreSQL
+# or ClickHouse, that database stays where it is, and NOTES says how to move it
+# (postgresOperator.cnpg.migrateFrom, clickhouseOperator.altinity.migrateFrom);
+# its queues stay in the cache Valkey until valkey.queue.enabled: true. To tell
+# a new install from one with data, the chart looks at the cluster, which
+# `helm template` (Argo CD, Flux) cannot: rendered that way, the chart asks you
+# to set postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled
+# yourself. Either of those, set, decides for its database; highAvailability
+# then only sizes it. Turning it off later moves nothing back: while the data
+# is on the operators, the chart refuses the upgrade unless those two are set
+# true, and the queue Valkey stays only with valkey.queue.enabled: true.
+highAvailability: false
 
 # Print a sizing report after install or upgrade: pods per service at the
 # least and at full scale-out, what each pod requests and the totals, and the
@@ -77,6 +130,19 @@ ssl:
   # Skip TLS certificate verification for outbound HTTPS requests (self-signed certs / internal endpoints).
   # Not safe for production — risk of MITM attacks.
   skipVerification: false
+
+# The version of the chart this values.yaml comes with. Do not set it, and
+# leave it out of a values file you keep: the release pipeline stamps it with
+# the version it publishes the chart as, beside image.tag
+# (.github/workflows/release.yml), and it equals Chart.yaml's version here.
+#
+# After every install and upgrade the chart compares it with its own version.
+# A different or missing one means the release renders with an older chart's
+# defaults - what `helm upgrade --reuse-values` does - and so keeps that
+# chart's image.tag: OneUptime stays on the version it ran. The notes then say
+# so, and print the upgrade that applies this chart's defaults and keeps the
+# values you set (--reset-then-reuse-values, Helm 3.14+).
+chartDefaultsVersion: "0.1.0"
 
 image:
   registry: docker.io
@@ -169,9 +235,24 @@ enterpriseMarketplace:
     # reporting secret, with consumer-id, entitlement-id and reporting-key).
     reportingSecret: ""
 
-# The `helm test` hook pod (templates/tests/test.yaml).
+# `helm test <release> --logs` (templates/tests/test.yaml): checks OneUptime
+# from inside the cluster. It asks an app pod what is wrong - the same checks
+# as diagnose.sh and Admin > OneUptime Health: the databases, the migrations,
+# the queues, the disks - and prints each finding with its fix, then asks the
+# chart's ingress gateway for OneUptime with Host: <host>. A finding to fix
+# fails the test; the server's setup steps still open (email, HTTPS, sign-ups)
+# are listed, and do not.
 testHook:
   enabled: true
+  # Also ask <httpProtocol>://<host>, the address people open, from inside the
+  # cluster, through whatever stands in front of OneUptime (DNS, a load
+  # balancer, an ingress controller, the certificate). Off by default: many
+  # load balancers do not answer a request from inside their own cluster,
+  # however well the address opens from outside it.
+  external: false
+  # The test pod's resources. Empty: requests 50m CPU and 64Mi memory, and a
+  # 256Mi memory limit.
+  resources: {}
 
 # Leave these empty and the chart generates a long random value for each on
 # install, into the `<release>-secrets` Secret, and keeps it across upgrades.
@@ -189,9 +270,59 @@ testHook:
 # with its newline. The first upgrade that still sets the key here stores it
 # without; take a key out of these values only on a later upgrade, or the pods
 # switch to the copy stored with the newline, which is a different key.
+#
+# Set here, each of these keys (each probe's key and globalRunner.key too) is
+# kept in `<release>-secrets`, and every pod reads it from there: no pod spec
+# holds it, and a pod that reads one restarts when it changes.
 oneuptimeSecret:
 registerProbeKey:
 encryptionSecret:
+
+# The admin account (#1358, #12837). A new server's first account becomes its
+# admin, and only a sign-up link that holds the server's setup token creates
+# it: the chart keeps the token in `<release>-secrets` (setup-token), and the
+# notes helm install prints say how to read the link. Or set these, and
+# OneUptime creates the admin account as it starts, with no browser:
+#
+#   kubectl create secret generic oneuptime-first-admin --namespace <namespace> \
+#     --from-literal=password='<15 to 100 characters>'
+#
+# Once the server has an account, neither is used, and you can delete that
+# Secret.
+firstAdmin:
+  # The admin's email address. Needs existingSecret.name too.
+  email: ""
+  # The admin's name. "Admin" when empty.
+  name: ""
+  # The Secret that holds the admin's password, and its key.
+  existingSecret:
+    name: ""
+    passwordKey: password
+
+# true turns the sign-up page off from a new server's first start: only people
+# invited to a project can create an account. Read once, while the server is
+# new; from then on Admin Dashboard > Settings > Authentication > "Let people
+# sign up" decides. The admin account is created either way, with the setup
+# link or firstAdmin.
+disableSignup: false
+
+# Rotating encryptionSecret on an install that holds data (#12875). A new
+# encryptionSecret alone cannot read what the old one encrypted. Instead, set
+# encryptionSecret (or externalSecrets.encryptionSecret) to the new key and
+# previousSecret to a Secret you made holding the key it replaces: every pod
+# then reads what either key encrypted, and writes with the new one. Once
+# every pod runs with both, set runJob: true and upgrade again: a Job
+# (<release>-rotate-encryption-secret-<revision>) encrypts every stored value
+# again with the new key, and its log lists the API keys and SCIM tokens not
+# hashed again yet. Take previousSecret out once it lists none.
+# https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret
+encryptionSecretRotation:
+  previousSecret:
+    existingSecret:
+      name:
+      # Defaults to encryption-secret.
+      passwordKey:
+  runJob: false
 
 # Comma-separated list of egress IP addresses that probes use for monitoring checks.
 # Customers can use this to whitelist probe traffic in their firewalls.
@@ -216,6 +347,24 @@ externalSecrets:
     existingSecret:
       name:
       passwordKey:
+  # The setup token, what the sign-up that creates a new server's admin holds
+  # (#12837, firstAdmin above). Without it, the chart keeps one of its own.
+  setupToken:
+    existingSecret:
+      name:
+      passwordKey:
+
+secrets:
+  # true: make the keys and database passwords the chart generates in the
+  # cluster, with a pre-install/pre-upgrade hook Job, instead of in the
+  # rendered manifests. The Job creates each Secret that is missing
+  # (<release>-secrets and the databases' password Secrets), writes a key only
+  # when it is missing or set in these values, and never changes one that
+  # exists; keys you serve from Secrets of your own are left alone. Two renders
+  # of the same values are then the same, byte for byte. It needs Helm's
+  # pre-install and pre-upgrade hooks, which helm install, helm upgrade and
+  # Argo CD run. gitops: argocd turns it on.
+  generateInCluster: false
 
 deployment:
   # When set to true, no OneUptime deployments are provisioned. Only databases (Valkey, ClickHouse, Postgres) will be running.
@@ -234,6 +383,8 @@ deployment:
     type: RollingUpdate
   # Default graceful shutdown window (seconds) for stateless Deployments.
   # Must exceed preStopSleepSeconds plus in-flight request drain time.
+  # OneUptime's pods are told this time, less the preStop sleep and 5
+  # seconds, as GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS (#12921).
   terminationGracePeriodSeconds: 60
   # Default preStop hook sleep (seconds) on stateless HTTP/gRPC services behind
   # a Kubernetes Service (app, nginx, home, ingest, telemetry-writer, pgbouncer)
@@ -254,12 +405,29 @@ deployment:
   # run more than one replica; pair it with podDisruptionBudget.enabled.
   spreadReplicasAcrossNodes: true
 
+# MetalLB gives the gateway's LoadBalancer Service an address on a cluster
+# without a cloud load balancer, such as bare metal. Install MetalLB (0.13 or
+# later) first: https://metallb.io/installation/. See "MetalLB" in the
+# chart's docs/configuration.md.
 metalLb:
+  # Deprecated: turns on ipAddressPool below, as ipAddressPool.enabled does.
   enabled: false
   ipAddressPool:
+    # Creates a MetalLB address pool of the addresses below, and an
+    # advertisement that announces it, and has the gateway Service take its
+    # address from that pool.
     enabled: false
+    # Addresses on your network that nothing else uses, not even your nodes:
+    # one address (192.0.2.10/32), a range (192.0.2.10-192.0.2.20) or a CIDR
+    # (192.0.2.0/28). Required with the pool on.
     addresses:
-      # - 51.158.55.153/32 # List of IP addresses of all the servers in the cluster.
+      # - 192.0.2.10/32
+    # The namespace MetalLB runs in, where the pool and its advertisement go.
+    namespace: metallb-system
+    # How MetalLB announces the pool: l2 (a node answers for its addresses on
+    # the nodes' network), bgp (to the BGP peers you set up in MetalLB), or
+    # none (an advertisement of yours covers the pool).
+    advertisement: l2
 
 nginx:
   # OneUptime ships with its own ingress gateway container, so Kubernetes Ingress resources are not required.
@@ -336,7 +504,13 @@ nginx:
     loadBalancerIP:
     loadBalancerClass:
     annotations:
-    type: LoadBalancer
+    # LoadBalancer, NodePort or ClusterIP. Empty, the default: LoadBalancer,
+    # which gives OneUptime an address of its own outside the cluster. A new
+    # install with ingress.enabled gets ClusterIP instead, so people come in
+    # through your ingress controller alone; an upgrade that turns it on keeps
+    # a LoadBalancer or NodePort Service as it is, since changing its type
+    # releases its address. Set a type here to choose it yourself.
+    type: ""
     # Whether visitors keep their own address on the way to the gateway, which
     # is the address OneUptime counts them by (sign-in limits, IP allowlists).
     # See "Visitor addresses" in docs/configuration.md.
@@ -426,20 +600,38 @@ nginx:
     # Idle connections kept warm per worker process, per upstream pool.
     connections: 64
 
-# Optional Kubernetes Ingress resource (networking.k8s.io/v1).
-# Disabled by default because OneUptime ships with its own nginx gateway
-# Service. Enable this when you front OneUptime with an existing cluster
-# Ingress controller (e.g., ingress-nginx, Traefik, AWS ALB, GCE) — typically
-# paired with nginx.service.type=ClusterIP.
+# An Ingress (networking.k8s.io/v1) to OneUptime's gateway, for an ingress
+# controller you already run. Off by default: people reach OneUptime at the
+# gateway's own Service (nginx.service). Turning it on sets up the rest of the
+# chart for the controller, unless you set these yourself:
+#   - nginx.service.type: a new install gets an internal (ClusterIP) gateway
+#     Service, so the Ingress is the only way in. An upgrade keeps a
+#     LoadBalancer or NodePort Service, and helm upgrade says how to switch.
+#   - trustedProxyHops: 2 for className nginx, traefik and alb, 3 for gce and
+#     gce-internal, whose load balancers add their own address too; 1 while
+#     the gateway's own Service still takes visitors from outside the
+#     cluster. For any other class, set trustedProxyHops.
+#   - annotations: nginx gets a 50m body size and 300 s timeouts, alb
+#     target-type ip, and gce and gce-internal their class. Yours win.
+# See "Use your own ingress controller" in docs/configuration.md.
 ingress:
   enabled: false
+  # Your controller's IngressClass: nginx (ingress-nginx, or F5's NGINX
+  # Ingress Controller), traefik, alb (the AWS Load Balancer Controller), gce
+  # or gce-internal (GKE). Empty: the cluster's default class.
   className: ""
   annotations: {}
-  # If empty, defaults to a single rule matching .Values.host on path "/" (Prefix).
+  # The Ingress's rules. Empty: one rule for host, without its port, on "/".
+  # An entry without host matches every other name, so status pages and
+  # dashboards on custom domains come in through the Ingress too. paths
+  # defaults to "/" (Prefix).
   hosts: []
-  # Example:
+  # Example, for host and for every other name:
   #   - host: oneuptime.example.com
   #     paths:
+  #       - path: /
+  #         pathType: Prefix
+  #   - paths:
   #       - path: /
   #         pathType: Prefix
   tls: []
@@ -451,6 +643,67 @@ ingress:
   # nginx.ports.http, or <release>-app on app.ports.http when nginx.enabled=false).
   serviceName: ""
   servicePort: null
+  # Proxies in front of your ingress controller that add to X-Forwarded-For,
+  # such as a CDN or WAF (Cloudflare, CloudFront): the chart adds them to the
+  # trustedProxyHops it sets from className. trustedProxyHops, set, wins.
+  extraProxyHops: 0
+
+# Gateway API routes (gateway.networking.k8s.io/v1) to OneUptime's gateway,
+# for a Gateway you already run: Envoy Gateway, Istio, Cilium, NGINX Gateway
+# Fabric, Traefik, GKE. Off by default. Turning it on sets up the rest of the
+# chart for the Gateway, as ingress.enabled does for an ingress controller:
+#   - nginx.service.type: a new install gets an internal (ClusterIP) gateway
+#     Service. An upgrade keeps a LoadBalancer or NodePort Service, and helm
+#     upgrade says how to switch.
+#   - trustedProxyHops: 2, for a Gateway that adds the visitor's address to
+#     X-Forwarded-For, as they do; 1 while the gateway's own Service still
+#     takes visitors from outside the cluster.
+# Your cluster needs Gateway API's CRDs (v1.1 or later for grpcRoute).
+# See "Use Gateway API" in docs/configuration.md.
+gatewayApi:
+  enabled: false
+  # The Gateway the routes attach to, as a route's parentRefs: its name, its
+  # namespace when it is in another one (its listener's allowedRoutes must
+  # then take routes from this namespace), and sectionName for one listener.
+  # Required.
+  parentRefs: []
+  # Example:
+  #   - name: eg
+  #     namespace: envoy-gateway-system
+  # The names the HTTPRoute answers. Empty: host, without its port, or every
+  # name the Gateway's listener takes when host is an IP address.
+  hostnames: []
+  # Annotations of every route.
+  annotations: {}
+  # The HTTPRoute's timeouts: request, and backendRequest, such as 300s, or
+  # 0s for none. Empty: your Gateway's own, which for Envoy Gateway ends any
+  # request after 15 seconds. Some Gateways refuse a route that sets them.
+  timeouts: {}
+  # A second HTTPRoute, without names, which takes every name no other route
+  # has: status pages and dashboards on custom domains. Your Gateway then
+  # needs a listener for those names, and a certificate for each for HTTPS.
+  customDomains: false
+  # OTLP over gRPC from OpenTelemetry exporters, as a GRPCRoute to the
+  # Service that serves it. A Gateway may refuse one of an HTTPRoute and a
+  # GRPCRoute that share a name on a listener, so this one needs a name of
+  # its own in hostnames (pointed at your Gateway), or a listener of its own
+  # in parentRefs, such as one on port 4317, named by its sectionName.
+  grpcRoute:
+    enabled: false
+    # Example:
+    #   hostnames:
+    #     - otlp.example.com
+    hostnames: []
+    # Empty: gatewayApi.parentRefs. Example:
+    #   - name: eg
+    #     namespace: envoy-gateway-system
+    #     sectionName: otlp-grpc
+    parentRefs: []
+  # Proxies in front of your Gateway that add to X-Forwarded-For, such as a
+  # CDN or WAF, and 1 for GKE's Gateway, whose load balancer adds its own
+  # address too: the chart adds them to the trustedProxyHops it sets.
+  # trustedProxyHops, set, wins.
+  extraProxyHops: 0
 
 postgresql:
   enabled: true # Set this to false if you're using an external postgresql database.
@@ -609,7 +862,8 @@ postgresql:
 # =============================================================================
 # Operator-managed PostgreSQL (opt-in). A SEPARATE top-level object — NOT nested
 # under "postgresql" above. When postgresOperator.cnpg.enabled is true:
-#   * the postgresql StatefulSet / Service / ConfigMaps above are NOT rendered;
+#   * the postgresql StatefulSet / Service / ConfigMaps above are NOT rendered
+#     (except while migrateFrom below moves their data);
 #   * an operator-managed CloudNativePG "Cluster" is created instead;
 #   * the CloudNativePG operator is installed as a bundled chart dependency
 #     (gated by this flag — see Chart.yaml; tune the operator itself under the
@@ -619,11 +873,32 @@ postgresql:
 # for the StatefulSet). This object is self-contained — it does not read any
 # postgresql.* values. "cnpg" is nested so other operators can be added later.
 #
-# NOTE: enabling this bootstraps a FRESH, empty cluster (initdb). It does NOT
-# migrate data from an existing StatefulSet — see HelmChart/Docs/Postgres.md.
+# NOTE: enabling this alone bootstraps a FRESH, empty cluster (initdb). To move
+# an existing install's data from the StatefulSet, use migrateFrom below.
 postgresOperator:
   cnpg:
-    enabled: false
+    # true or false decides. Deliberately NOT set here: unset, it is off, unless
+    # highAvailability (above) turns it on for a new install. It is also the
+    # first `condition:` of the operator's dependency in Chart.yaml, and an
+    # unset path falls through to the next, highAvailability; values.schema.json
+    # pins it to a boolean.
+    # enabled: false
+    #
+    # Moves an existing install's data from the built-in PostgreSQL StatefulSet
+    # (postgresql: above) into the CloudNativePG cluster, in two upgrades
+    # (HelmChart/Docs/MigratePostgresStandaloneToOperator.md):
+    #   1. enabled: true and migrateFrom: standalone. Installs the operator;
+    #      OneUptime keeps running on the StatefulSet.
+    #   2. migrateStep: cutover as well. Makes the StatefulSet's database
+    #      read-only, copies it into a new CloudNativePG cluster (pg_dump and
+    #      pg_restore, so across major versions too), checks that every table
+    #      has as many rows on both sides, and starts OneUptime on the new
+    #      cluster. Give helm upgrade a --timeout long enough for the copy. If
+    #      it fails, the upgrade fails and OneUptime stays on the StatefulSet.
+    # Then remove both: the next upgrade stops the StatefulSet and keeps its
+    # volume, for you to delete once you no longer need it.
+    migrateFrom: ""
+    migrateStep: ""
     # 1 = single primary. >1 = primary + (N-1) hot standbys for HA.
     instances: 1
     # Route read-only queries to CloudNativePG's `-ro` read-replica Service
@@ -634,9 +909,18 @@ postgresOperator:
       enabled: null
     # Synchronous (quorum) replication. 0 = async streaming (default).
     # When > 0, every commit waits for this many standbys to confirm the write
-    # (zero data loss on failover). Requires instances >= synchronousReplicas + 1
-    # (ideally + 2, so writes don't block when a single standby is unavailable).
+    # (zero data loss on failover). It has to be below the cluster's instances
+    # (after the scale profile): the chart refuses it otherwise, as no commit
+    # could finish. Keep instances >= synchronousReplicas + 2: with exactly one
+    # more, every standby restart (a node drain, a minor upgrade) stops all
+    # writes until the standby is back, unless dataDurability is preferred.
     synchronousReplicas: 0
+    # With synchronousReplicas > 0, what a commit does while fewer standbys
+    # than that are up. "" (CloudNativePG's default, required) waits for them,
+    # so writes stop meanwhile; preferred commits with the standbys that are up,
+    # so OneUptime keeps recording, and a failover in that window can lose the
+    # last commits.
+    dataDurability: ""
     # PostgreSQL operand image. Pinned to an explicit major version (never :latest).
     imageName: "ghcr.io/cloudnative-pg/postgresql:17"
     # Application database and its owner role, created at bootstrap.
@@ -700,12 +984,30 @@ postgresOperator:
     # Advanced: extra CloudNativePG AffinityConfiguration fields merged into
     # spec.affinity (e.g. podAntiAffinityType, topologyKey).
     affinity: {}
+    # Starts the cluster from one of its volume-snapshot backups (backup:,
+    # below) instead of empty. CloudNativePG reads this only when it creates
+    # the cluster: it restores nothing into a cluster that exists, and the
+    # chart refuses it then. HelmChart/Docs/Postgres.md ("Restore the
+    # CloudNativePG cluster from a volume snapshot") says how to bring a
+    # snapshot back: check it in a cluster of its own, delete this one, then
+    # upgrade with one of these set. Set one, not both.
+    recovery:
+      # A completed Backup of the cluster (kubectl get backups).
+      backupName: ""
+      # Or a VolumeSnapshot of its data volume (kubectl get volumesnapshots),
+      # for one whose Backup is gone.
+      volumeSnapshotName: ""
     # Scheduled volume-snapshot backups (native — no object store / WAL archiving).
+    # Each one holds the data as it was at that moment: restoring one brings
+    # that moment back, and loses what was written since.
+    # There is no point-in-time recovery between snapshots: that needs
+    # continuous WAL archiving to an object store (the Barman Cloud plugin),
+    # which this chart does not set up.
     #
     # NOTE: CloudNativePG does NOT auto-prune volume snapshots (retentionPolicy is an
-    # object-store-only, deprecated feature). Old snapshots accumulate until deleted —
-    # prune them externally, or use object-store backups (Barman Cloud Plugin) for
-    # automatic retention + point-in-time recovery.
+    # object-store-only, deprecated feature). Backups and their VolumeSnapshots
+    # accumulate until you delete them (kubectl delete backup <name>, and
+    # kubectl delete volumesnapshot -l cnpg.io/backupName=<name>).
     backup:
       enabled: false
       # 6-field cron WITH a leading seconds field (CNPG/robfig format, not k8s CronJob).
@@ -1013,7 +1315,8 @@ clickhouse:
 # =============================================================================
 # Operator-managed ClickHouse (opt-in). A SEPARATE top-level object — NOT nested
 # under "clickhouse" above. When clickhouseOperator.altinity.enabled is true:
-#   * the clickhouse StatefulSet / Service / ConfigMap above are NOT rendered;
+#   * the clickhouse StatefulSet / Service / ConfigMap above are NOT rendered
+#     (except while migrateFrom below moves OneUptime off them);
 #   * an operator-managed "ClickHouseInstallation" (CHI) is created instead;
 #   * the Altinity ClickHouse operator is installed as a bundled chart dependency
 #     (gated by this flag — see Chart.yaml; tune the operator itself under the
@@ -1024,11 +1327,31 @@ clickhouse:
 # StatefulSet). This object is self-contained — it does not read any clickhouse.*
 # values. "altinity" is nested so other operators can be added later.
 #
-# NOTE: enabling this bootstraps a FRESH, empty ClickHouse. It does NOT migrate
-# data from an existing StatefulSet — see HelmChart/Docs/Clickhouse.md.
+# NOTE: enabling this bootstraps a FRESH, empty ClickHouse. It does NOT copy
+# data from an existing StatefulSet. To switch an existing install, use
+# migrateFrom below.
 clickhouseOperator:
   altinity:
-    enabled: false
+    # true or false decides. Deliberately NOT set here: unset, it is off, unless
+    # highAvailability (top of this file) turns it on for a new install. It is
+    # also the first `condition:` of the operator's dependency in Chart.yaml,
+    # and an unset path falls through to the next, highAvailability;
+    # values.schema.json pins it to a boolean.
+    # enabled: false
+    #
+    # Switches an existing install from the built-in ClickHouse StatefulSet
+    # (clickhouse: above) to the operator, in two upgrades
+    # (HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md):
+    #   1. enabled: true and migrateFrom: standalone. Installs the operator and
+    #      ClickHouse Keeper; OneUptime keeps writing to the StatefulSet.
+    #   2. migrateStep: cutover as well. Starts the new ClickHouse, waits until
+    #      it runs, and switches OneUptime to it. It starts empty: the telemetry
+    #      so far stays in the StatefulSet, which keeps running, so you can copy
+    #      what you want to keep (the guide above says how).
+    # Then remove both: the next upgrade stops the StatefulSet and keeps its
+    # volume, for you to delete once you no longer need it.
+    migrateFrom: ""
+    migrateStep: ""
     # ClickHouse operand image. Pin a specific version for production. The
     # same patch as clickhouse.image above, for its time zone data.
     image:
@@ -1069,7 +1392,8 @@ clickhouseOperator:
     tolerations: []
     # Advanced: a Kubernetes Affinity merged into the ClickHouse pod template.
     affinity: {}
-    # Optional: override global security contexts just for the ClickHouse pod/container.
+    # Optional: override global security contexts just for the ClickHouse pod/container,
+    # and the bundled Keeper's (keeper, below), whose image runs as the same user.
     podSecurityContext: {}
     containerSecurityContext: {}
     # Grace period (seconds) for ClickHouse pods to finish in-flight merges and
@@ -1300,19 +1624,19 @@ clickhouseOperator:
 # and each waits at boot for the schema migrations its code needs before it
 # starts (migrate.runtimeWaitTimeoutSeconds). See HelmChart/Docs/Postgres.md.
 #
-# KEEP THIS ENABLED. The migration runners take no advisory lock, so this Job
-# is the only thing making one runner the single runner. Setting enabled: false
-# falls back to the legacy model where EVERY pod runs migrations on boot, all
-# at once and unserialized — two replicas can read the same migration as "not
-# executed" and both run it.
+# KEEP THIS ENABLED. Setting enabled: false falls back to the legacy model
+# where EVERY pod runs migrations on boot. Replicas that start together take
+# turns at them (the schema, data and startup migrations each hold a Postgres
+# session-level advisory lock), so each boot waits for the others' migrations,
+# and their DDL runs on the pooled runtime connections. Behind pgbouncer that
+# needs pgbouncer.poolMode: session: the chart refuses enabled: false with
+# transaction pooling, where such a lock does not hold.
 #
 # Behavior: one runner, so no cross-pod race, and no new pod serves until the
 # schema migrations it needs are applied. An init container waits for the
 # database first, so a fresh install does not race the bundled Postgres / CNPG
 # bootstrap; on a very slow first-time cluster bootstrap you may need a longer
 # `helm upgrade --install --timeout`.
-# docker-compose and enabled: false installs run the boot path with no lock at
-# all, so data migrations must be written to tolerate concurrent runs.
 migrate:
   enabled: true
   # Whether the deploy WAITS for migrations:
@@ -1337,6 +1661,16 @@ migrate:
   # those are applied: size --timeout for them. It does not wait for the Job
   # itself (data migrations included) unless you add --wait-for-jobs.
   hook: false
+  # An upgrade that skips a major version (16.x straight to 18.x) is refused, as
+  # `npm run update` refuses it under Docker Compose: each major's data
+  # migrations and setting renames are written against the state the one before
+  # it leaves, so upgrade one major version at a time. The chart refuses it
+  # before it changes anything, from the version the app Deployment runs (where
+  # lookup reads the cluster: helm upgrade, not helm template or Argo CD), and
+  # the migrate Job before it migrates anything, from the version the database
+  # is migrated to. true lets one such upgrade through: have a verified
+  # database backup, and set it back to false afterwards.
+  allowMajorSkip: false
   # GitOps-safe Job naming (for Argo CD / Flux, where `.Release.Revision` is
   # always 1 under `helm template`). When false (default), the Job is named
   # `<release>-migrate-<revision>`. When true, the Job is named from a short
@@ -1355,6 +1689,9 @@ migrate:
   # minutes by default, with room for the rest of the boot, so a pod gives up by
   # itself rather than being killed by the probe (with startupProbe.enabled:
   # false the liveness probe kills a waiting pod after about two minutes).
+  # With what is left of it once the schema is there, the pod waits for the
+  # migrate Job to sync the ClickHouse schema of its release, then starts
+  # anyway, saying so.
   # 0 = do not wait: start on the schema as found, as before this setting.
   # Empty = the app's default (900).
   runtimeWaitTimeoutSeconds: 900
@@ -1381,9 +1718,8 @@ migrate:
   # initContainer and the migrate container (falls back to chart-wide
   # containerSecurityContext).
   containerSecurityContext: {}
-  # Resources for the wait-for-postgres init container, in this Job and in the
-  # app, nginx, worker, telemetry-writer and ingest pods, so they comply with
-  # LimitRange / ResourceQuota admission policies.
+  # Resources for this Job's wait-for-postgres init container, so it complies
+  # with LimitRange / ResourceQuota admission policies.
   waitForPostgres:
     resources:
       requests:
@@ -1407,9 +1743,10 @@ migrate:
   # Optional PriorityClass so the migration run isn't preempted under pressure.
   priorityClassName: ""
   # Annotations for the migrate Job itself, for example
-  # argocd.argoproj.io/hook: Sync under Argo CD (see "Migration Job annotations"
-  # in docs/configuration.md). With hook: true the chart writes the Job's
-  # helm.sh/hook annotations itself; a helm.sh/hook-weight ("-5") or
+  # argocd.argoproj.io/hook: Sync under Argo CD, which gitops: argocd writes
+  # itself (see "Migration Job annotations" in docs/configuration.md). With
+  # hook: true the chart writes the Job's helm.sh/hook annotations itself; a
+  # helm.sh/hook-weight ("-5") or
   # helm.sh/hook-delete-policy (before-hook-creation) here replaces the chart's.
   # helm.sh/hook itself is refused here: it comes from `hook`, which also
   # decides whether the pods wait for the Job.
@@ -1440,9 +1777,10 @@ migrate:
 # pool after every transaction, so many mostly-idle client connections share a
 # small set of backend connections — the real connection reduction. This is safe
 # here because OneUptime's runtime traffic uses no session-level Postgres
-# features, and the migration runners no longer take a session-level advisory
-# lock either — so pool mode and migrate.enabled are now independent choices.
-# See HelmChart/Docs/Postgres.md.
+# features. The migrations do take session-level advisory locks: the migrate
+# Job connects to Postgres directly, but with migrate.enabled: false every pod
+# applies them through this pooler, so the chart refuses that with transaction
+# pooling (use poolMode: session with it). See HelmChart/Docs/Postgres.md.
 pgbouncer:
   enabled: false
   image:
@@ -1452,7 +1790,8 @@ pgbouncer:
   replicaCount: 1
   # session | transaction | statement.
   #   transaction (default): biggest connection reduction; requires
-  #     migrate.enabled=true (the default).
+  #     migrate.enabled=true (the default): the chart refuses it with
+  #     migrate.enabled=false.
   #   session: a backend connection is held for the whole client session — less
   #     reduction, but tolerates session-level features; use it with
   #     migrate.enabled=false.
@@ -1521,10 +1860,12 @@ pgbouncer:
   # HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
   ignoreStartupParameters: "extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout,lock_timeout,idle_session_timeout"
   # TLS from pgbouncer to the Postgres backend. When fronting an externalPostgres
-  # with ssl.enabled, this auto-defaults to "require" and verifies against
-  # externalPostgres.ssl.ca (if provided). Override the mode here: disable |
+  # with ssl.enabled, this auto-defaults to "verify-full" when
+  # externalPostgres.ssl.verify is on, checked against externalPostgres.ssl.ca
+  # (if provided), and to "require", which does not check the certificate,
+  # when it is off. Override the mode here: disable |
   # allow | prefer | require | verify-ca | verify-full. Leave blank to
-  # auto-derive (no TLS for in-cluster backends, require for external+ssl).
+  # auto-derive (no TLS for in-cluster backends).
   serverTls:
     sslmode: ""
   service:
@@ -1731,8 +2072,9 @@ valkey:
   # Valkey, as <release>-valkey-queue, with the settings above (image, probes,
   # security contexts, resources) unless set here.
   queue:
-    # Unset: on for a new install under scale medium, large or petabyte (and
-    # kept on once it runs); off otherwise. true or false decides it.
+    # Unset: on for a new install under scale medium, large or petabyte, or
+    # with highAvailability (and kept on once it runs); off otherwise. true or
+    # false decides it.
     enabled:
     master:
       persistence:
@@ -1834,6 +2176,14 @@ billing:
   privateKey:
   # Stripe webhook secret for automatic invoice emails (get from Stripe Dashboard > Developers > Webhooks)
   webhookSecret: 
+  # privateKey and webhookSecret, set here, are kept in the Secret
+  # <release>-integrations, which the pods read. Or name a Secret of yours
+  # that holds them, under these keys (empty: privateKey, webhookSecret); it
+  # takes their place when name is set.
+  existingSecret:
+    name:
+    privateKeyKey:
+    webhookSecretKey:
   smsDefaultValueInCents:
   whatsAppTextDefaultValueInCents:
   callDefaultValueInCentsPerMinute:
@@ -1883,8 +2233,14 @@ analytics:
     # trial that converts into a payment reaches Google Analytics as a
     # purchase, sent by the server because no browser is present when the card
     # is charged. Empty sends nothing, and so does googleTagManager.enabled:
-    # false.
+    # false. Set here, it is kept in the Secret <release>-integrations, which
+    # the pods read.
     measurementProtocolApiSecret:
+    # A Secret of yours that holds it instead, under measurementProtocolApiSecretKey
+    # (empty: measurementProtocolApiSecret). Takes its place when name is set.
+    existingSecret:
+      name:
+      measurementProtocolApiSecretKey:
 
 # OneUptime's internal marketing conversion ledger (SaaS only). Conversions are
 # recorded for OneUptime's own reporting and are never sent to ad platforms.
@@ -1894,7 +2250,14 @@ marketing:
   # secret is refused rather than sent unsigned.
   webhook:
     url:
+    # Set here, the secret is kept in the Secret <release>-integrations, which
+    # the pods read.
     secret:
+    # A Secret of yours that holds it instead, under secretKey (empty:
+    # secret). Takes the place of secret when name is set.
+    existingSecret:
+      name:
+      secretKey:
 
 
 # CAPTCHA Configuration
@@ -1902,7 +2265,15 @@ marketing:
 captcha:
   enabled: false
   siteKey:
+  # Set here, the secret key is kept in the Secret <release>-integrations,
+  # which the pods that check a CAPTCHA read (not the nginx gateway). The site
+  # key is public: every browser is given it.
   secretKey:
+  # A Secret of yours that holds the secret key instead, under secretKeyKey
+  # (empty: secretKey). Takes the place of secretKey when name is set.
+  existingSecret:
+    name:
+    secretKeyKey:
 
 # Outbound webhook egress policy.
 #
@@ -1965,8 +2336,14 @@ vapid:
 
 # Expo access token for sending mobile push notifications directly via Expo SDK.
 # If not set, notifications are relayed through the push notification relay URL.
+# Set here, it is kept in the Secret <release>-integrations, which the pods read.
 expo:
   accessToken:
+  # A Secret of yours that holds it instead, under accessTokenKey (empty:
+  # accessToken). Takes the place of accessToken when name is set.
+  existingSecret:
+    name:
+    accessTokenKey:
 
 # Push notification relay URL for self-hosted instances without Expo credentials
 pushNotification:
@@ -2156,6 +2533,40 @@ telemetry:
   # derived from valkey.master.resources.limits.memory). 0 turns it off.
   valkeyMemoryLimitPercent: 85
 
+# Session replay: recordings of what end users do on the pages and apps a
+# project records. Every pod of OneUptime's server gets the same values, so
+# the pods that answer the recorders, take their uploads and store them
+# agree. Docker Compose's config.env ships the same defaults.
+# https://oneuptime.com/docs/telemetry/session-replay#self-hosted-notes
+sessionReplay:
+  # Offer session replay on this server. Off, every recorder is told to stop,
+  # whatever a project's own settings say. Turn it on once ClickHouse's disk
+  # and maxBytesPerProjectPerDay below are sized for recordings, the largest
+  # table OneUptime writes.
+  enabledByDefault: false
+  # false refuses every recording from every project at once, without
+  # changing a project's settings.
+  ingestEnabled: true
+  # Bytes of recordings one project may upload in a day (1 GiB). Past it,
+  # its recorders are told to stop until the next day.
+  maxBytesPerProjectPerDay: 1073741824
+  # Chunks one project may upload in a minute. Past it, uploads are answered
+  # 429 with a Retry-After.
+  maxChunksPerProjectPerMinute: 20000
+  # true makes every recorder this server serves print its decisions to the
+  # browser console: turn it on, collect one reload, and turn it off.
+  debug: false
+  # The one request header, lowercased, whose country is recorded with a
+  # session: cf-ipcountry behind Cloudflare, x-vercel-ip-country behind
+  # Vercel. Name it only when your edge always writes it itself. Empty
+  # records no country.
+  trustedGeoHeader: ""
+  # Chunks up to this many bytes ride in the queue job; a larger one waits in
+  # Valkey until a worker stores it.
+  inlineStagingMaxBytes: 65536
+  # Chunks one pod decodes and stores at once.
+  workerConcurrency: 20
+
 # Incoming Request monitors whose criteria group by a payload field evaluate
 # every request they receive, in order: each waits in Valkey until its
 # monitor's job reaches it. How many requests, and how many megabytes of them,
@@ -2220,6 +2631,32 @@ helpAndSupport:
   # plain text, up to 1000 characters.
   inviteMessage: ""
 
+# ClickHouse's disk - Admin Dashboard > OneUptime Health > ClickHouse - set
+# from here once, when the server is new: whether the master admins are told
+# that a ClickHouse disk is filling, and whether OneUptime deletes the oldest
+# telemetry to make room. From then on that page holds the settings, and a
+# value changed here later is not applied: change it on the page. Each value
+# is checked as the page checks it; one that would be refused is left out
+# and said in the log. Leave a value empty to keep OneUptime's own.
+# https://oneuptime.com/docs/self-hosted/clickhouse-disk
+clickhouseCapacity:
+  notifications:
+    # true or false; on unless set to false. Master admins get an email when
+    # a ClickHouse disk reaches thresholdPercent, another at 90%, and an
+    # outage notification by push and SMS at 90%.
+    enabled: ""
+    # A whole percent from 1 to 100; 80 unless set.
+    thresholdPercent: ""
+  pruning:
+    # true or false; off unless set to true. On, OneUptime permanently
+    # deletes the oldest telemetry partitions once a disk reaches
+    # thresholdPercent, until every disk is back to targetPercent.
+    enabled: ""
+    # A whole percent from 1 to 100; 90 unless set.
+    thresholdPercent: ""
+    # A whole percent from 1 to 100, lower than thresholdPercent; 80 unless set.
+    targetPercent: ""
+
 # Browser source maps, uploaded from CI so exception stack traces can be shown
 # with original file names and line numbers instead of minified ones.
 #
@@ -2281,6 +2718,16 @@ updateCheck:
 instanceCheckIn:
   disabled: false
 
+# A URL this installation calls every minute while it is well: PostgreSQL,
+# ClickHouse and Valkey answer, and a server takes its background jobs. Point
+# it at an Incoming Request monitor on OneUptime Cloud or another OneUptime, or
+# at any service that alerts when the calls stop, and someone outside hears
+# when OneUptime, its databases or its workers stop. Each call is a POST of the
+# OneUptime version it runs, nothing else. Leave it empty to make no call.
+# See https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside
+selfMonitoring:
+  heartbeatUrl:
+
 # How many reverse proxies that YOU run sit in front of OneUptime and append to
 # the X-Forwarded-For header. This decides which address OneUptime treats as the
 # client for IP allowlists (status pages, public dashboards) and IP rate limits.
@@ -2290,17 +2737,19 @@ instanceCheckIn:
 # wrote mean anything, and those are at the END of the list. This number says how
 # far in from that end the real client sits.
 #
-# 1 is correct for a stock chart install: the chart's own nginx gateway is the
-# only thing that touches the header, and the Service in front of it is L4.
+# Empty, the default, sets it for you: 1 for a stock chart install, where the
+# chart's own nginx gateway is the only thing that touches the header and the
+# Service in front of it is L4; with ingress.enabled, what your controller's
+# class needs (2 for nginx, traefik and alb, 3 for gce and gce-internal).
 #
-# Raise it if you put your own HTTP proxy in front. A CDN or WAF that appends to
+# Set it if you put your own HTTP proxy in front. A CDN or WAF that appends to
 # X-Forwarded-For (Cloudflare, an AWS ALB, an ingress-nginx of your own) makes
 # this 2, and each further proxy adds one. Too low and every visitor looks like
 # your proxy; too high and visitors can choose the address OneUptime sees, which
 # defeats the allowlists.
 #
 # 0 ignores X-Forwarded-For entirely and uses the connecting address.
-trustedProxyHops: 1
+trustedProxyHops:
 
 # Security emails - a password reset, a changed password, wrong two factor
 # codes, a backup code used - say when, from which IP address and on which
@@ -2439,7 +2888,8 @@ probes:
     # room, so this sets how fast a fleet can be polled. This probe is a
     # global probe: raise it when OneUptime Health in the Admin Dashboard
     # says the probe is behind on its network devices - it says what to set
-    # this and replicaCount to - and give the probe the CPU and memory to
+    # this and replicaCount to (or, while KEDA or the HPA scales the probe,
+    # their minReplicas and maxReplicas) - and give the probe the CPU and memory to
     # match. Its replicas share its devices, and each polls this many at once.
     networkDevicePollConcurrency:
     # How many SNMP OIDs this probe asks for in one GET. Unset uses the probe's
@@ -2463,6 +2913,10 @@ probes:
       name:
       passwordKey:
     replicaCount: 1
+    # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+    # follows logLevel. To log more for a while without a rollout, raise it
+    # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+    logLevel:
     # Probes do not call the Kubernetes API. Keep cluster credentials out of
     # the pod—and therefore out of synthetic browser processes—by default.
     automountServiceAccountToken: false
@@ -2602,6 +3056,10 @@ probes:
     nodeMaxHeapMb:
     nodeSelector: {}
     podSecurityContext: {}
+    # The service account the probe's pods run as; empty, the namespace's
+    # default. On OpenShift, one with an SCC of its own keeps the probe's root
+    # supervisor (docs/configuration.md, "Pod Security").
+    serviceAccountName: ""
     hostAliases: []
     # Affinity and topology spread for this service only. Each replaces the
     # chart-wide value (they are not merged).
@@ -2728,10 +3186,19 @@ openTelemetryExporter:
   # Nothing is exported without a header; one OneUptime cannot read is logged
   # as a warning at startup. Headers set in OTEL_EXPORTER_OTLP_HEADERS (with
   # extraEnv) count too: the exporters send them as well, under these.
+  # For a collector that asks for no header - an OpenTelemetry Collector, the
+  # Datadog Agent's or Prometheus's OTLP receiver - set it to none to send
+  # without one.
   # The chart hands the value to every pod exactly as set. In a values file,
   # put a value that holds ': ' or ' #' in quotes: YAML reads those itself
   # before the chart sees the value.
   headers:
+  # A Secret of yours that holds the headers instead, under headersKey
+  # (empty: headers), so the token they carry is in no pod spec. Takes the
+  # place of headers when name is set.
+  existingSecret:
+    name:
+    headersKey:
   # How OneUptime's own counters and histograms are sent: empty, the
   # OpenTelemetry default, sends running totals since each process started
   # (as cumulative does); delta sends what happened since the last point.
@@ -2780,13 +3247,62 @@ openTelemetryExporter:
   # oneuptime.com/pod-logs: "false". It tells the OneUptime Kubernetes agent
   # not to collect their stdout and stderr: every line OneUptime logs already
   # goes out here, with its trace, project and request, at its own severity.
-  # The agent's copy of the same line would come without them, under the
-  # Deployment's name, with every stderr line an ERROR. Output that never
+  # The agent's copy of the same line would come a second time, without its
+  # trace and project, under the Deployment's name. Output that never
   # reaches OneUptime's logger, such as Node.js running out of memory, is
   # then only in `kubectl logs`; the agent still reports the restart and its
   # reason. Set false to have the agent collect these pods' logs too, for
   # example when this exporter sends to another project than the agent.
   skipAgentPodLogs: true
+
+# OneUptime's own metrics for a Prometheus to scrape (#12831): the same
+# metrics openTelemetryExporter sends, beside it or without it. Off by
+# default. See https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+metrics:
+  prometheus:
+    # Serve them in Prometheus's text format at /metrics on port, in the app,
+    # worker, critical-worker, telemetry-writer, ingest and probe pods
+    # (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP Service of its
+    # own, <release>-<workload>-metrics. No ingress, Gateway route or
+    # LoadBalancer serves it. A workload whose disableTelemetryCollection is
+    # true serves none. Counters and histograms are running totals, whatever
+    # openTelemetryExporter.metricsTemporality says.
+    enabled: false
+    port: 9464
+  serviceMonitor:
+    # A Prometheus Operator ServiceMonitor that scrapes those Services; it
+    # turns prometheus on too. Rendered only when the cluster has the
+    # monitoring.coreos.com/v1 ServiceMonitor CRD, as kube-prometheus-stack
+    # installs it.
+    enabled: false
+    # Empty: your Prometheus's own scrape interval and timeout.
+    interval: 30s
+    scrapeTimeout:
+    # Labels your Prometheus selects ServiceMonitors by, such as
+    # release: kube-prometheus-stack (its serviceMonitorSelector).
+    labels: {}
+  prometheusRule:
+    # Alert rules on these metrics: a job that on-call paging depends on
+    # failing, a scheduled job failing, a queue backlog that keeps growing,
+    # event-loop lag, queries waiting for a database connection, the share of
+    # 5xx answers, and a pod Prometheus cannot scrape. They read what the
+    # ServiceMonitor scrapes. Rendered only with the monitoring.coreos.com/v1
+    # PrometheusRule CRD.
+    enabled: false
+    # Labels your Prometheus selects rules by, such as
+    # release: kube-prometheus-stack (its ruleSelector).
+    labels: {}
+  grafanaDashboard:
+    # A ConfigMap holding a Grafana dashboard of these metrics, labelled
+    # grafana_dashboard: "1" for the Grafana sidecar to load, as
+    # kube-prometheus-stack's does.
+    enabled: false
+    # Empty: the release's namespace. Set Grafana's when its sidecar watches
+    # its own namespace only.
+    namespace:
+    # Such as grafana_folder: OneUptime, for a sidecar that reads folders.
+    annotations: {}
+    labels: {}
 
 # Browser RUM uses a separate, deliberately public credential. Only use a
 # OneUptime Browser ingestion key with an origin allowlist; never put a Server
@@ -2794,6 +3310,26 @@ openTelemetryExporter:
 browserOpenTelemetryExporter:
   endpoint:
   browserIngestionKey:
+
+# Pod Security for every pod the chart renders: the services, the datastores,
+# init containers, hook Jobs, CronJobs and the `helm test` pod (#12859).
+#   restricted     Kubernetes Pod Security "restricted". Each pod runs as the
+#                  user its image's own processes run as, never root, with the
+#                  RuntimeDefault seccomp profile, no privilege escalation and
+#                  every capability dropped. The probe then pings over
+#                  unprivileged ICMP sockets, and its synthetic workers share
+#                  its user.
+#   openshift      The same, leaving each pod's user, group and fsGroup to
+#                  OpenShift's restricted-v2 SCC.
+#   gke-autopilot  The same as restricted, for GKE Autopilot.
+# Empty runs the pods as before: the probe as root, with the capabilities
+# probeContainerSecurityContext adds, which Pod Security baseline refuses.
+# A context you set (podSecurityContext, containerSecurityContext or a
+# service's own) is laid over the preset's, key by key. docs/configuration.md
+# ("Pod Security") says what each preset needs of vLLM and of the operators
+# highAvailability installs.
+platform:
+  preset: ""
 
 containerSecurityContext:
 podSecurityContext:
@@ -2880,7 +3416,19 @@ dnsConfig:
 
 # This can be one of the following: DEBUG, INFO, WARN, ERROR, OFF
 # Please do not set this to DEBUG in production. This is only for development / debugging purposes.
+# app.logLevel, worker.logLevel, telemetryWriter.logLevel, ingest.logLevel,
+# globalRunner.logLevel and each probe's logLevel set one service's own. To
+# log more for a while without a rollout, raise a service's level in the
+# Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
 logLevel: INFO
+
+# What each line a OneUptime pod prints looks like (#12829): text or json.
+# text, the default: the time (UTC), the level and, for a line written while
+# answering a request, that request's reference - the one an error message
+# shows - then the message. json: one JSON object a line, with the request's
+# ids and an Error's stack trace as fields, for a log collector that would
+# split a stack into a record a line. The OTLP export is the same with either.
+logFormat: text
 
 # Ack mode for telemetry ClickHouse inserts (applies to every pod that
 # inserts telemetry: app, worker, telemetry-writer). Default true: an insert
@@ -2907,7 +3455,14 @@ cronJobs:
     enabled: false
     isUserRegistered: false
     registeredUserEmail:
+    # Set here, it is kept in the Secret <release>-integrations, which the
+    # cron's pods read.
     registeredUserPassword:
+    # A Secret of yours that holds it instead, under registeredUserPasswordKey
+    # (empty: registeredUserPassword). Takes its place when name is set.
+    existingSecret:
+      name:
+      registeredUserPasswordKey:
     # This is the URL of the status page you want to test. This is used to check if the status page is up and running.
     statusPageUrl:
     failedWebhookUrl:
@@ -2918,10 +3473,18 @@ cronJobs:
     extraVolumes: []
     extraVolumeMounts: []
 
-# Please add this information if you want to generate SSL certificates for your status page custom domains.
-# This is only required if you're using custom domains for status pages.
+# Free Let's Encrypt certificates for the custom domains of status pages,
+# dashboards and forms. With ssl.provision: true they are on already, and
+# OneUptime makes its own Let's Encrypt account key and keeps it in PostgreSQL:
+# nothing to set here.
 letsEncrypt:
-  # Generate a random private key via openssl, encode it to base64
+  # Turn free certificates for custom domains on when OneUptime does not end TLS
+  # for its own address (ssl.provision: false, your own proxy or load balancer
+  # in front). Custom domains must still reach OneUptime itself on ports 80 and
+  # 443. OneUptime makes and keeps the account key, as with ssl.provision.
+  enabled: false
+  # Optional: an account key of your own instead of the one OneUptime makes. A
+  # private key made with openssl, encoded in base64.
   # Example: "LS0tLS....1cbg=="
   accountKey:
   # Use an existing Secret for the Let's Encrypt account private key instead of
@@ -2934,6 +3497,11 @@ letsEncrypt:
   # Email address to register with letsencrypt for notifications
   # Example: "hello@yourcompany.com"
   email:
+  # A project's owners are emailed when a certificate of one of its custom
+  # domains - free or uploaded - is about to stop working for a cause only
+  # they can fix, such as a removed DNS record. false sends no such email;
+  # the project's Setup Health says it anyway.
+  customDomainCertificateEmails: true
 
 script:
   workflowScriptTimeoutInMs: 5000
@@ -2954,6 +3522,8 @@ extraTemplates:
 # External Postgres Configuration
 # You need to set postgresql.enabled to false if you're using an external postgres database.
 externalPostgres:
+  # Required with postgresql.enabled false, unless postgresOperator.cnpg runs
+  # PostgreSQL: the chart refuses to install without it.
   host:
   port:
   username:
@@ -2961,10 +3531,12 @@ externalPostgres:
   # stored without the line ending the file ends with, "\n" or "\r\n", and
   # otherwise exactly as written: a space it begins or ends with is kept.
   password:
-  # If you're using an existing secret for the password, please use this instead of password.
+  # If you're using an existing secret for the password, please use this instead of password:
+  # setting both is refused.
   existingSecret:
     name:
-    # This is the key in the secret where the password is stored.
+    # This is the key in the secret where the password is stored
+    # (empty: password).
     passwordKey:
   database:
   # Optional: your Postgres' max_connections. Only read by the chart's
@@ -2978,12 +3550,29 @@ externalPostgres:
     host: ""
     port: ""
   ssl:
+    # TLS to your PostgreSQL. With no CA, its certificate is checked against
+    # the public CAs Node.js trusts, which sign Azure's and Neon's, for example.
     enabled: false
-    # If this is enabled, please set either "ca"
+    # The CA that signed its certificate, when a public CA did not (RDS and
+    # Cloud SQL have their own: see docs/databases.md).
     ca:
-    # (optional)
+    # A client certificate and its key, for a server that asks for one.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
+    # Whether OneUptime, and PgBouncer in front of it, check its certificate:
+    # signed by the CA above (or, without one, a public CA) for host. Empty:
+    # checked when no CA, cert or key is given, and not when one is, as
+    # before, with a warning from helm install and OneUptime Health. Set true.
+    verify:
+    # verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED: set one.
+    rejectUnauthorized:
 
 ## External cache configuration.
 # Set valkey.enabled to false to use this instead of the in-cluster Valkey.
@@ -2994,6 +3583,8 @@ externalPostgres:
 # is layered on top of whatever is set here.
 
 externalValkey:
+  # Required with valkey.enabled false, unless sentinel below is on: the chart
+  # refuses to install without it.
   host:
   port:
   username:
@@ -3001,10 +3592,12 @@ externalValkey:
   # ends with, and otherwise exactly as written, as externalPostgres.password.
   password:
   ipFamily:
-  # If you're using an existing secret for the password, please use this instead of password.
+  # If you're using an existing secret for the password, please use this instead of password:
+  # setting both is refused.
   existingSecret:
     name:
-    # This is the key in the secret where the password is stored.
+    # This is the key in the secret where the password is stored
+    # (empty: password).
     passwordKey:
   database:
   # Optional Redis/Valkey Sentinel HA configuration. When enabled, emits
@@ -3022,15 +3615,26 @@ externalValkey:
       name: ""
       passwordKey: sentinel-password
   tls:
+    # TLS to your cache. Its certificate is always checked: with no CA,
+    # against the public CAs Node.js trusts, which sign ElastiCache's and
+    # Azure Cache for Redis', for example.
     enabled: false
     # Set true when Sentinel nodes themselves also require TLS (emits
     # VALKEY_TLS_SENTINEL_MODE / REDIS_TLS_SENTINEL_MODE).
     sentinelMode: false
-    # If this is enabled, please set "ca" certificate.
+    # The CA that signed its certificate, when a public CA did not
+    # (Memorystore has its own: see docs/databases.md).
     ca:
-    # (optional)
+    # A client certificate and its key, for a server that asks for one.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
   # A separate Valkey/Redis of your own for OneUptime's queues (BullMQ) and the
   # payloads queued jobs read, so they survive what the cache does not: give it
   # persistence (appendonly yes) and maxmemory-policy noeviction. Emits
@@ -3063,6 +3667,8 @@ externalRedis: {}
 ## External Clickhouse Configuration
 # You need to set clickhouse.enabled to false if you're using an external clickhouse database.
 externalClickhouse:
+  # Required with clickhouse.enabled false, unless clickhouseOperator.altinity
+  # runs ClickHouse: the chart refuses to install without it.
   host:
   ## If the host is https, set this to true. Otherwise, set it to false.
   isHostHttps: false
@@ -3076,10 +3682,12 @@ externalClickhouse:
   ## (<remote_servers>), with Keeper/ZooKeeper configured for ReplicatedMergeTree.
   ## Defaults to "oneuptime".
   clusterName: oneuptime
-  # If you're using an existing secret for the password, please use this instead of password.
+  # If you're using an existing secret for the password, please use this instead of password:
+  # setting both is refused.
   existingSecret:
     name:
-    # This is the key in the secret where the password is stored.
+    # This is the key in the secret where the password is stored
+    # (empty: password).
     passwordKey:
   database:
   # Optional: your ClickHouse's max_concurrent_queries (ClickHouse's own
@@ -3099,12 +3707,22 @@ externalClickhouse:
       name: ""
       passwordKey: ""
   tls:
+    # TLS (HTTPS) to your ClickHouse, whatever isHostHttps says. Its
+    # certificate is always checked: with no CA, against the public CAs
+    # Node.js trusts, which sign ClickHouse Cloud's, for example.
     enabled: false
-    # If this is enabled, please set either "ca"
+    # The CA that signed its certificate, when a public CA did not.
     ca:
-    # (optional)
+    # A client certificate and its key, sent with the CA above.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
 
 openSourceDeployment:
   # This webhook is called when a new self-hosted open source deployment registers.
@@ -3194,8 +3812,13 @@ home:
 app:
   enabled: true
   replicaCount: 1
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  logLevel:
   # Optional App role for feature-set splitting: "all" (default, mounts every
-  # feature set), "ingest", "telemetry-writer", "status-page", or "worker".
+  # feature set), "ingest", "telemetry-writer", "status-page", "worker", or
+  # "critical-worker".
   role: "all"
   # Optional comma-separated list of FeatureSet names to mount (overrides role).
   enabledFeatures: ""
@@ -3376,6 +3999,10 @@ app:
 worker:
   enabled: false
   replicaCount: 1
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  logLevel:
   # App role of these pods (APP_ROLE, #12135). "worker" (the default) starts
   # the queues' consumers alone: no API, UI, docs or MCP routes, and no gRPC
   # or MQTT listener, none of which anything reaches here. "all" starts every
@@ -3468,8 +4095,9 @@ worker:
     # (docs/production-checklist.md), or set telemetryWriter.enabled to make it
     # a constant.
     maxReplicas: 100
-    # /metrics/queue-size reports the GLOBAL queue backlog (waiting + delayed
-    # jobs across worker + workflow + telemetry + runbook) and KEDA reads it as
+    # /metrics/queue-size reports the GLOBAL backlog (waiting + delayed jobs)
+    # of every queue these pods take jobs from - every queue, or every queue
+    # but the critical workers' while criticalWorker runs - and KEDA reads it as
     # an AverageValue, so desired replicas = backlog / this value — it is a
     # divisor over the fleet-wide total, not a per-pod trip point. ACTIVE jobs
     # are deliberately not counted: they are already being served, and telemetry
@@ -3511,6 +4139,96 @@ worker:
       failureThreshold: 3
       replicas: 2
 
+# Critical workers (#12914): worker pods of their own for the queues that page
+# the on-call and open incidents - on-call paging and escalations
+# (WorkerCritical), the probes' results (MonitorIngest), the telemetry
+# monitors' evaluations (TelemetryMonitorEvaluation) and new incidents' and
+# alerts' follow-ups (RecordCreatedFollowUp). While they run, the app and
+# worker pods are given WORKER_QUEUES=-critical and leave those queues to
+# them, so a flood of telemetry, which the workers take, cannot slow paging.
+# Subscriber notifications stay with the workers. The same image as `app`, in
+# the critical-worker role: no ingress, an HTTP port for its health probes and
+# KEDA's /metrics/queue-size alone. They take the worker's telemetry and
+# ClickHouse settings (worker.telemetryConcurrency, worker.telemetryFanIn...,
+# worker.clickhouse...).
+criticalWorker:
+  # Unset: on from scale: medium up, off otherwise. true or false decides it.
+  enabled:
+  # Pods while neither KEDA nor an HPA scales them: two, so that one pod's
+  # restart never stops paging.
+  replicaCount: 2
+  # LOG_LEVEL of these pods alone, as worker.logLevel. Empty follows logLevel.
+  logLevel:
+  # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
+  # for these pods. Empty = inherit deployment.databaseMaxOpenConnections.
+  databaseMaxOpenConnections:
+  # A PriorityClass of your cluster for these pods, so that they are scheduled,
+  # and kept, ahead of the others when the nodes run short. Empty: none.
+  priorityClassName: ""
+  disableTelemetryCollection: false
+  enableProfiling: false
+  disableAutoscaler: false
+  # Per-service autoscaling (HorizontalPodAutoscaler) override, as
+  # worker.autoscaling, while KEDA does not scale these pods.
+  # autoscaling:
+  #   enabled: true
+  #   minReplicas: 2
+  #   maxReplicas: 10
+  ports:
+    http: 3002
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
+  resources:
+  # Graceful shutdown window (seconds) so in-flight jobs complete before
+  # SIGKILL.
+  terminationGracePeriodSeconds: 90
+  preStopSleepSeconds: 0
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
+  nodeSelector: {}
+  podSecurityContext: {}
+  hostAliases: []
+  affinity: {}
+  topologySpreadConstraints: []
+  containerSecurityContext: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  # On by default, with the podDisruptionBudget block's minAvailable or
+  # maxUnavailable: a node drain never takes every pod that pages the on-call
+  # at once.
+  podDisruptionBudget:
+    enabled: true
+  # KEDA autoscaling on the critical queues' own backlog (waiting + delayed),
+  # read from these pods' /metrics/queue-size: never the telemetry the
+  # workers take, so a telemetry flood adds no critical worker.
+  keda:
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
+    minReplicas: 2
+    maxReplicas: 20
+    # desired replicas = the critical queues' backlog / this value, as
+    # worker.keda.queueSizeThreshold. Low: a page or a probe's result that
+    # waits is late.
+    queueSizeThreshold: 10
+    # Scale up when average CPU utilization exceeds this percentage (0 to
+    # disable). If enabled, criticalWorker.resources.requests.cpu must also be
+    # set. Keep it at or under 100 / requests.cpu (in cores).
+    targetCPUUtilizationPercentage: 0
+    # Scale up when average memory utilization exceeds this percentage (0 to
+    # disable). If enabled, criticalWorker.resources.requests.memory must also
+    # be set.
+    targetMemoryUtilizationPercentage: 0
+    # Used only when minReplicas is 0, as worker.keda's.
+    pollingInterval: 30
+    cooldownPeriod: 300
+    # The replicas to keep when KEDA cannot read the metric (every critical
+    # worker pod down, say). Set replicas to 0 to disable.
+    fallback:
+      failureThreshold: 3
+      replicas: 2
+
 # Dedicated telemetry-writer tier (opt-in). Decouples worker/app replica count
 # from ClickHouse insert concurrency so telemetry ingest workers can scale out
 # WITHOUT limit: when enabled, every pod that processes telemetry ingest gets
@@ -3529,6 +4247,10 @@ telemetryWriter:
   # Fixed size — scale by capacity math, not autoscaling. 2 gives you rolling
   # restarts and one-pod-failure headroom at 8 total concurrent inserts.
   replicaCount: 2
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  logLevel:
   # App role of these pods (APP_ROLE, #12135). "telemetry-writer" (the
   # default) starts the Telemetry feature set alone, which mounts the insert
   # endpoint. "all" starts every feature set, as these pods did up to 18.3.0.
@@ -3654,6 +4376,11 @@ ingest:
   # large/petabyte). Set explicit true or false to override.
   enabled: null
   replicaCount: 2
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  # Raising the app's level there raises these pods' too.
+  logLevel:
   # App role mounted by this tier (default: "ingest").
   role: "ingest"
   # Optional comma-separated list of FeatureSet names (overrides role).
@@ -3728,6 +4455,10 @@ ingest:
 globalRunner:
   enabled: true
   replicaCount: 1
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  logLevel:
   # How many steps each replica runs at the same time. A project runs at most
   # three of its steps on global Runners at once, whatever this says.
   concurrency: 4
@@ -4178,9 +4909,19 @@ gitHubApp:
   id:
   name:
   clientId:
+  # Set here, the three credentials below are kept in the Secret
+  # <release>-integrations, which the pods read; none is in a pod spec.
   clientSecret:
   privateKey:
   webhookSecret:
+  # A Secret of yours that holds them instead, under these keys (empty:
+  # clientSecret, privateKey, webhookSecret). Takes the place of the three
+  # above when name is set.
+  existingSecret:
+    name:
+    clientSecretKey:
+    privateKeyKey:
+    webhookSecretKey:
 
 # Sign in with Microsoft: a multi-tenant Microsoft Entra app registration
 # (work, school and personal Microsoft accounts) that lets people sign in to
@@ -4283,15 +5024,28 @@ inboundEmail:
   # -hex 32 makes one), which the Destination URL in SendGrid's Inbound Parse
   # settings ends with: https://<your OneUptime host>/incoming-email/sendgrid/<this value>.
   # While it is empty, OneUptime refuses every email SendGrid delivers, and
-  # helm install / helm upgrade say so.
+  # helm install / helm upgrade say so. Set here, it is kept in the Secret
+  # <release>-integrations, which the pods read.
   webhookSecret:
+  # A Secret of yours that holds it instead, under webhookSecretKey (empty:
+  # webhookSecret). Takes the place of webhookSecret when name is set.
+  existingSecret:
+    name:
+    webhookSecretKey:
 
 # BullMQ Queue Dashboard (Bull Board)
 # When enabled, exposes the queue inspector UI at /worker/inspect/queue/<secret>.
 # Both `enabled` and a non-empty `secret` are required to mount the dashboard.
 queueDashboard:
   enabled: false
+  # Set here, it is kept in the Secret <release>-integrations, which the pods
+  # read.
   secret:
+  # A Secret of yours that holds it instead, under secretKey (empty: secret).
+  # Takes the place of secret when name is set.
+  existingSecret:
+    name:
+    secretKey:
 
 # KEDA (Kubernetes Event-driven Autoscaling). Two flags, because who runs the
 # operator and who owns the ScaledObjects are separate questions:
@@ -4401,3 +5155,12 @@ altinity-clickhouse-operator:
     create: false
     username: clickhouse_operator
     password: ""
+  # The Job that installs the operator's CRDs before each install and upgrade
+  # runs kubectl. The operator chart's own default, bitnami/kubectl:latest, is
+  # a tag that changes under an install, and the only one Bitnami still
+  # publishes, so it is pinned here as every other image of this chart is
+  # (#12862). An air-gapped install mirrors it with the operator's images.
+  crdHook:
+    image:
+      repository: alpine/kubectl
+      tag: "1.37.3"

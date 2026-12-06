@@ -215,6 +215,12 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
     "Assignment required?",
     "Properties",
     "Users and groups",
+    /*
+     * What to do for each code Entra refuses the app's sign-in with (#12944):
+     * the app registration's Overview, and the switch that disables the app.
+     */
+    "Overview",
+    "Enabled for users to sign-in?",
   ],
   [TWILIO]: ["Account SID", "Auth Token"],
   [GITHUB]: [
@@ -305,11 +311,21 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // Its Capacity page, which shows how full ClickHouse's disk is (#12783).
+  Capacity: "Capacity",
+  // Its Diagnostic Logs page raises one service's log level for a while (#12835).
+  "Diagnostic Logs": "Diagnostic Logs",
+  "Back to LOG_LEVEL now": "Back to LOG_LEVEL now",
+  "Instance Logs": "Instance Logs",
+  // The setup page, which says when the Slack or Teams app stops working (#12944).
+  "Server Setup": "Server Setup",
   // Settings > Products: the products every project on the server offers (#6815).
   Products: "sideMenu.settingsProducts",
   "Monitoring and status pages": "Monitoring and status pages",
   "Incident response": "Incident response",
   "Choose products one by one": "Choose products one by one",
+  // Server Setup's answer for backups, which a quickstart's admin gives once theirs run (#12839).
+  "This server is backed up": "This server is backed up",
   // Settings > Data Retention: the limit on resolved incidents and alerts (#6941).
   "Data Retention": "sideMenu.settingsDataRetention",
   "Keep for at most": "Keep for at most",
@@ -335,10 +351,14 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Settings > Notifications > Emails",
     "Settings > Shared with All Projects > Global Probes",
     "OneUptime Health",
+    "OneUptime Health > Diagnostic Logs",
+    "Back to LOG_LEVEL now",
+    "Instance Logs",
     "Settings > Products",
     "Monitoring and status pages",
     "Incident response",
     "Choose products one by one",
+    "This server is backed up",
   ],
   [TWILIO]: [
     "Admin Dashboard > Settings > Call and SMS",
@@ -350,7 +370,11 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
   [SIZING]: [
     "Keep for at most",
     "Admin Dashboard → Settings → Server → Data Retention",
+    "Admin Dashboard → OneUptime Health → Capacity",
   ],
+  // Where the server says its Slack or Teams app stopped working (#12944).
+  [SLACK]: ["OneUptime Health", "Server Setup"],
+  [TEAMS]: ["OneUptime Health", "Server Setup"],
 };
 
 /*
@@ -490,6 +514,12 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     // ClickHouse backup modes alongside PostgreSQL (#11758).
     "Small instances",
     "Large telemetry volumes (native `BACKUP DATABASE`)",
+    // Watch OneUptime from outside (#12784): the production checklist's row.
+    "Outside watch",
+    // Monitor OneUptime (#12832): the production checklist's row.
+    "Own metrics",
+    // Docker starts at every boot (#12846): the production checklist's row.
+    "Start at boot",
   ],
   [SIZING]: [
     "little CPU and memory",
@@ -520,6 +550,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "single instances",
     "3 instances",
     "2 or more replicas per shard",
+    "single pod",
     "3 nodes",
     "ClickHouse TTL counted in days",
     "retention days + 1",

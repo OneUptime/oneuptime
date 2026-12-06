@@ -4,17 +4,22 @@ import EnterprisePluginPage from "../../Enterprise/EnterprisePluginPage";
 import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
 import EnterpriseHealthUpgrade from "./EnterpriseHealthUpgrade";
 import HealthPage from "./HealthPage";
+import RaiseLogLevel from "./RaiseLogLevel";
 import Route from "Common/Types/API/Route";
 import { translationKey } from "Common/Types/Translator";
 import React, { FunctionComponent, ReactElement } from "react";
 
-// Diagnostic logs: Enterprise Edition.
+/*
+ * Diagnostic logs: raising one kind of service's log level for a while, on
+ * every edition (#12835), and the Enterprise Edition's recent log lines.
+ */
 const HealthLogs: FunctionComponent = (): ReactElement => {
   return (
     <HealthPage
       title="Diagnostic Logs"
       currentRoute={RouteMap[PageMap.HEALTH_LOGS] as Route}
     >
+      <RaiseLogLevel />
       <EnterprisePluginPage
         plugin={getAdminDashboardPlugins().HealthLogs}
         renderUpsell={(): ReactElement => {

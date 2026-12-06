@@ -44,6 +44,8 @@ npm start
 ```
 
 **已生效的标志：** `npm start` 以 **OneUptime is up!** 和要打开的地址结束。第一次启动需要几分钟，因为 Docker 要下载镜像。如果 `npm start` 在此之前停下，它会说明需要修改什么。[Docker Compose](/docs/installation/docker-compose) 中有全部细节。
+
+如果只是想试用 OneUptime，[独立快速开始](/docs/installation/docker-compose#独立快速开始无需克隆无需-nodejs)可以用一个文件启动它，无需克隆，也无需 Node.js，但没有用于更新、备份和检查它的脚本。
 @tab Kubernetes
 创建一个 `values.yaml`，写上你的域名或 IP 地址，不要带 `http://`：
 
@@ -91,20 +93,20 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-如果想改为在你自己的 Ingress 控制器上终止 TLS，就保持 `ssl.provision` 关闭，只设置 `httpProtocol: https`。
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **已生效的标志：** `https://oneuptime.example.com` 打开时没有证书警告。第一张证书通常几分钟内就会到位。在 `localhost` 上试用 OneUptime？跳过这一步：证书需要域名。
 
 ## 创建管理员账号
 
-打开你的地址，例如 `https://oneuptime.example.com`，然后注册。新服务器上的第一个账号会成为它的主管理员，可以在 `/admin` 打开 Admin Dashboard。
+Open the sign-up link that holds your server's setup token, and sign up. 新服务器上的第一个账号会成为它的主管理员，可以在 `/admin` 打开 Admin Dashboard。Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **已生效的标志：** `/admin` 打开 Admin Dashboard。在邮件、HTTPS 或关于注册的选择还没完成时，它会打开在 **完成此服务器的设置** 上。
 
 ## 完成服务器设置
 
-Admin Dashboard 的 **服务器设置** 页面位于 `/admin/setup`，按重要程度列出新服务器需要的东西。邮件、HTTPS 和谁可以注册是必需的。短信和电话、一个全局探测器、备份和更新检查是推荐的。每一项都有一个按钮，打开设置它的地方，而 `npm start` 最后会输出这个页面的地址。
+Admin Dashboard 的 **服务器设置** 页面位于 `/admin/setup`，按重要程度列出新服务器需要的东西。邮件、HTTPS 和谁可以注册是必需的。每位主管理员的双因素身份验证、短信和电话、一个全局探测器、备份和更新检查是推荐的：每位主管理员在 Dashboard 中自己的个人资料里开启双因素身份验证，在此之前，清单和 OneUptime 健康状况页面会列出尚未开启的人。每一项都有一个按钮，打开设置它的地方，而 `npm start` 最后会输出这个页面的地址。
 
 :::steps
 ### 设置邮件
@@ -143,7 +145,7 @@ npm run doctor
 按 [chart 的故障排除指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步骤，针对你的集群运行 chart 的诊断脚本。它只读取，最后按严重程度给出它发现的问题摘要。
 :::
 
-**已生效的标志：** doctor 以 **Everything looks right.** 结束，并以 `0` 退出。有需要修复的问题时以 `1` 退出，无法运行检查时以 `2` 退出。在 Kubernetes 上，摘要中没有任何 `CRITICAL` 发现。
+**已生效的标志：** doctor 以 **Everything looks right.** 结束，并以 `0` 退出。有需要修复的问题时以 `1` 退出，无法运行检查时以 `2` 退出。On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## 监控点什么并接收告警
 

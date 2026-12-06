@@ -36,7 +36,8 @@ import {
 } from "Common/Utils/Project/ProjectBalance";
 import Project from "Common/Models/DatabaseModels/Project";
 import WhatsAppLog from "Common/Models/DatabaseModels/WhatsAppLog";
-import API from "Common/Utils/API";
+import API, { RequestOutcome } from "Common/Utils/API";
+import { getNeverReachedRetryOptions } from "Common/Server/Utils/Notification/NeverReachedRequest";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Protocol from "Common/Types/API/Protocol";
@@ -49,7 +50,11 @@ import NotificationDeliveryMetrics, {
   NotificationDispatch,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
-import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingFailureScope,
+} from "Common/Types/ServerSending/ServerSendingStatus";
+import WhatsAppSendFailure from "Common/Types/WhatsApp/WhatsAppSendFailure";
 
 const SENSITIVE_MESSAGE_PLACEHOLDER: string =
   "This message is sensitive and is not logged";
@@ -100,6 +105,10 @@ export default class WhatsAppService {
   ): Promise<void> {
     let sendError: Error | null = null;
     let hasReachedProvider: boolean = false;
+    // Set once Meta took it: it went out, whatever fails after (#12947).
+    let isTakenByProvider: boolean = false;
+    // The code Meta refused the message with: whose the refusal is (#12941).
+    let providerErrorCode: unknown = undefined;
     const whatsAppLog: WhatsAppLog = new WhatsAppLog();
     /*
      * Set once the log is written, just before the message is handed to
@@ -478,7 +487,12 @@ export default class WhatsAppService {
             "Content-Type": "application/json",
           },
           options: {
+            // Sent again only when it never reached Meta (#12947).
+            ...getNeverReachedRetryOptions(),
             timeout: WHATSAPP_API_TIMEOUT_MS,
+            onRequestComplete: (outcome: RequestOutcome): void => {
+              whatsAppLog.attempts = outcome.attempts;
+            },
           },
         });
 
@@ -506,6 +520,8 @@ export default class WhatsAppService {
           ((responseJsonAsJSONObject?.["error"] as JSONObject | undefined)?.[
             "message"
           ] as string | undefined);
+
+        providerErrorCode = errorObject?.["code"];
 
         throw new BadDataException(
           detailedErrorMessage || "Failed to send WhatsApp message.",
@@ -538,6 +554,7 @@ export default class WhatsAppService {
       whatsAppLog.statusMessage = messageId
         ? getMessageIdStatusMessage(messageId)
         : WHATSAPP_MESSAGE_SENT_MESSAGE;
+      isTakenByProvider = true;
 
       if (shouldChargeForMessage && project) {
         whatsAppLog.whatsAppCostInUSDCents = messageCostInUSDCents;
@@ -550,22 +567,57 @@ export default class WhatsAppService {
         });
       }
     } catch (error: any) {
-      logger.error("Failed to send WhatsApp message.");
-      logger.error(error);
-      whatsAppLog.whatsAppCostInUSDCents = 0;
-      whatsAppLog.status = WhatsAppStatus.Error;
-      const errorMessage: string =
-        error && error.message ? error.message.toString() : `${error}`;
-      whatsAppLog.statusMessage = errorMessage;
-
-      if (hasReachedProvider) {
-        await ServerSendingOutcomes.recordFailed(
-          ServerExtendedSendingChannel.WhatsApp,
-          errorMessage,
+      if (isTakenByProvider) {
+        /*
+         * Meta took the message: it went out (#12947). What failed
+         * after leaves it sent, at its cost - a message said not sent
+         * might be sent again - and is the server's own, for its log.
+         */
+        logger.error(
+          "WhatsApp message went out; something failed after Meta took it.",
         );
-      }
+        logger.error(
+          error instanceof Error && error.message
+            ? error.message
+            : `${error as string}`,
+        );
+      } else {
+        logger.error("Failed to send WhatsApp message.");
+        logger.error(error);
+        whatsAppLog.whatsAppCostInUSDCents = 0;
+        whatsAppLog.status = WhatsAppStatus.Error;
+        const errorMessage: string =
+          error && error.message ? error.message.toString() : `${error}`;
+        whatsAppLog.statusMessage = errorMessage;
 
-      sendError = error;
+        /*
+         * Whose it is, by Meta's code: one number's is kept with that number,
+         * and never says the server's WhatsApp fails (#12941).
+         */
+        if (hasReachedProvider) {
+          const scope: ServerSendingFailureScope =
+            WhatsAppSendFailure.getScope(providerErrorCode);
+
+          await ServerSendingOutcomes.recordFailed(
+            ServerExtendedSendingChannel.WhatsApp,
+            scope === ServerSendingFailureScope.Recipient
+              ? WhatsAppSendFailure.describe({
+                  code: providerErrorCode,
+                  message: errorMessage,
+                })
+              : errorMessage,
+            {
+              scope: scope,
+              recipient:
+                scope === ServerSendingFailureScope.Recipient
+                  ? message.to?.toString()
+                  : undefined,
+            },
+          );
+        }
+
+        sendError = error;
+      }
     }
 
     if (options.projectId) {
@@ -587,6 +639,7 @@ export default class WhatsAppService {
             ...(whatsAppLog.whatsAppMessageId
               ? { whatsAppMessageId: whatsAppLog.whatsAppMessageId }
               : {}),
+            ...(whatsAppLog.attempts ? { attempts: whatsAppLog.attempts } : {}),
           },
         });
       } else {

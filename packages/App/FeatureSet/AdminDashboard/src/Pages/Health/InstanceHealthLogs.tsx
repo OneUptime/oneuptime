@@ -133,6 +133,20 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   ProbeBacklogNotification: translationKey(
     "Global Probes Capacity Notification",
   ),
+  // The certificate people get at HOST (#12970).
+  ServedCertificateNotification: translationKey(
+    "HTTPS Certificate Notification",
+  ),
+  // A log level raised for a while in Diagnostic Logs (#12835).
+  LogLevelRaised: translationKey("Log Level Raised"),
+  LogLevelRaiseEnded: translationKey("Raised Log Level Ended"),
+  LogLevelRaiseRanOut: translationKey("Raised Log Level Ran Out"),
+  // Settings > Monitor This OneUptime, turned on or off (#12833).
+  SelfMonitoringTurnedOn: translationKey("Monitor This OneUptime Turned On"),
+  SelfMonitoringTurnedOff: translationKey("Monitor This OneUptime Turned Off"),
+  // A queue's failed jobs retried or discarded on OneUptime Health (#12933).
+  FailedJobsRetried: translationKey("Failed Jobs Retried"),
+  FailedJobsDiscarded: translationKey("Failed Jobs Discarded"),
 };
 
 const STATUS_NAMES: Record<string, string> = {

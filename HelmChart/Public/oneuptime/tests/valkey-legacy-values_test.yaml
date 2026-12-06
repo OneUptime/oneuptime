@@ -16,6 +16,7 @@ tests:
   - it: honours a legacy redis.enabled=false and installs no cache of its own
     set:
       redis.enabled: false
+      externalRedis.host: my-redis.example.com
     templates:
       - templates/valkey-statefulset.yaml
       - templates/valkey-configmap.yaml
@@ -70,6 +71,7 @@ tests:
   - it: writes a legacy externalRedis password into the external secret
     set:
       redis.enabled: false
+      externalRedis.host: my-redis.example.com
       externalRedis.password: sekret
     templates:
       - templates/secrets.yaml

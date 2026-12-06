@@ -19,22 +19,31 @@ import {
   InstanceCapacityLatestLogs,
   readInstanceCapacity,
 } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
+import { recordInstanceCapacitySamples } from "Common/Server/Utils/InstanceHealth/InstanceCapacitySamples";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
-import { InstanceCapacityResult } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  InstanceCapacityCheck,
+  InstanceCapacityFacts,
+  InstanceCapacityResult,
+} from "Common/Types/InstanceCapacity/InstanceCapacity";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 
 /*
  * TELLING THE MASTER ADMINS BEFORE THIS SERVER RUNS OUT OF ROOM.
  *
  * Every five minutes, on every edition and with nothing to configure: how
- * close Valkey's memory, the background jobs, PostgreSQL's connections and
- * the global probes are to their limits (Types/InstanceCapacity), and for
- * each one near its limit, one email to every master admin saying what is
- * running out, how close it is and the setting that gives it more room
- * (InstanceHealthNotification's state machine, under the instance-health
- * lease so two replicas never tell twice). OneUptime Health > Capacity
+ * close Valkey's memory, the background jobs, PostgreSQL's connections,
+ * ClickHouse's disk and the global probes are to their limits
+ * (Types/InstanceCapacity), and for each one near its limit, one email to
+ * every master admin saying what is running out, how close it is and the
+ * setting that gives it more room (InstanceHealthNotification's state
+ * machine, under the instance-health lease so two replicas never tell
+ * twice), and one more if it turns critical. OneUptime Health > Capacity
  * shows the same answer, live.
  *
  * Each check is its own: one whose datastore does not answer is held where
@@ -46,13 +55,32 @@ export const INSTANCE_CAPACITY_JOB_NAME: string =
   "InstanceHealth:EvaluateInstanceCapacity";
 const LEASE_KEY: string = "oneuptime:instance-health:instance-capacity";
 
+/*
+ * Always on: a server should say it is running out of room unasked.
+ * ClickHouse's disk alone has a switch, Notify on high capacity on the
+ * ClickHouse page, which it had before it was a capacity check; on unless
+ * a master admin turns it off (#12783).
+ */
+export function isCapacityNotificationOn(
+  check: InstanceCapacityCheck,
+  facts: InstanceCapacityFacts,
+): boolean {
+  if (check === InstanceCapacityCheck.ClickhouseDisk) {
+    return facts.clickhouseDiskSettings?.isNotificationOn !== false;
+  }
+
+  return true;
+}
+
 export async function evaluateInstanceCapacity(): Promise<void> {
   const {
     results,
     latestLogs,
+    facts,
   }: {
     results: Array<InstanceCapacityResult>;
     latestLogs: InstanceCapacityLatestLogs;
+    facts: InstanceCapacityFacts;
   } = await readInstanceCapacity();
 
   for (const result of results) {
@@ -65,10 +93,11 @@ export async function evaluateInstanceCapacity(): Promise<void> {
         templateType: EmailTemplateType.InstanceCapacityWarning,
         healthRoute: INSTANCE_CAPACITY_HEALTH_ROUTE,
         healthPageButtonText: INSTANCE_CAPACITY_HEALTH_PAGE_BUTTON_TEXT,
-        // Always on: a server should say it is running out of room unasked.
-        isEnabled: true,
+        isEnabled: isCapacityNotificationOn(result.check, facts),
         latestLog: latestLogs[result.check],
         check: check,
+        // Near its limit, then critical: told at each.
+        escalatesWhenCritical: true,
       });
     } catch (error) {
       logger.error(
@@ -76,14 +105,38 @@ export async function evaluateInstanceCapacity(): Promise<void> {
       );
     }
   }
+
+  /*
+   * How close the server was to each limit, kept once an hour for 400 days
+   * (#12799): each limit's trend on OneUptime Health > Capacity, and its
+   * forecast. A sample that cannot be kept costs a point of the trend,
+   * never an email.
+   */
+  try {
+    await recordInstanceCapacitySamples({
+      facts: facts,
+      now: OneUptimeDate.getCurrentDate(),
+    });
+  } catch (error) {
+    logger.error(
+      `${INSTANCE_CAPACITY_JOB_NAME}: could not keep the capacity samples: ${getErrorMessage(error)}`,
+    );
+  }
 }
 
+/*
+ * One evaluation under the lease, recorded once it is done (OwnCheckRuns,
+ * #12927): OneUptime Health says so when none has been for 15 minutes.
+ */
 export async function runEvaluateInstanceCapacityWithLock(): Promise<void> {
   await runWithInstanceHealthLease({
     jobName: INSTANCE_CAPACITY_JOB_NAME,
     lockLabel: LEASE_KEY,
     leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
-    run: evaluateInstanceCapacity,
+    run: async (): Promise<void> => {
+      await evaluateInstanceCapacity();
+      await OwnCheckRuns.record(OwnCheck.InstanceCapacity);
+    },
   });
 }
 
@@ -101,6 +154,7 @@ RunCron(
       await runEvaluateInstanceCapacityWithLock();
     } catch (error) {
       logger.error(`${INSTANCE_CAPACITY_JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

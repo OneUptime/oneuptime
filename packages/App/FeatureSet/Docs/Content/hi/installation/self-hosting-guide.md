@@ -44,6 +44,8 @@ npm start
 ```
 
 **काम कर गया जब** `npm start` **OneUptime is up!** और खोलने वाले पते के साथ ख़त्म हो। पहली शुरुआत में कुछ मिनट लगते हैं, जब तक Docker इमेज डाउनलोड करता है। अगर `npm start` उससे पहले रुक जाए, तो वह बताता है कि क्या बदलना है। [Docker Compose](/docs/installation/docker-compose) में हर ब्योरा है।
+
+केवल OneUptime आज़माने के लिए, [स्टैंडअलोन त्वरित शुरुआत](/docs/installation/docker-compose#स्टैंडअलोन-त्वरित-शुरुआत-न-क्लोन-न-nodejs) उसे एक ही फ़ाइल से शुरू करती है, बिना क्लोन और बिना Node.js के, लेकिन उन स्क्रिप्ट के बिना जो उसे अपडेट करती हैं, उसका बैकअप लेती हैं और उसकी जाँच करती हैं।
 @tab Kubernetes
 अपने डोमेन नाम या IP पते के साथ एक `values.yaml` बनाएँ, `http://` के बिना:
 
@@ -91,20 +93,20 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-इसके बजाय TLS को अपने ingress controller पर ख़त्म करने के लिए, `ssl.provision` बंद रखें और सिर्फ़ `httpProtocol: https` सेट करें।
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **काम कर गया जब** `https://oneuptime.example.com` बिना सर्टिफ़िकेट चेतावनी के खुले। पहला सर्टिफ़िकेट आमतौर पर कुछ मिनटों में आ जाता है। OneUptime को `localhost` पर आज़मा रहे हैं? यह चरण छोड़ दें: सर्टिफ़िकेट के लिए डोमेन नाम चाहिए।
 
 ## एडमिन खाता बनाएँ
 
-अपना पता खोलें, जैसे `https://oneuptime.example.com`, और साइन अप करें। नए सर्वर का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर Admin Dashboard खोल सकता है।
+Open the sign-up link that holds your server's setup token, and sign up. नए सर्वर का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर Admin Dashboard खोल सकता है। Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **काम कर गया जब** `/admin` Admin Dashboard खोले। जब तक ईमेल, HTTPS या साइन-अप का फ़ैसला बाक़ी है, वह **इस सर्वर का सेटअप पूरा करें** पर खुलता है।
 
 ## सर्वर का सेटअप पूरा करें
 
-Admin Dashboard का **सर्वर सेटअप** पेज, `/admin/setup` पर, बताता है कि नए सर्वर को क्या चाहिए, सबसे ज़रूरी पहले। ईमेल, HTTPS और कौन साइन अप कर सकता है, ये ज़रूरी हैं। SMS और कॉल, एक ग्लोबल प्रोब, बैकअप और अपडेट जाँच की सलाह दी जाती है। हर आइटम में एक बटन है जो वह जगह खोलता है जहाँ उसे सेट किया जाता है, और `npm start` इस पेज का पता दिखाकर ख़त्म होता है।
+Admin Dashboard का **सर्वर सेटअप** पेज, `/admin/setup` पर, बताता है कि नए सर्वर को क्या चाहिए, सबसे ज़रूरी पहले। ईमेल, HTTPS और कौन साइन अप कर सकता है, ये ज़रूरी हैं। हर मास्टर एडमिन के लिए दो-कारक प्रमाणीकरण, SMS और कॉल, एक ग्लोबल प्रोब, बैकअप और अपडेट जाँच की सलाह दी जाती है: हर मास्टर एडमिन Dashboard में अपनी प्रोफ़ाइल पर दो-कारक प्रमाणीकरण चालू करता है, और तब तक चेकलिस्ट और OneUptime स्वास्थ्य पेज उन लोगों के नाम बताते हैं जिन्होंने इसे अभी चालू नहीं किया है। हर आइटम में एक बटन है जो वह जगह खोलता है जहाँ उसे सेट किया जाता है, और `npm start` इस पेज का पता दिखाकर ख़त्म होता है।
 
 :::steps
 ### ईमेल सेट अप करें
@@ -143,7 +145,7 @@ npm run doctor
 चार्ट की डायग्नोस्टिक स्क्रिप्ट अपने क्लस्टर पर चलाएँ, जैसा [चार्ट की समस्या निवारण गाइड](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) में बताया गया है। वह सिर्फ़ पढ़ती है, और जो मिला उसके सारांश के साथ ख़त्म होती है, सबसे गंभीर पहले।
 :::
 
-**काम कर गया जब** doctor **Everything looks right.** के साथ ख़त्म हो और `0` के साथ बाहर निकले। कुछ ठीक करना हो तो वह `1` के साथ, और जाँच न चला पाए तो `2` के साथ बाहर निकलता है। Kubernetes पर, सारांश में कोई `CRITICAL` निष्कर्ष नहीं होता।
+**काम कर गया जब** doctor **Everything looks right.** के साथ ख़त्म हो और `0` के साथ बाहर निकले। कुछ ठीक करना हो तो वह `1` के साथ, और जाँच न चला पाए तो `2` के साथ बाहर निकलता है। On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## कुछ मॉनिटर करें और अलर्ट पाएँ
 

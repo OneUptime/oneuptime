@@ -44,6 +44,8 @@ npm start
 ```
 
 **Det fungerade när** `npm start` slutar med **OneUptime is up!** och adressen att öppna. Första starten tar flera minuter, medan Docker laddar ned avbildningarna. Om `npm start` stannar innan dess säger det vad som ska ändras. [Docker Compose](/docs/installation/docker-compose) har alla detaljer.
+
+Bara för att prova OneUptime startar den [fristående snabbstarten](/docs/installation/docker-compose#fristående-snabbstart-ingen-kloning-ingen-nodejs) det från en enda fil, utan kloning och utan Node.js, men utan skripten som uppdaterar det, säkerhetskopierar det och kontrollerar det.
 @tab Kubernetes
 Skapa en `values.yaml` med ditt domännamn eller din IP-adress, utan `http://`:
 
@@ -91,20 +93,20 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-För att i stället avsluta TLS i en egen ingress controller låter du `ssl.provision` vara av och sätter bara `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Det fungerade när** `https://oneuptime.example.com` öppnas utan certifikatvarning. Det första certifikatet kommer oftast inom några minuter. Provar du OneUptime på `localhost`? Hoppa över det här steget: ett certifikat kräver ett domännamn.
 
 ## Skapa administratörskontot
 
-Öppna din adress, som `https://oneuptime.example.com`, och registrera dig. Det första kontot på en ny server blir dess huvudadministratör, som kan öppna Admin Dashboard på `/admin`.
+Open the sign-up link that holds your server's setup token, and sign up. Det första kontot på en ny server blir dess huvudadministratör, som kan öppna Admin Dashboard på `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **Det fungerade när** `/admin` öppnar Admin Dashboard. Så länge e-post, HTTPS eller valet om registrering fortfarande är öppet öppnas det på **Gör klart inställningen av den här servern**.
 
 ## Gör klart servern
 
-Sidan **Serverkonfiguration** i Admin Dashboard, på `/admin/setup`, listar vad en ny server behöver, det viktigaste först. E-post, HTTPS och vem som kan registrera sig krävs. Sms och samtal, en global sond, säkerhetskopior och uppdateringskontroller rekommenderas. Varje punkt har en knapp som öppnar platsen där den ställs in, och `npm start` slutar med att skriva ut sidans adress.
+Sidan **Serverkonfiguration** i Admin Dashboard, på `/admin/setup`, listar vad en ny server behöver, det viktigaste först. E-post, HTTPS och vem som kan registrera sig krävs. Tvåfaktorsautentisering för varje huvudadministratör, sms och samtal, en global sond, säkerhetskopior och uppdateringskontroller rekommenderas: varje huvudadministratör aktiverar tvåfaktorsautentisering i sin egen profil i Dashboard, och till dess nämner checklistan och sidan OneUptime-hälsa dem som inte har gjort det än. Varje punkt har en knapp som öppnar platsen där den ställs in, och `npm start` slutar med att skriva ut sidans adress.
 
 :::steps
 ### Ställ in e-post
@@ -143,7 +145,7 @@ Den kontrollerar varje container, `config.env`, att `HOST` når den här servern
 Kör diagrammets diagnosskript mot ditt kluster, som [diagrammets felsökningsguide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) visar. Det läser bara, och slutar med en sammanfattning av vad det hittade, det värsta först.
 :::
 
-**Det fungerade när** doctor slutar med **Everything looks right.** och avslutas med `0`. Den avslutas med `1` när något behöver åtgärdas, och med `2` när den inte kunde köra sina kontroller. På Kubernetes har sammanfattningen inget fynd `CRITICAL`.
+**Det fungerade när** doctor slutar med **Everything looks right.** och avslutas med `0`. Den avslutas med `1` när något behöver åtgärdas, och med `2` när den inte kunde köra sina kontroller. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Övervaka något och bli larmad
 

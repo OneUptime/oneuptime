@@ -138,6 +138,13 @@ jobs:
       # without asking any registry.
       - name: Warm the base image the real-Docker tests build FROM
         run: bash ./Scripts/GHA/warm_base_images.sh --image public.ecr.aws/docker/library/node:26-alpine3.24
+      # RUN_DIAGNOSE_OLD_BASH_TESTS runs HelmChart/Public/diagnose.sh whole,
+      # against a fake cluster, under the bash a stock Mac ships (3.2) and
+      # the bash of CentOS 7 and Amazon Linux 2 (4.2)
+      # (DiagnoseOldBash.test.js, #12805). It runs them with --pull never,
+      # so they come from here.
+      - name: Warm the old bash images diagnose.sh is run under
+        run: bash ./Scripts/GHA/warm_base_images.sh --image public.ecr.aws/docker/library/bash:3.2 --image public.ecr.aws/docker/library/bash:4.2
       # RUN_COMPOSE_DATABASE_RUNTIME_TESTS starts PostgreSQL from
       # docker-compose.yml for real (ComposeDatabaseRuntime.test.js): it
       # answers on 127.0.0.1 and on no other address of the runner, the way
@@ -148,7 +155,14 @@ jobs:
       # ClickHouse and Valkey (ComposeDatastorePasswordRuntime.test.js) to
       # check they take the new passwords npm start gives an existing install,
       # and again (ComposeMemoryLimitsRuntime.test.js) to check they keep to
-      # the memory limits npm start sizes on a server under 16 GB.
+      # the memory limits npm start sizes on a server under 16 GB. It also runs
+      # restore.sh against a throwaway postgres:15 (RestoreRuntime.test.js):
+      # a backup restores to exactly what was dumped after a newer release
+      # added a table, and a step that fails leaves the database as it was.
+      # backup.sh and restore.sh --with-clickhouse run against ClickHouse as
+      # docker-compose.base.yml runs it (ClickhouseBackupRuntime.test.js):
+      # each table once, aggregates counted once, a failure leaving it as it was;
+      # and its native backup to File(...) and restore, the same way.
       #
       # RUN_NODE_HEAP_CONTAINER_TESTS runs the Node.js images' heap rule
       # (NodeImageHeapLimit.test.js) in node:26-alpine3.24 containers with
@@ -172,6 +186,7 @@ jobs:
           RUN_COMPOSE_DATABASE_RUNTIME_TESTS: "1"
           RUN_NODE_HEAP_CONTAINER_TESTS: "1"
           RUN_STATUS_CHECK_INGRESS_TESTS: "1"
+          RUN_DIAGNOSE_OLD_BASH_TESTS: "1"
       # The eBPF end-to-end test (the "Kubernetes Agent eBPF E2E" workflow)
       # needs a cluster and only runs when the chart changes; its assertions
       # do not. These unit tests feed Tests/Ops/agent-ebpf-e2e/analyze.py

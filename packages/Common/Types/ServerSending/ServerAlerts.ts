@@ -1,9 +1,24 @@
+import CustomChannelAlerts, {
+  ServerAlertCustomChannelsSignal,
+} from "../CustomNotificationChannel/CustomChannelAlerts";
 import {
   InstallationHealthProbeBehind,
   InstallationHealthValkeySnapshot,
   POSTGRES_CONNECTIONS_FIX_PERCENT,
   VALKEY_MEMORY_FIX_PERCENT,
 } from "../InstallationHealth/InstallationHealth";
+import InstanceCapacityUtil, {
+  CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT,
+  InstanceCapacityClickhouseDiskReading,
+  InstanceCapacityClickhouseDiskSettings,
+  InstanceCapacityResult,
+} from "../InstanceCapacity/InstanceCapacity";
+import QueueWorkersHealthUtil, {
+  InstallationHealthQueue,
+  NOTIFICATIONS_QUEUE,
+  PAGING_QUEUE,
+  QueueWorkersVerdict,
+} from "../InstallationHealth/QueueWorkersHealth";
 import { JSONObject } from "../JSON";
 import ProbeBehindUtil, {
   ProbeBehindBy,
@@ -13,6 +28,9 @@ import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
 } from "../Probe/ProbeWorkRefusals";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnersOutage,
+} from "../Runner/GlobalRunnerHeartbeats";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -38,6 +56,11 @@ import ServerSendingStatusUtil, {
  *     interval (Types/Probe/ProbeBehind, read by GlobalProbesBehind), and
  *     one behind -> all keeping up again. Said of the reporting probes
  *     only: while none reports, the line above says more.
+ *   - global Runners (#12963): none offline -> one that has not heartbeated
+ *     for the alive window, and none offline again, from the marks Workers
+ *     Runner:UpdateLiveStatus keeps (Types/Runner/GlobalRunnerHeartbeats).
+ *     Said of a global Runner that heartbeated once only, and not in the
+ *     grace after OneUptime's own downtime.
  *   - probe work refused (#11323): App replicas handing the probes their
  *     work -> one answering most probe requests for it busy, and back
  *     (Types/Probe/ProbeWorkRefusals, read by ProbeSchedulingFleetMetrics),
@@ -50,6 +73,16 @@ import ServerSendingStatusUtil, {
  *     REFUSAL_EPISODE_QUIET_MS. While one stopped refusing less than that
  *     ago, nothing changes: one that flaps is told of once, and a burst of
  *     a few minutes that is over before anyone looks is not told at all.
+ *   - background work (#12784): a server takes the jobs of paging,
+ *     notifications and the scheduled jobs, on time -> no server takes a
+ *     queue's jobs, or its scheduled jobs are more than five minutes late
+ *     (QueueWorkersHealth), and back. Read by the job, and - since a queue
+ *     job cannot run while no server takes jobs - by a timer every server
+ *     with the workers' jobs keeps (ServerAlertsStandby).
+ *   - custom channels (#12943): every channel that is on delivering ->
+ *     one whose pages fail, and back (CustomChannelAlerts). A custom
+ *     channel is often how a page reaches a phone at all, and its failures
+ *     went to the server's log alone.
  *
  * Through what, as master admins chose on Settings > Emails: a push to the
  * master admins' own devices, an SMS to the number they gave, and - for the
@@ -72,16 +105,27 @@ import ServerSendingStatusUtil, {
 
 export enum ServerAlertSubject {
   Email = "email",
+  // A custom notification channel that stops delivering pages (#12943).
+  CustomChannels = "customChannels",
   GlobalProbes = "globalProbes",
   GlobalProbesBehind = "globalProbesBehind",
+  // A global Runner that stopped heartbeating (#12963).
+  GlobalRunners = "globalRunners",
   // App replicas refusing the probes their work (#11323).
   ProbeWorkRefused = "probeWorkRefused",
+  /*
+   * No server takes jobs from paging's, notifications' or the scheduled
+   * jobs' queue, or their scheduled jobs are late (#12784, #12927).
+   */
+  BackgroundWork = "backgroundWork",
   // Valkey / Queue Valkey under critical memory, eviction, or wrong policy (#12025).
   ValkeyPressure = "valkeyPressure",
   // PostgreSQL connections near max_connections (#12025).
   PostgresConnections = "postgresConnections",
   // ClickHouse refusing telemetry inserts under backpressure (#12025).
   ClickhouseBackpressure = "clickhouseBackpressure",
+  // ClickHouse's disk almost full: critical on Health > Capacity (#12783).
+  ClickhouseDisk = "clickhouseDisk",
 }
 
 export interface ServerAlertValkeySnapshot
@@ -108,13 +152,41 @@ export interface ServerAlertClickhouseBackpressureSignal {
   isFailing: boolean;
 }
 
+/*
+ * ClickHouse's fullest disk (#12783): failing from the capacity check's
+ * critical line (90%, or the ClickHouse page's threshold when higher),
+ * working again five points below it.
+ */
+export interface ServerAlertClickhouseDiskSignal {
+  isFailing: boolean;
+  host: string;
+  diskName: string;
+  percent: number;
+  criticalPercent: number;
+}
+
+// The queues of paging, notifications and the scheduled jobs (#12784).
+export interface ServerAlertBackgroundWorkSignal {
+  isFailing: boolean;
+  // The queues no server takes jobs from, the ones a stop hurts most first.
+  withoutWorkers: Array<string>;
+  // The queue with the most scheduled jobs more than five minutes late.
+  overdue: { name: string; count: number } | null;
+}
+
 export interface ServerAlertClusterSignals {
+  backgroundWork?: ServerAlertBackgroundWorkSignal | null | undefined;
   valkeyPressure?: ServerAlertValkeySignal | null | undefined;
   postgresConnections?: ServerAlertPostgresConnectionsSignal | null | undefined;
+  // The global Runners marked offline (#12963, GlobalRunnerHeartbeats.getOutage).
+  globalRunners?: GlobalRunnersOutage | null | undefined;
   clickhouseBackpressure?:
     | ServerAlertClickhouseBackpressureSignal
     | null
     | undefined;
+  // The custom notification channels that are on, and how their pages go (#12943).
+  customChannels?: ServerAlertCustomChannelsSignal | null | undefined;
+  clickhouseDisk?: ServerAlertClickhouseDiskSignal | null | undefined;
 }
 
 export enum ServerAlertCondition {
@@ -232,12 +304,16 @@ export interface ServerAlertPlan {
 
 const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.Email,
+  ServerAlertSubject.CustomChannels,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
+  ServerAlertSubject.GlobalRunners,
   ServerAlertSubject.ProbeWorkRefused,
+  ServerAlertSubject.BackgroundWork,
   ServerAlertSubject.ValkeyPressure,
   ServerAlertSubject.PostgresConnections,
   ServerAlertSubject.ClickhouseBackpressure,
+  ServerAlertSubject.ClickhouseDisk,
 ];
 
 // The server's own channel each alert channel goes out through.
@@ -308,6 +384,38 @@ export default class ServerAlertsUtil {
 
   public static toJSON(state: ServerAlertState): JSONObject {
     return JSON.parse(JSON.stringify(state)) as JSONObject;
+  }
+
+  /*
+   * Background work, from what was read of the queues of paging,
+   * notifications and the scheduled jobs (QueueLiveness): stopped when no
+   * server takes a queue's jobs, late when its scheduled jobs are, by
+   * OneUptime Health's own rules (QueueWorkersHealth). A queue whose
+   * workers Valkey would not count is never said to have none. Null when
+   * nothing was read.
+   */
+  public static evaluateBackgroundWork(
+    queues: ReadonlyArray<InstallationHealthQueue> | null | undefined,
+  ): ServerAlertBackgroundWorkSignal | null {
+    const read: Array<InstallationHealthQueue> = (queues || []).filter(
+      (queue: InstallationHealthQueue): boolean => {
+        return (
+          typeof queue.workers === "number" || typeof queue.overdue === "number"
+        );
+      },
+    );
+
+    if (read.length === 0) {
+      return null;
+    }
+
+    const verdict: QueueWorkersVerdict = QueueWorkersHealthUtil.judge(read);
+
+    return {
+      isFailing: verdict.withoutWorkers.length > 0 || verdict.overdue !== null,
+      withoutWorkers: verdict.withoutWorkers,
+      overdue: verdict.overdue,
+    };
   }
 
   /*
@@ -415,6 +523,55 @@ export default class ServerAlertsUtil {
   }
 
   /*
+   * ClickHouse's disk (#12783), its fullest disk found as Health > Capacity
+   * finds it (InstanceCapacityUtil.evaluateClickhouseDisk): failing once it
+   * is critical there, working again five points below that, and null in
+   * between, so a disk that hovers at the line is told of once. Null too
+   * when its disks could not be read, or none is a writable local disk, or
+   * a master admin turned its notification off on the ClickHouse page.
+   */
+  public static evaluateClickhouseDisk(data: {
+    disks: Array<InstanceCapacityClickhouseDiskReading> | null | undefined;
+    settings?: InstanceCapacityClickhouseDiskSettings | undefined;
+  }): ServerAlertClickhouseDiskSignal | null {
+    if (data.settings?.isNotificationOn === false) {
+      return null;
+    }
+
+    const result: InstanceCapacityResult =
+      InstanceCapacityUtil.evaluateClickhouseDisk({
+        readings: data.disks,
+        settings: data.settings,
+        wasNearLimit: false,
+      });
+
+    if (!result.clickhouseDisk) {
+      return null;
+    }
+
+    const criticalPercent: number = InstanceCapacityUtil.getCriticalPercent(
+      InstanceCapacityUtil.getClickhouseDiskNearLimitPercent(data.settings),
+    );
+    const percent: number = result.clickhouseDisk.percent;
+    const signal: ServerAlertClickhouseDiskSignal = {
+      isFailing: percent >= criticalPercent,
+      host: result.clickhouseDisk.host,
+      diskName: result.clickhouseDisk.diskName,
+      percent: percent,
+      criticalPercent: criticalPercent,
+    };
+
+    if (
+      !signal.isFailing &&
+      percent >= criticalPercent - CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT
+    ) {
+      return null;
+    }
+
+    return signal;
+  }
+
+  /*
    * Where a thing stands now, or null when there is nothing to say of it:
    * email not set up, or not tried since its settings changed; a server
    * with no global probes; global probes behind that could not be read, or
@@ -441,6 +598,16 @@ export default class ServerAlertsUtil {
     probeWorkRefusals?: ProbeWorkRefusals | null,
     clusterSignals?: ServerAlertClusterSignals | null,
   ): ServerAlertCondition | null {
+    if (subject === ServerAlertSubject.BackgroundWork) {
+      if (!clusterSignals?.backgroundWork) {
+        return null;
+      }
+
+      return clusterSignals.backgroundWork.isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
     if (subject === ServerAlertSubject.ValkeyPressure) {
       if (!clusterSignals?.valkeyPressure) {
         return null;
@@ -470,6 +637,30 @@ export default class ServerAlertsUtil {
         ? ServerAlertCondition.Failing
         : ServerAlertCondition.Working;
     }
+
+    if (subject === ServerAlertSubject.CustomChannels) {
+      const isFailing: boolean | null = CustomChannelAlerts.isFailing(
+        clusterSignals?.customChannels,
+      );
+
+      if (isFailing === null) {
+        return null;
+      }
+
+      return isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
+    if (subject === ServerAlertSubject.ClickhouseDisk) {
+      if (!clusterSignals?.clickhouseDisk) {
+        return null;
+      }
+
+      return clusterSignals.clickhouseDisk.isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
     if (subject === ServerAlertSubject.ProbeWorkRefused) {
       if (!probeWorkRefusals) {
         return null;
@@ -481,6 +672,17 @@ export default class ServerAlertsUtil {
 
       return ProbeWorkRefusalsUtil.isRefusing(probeWorkRefusals)
         ? null
+        : ServerAlertCondition.Working;
+    }
+
+    // Nothing to say of the global Runners while they were not read (#12963).
+    if (subject === ServerAlertSubject.GlobalRunners) {
+      if (!clusterSignals?.globalRunners) {
+        return null;
+      }
+
+      return clusterSignals.globalRunners.isFailing
+        ? ServerAlertCondition.Failing
         : ServerAlertCondition.Working;
     }
 
@@ -694,6 +896,14 @@ export default class ServerAlertsUtil {
   }): { title: string; body: string } {
     const server: string = data.serverName;
 
+    if (data.message.subject === ServerAlertSubject.BackgroundWork) {
+      return ServerAlertsUtil.getBackgroundWorkText({
+        condition: data.message.condition,
+        server: server,
+        signal: data.clusterSignals?.backgroundWork || null,
+      });
+    }
+
     if (data.message.subject === ServerAlertSubject.ValkeyPressure) {
       return ServerAlertsUtil.getValkeyPressureText({
         condition: data.message.condition,
@@ -722,12 +932,36 @@ export default class ServerAlertsUtil {
           };
     }
 
+    if (data.message.subject === ServerAlertSubject.CustomChannels) {
+      return CustomChannelAlerts.getText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        signal: data.clusterSignals?.customChannels || null,
+      });
+    }
+
+    if (data.message.subject === ServerAlertSubject.ClickhouseDisk) {
+      return ServerAlertsUtil.getClickhouseDiskText({
+        condition: data.message.condition,
+        server: server,
+        signal: data.clusterSignals?.clickhouseDisk || null,
+      });
+    }
+
     if (data.message.subject === ServerAlertSubject.ProbeWorkRefused) {
       return ServerAlertsUtil.getWorkRefusedText({
         condition: data.message.condition,
         server: server,
         refusals: data.probeWorkRefusals || null,
         now: data.now || new Date(),
+      });
+    }
+
+    if (data.message.subject === ServerAlertSubject.GlobalRunners) {
+      return GlobalRunnerHeartbeatsUtil.getOutageText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        outage: data.clusterSignals?.globalRunners || null,
       });
     }
 
@@ -764,6 +998,51 @@ export default class ServerAlertsUtil {
           title: `Global probes of ${server} report again`,
           body: `Global probes of ${server} report again: ${reporting} of ${total}.`,
         };
+  }
+
+  /*
+   * Background work's words: the queues no server works and what waits
+   * with them, by the most important of them; else how late the scheduled
+   * jobs are.
+   */
+  private static getBackgroundWorkText(data: {
+    condition: ServerAlertCondition;
+    server: string;
+    signal: ServerAlertBackgroundWorkSignal | null;
+  }): { title: string; body: string } {
+    const server: string = data.server;
+
+    if (data.condition !== ServerAlertCondition.Failing) {
+      return {
+        title: `Background work on ${server} runs again`,
+        body: `A server takes jobs from every queue of ${server} again, and its scheduled jobs run on time.`,
+      };
+    }
+
+    const withoutWorkers: Array<string> = data.signal?.withoutWorkers || [];
+    const overdue: { name: string; count: number } | null =
+      data.signal?.overdue || null;
+
+    if (withoutWorkers.length === 0 && overdue) {
+      return {
+        title: `Background work on ${server} is late`,
+        body: `${overdue.count} scheduled ${overdue.count === 1 ? "job" : "jobs"} of the ${overdue.name} queue ${overdue.count === 1 ? "is" : "are"} more than five minutes late. ${BEHIND_SEE_WHY}`,
+      };
+    }
+
+    const waiting: string = withoutWorkers.includes(PAGING_QUEUE)
+      ? "on-call paging and escalations wait"
+      : withoutWorkers.includes(NOTIFICATIONS_QUEUE)
+        ? "subscriber notifications wait"
+        : "their jobs wait";
+
+    return {
+      title: `Background work on ${server} stopped`,
+      body:
+        withoutWorkers.length > 0
+          ? `No server takes jobs from ${withoutWorkers.join(", ")}, so ${waiting}. ${BEHIND_SEE_WHY}`
+          : `No server takes OneUptime's background jobs, so on-call paging and notifications wait. ${BEHIND_SEE_WHY}`,
+    };
   }
 
   private static getValkeyPressureText(data: {
@@ -815,6 +1094,38 @@ export default class ServerAlertsUtil {
         active !== undefined && max !== undefined && percent !== undefined
           ? `PostgreSQL on ${server} is using ${active} of ${max} connections (${percent}%), and new queries may fail. ${BEHIND_SEE_WHY}`
           : `PostgreSQL on ${server} is near its max_connections limit, and new queries may fail. ${BEHIND_SEE_WHY}`,
+    };
+  }
+
+  /*
+   * ClickHouse's disk (#12783): how full its fullest disk is, and what a
+   * full one does. A share is rounded down, as Health > Capacity says it.
+   */
+  private static getClickhouseDiskText(data: {
+    condition: ServerAlertCondition;
+    server: string;
+    signal: ServerAlertClickhouseDiskSignal | null;
+  }): { title: string; body: string } {
+    const server: string = data.server;
+    const signal: ServerAlertClickhouseDiskSignal | null = data.signal;
+    const disk: string = signal
+      ? `ClickHouse's disk ${signal.diskName} on ${signal.host}`
+      : `ClickHouse's disk on ${server}`;
+
+    if (data.condition !== ServerAlertCondition.Failing) {
+      return {
+        title: `ClickHouse's disk on ${server} has room again`,
+        body: signal
+          ? `${disk} is ${Math.floor(signal.percent)}% full, no longer almost full.`
+          : `${disk} is no longer almost full.`,
+      };
+    }
+
+    return {
+      title: `ClickHouse's disk on ${server} is almost full`,
+      body: signal
+        ? `${disk} is ${Math.floor(signal.percent)}% full. Once it is full, ClickHouse stops saving telemetry. ${BEHIND_SEE_WHY}`
+        : `${disk} is almost full. Once it is full, ClickHouse stops saving telemetry. ${BEHIND_SEE_WHY}`,
     };
   }
 

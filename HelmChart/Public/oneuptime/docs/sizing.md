@@ -14,8 +14,9 @@ and how to tell when to move up.
 
 | | `small` | `medium` | `large` | `petabyte` |
 | --- | --- | --- | --- | --- |
-| For | one team, a few nodes | production with high availability | high-volume telemetry | very large fleets |
+| For | one team, a few nodes | production: highly available stateless tiers; the databases stay single pods unless `highAvailability` is on | high-volume telemetry | very large fleets |
 | Background jobs in their own pods (`worker`) | yes | yes | yes | yes |
+| Paging and the probes' results in their own pods (`criticalWorker`) | no | yes | yes | yes |
 | ClickHouse writes in their own pods (`telemetryWriter`) | no | yes | yes | yes |
 | Telemetry intake in its own pods (`ingest`) | no | no | yes | yes |
 | Autoscaling (HPA), most pods per service | off | 20 | 50 | 100 |
@@ -35,40 +36,68 @@ telemetry writer would bound nothing and cost a pod. Set
 autoscale the workers
 ([Telemetry writer tier](configuration.md#telemetry-writer-tier)).
 
+From `medium` up, on-call paging, the probes' results, the telemetry
+monitors' evaluations and new incidents' follow-ups run on critical worker
+pods of their own, so a flood of telemetry, which the workers take, cannot
+slow them. On `small` the worker runs them with the rest. Set
+`criticalWorker.enabled: true` to split them out there too
+([Critical worker tier](configuration.md#critical-worker-tier)).
+
 Each profile also sets every pod's CPU and memory, the built-in databases'
 volume sizes, ClickHouse's mark caches and Valkey's I/O threads. Any setting
 you give yourself wins over the profile's.
 
-Three parts each take one more setting, because they come from a bundled
-operator that the chart can only install when told to:
+No profile makes the databases highly available by itself: PostgreSQL,
+ClickHouse and Valkey stay single pods, and a node drain stops OneUptime until
+each pod starts again elsewhere. Their rows above apply once an operator runs
+them.
+
+Two parts each take one more setting, because they come from bundled
+operators that the chart installs only when told to:
 
 - **KEDA** (`keda.enabled: true`): the queue-driven tiers the profile runs
-  (worker, telemetry writer, ingest) then scale on queue backlog and shed
-  rate rather than CPU. It installs in the same `helm install`
+  (worker, critical worker, telemetry writer, ingest) then scale on queue
+  backlog and shed rate rather than CPU. It installs in the same
+  `helm install`
   ([KEDA](../../../Docs/Keda.md)).
-- **CloudNativePG** (`postgresOperator.cnpg.enabled: true`): Postgres with
-  standbys and automatic failover, sized by the profile. Also one install
-  ([Postgres](../../../Docs/Postgres.md#first-install-with-the-operator-enabled-one-pass)).
-- **Altinity ClickHouse** (`clickhouseOperator.altinity.enabled: true`):
-  ClickHouse with replicas, and for `large` and `petabyte` its shards planned
-  up front. A shard added later starts empty and takes only new rows, so a new
-  install that expects to grow should start on the profile it grows into.
+- **Highly available databases** (`highAvailability: true`): on a new
+  install, PostgreSQL on CloudNativePG (a primary and two standbys, with
+  automatic failover) and ClickHouse on the Altinity operator (two replicas
+  per shard and a three-node ClickHouse Keeper), each with a
+  PodDisruptionBudget, and the queue Valkey, in the same `helm install`
+  ([Databases](databases.md#high-availability)). The profile sizes them, and
+  for `large` and `petabyte` plans ClickHouse's shards up front: a shard added
+  later starts empty and takes only new rows, so a new install that expects to
+  grow should start on the profile it grows into. Each operator can also be
+  turned on alone (`postgresOperator.cnpg.enabled: true`,
+  `clickhouseOperator.altinity.enabled: true`).
+
+The cache Valkey stays a single pod with every setting. For a cache that fails
+over, point OneUptime at a replicated Valkey of your own with Sentinel
+(`valkey.enabled: false` and `externalValkey.sentinel`).
 
 For a new install that will grow, start on the operator layout: it grows by
 adding instances, replicas and shards, never by moving data to a new
-database. An existing install moves to it with the runbooks
+database. `highAvailability` moves no data: on an existing install, the
+databases stay where they are, and the install notes say how to move each one,
+in two upgrades with `migrateFrom: standalone`
 ([Postgres](../../../Docs/MigratePostgresStandaloneToOperator.md),
-[ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)); the
-chart refuses the switch until then, rather than start OneUptime on an empty
-database.
+[ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)). The
+chart refuses an operator value that would switch without it, rather than
+start OneUptime on an empty database.
 
 ```bash
 helm install oneuptime oneuptime/oneuptime -f values.yaml \
   --set scale=large \
   --set keda.enabled=true \
-  --set postgresql.enabled=false --set postgresOperator.cnpg.enabled=true \
-  --set clickhouse.enabled=false --set clickhouseOperator.altinity.enabled=true
+  --set highAvailability=true
 ```
+
+`helm install` and `helm upgrade` look at the cluster to tell a new install
+from an existing one. `helm template` (Argo CD, Flux) cannot, so there the
+chart asks for `postgresOperator.cnpg.enabled` and
+`clickhouseOperator.altinity.enabled` beside `highAvailability`: `true` for a
+new install, `false` for an install whose data is in the built-in databases.
 
 Cold storage for ClickHouse (S3, GCS or Azure) needs a bucket of yours, so no
 profile turns it on: see
@@ -92,11 +121,12 @@ helm template oneuptime oneuptime/oneuptime -f values.yaml \
 #  nginx            3-50        500m         512Mi           2Gi
 #  app              3-50        2            6Gi             8Gi
 #  worker           1-100       2            6Gi             8Gi
+#  criticalWorker   2-20        1            2Gi             4Gi
 #  ingest           2-50        2            3Gi             4Gi
 #  telemetryWriter  2-10        2            6Gi             8Gi
 #
-#  These services request, at their least: 11 pods, 17.5 CPU, 43.5 GiB of memory.
-#  At full scale-out:                       260 pods, 445.0 CPU, 1135.0 GiB of memory.
+#  These services request, at their least: 13 pods, 19.5 CPU, 47.5 GiB of memory.
+#  At full scale-out:                       280 pods, 465.0 CPU, 1175.0 GiB of memory.
 #
 #  Postgres: CloudNativePG, 3 instance(s), a 25Gi volume each.
 #  ClickHouse: Altinity operator, 2 shard(s) x 2 replica(s) = 4 pods, a 25Gi volume each.
@@ -135,6 +165,12 @@ side, and OneUptime emails its master admins when one crosses its threshold:
   `max_connections` (Health > Postgres).
 - **Valkey's memory runs high.** It refuses new writes at its cap, by design,
   rather than evict queued work (Health > Redis).
+- **ClickHouse's disk fills.** A disk 80% used or more is near its limit,
+  and so is one forecast to fill within 14 days at the telemetry it takes a
+  day and keeps (Health > Capacity shows each limit's last 30 days and when
+  it runs out). ClickHouse stops saving telemetry once a disk is full. Raise
+  `clickhouse.persistence.size` (a bigger profile does not grow an existing
+  volume) or keep less telemetry (Health > ClickHouse).
 - **Pods sit at their limits.** A service at its most pods with its CPU near
   its target, or pods restarted for running out of memory.
 

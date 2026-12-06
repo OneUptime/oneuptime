@@ -40,6 +40,13 @@ const { ok, warn: warnLine, listed } = require("./StartOutput");
  *     presents it on every request, so both pick up a fresh value together;
  *     a shipped value keeps the global Runner off (SeedBundledGlobalRunner)
  *     and never authenticates (RunnerService.findByIdAndKey).
+ *   - ONEUPTIME_SETUP_TOKEN: what the sign-up that creates a new server's
+ *     first account, its admin, must hold (#12837,
+ *     Common/Server/Utils/FirstAdmin/FirstAdminSetupToken). npm start prints
+ *     the sign-up link that holds it (Tests/Scripts/status-check.sh). Nothing
+ *     is stored from it, and a server that has an account does not use it.
+ *     The server never takes a shipped value as its token: it uses one of
+ *     its own, and writes the link that holds it to the app's log.
  *   - CLICKHOUSE_PASSWORD and VALKEY_PASSWORD, below: the passwords of the
  *     ClickHouse and Valkey that Docker Compose runs.
  */
@@ -49,6 +56,7 @@ const GENERATED_SECRETS = [
   "GLOBAL_PROBE_1_KEY",
   "GLOBAL_PROBE_2_KEY",
   "GLOBAL_RUNNER_KEY",
+  "ONEUPTIME_SETUP_TOKEN",
 ];
 
 /*
@@ -137,6 +145,35 @@ const unquotedValueOf = (line) => {
 
 const isPlaceholderValue = (value) => {
   return value === SHIPPED_FALLBACK || value.includes(PLACEHOLDER_MARK);
+};
+
+/*
+ * THE SECRETS ONEUPTIME READS FROM A FILE INSTEAD (#12881)
+ *
+ * With NAME_FILE set, OneUptime reads NAME from that file
+ * (Common/Server/Utils/SecretFiles.ts). With Docker Compose, of the secrets
+ * npm start and npm run doctor look at, only ENCRYPTION_SECRET and
+ * LETS_ENCRYPT_ACCOUNT_KEY can be the file's alone: the app reads them, and
+ * the ingress ENCRYPTION_SECRET, which the Hardening Guide gives the same
+ * file. With their NAME_FILE set, nothing uses what config.env holds for
+ * them, so nothing here gives them a value or judges the one they hold. The
+ * others it can read from a file, other containers read from config.env as
+ * well - ONEUPTIME_SECRET the ingress, REGISTER_PROBE_KEY the probes,
+ * CLICKHOUSE_PASSWORD and VALKEY_PASSWORD the ClickHouse and Valkey Compose
+ * runs, DATABASE_PASSWORD its PostgreSQL - so they keep their values of
+ * their own, and their checks.
+ */
+const READ_FROM_FILE_INSTEAD = [
+  "ENCRYPTION_SECRET",
+  "LETS_ENCRYPT_ACCOUNT_KEY",
+];
+
+// Whether nothing uses config.env's `name`: OneUptime reads it from NAME_FILE.
+const isConfigValueUnused = (settings, name) => {
+  return (
+    READ_FROM_FILE_INSTEAD.indexOf(name) !== -1 &&
+    String(settings.get(`${name}_FILE`) || "").trim() !== ""
+  );
 };
 
 /*
@@ -277,8 +314,9 @@ const isValidLetsEncryptAccountKey = (value) => {
  * more than once gets one value, and so do all the names of one datastore's
  * password, so whichever line the shell reads last, the containers agree.
  * Everything else - comments, other settings, a value an operator chose, a
- * blank value, line endings - is returned exactly as it came, so a second run
- * changes nothing.
+ * blank value, an ACME account key OneUptime reads from a file
+ * (isConfigValueUnused), line endings - is returned exactly as it came, so a
+ * second run changes nothing.
  */
 const replacePlaceholderSecrets = (
   contents,
@@ -295,7 +333,9 @@ const replacePlaceholderSecrets = (
     settings.get(LETS_ENCRYPT_ACCOUNT_KEY_SETTING) || "",
   ).trim();
   const needsLetsEncryptKey =
-    provisionSsl && (!currentAcmeKey || isPlaceholderValue(currentAcmeKey));
+    provisionSsl &&
+    !isConfigValueUnused(settings, LETS_ENCRYPT_ACCOUNT_KEY_SETTING) &&
+    (!currentAcmeKey || isPlaceholderValue(currentAcmeKey));
 
   // Each setting this run may set, with the group whose one value it takes.
   const groupOf = {};
@@ -537,6 +577,7 @@ module.exports = {
   SHIPPED_FALLBACK,
   PLACEHOLDER_MARK,
   isPlaceholderValue,
+  isConfigValueUnused,
   isValidLetsEncryptAccountKey,
   generateLetsEncryptAccountKey,
   assignedKeyOf,

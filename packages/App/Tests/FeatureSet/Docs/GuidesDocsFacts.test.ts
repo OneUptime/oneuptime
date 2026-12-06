@@ -680,15 +680,21 @@ describe("Publish a Status Page, against the product", () => {
     expect(template).toMatch(/^STATUS_PAGE_CNAME_RECORD=\S+$/m);
     expect(template).toMatch(/^LETS_ENCRYPT_ACCOUNT_KEY=$/m);
     expect(template).toContain(
-      "Generate a private key via openssl, encode it to base64",
+      "To use your own: a private key made with openssl,",
     );
+    // #12975: free certificates without a key made by hand.
+    expect(template).toMatch(/^CUSTOM_DOMAIN_CERTIFICATES=$/m);
     expect(values).toMatch(/^statusPage:\n {2}cnameRecord:/m);
-    expect(values).toMatch(/^letsEncrypt:\n(?: {2}#.*\n)* {2}accountKey:/m);
+    expect(values).toMatch(
+      /^letsEncrypt:\n(?: {2}#.*\n)* {2}enabled: false\n(?: {2}#.*\n)* {2}accountKey:/m,
+    );
     for (const name of [
       "`STATUS_PAGE_CNAME_RECORD`",
       "`statusPage.cnameRecord`",
-      "`LETS_ENCRYPT_ACCOUNT_KEY`",
-      "`letsEncrypt.accountKey`",
+      "`PROVISION_SSL=true`",
+      "`ssl.provision`",
+      "`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`",
+      "`letsEncrypt.enabled: true`",
     ]) {
       expect(STATUS_PAGE).toContain(name);
     }

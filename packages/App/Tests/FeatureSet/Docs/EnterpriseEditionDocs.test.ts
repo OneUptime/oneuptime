@@ -1111,7 +1111,15 @@ describe("Enterprise Edition docs page", () => {
       "ENTERPRISE_LICENSE_SERVER_URL",
     ]) {
       expect(readPage()).toContain(`\`${variable}`);
-      expect(environmentConfig).toContain(`process.env["${variable}"]`);
+      // Read as it is, or by one of the shared parsers (#12876).
+      expect({
+        variable,
+        read:
+          environmentConfig.includes(`process.env["${variable}"]`) ||
+          new RegExp(`\\bparse[A-Za-z]+EnvVar\\(\\s*"${variable}"`).test(
+            environmentConfig,
+          ),
+      }).toEqual({ variable, read: true });
     }
   });
 

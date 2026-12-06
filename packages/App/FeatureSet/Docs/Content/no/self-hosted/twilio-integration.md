@@ -285,6 +285,17 @@ For utvikling beskriver Twilios [veiledning for testing av webhooker](https://ww
 
 Et vellykket testanrop alene beviser ikke at tilbakekall kan nås.
 
+### When a project's configuration stops sending
+
+SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+
+- The **Status** column of the **Twilio-konfigurasjon** table says **Feiler**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **Detaljer**. Only a **Prosjekteier**, a **Prosjektadministrator**, or someone with **Read Call and SMS** in a custom role sees the column.
+- **Oppsettets helse** lists the configuration under **Varsler kommer ikke frem**, and **Open Twilio Config** opens its table.
+- The Prosjekteier get one email each time it starts failing.
+- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+
+A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+
 ## 5. Bekreft teammedlemmenes telefonnumre
 
 Når du legger til et telefonnummer for SMS eller anrop, sendes bekreftelseskoden med en gang, og bekreftelsesdialogen åpnes. Den viser når koden ble sendt og hvor lenge den gjelder, og sender en ny kode på forespørsel, høyst én gang i minuttet. Ingenting må sendes på nytt før du bekrefter.

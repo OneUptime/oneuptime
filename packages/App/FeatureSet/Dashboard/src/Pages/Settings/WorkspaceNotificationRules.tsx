@@ -1,6 +1,9 @@
 import PageComponentProps from "../PageComponentProps";
 import WorkspaceNotificationRuleTable from "../../Components/Workspace/WorkspaceNotificationRulesTable";
 import WorkspaceConnectionGate from "../../Components/Workspace/WorkspaceConnectionGate";
+import WorkspaceBrokenStatus, {
+  WorkspaceBrokenScope,
+} from "../../Components/Workspace/WorkspaceBrokenStatus";
 import {
   EVENT_TYPE_DISPLAY_LABELS,
   filterWorkspaceNotificationRules,
@@ -137,6 +140,9 @@ const WorkspaceNotificationRulesPage: FunctionComponent<
               workspaceType: true,
               eventType: true,
               notificationRule: true,
+              // A rule whose channel refuses its posts says so (#12939).
+              brokenSince: true,
+              brokenReason: true,
             },
             sort: {
               name: SortOrder.Ascending,
@@ -630,6 +636,18 @@ const WorkspaceNotificationRulesPage: FunctionComponent<
                             <></>
                           )}
                         </div>
+
+                        {rule.workspaceType && rule.brokenSince ? (
+                          <WorkspaceBrokenStatus
+                            scope={WorkspaceBrokenScope.RuleChannel}
+                            workspaceType={rule.workspaceType}
+                            brokenSince={rule.brokenSince}
+                            brokenReason={rule.brokenReason}
+                            className="pt-1"
+                          />
+                        ) : (
+                          <></>
+                        )}
                       </div>
 
                       <div className="flex flex-shrink-0 items-center gap-2">
