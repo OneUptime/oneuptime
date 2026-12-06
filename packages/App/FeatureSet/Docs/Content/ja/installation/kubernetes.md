@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-ログが示すものを直してから、 [マイグレーションをもう一度実行する](/docs/installation/upgrading#run-the-migrations-again) のとおりにマイグレーションをもう一度実行します。
+ログが示すものを直してから、 [マイグレーションをもう一度実行する](/docs/installation/upgrading#マイグレーションをもう一度実行する) のとおりにマイグレーションをもう一度実行します。
 
 ### アドレスが開かない、または証明書が信頼されない
 
@@ -268,7 +268,7 @@ kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[どのサーバーもキューを処理しないとき](/docs/self-hosted/architecture#when-no-server-works-the-queues) に、再び処理させる方法があります。
+[どのサーバーもキューを処理しないとき](/docs/self-hosted/architecture#どのサーバーもキューを処理しないとき) に、再び処理させる方法があります。
 
 ### ライブ更新がブラウザーに届かない
 

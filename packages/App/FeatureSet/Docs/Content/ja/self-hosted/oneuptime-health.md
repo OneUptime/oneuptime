@@ -641,7 +641,7 @@ kubectl get pvc
 Raise `clickhouse.persistence.size` and run `helm upgrade`: the chart grows the volume in place when its storage class allows it. Or turn on automatic pruning under **ClickHouse capacity policy** on the **ClickHouse** page of OneUptime Health.
 :::
 
-A disk forecast to fill soon has the same fix: [When it fills](/docs/self-hosted/clickhouse-disk#when-it-fills) says how OneUptime forecasts it.
+A disk forecast to fill soon has the same fix: [When it fills](/docs/self-hosted/clickhouse-disk#いっぱいになる時期) says how OneUptime forecasts it.
 
 ### ClickHouse schema
 
@@ -668,7 +668,7 @@ With `migrate.enabled: false`, the app pods sync it as they start: read `kubectl
 
 ### Audit log entries not stored
 
-A worker stores each audit log entry in ClickHouse, and tries again for about a day when ClickHouse refuses it. The finding says how many entries, at least, are still not stored: the audit log's queue keeps the jobs that hold them, the latest 10,000 jobs, until a master admin retries or discards them, and the entries are stored nowhere else. First find out why ClickHouse refuses inserts, such as a disk with no room: see [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry). Once it accepts them, choose **Retry** under this finding on the first page of **OneUptime Health** in the Admin Dashboard. **Discard** removes them for good. See [When audit log entries could not be stored](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
+A worker stores each audit log entry in ClickHouse, and tries again for about a day when ClickHouse refuses it. The finding says how many entries, at least, are still not stored: the audit log's queue keeps the jobs that hold them, the latest 10,000 jobs, until a master admin retries or discards them, and the entries are stored nowhere else. First find out why ClickHouse refuses inserts, such as a disk with no room: see [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#clickhouse-がテレメトリを拒否するとき). Once it accepts them, choose **Retry** under this finding on the first page of **OneUptime Health** in the Admin Dashboard. **Discard** removes them for good. See [When audit log entries could not be stored](/docs/self-hosted/architecture#監査ログのエントリを保存できなかったとき).
 
 :::tabs
 @tab Docker Compose
@@ -1125,7 +1125,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i -E 'whatsapp|telegram'
 
 ### Custom channel
 
-Pages through one of the server's custom channels have not got through since the time the finding names. The channel's **Status**, on **Settings > Custom Channels** in the Admin Dashboard, says why: the status its service answered, or that the service did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. Fix the service, then select **Send test** there: the next page or test that gets through clears the finding. See [When a channel stops delivering](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering).
+Pages through one of the server's custom channels have not got through since the time the finding names. The channel's **Status**, on **Settings > Custom Channels** in the Admin Dashboard, says why: the status its service answered, or that the service did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. Fix the service, then select **Send test** there: the next page or test that gets through clears the finding. See [When a channel stops delivering](/docs/self-hosted/custom-notification-channels#チャネルが配信しなくなったとき).
 
 To see whether OneUptime reaches the service, ask from OneUptime's own server. Any HTTP status, even an error status, means it does; otherwise the error says why not:
 
@@ -1142,7 +1142,7 @@ kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r)
 
 ### Slack and Microsoft Teams
 
-The Slack and Microsoft Teams apps' settings are the server's, so when one stops working, it stops in every project at once. Each finding says what is wrong, with its fix, and links its app's guide: [Slack](/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work) or [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work). Copy the values again from your Slack app's page at api.slack.com, or from the app registration in the Azure portal, then set them:
+The Slack and Microsoft Teams apps' settings are the server's, so when one stops working, it stops in every project at once. Each finding says what is wrong, with its fix, and links its app's guide: [Slack](/docs/self-hosted/slack-integration#oneuptime-のヘルスに-slack-アプリが動作しないと表示されるとき) or [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#oneuptime-のヘルスに-microsoft-teams-アプリが動作しないと表示されるとき). Copy the values again from your Slack app's page at api.slack.com, or from the app registration in the Azure portal, then set them:
 
 :::tabs
 @tab Docker Compose
@@ -1173,7 +1173,7 @@ Then run `helm upgrade`.
 
 ### Outage notifications reach nobody
 
-When this server's email stops working, OneUptime cannot tell the master admins by email. It tells them by push, on each device they signed in to the OneUptime app on, or by SMS, to the number given in the **Outage Notifications** card on **Settings > Notifications > Emails** in the Admin Dashboard. The finding says neither would reach anybody: no master admin has a device push reaches, and no number is texted. Sign in to the OneUptime app as a master admin, or give a number to text on that card, which goes through the server's own SMS settings. Then select **Send Test** there: it says what each way did. See [Be told when email or the probes stop](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop).
+When this server's email stops working, OneUptime cannot tell the master admins by email. It tells them by push, on each device they signed in to the OneUptime app on, or by SMS, to the number given in the **Outage Notifications** card on **Settings > Notifications > Emails** in the Admin Dashboard. The finding says neither would reach anybody: no master admin has a device push reaches, and no number is texted. Sign in to the OneUptime app as a master admin, or give a number to text on that card, which goes through the server's own SMS settings. Then select **Send Test** there: it says what each way did. See [Be told when email or the probes stop](/docs/emails/email-providers#メールやプローブが止まったときに知らせを受ける).
 
 :::tabs
 @tab Docker Compose
@@ -1232,7 +1232,7 @@ Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`.
 
 ### Email bounces and spam complaints
 
-The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
+The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#バウンスと迷惑メールの報告を読み取る). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
 
 - Bounces: **Addresses the mail server refused**, on the same page, lists each address that bounced, and each project's **Email Log** marks the emails that did. Take those addresses off status page subscribers and notification methods.
 - Spam complaints: send status page emails only to subscribers who asked for them, and keep unsubscribing one click away.
@@ -1324,29 +1324,29 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 
 | Finding | Guide |
 | --- | --- |
-| Database migrations failed or still running, and an upgrade that stopped | [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) |
+| Database migrations failed or still running, and an upgrade that stopped | [Run the migrations again](/docs/installation/upgrading#マイグレーションをもう一度実行する) |
 | Background jobs, queue workers, scheduled jobs and OneUptime's own checks | [When no server works the queues](/docs/self-hosted/architecture) |
 | Background jobs that keep failing | [When background jobs keep failing](/docs/self-hosted/architecture) |
 | Scheduled jobs that do not run, keep failing or are skipped | [When a scheduled job stops or keeps failing](/docs/self-hosted/architecture) |
 | Process restarts, memory, event loop and missing processes | [When a process keeps restarting](/docs/self-hosted/architecture) |
 | Mixed versions, settings that differ between pods, and a global probe's release | [When parts of OneUptime run different releases or settings](/docs/self-hosted/architecture) |
-| Global Runners | [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
-| ClickHouse refused inserts, read-only tables, Keeper and distributed inserts | [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
-| Telemetry past its retention | [Telemetry past its retention](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
-| ClickHouse disk forecast to fill | [When it fills](/docs/self-hosted/clickhouse-disk#when-it-fills) |
+| Global Runners | [When a global Runner stops heartbeating](/docs/runbooks/agents#グローバル-runner-のハートビートが止まったとき) |
+| ClickHouse refused inserts, read-only tables, Keeper and distributed inserts | [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#clickhouse-がテレメトリを拒否するとき) |
+| Telemetry past its retention | [Telemetry past its retention](/docs/self-hosted/clickhouse-disk#保持期間を過ぎたテレメトリ) |
+| ClickHouse disk forecast to fill | [When it fills](/docs/self-hosted/clickhouse-disk#いっぱいになる時期) |
 | Heartbeat | [Watch OneUptime from outside](/docs/installation/docker-compose), on [Kubernetes](/docs/installation/kubernetes) |
 | Not receiving, and lost telemetry | [When OneUptime is not receiving data](/docs/monitor/when-oneuptime-is-not-receiving) |
 | Global probes behind, and probe scheduling | [A probe is behind](/docs/probe/custom-probe#プローブが遅れている) |
 | Address, and the certificate people get at it | [Turn on HTTPS](/docs/installation/self-hosting-guide#https-を有効にする) |
 | DNS and network | [Other outbound connections](/docs/self-hosted/private-network-access#その他の送信接続) |
-| Encryption secret | [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), and [Rotate ENCRYPTION_SECRET](/docs/self-hosted/secrets#rotate-encryption_secret) for the one OneUptime shipped |
+| Encryption secret | [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#encryption_secret-がデータベースと一致しないとき), and [Rotate ENCRYPTION_SECRET](/docs/self-hosted/secrets#encryption_secret-をローテーションする) for the one OneUptime shipped |
 | Global probe registration | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
 | Cluster key | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
-| Datastore passwords | [Datastore passwords](/docs/self-hosted/secrets#datastore-passwords) |
+| Datastore passwords | [Datastore passwords](/docs/self-hosted/secrets#データストアのパスワード) |
 | Incoming email | [Configure OneUptime](/docs/self-hosted/sendgrid-inbound-email#oneuptime-を設定する) |
 | Twilio callbacks refused | [Configure network access](/docs/self-hosted/twilio-integration#3-ネットワークアクセスを設定する) |
 | Twilio callbacks that do not reach this server | [Publish callbacks from a private deployment](/docs/self-hosted/twilio-integration#プライベートなデプロイからコールバックを公開する) |
 | Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes) |
-| Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
+| Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#既定値が変わった設定) |
 | Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |
-| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#データストアのバージョン) |
