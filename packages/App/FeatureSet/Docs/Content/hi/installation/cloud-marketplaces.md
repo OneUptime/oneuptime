@@ -108,7 +108,7 @@ kubectl get service --namespace <namespace>
 echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-Open it and sign up.
+इसे खोलें और साइन अप करें।
 
 घंटे भर के भीतर संस्करण लेबल Enterprise Edition दिखाने लगता है, जिसका लाइसेंस आपके मार्केटप्लेस से आता है। मास्टर एडमिन संस्करण लेबल को एडमिन डैशबोर्ड के हेडर में और Dashboard के फ़ुटर में देखते हैं।
 

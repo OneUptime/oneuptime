@@ -66,7 +66,7 @@ npm run dev
 
 ### 開啟 OneUptime
 
-Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. 第一個帳號會成為主管理員，可以在 `http://localhost/admin` 開啟 Admin Dashboard。
+開啟 App 啟動時寫入其日誌的註冊連結（位於以 `Create the admin account at` 開頭的那一行），然後註冊。只有帶有 `config.env` 中設定權杖的連結才能建立第一個帳號。第一個帳號會成為主管理員，可以在 `http://localhost/admin` 開啟 Admin Dashboard。
 :::
 
 ## 修改程式碼

@@ -272,6 +272,10 @@ describe("BackupNotifications", () => {
     [BackupRunTrigger.Scheduled, "The scheduled backup"],
     [BackupRunTrigger.Manual, "A backup started from the Admin Dashboard"],
     [BackupRunTrigger.BeforeRestore, "The backup taken before a restore"],
+    [
+      BackupRunTrigger.BeforeUpgrade,
+      "The backup taken before an upgrade, so the upgrade's migrations did not run",
+    ],
   ])(
     "a %s backup is named for what started it",
     async (trigger: BackupRunTrigger, what: string) => {

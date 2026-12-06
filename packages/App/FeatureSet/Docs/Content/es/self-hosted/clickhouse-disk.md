@@ -22,7 +22,7 @@ Cuenta el disco más lleno: en un clúster, es el disco más lleno de cualquier 
 | 80 %, el umbral de notificación | **Estado de OneUptime > Capacidad** muestra **Disco de ClickHouse** cerca de su límite, con el ajuste que le da más espacio. Cada administrador maestro recibe un correo. |
 | Previsión de llenarse en menos de 14 días | Lo mismo que en el umbral. El correo dice cuándo se llena el disco. |
 | Previsión de llenarse en menos de 3 días | Cada administrador maestro recibe el segundo correo, marcado como crítico. |
-| 90 % | Cada administrador maestro recibe un segundo correo, marcado como crítico, y un aviso de caída por push y SMS, por los canales elegidos en **Ajustes > Notificaciones > Correos** del Admin Dashboard. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 puntos por debajo del umbral (75 %) | Vuelve a estar sano. La próxima vez que el disco se llene, se te vuelve a avisar. |
 | Por debajo del 85 % después de un aviso de caída | Un aviso de caída dice que el disco vuelve a tener espacio. |
 
@@ -35,6 +35,7 @@ Esto está activado en todos los servidores, nuevos o actualizados. Un servidor 
 OneUptime prevé cuándo se llenará cada disco de ClickHouse a partir de lo que ClickHouse ya sabe: lo que ocupa en el disco un día de telemetría, en los últimos siete días completos, y cuánto tiempo se queda un día de ella antes de que su retención lo elimine. Así, de un disco que aún se está llenando hasta lo que conserva su retención no se dice que vaya a llenarse: la telemetría que se conserva 15 días deja de hacer crecer el disco en cuanto se elimina su primer día.
 
 - **Estado de OneUptime > Capacidad** y **Estado de OneUptime > ClickHouse** muestran los últimos 30 días de cada disco, y dicen cuándo se llenará, como «A 40 GB al día, se llenará en unos 5 días», o en qué nivel lo mantiene su retención, como «Con su retención, se estabiliza en unos 480 GB de 500 GB».
+- **OneUptime Health > Capacity**, under **Capacity plan**, says whether the disk has room for half again as much as its data settles at, and the size that does: with the `helm upgrade` that sets it on Kubernetes, or as the size to grow the server's disk to on Docker Compose.
 - Un disco que, según la previsión, se llenará en menos de 14 días está cerca de su límite, sea cual sea su ocupación: cada administrador maestro recibe el correo, que dice cuándo se llena, y Estado de OneUptime muestra un hallazgo **Disco de ClickHouse** con el día. En menos de 3 días, reciben el segundo correo, marcado como crítico, y el hallazgo pasa a ser uno que hay que corregir. El aviso de caída por push y SMS se sigue enviando al 90 % de uso.
 - Un servidor nuevo dice que aún no hay historial suficiente: la previsión necesita tres días de telemetría en el disco.
 - Donde no se pueden leer las partes de ClickHouse, como en un nodo que no responde, la previsión lee en su lugar las propias muestras del disco: la mediana de sus cambios de un día al siguiente en las dos últimas semanas.

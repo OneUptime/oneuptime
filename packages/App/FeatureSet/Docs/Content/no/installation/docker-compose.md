@@ -538,7 +538,7 @@ When this server reaches the internet only through a proxy, three parts of OneUp
 
 | What reaches the internet | Where its proxy is set |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
 | The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
 | Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
 
@@ -626,7 +626,7 @@ npm start
 `npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
 
 Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
 
@@ -1025,6 +1025,10 @@ npm run update
 Når appen starter på nytt, gir Docker den ett minutt til å stoppe. Appen bruker det til å gjøre ferdig bakgrunnsjobbene den kjører, og til å lagre dataene den holder. En jobb som fortsatt kjører mot slutten av det minuttet, blir stoppet, og køen starter den igjen etter noen minutter.
 
 Før den henter, sjekker `npm run update` at disken der Docker lagrer imagene sine, har plass til de nye: omtrent like mye som OneUptime-imagene som kjører nå, tar, og 2 GB til databasene i tillegg. Er det mindre, stopper den før den endrer noe, og sier hvor mye du må frigjøre; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` oppdaterer likevel. Når den nye releasen kjører, fjerner den imagene fra tidligere releaser som ingen container bruker, så de ikke fyller disken oppdatering etter oppdatering. Den fjerner bare OneUptimes images og dem denne installasjonen har kjørt, aldri et image som en container bruker, og aldri et volum. For å beholde dem kjører du `npm run update -- --keep-old-images` eller setter `ONEUPTIME_KEEP_OLD_IMAGES=true` i `config.env`. `npm run cleanup` fjerner dem når du kjører den.
+
+Before it changes anything, `npm run update` asks whether to run `npm run backup`. With the Enterprise Edition's backups set up and scheduled backups on, it has the app that runs back PostgreSQL up instead, when the new release has database migrations to run, and waits for that backup: when it fails, the update stops with its error and changes nothing. With `npm run backup` scheduled every night and nobody at the terminal to answer, as in a cron job, it runs `npm run backup` first, unless the new release has no migration to run. `ONEUPTIME_SKIP_BACKUP=true npm run update` takes no backup at all, and `SKIP_PRE_UPGRADE_BACKUP=true npm run update` none of the Enterprise Edition's.
+
+`npm run upgrade` does all of this, and more: it stops before it changes anything when `npm run doctor` finds something to fix, applies the new release's migrations while the release that runs still serves, so status pages keep answering, and says afterwards what came and what went. See [Upgrade with one command](/docs/installation/upgrading#upgrade-with-one-command).
 
 Å gå over til en ny hovedversjon (fra 13 til 14, for eksempel) kan kreve mer: Les [Oppgradering av OneUptime](/docs/installation/upgrading) før du begynner.
 

@@ -1466,8 +1466,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * requirement covers. #10864-#10866: where the server sends its
          * people for help (Settings > Help and Support).
          */
-        // #12787: Send Test, on the Emails page's Outage Notifications card.
-        "packages/Common/Server/API/GlobalConfigAPI.ts": 9,
+        /*
+         * #12787: Send Test, on the Emails page's Outage Notifications card.
+         * #12789: its alert destinations - add one, remove one, and Send
+         * Test to one.
+         */
+        "packages/Common/Server/API/GlobalConfigAPI.ts": 12,
         /*
          * #12952: Move Monitors, a master admin's move of every monitor of
          * one global probe to another, beside the global probes' list.
@@ -1486,9 +1490,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * product. #12802: a master admin running a finding's fix (turning
          * on ClickHouse pruning, a test email, retrying failed jobs, the
          * pending migrations, killing a mutation, ending a blocking
-         * process).
+         * process). #12820: what the scheduled doctor saw on the server or
+         * in the cluster, posted with the cluster key alone by npm run
+         * doctor -- --report and the chart's doctor CronJob - the server's
+         * own health, of no one product.
          */
-        "packages/App/API/AdminHealth.ts": 8,
+        "packages/App/API/AdminHealth.ts": 9,
         /*
          * #12835: a master admin raising one kind of service's log level
          * for a while, and ending the raise early (OneUptime Health >

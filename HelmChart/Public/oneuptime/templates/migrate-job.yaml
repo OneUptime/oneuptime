@@ -137,7 +137,9 @@ spec:
   ttlSecondsAfterFinished: {{ .Values.migrate.ttlSecondsAfterFinished | default 86400 }}
   {{- end }}
   {{- if .Values.migrate.activeDeadlineSeconds }}
-  activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+  # migrate.activeDeadlineSeconds, and the wait for the backup an upgrade takes
+  # before its migrations (migrate.preUpgradeBackup, #12908).
+  activeDeadlineSeconds: {{ include "oneuptime.migrate.activeDeadlineSeconds" . }}
   {{- end }}
   template:
     metadata:
@@ -269,6 +271,10 @@ spec:
             {{- if .Values.migrate.allowMajorSkip }}
             - name: ONEUPTIME_ALLOW_MAJOR_SKIP
               value: "true"
+            {{- end }}
+            {{- /* The backup an upgrade takes before its migrations (#12908): Common/Server/Infrastructure/Postgres/PreUpgradeBackup.ts. */ -}}
+            {{- with (include "oneuptime.env.preUpgradeBackup" . | trim) }}
+            {{- . | nindent 12 }}
             {{- end }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "Resources" $migrateEffResources) | nindent 12 }}
             {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $migrateExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}

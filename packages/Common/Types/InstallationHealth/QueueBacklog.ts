@@ -7,6 +7,7 @@ import {
   getQueueWaitShareOfLimit,
   isQueueWaitNearLimit,
 } from "../InstanceCapacity/QueueWait";
+import { TELEMETRY_BODY_LIFETIME_SECONDS } from "../InstanceHealth/HealthThresholds";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey } from "../Translator";
 import { INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX as QUEUE_WORKERS_BACKLOG_FIX } from "./QueueWorkersHealth";
@@ -32,6 +33,12 @@ import { INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX as QUEUE_WORKERS_BACKLOG_FIX } fr
  * that finding.
  *
  * A queue whose wait could not be read is judged by its count, as before.
+ *
+ * The Telemetry queue says more once its oldest batch has waited longer
+ * than OneUptime keeps a batch's body (TELEMETRY_BODY_TTL_SECONDS, six
+ * hours unless set): a batch that waited as long is lost when its job
+ * runs, so the finding says telemetry is being lost, not only that the
+ * workers are behind (#12768).
  */
 
 export const INSTALLATION_HEALTH_QUEUE_WAITED_WORDS: Readonly<{
@@ -43,6 +50,23 @@ export const INSTALLATION_HEALTH_QUEUE_WAITED_WORDS: Readonly<{
   ),
   withoutCount: translationKey(
     "The oldest job in the {{queue}} queue has waited {{waited}}, so the workers are behind.",
+  ),
+};
+
+/*
+ * The Telemetry queue, its oldest batch older than a batch's body lives
+ * ({{lifetime}}, TELEMETRY_BODY_TTL_SECONDS): telemetry is being lost
+ * (#12768).
+ */
+export const INSTALLATION_HEALTH_TELEMETRY_QUEUE_LOSING_WORDS: Readonly<{
+  withCount: string;
+  withoutCount: string;
+}> = {
+  withCount: translationKey(
+    "The oldest batch in the Telemetry queue has waited {{waited}} ({{count}} waiting), longer than OneUptime keeps a batch ({{lifetime}}): telemetry that waits that long is lost before it is stored.",
+  ),
+  withoutCount: translationKey(
+    "The oldest batch in the Telemetry queue has waited {{waited}}, longer than OneUptime keeps a batch ({{lifetime}}): telemetry that waits that long is lost before it is stored.",
   ),
 };
 
@@ -78,22 +102,47 @@ export interface QueueBehind {
   waiting: number | null;
   // Waited QUEUE_WAIT_FIX_AFTER_MS: something to fix, not just worth a look.
   isFix: boolean;
+  /*
+   * The Telemetry queue only: its oldest batch waited longer than a
+   * batch's body lives, so telemetry is being lost (#12768).
+   */
+  isLosingTelemetry: boolean;
 }
 
 /*
  * The queues whose oldest job has waited past its limit, the one furthest
- * past it first.
+ * past it first; and the Telemetry queue once its oldest batch has waited
+ * longer than a batch's body lives (`telemetryBodyLifetimeSeconds`, left
+ * out: TELEMETRY_BODY_LIFETIME_SECONDS), even before its limit when the
+ * install keeps bodies for less.
  */
 export function getQueuesBehind(data: {
   waits: ReadonlyArray<QueueWaitReading>;
   counts: ReadonlyArray<{ name: string; waiting: number }>;
+  telemetryBodyLifetimeSeconds?: number | undefined;
 }): Array<QueueBehind> {
   const behind: Array<QueueBehind> = [];
+  const bodyLifetimeMs: number =
+    (typeof data.telemetryBodyLifetimeSeconds === "number" &&
+    Number.isFinite(data.telemetryBodyLifetimeSeconds) &&
+    data.telemetryBodyLifetimeSeconds > 0
+      ? data.telemetryBodyLifetimeSeconds
+      : TELEMETRY_BODY_LIFETIME_SECONDS) * 1000;
 
   for (const reading of data.waits) {
     if (
       reading.oldestWaitingMs === null ||
-      !Number.isFinite(reading.oldestWaitingMs) ||
+      !Number.isFinite(reading.oldestWaitingMs)
+    ) {
+      continue;
+    }
+
+    const isLosingTelemetry: boolean =
+      reading.queue === TELEMETRY_QUEUE &&
+      reading.oldestWaitingMs >= bodyLifetimeMs;
+
+    if (
+      !isLosingTelemetry &&
       !isQueueWaitNearLimit({
         queue: reading.queue,
         oldestWaitingMs: reading.oldestWaitingMs,
@@ -111,7 +160,9 @@ export function getQueuesBehind(data: {
       queue: reading.queue,
       oldestWaitingMs: reading.oldestWaitingMs,
       waiting: counted && counted.waiting > 0 ? counted.waiting : null,
-      isFix: reading.oldestWaitingMs >= QUEUE_WAIT_FIX_AFTER_MS,
+      isFix:
+        reading.oldestWaitingMs >= QUEUE_WAIT_FIX_AFTER_MS || isLosingTelemetry,
+      isLosingTelemetry: isLosingTelemetry,
     });
   }
 

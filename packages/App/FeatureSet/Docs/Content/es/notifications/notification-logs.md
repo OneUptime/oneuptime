@@ -7,7 +7,7 @@ Los registros de notificación listan cada mensaje que OneUptime envió para tu 
 - [SMS](#sms): Enviando, luego Enviado, luego Entregados, según informa el operador.
 - [Llamadas](#llamadas): Llamando, y luego cómo terminó la llamada.
 - [WhatsApp y Telegram](#whatsapp-y-telegram): Lo que informa cada aplicación después de aceptar un mensaje.
-- [Correo, push, webhooks y espacios de trabajo](#correo-push-webhooks-y-espacios-de-trabajo): Éxito, o Error y por qué.
+- [Email, push, webhooks and workspaces](#correo-push-webhooks-y-espacios-de-trabajo): Success, or Error and why, and whether an email bounced.
 - [Cuando un SMS se queda en Enviado](#cuando-un-sms-se-queda-en-enviado): Operadores que nunca responden, e informes que nunca llegan.
 :::
 
@@ -99,7 +99,11 @@ Telegram no informa de nada después de aceptar un mensaje, así que el estado *
 
 ## Correo, push, webhooks y espacios de trabajo
 
-Estas pestañas dicen **Éxito** o **Error**. **Éxito** es el último estado: el servidor de correo aceptó el correo electrónico, el servicio push aceptó la notificación, la dirección del webhook respondió que recibió la solicitud, o el espacio de trabajo hizo lo que se le pidió. OneUptime no sigue un correo electrónico después de que el servidor de correo lo acepta, y una notificación push pasa a **Error** si el servicio push informa más tarde de que no se entregó. **Ver mensaje de estado** indica por qué un mensaje está en **Error**, como lo hace **Motivo** en la pestaña **Espacio de trabajo**.
+These tabs say **Success** or **Error**, and an email can say more, as below. **Success** means the mail server accepted the email, the push service accepted the notification, the webhook's address answered that it took the request, or the workspace did what was asked, and a push notification changes to **Error** if the push service reports later that it was not delivered.
+
+Where the server reads its mail service's bounces and spam complaints (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)), an email sent through the server's own settings moves on from **Success**: to **Delivered** once the recipient's mail server takes it, to **Bounced** if that server refused it for good, or to **Marked as Spam** if the recipient marked it so. Elsewhere, and for an email sent through your project's own mail server, **Success** is its last status.
+
+**View Status Message** says why a message is **Error** or **Bounced**, as **Reason** does on the **Workspace** tab.
 
 ## Cuando un SMS se queda en Enviado
 

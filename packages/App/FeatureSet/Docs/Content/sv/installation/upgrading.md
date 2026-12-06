@@ -101,6 +101,27 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 `helm list -n <namespace>` visar releasen och dess chart, till exempel `oneuptime-18.4.0` för version `18.4.0`. Under Argo CD tar du bort Jobbet och synkroniserar. Med `migrate.enabled: false` kör poddarna migreringarna när de startar: starta om dem i stället.
 :::
 
+### Uppgradera med ett kommando
+
+På Docker Compose kör `npm run upgrade` hela uppgraderingen, ett steg i taget, och stannar vid det första steget som misslyckas och säger vad den lämnade som det var:
+
+1. **Den kontrollerar innan den ändrar något**: versionen som körs och den som den går till, en överhoppad huvudversion, plats på disken för de nya avbildningarna, de inkompatibla ändringarna mellan de två versionerna (vid en terminal frågar den om den ska fortsätta) och `npm run doctor`. Varje sak som `npm run doctor` säger ska åtgärdas stoppar uppgraderingen, med namn. För att uppgradera med det den hittade kör du `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. Den säger också hur många databasmigreringar den nya versionen tillämpar.
+2. **Den säkerhetskopierar PostgreSQL**: med Enterprise Editions säkerhetskopior konfigurerade tar appen som körs säkerhetskopian, som i [Säkerhetskopian som tas före en uppgradering](#säkerhetskopian-som-tas-före-en-uppgradering); annars körs `npm run backup`. `ONEUPTIME_SKIP_BACKUP=true` hoppar över säkerhetskopian.
+3. **Den flyttar den här mappen till den nya versionen**, som `npm run update` gör, och hämtar de nya avbildningarna, eller läser in dem från versionspaketet som `ONEUPTIME_UPDATE_BUNDLE` anger.
+4. **Den tillämpar den nya versionens migreringar** i en egen container, medan versionen som körs fortfarande är i drift, statussidorna också.
+5. **Den startar den nya versionen.** Appen startar om först, utan någon migrering kvar att köra. Tills den svarar levererar ingressen statussidor från sin cache. Sedan kontrollerar `npm start` det som startade.
+6. **Den kör `npm run doctor` igen**, säger vad som tillkom och vad som upphörde sedan uppgraderingen, och hur du går tillbaka (`npm run rollback`) när något att åtgärda kom med den nya versionen.
+
+```bash
+npm run upgrade
+```
+
+`npm run update`, och `docker compose pull` följt av `npm start`, fungerar fortfarande. Med dem tillämpar appen migreringarna när den startar, och statussidorna svarar inte förrän den har gjort det.
+
+### Uppgraderingsrapporten
+
+Varje uppgradering lämnar en rapport i **Administratörspanel → OneUptime-hälsa → Hälsologg**, hur den än kördes, 15 minuter efter att den nya versionen startade. Den anger versionen den kom från och den den gick till, och hur lång tid det tog: från säkerhetskopian som togs före den, eller början av dess migreringar, till att den nya versionen startade. Den listar databasmigreringarna som den nya versionen tillämpade, och de fynd i OneUptime-hälsa som tillkom eller upphörde sedan uppgraderingen. Huvudadministratörer får den också med e-post. Att gå tillbaka till en äldre version lämnar också en rapport.
+
 ### Hitta anteckningarna för din version
 
 | Uppgradering | Vad du behöver göra |
@@ -284,6 +305,19 @@ helm rollback my-oneuptime
 `helm rollback` tar tillbaka charten, dina värden och avbildningarna till revisionen före. `helm history my-oneuptime` listar revisionerna, och `helm rollback my-oneuptime <revision>` går tillbaka till en av dem. Avbildningarna går tillbaka så länge `image.tag` anger en version, som den publicerade charten sätter den: `release` följer varje version, så poddarna skulle hämta den senaste igen. Databasen förblir som den nyare versionens migrerings-Job lämnade den, och den äldre versionens poddar körs på den.
 
 Med CloudNativePG lämnar `helm.sh/resource-policy: keep` chartens `Cluster`, med dess volymer, på plats genom `helm rollback` och `helm uninstall`. CloudNativePG återställer en volymögonblicksbild som ett nytt kluster som startar från den (`bootstrap.recovery`), som chartens [PostgreSQL-anteckningar](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) beskriver.
+
+#### Säkerhetskopian som tas före en uppgradering
+
+Med Enterprise Editions [säkerhetskopior](/docs/installation/backups) konfigurerade och schemalagda säkerhetskopior påslagna säkerhetskopierar en uppgradering som har databasmigreringar att köra först PostgreSQL, och kör ingen av dem förrän den säkerhetskopian har lyckats. Versionen som körs tar den, så OneUptime fortsätter att svara under tiden. **Inställningar → Säkerhetskopior** listar den som **Före en uppgradering**. Det är säkerhetskopian att återställa när den äldre versionen inte kan köras mot den nyare databasen: återställ den som vilken annan som helst, och det som har skrivits sedan den togs går förlorat. Den behålls oavsett hur gammal den är, tills nästa uppgraderings säkerhetskopia lyckas.
+
+En uppgradering utan någon migrering att köra tar ingen. När säkerhetskopian misslyckas, avbryts eller inte är klar inom `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60) körs ingen migrering, och uppgraderingen stoppar med säkerhetskopians fel. För att uppgradera en gång utan den, med dina data säkerhetskopierade på något annat sätt, sätter du `SKIP_PRE_UPGRADE_BACKUP=true` för den uppgraderingen.
+
+:::tabs
+@tab Docker Compose
+`npm run update` låter säkerhetskopian tas innan den ändrar något, medan appen som körs fortfarande är i drift, och säger hur det går var 30:e sekund. Den nya versionen hittar säkerhetskopian när den startar och migrerar direkt. Utan den, som med `docker compose pull` och `npm start`, körs ingen version som kan ta säkerhetskopian när den nya startar: den väntar tre minuter på en, migrerar sedan utan den och säger det i sin logg.
+@tab Kubernetes
+Migrerings-Jobbet väntar på säkerhetskopian, som poddarna i versionen som körs tar. Med `migrate.hook: true` är Jobbet en pre-upgrade-hook, så `helm upgrade` väntar också på säkerhetskopian: ge kommandot en `--timeout` som räcker för den. Jobbets `activeDeadlineSeconds`, när du sätter en, förlängs med `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` uppgraderar en gång utan säkerhetskopian.
+:::
 
 #### Gå tillbaka över en huvudversion
 

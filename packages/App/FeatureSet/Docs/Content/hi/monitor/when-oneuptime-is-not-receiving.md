@@ -54,6 +54,8 @@ env:
 
 OneUptime यह रिकॉर्ड तब से रखना शुरू करता है जब आप ऐसे संस्करण पर अपग्रेड करते हैं जिसमें यह है; उससे पहले के समय का आकलन हमेशा की तरह होता है। जब तक कोई प्रक्रिया यह दर्ज नहीं करती कि वह प्राप्त कर रही है, आख़िरी रिकॉर्ड के बाद का समय अधिकतम एक घंटे तक अंतराल माना जाता है; उसके बाद चुप्पी फिर से गिनी जाती है, ताकि लिखा जाना बंद हो चुका रिकॉर्ड आपके संसाधनों के आउटेज को लंबे समय तक छिपा न सके। रिकॉर्ड 400 दिन तक रखे जाते हैं, और जब OneUptime उन्हें पढ़ नहीं पाता, तो वह चुप्पी का आकलन ऐसे करता है मानो वह पूरे समय प्राप्त कर रहा था।
 
+OneUptime also records telemetry it accepted and then lost, and why: ClickHouse refused it until OneUptime gave up, it waited in the queue longer than OneUptime keeps it, the queue's Valkey lost what it held, or its project's scrub rules could not be read. That time is left out like the rest. When the queue's Valkey lost what it held, the record also names the queues that held jobs then, with how many, such as the notifications not yet sent and the workflow runs. OneUptime Health in the Admin Dashboard shows both records for the last week, each time with when it started and ended, how long it lasted and why. Its list of what needs attention, `npm run doctor` and `diagnose.sh` name each one for a day after it, and the support bundle holds the last month of both.
+
 ## अगले कदम
 
 :::cards

@@ -12,6 +12,7 @@ OneUptime se vérifie lui-même toutes les 5 minutes : ses bases de données, se
 - [Sondes](#sondes): Regroupement par lots, pings, navigateur synthétique et réplicas.
 - [Address and certificates](#adresse-et-certificats): Visitor addresses, live updates, TLS and custom domains' certificates.
 - [Réglages, licence et messagerie](#réglages-licence-et-messagerie): Variables d'environnement, migrations de démarrage, authentification à deux facteurs des administrateurs principaux, licence Enterprise, canaux de messagerie et canaux personnalisés, et Slack et Microsoft Teams.
+- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [Vérifications qui n'ont pas pu s'exécuter](#vérifications-qui-nont-pas-pu-sexécuter): Quand OneUptime n'a pas pu lire ce qu'il vérifie.
 - [Constats qui ont leur propre guide](#constats-qui-ont-leur-propre-guide): Migrations et mises à niveau, tâches en arrière-plan et planifiées, processus et versions, insertions refusées et rétention de ClickHouse, secrets, heartbeat, réseau, callbacks de Twilio et mises à jour.
 :::
@@ -126,6 +127,8 @@ Il n'y a de pod `my-oneuptime-valkey-queue-0` qu'avec `valkey.queue.enabled`. `O
 ### Connexions PostgreSQL
 
 PostgreSQL approche de `max_connections`. Une fois toutes les connexions prises, il refuse les nouvelles, et les requêtes et les tâches en arrière-plan échouent.
+
+OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once the count is back under 80%.
 
 :::tabs
 @tab Docker Compose
@@ -467,7 +470,9 @@ Le Valkey du chart démarre avec `noeviction` : gardez-le si vous définissez `v
 
 ### Mémoire Valkey
 
-Valkey approche de sa `maxmemory`. Une fois plein, il refuse les écritures : les tâches en arrière-plan ne peuvent plus être mises en file d'attente, et la télémétrie est refusée.
+Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+
+OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
 
 :::tabs
 @tab Docker Compose
@@ -488,6 +493,8 @@ Augmentez `valkey.master.resources.limits.memory` (la `maxmemory` de Valkey en e
 
 Valkey a supprimé des clés pour faire de la place, et avec elles des tâches en arrière-plan, des compteurs de limite de débit ou des verrous. Cela arrive quand la politique d'éviction n'est pas `noeviction` et que la mémoire est pleine. Corrigez les deux, comme dans [Politique d'éviction Valkey](#politique-déviction-valkey) et [Mémoire Valkey](#mémoire-valkey).
 
+Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the Master Admin Alert, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+
 :::tabs
 @tab Docker Compose
 ```bash
@@ -502,6 +509,8 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 ### Connexions rejetées par Valkey
 
 Valkey a refusé des connexions parce qu'il a atteint `maxclients`. Chaque connexion de l'application, d'un worker ou d'une sonde compte.
+
+As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
 
 :::tabs
 @tab Docker Compose
@@ -540,6 +549,33 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 ```
 
 Un volume plein : augmentez `valkey.master.persistence.size`, puis exécutez `helm upgrade`.
+:::
+
+### Valkey restarted
+
+The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+
+The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+
+Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
+sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
+npm run logs --services=valkey
+```
+
+To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+@tab Kubernetes
+```bash
+kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
+kubectl describe pod my-oneuptime-valkey-0
+```
+
+To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Santé de ClickHouse
@@ -1247,6 +1283,59 @@ npm run logs --services=app | grep -i "email event"
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
+:::
+
+## Seen from the host and the cluster
+
+OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+
+- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
+- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+
+### Seen from the host or the cluster
+
+Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Fix what it says. The next report leaves out what is fixed, and the finding goes.
+@tab Kubernetes
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+:::
+
+### No report from the scheduled doctor
+
+OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+
+:::tabs
+@tab Docker Compose
+See whether the schedule runs, and why a run did not report:
+
+```bash
+systemctl status oneuptime-doctor.timer
+journalctl -u oneuptime-doctor.service -n 50
+npm run doctor -- --report
+```
+
+Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+@tab Kubernetes
+See the CronJob's last runs, and read one's log:
+
+```bash
+kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
+kubectl logs job/<job>
+```
+
+To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
 :::
 
 ## Vérifications qui n'ont pas pu s'exécuter

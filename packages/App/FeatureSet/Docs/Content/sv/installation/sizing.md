@@ -204,7 +204,7 @@ Eftersom lagringstiden multiplicerar ClickHouse-lagringen bestämmer du den inna
 
 Telemetrivolymen varierar enormt med hur utförliga applikationsloggarna är, antalet namespaces, scrape-intervallet och om DEBUG-loggning är påslagen någonstans. Se nivåerna ovan som utgångspunkter: **samla in från din miljö i minst fyra veckor**, mät de faktiska GB per dag för varje signal och dimensionera sedan lagringstid och lagring utifrån riktiga data.
 
-När OneUptime körs mäter **Admin Dashboard → OneUptime-hälsa → Kapacitet** det här åt dig, under **Plan**. Den summerar telemetrin som var och en av de senaste 30 dagarna tog, räknar ut var ClickHouses disk stannar och jämför båda, med kapacitetskontrollerna, med startnivåerna ovan. Den anger vilken `scale`-profil som passar, säger vad den mätte och över vilka dagar, och skriver ut ändringen: på Kubernetes en `helm upgrade` som sätter `scale` och, när ClickHouses volym inte har plats för hälften till av det som dess data stannar på, volymens storlek; på Docker Compose de rader i `config.env` som ska läggas till före `npm start`.
+När OneUptime körs mäter **Admin Dashboard → OneUptime-hälsa → Kapacitet** det här åt dig, under **Kapacitetsplan**. Den summerar telemetrin som var och en av de senaste 30 dagarna tog, räknar ut var ClickHouses disk stannar och jämför båda, med kapacitetskontrollerna, med startnivåerna ovan. Den anger vilken `scale`-profil som passar, säger vad den mätte och över vilka dagar, och skriver ut ändringen: på Kubernetes en `helm upgrade` som sätter `scale` och, när ClickHouses volym inte har plats för hälften till av det som dess data stannar på, volymens storlek; på Docker Compose de rader i `config.env` som ska läggas till före `npm start`.
 
 ## Nästa steg
 

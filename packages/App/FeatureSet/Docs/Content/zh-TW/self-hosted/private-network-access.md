@@ -221,14 +221,14 @@ probes:
 
 有一個例外。使用 `REGISTER_PROBE_KEY` 自行註冊、且自身環境中有 `BILLING_ENABLED=true` 的探測器（也就是開放註冊的託管產品中的全域探測器，任何人都能註冊，所有專案共用全域探測器）即使開啟了開關也只存取公開網路，並會在啟動時記錄一則警告，說明它忽略了該開關。Docker Compose 和 Helm chart 隨附的探測器會自動取得執行個體的 `BILLING_ENABLED`；請也把它提供給你為這類執行個體執行的其他任何 `REGISTER_PROBE_KEY` 探測器。探測器沒有其他方法得知自己是全域探測器，因此在管理員儀表板中建立、並以 `PROBE_ID` 和 `PROBE_KEY` 執行的全域探測器，會像私有探測器一樣遵循開關：如果專案之間不應共用該探測器的網路，就不要在那裡開啟它。私有探測器在任何執行個體上都遵循開關。
 
-每個探測器在啟動時都會記錄其生效的私有網路政策：私有網路監測是開啟還是關閉，以及原因。被忽略的值，以及開關向所有專案開放的全域探測器，會在任何 `LOG_LEVEL` 下以警告形式記錄。例行的開啟或關閉日誌行，以及在 `privateNetworkMonitors` 下記錄同一決定的 "Probe environment" JSON，會在 `LOG_LEVEL=INFO`（Helm chart 的預設值）下記錄；Docker Compose 預設使用 `LOG_LEVEL=ERROR`，因此要在那裡看到它們，請設定 `LOG_LEVEL=INFO`。如果你剛修改過的探測器上的監測器仍被拒絕，請先查看這份日誌。
+每個探測器在啟動時都會記錄其生效的私有網路政策：私有網路監測是開啟還是關閉，以及原因。被忽略的值，以及開關向所有專案開放的全域探測器，會在任何 `LOG_LEVEL` 下以警告形式記錄。例行的開啟或關閉日誌行，以及在 `privateNetworkMonitors` 下記錄同一決定的 "Probe environment" JSON，會在 `LOG_LEVEL=INFO`（Docker Compose 和 Helm chart 的預設值）下記錄。在這個預設值之前安裝的 Docker Compose 可能仍以 `LOG_LEVEL=ERROR` 執行，不會輸出它們：請設定 `LOG_LEVEL=INFO` 才能在那裡看到它們。如果你剛修改過的探測器上的監測器仍被拒絕，請先查看這份日誌。
 
 開啟開關**不會**開放回送、連結本機或雲端中繼資料端點。它們在每個探測器上都維持拒絕，這對執行於不屬於監測器作者之網路中的探測器最為重要。
 
 > [!WARNING]
 > 對於你代表其他人營運的探測器，請維持關閉。
 
-Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#透過-proxy-連線).
+在對外代理伺服器（`HTTPS_PROXY_URL`、`HTTP_PROXY_URL`）之後，探測器會透過它傳送其監測器的 HTTP 請求，`NO_PROXY` 所列的主機除外，而位於你網路之外的代理伺服器通常無法連到私有位址。請像為伺服器列出這些主機一樣，在探測器的 `NO_PROXY` 中列出它們：依名稱、依 `.corp.example` 之類的後綴，或依 `10.0.0.0/8` 之類的位址範圍。範圍只會比對 URL 中含有該範圍內位址的監測器，而不會比對解析到該範圍內的主機名稱。探測器上的每個監測器都以相同方式讀取這份清單：請參閱 [透過 Proxy 連線](/docs/probe/custom-probe#透過-proxy-連線)。
 
 ## 驗證是否生效
 

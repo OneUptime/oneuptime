@@ -380,6 +380,8 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.TwilioCallbacksNotReaching,
         // #12766: the server's disk on Docker Compose, the volume's Helm value.
         InstallationHealthFindingId.PostgresDisk,
+        // #12773: VALKEY_APPEND_ONLY=yes, or the chart's Valkey persistence.
+        InstallationHealthFindingId.ValkeyRestarted,
       ].sort(),
     );
   });

@@ -12,6 +12,7 @@ OneUptime kontrollerar sig själv var 5:e minut: sina databaser, sina bakgrundsj
 - [Sonder](#sonder): Batching, ping, den syntetiska webbläsaren och repliker.
 - [Adress och certifikat](#adress-och-certifikat): Besöksadresser, liveuppdateringar, TLS, din egen certifikatutfärdare och anpassade domäners certifikat.
 - [Inställningar, licens och meddelanden](#inställningar-licens-och-meddelanden): Miljövariabler, startmigreringar, huvudadministratörernas tvåfaktorsautentisering, Enterprise-licensen, meddelandekanaler och anpassade kanaler, och Slack och Microsoft Teams.
+- [Sett från värden och klustret](#sett-från-värden-och-klustret): Vad den schemalagda doctor-körningen hittade på servern eller i klustret, och när dess rapporter upphör.
 - [Kontroller som inte kunde köras](#kontroller-som-inte-kunde-köras): När OneUptime inte kunde läsa det den kontrollerar.
 - [Fynd med en egen guide](#fynd-med-en-egen-guide): Migreringar och uppgraderingar, bakgrundsjobb och schemalagda jobb, processer och versioner, ClickHouses avvisade infogningar och lagringstid, hemligheterna, heartbeat, nätverket, Twilios återanrop och uppdateringar.
 :::
@@ -126,6 +127,8 @@ Det finns en podd `my-oneuptime-valkey-queue-0` bara med `valkey.queue.enabled`.
 ### PostgreSQL-anslutningar
 
 PostgreSQL närmar sig `max_connections`. När varje anslutning är upptagen avvisar den nya, och förfrågningar och bakgrundsjobb misslyckas.
+
+OneUptime-hälsa räknar varje anslutning mot det som OneUptimes roll kan öppna, och bedömer det med en och samma regel i sina fynd, på **Hälsa > Kapacitet** och i sina e-postmeddelanden, och i larmen till huvudadministratörerna. Från 80 % är det värt en titt: Kapacitet säger att det närmar sig gränsen och skickar e-post till huvudadministratörerna. Från 90 % är det något att åtgärda: e-postmeddelandet från Kapacitet markeras som kritiskt, och ett larm går ut till huvudadministratörerna. Larmet säger att det är över när antalet är tillbaka under 80 %.
 
 :::tabs
 @tab Docker Compose
@@ -467,7 +470,9 @@ Chartets Valkey startar med `noeviction`: behåll det om du sätter `valkey.comm
 
 ### Valkey-minne
 
-Valkey närmar sig sitt `maxmemory`. När den är full avvisar den skrivningar: bakgrundsjobb kan inte köas, och telemetri avvisas.
+Valkey närmar sig sitt `maxmemory`, eller har inget. När den är full avvisar den skrivningar: bakgrundsjobb kan inte köas, och telemetri avvisas.
+
+OneUptime-hälsa bedömer det med en och samma regel i sina fynd, på **Hälsa > Kapacitet** och i sina e-postmeddelanden, och i larmen till huvudadministratörerna. Från 70 % av `maxmemory` är det värt en titt: Kapacitet säger att det närmar sig gränsen och skickar e-post till huvudadministratörerna. Från 85 % är det något att åtgärda: där avvisar OneUptime telemetri (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, som är något att åtgärda från sin egen nivå när du sätter den lägre), e-postmeddelandet från Kapacitet markeras som kritiskt, och ett larm går ut till huvudadministratörerna. Larmet säger att det är över när Valkey är tillbaka under 70 %. En Valkey utan `maxmemory` är också värd en titt: den växer tills dess server får slut på minne, och dödas då.
 
 :::tabs
 @tab Docker Compose
@@ -488,6 +493,8 @@ Höj `valkey.master.resources.limits.memory` (Valkeys `maxmemory` är en andel a
 
 Valkey har rensat ut nycklar för att skapa utrymme, och med dem bakgrundsjobb, räknare för hastighetsbegränsning eller lås. Det händer när utrensningspolicyn inte är `noeviction` och minnet är fullt. Åtgärda båda, som i [Valkey-utrensningspolicy](#valkey-utrensningspolicy) och [Valkey-minne](#valkey-minne).
 
+Valkey räknar de nycklar den har rensat ut sedan den startade. OneUptime-hälsa säger hur många den rensade ut under de senaste 30 minuterna, med antalet sedan den startade: den sparar en avläsning av Valkeys räknare i Valkey med några minuters mellanrum och jämför dem. En halvtimme efter den senaste utrensningen försvinner fyndet, och det gör även larmet till huvudadministratörerna, utan någon omstart av Valkey. Utan en tidigare avläsning räknas ett antal på en Valkey som startade för mindre än en timme sedan som nyligt; ett antal på en Valkey som har körts längre nämns inte, eftersom OneUptime inte kan avgöra när det hände.
+
 :::tabs
 @tab Docker Compose
 ```bash
@@ -502,6 +509,8 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 ### Valkey avvisade anslutningar
 
 Valkey avvisade anslutningar eftersom den nådde `maxclients`. Varje anslutning från appen, arbetarna och sonderna räknas.
+
+Som med utrensade nycklar säger OneUptime-hälsa hur många den avvisade under de senaste 30 minuterna, och fyndet försvinner en halvtimme efter den senaste. Från 100 under den tiden är det något att åtgärda.
 
 :::tabs
 @tab Docker Compose
@@ -540,6 +549,33 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 ```
 
 En full volym: höj `valkey.master.persistence.size`, och kör sedan `helm upgrade`.
+:::
+
+### Valkey startade om
+
+Den Valkey som håller OneUptimes köer har startat om under det senaste dygnet: dess container eller podd startades om, dödades på grund av sitt minne eller flyttades till en annan nod, eller dess server startade om. Som standard sparar Valkey ingenting på disk, så den kommer tillbaka tom, och varje jobb som väntade i den går förlorat: aviseringar som ännu inte har skickats, till exempel e-post, sms och samtal för en incident som just har öppnats, arbetsflödeskörningar, nya försök som väntar på sin tur, och monitorresultat och telemetri som ännu inte har behandlats. Schemalagda jobb går inte förlorade: varje OneUptime-server lägger till dem igen när Valkey är tillbaka.
+
+Fyndet säger när Valkey startade om, i ett dygn efteråt. När Valkey sparar en append-only-fil säger det att de köade jobben behölls. När Valkey förlorar det den höll medan OneUptime körs registrerar OneUptime också vilka köer som hade jobb och hur många, och fyndet om förlorad telemetri och kortet Driftstopp och förlorad telemetri nämner dem.
+
+Att behålla jobben har ett pris: Valkey skriver varje ändring till disk, i en append-only-fil som synkas varje sekund, vilket tar diskutrymme och ger lite latens på en långsam disk. På Kubernetes sätts också dess minnesgräns lägre, för att lämna plats åt att skriva om filen.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
+sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
+npm run logs --services=valkey
+```
+
+För att behålla de köade jobben vid en omstart sätter du `VALKEY_APPEND_ONLY=yes` i `config.env`, och kör sedan `npm start`. Valkey startar om en gång för att slå på det, och den omstarten behåller inte det den höll.
+@tab Kubernetes
+```bash
+kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
+kubectl describe pod my-oneuptime-valkey-0
+```
+
+För att behålla de köade jobben vid en omstart kör du köerna på en egen Valkey som sparas på disk (`valkey.queue.enabled: true`), eller sätter `valkey.master.persistence.enabled: true`, på en snabb disk, och kör sedan `helm upgrade`. Kubernetes låter inte en uppgradering lägga till en volym i Valkeys StatefulSet, så innan dess tar du bort StatefulSetet och låter dess podd fortsätta köras: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## ClickHouse-hälsa
@@ -1075,7 +1111,7 @@ Rätta värdet i dina Helm-värden och kör `helm upgrade`, eller, när inget v�
 
 ### Tvåfaktorsautentisering för huvudadministratörer
 
-En huvudadministratör kan ändra varje inställning på den här servern och hantera varje projekt och användare, så ett stulet lösenord skulle räcka för att ta över den. Fyndet namnger varje huvudadministratör som loggar in med bara ett lösenord. Var och en av dem slår på tvåfaktorsautentisering i sin egen profil i instrumentpanelen, så som [Slå på tvåfaktorsautentisering](/docs/introduction/your-account#slå-på-tvåfaktorsautentisering) visar. Huvudadministratörer vars konton skapades av enkel inloggning utelämnas: deras identitetsleverantör ber om den andra faktorn.
+En huvudadministratör kan ändra varje inställning på den här servern och hantera varje projekt och användare, så ett stulet lösenord skulle räcka för att ta över den. Fyndet namnger varje huvudadministratör som loggar in med bara ett lösenord. Var och en av dem aktiverar själv tvåfaktorsautentisering i sin egen profil i instrumentpanelen, så som [Slå på tvåfaktorsautentisering](/docs/introduction/your-account#slå-på-tvåfaktorsautentisering) visar. Huvudadministratörer vars konton skapades av enkel inloggning utelämnas: deras identitetsleverantör ber om den andra faktorn.
 
 :::tabs
 @tab Docker Compose
@@ -1247,6 +1283,59 @@ npm run logs --services=app | grep -i "email event"
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
+:::
+
+## Sett från värden och klustret
+
+OneUptime kontrollerar sig själv inifrån, så den kan inte se en egen container som startar om gång på gång, att serverns disk fylls eller en podd som aldrig startar. Den schemalagda doctor-körningen kontrollerar det utifrån och rapporterar vad den hittar till OneUptime-hälsa: under **Sett från värden** på Docker Compose och **Sett från klustret** på Kubernetes, var och en med tiden för sin senaste rapport. Ett fynd att åtgärda meddelas huvudadministratörerna en gång, så som OneUptimes egna fynd meddelas. En rapport innehåller varje fynds text och åtgärd, och aldrig en loggrad eller en inställning.
+
+- På Docker Compose schemalägger `npm start` `npm run doctor -- --report` var 15:e minut, med en systemd-timer, eller en cron-rad där den inte kan använda systemd. `DOCTOR_SCHEDULE` i `config.env` anger hur ofta: `5m`, `10m`, `15m`, `30m` eller `1h`, eller `off`.
+- På Kubernetes kör Helm-diagrammets doctor-CronJob `diagnose.sh` i OneUptimes namnrymd var 15:e minut. Dess roll läser OneUptimes poddar, händelser, Jobs, Deployments, volymanspråk och autoskalare där, och varken en hemlighet, en logg eller ett skal. `doctor.schedule.everyMinutes` i dina Helm-värden anger hur ofta, och `doctor.schedule.enabled: false` stänger av den.
+
+### Sett från värden eller klustret
+
+Varje fynd anger vad doctor hittade, och hur det åtgärdas. Kör doctor för att se vart och ett i sin helhet:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Åtgärda det den säger. Nästa rapport utelämnar det som är åtgärdat, och fyndet försvinner.
+@tab Kubernetes
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+Åtgärda det den säger. CronJobbets nästa rapport utelämnar det som är åtgärdat, och fyndet försvinner.
+:::
+
+### Ingen rapport från den schemalagda doctor-körningen
+
+OneUptime-hälsa säger det när ingen rapport har kommit på dubbelt så lång tid som schemat anger: det som bara värden eller klustret ser kontrolleras inte förrän en kommer.
+
+:::tabs
+@tab Docker Compose
+Se om schemat körs, och varför en körning inte rapporterade:
+
+```bash
+systemctl status oneuptime-doctor.timer
+journalctl -u oneuptime-doctor.service -n 50
+npm run doctor -- --report
+```
+
+Utan systemd visar `crontab -l` dess rad, eller `/etc/cron.d/oneuptime-doctor` som root. `npm start` lägger tillbaka schemat. För att stoppa det sätter du `DOCTOR_SCHEDULE=off` i `config.env` och kör `npm start`.
+@tab Kubernetes
+Se CronJobbets senaste körningar, och läs loggen för en av dem:
+
+```bash
+kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
+kubectl logs job/<job>
+```
+
+För att stoppa det sätter du `doctor.schedule.enabled` till `false` i dina Helm-värden och kör `helm upgrade`. OneUptime-hälsa slutar vänta på dess rapporter 7 dagar efter den senaste.
 :::
 
 ## Kontroller som inte kunde köras

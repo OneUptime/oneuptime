@@ -28,6 +28,7 @@ import React, {
   useState,
 } from "react";
 import { formatHealthDateTime as formatDateTime } from "./HealthTime";
+import UpgradeReportBlock from "./UpgradeReportBlock";
 
 const asObject: (value: unknown) => JSONObject = (
   value: unknown,
@@ -146,6 +147,8 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   ServedCertificateNotification: translationKey(
     "HTTPS Certificate Notification",
   ),
+  // What an upgrade changed, once the new release has run for 15 minutes (#12894).
+  Upgrade: translationKey("Upgrade"),
   // A log level raised for a while in Diagnostic Logs (#12835).
   LogLevelRaised: translationKey("Log Level Raised"),
   LogLevelRaiseEnded: translationKey("Raised Log Level Ended"),
@@ -431,6 +434,12 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                     <div className="text-sm text-gray-700 mt-3 whitespace-pre-wrap break-words">
                       {getLogMessage(log, translator)}
                     </div>
+                  ) : (
+                    <></>
+                  )}
+
+                  {log["eventType"] === "Upgrade" ? (
+                    <UpgradeReportBlock metadata={metadata} />
                   ) : (
                     <></>
                   )}

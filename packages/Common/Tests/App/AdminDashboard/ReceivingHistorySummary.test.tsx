@@ -317,6 +317,35 @@ describe("the card", () => {
     ).toHaveTextContent(RECEIVING_HISTORY_COPY.unknownCause);
   });
 
+  test("a loss of the queue's Valkey names the queues that held jobs then, the most first (#12773)", async () => {
+    respond(
+      answerOf(
+        historyOf({
+          losses: [
+            {
+              startedAt: at(-3 * HOUR),
+              lastLostAt: at(-HOUR),
+              // The queue's loss counts no batch: how many it held is not known.
+              lostBatches: 0,
+              reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+              lostQueues: { Workflow: 3, WorkerNotifications: 42 },
+            },
+          ],
+        }),
+      ),
+    );
+
+    await renderIn();
+
+    expect(
+      within(screen.getByTestId("receiving-history-loss")).getByTestId(
+        "receiving-history-cause",
+      ),
+    ).toHaveTextContent(
+      "The queue's Valkey lost what it held. The jobs waiting then were lost too, by queue: WorkerNotifications (42), Workflow (3).",
+    );
+  });
+
   test("a week with nothing in it says so", async () => {
     respond(answerOf(historyOf({})));
 
@@ -507,6 +536,7 @@ describe("in every language the Admin Dashboard speaks", () => {
     RECEIVING_HISTORY_COPY.notReceivingCause,
     RECEIVING_HISTORY_COPY.unknownCause,
     ...Object.values(RECEIVING_HISTORY_COPY.causes),
+    RECEIVING_HISTORY_COPY.lostQueues,
   ];
 
   test.each(["en", ...ADMIN_DASHBOARD_LANGUAGES])(

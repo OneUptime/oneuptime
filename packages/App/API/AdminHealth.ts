@@ -41,8 +41,12 @@ import {
   getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   parseRedisInfo,
-  RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
+import {
+  addValkeyCounterWindow,
+  ValkeyInfoReading,
+  ValkeyInstance,
+} from "Common/Server/Utils/InstanceHealth/ValkeyCounterHistory";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { readBootWarningFacts } from "Common/Server/Utils/InstanceHealth/BootWarningFacts";
 import { readChartFindings } from "Common/Server/Utils/InstanceHealth/ChartFindings";
@@ -79,6 +83,8 @@ import {
 import { QueueFailedJobsAction } from "Common/Types/InstallationHealth/QueueFailedJobsHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
+import HostChecksStore from "Common/Server/Utils/InstanceHealth/HostChecksStore";
+import { answerHostChecks } from "./AdminHealthHostChecks";
 import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
 import ProcessHealthUtil, {
   ProcessFleet,
@@ -119,6 +125,9 @@ import {
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import HostChecksUtil, {
+  HostChecksFact,
+} from "Common/Types/InstallationHealth/HostChecks";
 import UpdateAvailableHealthUtil, {
   InstallationHealthUpdate,
 } from "Common/Types/InstallationHealth/UpdateAvailableHealth";
@@ -238,6 +247,7 @@ import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInst
 import { getMigrateJob } from "Common/Server/Utils/ServerSetup/MigrateJob";
 import { readQueueWaits } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
 import { readQueueJobsRunBy } from "Common/Types/InstanceCapacity/QueueWait";
+import { readTelemetryBodyLifetimeSeconds } from "Common/Types/InstanceHealth/HealthThresholds";
 import { isPostgresBehindPgBouncer } from "Common/Types/InstanceCapacity/PgBouncerPools";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 import OpenedAddressUtil, {
@@ -2028,6 +2038,11 @@ export interface InstallationHealthReaders
    */
   selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
   /*
+   * The scheduled doctor's last reports from the host and the cluster, as
+   * OneUptime Health says them now (#12820): none where no doctor reports.
+   */
+  hostChecks?: () => Promise<Array<HostChecksFact>>;
+  /*
    * Every server process and how its boots ended (#12763), from what each
    * writes to Valkey; null when Valkey could not be read.
    */
@@ -2134,7 +2149,7 @@ const DATASTORE_VERSION_TIMEOUT_MS: number = 5000;
 const MS_PER_DAY: number = 24 * 60 * 60 * 1000;
 
 function toValkeyDoctorSnapshot(
-  snapshot: RedisInfoSnapshot | null,
+  snapshot: ValkeyInfoReading | null,
 ): InstallationHealthValkeySnapshot | null {
   if (!snapshot) {
     return null;
@@ -2146,6 +2161,10 @@ function toValkeyDoctorSnapshot(
     maxMemoryPolicy: snapshot.maxMemoryPolicy,
     evictedKeys: snapshot.evictedKeys,
     rejectedConnections: snapshot.rejectedConnections,
+    // Its run, and what its counters grew by lately (#12769).
+    uptimeInSeconds: snapshot.uptimeInSeconds,
+    runId: snapshot.runId || null,
+    counterWindow: snapshot.counterWindow,
     rdbLastBgsaveStatus: snapshot.rdbLastBgsaveStatus,
     isAofEnabled: snapshot.isAofEnabled,
     aofLastWriteStatus: snapshot.aofLastWriteStatus,
@@ -2961,11 +2980,21 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   // OneUptime's pool, the doctor's own connection, Valkey's last error (#12767).
   ...DEFAULT_DATASTORE_ERROR_READERS,
   valkeyHealth: async (): Promise<InstallationHealthValkeySnapshot | null> => {
-    return toValkeyDoctorSnapshot(await getRedisInfoSnapshot());
+    return toValkeyDoctorSnapshot(
+      await addValkeyCounterWindow(
+        await getRedisInfoSnapshot(),
+        ValkeyInstance.Primary,
+      ),
+    );
   },
   queueValkeyHealth:
     async (): Promise<InstallationHealthValkeySnapshot | null> => {
-      return toValkeyDoctorSnapshot(await getQueueRedisInfoSnapshot());
+      return toValkeyDoctorSnapshot(
+        await addValkeyCounterWindow(
+          await getQueueRedisInfoSnapshot(),
+          ValkeyInstance.Queue,
+        ),
+      );
     },
   postgresHealth: async (
     outsidePool?: PostgresQuery,
@@ -3117,6 +3146,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
+  },
+  hostChecks: (): Promise<Array<HostChecksFact>> => {
+    return HostChecksStore.readFacts(OneUptimeDate.getCurrentDate());
   },
   processes: (): Promise<ProcessFleet | null> => {
     return ProcessRegistry.read();
@@ -3744,6 +3776,20 @@ export async function getInstallationHealthFacts(
     });
 
   /*
+   * What the scheduled doctor last reported from the host and the cluster,
+   * which PostgreSQL keeps (#12820): a check, named when it could not run,
+   * so its findings are never taken for cleared.
+   */
+  const hostChecksRead: Promise<Array<HostChecksFact> | null> =
+    reads.ask<Array<HostChecksFact> | null>({
+      check: InstallationHealthCheck.HostChecks,
+      what: "the scheduled doctor's last reports",
+      read: readers.hostChecks,
+      fallback: null,
+      needs: [postgres],
+    });
+
+  /*
    * The version each datastore that answered runs (#12893), read beside the
    * rest, within the read deadline (#12760).
    */
@@ -4297,6 +4343,7 @@ export async function getInstallationHealthFacts(
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     twilioCallbacks: await twilioCallbacksRead,
+    hostChecks: await hostChecksRead,
     customChannels: customChannels,
     notificationDelivery: await notificationDeliveryRead,
     version: {
@@ -4319,6 +4366,8 @@ export async function getInstallationHealthFacts(
     migrateJob: getMigrateJob(process.env),
     // The workers' setting is the app's or theirs, by who runs the jobs (#12931).
     queueJobsRunBy: readQueueJobsRunBy(process.env),
+    // Past it, a Telemetry batch waiting in the queue is lost (#12768).
+    telemetryBodyLifetimeSeconds: readTelemetryBodyLifetimeSeconds(process.env),
     // Behind PgBouncer, the connections finding is its pools' (#12913).
     isBehindPgBouncer: isPostgresBehindPgBouncer(process.env),
     /*
@@ -4415,7 +4464,12 @@ const answerInstallationHealth: (options: {
             answer: kept,
             mismatch: getOpenedAddressMismatch(req.query["openedAt"]),
           })
-        : kept;
+        : /*
+           * The doctors that ask with the POST check the host and the
+           * cluster themselves: what the scheduled doctor reported of them
+           * is left out, or they would say it twice (#12820).
+           */
+          HostChecksUtil.withoutReportedChecks(kept);
 
       /*
        * The fixes this server runs itself, on the findings the Admin
@@ -4568,6 +4622,32 @@ router.post(
         at: run.at,
         succeeded: run.succeeded,
       });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * The scheduled doctor's reports (#12820, AdminHealthHostChecks): what
+ * `npm run doctor -- --report` saw on the Docker Compose server, and the
+ * Helm chart's doctor CronJob in the cluster, or that a schedule was
+ * turned off. The cluster key only, as /backup-run takes it.
+ */
+router.post(
+  "/host-checks",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        await answerHostChecks(req.body),
+      );
     } catch (err) {
       return next(err);
     }

@@ -88,6 +88,15 @@ Um incidente, alerta ou episódio criado já confirmado ou resolvido — registr
 
 Um nível que não tem ninguém para acionar quando é alcançado é pulado na hora: o próximo nível é acionado imediatamente, sem esperar. É um nível sem destinatários, e um cujos destinatários não deixam ninguém para acionar naquele momento: uma equipe sem membros, um agendamento sem ninguém de plantão, ou pessoas ausentes sem ninguém para cobrir, que saíram do projeto ou que não podem ser contatadas de forma alguma. Quando nenhum nível tem alguém para acionar, a política para na hora e não se repete.
 
+Um nível do qual nenhum acionamento foi entregue também é pulado na hora. Quando a operadora ou o serviço de push informa que todos os acionamentos que um nível enviou falharam (um SMS não entregue, uma chamada que falhou, uma notificação push que o telefone nunca recebeu) e as pessoas que ele acionou não têm mais nada a enviar, o próximo nível é acionado imediatamente, sem cumprir a espera do nível. O feed do incidente ou do alerta diz isso. O nível espera como antes quando algum dos acionamentos dele ainda pode alcançar alguém:
+
+- um acionamento ainda não informado, ou ainda sendo enviado;
+- um e-mail que o servidor de e-mail aceitou: o OneUptime não consegue saber se ele chegou, então ele conta como entregue;
+- uma chamada que tocou, mas não foi atendida: ela chegou ao telefone;
+- uma pessoa cujas regras ainda têm algo a enviar, como uma chamada depois de 5 minutos, ou uma notificação que se repete até ser confirmada.
+
+Um acionamento enviado de novo depois de uma falha só conta como falho quando a última tentativa dele falha. O último nível da política sempre cumpre a sua espera antes que a política recomece ou pare, para que um telefone desligado não seja acionado de novo em menos de um minuto. Os acionamentos param como sempre assim que o incidente ou o alerta é confirmado ou resolvido.
+
 Para repetir uma política, clique em **Editar** no cartão **Política de Repetição**, escolha **Recomeçar a partir do Level 1** e defina **Quantas vezes mais?**.
 
 ### O resumo do escalonamento

@@ -69274,5 +69274,19 @@
   "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.": "de senaste larmen som skickades till dig via {{methods}} levererades inte. Larm når dig fortfarande via {{others}}.",
   "Instance VAPID Key": "VAPID-nyckel för instansen",
   "Instance VAPID Keys": "VAPID-nycklar för instansen",
-  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Intern: nyckelparet som den här installationen skickar push till webbläsare med när VAPID_PUBLIC_KEY och VAPID_PRIVATE_KEY inte är angivna."
+  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Intern: nyckelparet som den här installationen skickar push till webbläsare med när VAPID_PUBLIC_KEY och VAPID_PRIVATE_KEY inte är angivna.",
+  "Message Template": "Meddelandemall",
+  "Message Values": "Meddelandevärden",
+  "Host Checks": "Värdkontroller",
+  "Lost Queues": "Förlorade köer",
+  "OneUptime Health: {{count}} things need fixing": "OneUptime-hälsa: {{count}} saker behöver åtgärdas",
+  "OneUptime Health: {{count}} things need fixing_one": "OneUptime-hälsa: {{count}} sak behöver åtgärdas",
+  "{{title}} and {{count}} others.": "{{title}} och {{count}} till.",
+  "{{title}} and {{count}} others._one": "{{title}} och {{count}} till.",
+  "{{title}}.": "{{title}}.",
+  "OneUptime is behind on sending notifications since {{time}}. Pages and notifications may arrive late. Your server's admin has been told.": "OneUptime ligger efter med att skicka aviseringar sedan {{time}}. Jourlarm och aviseringar kan komma fram sent. Serverns administratör har informerats.",
+  "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime ligger efter med att lagra telemetri sedan {{time}}. Nya loggar, spår och mätvärden kan dyka upp sent. Serverns administratör har informerats.",
+  "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime kontrollerar monitorer sent sedan {{time}}. Deras status kan ändras senare än den borde. Serverns administratör har informerats.",
+  "Server Alert Destinations": "Serverns larmmål",
+  "Weekly Health Digest": "Veckovis hälsosammanfattning"
 }

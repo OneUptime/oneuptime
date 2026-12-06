@@ -247,18 +247,29 @@ interface Sent {
   to?: string;
   title?: string;
   text: string;
+  // The page a push opens (#12790).
+  clickAction?: string | undefined;
 }
 
 let sent: Array<Sent> = [];
 let refusing: Set<string> = new Set<string>();
 
 const senders: ServerAlertSenders = {
-  push: async (data: { title: string; body: string }): Promise<boolean> => {
+  push: async (data: {
+    title: string;
+    body: string;
+    clickAction?: string | undefined;
+  }): Promise<boolean> => {
     if (refusing.has("push")) {
       throw new Error("relay is down");
     }
 
-    sent.push({ channel: "push", title: data.title, text: data.body });
+    sent.push({
+      channel: "push",
+      title: data.title,
+      text: data.body,
+      ...(data.clickAction ? { clickAction: data.clickAction } : {}),
+    });
     return true;
   },
   sms: async (data: { to: Phone; text: string }): Promise<boolean> => {
@@ -916,6 +927,10 @@ describe("where it goes", () => {
 
     // One device, once, however many rows name it.
     expect((push[0] as { devices: Array<unknown> }).devices).toHaveLength(1);
+    // Tapped, it opens OneUptime Health, not /admin's Users (#12790).
+    expect(
+      (push[0] as { message: { clickAction?: string } }).message.clickAction,
+    ).toBe("/admin/health");
   });
 
   test("with no master admin, nobody gets a push", async () => {
@@ -1166,7 +1181,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
       "ClickHouse's disk on oneuptime.acme.io is almost full",
     );
     expect(sent[0]!.text).toBe(
-      "ClickHouse's disk default on chi-oneuptime-0-0 is 91% full. Once it is full, ClickHouse stops saving telemetry. See OneUptime Health in the Admin Dashboard.",
+      "ClickHouse's disk default on chi-oneuptime-0-0 is 91% full. Once it is full, ClickHouse stops saving telemetry. See OneUptime Health: http://oneuptime.acme.io/admin/health",
     );
 
     sent = [];
@@ -1733,6 +1748,7 @@ describe("backups, and what OneUptime Health finds to fix (#12788)", () => {
       channel: "push",
       title: "Backups of oneuptime.acme.io are failing",
       text: "On oneuptime.acme.io: The last backup failed: pg_dump could not connect to PostgreSQL. See Server Setup in the Admin Dashboard.",
+      clickAction: "/admin/health",
     });
 
     // Failing still: nothing more.
@@ -1784,10 +1800,16 @@ describe("backups, and what OneUptime Health finds to fix (#12788)", () => {
       "sms +15550100",
       "email ops@example.test",
     ]);
+    /*
+     * OneUptime Health's address in the words, and a tap opens the
+     * finding's page - here, one with no page of its own: OneUptime
+     * Health (#12790).
+     */
     expect(sent[0]).toEqual({
       channel: "push",
       title: "To fix on oneuptime.acme.io: Database migrations",
-      text: "On oneuptime.acme.io: The migration AddMonitorIndex failed: OneUptime may not work as it should. See OneUptime Health in the Admin Dashboard.",
+      text: "On oneuptime.acme.io: The migration AddMonitorIndex failed: OneUptime may not work as it should. See OneUptime Health: http://oneuptime.acme.io/admin/health",
+      clickAction: "/admin/health",
     });
     expect(toldOfFindings()).toEqual({
       "migration-failed": {

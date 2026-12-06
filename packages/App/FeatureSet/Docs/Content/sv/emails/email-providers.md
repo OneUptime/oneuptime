@@ -280,6 +280,79 @@ En säkerhetskopiering som misslyckas, eller ingen som gjorts på en vecka, medd
 
 Under sina val listar kortet allt som det meddelar, när det senast gjorde det och vart dess nästa meddelande går. Det säger hur många enheter push når, och varnar när ingen skulle få veta att e-posten slutade fungera. **Skicka test** skickar ett test via varje valt sätt och säger vad vart och ett gjorde.
 
+### En veckosammanfattning
+
+På måndagsmorgnar, mellan 08:00 och 09:00 enligt serverns tid, får varje huvudadministratör och **Admin-notifierings-e-post** ett e-postmeddelande som sammanfattar veckan i OneUptime-hälsa:
+
+- varje dags hälsopoäng: andelen av dagens kontroller som inte hittade något att åtgärda;
+- det som fortfarande pågår, och det som började och upphörde under veckan, det som behöver åtgärdas först och sedan det som har pågått längst: fem av dem, var och en med en länk till sidan där det åtgärdas, och en länk till OneUptime-hälsa för resten;
+- det som tar slut inom 30 dagar i sin nuvarande takt, till exempel en ClickHouse-disk eller Valkeys minne;
+- en nyare version av OneUptime, när det finns en.
+
+Det skickas bara när det finns något att säga: en vecka där inget pågår, inget började eller upphörde och inget håller på att ta slut skickar ingenting. För att stoppa det stänger du av **Veckovis hälsosammanfattning** på kortet **Aviseringar om avbrott**. Tills en huvudadministratör har valt är det på för en självhostad server och av på OneUptime Cloud.
+
+### Skicka dem någon annanstans också
+
+Under **Larmmål**, nedanför kortet **Aviseringar om avbrott**, lägger du till upp till 10 ställen som varje avisering om avbrott också går till, så att de som tar hand om OneUptime får veta det där de redan arbetar:
+
+- **Webhook**: varje händelse skickas som JSON till URL:en, signerad med en delad hemlighet. Se [En webhooks händelser](#en-webhooks-händelser).
+- **Slack** och **Microsoft Teams**: en kanals inkommande webhook, eller URL:en till ett Teams-arbetsflöde som skickar till en kanal. Meddelandet säger det som e-postmeddelandet säger, med länkar till OneUptime-hälsa och till guiden.
+- **PagerDuty**: integrationsnyckeln för Events API v2 för en tjänst, i regionen US eller EU. Varje sak öppnar en incident, som löses när saken är över.
+- **Opsgenie**: nyckeln till ett teams API-integration, i regionen US eller EU. Varje sak öppnar ett larm, som stängs när saken är över.
+- **En annan OneUptime eller OneUptime Cloud**: dess URL och en API-nyckel för det projekt som larm ska öppnas i.
+- **Ett projekt på den här servern**.
+
+Välj hellre en annan OneUptime eller OneUptime Cloud än ett projekt på den här servern. När den här servern är nere är ett projekt på den också nere, och det larmar sin jour via den här serverns egen e-post, sms, samtal och push. Så ett projekt på den här servern får aldrig något meddelande om det som skulle hindra det från att larma: den här serverns e-post, sms, samtal, push, WhatsApp, Telegram, anpassade aviseringskanaler, bakgrundsarbete, Valkey eller PostgreSQL-anslutningar.
+
+Ett OneUptime-projekt får ett larm för varje sak, med projektets högsta allvarlighetsgrad för larm och etiketten `oneuptime-server`, så att projektets jourregler för larm kan larma den som de anger för den etiketten. Ange en jourpolicys ID för att larma den policyn också. Larmet löses när saken är över.
+
+Ett mål som inte tar emot ett meddelande hindrar inget annat mål från att få det. När ett mål har tagit emot det får huvudadministratörernas egen e-post det inte. Ett meddelande om att saken är löst som ett mål inte tar emot skickas igen 5 minuter senare. **Skicka test** på ett måls rad skickar ett test till det, som löses direkt där det öppnar en incident eller ett larm, och säger om det kom fram och, om inte, vad mottagaren svarade.
+
+#### En webhooks händelser
+
+Varje händelse är en `POST` med JSON:
+
+```json
+{
+  "event": "opened",
+  "findingKey": "clickhouse-disk-default",
+  "level": "fix",
+  "title": "ClickHouse disk",
+  "words": "The disk default is 93% full.",
+  "fix": "Give the disk more space, or turn on automatic pruning.",
+  "adminUrl": "https://oneuptime.example.com/admin/health/clickhouse",
+  "guideUrl": null,
+  "server": "oneuptime.example.com",
+  "at": "2026-12-05T10:00:00.000Z",
+  "openedAt": "2026-12-05T09:50:00.000Z"
+}
+```
+
+- `event` är `opened`, `reminder` (en gång om dagen medan saken pågår), `cleared` eller `test`.
+- `findingKey` namnger saken: ett fynd i OneUptime-hälsa, eller `outage:` och det som slutade fungera, till exempel `outage:email`.
+- `level` är `fix` eller `warn`. `fix` säger vad som ska göras, och är tomt när `words` säger det.
+- `adminUrl` öppnar sidan där saken åtgärdas, eller OneUptime-hälsa. `guideUrl` öppnar dess guide, eller är `null`.
+- Huvudet `X-OneUptime-Event` namnger också händelsen, till exempel `server-alert.opened`.
+- Huvudet `X-OneUptime-Signature` är `sha256=` och HMAC-SHA256 av innehållet, i hex, med den delade hemligheten som nyckel. Kontrollera det mot innehållet så som det kom fram innan du agerar på händelsen:
+
+```javascript
+const crypto = require("crypto");
+
+function isFromOneUptime(rawBody, signatureHeader, secret) {
+  const expected =
+    "sha256=" +
+    crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+
+  return (
+    typeof signatureHeader === "string" &&
+    signatureHeader.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expected))
+  );
+}
+```
+
+Svara med en 2xx när du har tagit emot händelsen. En mottagare som svarar 429 eller en 5xx får den igen, högst två gånger, efter 1 sekund och sedan 2, eller efter dess `Retry-After` när den anger en, upp till 5 sekunder.
+
 ## Felsökning
 
 Ett test-e-postmeddelande som inte går iväg talar om varför. För all annan e-post öppnar du fliken **E-post** under **Projektinställningar > Aviseringar > Aviseringsloggar** och väljer **Visa statusmeddelande** på dess rad.

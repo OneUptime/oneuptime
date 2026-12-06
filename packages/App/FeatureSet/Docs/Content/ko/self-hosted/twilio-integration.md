@@ -244,7 +244,9 @@ SMS, 통화 결과, 확인 URL은 OneUptime이 자동으로 만듭니다. 그 �
 Twilio는 [공개적으로 접근할 수 있는 웹훅 URL](https://www.twilio.com/docs/usage/webhooks/webhooks-overview)이 필요합니다. 공개적으로 신뢰되는 TLS 인증서를 사용하고, 프록시를 거쳐도 원래의 호스트, 프로토콜, 경로, 쿼리 매개변수, 본문, `X-Twilio-Signature` 헤더를 유지하세요. 표의 모든 콜백은 Twilio 서명을 확인합니다. 이 서명은 SMS를 보내거나 통화를 건 Twilio 계정의 Auth Token으로 만들어지며, 그 계정은 프로젝트의 Twilio 구성이나 설치 전체의 계정입니다. SMS 전달, 통화 결과, 음성사서함 콜백은 URL의 토큰도, 키패드 확인은 쿼리의 서명된 토큰도 확인합니다. 서명은 요청이 Twilio에서 왔다는 것을, 토큰은 어떤 SMS나 통화에 관한 요청인지를 알려 줍니다. 서명이 일치하지 않는 콜백은 403으로 거부되며 아무것도 바꾸지 않습니다. 토큰을 공유 로그나 스크린샷에 노출하지 마세요. [Twilio 웹훅 보안](https://www.twilio.com/docs/usage/webhooks/webhooks-security)을 참고하세요.
 
 > [!IMPORTANT]
-> Twilio는 호출하는 정확한 URL과 보내는 모든 매개변수에 서명합니다. 그래서 OneUptime은 프록시가 중간에 바꾼 콜백을 거부하며, 그러면 SMS 전달 상태, 통화 결과, 키패드 확인이 더 이상 업데이트되지 않습니다. Twilio와 OneUptime 사이의 모든 프록시가 경로, 쿼리 문자열, 본문, `X-Twilio-Signature` 헤더를 바꾸지 않고 리디렉션 없이 전달하는지 확인하세요. OneUptime은 `HOST`와 `HTTP_PROTOCOL`로 만들어지는 URL과, 요청의 `Host`, `X-Forwarded-Host`, `X-Forwarded-Proto` 헤더가 가리키는 URL 모두로 서명을 확인하므로, 둘 중 하나만 Twilio가 호출한 공개 URL이면 됩니다. 거부한 콜백마다 서버 로그에는 `Twilio callback refused`로 시작하고 이유를 알려 주는 줄이 남으며, 토큰이나 Auth Token은 들어 있지 않습니다.
+> Twilio는 호출하는 정확한 URL과 보내는 모든 매개변수에 서명합니다. 그래서 OneUptime은 프록시가 중간에 바꾼 콜백을 거부하며, 그러면 SMS 전달 상태, 통화 결과, 키패드 확인이 더 이상 업데이트되지 않습니다. Twilio와 OneUptime 사이의 모든 프록시가 경로, 쿼리 문자열, 본문, `X-Twilio-Signature` 헤더를 바꾸지 않고 리디렉션 없이 전달하는지 확인하세요. OneUptime은 `HOST`와 `HTTP_PROTOCOL`로 만들어지는 URL과, 요청의 `Host`, `X-Forwarded-Host`, `X-Forwarded-Proto` 헤더가 가리키는 URL 모두로 서명을 확인하므로, 둘 중 하나만 Twilio가 호출한 공개 URL이면 됩니다. 콜백을 거부하면 서버 로그에 메시지가 `Twilio callback refused`로 시작하고 이유를 알려 주는 줄이 남으며, 토큰이나 Auth Token은 들어 있지 않습니다. 이 줄은 로깅을 끄지 않는 한 모든 로그 수준에서 남습니다. 콜백 종류마다 이런 줄은 1분에 한 줄까지이며 그 종류의 콜백이 몇 개 거부되었는지를 함께 알려 주므로, 모든 콜백을 망가뜨리는 프록시가 있어도 로그가 넘치지 않습니다.
+
+Admin Dashboard의 OneUptime 상태는 Twilio의 콜백이 거부되거나 도착하지 않을 때 알려 주며, doctor도 마찬가지입니다. "Twilio 콜백 거부됨"은 지난 하루 동안 OneUptime이 거부한 콜백의 종류마다 하나씩 나오는 발견 사항으로, 종류는 키패드 누름, 통화 상태, 자동 응답기 보고, SMS 전달 상태입니다. 몇 개가 거부되었는지, 마지막 거부가 언제였고 이유가 무엇인지를 토큰이나 Auth Token 없이 알려 주며, 마지막 거부 후 하루가 지나면 사라집니다. 그 사이에 같은 종류의 콜백이 받아들여져도 사라지지 않는데, 다른 프로젝트의 콜백이 통과하는 동안에도 한 프로젝트의 콜백은 계속 거부될 수 있기 때문입니다. "Twilio 콜백이 이 서버에 도달하지 않음"은 지난 하루 동안 Twilio로 보낸 SMS와 통화 중 10개 이상이 30분 넘게 상태를 기다렸고, 그중 가장 최근 것을 보낸 뒤로 도착한 콜백이 하나도 없다는 뜻입니다. 이때 SMS는 전송 중에, 통화는 발신 중에 머뭅니다. 콜백이 다시 도착하면 사라집니다. 둘 다 경고이며, 온콜 전화가 Twilio로 나가는 동안에는 1을 눌러 확인하는 기능이 작동하지 않으므로 수정할 항목이 됩니다. 거부된 키패드 누름은 응답자가 확인하려던 것이므로 항상 수정할 항목입니다. 거부된 콜백은 콜백을 바꾸는 프록시, 또는 위 안내에 나온 대로 전송과 그 콜백 사이에 호스트, 프로토콜, Auth Token이 바뀐 것을 가리킵니다. 도착하지 않는 콜백은 Twilio가 도달할 수 없는 서버를 가리키므로, 다음 섹션에 나온 대로 서버를 공개하세요. 지원 번들에는 콜백 종류별 개수와 아직 기다리고 있는 SMS 및 통화 수가 들어 있습니다.
 
 ### 프라이빗 배포에서 콜백 공개하기
 
@@ -276,25 +278,29 @@ Twilio의 일반적인 웹훅 출발지 주소는 바뀌므로, SIP나 미디어
 4. OneUptime의 [알림 로그](/docs/notifications/notification-logs)와 Twilio의 메시지 로그에서 SMS 전달 상태를 확인합니다. 전송이 수락되었다고 전달이 증명되지는 않습니다. [Twilio는 이후의 상태 변경을 콜백으로 보고합니다](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
 :::
 
+설치 전체 계정의 경우, Admin Dashboard의 서버 설정 페이지에 있는 테스트 SMS는 Twilio가 SMS의 결과를 알려 줄 때까지 최대 20초 동안 기다립니다. SMS가 전달되었는지, 아니면 전달되지 않았고 그 이유가 무엇인지 알려 줍니다. 예를 들어 보내는 번호가 미국 통신사가 요구하는 A2P 10DLC에 등록되어 있지 않으면 Twilio 오류 30034가 표시됩니다. 그 시간 안에 Twilio가 아무것도 알려 주지 않으면 이전처럼 Twilio가 SMS를 수락했다고 알려 줍니다.
+
+Admin Dashboard는 Twilio가 수락한 뒤 설치 전체 계정의 SMS와 통화에 대해 Twilio의 콜백이 알려 주는 내용도 따라갑니다. 보내는 번호나 계정 때문에(예: 30034) 한 시간 안에 SMS 5개가 전달되지 않은 채 끝나거나, 뚜렷한 이유 없이 세 개 이상의 번호로 보낸 SMS가 전달되지 않은 채 끝나면 SMS가 실패한다고 표시합니다. 이유에는 Twilio의 오류 코드와 그 의미가 나옵니다. 30034라면 Twilio Console에서 보내는 번호를 A2P 10DLC에 등록하세요. 꺼져 있거나 SMS를 받을 수 없는 휴대폰 한 대는 세지 않습니다. 그 번호에서 보낸 SMS가 전달되면 SMS가 다시 정상 작동으로 표시되며, Twilio가 SMS를 계속 수락하는 것만으로는 끝나지 않습니다. 프로젝트 자체의 Twilio 구성으로 보낸 SMS와 통화는 Admin Dashboard의 표시를 절대 바꾸지 않습니다. 또한 OneUptime은 하루에 한 번, 그리고 설정을 저장한 뒤 5분 안에 아무것도 보내지 않고 Twilio에서 설치 전체 계정을 읽어 옵니다. Twilio가 Account SID와 Auth Token을 거부하거나(Twilio 오류 20003) 계정이 정지되었거나 해지되었다고 알려 주면, 이후의 확인이나 SMS가 성공할 때까지 SMS와 통화가 Twilio의 표현 그대로 실패로 표시되며, 서버 설정 페이지에는 자격 증명을 마지막으로 확인한 시각이 표시됩니다.
+
 | 증상 | 확인할 곳 |
 | --- | --- |
 | 아무것도 전송되지 않음 | 자격 증명, 번호의 기능, 계정 제한, 아웃바운드 연결. |
 | Twilio가 오류 21606으로 SMS를 거부함 | 그 번호는 SMS를 보낼 수 없습니다. SMS를 보낼 수 있는 번호를 **Twilio SMS 전화번호**에 추가하세요. [통화와 SMS에 별도 번호 사용](#통화와-sms에-별도-번호-사용)을 참고하세요. |
 | 통화나 SMS가 프로젝트의 계정이 아닌 다른 계정으로 나감 | 해당 메시지의 프로젝트 기본값인 구성이 없습니다. **프로젝트 기본값** 열에 각 구성이 무엇의 기본값인지 표시됩니다. [SMS 전용 또는 통화 전용 계정](#sms-전용-또는-통화-전용-계정)을 참고하세요. |
-| SMS나 통화는 도착하지만 상태나 확인이 업데이트되지 않음 | 콜백 URL과 공개 ingress 로그. Twilio의 [HTTP 가져오기 실패 안내](https://www.twilio.com/docs/api/errors/11200)는 도달할 수 없는 콜백, TLS 문제, HTTP 오류를 진단하는 데 도움이 됩니다. 403은 OneUptime이 콜백을 거부했다는 뜻입니다. 이유는 서버 로그에서 `Twilio callback refused`로 시작하는 줄에 나옵니다. |
+| SMS나 통화는 도착하지만 상태나 확인이 업데이트되지 않음 | 콜백 URL과 공개 ingress 로그. Twilio의 [HTTP 가져오기 실패 안내](https://www.twilio.com/docs/api/errors/11200)는 도달할 수 없는 콜백, TLS 문제, HTTP 오류를 진단하는 데 도움이 됩니다. 403은 OneUptime이 콜백을 거부했다는 뜻입니다. 이유는 서버 로그에서 메시지가 `Twilio callback refused`로 시작하는 줄에 나오며, 이런 줄은 콜백 종류마다 1분에 한 번까지 남습니다. Admin Dashboard의 OneUptime 상태도 콜백이 거부되거나 도착하지 않을 때 알려 줍니다. |
 
 테스트 통화가 성공했다는 것만으로는 콜백 접근이 확인되지 않습니다.
 
-### When a project's configuration stops sending
+### 프로젝트의 구성이 전송을 멈추면
 
-SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+프로젝트 멤버에게 가는 SMS와 통화는 프로젝트의 기본 구성을 거치며 설치 전체 계정으로 넘어가지 않습니다. 그래서 예를 들어 **Auth Token**이 교체되었거나 계정이 정지되어 Twilio 계정이 SMS와 통화를 거부하는 구성은 SMS와 통화를 멈추게 합니다. OneUptime은 각 프로젝트 구성으로 보낸 메시지가 어떻게 되었는지 보관하며, 구성이 작동을 멈추면 다음과 같이 알려 줍니다:
 
-- The **상태** column of the **Twilio 구성** table says **실패 중**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **세부 정보**. Only a **프로젝트 소유자**, a **프로젝트 관리자**, or someone with **Read Call and SMS** in a custom role sees the column.
-- **설정 상태** lists the configuration under **호출이 도착하지 않습니다**, and **Open Twilio Config** opens its table.
-- The 프로젝트 소유자 get one email each time it starts failing.
-- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+- **Twilio 구성** 표의 **상태** 열에 **실패 중**과 함께 언제부터인지, 무엇이 멈췄는지(SMS, 통화 또는 둘 다)가 표시됩니다. OneUptime이 아는 Twilio 오류라면 오류의 의미와 할 일을 알려 주며, Twilio 자체의 메시지와 오류 코드는 **세부 정보** 아래에 있습니다. 이 열은 **프로젝트 소유자**, **프로젝트 관리자**, 또는 사용자 지정 역할에 **Read Call and SMS** 권한이 있는 사람만 볼 수 있습니다.
+- **설정 상태**의 **호출이 도착하지 않습니다** 아래에 이 구성이 나열되며, **Twilio 구성 열기**를 누르면 해당 표가 열립니다.
+- 구성이 실패하기 시작할 때마다 프로젝트 소유자가 이메일을 한 통씩 받습니다.
+- 온콜 안내형 설정처럼 호출이 SMS나 전화로 프로젝트 멤버에게 닿을 수 있는지 알려 주는 패널에는, OneUptime Cloud에서도 닿을 수 없다고 표시됩니다.
 
-A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+존재하지 않는 번호(Twilio 오류 21211)처럼 수신자 한 명이 거부한 것은 구성에 대해 아무것도 알려 주지 않으므로 구성을 그대로 둡니다. Twilio가 속도를 줄여 달라고 하거나, Twilio 쪽에서 오류가 나거나, Twilio가 전혀 응답하지 않으면 그 상태가 15분 동안 계속되어야 실패 중으로 표시합니다. 테스트를 포함해 그 구성으로 나가는 다음 SMS나 통화가 이 모든 것을 해제하며, 계정, Auth Token, 번호 또는 용도를 저장해도 마찬가지입니다.
 
 ## 5. 팀원의 전화번호 인증
 

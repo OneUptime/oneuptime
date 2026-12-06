@@ -28,7 +28,7 @@ Databasen innehåller en känd text, krypterad med `ENCRYPTION_SECRET` första g
 - **Den dekrypteras**: inget att säga.
 - **Den dekrypteras inte**: OneUptime startar inte, så ingenting skrivs med fel nyckel. Dess logg säger varför, på en rad vid varje `LOG_LEVEL` utom `OFF`, och det gör även `npm run doctor` och `diagnose.sh`.
 
-En installation som körde en version från före den här kontrollen har ingen känd text än. Dess första start läser i stället ett urval av de inloggningsuppgifter den lagrar, och skriver den kända texten bara när varenda en av dem dekrypteras med `ENCRYPTION_SECRET`. När de inte gör det säger sidan **Hälsa** i administratörspanelen och loggen att `ENCRYPTION_SECRET` inte är nyckeln, och OneUptime startar ändå.
+En installation som körde en version från före den här kontrollen har ingen känd text än. Dess första start läser i stället ett urval av de inloggningsuppgifter den lagrar, och skriver den kända texten bara när varenda en av dem dekrypteras med `ENCRYPTION_SECRET`. När de inte gör det säger sidan **OneUptime-hälsa** i administratörspanelen och loggen att `ENCRYPTION_SECRET` inte är nyckeln, och OneUptime startar ändå.
 
 `npm run restore` kontrollerar en säkerhetskopia på samma sätt innan den ändrar något, och Enterprise Editions återställning ber dig kryssa i en ruta innan den återställer en säkerhetskopia som gjorts med en annan `ENCRYPTION_SECRET`.
 

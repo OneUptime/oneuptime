@@ -187,13 +187,13 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 각 시도의 결과는 채널 이름과 서비스가 응답한 상태와 함께 그 사람의 온콜 로그에 남으며, URL은 남지 않습니다. 전달되지 않은 호출이 온콜 정책을 멈추지는 않습니다. 아무도 확인하지 않으면 평소처럼 에스컬레이션됩니다. 서비스가 사람들에게 연락하는 유일한 방법이라면 규칙 뒤쪽에 이메일이나 SMS 규칙을 남겨 두세요.
 
-### When a Channel Stops Delivering
+### 채널이 전달을 멈추면
 
-On the **사용자 지정 채널** page, each channel's **상태** says how its pages go. **실패 중** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+**사용자 지정 채널** 페이지에서 각 채널의 **상태**는 호출이 어떻게 전달되는지 알려 줍니다. **실패 중**은 언제부터 호출이 전달되지 않았는지와 그 이유를 알려 줍니다: 서비스가 응답한 상태(예: HTTP 503), 또는 서비스가 제시간에 응답하지 않았거나, 연결을 거부했거나, 호스트 이름을 찾을 수 없거나, OneUptime이 거부하는 TLS 인증서를 쓰고 있다는 것입니다. **정상**은 마지막으로 호출이 전달된 시각을, **테스트 안 됨**은 아직 이 채널을 거쳐 간 호출이나 테스트가 없다는 것을 알려 줍니다. URL은 절대 표시하지 않습니다.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기), and once more when the channels deliver again.
+켜져 있는 채널이 실패하는 동안 Admin Dashboard의 OneUptime 상태가 이를 나열하며, 모든 사람을 호출하는 채널이면 수정할 항목으로 나열합니다. 마스터 관리자는 [중단 알림](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)으로 알림을 받고, 채널이 다시 전달하게 되면 한 번 더 알림을 받습니다.
 
-The next page or **테스트 보내기** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+다음 호출이나 **테스트 보내기**가 전달되면 이 표시가 사라집니다. 다른 URL이나 서명 시크릿을 저장하면 채널은 다시 **테스트 안 됨**이 됩니다.
 
 ## 테스트 요청
 

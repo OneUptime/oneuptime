@@ -22,7 +22,7 @@ Den fullaste disken räknas: i ett kluster är det den fullaste disken av alla s
 | 80 %, tröskeln för meddelande | **OneUptime-hälsa > Kapacitet** visar **ClickHouse-disk** som nära sin gräns, med inställningen som ger den mer utrymme. Varje huvudadministratör får ett e-postmeddelande. |
 | Beräknas bli full inom 14 dagar | Samma som vid tröskeln. E-postmeddelandet säger när disken blir full. |
 | Beräknas bli full inom 3 dagar | Varje huvudadministratör får det andra e-postmeddelandet, markerat som kritiskt. |
-| 90 % | Varje huvudadministratör får ett andra e-postmeddelande, markerat som kritiskt, och en avisering om avbrott via push och SMS, genom kanalerna som valts under **Inställningar > Notifieringar > E-post** i administratörspanelen. |
+| 90 % | Varje huvudadministratör får det andra e-postmeddelandet, markerat som kritiskt, och en avisering om avbrott via push och SMS, genom kanalerna som valts under **Inställningar > Notifieringar > E-post** i administratörspanelen. |
 | 5 procentenheter under tröskeln (75 %) | Felfri igen. Nästa gång disken blir full får du veta det igen. |
 | Under 85 % efter en avisering om avbrott | En avisering om avbrott säger att disken har utrymme igen. |
 
@@ -35,7 +35,7 @@ Det här är på för varje server, ny eller uppgraderad. När en server uppgrad
 OneUptime beräknar när varje ClickHouse-disk blir full utifrån det som ClickHouse redan vet: hur mycket en dags telemetri tar på disken, under de senaste sju hela dagarna, och hur länge en dag av den sparas innan dess lagringstid tar bort den. En disk som fortfarande fylls upp till det som dess lagringstid behåller sägs därför inte bli full: telemetri som sparas i 15 dagar slutar att få disken att växa när dess första dag tas bort.
 
 - **OneUptime-hälsa > Kapacitet** och **OneUptime-hälsa > ClickHouse** visar varje disks senaste 30 dagar och säger när den blir full, till exempel ”Med 40 GB per dag blir den full om ungefär 5 dagar”, eller var dess lagringstid håller den, till exempel ”Med sin lagringstid planar den ut vid ungefär 480 GB av 500 GB”.
-- **OneUptime-hälsa > Kapacitet** säger under **Plan** om disken har plats för en och en halv gånger så mycket som dess data planar ut vid, och den storlek som räcker: med det `helm upgrade` som anger den på Kubernetes, eller som den storlek serverns disk ska utökas till på Docker Compose.
+- **OneUptime-hälsa > Kapacitet** säger under **Kapacitetsplan** om disken har plats för en och en halv gånger så mycket som dess data planar ut vid, och den storlek som räcker: med det `helm upgrade` som anger den på Kubernetes, eller som den storlek serverns disk ska utökas till på Docker Compose.
 - En disk som beräknas bli full inom 14 dagar är nära sin gräns, hur full den än är: varje huvudadministratör får e-postmeddelandet, som säger när den blir full, och OneUptime-hälsa visar ett fynd **ClickHouse-disk** med dagen. Inom 3 dagar får de det andra e-postmeddelandet, markerat som kritiskt, och fyndet är ett som ska åtgärdas. Aviseringen om avbrott via push och SMS skickas fortfarande vid 90 % använt.
 - En ny server säger att det inte finns tillräckligt med historik ännu: prognosen behöver tre dagars telemetri på disken.
 - Där ClickHouses parts inte kan läsas, till exempel på en nod som inte svarar, läser prognosen i stället diskens egna mätningar: medianen av dess förändringar från en dag till nästa under de senaste två veckorna.

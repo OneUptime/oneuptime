@@ -3,7 +3,7 @@
 La prontezza risponde a una domanda prima che lo faccia un incidente: se qualcosa scattasse adesso, ogni persona che le vostre policy di reperibilità avvisano verrebbe davvero raggiunta? Elenca ogni destinatario del progetto, dice chi è pronto e chi no, e vi permette di ricordare alle persone di completare la loro configurazione. Il report **Tempo di reperibilità dell'utente** mostra poi per quanto tempo ogni persona è stata reperibile.
 
 :::cards
-- [Come viene stabilito uno stato](#come-viene-stabilito-uno-stato): Pronto, Needs setup o Unreachable, e perché.
+- [Come viene stabilito uno stato](#come-viene-stabilito-uno-stato): Pronto, Da configurare o Irraggiungibile, e perché.
 - [La pagina Prontezza](#la-pagina-prontezza): Ogni destinatario del progetto, in un solo elenco.
 - [Ricordare alle persone di completare la configurazione](#ricordare-alle-persone-di-completare-la-configurazione): Un'e-mail che nomina ciò che manca.
 - [Applicare la sequenza predefinita](#applicare-la-sequenza-predefinita): La sequenza predefinita del progetto, per le persone che scegliete.
@@ -15,11 +15,14 @@ La prontezza risponde a una domanda prima che lo faccia un incidente: se qualcos
 ```mermaid title="Come viene stabilito lo stato di un destinatario"
 flowchart TB
     who["Qualcuno che una<br/>policy può avvisare"] --> member{"Membro del<br/>progetto?"}
-    member -->|"No"| unreachable["Unreachable"]
+    member -->|"No"| unreachable["Irraggiungibile"]
     member -->|"Sì"| usable{"Un metodo verificato<br/>su un canale attivo?"}
     usable -->|"No"| unreachable
-    usable -->|"Sì"| rules{"Una regola per<br/>ogni gravità?"}
-    rules -->|"No"| setup["Needs setup"]
+    usable -->|"Sì"| delivered{"I suoi ultimi avvisi<br/>sono stati consegnati?"}
+    delivered -->|"Su nessun metodo"| unreachable
+    delivered -->|"Non su uno dei metodi"| setup
+    delivered -->|"Sì"| rules{"Una regola per<br/>ogni gravità?"}
+    rules -->|"No"| setup["Da configurare"]
     rules -->|"Sì"| ready["Pronto"]
 ```
 
@@ -28,10 +31,12 @@ Un destinatario è chiunque una policy di reperibilità possa avvisare: una pers
 | Stato | Che cosa significa |
 | --- | --- |
 | **Pronto** | Ha un metodo verificato su un canale che il progetto ha attivato, e una regola per ogni gravità, su ogni scheda delle sue regole di reperibilità. |
-| **Da configurare** | È raggiungibile, ma alcune gravità non hanno una regola. La riga conta queste lacune. |
-| **Irraggiungibile** | Niente lo raggiunge: nessun metodo verificato, ogni metodo verificato è su un canale che il progetto ha disattivato, oppure non è membro del progetto. |
+| **Da configurare** | È raggiungibile, ma alcune gravità non hanno una regola, oppure gli ultimi avvisi inviati a uno dei suoi metodi non sono stati consegnati. La riga conta queste lacune, oppure indica **Mancata consegna**. |
+| **Irraggiungibile** | Niente lo raggiunge: nessun metodo verificato, ogni metodo verificato è su un canale che il progetto ha disattivato o i suoi ultimi avvisi non sono stati consegnati, oppure non è membro del progetto. |
 
 Una lacuna è una gravità senza regola, sulla scheda degli incidenti, degli episodi di incidenti, degli avvisi o degli episodi di avvisi. Una regola che disattiva di proposito una gravità non è una lacuna. Un avviso che trova una lacuna raggiunge comunque la persona sui suoi metodi verificati, a meno che il progetto non abbia disattivato questo ripiego: vedi [Quando nessuna regola corrisponde](/docs/notifications/index#quando-nessuna-regola-corrisponde).
+
+La prontezza guarda anche l'esito degli ultimi avvisi inviati a ogni numero SMS e WhatsApp. Quando i 3 più recenti degli ultimi 30 giorni sono tutti falliti per un motivo che dipende dal numero, come l'errore Twilio 30003 (il telefono è spento o non raggiungibile), 30005 (il numero è sconosciuto) o 21610 (la persona ha risposto STOP), quel numero non conta più come un modo per raggiungerla. **Copertura** nella sua riga lo segna come **Mancata consegna** e ne indica il motivo, con il codice di errore. Gli avvisi continuano a essere inviati a quel numero, e il primo che viene consegnato lo fa contare di nuovo. Un errore che non dipende dal numero, come uno del vostro account Twilio, non conta. Chiamate, e-mail e notifiche push non vengono valutate in questo modo.
 
 Quando il progetto chiede a tutte le persone reperibili un metodo telefonico, in **Telefono per le persone reperibili**, un destinatario senza un numero verificato per SMS, chiamate telefoniche o WhatsApp viene anche segnato **Nessun metodo telefonico**, qualunque sia il suo stato, e Stato della configurazione lo nomina. Nessuno resta escluso: una chiamata lo raggiunge comunque sui metodi che ha.
 
@@ -46,7 +51,7 @@ Sopra l'elenco, i riquadri contano **Destinatari**, **Pronto**, **Da configurare
 | Colonna | Che cosa mostra |
 | --- | --- |
 | **Destinatario** | La persona, con il suo indirizzo e-mail. |
-| **Stato** | **Pronto**, **Irraggiungibile** o quante lacune ha. |
+| **Stato** | **Pronto**, **Irraggiungibile**, quante lacune ha, oppure **Mancata consegna**. |
 | **Canali** | Un segmento per canale: pieno per un metodo verificato, vuoto per uno non ancora verificato. |
 | **Copertura** | Quante gravità hanno una regola, su ogni scheda, sul totale. |
 | **Raggiunto tramite** | Come la raggiungono le policy: ogni team che la avvisa tramite una regola di escalation, con il suo nome, oppure **Diretto**, **Pianificazione** o **Sostituzione**. |
@@ -87,7 +92,7 @@ Un modo che qualcuno non ha verificato viene escluso, e al suo posto quella pers
 
 ## L'e-mail settimanale sulla prontezza
 
-Una volta a settimana, OneUptime controlla ogni progetto che ha una policy di reperibilità. Quando qualcuno è **Irraggiungibile** o **Da configurare**, i Proprietari del progetto ricevono un'e-mail che elenca queste persone in due gruppi, chi non può essere avvisato affatto e chi è raggiungibile con lacune, fino a 20 nomi ciascuno, con un link alla pagina Prontezza.
+Una volta a settimana, OneUptime controlla ogni progetto che ha una policy di reperibilità. Quando qualcuno è **Irraggiungibile** o **Da configurare**, i Proprietari del progetto ricevono un'e-mail che elenca queste persone in gruppi, chi non può essere avvisato affatto, chi è raggiungibile con lacune e chi è raggiungibile ma i cui ultimi avvisi a uno dei metodi non sono stati consegnati, fino a 20 nomi ciascuno, con un link alla pagina Prontezza.
 
 Una settimana in cui tutti sono pronti non invia niente, quindi l'e-mail significa sempre che c'è qualcosa da sistemare. Quando qualcuno non può essere avvisato affatto, il suo oggetto inizia con `[Action Required]`.
 
@@ -111,6 +116,8 @@ La **Cronologia delle reperibilità** e i feed del calendario mostrano i turni p
 
 :::details Qualcuno è irraggiungibile, ma ha un numero di telefono verificato
 I suoi metodi potrebbero essere tutti su canali che il progetto ha disattivato: SMS, chiamate, WhatsApp e Telegram partono disattivati in un nuovo progetto. Vedi [Attivare un canale per il progetto](/docs/notifications/notification-methods#attivare-un-canale-per-il-progetto).
+
+Oppure gli ultimi avvisi inviati al numero non sono stati consegnati: **Copertura** nella sua riga allora lo indica, con il codice di errore. Il numero potrebbe essere passato a qualcun altro, il telefono potrebbe essere spento, oppure la persona potrebbe aver risposto STOP. Chiedetele di controllarlo in **Impostazioni utente → Metodi di notifica**, o di aggiungere un altro metodo. Il primo avviso consegnato a quel numero lo fa contare di nuovo.
 :::
 
 :::details Qualcuno manca dall'elenco

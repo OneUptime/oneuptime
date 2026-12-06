@@ -18,7 +18,10 @@ flowchart TB
     member -->|"Não"| unreachable["Unreachable"]
     member -->|"Sim"| usable{"Um método verificado<br/>em um canal ativo?"}
     usable -->|"Não"| unreachable
-    usable -->|"Sim"| rules{"Uma regra para<br/>cada gravidade?"}
+    usable -->|"Sim"| delivered{"Os últimos acionamentos<br/>foram entregues?"}
+    delivered -->|"Em nenhum método"| unreachable
+    delivered -->|"Não em um dos métodos"| setup
+    delivered -->|"Sim"| rules{"Uma regra para<br/>cada gravidade?"}
     rules -->|"Não"| setup["Needs setup"]
     rules -->|"Sim"| ready["Pronto"]
 ```
@@ -28,10 +31,12 @@ Um destinatário é qualquer pessoa que uma política de plantão pode acionar: 
 | Status | O que significa |
 | --- | --- |
 | **Pronto** | A pessoa tem um método verificado em um canal que o projeto ligou, e uma regra para cada gravidade, em cada aba das suas regras de plantão. |
-| **Precisa de configuração** | A pessoa pode ser contatada, mas algumas gravidades não têm regra. A linha conta essas lacunas. |
-| **Inacessível** | Nada chega à pessoa: nenhum método verificado, cada método verificado está em um canal que o projeto desligou, ou ela não é membro do projeto. |
+| **Precisa de configuração** | A pessoa pode ser contatada, mas algumas gravidades não têm regra, ou os últimos acionamentos enviados a um dos métodos dela não foram entregues. A linha conta as lacunas, ou diz **Não entregue**. |
+| **Inacessível** | Nada chega à pessoa: nenhum método verificado, cada método verificado está em um canal que o projeto desligou ou os últimos acionamentos dele não foram entregues, ou ela não é membro do projeto. |
 
 Uma lacuna é uma gravidade sem regra, na aba de incidentes, episódios de incidentes, alertas ou episódios de alertas. Uma regra que desliga uma gravidade de propósito não é uma lacuna. Um acionamento que encontra uma lacuna ainda chega à pessoa pelos métodos verificados dela, a menos que o projeto tenha desligado essa alternativa: veja [Quando nenhuma regra corresponde](/docs/notifications/index#quando-nenhuma-regra-corresponde).
+
+A Prontidão também olha o que aconteceu com os últimos acionamentos enviados a cada número de SMS e de WhatsApp. Quando os últimos 3 dos últimos 30 dias falharam todos por um motivo que é do número, como o erro 30003 do Twilio (o telefone está desligado ou fora de alcance), 30005 (o número é desconhecido) ou 21610 (a pessoa respondeu STOP), esse número deixa de contar como um meio de alcançá-la. **Cobertura** na linha dela o marca como **Não entregue**, e diz por quê, com o código de erro. Os acionamentos continuam sendo enviados a ele, e o próximo que for entregue faz com que ele volte a contar. Uma falha que não é do número, como uma da sua conta do Twilio, não conta. Chamadas, e-mails e notificações push não são julgados dessa forma.
 
 Quando o projeto pede um método por telefone a todos de plantão, em **Telefone para quem está de plantão**, um destinatário sem um número verificado de SMS, chamada telefônica ou WhatsApp também é marcado com **Sem método por telefone**, seja qual for o status, e Saúde da configuração o cita. Ninguém fica bloqueado: um acionamento ainda chega a ele pelos métodos que tem.
 
@@ -46,7 +51,7 @@ Acima da lista, os blocos contam **Destinatários**, **Pronto**, **Precisa de co
 | Coluna | O que mostra |
 | --- | --- |
 | **Destinatário** | A pessoa, com o endereço de e-mail dela. |
-| **Status** | **Pronto**, **Inacessível** ou quantas lacunas a pessoa tem. |
+| **Status** | **Pronto**, **Inacessível**, quantas lacunas a pessoa tem, ou **Não entregue**. |
 | **Canais** | Um segmento por canal: cheio para um método verificado, vazado para um ainda não verificado. |
 | **Cobertura** | Quantas gravidades têm regra, em cada aba, do total. |
 | **Alcançado via** | Como as políticas chegam à pessoa: cada equipe que a aciona por meio de uma regra de escalonamento, pelo nome, ou **Direto**, **Agendamento** ou **Substituição**. |
@@ -87,7 +92,7 @@ Uma forma que alguém não verificou fica de fora, e a pessoa mantém as própri
 
 ## O e-mail semanal de prontidão
 
-Uma vez por semana, o OneUptime verifica cada projeto que tem uma política de plantão. Quando alguém nele está **Inacessível** ou **Precisa de configuração**, os Proprietários do projeto recebem um e-mail que lista essas pessoas em dois grupos, quem não pode ser acionado de jeito nenhum e quem pode ser contatado com lacunas, até 20 nomes cada, com um link para a página Prontidão.
+Uma vez por semana, o OneUptime verifica cada projeto que tem uma política de plantão. Quando alguém nele está **Inacessível** ou **Precisa de configuração**, os Proprietários do projeto recebem um e-mail que lista essas pessoas em grupos, quem não pode ser acionado de jeito nenhum, quem pode ser contatado com lacunas, e quem pode ser contatado mas teve os últimos acionamentos a um dos métodos não entregues, até 20 nomes cada, com um link para a página Prontidão.
 
 Uma semana em que todos estão prontos não envia nada, então o e-mail sempre significa que há algo a corrigir. Quando alguém não pode ser acionado de jeito nenhum, o assunto começa com `[Action Required]`.
 
@@ -111,6 +116,8 @@ A **Linha do tempo de plantões** e os feeds de calendário mostram os turnos pa
 
 :::details Alguém está inacessível, mas tem um número de telefone verificado
 Talvez todos os métodos dessa pessoa estejam em canais que o projeto desligou: SMS, ligações, WhatsApp e Telegram começam desligados em um projeto novo. Veja [Ative um canal para o seu projeto](/docs/notifications/notification-methods#ative-um-canal-para-o-seu-projeto).
+
+Ou os últimos acionamentos enviados ao número não foram entregues: **Cobertura** na linha da pessoa diz isso, com o código de erro. O número pode ter mudado de dono, o telefone pode estar desligado, ou a pessoa pode ter respondido STOP. Peça a ela que o verifique em **Configurações do usuário → Métodos de notificação**, ou que adicione outro método. O próximo acionamento entregue a ele faz com que ele volte a contar.
 :::
 
 :::details Alguém não aparece na lista

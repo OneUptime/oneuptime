@@ -449,6 +449,19 @@ const PAGE_WORDS: Array<string> = [
   GLOBAL_RUNNER_RELEASE_FIX,
 ];
 
+/*
+ * The words a language says as English does, as the Admin Dashboard's guard
+ * lets it (AdminOwnPagesStringsLocales): "Datastores" is a loanword in these
+ * languages, German says "Build" and "Edition" and French "Versions" as
+ * English does.
+ */
+const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
+  de: ["Build", "Edition"],
+  fr: ["Versions", "Datastores"],
+  pt: ["Datastores"],
+  nl: ["Datastores"],
+};
+
 describe("in every language the Admin Dashboard speaks", () => {
   test.each([...ADMIN_DASHBOARD_LANGUAGES])(
     "%s has every word, with its placeholders, in its own language",
@@ -469,7 +482,13 @@ describe("in every language the Admin Dashboard speaks", () => {
         expect(getTemplatePlaceholders(String(locale[words])).sort()).toEqual(
           getTemplatePlaceholders(words).sort(),
         );
-        expect({ language, words, same: locale[words] === words }).toEqual({
+        expect({
+          language,
+          words,
+          same:
+            locale[words] === words &&
+            !(SAME_AS_ENGLISH_IN[language] || []).includes(words),
+        }).toEqual({
           language,
           words,
           same: false,

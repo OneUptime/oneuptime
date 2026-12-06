@@ -143,4 +143,28 @@ export default class InstanceIngestLossPeriod extends BaseModel {
     type: ColumnType.JSON,
   })
   public reasons?: JSONObject = undefined;
+
+  /*
+   * The queues the queue's Valkey held jobs in when it lost what it held,
+   * with how many each held (#12773): notifications not yet sent, workflow
+   * runs and the rest, besides the telemetry. Empty when it held none, and
+   * on a stretch recorded before they were kept.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Lost Queues",
+    description:
+      "The queues the queue's Valkey held jobs in when it lost what it held in this stretch, with how many jobs each held at the last look before: the most any process saw.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.JSON,
+  })
+  public lostQueues?: JSONObject = undefined;
 }

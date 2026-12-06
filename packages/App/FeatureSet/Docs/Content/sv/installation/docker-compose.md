@@ -577,7 +577,7 @@ När den här servern når internet bara genom en proxy behöver tre delar av On
 
 | Det som når internet | Var dess proxy anges |
 | --- | --- |
-| OneUptimes app och globala Runner, och workern, den kritiska workern och telemetriskrivaren i skalningsöverlägget: e-post- och sms-leverantörer, Slack, Microsoft Teams, webhooks, AI-leverantörer och Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` och `NO_PROXY` i `config.env` |
+| OneUptimes app och globala Runner, och workern, den kritiska workern och telemetriskrivaren i skalningsöverlägget: e-post- och sms-leverantörer, Slack, Microsoft Teams, webhooks, LLM-leverantörer och Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` och `NO_PROXY` i `config.env` |
 | Sonden, för de webbplatser den övervakar | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` och `GLOBAL_PROBE_1_NO_PROXY` i `config.env` |
 | Docker, när den hämtar OneUptimes avbildningar | Docker-daemonens egen proxy |
 
@@ -665,7 +665,7 @@ npm start
 `npm start` kontrollerar filen först. Den stannar när filen saknas eller inte innehåller något certifikat, och säger hur många certifikatutfärdare OneUptime litar på.
 :::
 
-Docker Compose monterar filen, skrivskyddad, i appen, ingressen, sonderna och den globala Runnern, och i workern, den kritiska workern och telemetriskrivaren i skalningsöverlägget. Var och en av dem litar på den utöver de publika certifikatutfärdarna: för e-post, enkel inloggning, webhooks, AI-leverantörer, Let's Encrypt och varje monitor. När sonderna startar ger de den också till webbläsarna i syntetiska monitorer. Den [fristående snabbstarten](#fristående-snabbstart-ingen-kloning-ingen-nodejs) monterar ingen sådan fil: för att lita på en egen certifikatutfärdare kör du OneUptime med installationsprogrammet.
+Docker Compose monterar filen, skrivskyddad, i appen, ingressen, sonderna och den globala Runnern, och i workern, den kritiska workern och telemetriskrivaren i skalningsöverlägget. Var och en av dem litar på den utöver de publika certifikatutfärdarna: för e-post, enkel inloggning, webhooks, LLM-leverantörer, Let's Encrypt och varje monitor. När sonderna startar ger de den också till webbläsarna i syntetiska monitorer. Den [fristående snabbstarten](#fristående-snabbstart-ingen-kloning-ingen-nodejs) monterar ingen sådan fil: för att lita på en egen certifikatutfärdare kör du OneUptime med installationsprogrammet.
 
 Varje container läser filen när den startar. När du har ändrat vad filen innehåller startar du om OneUptime:
 
@@ -979,7 +979,7 @@ Med profilen `pgbouncer` ser PostgreSQL bara de anslutningar som PgBouncers pool
 
 För att behålla överlägget och dess profiler genom `npm start` och `npm run update` anger du dem i `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, och `COMPOSE_PROFILES` med de profiler du kör, till exempel `worker,pgbouncer`. `config.example.env` listar varje inställning som överlägget läser.
 
-För att ta reda på om en server behöver överlägget öppnar du **Admin Dashboard → OneUptime-hälsa → Kapacitet**. Under **Plan** jämför den telemetrin som servern tog emot de senaste 30 dagarna med [startnivåerna](/docs/installation/sizing#startnivåer), och skriver ut de `config.env`-rader som kör skikten i profilen `medium`, sammanslagna med de filer och profiler som `config.env` redan anger, och sedan `npm start`.
+För att ta reda på om en server behöver överlägget öppnar du **Admin Dashboard → OneUptime-hälsa → Kapacitet**. Under **Kapacitetsplan** jämför den telemetrin som servern tog emot de senaste 30 dagarna med [startnivåerna](/docs/installation/sizing#startnivåer), och skriver ut de `config.env`-rader som kör skikten i profilen `medium`, sammanslagna med de filer och profiler som `config.env` redan anger, och sedan `npm start`.
 
 ## Lägg OneUptimes data på en egen disk
 
@@ -1078,6 +1078,10 @@ När appen startar om ger Docker den en minut att stoppa. Appen använder den f�
 Den nya versionens databasmigreringar körs när appen startar, innan den svarar. De flesta tar några sekunder. En som bygger ett index på en stor tabell, eller väntar på ett lås, kan ta många minuter. Docker ger appen 20 minuter att bli redo, och startar `ingress`, `probe-1` och `global-runner` när den är det. Under tiden namnger `npm run doctor` migreringen som körs, med appens sista rader, och appens `/status/ready` svarar `503` med dess namn och sedan när den körs. Låt den bli klar: startar du om appen rullas migreringen tillbaka, och nästa start kör den igen. Om migreringarna tar längre tid än 20 minuter stannar `npm run update` med `dependency failed to start`, och doctor-kommandot säger vilken som fortfarande körs. När den är klar kör du `npm start` för att starta resten.
 
 Innan den hämtar kontrollerar `npm run update` att disken där Docker förvarar sina avbildningar har plats för de nya: ungefär lika mycket som OneUptime-avbildningarna som körs nu tar, och 2 GB för databaserna därutöver. Med mindre stannar den innan den ändrar något och säger hur mycket som behöver frigöras; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` uppdaterar ändå. När den nya versionen är igång tar den bort de tidigare versionernas avbildningar som ingen container använder, så att de inte fyller disken uppdatering efter uppdatering. Den tar bara bort OneUptimes avbildningar och dem som den här installationen körde, aldrig en avbildning som en container använder, och aldrig en volym. För att behålla dem kör du `npm run update -- --keep-old-images` eller sätter `ONEUPTIME_KEEP_OLD_IMAGES=true` i `config.env`. `npm run cleanup` tar bort dem när du kör den.
+
+Innan den ändrar något frågar `npm run update` om den ska köra `npm run backup`. Med Enterprise Editions säkerhetskopior konfigurerade och schemalagda säkerhetskopior påslagna låter den i stället appen som körs säkerhetskopiera PostgreSQL, när den nya versionen har databasmigreringar att köra, och väntar på den säkerhetskopian: när den misslyckas stoppar uppdateringen med dess fel och ändrar ingenting. Med `npm run backup` schemalagt varje natt och ingen vid terminalen som kan svara, som i ett cron-jobb, kör den `npm run backup` först, om inte den nya versionen saknar migreringar att köra. `ONEUPTIME_SKIP_BACKUP=true npm run update` tar ingen säkerhetskopia alls, och `SKIP_PRE_UPGRADE_BACKUP=true npm run update` ingen av Enterprise Editions.
+
+`npm run upgrade` gör allt detta, och mer: den stannar innan den ändrar något när `npm run doctor` hittar något att åtgärda, tillämpar den nya versionens migreringar medan versionen som körs fortfarande är i drift, så att statussidorna fortsätter att svara, och säger efteråt vad som tillkom och vad som upphörde. Se [Uppgradera med ett kommando](/docs/installation/upgrading#uppgradera-med-ett-kommando).
 
 Att byta till en ny huvudversion (från 13 till 14, till exempel) kan kräva mer: läs [Uppgradera OneUptime](/docs/installation/upgrading) innan du börjar.
 

@@ -569,9 +569,10 @@ describe("Upgrading: breaking changes between releases, held to what lists them 
     );
 
     expect(reviewAt).toBeGreaterThan(-1);
-    expect(
-      update.indexOf("const backupResult = handlePreUpdateBackup({"),
-    ).toBeGreaterThan(reviewAt);
+    // The backup going forward: the Enterprise Edition's, or backup.sh's (#12908).
+    expect(update.indexOf("await backUpBeforeUpdate(")).toBeGreaterThan(
+      reviewAt,
+    );
     // Read with git from the commit the checkout moves to, before it moves.
     expect(update).toContain("        commit: plan.move,\n");
     expect(review).toContain(

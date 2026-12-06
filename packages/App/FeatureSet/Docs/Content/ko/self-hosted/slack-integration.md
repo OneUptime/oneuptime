@@ -149,7 +149,7 @@ Slack 앱의 **Event Subscriptions**에서 요청 URL을 확인합니다. OneUpt
 | 이벤트 | 멘션, 메시지, 반응, 고정. 예를 들어 메시지를 메모로 저장 | `POST /api/slack/events` |
 | 앱의 **Home** 탭 | 내 온콜 근무와 열린 인시던트와 경고, 그리고 인시던트 선언, 유지 관리 예약, 다른 사람 호출, 온콜 담당자 확인을 위한 버튼 | `POST /api/slack/events` 와 `POST /api/slack/interactive` |
 | 앱이 추가된 각 채널의 인사 | OneUptime AI 에게 질문하는 방법과 알림 규칙을 추가하는 위치 | `POST /api/slack/events` |
-| Hearing that the app was uninstalled | The project's Slack card says **작동 안 함** at once, and the 프로젝트 소유자 and 프로젝트 관리자 are emailed | `POST /api/slack/events` |
+| 앱 제거 감지 | 프로젝트의 Slack 카드에 즉시 **작동 안 함**이 표시되고, 프로젝트 소유자와 프로젝트 관리자에게 이메일이 갑니다 | `POST /api/slack/events` |
 
 ### 메시지의 이미지
 
@@ -173,7 +173,7 @@ Slack 앱의 **Event Subscriptions**에서 요청 URL을 확인합니다. OneUpt
 
 Slack Enterprise Grid에서 조직 전체에 설치한 앱도 관리자가 조직의 워크스페이스에 OneUptime을 추가하거나 제거한 것을 알려면 같은 업데이트가 필요합니다. 업데이트하면 앱이 `team_access_granted` 와 `team_access_revoked` 이벤트를 구독하고, OneUptime이 워크스페이스를 바로 다시 읽습니다. 그전까지는 워크스페이스가 필요할 때 마지막으로 읽은 지 10분이 넘었으면 다시 읽고, 누군가 **Slack 워크스페이스 목록** 카드에서 **새로고침**을 클릭할 때도 다시 읽습니다. 스코프는 추가되지 않으므로 다시 연결할 필요가 없습니다.
 
-An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **작동 안 함**, and the 프로젝트 소유자 and 프로젝트 관리자 are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
+OneUptime이 앱 제거를 알아차리게 되기 전에 만든 앱도 이를 즉시 알리려면 같은 업데이트가 필요합니다. 업데이트하면 앱이 `app_uninstalled`와 `tokens_revoked` 이벤트를 구독합니다. 앱이 워크스페이스에서 제거되거나 봇의 토큰이 취소되면, 그 앱에 연결된 각 프로젝트의 Slack 카드에 **작동 안 함**이 표시되고 프로젝트 소유자와 프로젝트 관리자에게 이메일이 갑니다. 그 전까지는 Slack이 처음으로 게시를 거부할 때 OneUptime이 알게 됩니다. 스코프를 추가하지 않으므로 다시 연결할 것은 없습니다.
 
 ## 자체 호스팅 배포의 네트워크 접근
 
@@ -253,17 +253,17 @@ Slack이 돌려보냈는데 연결이 되지 않았다면, 시작한 Slack 페�
 | **"이 OneUptime 서버에는 Slack이 설정되어 있지 않습니다."** | `SLACK_APP_CLIENT_ID`와 `SLACK_APP_CLIENT_SECRET`을 설정하고([환경 변수](#환경-변수) 참고) OneUptime을 다시 시작하세요. |
 | **"OneUptime이 연결을 완료하지 못했습니다. 다시 시도하세요."** | Slack이 오류로 응답했거나, 마무리하는 동안 요청이나 쓰기가 실패했습니다. 어느 쪽인지는 OneUptime 서버 로그에 나옵니다. 다시 시도하고, 계속 발생하면 로그와 Slack 앱 설정을 확인하세요. |
 
-### When OneUptime Health says the Slack app does not work
+### OneUptime 상태에 Slack 앱이 작동하지 않는다고 표시되면
 
-The Slack app's settings are the server's, so when they stop working, Slack stops working in every project at once. OneUptime checks them as Slack is used, and **OneUptime 상태** and **서버 설정** in the Admin Dashboard say what is wrong, with the fix. `npm run doctor` prints the same finding.
+Slack 앱의 설정은 서버의 설정이므로, 설정이 작동하지 않게 되면 모든 프로젝트에서 한꺼번에 Slack이 작동하지 않습니다. OneUptime은 Slack이 사용될 때 설정을 확인하며, Admin Dashboard의 **OneUptime 상태**와 **서버 설정**에 무엇이 잘못되었는지와 해결 방법이 표시됩니다. `npm run doctor`도 같은 발견 사항을 출력합니다.
 
-| OneUptime Health says | What to do |
+| OneUptime 상태에 표시되는 내용 | 할 일 |
 | --- | --- |
-| OneUptime has refused Slack's requests: their signature does not match `SLACK_APP_SIGNING_SECRET` | Slack's requests have been refused for 10 minutes or more, and none was accepted since, so buttons, slash commands and events do nothing. Copy the **Signing Secret** from the app's **Basic Information** page again, set `SLACK_APP_SIGNING_SECRET`, and [apply the configuration](#구성-적용). The finding clears at the next request from Slack that matches. |
-| Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
-| The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#환경-변수). |
+| OneUptime이 Slack의 요청을 거부하고 있습니다: 요청의 서명이 `SLACK_APP_SIGNING_SECRET`과 일치하지 않습니다 | Slack의 요청이 10분 이상 거부되었고 그 뒤로 받아들여진 요청이 없어, 버튼, 슬래시 명령, 이벤트가 아무것도 하지 않습니다. 앱의 **Basic Information** 페이지에서 **Signing Secret**을 다시 복사해 `SLACK_APP_SIGNING_SECRET`을 설정하고 [구성을 적용](#구성-적용)하세요. Slack에서 오는 다음 요청의 서명이 일치하면 이 발견 사항이 사라집니다. |
+| Slack이 Slack 앱의 클라이언트 ID나 시크릿을 거부하고 있습니다 | Slack이 연결에 `invalid_client_id` 또는 `bad_client_secret`으로 응답해, 어떤 프로젝트도 Slack을 연결할 수 없고 누구도 Slack으로 로그인할 수 없습니다. **Client ID**와 **Client Secret**을 다시 복사하고(다시 생성했다면 새 값), `SLACK_APP_CLIENT_ID`와 `SLACK_APP_CLIENT_SECRET`을 설정한 다음 구성을 적용하세요. 다음 연결이 완료되면 이 발견 사항이 사라집니다. |
+| Slack 앱이 일부만 설정되어 있습니다 | 세 설정 중 일부만 설정되어 있습니다. [환경 변수](#환경-변수)에 나온 대로 세 가지를 모두 설정하세요. |
 
-Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
+버튼 누르기 같은 요청을 Slack이 서버에 보내기 전까지 서버 설정에는 앱이 아직 확인되지 않았다고 표시되며, 앱의 설정을 바꾸면 확인이 다시 시작됩니다. 서명이 없거나, 형식이 잘못되었거나, 오래된 요청은 이전처럼 거부되며 집계되지 않습니다.
 
 ### 기타 문제
 
