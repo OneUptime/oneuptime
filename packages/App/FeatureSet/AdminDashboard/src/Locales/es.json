@@ -2078,7 +2078,7 @@
   "Page everyone through this channel": "Avisar a todos por este canal",
   "OneUptime adds this channel to everyone's on-call rules, including people who join later. Turn this off to let people add it to their own rules.": "OneUptime añade este canal a las reglas de guardia de todos, incluidas las personas que se unan más tarde. Desactívelo para que cada persona lo añada a sus propias reglas.",
   "Pages Everyone": "Avisa a todos",
-  "Working": "Funcionando",
+  "Working": "Funciona",
   "Untested": "Sin probar",
   "Failing since {{time}} ({{reason}}).": "Fallando desde el {{time}} ({{reason}}).",
   "Last delivered {{time}}.": "Última entrega el {{time}}.",
