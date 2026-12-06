@@ -3,11 +3,11 @@
 OneUptime enregistre comment il se porte pendant qu'il tourne : les requêtes auxquelles il répond, les tâches qu'il met en file d'attente et exécute, ses bases de données, sa boucle d'événements, la télémétrie qu'il ingère et les notifications qu'il envoie, avec les traces et les journaux de ce même travail. Envoyez-les à un projet OneUptime, à un OpenTelemetry Collector, à Datadog, ou à Prometheus et Grafana, et vous verrez une file lente ou une tâche en échec avant les personnes qui comptent sur OneUptime.
 
 :::cards
-- [L'envoyer à ce OneUptime](#send-it-to-this-oneuptime): Un seul interrupteur dans l'Admin Dashboard, avec un projet, un tableau de bord et des alertes.
-- [L'activer](#turn-it-on): Les paramètres de l'exportateur, et l'interrupteur de chaque service Docker Compose.
-- [Où l'envoyer](#where-to-send-it): Un projet OneUptime, un collecteur, Datadog, Prometheus.
-- [Des alertes pour commencer](#alerts-to-start-from): Sept alertes, chacune avec sa requête.
-- [Les métriques](#the-metrics): Chaque métrique, avec son unité et ses attributs.
+- [L'envoyer à ce OneUptime](#lenvoyer-à-ce-oneuptime): Un seul interrupteur dans l'Admin Dashboard, avec un projet, un tableau de bord et des alertes.
+- [L'activer](#lactiver): Les paramètres de l'exportateur, et l'interrupteur de chaque service Docker Compose.
+- [Où l'envoyer](#où-lenvoyer): Un projet OneUptime, un collecteur, Datadog, Prometheus.
+- [Des alertes pour commencer](#des-alertes-pour-commencer): Sept alertes, chacune avec sa requête.
+- [Les métriques](#les-métriques): Chaque métrique, avec son unité et ses attributs.
 :::
 
 ## Fonctionnement
@@ -29,7 +29,7 @@ OneUptime envoie ses traces, ses métriques et ses journaux par OTLP au point de
 
 ## Avant de commencer
 
-- **Envoyez-la à un autre OneUptime si vous le pouvez.** Si cette installation est lente ou arrêtée, OneUptime Cloud, ou une deuxième installation, continue de vous prévenir. Une installation qui se surveille elle-même, comme le met en place [L'envoyer à ce OneUptime](#send-it-to-this-oneuptime), ne prévient plus personne quand elle s'arrête, et quand elle est surchargée, sa propre télémétrie alourdit la charge.
+- **Envoyez-la à un autre OneUptime si vous le pouvez.** Si cette installation est lente ou arrêtée, OneUptime Cloud, ou une deuxième installation, continue de vous prévenir. Une installation qui se surveille elle-même, comme le met en place [L'envoyer à ce OneUptime](#lenvoyer-à-ce-oneuptime), ne prévient plus personne quand elle s'arrête, et quand elle est surchargée, sa propre télémétrie alourdit la charge.
 - **Gardez le niveau de journalisation à INFO quand il s'envoie sa télémétrie.** En DEBUG, OneUptime journalise à mesure qu'il ingère de la télémétrie : les journaux qu'il s'envoie produisent donc d'autres journaux, qui en produisent d'autres encore. L'interrupteur de l'Admin Dashboard limite les journaux qu'il envoie au niveau INFO et au-dessus. Avec votre propre point de terminaison qui pointe vers ce OneUptime, laissez `LOG_LEVEL` dans `config.env`, ou `logLevel` dans le chart Helm, à `INFO` ou au-dessus.
 - **Surveillez-le aussi de l'extérieur.** Sa propre télémétrie s'arrête quand il s'arrête. Faites-lui envoyer un heartbeat à OneUptime Cloud, avec `SELF_HEARTBEAT_URL` dans Docker Compose ou `selfMonitoring.heartbeatUrl` dans le chart Helm, et vous serez prévenu quand il s'arrête. Les guides [Docker Compose](/docs/installation/docker-compose) et [Kubernetes et Helm](/docs/installation/kubernetes) expliquent comment, à la section « Surveiller OneUptime de l'extérieur ».
 
@@ -40,7 +40,7 @@ Sur une installation OneUptime auto-hébergée, un seul interrupteur envoie sa t
 - Un projet, **OneUptime (this instance)**, dont le propriétaire est l'administrateur principal qui l'a activé.
 - Une [clé d'ingestion](/docs/telemetry/ingestion-keys) Server dans ce projet, avec laquelle les services de OneUptime envoient leur télémétrie.
 - Un tableau de bord, **OneUptime** : les requêtes et les réponses 5xx par route, les tâches en attente dans chaque file, les connexions de la base de données, ce que l'ingestion a accepté et refusé, la boucle d'événements et la mémoire de chaque service, et les notifications envoyées et en échec.
-- Un [moniteur de métriques](/docs/monitor/metrics-monitor) pour chacune des [alertes ci-dessous](#alerts-to-start-from), sauf `OneUptimeMetricsDown`, qui lit une série que seul Prometheus enregistre. Chacun ouvre une alerte.
+- Un [moniteur de métriques](/docs/monitor/metrics-monitor) pour chacune des [alertes ci-dessous](#des-alertes-pour-commencer), sauf `OneUptimeMetricsDown`, qui lit une série que seul Prometheus enregistre. Chacun ouvre une alerte.
 
 En moins d'une minute, chaque processus serveur de OneUptime commence à y envoyer ses métriques, ses traces et ses journaux, sous le nom de service `api`, et chaque sonde globale en fait autant à son prochain signalement, sous le nom `probe`. La page liste chaque service à mesure qu'il arrive, avec la dernière fois qu'il a donné signe de vie. Les sondes d'un projet, l'agent Runbook et l'ingress n'y envoient rien.
 
@@ -52,7 +52,7 @@ Tant qu'il est activé :
 
 Désactivez l'interrupteur, et chaque service cesse d'envoyer en moins d'une minute. Le projet, son tableau de bord, ses moniteurs et leurs données restent, et le réactiver envoie au même projet. Un tableau de bord ou un moniteur que vous avez supprimé n'est pas recréé. Un projet supprimé est recréé, avec tout son contenu, et une clé supprimée, désactivée ou expirée est remplacée.
 
-Le projet se trouve sur l'installation OneUptime qu'il surveille : il se tait donc quand OneUptime s'arrête. Gardez aussi un heartbeat vers un autre OneUptime, comme l'indique [Avant de commencer](#before-you-start) : la page montre si ce heartbeat obtient une réponse. OneUptime Cloud n'a pas cet interrupteur, car sa propre équipe le surveille.
+Le projet se trouve sur l'installation OneUptime qu'il surveille : il se tait donc quand OneUptime s'arrête. Gardez aussi un heartbeat vers un autre OneUptime, comme l'indique [Avant de commencer](#avant-de-commencer) : la page montre si ce heartbeat obtient une réponse. OneUptime Cloud n'a pas cet interrupteur, car sa propre équipe le surveille.
 
 ## L'activer
 
@@ -98,15 +98,15 @@ OneUptime ajoute lui-même `/v1/traces`, `/v1/metrics` et `/v1/logs` au point de
 | — | `openTelemetryExporter.existingSecret.name` | Un Secret à vous qui contient les en-têtes, pour qu'aucune spécification de pod ne les contienne |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` pour un projet OneUptime ; vide, des totaux cumulés, pour Prometheus et la plupart des autres backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | La part des requêtes, des tâches et des exécutions planifiées dont les traces sont envoyées, de `0` à `1` |
-| `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Le port du point de terminaison Prometheus : voir [Prometheus et Grafana](#prometheus-and-grafana) |
+| `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Le port du point de terminaison Prometheus : voir [Prometheus et Grafana](#prometheus-et-grafana) |
 
 ## Où l'envoyer
 
 ### Un projet OneUptime
 
-Envoyez-la à un projet sur OneUptime Cloud, avec `https://oneuptime.com/otlp` comme point de terminaison, ou sur une deuxième installation à vous. Créez une [clé d'ingestion](/docs/telemetry/ingestion-keys) Server dans ce projet, et envoyez-la sous la forme `x-oneuptime-token=YOUR_INGESTION_KEY`. Pour un projet sur ce OneUptime, l'interrupteur de l'Admin Dashboard crée le projet et sa clé à votre place : voir [L'envoyer à ce OneUptime](#send-it-to-this-oneuptime).
+Envoyez-la à un projet sur OneUptime Cloud, avec `https://oneuptime.com/otlp` comme point de terminaison, ou sur une deuxième installation à vous. Créez une [clé d'ingestion](/docs/telemetry/ingestion-keys) Server dans ce projet, et envoyez-la sous la forme `x-oneuptime-token=YOUR_INGESTION_KEY`. Pour un projet sur ce OneUptime, l'interrupteur de l'Admin Dashboard crée le projet et sa clé à votre place : voir [L'envoyer à ce OneUptime](#lenvoyer-à-ce-oneuptime).
 
-Réglez la temporalité des métriques sur `delta` : les graphiques du projet additionnent les points de chaque pas, ils ne lisent donc exactement les comptes et les percentiles d'une période qu'à partir de deltas. Les services apparaissent sous **Télémétrie**, chacun sous son propre nom. Tracez n'importe quelle métrique dans l'[Explorateur de métriques](/docs/telemetry/metrics-explorer), ou interrogez-la avec [PromQL](/docs/telemetry/promql), où les noms des [alertes ci-dessous](#alerts-to-start-from) fonctionnent tels quels. Pour être prévenu, créez un [moniteur de métriques](/docs/monitor/metrics-monitor) qui surveille une expression PromQL.
+Réglez la temporalité des métriques sur `delta` : les graphiques du projet additionnent les points de chaque pas, ils ne lisent donc exactement les comptes et les percentiles d'une période qu'à partir de deltas. Les services apparaissent sous **Télémétrie**, chacun sous son propre nom. Tracez n'importe quelle métrique dans l'[Explorateur de métriques](/docs/telemetry/metrics-explorer), ou interrogez-la avec [PromQL](/docs/telemetry/promql), où les noms des [alertes ci-dessous](#des-alertes-pour-commencer) fonctionnent tels quels. Pour être prévenu, créez un [moniteur de métriques](/docs/monitor/metrics-monitor) qui surveille une expression PromQL.
 
 ### Un OpenTelemetry Collector
 
@@ -156,7 +156,7 @@ metrics:
 ```
 
 - `serviceMonitor` ajoute un ServiceMonitor, `<release>-metrics`, qui collecte les métriques des pods `app`, `worker`, `critical-worker`, `telemetry-writer`, `ingest` et des sondes : chaque charge de travail activée qui envoie de la télémétrie. Il active aussi le port des métriques.
-- `prometheusRule` ajoute les [alertes ci-dessous](#alerts-to-start-from) sous forme de PrometheusRule, `<release>-metrics`.
+- `prometheusRule` ajoute les [alertes ci-dessous](#des-alertes-pour-commencer) sous forme de PrometheusRule, `<release>-metrics`.
 - `grafanaDashboard` ajoute une ConfigMap, `<release>-grafana-dashboard`, avec l'étiquette `grafana_dashboard: "1"`, que charge le sidecar de Grafana. `metrics.grafanaDashboard.namespace` la place dans l'espace de noms de Grafana plutôt que dans celui de la release.
 
 Chacun est désactivé par défaut. Le ServiceMonitor et la PrometheusRule ne sont créés que là où le cluster a les CRD du Prometheus Operator ; ailleurs, `helm install` réussit quand même, et ses notes indiquent ce qui a été laissé de côté. Avec votre propre configuration de collecte à la place, définissez seulement `metrics.prometheus.enabled: true`, et collectez le port `metrics` des Services `<release>-<workload>-metrics`.
@@ -332,7 +332,7 @@ Elle lit `up`, que Prometheus enregistre à chaque collecte : un projet OneUptim
 
 ## Les métriques
 
-Chaque métrique que OneUptime enregistre sur lui-même, classée selon ce qu'elle mesure. Les noms sont ceux d'OpenTelemetry ; collectés, un `.` devient un `_`, comme dans [Prometheus et Grafana](#prometheus-and-grafana). Un compteur ne fait que croître : lisez son taux. Un histogramme compte les valeurs par compartiments : lisez ses percentiles. Une jauge, comme un compteur bidirectionnel, est une valeur telle qu'elle est maintenant ; au format de Prometheus, un compteur bidirectionnel est une jauge.
+Chaque métrique que OneUptime enregistre sur lui-même, classée selon ce qu'elle mesure. Les noms sont ceux d'OpenTelemetry ; collectés, un `.` devient un `_`, comme dans [Prometheus et Grafana](#prometheus-et-grafana). Un compteur ne fait que croître : lisez son taux. Un histogramme compte les valeurs par compartiments : lisez ses percentiles. Une jauge, comme un compteur bidirectionnel, est une valeur telle qu'elle est maintenant ; au format de Prometheus, un compteur bidirectionnel est une jauge.
 
 Chaque attribut prend l'une de quelques valeurs, comme le nom d'une file ou le modèle d'une route, jamais une personne ou un enregistrement. Les exceptions sont `oneuptime.telemetry.ingest.dropped.count`, qui nomme le projet et le filtre de suppression, et les métriques de notification, qui nomment un canal personnalisé. Chaque métrique porte aussi les attributs propres du service : `service.name`, et sur Kubernetes son pod, son espace de noms et son nœud.
 
@@ -631,7 +631,7 @@ Votre Prometheus choisit les ServiceMonitors et les règles d'après leurs étiq
 :::
 
 :::details Un compte ne fait que croître dans un projet OneUptime
-Les métriques arrivent sous forme de totaux cumulés. Réglez la temporalité des métriques sur `delta`, comme dans [Un projet OneUptime](#a-oneuptime-project).
+Les métriques arrivent sous forme de totaux cumulés. Réglez la temporalité des métriques sur `delta`, comme dans [Un projet OneUptime](#un-projet-oneuptime).
 :::
 
 ## Étapes suivantes

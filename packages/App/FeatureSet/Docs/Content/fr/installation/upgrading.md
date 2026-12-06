@@ -15,7 +15,7 @@ Trois règles rendent une mise à niveau sûre :
 
 - **Montez d'une seule version majeure à la fois** (par exemple 6 → 7 → 8). Ne sautez aucune version majeure.
 - **Sautez à votre gré les versions mineures et correctives** (par exemple 8.1 → 8.4), du moment que vous suivez leurs notes de version.
-- **Sauvegardez avant chaque mise à niveau**, et [vérifiez que vous savez restaurer la sauvegarde](/docs/installation/disaster-recovery#rehearse-a-restore).
+- **Sauvegardez avant chaque mise à niveau**, et [vérifiez que vous savez restaurer la sauvegarde](/docs/installation/disaster-recovery#répéter-une-restauration).
 
 ```mermaid title="Une version majeure à la fois"
 flowchart TB
@@ -219,7 +219,7 @@ A Redis or a managed cache in Valkey's place says no Valkey version, and OneUpti
 
 To move PostgreSQL to a newer major version, which takes a dump and a restore:
 
-- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
+- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#passer-postgresql-à-une-version-majeure-plus-récente) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
 - On Kubernetes, the chart's own PostgreSQL stays on 15 for an install that has data, as PostgreSQL 17 does not start on it. Moving it to CloudNativePG, which runs 17, with `postgresOperator.cnpg.migrateFrom: standalone` copies it with a dump and a restore, so across major versions too, as [the chart's guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) describes. A new install can set `postgresql.image.tag: "17"` before its first start.
 - A PostgreSQL of your own moves as its provider describes. Back up first.
 

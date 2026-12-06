@@ -3,17 +3,17 @@
 OneUptime se vérifie lui-même toutes les 5 minutes : ses bases de données, ses tâches en arrière-plan, ses sondes, son adresse et ses réglages. Ce qui demande votre attention est listé en haut de **Santé OneUptime** dans l'Admin Dashboard, du plus grave au moins grave. Sur le serveur, `npm run doctor` avec Docker Compose, et `helm test` et `diagnose.sh` sur Kubernetes, affichent les mêmes constats. Chaque constat renvoie à sa section sur cette page, ou au guide qui le traite en entier.
 
 :::cards
-- [Avant de commencer](#before-you-start): Où les constats sont listés, et les commandes qu'utilise cette page.
-- [Magasins de données qui ne répondent pas](#datastores-that-do-not-answer): PostgreSQL, ClickHouse et Valkey.
-- [PostgreSQL health](#postgresql-health): Connections, OneUptime's pool, lock waits, long transactions, table bloat, transaction ID age, the disk and replication slots, the read replica, a pooler and PostgreSQL's TLS certificate.
-- [Santé de Valkey](#valkey-health): Sa politique d'éviction, sa mémoire, ses connexions et son enregistrement sur disque.
-- [Santé de ClickHouse](#clickhouse-health): Insertions refusées, mutations, parties, son disque et son schéma.
-- [Télémétrie et horloges](#telemetry-and-clocks): Télémétrie refusée, et horloges en désaccord.
-- [Sondes](#probes): Regroupement par lots, pings, navigateur synthétique et réplicas.
-- [Adresse et certificats](#address-and-certificates): Adresses des visiteurs, mises à jour en direct, TLS et certificats des domaines personnalisés.
-- [Réglages, licence et messagerie](#settings-license-and-messaging): Variables d'environnement, migrations de démarrage, authentification à deux facteurs des administrateurs principaux, licence Enterprise, canaux de messagerie et canaux personnalisés, et Slack et Microsoft Teams.
-- [Vérifications qui n'ont pas pu s'exécuter](#checks-that-could-not-run): Quand OneUptime n'a pas pu lire ce qu'il vérifie.
-- [Constats qui ont leur propre guide](#findings-with-a-guide-of-their-own): Migrations et mises à niveau, tâches en arrière-plan et planifiées, processus et versions, insertions refusées et rétention de ClickHouse, secrets, heartbeat, réseau, callbacks de Twilio et mises à jour.
+- [Avant de commencer](#avant-de-commencer): Où les constats sont listés, et les commandes qu'utilise cette page.
+- [Magasins de données qui ne répondent pas](#magasins-de-données-qui-ne-répondent-pas): PostgreSQL, ClickHouse et Valkey.
+- [PostgreSQL health](#santé-de-postgresql): Connections, OneUptime's pool, lock waits, long transactions, table bloat, transaction ID age, the disk and replication slots, the read replica, a pooler and PostgreSQL's TLS certificate.
+- [Santé de Valkey](#santé-de-valkey): Sa politique d'éviction, sa mémoire, ses connexions et son enregistrement sur disque.
+- [Santé de ClickHouse](#santé-de-clickhouse): Insertions refusées, mutations, parties, son disque et son schéma.
+- [Télémétrie et horloges](#télémétrie-et-horloges): Télémétrie refusée, et horloges en désaccord.
+- [Sondes](#sondes): Regroupement par lots, pings, navigateur synthétique et réplicas.
+- [Adresse et certificats](#adresse-et-certificats): Adresses des visiteurs, mises à jour en direct, TLS et certificats des domaines personnalisés.
+- [Réglages, licence et messagerie](#réglages-licence-et-messagerie): Variables d'environnement, migrations de démarrage, authentification à deux facteurs des administrateurs principaux, licence Enterprise, canaux de messagerie et canaux personnalisés, et Slack et Microsoft Teams.
+- [Vérifications qui n'ont pas pu s'exécuter](#vérifications-qui-nont-pas-pu-sexécuter): Quand OneUptime n'a pas pu lire ce qu'il vérifie.
+- [Constats qui ont leur propre guide](#constats-qui-ont-leur-propre-guide): Migrations et mises à niveau, tâches en arrière-plan et planifiées, processus et versions, insertions refusées et rétention de ClickHouse, secrets, heartbeat, réseau, callbacks de Twilio et mises à jour.
 :::
 
 ## Avant de commencer
@@ -40,7 +40,7 @@ kubectl get pods
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-`diagnose.sh` affiche la même chose, et vérifie aussi les pods, les volumes et l'ingress : voir [Dépannage](/docs/installation/kubernetes#troubleshooting).
+`diagnose.sh` affiche la même chose, et vérifie aussi les pods, les volumes et l'ingress : voir [Dépannage](/docs/installation/kubernetes#dépannage).
 :::
 
 ## Magasins de données qui ne répondent pas
@@ -475,7 +475,7 @@ Valkey approche de sa `maxmemory`. Une fois plein, il refuse les écritures : le
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Augmentez `VALKEY_MAX_MEMORY` dans `config.env` (`2gb` si vide), puis exécutez `npm start`. Si les files d'attente continuent de grossir, les workers sont en retard : voir [Quand aucun serveur ne traite les files d'attente](/docs/self-hosted/architecture#when-no-server-works-the-queues).
+Augmentez `VALKEY_MAX_MEMORY` dans `config.env` (`2gb` si vide), puis exécutez `npm start`. Si les files d'attente continuent de grossir, les workers sont en retard : voir [Quand aucun serveur ne traite les files d'attente](/docs/self-hosted/architecture#quand-aucun-serveur-ne-traite-les-files-dattente).
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -486,7 +486,7 @@ Augmentez `valkey.master.resources.limits.memory` (la `maxmemory` de Valkey en e
 
 ### Évictions de clés Valkey
 
-Valkey a supprimé des clés pour faire de la place, et avec elles des tâches en arrière-plan, des compteurs de limite de débit ou des verrous. Cela arrive quand la politique d'éviction n'est pas `noeviction` et que la mémoire est pleine. Corrigez les deux, comme dans [Politique d'éviction Valkey](#valkey-eviction-policy) et [Mémoire Valkey](#valkey-memory).
+Valkey a supprimé des clés pour faire de la place, et avec elles des tâches en arrière-plan, des compteurs de limite de débit ou des verrous. Cela arrive quand la politique d'éviction n'est pas `noeviction` et que la mémoire est pleine. Corrigez les deux, comme dans [Politique d'éviction Valkey](#politique-déviction-valkey) et [Mémoire Valkey](#mémoire-valkey).
 
 :::tabs
 @tab Docker Compose
@@ -546,7 +546,7 @@ Un volume plein : augmentez `valkey.master.persistence.size`, puis exécutez `he
 
 ### Contre-pression d'insertion ClickHouse
 
-ClickHouse refuse des insertions : OneUptime retient donc la télémétrie et ses workers attendent. Les causes habituelles : son disque est presque plein, les fusions sont en retard ([Parties actives ClickHouse](#clickhouse-active-parts)), ou trop d'insertions s'exécutent à la fois.
+ClickHouse refuse des insertions : OneUptime retient donc la télémétrie et ses workers attendent. Les causes habituelles : son disque est presque plein, les fusions sont en retard ([Parties actives ClickHouse](#parties-actives-clickhouse)), ou trop d'insertions s'exécutent à la fois.
 
 :::tabs
 @tab Docker Compose
@@ -640,7 +640,7 @@ kubectl get pvc
 Augmentez `clickhouse.persistence.size` et exécutez `helm upgrade` : le chart agrandit le volume sur place quand sa classe de stockage le permet. Ou activez l'élagage automatique sous **Politique de capacité ClickHouse** sur la page **ClickHouse** de Santé OneUptime.
 :::
 
-Un disque dont OneUptime prévoit qu'il sera bientôt plein se corrige de la même façon : [Quand il se remplit](/docs/self-hosted/clickhouse-disk#when-it-fills) explique comment OneUptime le prévoit.
+Un disque dont OneUptime prévoit qu'il sera bientôt plein se corrige de la même façon : [Quand il se remplit](/docs/self-hosted/clickhouse-disk#quand-il-se-remplit) explique comment OneUptime le prévoit.
 
 ### Schéma ClickHouse
 
@@ -667,7 +667,7 @@ Avec `migrate.enabled: false`, les pods de l'application le synchronisent à leu
 
 ### Entrées du journal d'audit non stockées
 
-Un worker stocke chaque entrée du journal d'audit dans ClickHouse, et réessaie pendant environ un jour quand ClickHouse la refuse. Le constat indique combien d'entrées, au moins, ne sont toujours pas stockées : la file d'attente du journal d'audit conserve les tâches qui les contiennent, les 10 000 plus récentes, jusqu'à ce qu'un administrateur principal les relance ou les abandonne, et les entrées ne sont stockées nulle part ailleurs. Trouvez d'abord pourquoi ClickHouse refuse les insertions, par exemple un disque sans place : voir [Quand ClickHouse refuse la télémétrie](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry). Une fois qu'il les accepte, choisissez **Réessayer** sous ce constat sur la première page de **Santé OneUptime** dans l'Admin Dashboard. **Abandonner** les supprime définitivement. Voir [Quand des entrées du journal d'audit n'ont pas pu être stockées](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
+Un worker stocke chaque entrée du journal d'audit dans ClickHouse, et réessaie pendant environ un jour quand ClickHouse la refuse. Le constat indique combien d'entrées, au moins, ne sont toujours pas stockées : la file d'attente du journal d'audit conserve les tâches qui les contiennent, les 10 000 plus récentes, jusqu'à ce qu'un administrateur principal les relance ou les abandonne, et les entrées ne sont stockées nulle part ailleurs. Trouvez d'abord pourquoi ClickHouse refuse les insertions, par exemple un disque sans place : voir [Quand ClickHouse refuse la télémétrie](/docs/self-hosted/clickhouse-disk#quand-clickhouse-refuse-la-télémétrie). Une fois qu'il les accepte, choisissez **Réessayer** sous ce constat sur la première page de **Santé OneUptime** dans l'Admin Dashboard. **Abandonner** les supprime définitivement. Voir [Quand des entrées du journal d'audit n'ont pas pu être stockées](/docs/self-hosted/architecture#quand-des-entrées-du-journal-daudit-nont-pas-pu-être-stockées).
 
 :::tabs
 @tab Docker Compose
@@ -913,7 +913,7 @@ Un proxy à vous peut transmettre l'adresse de chaque visiteur, mais OneUptime n
 
 :::tabs
 @tab Docker Compose
-Sans proxy à vous, c'est Docker : il présente à OneUptime toutes les personnes qui arrivent en IPv6 sous une seule adresse. Activez IPv6 pour le réseau de OneUptime, comme le montre [Adresses des visiteurs](/docs/installation/docker-compose#visitor-addresses).
+Sans proxy à vous, c'est Docker : il présente à OneUptime toutes les personnes qui arrivent en IPv6 sous une seule adresse. Activez IPv6 pour le réseau de OneUptime, comme le montre [Adresses des visiteurs](/docs/installation/docker-compose#adresses-des-visiteurs).
 
 Derrière un proxy à vous sur ce serveur, publiez les ports de OneUptime uniquement sur l'adresse de bouclage, pour que les visiteurs ne le joignent qu'à travers le proxy. Comptez ensuite le proxy :
 
@@ -923,7 +923,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` compte votre proxy et l'ingress de OneUptime : ajoutez-en un pour chaque proxy supplémentaire qui complète `X-Forwarded-For`, comme un CDN. Exécutez ensuite `npm start`. Avec le proxy sur une autre machine, ne laissez que le proxy joindre les ports 80 et 443, avec votre pare-feu. [Utiliser votre propre reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) détaille chaque étape.
+`TRUSTED_PROXY_HOPS=2` compte votre proxy et l'ingress de OneUptime : ajoutez-en un pour chaque proxy supplémentaire qui complète `X-Forwarded-For`, comme un CDN. Exécutez ensuite `npm start`. Avec le proxy sur une autre machine, ne laissez que le proxy joindre les ports 80 et 443, avec votre pare-feu. [Utiliser votre propre reverse proxy](/docs/installation/docker-compose#utiliser-votre-propre-reverse-proxy) détaille chaque étape.
 @tab Kubernetes
 Avec le Service de la passerelle du chart en `LoadBalancer` ou en `NodePort`, gardez l'adresse de chaque visiteur jusqu'à la passerelle. Définissez ceci dans vos valeurs Helm, puis exécutez `helm upgrade` :
 
@@ -944,9 +944,9 @@ Les pages se mettent à jour d'elles-mêmes par une connexion à `/realtime/sock
 
 :::tabs
 @tab Docker Compose
-Votre proxy doit transmettre les en-têtes `Upgrade` et `Connection` pour `/realtime/socket`, et garder les connexions ouvertes plus d'une minute. [Configurer le proxy](/docs/installation/docker-compose#configure-the-proxy) donne les réglages pour Caddy, NGINX et Traefik.
+Votre proxy doit transmettre les en-têtes `Upgrade` et `Connection` pour `/realtime/socket`, et garder les connexions ouvertes plus d'une minute. [Configurer le proxy](/docs/installation/docker-compose#configurer-le-proxy) donne les réglages pour Caddy, NGINX et Traefik.
 @tab Kubernetes
-La passerelle de OneUptime transmet les WebSockets. Derrière votre propre contrôleur d'ingress, réglez ses délais de lecture et d'envoi au-delà d'une minute, et laissez-le transmettre les WebSockets : voir [Les mises à jour en direct n'atteignent pas le navigateur](/docs/installation/kubernetes#live-updates-do-not-reach-the-browser).
+La passerelle de OneUptime transmet les WebSockets. Derrière votre propre contrôleur d'ingress, réglez ses délais de lecture et d'envoi au-delà d'une minute, et laissez-le transmettre les WebSockets : voir [Les mises à jour en direct n'atteignent pas le navigateur](/docs/installation/kubernetes#les-mises-à-jour-en-direct-natteignent-pas-le-navigateur).
 :::
 
 ### Certificat TLS
@@ -1051,7 +1051,7 @@ Corrigez la valeur dans vos valeurs Helm et exécutez `helm upgrade`, ou, quand 
 
 ### Authentification à deux facteurs pour les administrateurs principaux
 
-Un administrateur principal peut changer chaque paramètre de ce serveur et gérer chaque projet et chaque utilisateur : un mot de passe volé suffirait donc pour en prendre le contrôle. Le constat nomme chaque administrateur principal qui se connecte avec un simple mot de passe. Chacun d'eux active l'authentification à deux facteurs sur son propre profil dans le tableau de bord, comme le montre [Activer l'authentification à deux facteurs](/docs/introduction/your-account#turn-on-two-factor-authentication). Les administrateurs principaux dont les comptes ont été créés par l'authentification unique sont laissés de côté : leur fournisseur d'identité demande le second facteur.
+Un administrateur principal peut changer chaque paramètre de ce serveur et gérer chaque projet et chaque utilisateur : un mot de passe volé suffirait donc pour en prendre le contrôle. Le constat nomme chaque administrateur principal qui se connecte avec un simple mot de passe. Chacun d'eux active l'authentification à deux facteurs sur son propre profil dans le tableau de bord, comme le montre [Activer l'authentification à deux facteurs](/docs/introduction/your-account#activer-lauthentification-à-deux-facteurs). Les administrateurs principaux dont les comptes ont été créés par l'authentification unique sont laissés de côté : leur fournisseur d'identité demande le second facteur.
 
 :::tabs
 @tab Docker Compose
@@ -1100,7 +1100,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i -E 'whatsapp|telegram'
 
 ### Canal personnalisé
 
-Les alertes envoyées par l'un des canaux personnalisés du serveur ne passent plus depuis l'heure que nomme le constat. Le **Statut** du canal, sous **Paramètres > Canaux personnalisés** dans l'Admin Dashboard, indique pourquoi : le statut qu'a répondu son service, ou le fait que le service n'a pas répondu à temps, a refusé la connexion, a un nom d'hôte introuvable, ou un certificat TLS que OneUptime refuse. Corrigez le service, puis sélectionnez **Envoyer un test** sur cette page : la prochaine alerte ou le prochain test qui passe efface le constat. Voir [Quand un canal cesse de livrer](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering).
+Les alertes envoyées par l'un des canaux personnalisés du serveur ne passent plus depuis l'heure que nomme le constat. Le **Statut** du canal, sous **Paramètres > Canaux personnalisés** dans l'Admin Dashboard, indique pourquoi : le statut qu'a répondu son service, ou le fait que le service n'a pas répondu à temps, a refusé la connexion, a un nom d'hôte introuvable, ou un certificat TLS que OneUptime refuse. Corrigez le service, puis sélectionnez **Envoyer un test** sur cette page : la prochaine alerte ou le prochain test qui passe efface le constat. Voir [Quand un canal cesse de livrer](/docs/self-hosted/custom-notification-channels#quand-un-canal-cesse-de-livrer).
 
 Pour voir si OneUptime joint le service, interrogez-le depuis le serveur de OneUptime lui-même. N'importe quel statut HTTP, même un statut d'erreur, signifie qu'il le joint ; sinon, l'erreur dit pourquoi :
 
@@ -1117,7 +1117,7 @@ kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r)
 
 ### Slack et Microsoft Teams
 
-Les paramètres des applications Slack et Microsoft Teams sont ceux du serveur : quand l'une cesse de fonctionner, elle cesse de fonctionner dans tous les projets à la fois. Chaque constat indique ce qui ne va pas, avec sa correction, et renvoie au guide de son application : [Slack](/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work) ou [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work). Copiez de nouveau les valeurs depuis la page de votre application Slack sur api.slack.com, ou depuis l'inscription d'application dans le portail Azure, puis définissez-les :
+Les paramètres des applications Slack et Microsoft Teams sont ceux du serveur : quand l'une cesse de fonctionner, elle cesse de fonctionner dans tous les projets à la fois. Chaque constat indique ce qui ne va pas, avec sa correction, et renvoie au guide de son application : [Slack](/docs/self-hosted/slack-integration#quand-santé-oneuptime-indique-que-lapplication-slack-ne-fonctionne-pas) ou [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#quand-santé-oneuptime-indique-que-lapplication-microsoft-teams-ne-fonctionne-pas). Copiez de nouveau les valeurs depuis la page de votre application Slack sur api.slack.com, ou depuis l'inscription d'application dans le portail Azure, puis définissez-les :
 
 :::tabs
 @tab Docker Compose
@@ -1148,7 +1148,7 @@ Exécutez ensuite `helm upgrade`.
 
 ### Les notifications de panne n'atteignent personne
 
-Quand l'e-mail de ce serveur cesse de fonctionner, OneUptime ne peut pas prévenir les administrateurs principaux par e-mail. Il les prévient par push, sur chaque appareil sur lequel ils se sont connectés à l'application OneUptime, ou par SMS, au numéro indiqué dans la carte **Notifications de panne** sous **Paramètres > Notifications > E-mails** dans l'Admin Dashboard. Le constat indique que ni l'un ni l'autre n'atteindrait personne : aucun administrateur principal n'a d'appareil que le push atteint, et aucun numéro ne reçoit de SMS. Connectez-vous à l'application OneUptime en tant qu'administrateur principal, ou indiquez sur cette carte un numéro auquel envoyer des SMS, qui passent par les propres réglages SMS du serveur. Sélectionnez ensuite **Envoyer le test** sur cette carte : il indique ce qu'a donné chaque moyen. Voir [Être prévenu quand l'e-mail ou les sondes s'arrêtent](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop).
+Quand l'e-mail de ce serveur cesse de fonctionner, OneUptime ne peut pas prévenir les administrateurs principaux par e-mail. Il les prévient par push, sur chaque appareil sur lequel ils se sont connectés à l'application OneUptime, ou par SMS, au numéro indiqué dans la carte **Notifications de panne** sous **Paramètres > Notifications > E-mails** dans l'Admin Dashboard. Le constat indique que ni l'un ni l'autre n'atteindrait personne : aucun administrateur principal n'a d'appareil que le push atteint, et aucun numéro ne reçoit de SMS. Connectez-vous à l'application OneUptime en tant qu'administrateur principal, ou indiquez sur cette carte un numéro auquel envoyer des SMS, qui passent par les propres réglages SMS du serveur. Sélectionnez ensuite **Envoyer le test** sur cette carte : il indique ce qu'a donné chaque moyen. Voir [Être prévenu quand l'e-mail ou les sondes s'arrêtent](/docs/emails/email-providers#être-prévenu-quand-le-mail-ou-les-sondes-sarrêtent).
 
 :::tabs
 @tab Docker Compose
@@ -1207,7 +1207,7 @@ Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`.
 
 ### Email bounces and spam complaints
 
-The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
+The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#lire-les-rebonds-et-les-plaintes-pour-spam). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
 
 - Bounces: **Addresses the mail server refused**, on the same page, lists each address that bounced, and each project's **Email Log** marks the emails that did. Take those addresses off status page subscribers and notification methods.
 - Spam complaints: send status page emails only to subscribers who asked for them, and keep unsubscribing one click away.
@@ -1247,28 +1247,28 @@ Ces constats renvoient au guide qui les traite, pour Docker Compose et Kubernete
 | Constat | Guide |
 | --- | --- |
 | Migrations de la base de données en échec ou encore en cours, et une mise à niveau qui s'est arrêtée | [Relancer les migrations](/docs/installation/upgrading#run-the-migrations-again) |
-| Tâches en arrière-plan, workers des files d'attente, tâches planifiées et propres vérifications de OneUptime | [Quand aucun serveur ne traite les files d'attente](/docs/self-hosted/architecture#when-no-server-works-the-queues) |
-| Tâches en arrière-plan qui échouent sans cesse | [Quand des tâches en arrière-plan échouent sans cesse](/docs/self-hosted/architecture#when-background-jobs-keep-failing) |
-| Tâches planifiées qui ne s'exécutent pas, échouent sans cesse ou sont sautées | [Quand une tâche planifiée s'arrête ou échoue sans cesse](/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing) |
-| Redémarrages de processus, mémoire, boucle d'événements et processus manquants | [Quand un processus redémarre sans cesse](/docs/self-hosted/architecture#when-a-process-keeps-restarting) |
-| Versions mélangées, paramètres qui diffèrent entre les pods, et version d'une sonde globale | [Quand des parties de OneUptime exécutent des versions ou des réglages différents](/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings) |
-| Agents Runbook globaux | [Quand un agent Runbook global cesse d'envoyer des heartbeats](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
-| Insertions refusées par ClickHouse, tables en lecture seule, Keeper et insertions distribuées | [Quand ClickHouse refuse la télémétrie](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
-| Télémétrie au-delà de sa rétention | [Télémétrie au-delà de sa rétention](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
-| Disque ClickHouse qui devrait bientôt être plein | [Quand il se remplit](/docs/self-hosted/clickhouse-disk#when-it-fills) |
-| Heartbeat | [Surveiller OneUptime de l'extérieur](/docs/installation/docker-compose#watch-oneuptime-from-outside), sur [Kubernetes](/docs/installation/kubernetes#watch-oneuptime-from-outside) |
+| Tâches en arrière-plan, workers des files d'attente, tâches planifiées et propres vérifications de OneUptime | [Quand aucun serveur ne traite les files d'attente](/docs/self-hosted/architecture#quand-aucun-serveur-ne-traite-les-files-dattente) |
+| Tâches en arrière-plan qui échouent sans cesse | [Quand des tâches en arrière-plan échouent sans cesse](/docs/self-hosted/architecture#quand-des-tâches-en-arrière-plan-échouent-sans-cesse) |
+| Tâches planifiées qui ne s'exécutent pas, échouent sans cesse ou sont sautées | [Quand une tâche planifiée s'arrête ou échoue sans cesse](/docs/self-hosted/architecture#quand-une-tâche-planifiée-sarrête-ou-échoue-sans-cesse) |
+| Redémarrages de processus, mémoire, boucle d'événements et processus manquants | [Quand un processus redémarre sans cesse](/docs/self-hosted/architecture#quand-un-processus-redémarre-sans-cesse) |
+| Versions mélangées, paramètres qui diffèrent entre les pods, et version d'une sonde globale | [Quand des parties de OneUptime exécutent des versions ou des réglages différents](/docs/self-hosted/architecture#quand-des-parties-de-oneuptime-exécutent-des-versions-ou-des-réglages-différents) |
+| Agents Runbook globaux | [Quand un agent Runbook global cesse d'envoyer des heartbeats](/docs/runbooks/agents#quand-un-agent-runbook-global-cesse-denvoyer-des-heartbeats) |
+| Insertions refusées par ClickHouse, tables en lecture seule, Keeper et insertions distribuées | [Quand ClickHouse refuse la télémétrie](/docs/self-hosted/clickhouse-disk#quand-clickhouse-refuse-la-télémétrie) |
+| Télémétrie au-delà de sa rétention | [Télémétrie au-delà de sa rétention](/docs/self-hosted/clickhouse-disk#télémétrie-au-delà-de-sa-rétention) |
+| Disque ClickHouse qui devrait bientôt être plein | [Quand il se remplit](/docs/self-hosted/clickhouse-disk#quand-il-se-remplit) |
+| Heartbeat | [Surveiller OneUptime de l'extérieur](/docs/installation/docker-compose#surveiller-oneuptime-de-lextérieur), sur [Kubernetes](/docs/installation/kubernetes#surveiller-oneuptime-de-lextérieur) |
 | Pas de réception, et télémétrie perdue | [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving) |
 | Sondes globales en retard, et planification des sondes | [Une sonde est en retard](/docs/probe/custom-probe#une-sonde-est-en-retard) |
 | Adresse, et le certificat que l'on y obtient | [Activer HTTPS](/docs/installation/self-hosting-guide#activer-https) |
 | DNS et réseau | [Autres connexions sortantes](/docs/self-hosted/private-network-access#autres-connexions-sortantes) |
-| Secret de chiffrement | [Quand ENCRYPTION_SECRET ne correspond pas à la base de données](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), et [Renouveler ENCRYPTION_SECRET](/docs/self-hosted/secrets#rotate-encryption_secret) pour celui que livrait OneUptime |
+| Secret de chiffrement | [Quand ENCRYPTION_SECRET ne correspond pas à la base de données](/docs/self-hosted/secrets#quand-encryption_secret-ne-correspond-pas-à-la-base-de-données), et [Renouveler ENCRYPTION_SECRET](/docs/self-hosted/secrets#renouveler-encryption_secret) pour celui que livrait OneUptime |
 | Enregistrement des sondes globales | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
 | Clé du cluster | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
-| Mots de passe des datastores | [Mots de passe des magasins de données](/docs/self-hosted/secrets#datastore-passwords) |
+| Mots de passe des datastores | [Mots de passe des magasins de données](/docs/self-hosted/secrets#mots-de-passe-des-magasins-de-données) |
 | E-mail entrant | [Configurer OneUptime](/docs/self-hosted/sendgrid-inbound-email#configurer-oneuptime) |
 | Callbacks Twilio refusés | [Configurer l'accès réseau](/docs/self-hosted/twilio-integration#3-configurer-laccès-réseau) |
 | Callbacks Twilio qui n'atteignent pas ce serveur | [Publier les callbacks depuis un déploiement privé](/docs/self-hosted/twilio-integration#publier-les-callbacks-depuis-un-déploiement-privé) |
-| Chart Helm, sur Kubernetes | [Ce dont le chart avertit](/docs/installation/kubernetes#what-the-chart-warns-about) |
+| Chart Helm, sur Kubernetes | [Ce dont le chart avertit](/docs/installation/kubernetes#ce-dont-le-chart-avertit) |
 | Écritures de télémétrie | [Paramètres dont la valeur par défaut a changé](/docs/installation/upgrading#settings-whose-default-changed) |
 | Version, une mise à niveau en cours, et une base de données qu'une version plus récente a migrée | [Mise à niveau](/docs/installation/upgrading) |
 | Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |

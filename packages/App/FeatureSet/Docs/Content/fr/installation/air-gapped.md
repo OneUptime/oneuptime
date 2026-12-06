@@ -140,7 +140,7 @@ Check that `imagePullSecrets` names a secret that exists in the release's namesp
 :::
 
 :::details Autre chose ne fonctionne pas
-Exécutez le `diagnose.sh` du paquet sur un ordinateur dont le `kubectl` atteint le cluster : `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. Il vérifie les pods, les bases de données et l'adresse que les gens ouvrent, et indique ce qu'il faut corriger. Voir [Vérifier votre installation](/docs/installation/kubernetes#check-your-installation).
+Exécutez le `diagnose.sh` du paquet sur un ordinateur dont le `kubectl` atteint le cluster : `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. Il vérifie les pods, les bases de données et l'adresse que les gens ouvrent, et indique ce qu'il faut corriger. Voir [Vérifier votre installation](/docs/installation/kubernetes#vérifier-votre-installation).
 :::
 
 ## Next steps
