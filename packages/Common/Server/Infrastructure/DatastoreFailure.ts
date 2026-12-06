@@ -6,8 +6,9 @@
  * looked the same as the process started: a few silent retries, a stack
  * trace, and the process exited. Here a failed connection attempt is sorted
  * into what it is - refused, unreachable, an unknown host name, TLS,
- * authentication, a missing database, too many connections, still starting
- * - and each comes with the setting to check (DatastoreWait logs it).
+ * authentication, a missing database, too many connections, still starting,
+ * a full disk - and each comes with the setting to check (DatastoreWait
+ * logs it, and OneUptime Health says it, #12767).
  *
  * It reads the codes the drivers give: the errno code of a socket that
  * failed, PostgreSQL's SQLSTATE, the prefix of a Valkey error reply and
@@ -31,6 +32,8 @@ export enum DatastoreFailureKind {
   DatabaseMissing = "database-missing",
   TooManyConnections = "too-many-connections",
   Starting = "starting",
+  // It cannot write to its disk: PostgreSQL's 53100, Valkey's MISCONF (#12767).
+  DiskFull = "disk-full",
   Unknown = "unknown",
 }
 
@@ -65,6 +68,7 @@ const REASONS: Record<DatastoreFailureKind, string> = {
   [DatastoreFailureKind.DatabaseMissing]: "database does not exist",
   [DatastoreFailureKind.TooManyConnections]: "too many connections",
   [DatastoreFailureKind.Starting]: "still starting",
+  [DatastoreFailureKind.DiskFull]: "disk full",
   [DatastoreFailureKind.Unknown]: "unexpected error",
 };
 
@@ -148,6 +152,7 @@ const POSTGRES_SQLSTATES: Record<
   "28000": { kind: DatastoreFailureKind.Authentication },
   "3D000": { kind: DatastoreFailureKind.DatabaseMissing },
   "53300": { kind: DatastoreFailureKind.TooManyConnections },
+  "53100": { kind: DatastoreFailureKind.DiskFull },
   "57P03": { kind: DatastoreFailureKind.Starting },
   "57P01": {
     kind: DatastoreFailureKind.Unreachable,
@@ -196,6 +201,7 @@ const CLICKHOUSE_CODES: Record<
     reason: "its Keeper is not ready",
   }, // KEEPER_EXCEPTION
   "242": { kind: DatastoreFailureKind.Starting }, // TABLE_IS_READ_ONLY
+  "243": { kind: DatastoreFailureKind.DiskFull }, // NOT_ENOUGH_SPACE
   "159": {
     kind: DatastoreFailureKind.Unreachable,
     reason: "no answer in time",
@@ -248,6 +254,17 @@ const MESSAGE_PATTERNS: Array<{
     pattern: /^LOADING\b/,
     kind: DatastoreFailureKind.Starting,
     code: "LOADING",
+  },
+  {
+    // Valkey could not save its data to disk, and refuses writes and PING.
+    pattern: /^MISCONF\b/,
+    kind: DatastoreFailureKind.DiskFull,
+    reason: "it cannot save to disk",
+    code: "MISCONF",
+  },
+  {
+    pattern: /no space left on device|could not extend file/i,
+    kind: DatastoreFailureKind.DiskFull,
   },
   {
     pattern: /^MASTERDOWN\b/,
@@ -434,6 +451,8 @@ export default class DatastoreFailures {
         return "Check DATABASE_NAME in config.env (Helm: externalPostgres.database), or create the database.";
       case DatastoreFailureKind.TooManyConnections:
         return "Check PostgreSQL's max_connections against DATABASE_MAX_OPEN_CONNECTIONS: raise the first, or lower the second.";
+      case DatastoreFailureKind.DiskFull:
+        return "Check the free space on PostgreSQL's disk, and grow its volume if it is full (Helm: postgresql.primary.persistence.size).";
       default:
         return "";
     }
@@ -461,6 +480,8 @@ export default class DatastoreFailures {
         return "Check VALKEY_DB in config.env (Helm: externalValkey.database).";
       case DatastoreFailureKind.TooManyConnections:
         return "Check Valkey's maxclients, and raise it.";
+      case DatastoreFailureKind.DiskFull:
+        return "Check the free space on Valkey's disk, and that Valkey may write its snapshot there (Helm: valkey.master.persistence.size).";
       default:
         return "";
     }
@@ -498,6 +519,8 @@ export default class DatastoreFailures {
         return "Check CLICKHOUSE_DATABASE in config.env (Helm: externalClickhouse.database).";
       case DatastoreFailureKind.TooManyConnections:
         return "Check ClickHouse's max_concurrent_queries (CLICKHOUSE_MAX_CONCURRENT_QUERIES), and raise it.";
+      case DatastoreFailureKind.DiskFull:
+        return "Check the free space on ClickHouse's disk, and grow its volume if it is full (Helm: clickhouse.persistence.size).";
       default:
         return "";
     }

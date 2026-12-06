@@ -442,6 +442,14 @@ own, give the chart its limit so it can check, with
 - **Or raise `max_connections`**: see
   [Increasing max_connections](../../../Docs/Postgres.md#increasing-max_connections-for-postgres).
 
+OneUptime Health, Health > Capacity and the master admins' alerts count the
+connections the same way: every connection to PostgreSQL, other roles' too,
+such as a managed service's monitoring and replication
+(`pg_stat_database.numbackends`), against `max_connections` less the slots
+PostgreSQL keeps for superusers (`superuser_reserved_connections`, and
+`reserved_connections` from PostgreSQL 16). OneUptime is refused
+`too many clients` once only those slots are left.
+
 If the app logs `Probe scheduling is at its limit`, or queue jobs fail with
 `timeout exceeded when trying to connect`, the database is slower than the
 load. Run background jobs in their own pods (above): worker pods serve no

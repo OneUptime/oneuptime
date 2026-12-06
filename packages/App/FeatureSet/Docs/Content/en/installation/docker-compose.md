@@ -743,6 +743,8 @@ With the overlay, `npm start` sizes each service's memory limit to the server, t
 
 You can also fine-tune datastore limits directly in `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, and Valkey's memory: under this overlay that is `SCALE_VALKEY_MAX_MEMORY` (`4gb` when empty), not `VALKEY_MAX_MEMORY`.
 
+With the `pgbouncer` profile, PostgreSQL sees only the connections PgBouncer's pool opens: at most `PGBOUNCER_DEFAULT_POOL_SIZE` (200 by default), capped by `PGBOUNCER_MAX_DB_CONNECTIONS`. Once they are all in use, statements wait in PgBouncer and, after `PGBOUNCER_QUERY_WAIT_TIMEOUT` (30 seconds), are refused. **Health > Capacity** reads PgBouncer's pool: once a statement has waited a second in it, or statements wait at two reads a second apart, **PostgreSQL connections** is near its limit and the master admins get an email. A pool that is full with nothing waiting is healthy. Raise `PGBOUNCER_DEFAULT_POOL_SIZE` in `config.env`, within `PGBOUNCER_MAX_DB_CONNECTIONS` (450 by default) and `POSTGRES_MAX_CONNECTIONS` (500 by default), raising those too when it needs more, and run `npm start`. Or give PostgreSQL more CPU, so each statement holds its connection for less time.
+
 To keep the overlay and its profiles on through `npm start` and `npm run update`, set them in `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, and `COMPOSE_PROFILES` with the profiles you run, such as `worker,pgbouncer`. `config.example.env` lists every setting the overlay reads.
 
 ## Put OneUptime's data on its own disk
@@ -1114,6 +1116,58 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 
 :::details The bundled probe shows Disconnected after you moved the ingress port
 The Admin Dashboard lists the probe under **Settings > Shared with All Projects > Global Probes**. It reaches OneUptime at `GLOBAL_PROBE_1_ONEUPTIME_URL`, which is `http://localhost` (port 80) by default. `npm start` moves it to the ingress's port while it points at `localhost`. If you set it to another address, or started OneUptime with the Docker CLI, set it to the ingress's new port, for example `http://localhost:8080`, and restart OneUptime.
+:::
+
+:::details OneUptime Health says PostgreSQL queries wait for a lock
+**OneUptime Health** counts the queries that have waited more than 30 seconds for a lock, and names the session holding it: its process ID, application, user, address and state, such as `pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`. Five such waits are something to fix, and one that has waited more than 5 minutes is worth a look. A wait for one of OneUptime's own advisory locks never counts: a replica waits for one while another runs the migrations, and writes held to a project's limits take turns on purpose.
+
+The usual cause is a session left in a transaction, such as a `psql` left open after `BEGIN`. End it with the process ID the finding names. Its open transaction is rolled back:
+
+```bash
+echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+Never end a session that runs a migration: the finding says when the session holding the lock runs one of OneUptime's, and the queries carry on once it is done.
+:::
+
+:::details OneUptime Health says a PostgreSQL transaction has been open for hours
+OneUptime's own sessions cannot hold a transaction open for long. Another client of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a reporting tool, a prepared transaction nobody committed, or a replication slot whose standby or consumer fell behind. Vacuum cannot remove a row such a transaction may still see, so tables and their indexes grow and queries slow down.
+
+**OneUptime Health** names what has held a transaction open for more than an hour: the session, with its process ID, application, user, address and state; the prepared transaction, with its gid; or the replication slot. Past 6 hours, or once it holds vacuum back by more than 100 million transaction IDs, it is something to fix. A backup or a restore, such as `npm run backup`'s `pg_dump`, is said to be one: let it finish unless it is stuck. Never end a session that runs a OneUptime migration.
+
+End a session with the process ID the finding names. Its open transaction is rolled back:
+
+```bash
+echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+OneUptime Health also names a table with more than a million dead rows, over a fifth of its live rows, that vacuum has not cleaned for a day. Once nothing holds vacuum back, vacuum the table the finding names:
+
+```bash
+echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+:::
+
+:::details OneUptime Health says PostgreSQL, ClickHouse or Valkey does not answer
+**OneUptime Health** says why, with the first line of the error: the connection was refused, the host name does not resolve, TLS failed, authentication failed, the database does not exist, the datastore has all the clients it allows, it is still starting, or it cannot write to its disk. The fix names the settings in `config.env` to change, such as `DATABASE_PASSWORD` for a wrong PostgreSQL password, then `npm start`. A password or a connection string in the error is never shown.
+
+PostgreSQL can answer while OneUptime's queries fail: every connection of OneUptime's own pool is held, by slow or blocked queries, so each query waits for one and fails. OneUptime Health then opens one connection of its own, outside the pool, and says the pool is full while PostgreSQL answers. Its PostgreSQL lock waits and long transactions name the sessions in the way: end those first. A pool that was full as the check began and as it ended, with queries waiting, is worth a look even while its queries still get through.
+
+Each container's pool holds `DATABASE_MAX_OPEN_CONNECTIONS` connections, 50 by default. If OneUptime needs more, raise it in `config.env` within PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`, 500 by default), with room for every container's pool, then run `npm start`.
+:::
+
+:::details PostgreSQL's disk is filling up
+The bundled PostgreSQL keeps its data in the `postgres` volume, on the server's own disk, which the ClickHouse disk check already watches. When PostgreSQL has a disk of its own, set `POSTGRES_VOLUME_SIZE_BYTES` in `config.env` to its size (`500G`, `500Gi`, or bytes) and run `npm start`: **OneUptime Health** then says how full it is, counting every database and the WAL, worth a look from 80% used and something to fix from 90%, and **Health > Capacity** emails the master admins too. Set it again when you grow the disk.
+
+A replication slot that nothing uses - a standby that was removed, a backup or change-data-capture tool that stopped - keeps every WAL segment since it was last used. OneUptime Health names one that keeps more than 1 GB, with the command that drops it. Drop it only when nothing needs it any more:
+
+```bash
+echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+When PostgreSQL refuses a write because its disk is full, OneUptime Health says so for 10 minutes after the last one, whether or not the size is set, and, once PostgreSQL no longer answers, says that its disk stopped it.
 :::
 
 :::details You need one service's DEBUG lines

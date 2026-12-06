@@ -25,6 +25,12 @@ import {
   INSTALLATION_HEALTH_PING_DEADLINE_IN_MS,
   INSTALLATION_HEALTH_READ_DEADLINE_IN_MS,
 } from "../../API/AdminHealthReads";
+import { MaxPostgresConnections } from "Common/Server/EnvironmentConfig";
+import {
+  PostgresDoctorConnection,
+  PostgresPoolReading,
+} from "Common/Server/Utils/InstanceHealth/DatastoreErrorReadings";
+import { PostgresQuery } from "Common/Server/Utils/InstanceHealth/PostgresReadings";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Queue from "Common/Server/Infrastructure/Queue";
@@ -67,10 +73,12 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthGlobalProbeReleases,
   InstallationHealthLevel,
+  InstallationHealthPostgresSnapshot,
   InstallationHealthProbeBehind,
   InstallationHealthUnchecked,
   InstallationHealthUncheckedReason,
 } from "Common/Types/InstallationHealth/InstallationHealth";
+import { InstallationHealthDatastoreErrorKind } from "Common/Types/InstallationHealth/DatastoreErrors";
 import ProbeService from "Common/Server/Services/ProbeService";
 import ProbeDevicePollCapacityReader from "Common/Server/Utils/Probe/ProbeDevicePollCapacityReader";
 import {
@@ -2195,6 +2203,441 @@ describe("every read within its deadline", () => {
   });
 });
 
+/*
+ * #12767: each datastore that did not answer is kept with why - its error,
+ * sorted; OneUptime's own pool full while PostgreSQL answers a connection
+ * of the doctor's own; the error Valkey's client last met while a PING
+ * waits in its queue - and its finding says so, without a secret.
+ */
+describe("why a datastore does not answer (#12767)", () => {
+  // A read that never answers, as a datastore that takes connections and hangs.
+  const never: <T>() => Promise<T> = <T>(): Promise<T> => {
+    return new Promise<T>(() => {
+      // Never settles.
+    });
+  };
+
+  const withCode: (message: string, code: string) => Error = (
+    message: string,
+    code: string,
+  ): Error => {
+    return Object.assign(new Error(message), { code: code });
+  };
+
+  // What OneUptime Health finds, on a Docker Compose server.
+  const findingOnCompose: (
+    facts: InstallationHealthFacts,
+    id: InstallationHealthFindingId,
+  ) => InstallationHealthFinding | undefined = (
+    facts: InstallationHealthFacts,
+    id: InstallationHealthFindingId,
+  ): InstallationHealthFinding | undefined => {
+    return InstallationHealthUtil.evaluate({
+      ...facts,
+      installKind: ServerInstallKind.DockerCompose,
+    }).find((finding: InstallationHealthFinding): boolean => {
+      return finding.id === id;
+    });
+  };
+
+  // The doctor's own connection to PostgreSQL, answering.
+  const outsidePool: (seen: {
+    queried: Array<string>;
+    closed: number;
+  }) => () => Promise<PostgresDoctorConnection> = (seen: {
+    queried: Array<string>;
+    closed: number;
+  }): (() => Promise<PostgresDoctorConnection>) => {
+    return async (): Promise<PostgresDoctorConnection> => {
+      return {
+        query: async (sql: string): Promise<Array<Record<string, unknown>>> => {
+          seen.queried.push(sql);
+          return [];
+        },
+        close: async (): Promise<void> => {
+          seen.closed++;
+        },
+      };
+    };
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: [
+        "performance",
+        "hrtime",
+        "nextTick",
+        "queueMicrotask",
+        "setImmediate",
+        "clearImmediate",
+      ],
+    });
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  test("a wrong password: PostgreSQL's finding says authentication failed and names the setting, not that it may not run", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          throw withCode(
+            'password authentication failed for user "postgres"',
+            "28P01",
+          );
+        },
+      }),
+    );
+
+    expect(facts.isPostgresConnected).toBe(false);
+    expect(facts.datastoreErrors).toEqual([
+      {
+        check: InstallationHealthCheck.Postgres,
+        kind: InstallationHealthDatastoreErrorKind.Authentication,
+        code: "28P01",
+        error: 'password authentication failed for user "postgres"',
+      },
+    ]);
+
+    const postgres: InstallationHealthFinding | undefined = findingOnCompose(
+      facts,
+      InstallationHealthFindingId.Postgres,
+    );
+
+    expect(postgres?.level).toBe(InstallationHealthLevel.Fix);
+    expect(postgres?.sentence).toBe(
+      'PostgreSQL authentication failed: it turned down the user name or password OneUptime connects with (password authentication failed for user "postgres").',
+    );
+    expect(postgres?.fixSentence).toBe(
+      "Set DATABASE_USERNAME, DATABASE_PASSWORD in config.env to the user name and password PostgreSQL holds, then run npm start.",
+    );
+  });
+
+  test("PostgreSQL stopped: the connection was refused", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          throw withCode(
+            "connect ECONNREFUSED 172.18.0.3:5432",
+            "ECONNREFUSED",
+          );
+        },
+      }),
+    );
+
+    const postgres: InstallationHealthFinding | undefined = findingOnCompose(
+      facts,
+      InstallationHealthFindingId.Postgres,
+    );
+
+    expect(postgres?.level).toBe(InstallationHealthLevel.Fix);
+    expect(postgres?.sentence).toBe(
+      "PostgreSQL refused the connection: nothing listens at the address OneUptime connects to (connect ECONNREFUSED 172.18.0.3:5432).",
+    );
+    expect(postgres?.fixSentence).toBe(
+      "Start PostgreSQL with npm start, which starts every OneUptime container that has stopped. If it runs elsewhere, set DATABASE_HOST, DATABASE_PORT in config.env to its address, then run npm start.",
+    );
+  });
+
+  test("every connection of OneUptime's pool held: the pool is full while PostgreSQL answers the doctor's own connection, through which PostgreSQL's health is read", async () => {
+    const seen: { queried: Array<string>; closed: number } = {
+      queried: [],
+      closed: 0,
+    };
+    const healthAskedWith: Array<PostgresQuery | undefined> = [];
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({
+        // Waits for a connection of the full pool.
+        isPostgresConnected: never,
+        postgresPool: (): PostgresPoolReading => {
+          return { max: 50, total: 50, idle: 0, waiting: 0 };
+        },
+        postgresOutsidePool: outsidePool(seen),
+        postgresHealth: async (
+          query?: PostgresQuery,
+        ): Promise<InstallationHealthPostgresSnapshot | null> => {
+          healthAskedWith.push(query);
+          await query?.("SELECT 1 AS through_the_doctors_own");
+          return null;
+        },
+      }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_PING_DEADLINE_IN_MS);
+    await asked;
+
+    const facts: InstallationHealthFacts = read.facts!;
+
+    expect(facts.isPostgresConnected).toBe(false);
+    expect(facts.datastoreErrors).toEqual([
+      {
+        check: InstallationHealthCheck.Postgres,
+        kind: InstallationHealthDatastoreErrorKind.PoolExhausted,
+        code: null,
+        error: expect.any(String) as unknown as string,
+      },
+    ]);
+    // Read through the doctor's own connection, which is then closed.
+    expect(healthAskedWith).toHaveLength(1);
+    expect(seen.queried).toEqual(["SELECT 1 AS through_the_doctors_own"]);
+    expect(seen.closed).toBe(1);
+    expect(facts.postgresPool).toEqual({
+      max: 50,
+      total: 50,
+      idle: 0,
+      waitingAtStart: 0,
+      waiting: 0,
+    });
+
+    const postgres: InstallationHealthFinding | undefined = findingOnCompose(
+      facts,
+      InstallationHealthFindingId.Postgres,
+    );
+
+    expect(postgres?.level).toBe(InstallationHealthLevel.Fix);
+    expect(postgres?.sentence).toBe(
+      "OneUptime's pool is full while PostgreSQL answers: all 50 connections this process may open are in use, so its queries wait for one and fail.",
+    );
+    expect(postgres?.fixSentence).toContain(
+      "OneUptime Health's PostgreSQL lock waits and long transactions",
+    );
+    expect(postgres?.fixSentence).not.toMatch(/pgbouncer/i);
+  });
+
+  test("PostgreSQL turns the doctor's own connection away too: that is why, not the full pool", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: never,
+        postgresPool: (): PostgresPoolReading => {
+          return { max: 50, total: 50, idle: 0, waiting: 2 };
+        },
+        postgresOutsidePool: async (): Promise<PostgresDoctorConnection> => {
+          throw withCode("sorry, too many clients already", "53300");
+        },
+      }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_PING_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.datastoreErrors).toEqual([
+      {
+        check: InstallationHealthCheck.Postgres,
+        kind: InstallationHealthDatastoreErrorKind.TooManyConnections,
+        code: "53300",
+        error: "sorry, too many clients already",
+      },
+    ]);
+    expect(
+      findingOnCompose(read.facts!, InstallationHealthFindingId.Postgres)
+        ?.sentence,
+    ).toBe(
+      "PostgreSQL turned OneUptime away because it has all the clients it allows (sorry, too many clients already).",
+    );
+  });
+
+  test("a pool full as the check began and as it ended, while PostgreSQL answers: worth a look, and the doctor's own connection, not needed, is closed", async () => {
+    const seen: { queried: Array<string>; closed: number } = {
+      queried: [],
+      closed: 0,
+    };
+    const healthAskedWith: Array<PostgresQuery | undefined> = [];
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        postgresPool: (): PostgresPoolReading => {
+          return { max: 50, total: 50, idle: 0, waiting: 4 };
+        },
+        postgresOutsidePool: outsidePool(seen),
+        postgresHealth: async (
+          query?: PostgresQuery,
+        ): Promise<InstallationHealthPostgresSnapshot | null> => {
+          healthAskedWith.push(query);
+          return null;
+        },
+      }),
+    );
+
+    expect(facts.isPostgresConnected).toBe(true);
+    expect(facts.datastoreErrors).toBeUndefined();
+    expect(seen.closed).toBe(1);
+    // Read through OneUptime's pool, which answered.
+    expect(healthAskedWith).toEqual([undefined]);
+
+    const pool: InstallationHealthFinding | undefined = findingOnCompose(
+      facts,
+      InstallationHealthFindingId.PostgresPoolExhausted,
+    );
+
+    expect(pool?.level).toBe(InstallationHealthLevel.Warn);
+    expect(pool?.sentence).toBe(
+      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all 50 connections this process may open were in use, and 4 queries waited for one.",
+    );
+  });
+
+  test("Valkey's ping waits in its client's queue while it reconnects: the error it last met says why", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({
+        isValkeyConnected: never,
+        valkeyConnectionError: (): unknown => {
+          return withCode("connect ECONNREFUSED 10.0.0.3:6379", "ECONNREFUSED");
+        },
+      }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_PING_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.datastoreErrors).toEqual([
+      {
+        check: InstallationHealthCheck.Valkey,
+        kind: InstallationHealthDatastoreErrorKind.Refused,
+        code: "ECONNREFUSED",
+        error: "connect ECONNREFUSED 10.0.0.3:6379",
+      },
+    ]);
+    expect(
+      findingOnCompose(read.facts!, InstallationHealthFindingId.Valkey)
+        ?.sentence,
+    ).toBe(
+      "Valkey refused the connection: nothing listens at the address OneUptime connects to (connect ECONNREFUSED 10.0.0.3:6379).",
+    );
+  });
+
+  test("a ping past its deadline with nothing more known is said as slow, as before", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({ isClickhouseConnected: never }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_PING_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.datastoreErrors).toBeUndefined();
+    expect(
+      findingOnCompose(read.facts!, InstallationHealthFindingId.Clickhouse)
+        ?.sentence,
+    ).toBe("ClickHouse took more than 3 seconds to answer a ping.");
+  });
+
+  test("no finding holds a password or a connection string an error carried", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          throw new Error(
+            "could not connect to postgres://oneuptime:hunter2@db:5432/oneuptimedb (password=hunter2)",
+          );
+        },
+        isClickhouseConnected: async (): Promise<boolean> => {
+          throw new Error(
+            "request to https://default:hunter2@clickhouse:8443/?query=SELECT%201 failed",
+          );
+        },
+        isValkeyConnected: async (): Promise<boolean> => {
+          throw new Error(
+            "WRONGPASS invalid username-password pair or user is disabled. (redis://:hunter2@valkey:6379)",
+          );
+        },
+      }),
+    );
+
+    const datastores: Array<string> = [
+      InstallationHealthFindingId.Postgres,
+      InstallationHealthFindingId.Clickhouse,
+      InstallationHealthFindingId.Valkey,
+    ];
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate({
+        ...facts,
+        installKind: ServerInstallKind.DockerCompose,
+      }).filter((finding: InstallationHealthFinding): boolean => {
+        return datastores.includes(finding.id);
+      });
+    const said: string = JSON.stringify([facts.datastoreErrors, findings]);
+
+    expect(facts.datastoreErrors).toHaveLength(3);
+    expect(findings).toHaveLength(3);
+    expect(said).not.toContain("hunter2");
+    expect(said).not.toMatch(/postgres:\/\/|redis:\/\/|default:/);
+  });
+
+  test("the default readers: ClickHouse's ping is a query, handed the deadline's signal, whose error is thrown", async () => {
+    type Asked = { query: string; format?: string; abort_signal?: AbortSignal };
+    const asked: Array<Asked> = [];
+    const controller: AbortController = new AbortController();
+
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue({
+      query: async (args: Asked): Promise<{ json: () => Promise<unknown> }> => {
+        asked.push(args);
+
+        return {
+          json: async (): Promise<unknown> => {
+            return { data: [{ "1": 1 }] };
+          },
+        };
+      },
+    } as unknown as ReturnType<typeof ClickhouseAppInstance.getDataSource>);
+
+    await expect(
+      DEFAULT_INSTALLATION_HEALTH_READERS.isClickhouseConnected(
+        controller.signal,
+      ),
+    ).resolves.toBe(true);
+    expect(asked).toEqual([
+      { query: "SELECT 1", format: "JSON", abort_signal: controller.signal },
+    ]);
+
+    // A wrong password: thrown, for the doctor to say why.
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue({
+      query: async (): Promise<never> => {
+        throw Object.assign(
+          new Error(
+            "default: Authentication failed: password is incorrect, or there is no user with such name.",
+          ),
+          { code: "516", type: "AUTHENTICATION_FAILED" },
+        );
+      },
+    } as unknown as ReturnType<typeof ClickhouseAppInstance.getDataSource>);
+
+    await expect(
+      DEFAULT_INSTALLATION_HEALTH_READERS.isClickhouseConnected(),
+    ).rejects.toThrow("Authentication failed");
+  });
+
+  test("the default readers: OneUptime's pool is the primary's, with how many connections it may open", () => {
+    jest.spyOn(PostgresAppInstance, "readPoolSnapshots").mockReturnValue([
+      { role: "replica", total: 3, idle: 3, waiting: 0 },
+      { role: "primary", total: 50, idle: 0, waiting: 2 },
+    ]);
+
+    expect(DEFAULT_INSTALLATION_HEALTH_READERS.postgresPool!()).toEqual({
+      max: MaxPostgresConnections,
+      total: 50,
+      idle: 0,
+      waiting: 2,
+    });
+
+    jest.spyOn(PostgresAppInstance, "readPoolSnapshots").mockReturnValue([]);
+
+    expect(DEFAULT_INSTALLATION_HEALTH_READERS.postgresPool!()).toBeNull();
+  });
+});
+
 // The router's layers for /doctor, in the order they were registered.
 const doctorLayers: () => Array<RouteLayer> = (): Array<RouteLayer> => {
   return (
@@ -2977,7 +3420,7 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
       InstallationHealthReaders["postgresHealth"]
     > = async () => {
       postgresCalls += 1;
-      return { totalConnections: 92, maxConnections: 100, blockedQueries: 2 };
+      return { totalConnections: 92, maxConnections: 100 };
     };
     const clickhouseHealthReader: NonNullable<
       InstallationHealthReaders["clickhouseHealth"]

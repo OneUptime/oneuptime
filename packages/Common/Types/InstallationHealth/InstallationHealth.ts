@@ -245,6 +245,35 @@ import {
 } from "./QueueBacklog";
 import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
+import DatastoreErrorsUtil, {
+  INSTALLATION_HEALTH_POSTGRES_POOL_FIX,
+  InstallationHealthDatastoreErrorKind,
+  InstallationHealthDatastoreErrorVerdict,
+  InstallationHealthPingedDatastore,
+  InstallationHealthPostgresPool,
+  isPostgresPoolExhausted,
+} from "./DatastoreErrors";
+import PostgresFindingsUtil, {
+  INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_QUERIES,
+  InstallationHealthPostgresBloatedTable,
+  InstallationHealthPostgresLockWaits,
+  InstallationHealthPostgresVacuumHolders,
+  POSTGRES_LOCK_WAITS_FIX_COUNT,
+  PostgresFindingVerdict,
+  PostgresWraparoundVerdict,
+} from "./PostgresFindings";
+import PostgresDiskUtil, {
+  INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX,
+  INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
+  INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_WORDS,
+  InstallationHealthPostgresDisk,
+  InstallationHealthPostgresDiskFullWrite,
+  InstallationHealthPostgresIdleSlot,
+  PostgresDiskVerdict,
+} from "./PostgresDisk";
+import { INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX } from "../InstanceCapacity/PgBouncerPools";
 import RealtimeConnectionErrorsUtil, {
   REALTIME_PATH,
   RealtimeConnectionErrorCounts,
@@ -353,7 +382,15 @@ export enum InstallationHealthFindingId {
   ValkeyPersistenceFailed = "valkey-persistence-failed",
   PostgresConnections = "postgres-connections",
   PostgresBlockedQueries = "postgres-blocked-queries",
+  // A transaction held open, and a table vacuum has not cleaned (#12771).
+  PostgresLongTransaction = "postgres-long-transaction",
+  PostgresTableBloat = "postgres-table-bloat",
+  // OneUptime's pool full as the check began and as it ended (#12767).
+  PostgresPoolExhausted = "postgres-pool-exhausted",
   PostgresWraparound = "postgres-wraparound",
+  // PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766).
+  PostgresDisk = "postgres-disk",
+  PostgresSlotRetainingWal = "postgres-slot-retaining-wal",
   PostgresReadReplica = "postgres-read-replica",
   PostgresStartupParamsStripped = "postgres-startup-params-stripped",
   ClickhouseInsertBackpressure = "clickhouse-insert-backpressure",
@@ -843,6 +880,18 @@ export interface InstallationHealthSlowPing {
 }
 
 /*
+ * Why a datastore's ping failed (#12767): the kind of error, its code, and
+ * its first line without a connection string or a secret. Its finding says
+ * what happened, and the fix for that reason.
+ */
+export interface InstallationHealthDatastoreError {
+  check: InstallationHealthCheck;
+  kind: InstallationHealthDatastoreErrorKind;
+  code?: string | null | undefined;
+  error: string;
+}
+
+/*
  * A check that could not run, in the answer: its name and why, in English
  * with {{placeholders}} for the Admin Dashboard to translate, and filled
  * for a terminal.
@@ -1126,7 +1175,9 @@ export const VALKEY_REJECTED_CONNECTIONS_FIX_COUNT: number = 100;
 
 export const POSTGRES_CONNECTIONS_WARN_PERCENT: number = 75;
 export const POSTGRES_CONNECTIONS_FIX_PERCENT: number = 90;
-export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number = 5;
+// Of waits longer than 30 seconds, for a lock that is not advisory (#12780).
+export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number =
+  POSTGRES_LOCK_WAITS_FIX_COUNT;
 export const POSTGRES_XID_WRAPAROUND_LIMIT: number = 2_000_000_000;
 export const POSTGRES_WRAPAROUND_WARN_PERCENT: number = 50;
 export const POSTGRES_WRAPAROUND_FIX_PERCENT: number = 75;
@@ -1276,15 +1327,53 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  // Waits that last, for a lock that is not advisory (#12780): PostgresFindings.
   [InstallationHealthFindingId.PostgresBlockedQueries]: {
     title: translationKey("PostgreSQL lock waits"),
     guide: ONEUPTIME_HEALTH_GUIDES.postgresLockWaits,
     words: translationKey(
-      "PostgreSQL queries blocked waiting on locks: {{count}}. Lock waits can stall requests and background jobs.",
+      "PostgreSQL queries have waited more than 30 seconds for a lock: {{queries}}, the longest for {{waited}}.",
     ),
     fix: translationKey(
-      "Under Lock waits on the PostgreSQL page of OneUptime Health, find the query that holds the lock, and end it with the statement shown there.",
+      "Under Lock waits on the PostgreSQL page of OneUptime Health, find the query that holds the lock, and end it with the statement shown there, unless it is running a migration: never end a session that runs a migration, let it finish.",
     ),
+  },
+  /*
+   * A transaction held open, and a table vacuum has not cleaned (#12771):
+   * PostgresFindings, which names what holds vacuum back.
+   */
+  [InstallationHealthFindingId.PostgresLongTransaction]: {
+    title: translationKey("PostgreSQL long transactions"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresLongTransactions,
+    words: translationKey(
+      "A PostgreSQL transaction has been open for {{open}}, so vacuum cannot remove the rows it may still see.",
+    ),
+    fix: translationKey(
+      "Find it in pg_stat_activity by its xact_start, and end it with pg_terminate_backend() unless it is a backup or a OneUptime migration: let those finish.",
+    ),
+  },
+  [InstallationHealthFindingId.PostgresTableBloat]: {
+    title: translationKey("PostgreSQL table bloat"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresTableBloat,
+    words: translationKey(
+      "PostgreSQL table {{table}} holds {{rows}}, more than a fifth of its live rows, and has not been vacuumed for {{since}}.",
+    ),
+    fix: translationKey(
+      "Run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them, and check that autovacuum is on and keeping up.",
+    ),
+  },
+  /*
+   * Queries waited for a connection of OneUptime's pool as the check began
+   * and as it ended, while PostgreSQL answers (#12767): DatastoreErrors.
+   */
+  [InstallationHealthFindingId.PostgresPoolExhausted]: {
+    title: translationKey("PostgreSQL connection pool"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresConnectionPool,
+    words: translationKey(
+      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+    ),
+    fix: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.both,
+    fixOn: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.byInstallKind,
   },
   [InstallationHealthFindingId.PostgresWraparound]: {
     title: translationKey("PostgreSQL transaction ID age"),
@@ -1295,6 +1384,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.",
     ),
+  },
+  /*
+   * PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766):
+   * PostgresDisk, which words each by what was found.
+   */
+  [InstallationHealthFindingId.PostgresDisk]: {
+    title: translationKey("PostgreSQL disk"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresDisk,
+    words: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usage,
+    fix: INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.both,
+    fixOn: INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.byInstallKind,
+  },
+  [InstallationHealthFindingId.PostgresSlotRetainingWal]: {
+    title: translationKey("PostgreSQL replication slot"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresReplicationSlot,
+    words: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_WORDS,
+    fix: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
   },
   [InstallationHealthFindingId.PostgresReadReplica]: {
     title: translationKey("PostgreSQL read replica"),
@@ -3055,11 +3161,39 @@ export interface InstallationHealthValkeySnapshot {
 // PostgreSQL saturation, lock-wait, wraparound, replica and session-setting signals.
 export interface InstallationHealthPostgresSnapshot {
   activeConnections?: number | null | undefined;
+  // Every role's backends (pg_stat_database.numbackends, #12770).
   totalConnections?: number | null | undefined;
   maxConnections?: number | null | undefined;
-  blockedQueries?: number | null | undefined;
-  waitingOnLock?: number | null | undefined;
+  /*
+   * max_connections less the slots reserved for superusers (#12770): what
+   * the connections in use are a share of. Left out by an older reader:
+   * max_connections then.
+   */
+  usableConnections?: number | null | undefined;
+  /*
+   * The lock waits that last, and the session they wait for (#12780). Left
+   * out by an older reader, whose counts of the waits of a moment, advisory
+   * ones too, are no longer judged.
+   */
+  lockWaits?: InstallationHealthPostgresLockWaits | null | undefined;
+  /*
+   * What holds back vacuum - the oldest transaction, the oldest snapshot,
+   * the oldest prepared transaction and the slot holding it back most -
+   * and the table with the most dead rows vacuum has not cleaned (#12771).
+   * Left out by an older reader.
+   */
+  vacuumHolders?: InstallationHealthPostgresVacuumHolders | null | undefined;
+  bloatedTable?: InstallationHealthPostgresBloatedTable | null | undefined;
   maxXidAge?: number | null | undefined;
+  // The largest multixact ID age, judged as transaction ID age is (#12770).
+  maxMultiXactIdAge?: number | null | undefined;
+  /*
+   * PostgreSQL's volume and what fills it, where the install tells its
+   * size, and the replication slot nothing uses that keeps the most WAL
+   * (#12766). Left out by an older reader.
+   */
+  disk?: InstallationHealthPostgresDisk | null | undefined;
+  idleSlot?: InstallationHealthPostgresIdleSlot | null | undefined;
   readReplica?:
     | {
         configured: boolean;
@@ -3497,6 +3631,33 @@ export interface InstallationHealthFacts {
    */
   slowPings?: Array<InstallationHealthSlowPing> | undefined;
   /*
+   * Why each datastore that did not answer did not, where the doctor knows
+   * (#12767). Left out while none failed so.
+   */
+  datastoreErrors?: Array<InstallationHealthDatastoreError> | undefined;
+  /*
+   * OneUptime's pool of PostgreSQL connections in the process that
+   * answered, as the check began and as it ended (#12767). Left out by a
+   * reader that does not read it.
+   */
+  postgresPool?: InstallationHealthPostgresPool | null | undefined;
+  /*
+   * Whether OneUptime reaches PostgreSQL through PgBouncer
+   * (isPostgresBehindPgBouncer, #12913): its pools then hold PostgreSQL's
+   * connections, and the PostgreSQL connections finding is theirs. Left
+   * out: directly.
+   */
+  isBehindPgBouncer?: boolean | undefined;
+  /*
+   * The last write PostgreSQL refused for its full disk, while it is
+   * remembered (PostgresDiskFullWrites, #12766). Left out by a reader that
+   * does not read it, or while Valkey does not answer.
+   */
+  postgresDiskFullWrite?:
+    | InstallationHealthPostgresDiskFullWrite
+    | null
+    | undefined;
+  /*
    * How the server was installed (getServerInstallKind): a fix whose steps
    * differ by install names this one's only (InstallKindWords, #12793).
    * Left out, or Unknown, each such fix names both.
@@ -3865,6 +4026,26 @@ export default class InstallationHealthUtil {
 
     for (const datastore of datastores) {
       if (!datastore.isConnected) {
+        // PostgreSQL stopped by its full disk, as a refused write says (#12766).
+        const stoppedByDisk: InstallationHealthFinding | null =
+          datastore.id === InstallationHealthFindingId.Postgres
+            ? InstallationHealthUtil.postgresStoppedByDiskFinding(facts)
+            : null;
+
+        if (stoppedByDisk) {
+          findings.push(stoppedByDisk);
+          continue;
+        }
+
+        // Why it did not answer, where the doctor knows (#12767).
+        const errorFinding: InstallationHealthFinding | null =
+          InstallationHealthUtil.datastoreErrorFinding(facts, datastore);
+
+        if (errorFinding) {
+          findings.push(errorFinding);
+          continue;
+        }
+
         // One that took too long to answer its ping is said so (#12760).
         const slowPing: InstallationHealthSlowPing | undefined = (
           facts.slowPings || []
@@ -3900,7 +4081,113 @@ export default class InstallationHealthUtil {
       }
     }
 
+    // OneUptime's pool, full while PostgreSQL answers (#12767).
+    const poolFinding: InstallationHealthFinding | null =
+      InstallationHealthUtil.postgresPoolFinding(facts);
+
+    if (poolFinding) {
+      findings.push(poolFinding);
+    }
+
     return findings;
+  }
+
+  /*
+   * A datastore's finding when the doctor knows why its ping failed
+   * (#12767): what happened, with its error's first line, and the fix for
+   * that reason on this install. Still something to fix, whatever the
+   * reason. Null when the doctor does not know.
+   */
+  private static datastoreErrorFinding(
+    facts: InstallationHealthFacts,
+    datastore: {
+      id: InstallationHealthFindingId;
+      check: InstallationHealthCheck;
+      adminPath: string;
+    },
+  ): InstallationHealthFinding | null {
+    const pinged: Partial<
+      Record<InstallationHealthCheck, InstallationHealthPingedDatastore>
+    > = {
+      [InstallationHealthCheck.Postgres]:
+        InstallationHealthPingedDatastore.Postgres,
+      [InstallationHealthCheck.Clickhouse]:
+        InstallationHealthPingedDatastore.Clickhouse,
+      [InstallationHealthCheck.Valkey]:
+        InstallationHealthPingedDatastore.Valkey,
+      [InstallationHealthCheck.QueueValkey]:
+        InstallationHealthPingedDatastore.QueueValkey,
+    };
+    const error: InstallationHealthDatastoreError | undefined = (
+      facts.datastoreErrors || []
+    ).find((entry: InstallationHealthDatastoreError): boolean => {
+      return entry.check === datastore.check;
+    });
+    const name: string = INSTALLATION_HEALTH_WORDS[datastore.id].title;
+    const verdict: InstallationHealthDatastoreErrorVerdict | null =
+      error && pinged[datastore.check]
+        ? DatastoreErrorsUtil.getVerdict({
+            datastore: pinged[datastore.check]!,
+            name: name,
+            kind: DatastoreErrorsUtil.readKind(error.kind),
+            error: typeof error.error === "string" ? error.error : "",
+            installKind: facts.installKind,
+            unknownFix: InstallationHealthUtil.getFix(
+              datastore.id,
+              facts.installKind,
+            ),
+            pool: facts.postgresPool,
+          })
+        : null;
+
+    if (!verdict) {
+      return null;
+    }
+
+    return InstallationHealthUtil.finding({
+      id: datastore.id,
+      level: InstallationHealthLevel.Fix,
+      title: name,
+      words: verdict.words,
+      fix: verdict.fix,
+      values: verdict.values,
+      adminPath: datastore.adminPath,
+    });
+  }
+
+  /*
+   * Queries waited for a connection of OneUptime's pool as the check began
+   * and as it ended, while PostgreSQL answers (#12767): worth a look, at
+   * what holds them. A pool full while the ping waits is PostgreSQL's own
+   * finding (datastoreErrorFinding).
+   */
+  private static postgresPoolFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    const pool: InstallationHealthPostgresPool | null | undefined =
+      facts.postgresPool;
+
+    if (!facts.isPostgresConnected || !pool || !isPostgresPoolExhausted(pool)) {
+      return null;
+    }
+
+    return InstallationHealthUtil.ofCatalogue({
+      id: InstallationHealthFindingId.PostgresPoolExhausted,
+      level: InstallationHealthLevel.Warn,
+      values: {
+        max: String(
+          typeof pool.max === "number" && pool.max > 0 ? pool.max : pool.total,
+        ),
+      },
+      plurals: {
+        waiting: {
+          count: pool.waiting,
+          ...INSTALLATION_HEALTH_POSTGRES_QUERIES,
+        },
+      },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+      installKind: facts.installKind,
+    });
   }
 
   /*
@@ -4165,6 +4452,45 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * PostgreSQL's connections behind PgBouncer (#12913): its pools hold
+   * them where large installs' sit, up to 75% of max_connections, so only
+   * a share that leaves PostgreSQL no room is something to fix, and its
+   * fix is the pools' (PgBouncerPools), never to turn PgBouncer on.
+   */
+  private static postgresConnectionsBehindPgBouncer(data: {
+    connections: { inUse: number; limit: number; percent: number };
+    installKind: ServerInstallKind | undefined;
+  }): InstallationHealthFinding | null {
+    if (data.connections.percent < POSTGRES_CONNECTIONS_FIX_PERCENT) {
+      return null;
+    }
+
+    const words: { title: string; words: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.PostgresConnections
+      ];
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.PostgresConnections,
+      level: InstallationHealthLevel.Fix,
+      title: words.title,
+      words: words.words,
+      fix: getInstallKindWords({
+        installKind: data.installKind,
+        both: INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.both,
+        byInstallKind:
+          INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.byInstallKind,
+      }),
+      values: {
+        active: String(Math.floor(data.connections.inUse)),
+        max: String(Math.floor(data.connections.limit)),
+        percent: String(Math.round(data.connections.percent)),
+      },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
+  }
+
   public static postgresHealthFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -4186,14 +4512,30 @@ export default class InstallationHealthUtil {
           ? pg.activeConnections
           : null;
 
-    if (
-      usedConnections !== null &&
-      usedConnections >= 0 &&
-      typeof pg.maxConnections === "number" &&
-      Number.isFinite(pg.maxConnections) &&
-      pg.maxConnections > 0
-    ) {
-      const percent: number = (usedConnections / pg.maxConnections) * 100;
+    // Of what OneUptime's role can open, not of max_connections (#12770).
+    const connections: {
+      inUse: number;
+      limit: number;
+      percent: number;
+    } | null = PostgresFindingsUtil.getConnectionShare({
+      inUse: usedConnections,
+      usable: pg.usableConnections,
+      max: pg.maxConnections,
+    });
+
+    if (connections && facts.isBehindPgBouncer) {
+      // Behind PgBouncer, its pools hold the count where they are meant to (#12913).
+      const behindPgBouncer: InstallationHealthFinding | null =
+        InstallationHealthUtil.postgresConnectionsBehindPgBouncer({
+          connections: connections,
+          installKind: facts.installKind,
+        });
+
+      if (behindPgBouncer) {
+        findings.push(behindPgBouncer);
+      }
+    } else if (connections) {
+      const percent: number = connections.percent;
 
       if (percent >= POSTGRES_CONNECTIONS_WARN_PERCENT) {
         findings.push(
@@ -4204,8 +4546,8 @@ export default class InstallationHealthUtil {
                 ? InstallationHealthLevel.Fix
                 : InstallationHealthLevel.Warn,
             values: {
-              active: String(Math.floor(usedConnections)),
-              max: String(Math.floor(pg.maxConnections)),
+              active: String(Math.floor(connections.inUse)),
+              max: String(Math.floor(connections.limit)),
               percent: String(Math.round(percent)),
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
@@ -4215,51 +4557,74 @@ export default class InstallationHealthUtil {
       }
     }
 
-    const blockedCount: number = Math.max(
-      typeof pg.blockedQueries === "number" &&
-        Number.isFinite(pg.blockedQueries)
-        ? Math.floor(pg.blockedQueries)
-        : 0,
-      typeof pg.waitingOnLock === "number" && Number.isFinite(pg.waitingOnLock)
-        ? Math.floor(pg.waitingOnLock)
-        : 0,
-    );
+    // Waits that last, never OneUptime's own advisory ones (#12780).
+    const lockWaits: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getLockWaits(pg.lockWaits);
 
-    if (blockedCount > 0) {
+    if (lockWaits) {
       findings.push(
-        InstallationHealthUtil.ofCatalogue({
-          id: InstallationHealthFindingId.PostgresBlockedQueries,
-          level:
-            blockedCount >= POSTGRES_BLOCKED_QUERIES_FIX_COUNT
-              ? InstallationHealthLevel.Fix
-              : InstallationHealthLevel.Warn,
-          values: { count: String(blockedCount) },
-          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
-        }),
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresBlockedQueries,
+          lockWaits,
+        ),
       );
     }
 
-    if (
-      typeof pg.maxXidAge === "number" &&
-      Number.isFinite(pg.maxXidAge) &&
-      pg.maxXidAge > 0
-    ) {
-      const wraparoundPercent: number =
-        (pg.maxXidAge / POSTGRES_XID_WRAPAROUND_LIMIT) * 100;
+    // What holds vacuum back, and a table it has not cleaned (#12771).
+    const longTransaction: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getLongTransaction(pg.vacuumHolders);
 
-      if (wraparoundPercent >= POSTGRES_WRAPAROUND_WARN_PERCENT) {
-        findings.push(
-          InstallationHealthUtil.ofCatalogue({
-            id: InstallationHealthFindingId.PostgresWraparound,
-            level:
-              wraparoundPercent >= POSTGRES_WRAPAROUND_FIX_PERCENT
-                ? InstallationHealthLevel.Fix
-                : InstallationHealthLevel.Warn,
-            values: { percent: String(Math.round(wraparoundPercent)) },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
-          }),
-        );
-      }
+    if (longTransaction) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresLongTransaction,
+          longTransaction,
+        ),
+      );
+    }
+
+    const tableBloat: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getTableBloat(pg.bloatedTable, pg.vacuumHolders);
+
+    if (tableBloat) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresTableBloat,
+          tableBloat,
+        ),
+      );
+    }
+
+    // The older of transaction ID and multixact ID age, named (#12770).
+    const wraparound: PostgresWraparoundVerdict | null =
+      PostgresFindingsUtil.getWraparound({
+        transactionIdAge: pg.maxXidAge,
+        multiXactIdAge: pg.maxMultiXactIdAge,
+        limit: POSTGRES_XID_WRAPAROUND_LIMIT,
+      });
+
+    if (wraparound && wraparound.percent >= POSTGRES_WRAPAROUND_WARN_PERCENT) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.PostgresWraparound
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.PostgresWraparound,
+          level:
+            wraparound.percent >= POSTGRES_WRAPAROUND_FIX_PERCENT
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          title: words.title,
+          words: wraparound.isMultiXact
+            ? INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS
+            : words.words,
+          fix: words.fix,
+          values: { percent: String(Math.round(wraparound.percent)) },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+        }),
+      );
     }
 
     if (pg.readReplica && pg.readReplica.configured) {
@@ -4311,6 +4676,153 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * A PostgreSQL finding PostgresFindingsUtil judged (#12780): its
+   * catalogue's title, and its catalogue's words and fix where it has none
+   * of its own. Its lengths of time are said as the clocks' are: whole
+   * seconds under a minute, then whole minutes, hours or days.
+   */
+  private static ofPostgresVerdict(
+    id: InstallationHealthFindingId,
+    verdict: PostgresFindingVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[id];
+    const plurals: Record<string, InstallationHealthPlural> = {
+      ...(verdict.counts || {}),
+    };
+
+    for (const [key, seconds] of Object.entries(verdict.durations || {})) {
+      const amount: ClockSkewAmount = ClockSkewUtil.getAmount(seconds * 1000);
+
+      plurals[key] = {
+        count: amount.count,
+        ...(amount.unit === "second"
+          ? INSTALLATION_HEALTH_SECONDS
+          : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+      };
+    }
+
+    return InstallationHealthUtil.finding({
+      id: id,
+      level: verdict.isFix
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.words || catalogue.words,
+      fix: verdict.fix || catalogue.fix,
+      values: verdict.values,
+      plurals: plurals,
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
+  }
+
+  /*
+   * PostgreSQL's disk while it answers (#12766): how full its volume is,
+   * where the install tells its size, or a write it refused for its disk;
+   * and a replication slot nothing uses that keeps WAL on it, named in the
+   * disk's finding when it is what to fix there, else on its own.
+   */
+  public static postgresDiskFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (!facts.isPostgresConnected) {
+      return [];
+    }
+
+    const pg: InstallationHealthPostgresSnapshot | null | undefined =
+      facts.postgresHealth;
+    const findings: Array<InstallationHealthFinding> = [];
+    const disk: PostgresDiskVerdict | null = PostgresDiskUtil.getDisk({
+      disk: pg?.disk,
+      idleSlot: pg?.idleSlot,
+      diskFullWrite: facts.postgresDiskFullWrite,
+      installKind: facts.installKind,
+    });
+
+    if (disk) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.PostgresDisk,
+          disk,
+        ),
+      );
+    }
+
+    const slot: PostgresDiskVerdict | null = disk?.isSlotNamed
+      ? null
+      : PostgresDiskUtil.getIdleSlot({
+          idleSlot: pg?.idleSlot,
+          disk: pg?.disk,
+        });
+
+    if (slot) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.PostgresSlotRetainingWal,
+          slot,
+        ),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * PostgreSQL that does not answer after it refused a write of
+   * OneUptime's for its full disk (#12766): its own finding says so,
+   * instead of only that it does not answer. Null when none is remembered,
+   * or when its ping's error says what a full disk does not explain.
+   */
+  private static postgresStoppedByDiskFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    const error: InstallationHealthDatastoreError | undefined = (
+      facts.datastoreErrors || []
+    ).find((entry: InstallationHealthDatastoreError): boolean => {
+      return entry.check === InstallationHealthCheck.Postgres;
+    });
+    const verdict: PostgresDiskVerdict | null = PostgresDiskUtil.getStopped({
+      errorKind: error ? DatastoreErrorsUtil.readKind(error.kind) : null,
+      diskFullWrite: facts.postgresDiskFullWrite,
+      installKind: facts.installKind,
+    });
+
+    return verdict
+      ? InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.Postgres,
+          verdict,
+        )
+      : null;
+  }
+
+  // A finding of PostgreSQL's disk (#12766), its sizes written as a disk's.
+  private static ofPostgresDiskVerdict(
+    id: InstallationHealthFindingId,
+    verdict: PostgresDiskVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[id];
+    const values: Record<string, string> = { ...verdict.values };
+
+    for (const [key, bytes] of Object.entries(verdict.sizes)) {
+      values[key] = InstallationHealthUtil.formatBytes(bytes);
+    }
+
+    return InstallationHealthUtil.finding({
+      id: id,
+      level: verdict.isFix
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.words || catalogue.words,
+      fix: verdict.fix || catalogue.fix,
+      values: values,
+      times: verdict.times,
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
   }
 
   public static clickhouseHealthFindings(
@@ -8228,6 +8740,8 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.uncheckedFindings(facts),
       ...InstallationHealthUtil.valkeyHealthFindings(facts),
       ...InstallationHealthUtil.postgresHealthFindings(facts),
+      // PostgreSQL's disk, and a slot keeping WAL on it (#12766).
+      ...InstallationHealthUtil.postgresDiskFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.upgradeFindings(facts),

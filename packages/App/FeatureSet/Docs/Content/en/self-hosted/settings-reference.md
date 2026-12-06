@@ -249,6 +249,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `POSTGRES_MAINTENANCE_WORK_MEM` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_AUTOVACUUM_WORK_MEM` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_AUTOVACUUM_MAX_WORKERS` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_VOLUME_SIZE_BYTES` | The size of the disk PostgreSQL keeps its data on, in bytes or as 500G or 500Gi, when that disk is its own. | text |  | `postgresql.primary.persistence.size`, `postgresOperator.cnpg.persistence.size`, `externalPostgres.volumeSize` | npm start / helm upgrade |
 | `PGBOUNCER_BACKEND_HOST` | The pgbouncer profile of the scale overlay (docker-compose.scale.yml). | text |  |  | npm start / helm upgrade |
 | `PGBOUNCER_BACKEND_PORT` |  | text |  |  | npm start / helm upgrade |
 | `PGBOUNCER_POOL_MODE` |  | text |  | `pgbouncer.poolMode` | npm start / helm upgrade |
@@ -1021,6 +1022,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `AWS_WEB_IDENTITY_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
 | `BACKUP_POSTGRES_BIN_DIR` |  | text |  |  | npm start / helm upgrade |
 | `CHART_FINDINGS_FILE` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_POOLER` |  | text |  |  | npm start / helm upgrade |
 | `DATA_SECURITY_MODEL_DIRECTORY` |  | text |  |  | npm start / helm upgrade |
 | `GIT_SHA` |  | text | `unknown` |  | npm start / helm upgrade |
 | `HELM_RELEASE_NAME` |  | text |  |  | npm start / helm upgrade |
@@ -1052,6 +1054,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `POD_NAME` |  | text |  |  | npm start / helm upgrade |
 | `POD_NAMESPACE` |  | text |  |  | npm start / helm upgrade |
 | `POD_UID` |  | text |  |  | npm start / helm upgrade |
+| `POSTGRES_VOLUME_SIZE_SETTING` |  | text |  |  | npm start / helm upgrade |
 | `TZ` |  | text |  |  | npm start / helm upgrade |
 | `UV_THREADPOOL_SIZE` |  | text |  |  | npm start / helm upgrade |
 | `all_proxy` |  | text |  |  | npm start / helm upgrade |

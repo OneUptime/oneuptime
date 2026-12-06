@@ -149,6 +149,12 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
+      // The Helm chart's, behind its PgBouncer; on Docker Compose DATABASE_HOST=pgbouncer says it (#12913).
+      name: "DATABASE_POOLER",
+      type: SettingType.String,
+      owner: SettingOwner.Platform,
+    },
+    {
       name: "DATA_SECURITY_MODEL_DIRECTORY",
       type: SettingType.String,
       owner: SettingOwner.Platform,
@@ -304,6 +310,12 @@ const PlatformSettings: SettingGroupDefinition = {
     },
     {
       name: "POD_UID",
+      type: SettingType.String,
+      owner: SettingOwner.Platform,
+    },
+    {
+      // The Helm value that sizes PostgreSQL's volume, which config.env does not have (#12766).
+      name: "POSTGRES_VOLUME_SIZE_SETTING",
       type: SettingType.String,
       owner: SettingOwner.Platform,
     },

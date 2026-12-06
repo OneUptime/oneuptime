@@ -6371,6 +6371,13 @@
                         "string",
                         "null"
                     ]
+                },
+                "volumeSize": {
+                    "type": [
+                        "integer",
+                        "string",
+                        "null"
+                    ]
                 }
             },
             "additionalProperties": false

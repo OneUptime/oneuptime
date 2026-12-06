@@ -46,6 +46,8 @@ export interface BuildRedisOptionsParams {
 
 export default abstract class Redis {
   private static client: RedisClient | null = null;
+  // The error the client last met, until it is ready again (getConnectionError).
+  private static lastClientError: Error | null = null;
   /*
    * Shared non-blocking ioredis connection for BullMQ Queues and Workers.
    * Passing plain options to BullMQ opens a separate TCP connection (plus INFO
@@ -118,6 +120,20 @@ export default abstract class Redis {
 
   public static getClient(): RedisClient | null {
     return this.client;
+  }
+
+  /*
+   * Why the client is not connected - the error it last met - while it is
+   * not ready, for OneUptime Health; null while it is (#12767). A command
+   * waits in its queue while the client reconnects, so a PING says only
+   * that it took too long.
+   */
+  public static getConnectionError(): Error | null {
+    if (!this.client || this.client.status === "ready") {
+      return null;
+    }
+
+    return this.lastClientError;
   }
 
   public static getBullMqClient(): RedisClient | null {
@@ -546,6 +562,8 @@ export default abstract class Redis {
 
       // Listen to 'error' events to the Redis connection
       this.client.on("error", (error: Error) => {
+        this.lastClientError = error;
+
         if (!hasBeenReady) {
           lastConnectError = error;
           return;
@@ -586,6 +604,7 @@ export default abstract class Redis {
 
       this.client.on("ready", () => {
         hasBeenReady = true;
+        this.lastClientError = null;
         logger.debug("Valkey Session Store connection ready.");
       });
 

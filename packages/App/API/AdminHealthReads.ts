@@ -58,7 +58,8 @@ export class InstallationHealthDeadlineError extends Error {
  * A read, raced against its deadline. The race alone leaves the read
  * running, so the read is handed a signal that aborts at the deadline, for
  * a client that takes one: each ClickHouse query left running holds one of
- * its client's sockets for up to 58 seconds. ClickHouse's ping takes none.
+ * its client's sockets for up to 58 seconds. ClickHouse's ping is a query
+ * too (#12767), and takes it.
  */
 export async function withDeadline<T>(data: {
   what: string;
@@ -87,6 +88,12 @@ export async function withDeadline<T>(data: {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// A datastore whose ping failed, and the error it met: why, said by its finding (#12767).
+export interface InstallationHealthFailedPing {
+  check: InstallationHealthCheck;
+  error: unknown;
 }
 
 // A datastore a reader needs, and whether it answered.
@@ -131,6 +138,7 @@ export const reasonOf: (error: unknown) => string = (
 export default class InstallationHealthReads {
   private readonly entries: Array<InstallationHealthUncheckedFact> = [];
   private readonly slowPings: Array<InstallationHealthSlowPing> = [];
+  private readonly failedPings: Array<InstallationHealthFailedPing> = [];
 
   // The checks that could not run, each once, the first said of it.
   public getUnchecked(): Array<InstallationHealthUncheckedFact> {
@@ -142,6 +150,11 @@ export default class InstallationHealthReads {
     return [...this.slowPings];
   }
 
+  // The datastores whose ping failed, each with its error (#12767).
+  public getFailedPings(): Array<InstallationHealthFailedPing> {
+    return [...this.failedPings];
+  }
+
   /*
    * Whether a datastore answers its ping within the ping deadline (#12760).
    * One that fails does not, and one past the deadline does not either: it
@@ -151,7 +164,8 @@ export default class InstallationHealthReads {
   public async ping(data: {
     check: InstallationHealthCheck;
     what: string;
-    read: () => Promise<boolean>;
+    // Handed a signal that aborts at the deadline, for ClickHouse's query.
+    read: (signal: AbortSignal) => Promise<boolean>;
   }): Promise<boolean> {
     try {
       return await withDeadline({
@@ -166,6 +180,8 @@ export default class InstallationHealthReads {
       if (err instanceof InstallationHealthDeadlineError) {
         this.slowPings.push({ check: data.check, seconds: err.seconds });
       }
+
+      this.failedPings.push({ check: data.check, error: err });
 
       return false;
     }

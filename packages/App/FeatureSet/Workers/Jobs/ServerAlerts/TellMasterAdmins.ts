@@ -22,6 +22,10 @@ import {
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
+import {
+  PostgresConnectionCounts,
+  readPostgresConnectionCounts,
+} from "Common/Server/Utils/InstanceHealth/PostgresReadings";
 import OwnCheckRuns, {
   OwnCheck,
 } from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
@@ -462,7 +466,11 @@ const readValkeyPressure: () => Promise<ServerAlertValkeySignal | null> =
     }
   };
 
-// PostgreSQL active vs max_connections, or null when Postgres could not be read.
+/*
+ * PostgreSQL's connections in use against what OneUptime's role can open,
+ * as the doctor and Health > Capacity count them (PostgresReadings,
+ * #12770), or null when Postgres could not be read.
+ */
 const readPostgresConnections: () => Promise<ServerAlertPostgresConnectionsSignal | null> =
   async (): Promise<ServerAlertPostgresConnectionsSignal | null> => {
     try {
@@ -477,32 +485,17 @@ const readPostgresConnections: () => Promise<ServerAlertPostgresConnectionsSigna
         return null;
       }
 
-      const rows: Array<{
-        active_connections?: string | number | null;
-        max_connections?: string | number | null;
-      }> = await dataSource.query(`
-        SELECT
-          (SELECT count(*)::int FROM pg_stat_activity) AS active_connections,
-          current_setting('max_connections')::int AS max_connections
-      `);
+      const counts: PostgresConnectionCounts =
+        await readPostgresConnectionCounts((sql: string): Promise<unknown> => {
+          return dataSource.query(sql);
+        });
 
-      const row:
-        | {
-            active_connections?: string | number | null;
-            max_connections?: string | number | null;
-          }
-        | undefined = rows[0];
-
-      if (!row) {
-        return null;
-      }
-
-      const activeConnections: number = Number(row.active_connections);
-      const maxConnections: number = Number(row.max_connections);
+      const activeConnections: number | null = counts.backends;
+      const maxConnections: number | null = counts.usableConnections;
 
       if (
-        !Number.isFinite(activeConnections) ||
-        !Number.isFinite(maxConnections) ||
+        activeConnections === null ||
+        maxConnections === null ||
         maxConnections <= 0
       ) {
         return null;

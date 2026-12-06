@@ -453,6 +453,44 @@ describe("what the export carries", () => {
     expect(reasonFor(older, "REDIS_TLS_ENABLED")).toBeUndefined();
   });
 
+  // The size of PostgreSQL's disk, for OneUptime Health (#12766).
+  test("a PostgreSQL disk's size goes to externalPostgres.volumeSize as written; the chart tells its own PostgreSQL's", () => {
+    const yours = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        POSTGRES_VOLUME_SIZE_BYTES: "500Gi",
+      }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(yours.values, "externalPostgres.volumeSize")).toBe("500Gi");
+
+    const own = exportHelmValues(
+      installedConfig({ POSTGRES_VOLUME_SIZE_BYTES: "500G" }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(own.values, "externalPostgres.volumeSize")).toBeUndefined();
+    expect(reasonFor(own, "POSTGRES_VOLUME_SIZE_BYTES")).toContain(
+      "postgresql.primary.persistence.size",
+    );
+
+    const unread = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        POSTGRES_VOLUME_SIZE_BYTES: "500 GB",
+      }),
+      TEMPLATE,
+    );
+
+    expect(
+      valueAt(unread.values, "externalPostgres.volumeSize"),
+    ).toBeUndefined();
+    expect(reasonFor(unread, "POSTGRES_VOLUME_SIZE_BYTES")).toContain(
+      "is not a size the chart reads",
+    );
+  });
+
   test("the scale overlay's PgBouncer turns on the chart's, in front of the database behind it", () => {
     const own = exportHelmValues(
       installedConfig({ DATABASE_HOST: "pgbouncer", DATABASE_PORT: "6432" }),
@@ -816,6 +854,8 @@ function sampleConfig(external) {
       asOnOff: "off",
       asYesNo: "yes",
       asSize: "768m",
+      // In bytes: the pods are told the size in bytes (#12766).
+      asDiskSize: String(1000 + count),
       asEdition: "true",
     }[as];
 

@@ -31,8 +31,13 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouse: string;
   valkey: string;
   postgresConnections: string;
+  postgresConnectionPool: string;
   postgresLockWaits: string;
+  postgresLongTransactions: string;
+  postgresTableBloat: string;
   postgresTransactionIdAge: string;
+  postgresDisk: string;
+  postgresReplicationSlot: string;
   postgresReadReplica: string;
   postgresSessionSettings: string;
   postgresTlsCertificate: string;
@@ -76,8 +81,16 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   // Valkey, and the queue Valkey of VALKEY_QUEUE_HOST.
   valkey: sectionOf("valkey-does-not-answer"),
   postgresConnections: sectionOf("postgresql-connections"),
+  // OneUptime's own pool full while PostgreSQL answers (#12767).
+  postgresConnectionPool: sectionOf("postgresql-connection-pool"),
   postgresLockWaits: sectionOf("postgresql-lock-waits"),
+  // A transaction held open, and a table vacuum has not cleaned (#12771).
+  postgresLongTransactions: sectionOf("postgresql-long-transactions"),
+  postgresTableBloat: sectionOf("postgresql-table-bloat"),
   postgresTransactionIdAge: sectionOf("postgresql-transaction-id-age"),
+  // PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766).
+  postgresDisk: sectionOf("postgresql-disk"),
+  postgresReplicationSlot: sectionOf("postgresql-replication-slot"),
   postgresReadReplica: sectionOf("postgresql-read-replica"),
   postgresSessionSettings: sectionOf("postgresql-session-settings"),
   // PostgreSQL reached over TLS without checking its certificate (#12856).
