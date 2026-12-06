@@ -232,28 +232,28 @@ OneUptime 在启动时读取这些变量。如果其中有错误，例如不是�
 - 日志从不保存邮件内容本身，因为密码重置或登录链接会让持有者直接进入。主题中的链接保存为 `[link]`。
 - 只有主管理员可以查看。每封邮件保留 30 天。
 
-## Read bounces and spam complaints
+## 读取退信和垃圾邮件投诉
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+邮件服务接受了电子邮件，并不等于电子邮件已经到达：所有者离职后被删除的邮箱会在之后把它退回，不再想收到状态页电子邮件的订阅者会把其中一封标记为垃圾邮件。让服务器的邮件服务指向 OneUptime，它就会读取这两种情况：
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- 该电子邮件在其项目 **电子邮件日志** 中的行会从 **成功** 变为 **已投递**、**已退信**（附上收件人邮件服务器的回复）或 **已标记为垃圾邮件**。
+- 被退信的地址会加入 **设置 > 通知 > 电子邮件** 上的 **邮件服务器拒收的地址**，发往它的电子邮件被投递后，它就会从中移除。
+- **OneUptime 健康状况 > 投递** 会把每次退信计为一封未送达的电子邮件，并附上其 SMTP 回复代码。
+- **设置 > 通知 > 电子邮件** 上的 **退信和垃圾邮件投诉** 卡片显示最近 24 小时的退信率和投诉率。当投诉率超过 0.1%，或退信率达到 5%（至少五次退信）时，OneUptime 健康状况会发出警告，这是 Amazon SES 审查账户的比率；达到 0.5% 和 10% 时，它会提示需要修复，因为此时 SES 可能会暂停账户，所有电子邮件都会失败。
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+只读取服务器自己的邮件服务。通过项目自己的邮件服务器或 Microsoft Graph 发送的电子邮件，以及在完成此设置之前发送的电子邮件，会一直保持 **成功**。软退信（例如邮箱已满）不会被读取：邮件服务会再次尝试。
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+要进行设置，请从卡片上的 **事件 URL** 复制邮件服务的地址，例如 `https://oneuptime.example.com/api/notification/email/events/sendgrid`，然后：
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| 邮件服务 | 在邮件服务中 | 在 **编辑电子邮件事件** 下保存 |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | 创建一个 SNS 主题，并把身份或配置集的退信、投诉和投递通知发送到该主题。先在这里保存它的 ARN，然后通过 HTTPS 把该地址订阅到该主题：OneUptime 会确认订阅。 | 主题的 ARN，填在 **Amazon SNS 主题 ARN** 中。 |
+| SendGrid | **Settings > Mail Settings > Event Webhook**：把该地址填为 Post URL，选择 Delivered、Bounced 和 Spam Reports，并开启 **Signed Event Webhook Requests**。 | SendGrid 显示的 **Verification Key**。 |
+| Mailgun | **Sending > Webhooks**：为 Delivered Messages、Permanent Failure 和 Spam Complaints 填入该地址。 | **HTTP webhook signing key**。 |
+| Postmark | 服务器的 **Webhooks**：为 Delivery、Bounce 和 Spam Complaint 填入包含您自己的用户名和密码的地址，例如 `https://name:password@oneuptime.example.com/...`。 | 同样的用户名和密码。 |
+| Resend | **Webhooks**：为 `email.delivered`、`email.bounced` 和 `email.complained` 填入该地址。 | Webhook 的 **Signing Secret**，以 `whsec_` 开头。 |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+没有用您保存的内容签名的事件会被拒绝，没有保存任何内容的邮件服务的所有事件也会被拒绝：服务器日志会说明原因，每分钟一次。Mailgun 的签名密钥、Resend 的签名密钥和 Postmark 的密码会加密存储。SendGrid 的验证密钥是公钥，主题的 ARN 也不是机密。
 
 ## 在邮件或探测器停止时收到通知
 
@@ -261,24 +261,24 @@ An event that is not signed with what you saved is refused, and so is every even
 
 - **推送到主管理员的设备** 会向主管理员登录了 OneUptime 应用的每台设备发送推送通知。在你关闭之前它一直开启。
 - **发送短信到此号码** 会通过服务器自身的短信设置发送短信。
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- **管理员通知电子邮件** 会收到除电子邮件本身之外的所有通知。
+- 当这些方式都无法接收消息时（例如在推送还无法送达任何设备的新服务器上），每位主管理员自己的电子邮件地址会收到它，除非消息与电子邮件有关。
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+消息从不通过已停止的渠道发送，因此关于电子邮件的消息从不通过电子邮件发送，也从不通过服务器当前无法发送的渠道发送。每项变化每小时最多通知一次，持续故障的情况每天通知一次，并说明持续了多久。从不通知项目成员。
 
 关于 App 副本的通知会列出它们的名称，说明它们拒绝向探测器分派工作已有多久，以及涉及多少个探测器。只有在半小时内没有任何副本拒绝时，才会通知它们重新分派工作，因此反复停止又恢复的副本只会通知一次。管理员仪表板中的 OneUptime 健康状况会在 **探测器工作分派** 下列出它们，并按你的时区和时间格式显示开始时间。
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **管理员通知电子邮件** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+已开启但停止投递呼叫的[自定义通知渠道](/docs/self-hosted/custom-notification-channels#渠道停止投递时)也会被通知，包括 **管理员通知电子邮件**，渠道恢复投递时还会再通知一次。消息会写明渠道和原因（例如 HTTP 503），但从不写明它的 URL。
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+全局 Runner 停止发送心跳时，OneUptime 也会以同样的方式通知他们。消息会写明离线的那一个，或说明有多少个离线，以及运行手册步骤是否仍在另一个全局 Runner 上运行。全局 Runner 在 5 分钟没有发送心跳后算作离线（从不计入 OneUptime 自身宕机的那几分钟），再次发送心跳时算作恢复，最早在离线 6 分钟后，因此反复停止和启动的 Runner 只会被通知一次。请参阅[全局 Runner 停止发送心跳时](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating)。
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#诊断已断开的探测器).
+某个全局探测器停止报告而另一个仍在报告时，OneUptime 也会以同样的方式通知他们，所有探测器都恢复报告时再通知一次。消息会写明该探测器、它已有多久没有报告，以及它的监视器中有多少个没有其他探测器检查。全局探测器在 3 分钟没有报告后算作已停止（从不计入 OneUptime 自身宕机的那几分钟），每个探测器在停止时被提及一次，之后在停止期间每天提及一次。没有监视器使用且已停止超过 30 天的探测器根本不会被通知。Admin Dashboard 中的 OneUptime 健康状况会列出每一个，并按您的时区和时间格式显示它最后一次报告的时间。请参阅[诊断已断开的探测器](/docs/probe/custom-probe#诊断已断开的探测器)。
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+服务器自己的短信、电话、推送通知、WhatsApp 和 Telegram 停止发出时也会被通知，但从不通过已停止的那一个。关于短信或电话的消息会给出 Twilio 的错误代码及其含义。
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+备份失败或一周内没有进行任何备份时，也会按照 Admin Dashboard 中 **服务器设置** 的说法通知他们；OneUptime 健康状况发现的任何其他需要修复的问题也会被通知：两次检查都发现它时通知一次，问题持续期间每天通知一次，修复后再通知一次，并说明持续了多久。容量电子邮件已经告知每位主管理员的内容，不会再通过电子邮件告知他们。
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+在选项下方，该卡片会列出它通知的所有内容、上次通知的时间，以及下一条消息发往何处。它会说明推送可送达多少台设备，并在电子邮件停止工作时无人会得到通知的情况下发出警告。**发送测试** 会通过所选的每种方式发送一次测试，并说明每种方式的结果。
 
 ## 故障排查
 

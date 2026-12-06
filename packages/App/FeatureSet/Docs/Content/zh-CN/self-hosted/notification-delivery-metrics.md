@@ -133,7 +133,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 - 短信和电话：通过 Twilio，前提是 Twilio 能通过 `HOST` 访问您的服务器（参见 [Twilio 集成](/docs/self-hosted/twilio-integration#3-配置网络访问)）。短信和电话网关不报告任何状态。
 - WhatsApp：当 Meta 的 Webhook 已为您的安装设置好时。
 - 推送：来自 Expo 的回执，OneUptime 会在推送约 15 分钟后读取，经推送中继发送的也一样。由发送该推送的安装对其计数。
-- 电子邮件：对于通过服务器自身设置发送的电子邮件，前提是服务器读取其邮件服务的事件（参见[读取退信和垃圾邮件投诉](/docs/emails/email-providers#read-bounces-and-spam-complaints)）。
+- 电子邮件：对于通过服务器自身设置发送的电子邮件，前提是服务器读取其邮件服务的事件（参见[读取退信和垃圾邮件投诉](/docs/emails/email-providers#读取退信和垃圾邮件投诉)）。
 - Telegram、Webhook、聊天和自定义渠道不报告最终状态。
 
 ## 呼叫如何计时

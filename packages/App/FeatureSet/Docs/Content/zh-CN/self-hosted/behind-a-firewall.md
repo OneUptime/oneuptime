@@ -82,7 +82,7 @@
 
 ### 电子邮件
 
-发送电子邮件不需要任何入站访问。要读取退信和垃圾邮件投诉，服务器的邮件服务会把它们发送到 `POST /api/notification/email/events/<mail service>`，例如 `/api/notification/email/events/sendgrid`；没有这些事件，在邮件服务接受之后才被退信的电子邮件，在电子邮件日志中会一直显示为 **成功**。每个邮件服务都会为其事件签名，OneUptime 会拒绝任何没有用你保存的内容签名的事件：请参阅[读取退信和垃圾邮件投诉](/docs/emails/email-providers#read-bounces-and-spam-complaints)。
+发送电子邮件不需要任何入站访问。要读取退信和垃圾邮件投诉，服务器的邮件服务会把它们发送到 `POST /api/notification/email/events/<mail service>`，例如 `/api/notification/email/events/sendgrid`；没有这些事件，在邮件服务接受之后才被退信的电子邮件，在电子邮件日志中会一直显示为 **成功**。每个邮件服务都会为其事件签名，OneUptime 会拒绝任何没有用你保存的内容签名的事件：请参阅[读取退信和垃圾邮件投诉](/docs/emails/email-providers#读取退信和垃圾邮件投诉)。
 
 ### Slack 和 Microsoft Teams
 
