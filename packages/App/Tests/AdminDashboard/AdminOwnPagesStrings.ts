@@ -181,6 +181,12 @@ export const ADMIN_DASHBOARD_CATALOGS: ReadonlyArray<string> = [
    */
   "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
   /*
+   * What OneUptime Health > Capacity > Plan says (#12915): the profile to
+   * move to, how each resource fits, the change to copy and what was
+   * measured, which the page words from the plan the API answers.
+   */
+  "packages/Common/Types/Capacity/CapacityPlan.ts",
+  /*
    * What the Slack and Microsoft Teams apps the server runs with say when
    * they fail, and their apps' names (#12944): OneUptime Health's findings
    * and the Server Setup page's row, which look them up by the problem.

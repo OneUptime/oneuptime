@@ -160,6 +160,8 @@ import Probe, {
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import { getCapacityPlan } from "Common/Server/Utils/InstanceHealth/CapacityPlanReader";
+import { CapacityPlan } from "Common/Types/Capacity/CapacityPlan";
 import {
   CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
   ClickhouseDiskOutlook,
@@ -1384,6 +1386,37 @@ router.get(
         req,
         res,
         JSON.parse(JSON.stringify(answer)) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Which scale profile fits what this server measured, and the change that
+ * gets it there (#12915, Common/Types/Capacity/CapacityPlan): the
+ * telemetry of the last 30 days, what ClickHouse's disk settles at, the
+ * capacity checks and how the server was installed, with a helm upgrade
+ * or config.env lines ready to copy. Every edition, as /capacity: a server
+ * outgrowing its size is an operator's question on any. A master admin's
+ * session only, as /capacity; the page is this route's reader.
+ */
+router.get(
+  "/capacity/plan",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const plan: CapacityPlan = await getCapacityPlan();
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(plan)) as JSONObject,
       );
     } catch (err) {
       return next(err);

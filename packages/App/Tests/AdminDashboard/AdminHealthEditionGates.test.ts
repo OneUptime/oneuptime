@@ -234,10 +234,13 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * backlog findings send the admin on every edition (#12785). So do
  * /processes (the server's processes and their boots, #12763) and
  * /running-processes (every running OneUptime process, #12796:
- * AdminHealthProcesses.test.ts).
+ * AdminHealthProcesses.test.ts). /capacity/plan (the scale profile that
+ * fits, and the change to it, #12915) takes a master admin's session
+ * only, as /capacity does.
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
+  "/capacity/plan",
   "/clickhouse-capacity",
   "/clickhouse-mutations",
   "/delivery",
@@ -913,10 +916,39 @@ describe("the Community routes answer on every edition", () => {
       ["valkey-memory", "unknown"],
       ["queue-backlog", "unknown"],
       ["postgres-connections", "unknown"],
+      /*
+       * PostgreSQL's disk is a capacity check too (#12766): this server
+       * does not tell its volume's size, so there is nothing to measure.
+       */
+      ["postgres-disk", "unknown"],
       // ClickHouse's disk is a capacity check on every server (#12783).
       ["clickhouse-disk", "unknown"],
       ["probe-backlog", "unknown"],
     ]);
+    expect(typeof result.body["checkedAt"]).toBe("string");
+  });
+
+  test("the capacity plan answers on the Community Edition, and names no profile - each part Unknown, never OK - while its datastores are away", async () => {
+    const result: HttpResult = await get("/capacity/plan");
+
+    expect(result.status).toBe(200);
+    expect(result.body["recommended"]).toBeNull();
+    expect(result.body["reason"]).toBe("unknown");
+    expect(
+      (result.body["fits"] as Array<JSONObject>).map(
+        (row: JSONObject): [unknown, unknown] => {
+          return [row["resource"], row["fit"]];
+        },
+      ),
+    ).toEqual([
+      ["telemetry", "unknown"],
+      ["clickhouse-disk", "unknown"],
+      ["valkey-memory", "unknown"],
+      ["queue-backlog", "unknown"],
+      ["postgres-connections", "unknown"],
+      ["probe-backlog", "unknown"],
+    ]);
+    expect(result.body["changes"]).toEqual([]);
     expect(typeof result.body["checkedAt"]).toBe("string");
   });
 

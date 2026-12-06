@@ -79,6 +79,7 @@ const {
   FREE_DISK_FIX,
 } = require("../../Scripts/Install/DoctorInContainers");
 const { installModulesRequiredBy } = require("./Utils/InstallModules");
+const { loadCommonModule } = require("./Utils/AgentLogSeverityConfigs");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -1382,6 +1383,45 @@ describe("the scale overlay's tiers", () => {
         return call.startsWith("docker ps ");
       }),
     ).toEqual([]);
+  });
+
+  /*
+   * The config.env lines OneUptime Health > Capacity > Plan prints to move
+   * a stock install to the medium profile (#12915,
+   * packages/Common/Types/Capacity/CapacityPlanChange.ts): once npm start
+   * runs the tiers they hand work to, the doctor has nothing to say.
+   */
+  test("the lines OneUptime Health > Capacity > Plan prints for medium look right once npm start runs their tiers (#12915)", async () => {
+    const { getComposeLines, STOCK_COMPOSE_INSTALL } = loadCommonModule(
+      "Types/Capacity/CapacityPlanChange.ts",
+    );
+    const lines = getComposeLines({
+      compose: STOCK_COMPOSE_INSTALL,
+      profile: "medium",
+    });
+    const services = SERVICES.concat([
+      "worker",
+      "critical-worker",
+      "telemetry-writer",
+      "pgbouncer",
+    ]);
+    const result = await runDoctor({
+      config: healthyConfig(lines),
+      docker: {
+        services: services,
+        containers: services.map((service) => {
+          return running(service);
+        }),
+      },
+    });
+
+    expect(lines).toContain(
+      "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+    );
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      ["Checking this OneUptime:", "", "Everything looks right."].join("\n"),
+    );
   });
 });
 
