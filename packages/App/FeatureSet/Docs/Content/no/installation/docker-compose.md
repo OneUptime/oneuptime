@@ -140,7 +140,7 @@ Hurtigstarten kjører OneUptime fra én fil, for å prøve det: for en server du
 - Minnegrenser tilpasset serveren: med mindre enn 16 GB minne setter du dem selv i `.env`, slik toppen av filen viser.
 - Overleggene for lav RAM og skalering, den medfølgende ClamAV og Valkeys append-only-fil (`VALKEY_APPEND_ONLY`).
 - OTLP over gRPC på port 4317, som den fulle installasjonen åpner: Hurtigstarten åpner den bare så lenge `.env` setter `ONEUPTIME_OTLP_GRPC_PORT`, slik toppen av filen viser.
-- Din egen sertifikatutsteder (`TRUSTED_CA_CERTIFICATES_FILE`): Hurtigstarten monterer ingen fil med slike.
+- Din egen sertifikatutsteder (`TRUSTED_CA_CERTIFICATES_FILE`): Hurtigstarten monterer ingen slik fil.
 
 Hvis du allerede har Docker med Compose v2-tillegget og vil starte OneUptime uten å klone depotet eller installere Node.js på verten, laster du ned den frittstående filen `compose.quickstart.yml`, med sondens seccomp-profil ved siden av, og starter den i den mappen:
 
@@ -194,6 +194,8 @@ cp config.example.env config.env
 `config.env` kommer til å inneholde alle passord og nøkler i installasjonen din. `npm start` gjør den lesbar og skrivbar bare for deg (modus `600`) før den skriver dem, og advarer om en `config.env` som andre brukere på serveren kan lese. Se [Oppbevar hemmeligheter i hemmelighetslageret ditt](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store).
 
 `config.example.env` viser innstillingene de fleste installasjoner endrer. Alle andre innstillinger OneUptimes server leser, virker også i `config.env`, som `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` for hastighetsgrensen for innlogging: `npm start` sender den videre til OneUptime, og en innstilling du ikke setter, beholder standardverdien sin.
+
+[Innstillingsreferansen](/docs/self-hosted/settings-reference) viser hver innstilling, med standardverdien og verdien i Helm-chartet som setter den.
 
 `npm start` advarer om et navn i `config.env` som ingen del av OneUptime leser, og nevner innstillingen du sannsynligvis mente:
 
@@ -977,6 +979,8 @@ Med profilen `pgbouncer` ser PostgreSQL bare tilkoblingene PgBouncers pool åpne
 
 For å beholde overlegget og profilene gjennom `npm start` og `npm run update` setter du dem i `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, og `COMPOSE_PROFILES` med profilene du kjører, som `worker,pgbouncer`. `config.example.env` viser alle innstillingene overlegget leser.
 
+For å vite om en server trenger overlegget, åpner du **Admin-dashbord → OneUptime-tilstand → Kapasitet**. Under **Kapasitetsplan** holder den telemetrien serveren tok imot de siste 30 dagene, opp mot [startnivåene](/docs/installation/sizing#startnivåer), og skriver ut linjene i `config.env` som kjører nivåene til `medium`-profilen, slått sammen med filene og profilene `config.env` allerede nevner, og deretter `npm start`.
+
 ## Legg OneUptimes data på en egen disk
 
 PostgreSQL, ClickHouse, Valkey og ClamAV lagrer dataene sine i Docker-volumer, under Dockers datamappe: `/var/lib/docker` med mindre du har flyttet den. På de fleste skyservere ligger den på den lille systemdisken, selv når en større disk er koblet til for data, så OneUptime fyller systemdisken og lar den større stå tom. `npm start` advarer når Dockers datamappe ligger på en disk under 100 GB mens en større er montert, og `npm start` og `npm run doctor` advarer når mindre enn en femtedel av disken er ledig. For å se hvor Docker lagrer dataene sine, og hvor mye plass den disken har:
@@ -1082,6 +1086,8 @@ Før den henter, sjekker `npm run update` at disken der Docker lagrer imagene si
 For heller å følge den stabile kanalen setter du `APP_TAG=stable` (`enterprise-stable` for Enterprise Edition) og kjører `npm run update`: Denne mappen følger da grenen `stable`, som inneholder den nyeste utgivelsen som har vært ute i en uke uten en rettelsesutgivelse. [Utgivelseskanaler](/docs/installation/upgrading#utgivelseskanaler) sier mer.
 
 For å gå over til én utgivelse og bli der kjører du `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: Den sjekker ut filene til den utgivelsen og setter `APP_TAG` til den, så utgivelsens images kjører med dens egne filer. `npm run update` stopper før den endrer noe når oppdateringen ville hoppe over en hovedversjon, og skriver ut denne kommandoen for hver hovedversjon etter tur.
+
+På en server uten internettilgang tar `npm run update` utgivelsen fra en pakke som `air-gap.sh` lagret på en maskin som når GitHub og Docker Hub: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` sjekker den, laster inn imagene i den og flytter filene over til den, uten `docker compose pull`. Når `npm run update` ikke når GitHub og ikke har noen pakke, sier den fra og endrer ingenting. `IMAGE_REGISTRY` i `config.env` henter alle imagene fra ditt eget register i stedet for fra Docker Hub. Se [Docker Compose uten internettilgang](/docs/installation/air-gapped#docker-compose).
 
 En innstilling som fortsatt har en standardverdi som en senere utgivelse endret med vilje, er ingen verdi du har valgt: `npm run update` setter den nye standardverdien, eller sier hva som er endret der den nye standardverdien endrer hva OneUptime gjør, slik [Innstillinger der standardverdien er endret](/docs/installation/upgrading#innstillinger-der-standardverdien-er-endret) viser. `ONEUPTIME_KEEP_OLD_DEFAULTS` i `config.env` beholder innstillingene den nevner.
 
@@ -1248,7 +1254,7 @@ For en cron-jobb som bare skal sende e-post når noe er galt:
 npm run --silent doctor -- --quiet
 ```
 
-Den skriver ingenting når alt er i orden, og ellers det som trenger oppmerksomhet, det alvorligste først, hvert med løsningen. `--fix` kjører ikke med `--json` eller `--quiet`, siden den spør før hver rettelse. På Kubernetes gjør `diagnose.sh --json` og `diagnose.sh --quiet` det samme, og på den frittstående hurtigstarten gjør doctor-en dens det, med `-T` så Docker Compose ikke gir den noen terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+Den skriver ingenting når alt er i orden, og ellers det som trenger oppmerksomhet, det alvorligste først, hvert med løsningen. `--fix` kjører ikke med `--json` eller `--quiet`, siden den spør før hver rettelse, og det gjør heller ikke `--bundle`, siden arkivet dens inneholder rapporten de ikke skriver ut. På Kubernetes gjør `diagnose.sh --json` og `diagnose.sh --quiet` det samme, og på den frittstående hurtigstarten gjør doctor-en dens det, med `-T` så Docker Compose ikke gir den noen terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## Overvåk OneUptime utenfra
 
@@ -1303,7 +1309,7 @@ En feil som appens kode ikke fanger, stopper appen, og Docker starter den igjen:
 
 Begynn med `npm run doctor`: den nevner de fleste av problemene nedenfor, med løsningen.
 
-When you ask for help, in a GitHub issue or at [oneuptime.com/support](https://oneuptime.com/support), attach the one archive `npm run doctor -- --bundle` writes in the `oneuptime` folder, `oneuptime-support-<host>-<UTC time>.tar.gz`. It holds what the doctor says, `docker compose ps`, each container's state from `docker inspect`, the last 1,000 lines of each service's log, `config.env` with each secret's value replaced by `[redacted]`, and the versions of OneUptime, Docker and the images; when OneUptime answers, its own support bundle and checks too. It is written while OneUptime is down as well, only you can read it, and it is sent nowhere: you attach it yourself. The logs can still name your users and what they monitor, so read it before you share it.
+Når du ber om hjelp, i en GitHub-issue eller på [oneuptime.com/support](https://oneuptime.com/support), legger du ved det ene arkivet `npm run doctor -- --bundle` skriver i mappen `oneuptime`, `oneuptime-support-<host>-<UTC time>.tar.gz`. Det inneholder det doctor-en sier, `docker compose ps`, tilstanden til hver container fra `docker inspect`, de siste 1 000 linjene i loggen til hver tjeneste, `config.env` med verdien til hver hemmelighet byttet ut med `[redacted]`, og versjonene av OneUptime, Docker og imagene; når OneUptime svarer, også dens egen støttepakke og sjekker. Det skrives også mens OneUptime er nede, bare du kan lese det, og det sendes ingen steder: Du legger det ved selv. Loggene kan likevel nevne brukerne dine og det de overvåker, så les det før du deler det.
 
 :::details npm start stopper før den starter OneUptime
 `npm start` sjekker først serveren og stopper ved alt som ville hindret OneUptime i å virke: Docker eller Compose-tillegget mangler, Docker kjører ikke eller er utenfor rekkevidde for brukeren din, et annet program holder en port, eller `HOST` er en adresse ingen nettleser kan åpne. Hver linje merket med ✗ sier hva du skal endre. Endre det, og kjør deretter `npm start` på nytt. Tar en sjekk feil om serveren din, starter du uten sjekkene:

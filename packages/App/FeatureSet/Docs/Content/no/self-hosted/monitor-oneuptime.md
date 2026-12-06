@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-Sondene deler serverens eget nettverk, så hver eksponerer målingene sine bare på `127.0.0.1`, på en egen port: Sett `GLOBAL_PROBE_1_PROMETHEUS_PORT`, og `GLOBAL_PROBE_2_PROMETHEUS_PORT` for en sonde til, og slå på telemetrien med `DISABLE_TELEMETRY_FOR_PROBE=false`. En Prometheus på den samme serveren skraper `127.0.0.1` på de portene.
+Sondene deler serverens eget nettverk, så hver eksponerer målingene sine bare på `127.0.0.1`, på en egen port: Sett `GLOBAL_PROBE_1_PROMETHEUS_PORT`, og `GLOBAL_PROBE_2_PROMETHEUS_PORT` for en sonde til, og sett `DISABLE_TELEMETRY_FOR_PROBE=false` for å slå på telemetrien deres. En Prometheus på den samme serveren skraper `127.0.0.1` på de portene.
 
 #### Grafana-dashbordet
 
@@ -399,7 +399,7 @@ OneUptimes egne PostgreSQL, ClickHouse og Valkey. `db.system.name` navngir datab
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Teller | `1` | `redis.client` | Nye tilkoblinger til Valkey, etter `redis.client`: `primary`, `bullmq` for køenes, `bullmq-fail-fast` for jobber som legges til utenfor en køjobb, og som avvises mens kø-Valkey er borte, eller `job-data` for dataene som jobber i kø leser fra en egen kø-Valkey |
+| `oneuptime.redis.reconnect.count` | Teller | `1` | `redis.client` | Nye tilkoblinger til Valkey, etter `redis.client`: `primary`, `bullmq` for køene, `bullmq-fail-fast` for jobber som legges til utenfor en køjobb, og som avvises mens kø-Valkey er borte, eller `job-data` for dataene som jobber i kø leser fra en egen kø-Valkey |
 | `oneuptime.redis.connected` | Måler | `1` | `redis.client` | `1` mens klienten er koblet til Valkey, `0` mens den ikke er det |
 | `oneuptime.cache.request.count` | Teller | `1` | `cache.tier`, `outcome` | Oppslag i hurtigbufferen, etter `cache.tier` og `outcome`: `hit`, `miss` eller `error` |
 | `oneuptime.cache.eviction.count` | Teller | `1` | `cache.tier`, `reason` | Oppføringer som en hurtigbuffer i minnet forkastet eller avviste, etter `reason` |
@@ -529,7 +529,7 @@ Sondene registrerer disse, bortsett fra målingene `probe.scheduling.*`, `probe.
 | `probe.scheduling.running` | Måler | `1` | `lane` | Forespørsler om arbeid fra sonder som kjører nå på denne `app`-serveren |
 | `probe.scheduling.slot_wait` | Histogram | `ms` | `lane` | Hvor lenge hver forespørsel fra en sonde ventet på en plass |
 | `probe.scheduling.refused.count` | Teller | `1` | `lane`, `reason` | Forespørsler fra sonder som fikk svaret opptatt, etter `reason`: `queue-full` eller `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Teller | `1` | `lane` | Svar som ba en sonde koble til på nytt, med forespørsler som ventet på en plass |
+| `probe.scheduling.reconnect.count` | Teller | `1` | `lane` | Svar som ba en sonde koble til på nytt fordi forespørsler ventet på en plass på denne `app`-serveren, slik at de neste forespørslene kan nå en med ledig plass, etter `lane` |
 | `probe.dispatch.lag` | Histogram | `ms` | — | Hvor sent hver monitor ble delt ut til sonden sin, etter at den forfalt: et helt intervall eller mer er en sjekk som ble hoppet over |
 | `probe.monitor_test.wait` | Histogram | `ms` | — | Hvor lenge hver kjøring av Test monitor ventet på en sonde |
 
