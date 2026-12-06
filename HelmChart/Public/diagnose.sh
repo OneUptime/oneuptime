@@ -3733,6 +3733,27 @@ const composeWordsOf = (given) => {
         ingestionUnneededFix: `set DISABLE_TELEMETRY_INGESTION=true in ${configFile}, then run npm start.`,
     };
 };
+const quickstartWordsOf = (given) => {
+    const compose = "docker compose -f compose.quickstart.yml";
+    const doctor = `${compose} run --rm doctor`;
+    const appLog = `${compose} logs app --tail=200`;
+    const withTheKey = `${compose} up -d --force-recreate app ingress`;
+    return {
+        answerSeconds: (given && given.answerSeconds) || 20,
+        notAnsweringFix: `Read the app\x27s log: ${appLog}, then run ${doctor} again.`,
+        tooOldFix: `Update OneUptime with ${compose} pull, then ${compose} up -d.`,
+        keyRefused: "OneUptime did not accept the cluster key in the server-secrets volume, so it runs with another one and the doctor cannot ask it how it is.",
+        keyRefusedFix: `Run ${withTheKey}, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env.`,
+        keyPlaceholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        keyPlaceholderFix: `Set ONEUPTIME_SECRET in .env to a long random value (openssl rand -hex 32) and run ${withTheKey}, so OneUptime runs with it.`,
+        unreadableFix: `Read the app\x27s log: ${appLog}`,
+        uncheckedFix: null,
+        productsSetBy: "set by SERVER_PRODUCTS in .env",
+        productsUnknown: "SERVER_PRODUCTS in .env",
+        productsUnknownFix: `Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run ${compose} up -d. See ${PRODUCTS_GUIDE}`,
+        ingestionUnneededFix: `set DISABLE_TELEMETRY_INGESTION=true in .env, then run ${compose} up -d.`,
+    };
+};
 const kubernetesWordsOf = (given) => {
     const namespace = (given && given.namespace) || "oneuptime";
     const release = (given && given.release) || "oneuptime";
@@ -3932,6 +3953,7 @@ module.exports = {
     PRODUCTS_ADMIN_PATH,
     PRODUCTS_NAMED,
     composeWordsOf,
+    quickstartWordsOf,
     kubernetesWordsOf,
     answerOf,
     serverLinkOf,

@@ -165,7 +165,7 @@ Når noe ikke virker, kjører du hurtigstartens doctor ved siden av `compose.qui
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-Den sjekker at PostgreSQL, Valkey og ClickHouse svarer og at appen er klar, spør OneUptime hva den ser av seg selv, slik `npm run doctor` gjør, og lister opp hva som er galt, det alvorligste først, hvert med sin løsning. Den avslutter med `1` når noe merket med ✗ må rettes, og tar `--json` og `--quiet` slik `npm run doctor` gjør. Den ser ikke selve containerne, og ber deg kjøre `docker compose -f compose.quickstart.yml ps` for dem, med mindre du gir den Docker-socketen, skrivebeskyttet, for den kjøringen:
+It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix, then what is worth knowing but no fault, marked •, such as which products are switched off. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor

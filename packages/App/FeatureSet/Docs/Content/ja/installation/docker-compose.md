@@ -165,7 +165,7 @@ docker compose -f compose.quickstart.yml logs app | grep "Create the admin accou
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-PostgreSQL、Valkey、ClickHouse が応答し、アプリの準備ができていることを確認し、`npm run doctor` と同じように OneUptime に自身について見えているものを尋ね、問題を深刻なものから順に、それぞれの直し方とともに一覧表示します。✗ の付いたものに直す必要がある場合は `1` で終了し、`npm run doctor` と同じく `--json` と `--quiet` を受け付けます。コンテナー自体は見えないため、それには `docker compose -f compose.quickstart.yml ps` を実行するよう伝えます。ただし、その実行で Docker ソケットを読み取り専用で渡した場合は別です:
+It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix, then what is worth knowing but no fault, marked •, such as which products are switched off. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor

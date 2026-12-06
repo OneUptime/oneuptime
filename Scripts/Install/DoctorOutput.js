@@ -1,7 +1,9 @@
 /*
  * How every doctor prints what it found (#12819): `npm run doctor`
- * (Doctor.js) and `oneuptime doctor --kubernetes` (KubernetesDoctor.js)
- * print a finding, and end a run, the same way.
+ * (Doctor.js), `oneuptime doctor --kubernetes` (KubernetesDoctor.js) and
+ * the standalone quickstart's doctor (QuickstartDoctor.js, which the App
+ * image carries with this file) print a finding, and end a run, the same
+ * way.
  *
  * A finding is DoctorFinding.js's: its level (fix, warn, note or ok), what
  * was found, the lines that show it, its fix and the guide that explains
