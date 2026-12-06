@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL 已接近 `max_connections`。一旦每條連線都被占用，它就會拒絕新連線，而請求和背景工作都會失敗。
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once the count is back under 80%.
+OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
 
 :::tabs
 @tab Docker Compose
@@ -472,7 +472,7 @@ chart 的 Valkey 以 `noeviction` 啟動：如果你設定了 `valkey.commonConf
 
 Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey 已丟棄鍵值以騰出空間，連帶丟棄了背景工作、速率限制計數器或鎖定。這會在淘汰策略不是 `noeviction` 且記憶體已滿時發生。請兩者都修正，如 [Valkey 淘汰策略](#valkey-淘汰策略) 和 [Valkey 記憶體](#valkey-記憶體) 所示。
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the Master Admin Alert, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
 
 :::tabs
 @tab Docker Compose

@@ -128,7 +128,7 @@ Det finns en podd `my-oneuptime-valkey-queue-0` bara med `valkey.queue.enabled`.
 
 PostgreSQL närmar sig `max_connections`. När varje anslutning är upptagen avvisar den nya, och förfrågningar och bakgrundsjobb misslyckas.
 
-OneUptime-hälsa räknar varje anslutning mot det som OneUptimes roll kan öppna, och bedömer det med en och samma regel i sina fynd, på **Hälsa > Kapacitet** och i sina e-postmeddelanden, och i larmen till huvudadministratörerna. Från 80 % är det värt en titt: Kapacitet säger att det närmar sig gränsen och skickar e-post till huvudadministratörerna. Från 90 % är det något att åtgärda: e-postmeddelandet från Kapacitet markeras som kritiskt, och ett larm går ut till huvudadministratörerna. Larmet säger att det är över när antalet är tillbaka under 80 %.
+OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
 
 :::tabs
 @tab Docker Compose
@@ -472,7 +472,7 @@ Chartets Valkey startar med `noeviction`: behåll det om du sätter `valkey.comm
 
 Valkey närmar sig sitt `maxmemory`, eller har inget. När den är full avvisar den skrivningar: bakgrundsjobb kan inte köas, och telemetri avvisas.
 
-OneUptime-hälsa bedömer det med en och samma regel i sina fynd, på **Hälsa > Kapacitet** och i sina e-postmeddelanden, och i larmen till huvudadministratörerna. Från 70 % av `maxmemory` är det värt en titt: Kapacitet säger att det närmar sig gränsen och skickar e-post till huvudadministratörerna. Från 85 % är det något att åtgärda: där avvisar OneUptime telemetri (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, som är något att åtgärda från sin egen nivå när du sätter den lägre), e-postmeddelandet från Kapacitet markeras som kritiskt, och ett larm går ut till huvudadministratörerna. Larmet säger att det är över när Valkey är tillbaka under 70 %. En Valkey utan `maxmemory` är också värd en titt: den växer tills dess server får slut på minne, och dödas då.
+OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ Höj `valkey.master.resources.limits.memory` (Valkeys `maxmemory` är en andel a
 
 Valkey har rensat ut nycklar för att skapa utrymme, och med dem bakgrundsjobb, räknare för hastighetsbegränsning eller lås. Det händer när utrensningspolicyn inte är `noeviction` och minnet är fullt. Åtgärda båda, som i [Valkey-utrensningspolicy](#valkey-utrensningspolicy) och [Valkey-minne](#valkey-minne).
 
-Valkey räknar de nycklar den har rensat ut sedan den startade. OneUptime-hälsa säger hur många den rensade ut under de senaste 30 minuterna, med antalet sedan den startade: den sparar en avläsning av Valkeys räknare i Valkey med några minuters mellanrum och jämför dem. En halvtimme efter den senaste utrensningen försvinner fyndet, och det gör även larmet till huvudadministratörerna, utan någon omstart av Valkey. Utan en tidigare avläsning räknas ett antal på en Valkey som startade för mindre än en timme sedan som nyligt; ett antal på en Valkey som har körts längre nämns inte, eftersom OneUptime inte kan avgöra när det hände.
+Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
 
 :::tabs
 @tab Docker Compose

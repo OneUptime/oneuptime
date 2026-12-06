@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL близок к `max_connections`. Когда все подключения заняты, он отклоняет новые, и запросы к OneUptime и фоновые задания завершаются ошибкой.
 
-«Состояние OneUptime» сравнивает число всех подключений с тем, сколько их может открыть роль OneUptime, и оценивает его по одному правилу в своих находках, на странице **Состояние > Ёмкость** и в её письмах, а также в оповещениях главным администраторам. От 80% стоит взглянуть: «Ёмкость» сообщает, что оно близко к лимиту, и отправляет письмо главным администраторам. От 90% нужно исправлять: письмо «Ёмкости» помечается как критическое, и отправляется оповещение главным администраторам. Когда число снова опускается ниже 80%, оповещение сообщает, что всё позади.
+OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
 
 :::tabs
 @tab Docker Compose
@@ -472,7 +472,7 @@ Valkey чарта запускается с `noeviction`: сохраните э�
 
 Valkey близок к своему `maxmemory` или работает без него. Заполнившись, он отклоняет запись: фоновые задания нельзя поставить в очередь, а телеметрия отклоняется.
 
-«Состояние OneUptime» оценивает его по одному правилу в своих находках, на странице **Состояние > Ёмкость** и в её письмах, а также в оповещениях главным администраторам. От 70% `maxmemory` стоит взглянуть: «Ёмкость» сообщает, что он близок к лимиту, и отправляет письмо главным администраторам. От 85% нужно исправлять: с этого порога OneUptime отклоняет телеметрию (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`; если вы зададите его ниже, исправлять нужно уже начиная с этого значения), письмо «Ёмкости» помечается как критическое, и отправляется оповещение главным администраторам. Когда Valkey снова опускается ниже 70%, оповещение сообщает, что всё позади. На Valkey без `maxmemory` тоже стоит взглянуть: он растёт, пока на его сервере не закончится память, и тогда его принудительно завершают.
+OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey удалил ключи, чтобы освободить место, а вместе с ними фоновые задания, счётчики ограничения частоты или блокировки. Так бывает, когда политика вытеснения — не `noeviction` и память заполнена. Исправьте и то и другое, как в разделах [Политика вытеснения Valkey](#политика-вытеснения-valkey) и [Память Valkey](#память-valkey).
 
-Valkey считает вытесненные ключи с момента своего запуска. «Состояние OneUptime» сообщает, сколько ключей он вытеснил за последние 30 минут, вместе с числом с момента запуска: каждые несколько минут оно сохраняет в Valkey показания его счётчиков и сравнивает их. Через полчаса после последнего вытеснения находка исчезает, как и оповещение главным администраторам, без перезапуска Valkey. Если более раннего показания нет, число на Valkey, запущенном меньше часа назад, считается недавним; о числе на Valkey, который работает дольше, не сообщается, потому что OneUptime не может сказать, когда это произошло.
+Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
 
 :::tabs
 @tab Docker Compose
