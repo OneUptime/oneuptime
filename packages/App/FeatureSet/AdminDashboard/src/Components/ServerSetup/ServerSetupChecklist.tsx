@@ -111,6 +111,7 @@ export const SERVER_SETUP_COPY: {
     setUpSmsAndCalls: string;
     useEmailAndPushOnly: string;
     seeGlobalProbes: string;
+    setUpOutageNotifications: string;
     seeGlobalRunners: string;
     notNeeded: string;
     howToBackUp: string;
@@ -158,6 +159,8 @@ export const SERVER_SETUP_COPY: {
     setUpSmsAndCalls: "Set up SMS and calls",
     useEmailAndPushOnly: "Use email and push only",
     seeGlobalProbes: "See global probes",
+    // Settings > Emails, where the Outage Notifications card is (#12787).
+    setUpOutageNotifications: "Set up outage notifications",
     seeGlobalRunners: "See global Runners",
     notNeeded: "Not needed",
     howToBackUp: "How to back up",
@@ -755,6 +758,17 @@ export const getServerSetupRow: (data: {
             });
           }
         }
+      }
+      break;
+
+    // Who is told when email stops (#12787): set, and tested, on Settings > Emails.
+    case ServerSetupCheckId.OutageNotifications:
+      if (!check.isFinished) {
+        actions.push({
+          kind: "route",
+          title: SERVER_SETUP_COPY.actions.setUpOutageNotifications,
+          route: route(PageMap.SETTINGS_SMTP),
+        });
       }
       break;
 

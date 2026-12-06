@@ -99,7 +99,8 @@ export const MasterAdminApis: Array<MasterAdminApiDocumentation> = [
     key: "instanceHealthLogs",
     isEnterpriseEdition: false,
   },
-  { path: "/logs", key: "logs", isEnterpriseEdition: true },
+  // Every edition too (#12830): the support bundle carries the same logs.
+  { path: "/logs", key: "logs", isEnterpriseEdition: false },
   { path: "/migrations", key: "migrations", isEnterpriseEdition: false },
   { path: "/support-bundle", key: "supportBundle", isEnterpriseEdition: false },
 ];

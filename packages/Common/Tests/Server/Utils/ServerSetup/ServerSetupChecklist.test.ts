@@ -6,7 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import type { Mock } from "jest-mock";
+import type { Mock, SpyInstance } from "jest-mock";
 
 /*
  * THE SERVER'S SETUP CHECKLIST, READ FROM WHAT THE SERVER IS (#6824).
@@ -146,6 +146,7 @@ jest.mock("../../../../Server/Utils/Logger", () => {
   };
 });
 
+import ServerAlertReachReader from "../../../../Server/Utils/ServerAlerts/ServerAlertReachReader";
 import ServerSetupChecklist, {
   getCallAndSmsSentThrough,
   getEmailSentThrough,
@@ -164,6 +165,7 @@ import Name from "../../../../Types/Name";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
 import { ServerSendingChannel } from "../../../../Types/ServerSending/ServerSendingStatus";
+import { ServerAlertReach } from "../../../../Types/ServerSending/ServerAlertReach";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckId,
   ServerSetupCheckResult,
@@ -209,6 +211,35 @@ function find(
   return ServerSetupChecklistUtil.getCheck(answer, id)!;
 }
 
+// Whom outage notifications reach (#12787): a device push reaches, or nobody.
+function outageReach(reaches: boolean): ServerAlertReach {
+  const way: { isOn: boolean; canSend: boolean; reaches: boolean } = {
+    isOn: reaches,
+    canSend: true,
+    reaches: reaches,
+  };
+
+  return {
+    push: {
+      ...way,
+      devices: reaches ? 1 : 0,
+      masterAdminsWithDevices: reaches ? 1 : 0,
+      masterAdmins: 1,
+    },
+    sms: { isOn: false, canSend: false, reaches: false },
+    adminNotificationEmail: { isOn: false, canSend: true, reaches: false },
+    masterAdminsEmail: {
+      isOn: true,
+      canSend: true,
+      reaches: true,
+      masterAdmins: 1,
+    },
+    reachesWhenEmailFails: reaches,
+  };
+}
+
+let reachRead: SpyInstance<typeof ServerAlertReachReader.read>;
+
 beforeEach(() => {
   storedConfig = null;
   isEnterprise = false;
@@ -247,6 +278,11 @@ beforeEach(() => {
   userFindBy.mockImplementation(async () => {
     return [];
   });
+  reachRead = jest
+    .spyOn(ServerAlertReachReader, "read")
+    .mockImplementation(async () => {
+      return outageReach(false);
+    });
   // No global Runner (#12963): the check is not listed.
   globalRunnersRead.mockReset();
   globalRunnersRead.mockImplementation(async () => {
@@ -339,6 +375,9 @@ describe("what it reads", () => {
     oidcCountBy.mockImplementation(() => {
       return count(1);
     });
+    reachRead.mockImplementation(async () => {
+      return outageReach(true);
+    });
 
     const answer: ServerSetupChecklistAnswer =
       await ServerSetupChecklist.getAnswer();
@@ -357,6 +396,7 @@ describe("what it reads", () => {
       [ServerSetupCheckId.Probes, ServerSetupStatus.Done],
       [ServerSetupCheckId.Backups, ServerSetupStatus.Done],
       [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
+      [ServerSetupCheckId.OutageNotifications, ServerSetupStatus.Done],
       [ServerSetupCheckId.BrowserPush, ServerSetupStatus.Done],
       // Optional, and this server runs with neither app (#12944).
       [ServerSetupCheckId.SlackAndMicrosoftTeams, ServerSetupStatus.NotSetUp],
@@ -481,8 +521,11 @@ describe("what it reads", () => {
       await ServerSetupChecklist.getAnswer();
 
     expect(find(answer, ServerSetupCheckId.GlobalRunners)).toBeNull();
-    // Every other check, Slack and Microsoft Teams (#12944) and the master admins' two-factor (#12782) included.
-    expect(answer.checks).toHaveLength(12);
+    /*
+     * Every other check, Slack and Microsoft Teams (#12944), the master
+     * admins' two-factor (#12782) and outage notifications (#12787) included.
+     */
+    expect(answer.checks).toHaveLength(13);
   });
 
   test("backups: the latest finished backup run, newest first, as OneUptime", async () => {
@@ -596,15 +639,19 @@ describe("what it reads", () => {
     ssoCountBy.mockImplementation(async () => {
       throw new Error("down");
     });
+    reachRead.mockImplementation(async () => {
+      throw new Error("down");
+    });
 
     const answer: ServerSetupChecklistAnswer =
       await ServerSetupChecklist.getAnswer();
 
     /*
      * Two-factor authentication for master admins (#12782) and the Slack
-     * and Microsoft Teams apps (#12944) made it twelve.
+     * and Microsoft Teams apps (#12944) made it twelve, and outage
+     * notifications that reach someone (#12787) thirteen.
      */
-    expect(answer.checks).toHaveLength(12);
+    expect(answer.checks).toHaveLength(13);
     expect(find(answer, ServerSetupCheckId.Email).status).toBe(
       ServerSetupStatus.Untested,
     );
@@ -614,13 +661,51 @@ describe("what it reads", () => {
     expect(find(answer, ServerSetupCheckId.AiProvider).status).toBe(
       ServerSetupStatus.NotSetUp,
     );
+    // Not checked, never "nobody is told" (#12787).
+    expect(find(answer, ServerSetupCheckId.OutageNotifications).status).toBe(
+      ServerSetupStatus.Untested,
+    );
     // Named, so OneUptime Health says the checklist was not all read (#12759).
-    expect(answer.unreadable).toEqual([
+    expect(
+      answer.unreadable?.filter((what: string) => {
+        return what !== "who outage notifications reach";
+      }),
+    ).toEqual([
       "the global probes",
       "the last backup",
       "the global LLM providers",
       "single sign-on",
     ]);
+    // Whichever read failed first (#12787).
+    expect(answer.unreadable).toContain("who outage notifications reach");
+  });
+
+  test("whom outage notifications reach: from the settings row and the channels as read (#12787)", async () => {
+    storedConfig = { ...SMTP, serverAlertPhoneNumber: "+15550100" };
+
+    const answer: ServerSetupChecklistAnswer =
+      await ServerSetupChecklist.getAnswer();
+    const read: { config: GlobalConfig | null; channels: Array<unknown> } =
+      reachRead.mock.calls[0]![0] as {
+        config: GlobalConfig | null;
+        channels: Array<unknown>;
+      };
+
+    expect(findOneById).toHaveBeenCalledTimes(1);
+    expect(read.config?.serverAlertPhoneNumber).toBe("+15550100");
+    expect(read.channels.length).toBeGreaterThan(0);
+    for (const column of [
+      "serverAlertPhoneNumber",
+      "isServerAlertPushOn",
+      "adminNotificationEmail",
+    ]) {
+      expect(
+        (SERVER_SETUP_CONFIG_SELECT as Record<string, unknown>)[column],
+      ).toBe(true);
+    }
+    expect(find(answer, ServerSetupCheckId.OutageNotifications).status).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
   });
 
   test("every fact read: nothing named as unread", async () => {

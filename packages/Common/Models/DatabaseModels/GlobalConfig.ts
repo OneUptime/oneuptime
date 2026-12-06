@@ -1596,7 +1596,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Email,
     title: "Admin Notification Email",
     description:
-      "Email to send admin notifications to (when probes are offline, etc.)",
+      "Where OneUptime emails about this server, such as a probe that goes offline, a new version, or an outage notification about anything but email.",
   })
   @Column({
     type: ColumnType.Email,
@@ -1608,10 +1608,12 @@ export default class GlobalConfig extends GlobalConfigModel {
   public adminNotificationEmail?: Email = undefined;
 
   /*
-   * Where OneUptime texts the master admins when the server's email stops
-   * working or every global probe stops reporting, and when they work again
-   * (#6879, Types/ServerSending/ServerAlerts). Null: no SMS. A master
-   * admin's choice, on Settings > Emails.
+   * Where OneUptime texts the master admins when something on the server
+   * stops working - each subject of Types/ServerSending/ServerAlerts: its
+   * email, its other channels, its probes, its background work, its
+   * datastores, its backups, what OneUptime Health finds to fix - and when
+   * it works again (#6879, #12804). Null: no SMS. A master admin's choice,
+   * on Settings > Emails.
    */
   @ColumnAccessControl({
     create: [],
@@ -1622,7 +1624,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Phone,
     title: "Server Alert Phone Number",
     description:
-      "Where OneUptime texts master admins when this server's email stops working or its global probes stop reporting, and when they work again.",
+      "Where OneUptime texts master admins when something on this server stops working, such as its email, probes or backups, and when it works again.",
   })
   @Column({
     type: ColumnType.Phone,
@@ -1647,7 +1649,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Boolean,
     title: "Server Alerts by Push",
     description:
-      "Whether master admins get push notifications on their own devices when this server's email stops working or its global probes stop reporting.",
+      "Whether master admins get a push on their own devices when something on this server stops working, such as its email, probes or backups.",
   })
   @Column({
     type: ColumnType.Boolean,
@@ -1669,7 +1671,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.JSON,
     title: "Server Alert State",
     description:
-      "What OneUptime last told master admins about this server's email and global probes, and when.",
+      "What OneUptime last told master admins about each thing on this server that can stop working, and when.",
   })
   @Column({
     type: ColumnType.JSON,

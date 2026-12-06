@@ -238,15 +238,22 @@ Wenn die E-Mail des Servers nicht mehr funktioniert, keine globale Sonde mehr me
 
 - **Push an die Geräte der Master-Administratoren** sendet eine Push-Benachrichtigung an jedes Gerät, auf dem ein Master-Admin in der OneUptime-App angemeldet ist. Sie ist eingeschaltet, bis Sie sie ausschalten.
 - **SMS an diese Nummer** sendet eine SMS über die SMS-Einstellungen des Servers.
-- Die **Admin-Benachrichtigungs-E-Mail** erfährt es bei den Sonden ebenfalls.
+- The **Admin Notification Email** hears about everything but email itself.
+- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-Eine Nachricht geht nie über den ausgefallenen Kanal, eine Nachricht über E-Mail also nie per E-Mail, und nie über einen Kanal, über den der Server gerade nicht senden kann. Gemeldet wird nur eine Änderung, für jedes höchstens einmal pro Stunde, und Projektmitglieder werden nie benachrichtigt.
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
 
 Eine Nachricht über die App-Replikate nennt sie, sagt, wie lange sie den Sonden ihre Arbeit schon verweigern, und wie vielen Sonden. Dass sie die Arbeit wieder verteilen, wird erst gemeldet, wenn eine halbe Stunde lang keines mehr abgelehnt hat, sodass ein Replikat, das immer wieder aussetzt, nur einmal gemeldet wird. OneUptime-Zustand im Admin-Dashboard führt sie unter **Arbeitsverteilung an Sonden** auf, mit dem Zeitpunkt, an dem es begann, in Ihrer Zeitzone und in Ihrem Zeitformat.
 
 Auch ein eingeschalteter [benutzerdefinierter Benachrichtigungskanal](/docs/self-hosted/custom-notification-channels#wenn-ein-kanal-nicht-mehr-zustellt), der keine Alarmierungen mehr zustellt, wird gemeldet, die **Admin-Benachrichtigungs-E-Mail** eingeschlossen, und noch einmal, sobald die Kanäle wieder zustellen. Die Nachricht nennt den Kanal und den Grund, etwa HTTP 503, nie seine URL.
 
 Auf dieselbe Weise benachrichtigt OneUptime sie auch, wenn ein globaler Runner keinen Heartbeat mehr sendet. Die Nachricht nennt den Runner, der offline gegangen ist, oder sagt, wie viele es sind, und ob Runbook-Schritte noch auf einem anderen globalen Runner laufen. Ein globaler Runner gilt als offline, sobald er 5 Minuten lang keinen Heartbeat gesendet hat, nie wegen der Minuten, in denen OneUptime selbst ausgefallen war, und wieder als erreichbar, sobald er erneut einen Heartbeat sendet, frühestens 6 Minuten nachdem er offline gegangen ist, sodass einer, der immer wieder anhält und startet, nur einmal gemeldet wird. Siehe [Wenn ein globaler Runner keinen Heartbeat mehr sendet](/docs/runbooks/agents#wenn-ein-globaler-runner-keinen-heartbeat-mehr-sendet).
+
+The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+
+Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
 ## Fehlerbehebung
 

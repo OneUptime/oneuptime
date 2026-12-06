@@ -293,6 +293,7 @@ const probeUrlFindings = (contents, containers, finding) => {
 
   return [
     finding(
+      "probe-url-not-ingress",
       ingressThere ? "fix" : "warn",
       `The bundled ${one ? "probe calls" : "probes call"} OneUptime where the ingress is not (${where} in config.env): ${INGRESS_PORT_SETTING} publishes the ingress at ${followed.url}. ${outcome}`,
       ingressThere

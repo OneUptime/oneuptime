@@ -1,0 +1,461 @@
+# scale: auto (#12916): the chart chooses small or medium from the CPU and
+# memory that the nodes OneUptime can run on have to allocate, once, and keeps
+# the choice in the ConfigMap <release>-scale-auto, so upgrades never change
+# it (templates/_scale.tpl). kubernetesProvider stands in for the cluster: its
+# Nodes, and the ConfigMap an earlier install left. Without one, as under
+# helm template, lookup sees nothing, and auto runs small.
+#
+# templates/scale/auto/configmap.yaml settles the choice before the other
+# templates ask, as Helm renders the deepest template first;
+# Tests/Ops/HelmScaleAuto.test.js holds the refusal when a template asks
+# before it.
+suite: scale auto chooses a profile from the cluster's nodes, once
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/scale/auto/configmap.yaml
+  - templates/app.yaml
+tests:
+  - it: chooses medium on three nodes of 8 vCPUs and 32 GiB, keeps the choice in a ConfigMap, and runs medium's autoscalers
+    set:
+      scale: auto
+    kubernetesProvider: &three-nodes
+      scheme: &scheme
+        "v1/Node":
+          gvr:
+            version: "v1"
+            resource: "nodes"
+          namespaced: false
+        "v1/ConfigMap":
+          gvr:
+            version: "v1"
+            resource: "configmaps"
+          namespaced: true
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: &eight-vcpus
+            capacity:
+              cpu: "8"
+              memory: 32879380Ki
+            allocatable:
+              cpu: 7910m
+              memory: 30350324Ki
+            conditions:
+              - type: Ready
+                status: "True"
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-3
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: metadata.name
+          value: ou-scale-auto
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: medium
+            chosenFrom: 3 nodes OneUptime can run on, with 23.7 CPUs and 86.8 GiB of memory to allocate
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+        equal:
+          path: spec.minReplicas
+          value: 2
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+        equal:
+          path: spec.maxReplicas
+          value: 20
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notExists:
+          path: spec.replicas
+
+  - it: chooses small on two nodes of 4 vCPUs and 16 GiB, and runs one app pod with no autoscaler
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: &four-vcpus
+            allocatable:
+              cpu: 3920m
+              memory: 14900000Ki
+            conditions:
+              - type: Ready
+                status: "True"
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status: *four-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 2 nodes OneUptime can run on, with 7.8 CPUs and 28.4 GiB of memory to allocate
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 1
+
+  - it: counts only the nodes OneUptime can run on - not cordoned, not tainted NoSchedule or NoExecute, and Ready
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: runs-pods
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: prefers-not-to
+          spec:
+            taints:
+              - key: dedicated
+                value: batch
+                effect: PreferNoSchedule
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: cordoned
+          spec:
+            unschedulable: true
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: control-plane
+          spec:
+            taints:
+              - key: node-role.kubernetes.io/control-plane
+                effect: NoSchedule
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: draining
+          spec:
+            taints:
+              - key: node.kubernetes.io/unreachable
+                effect: NoExecute
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: not-ready
+          status:
+            allocatable:
+              cpu: 7910m
+              memory: 30350324Ki
+            conditions:
+              - type: Ready
+                status: "False"
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: never-reported
+          status:
+            allocatable:
+              cpu: 7910m
+              memory: 30350324Ki
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: medium
+            chosenFrom: 2 nodes OneUptime can run on, with 15.8 CPUs and 57.9 GiB of memory to allocate
+
+  - it: chooses small, saying why, when no node is one OneUptime can run on
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: cordoned
+          spec:
+            unschedulable: true
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 1 node, none of which OneUptime can run on (cordoned, tainted or not ready)
+
+  - it: chooses medium from 15 CPUs and 28 GiB exactly
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: &at-the-threshold
+            allocatable:
+              cpu: 7500m
+              memory: 14Gi
+            conditions:
+              - type: Ready
+                status: "True"
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status: *at-the-threshold
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data.profile
+          value: medium
+
+  - it: chooses small a millicore below 15 CPUs
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: *at-the-threshold
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status:
+            allocatable:
+              cpu: 7499m
+              memory: 14Gi
+            conditions:
+              - type: Ready
+                status: "True"
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data.profile
+          value: small
+
+  - it: chooses small a kibibyte below 28 GiB
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: *at-the-threshold
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status:
+            allocatable:
+              cpu: "8"
+              memory: 14680063Ki
+            conditions:
+              - type: Ready
+                status: "True"
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data.profile
+          value: small
+
+  - it: keeps the profile an earlier install chose, however the nodes changed since
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects: &stored-small
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: ou-scale-auto
+            namespace: oneuptime
+          data:
+            profile: small
+            chosenFrom: 1 node OneUptime can run on, with 3.9 CPUs and 14.2 GiB of memory to allocate
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-3
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 1 node OneUptime can run on, with 3.9 CPUs and 14.2 GiB of memory to allocate
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 1
+
+  - it: chooses again when the stored ConfigMap was rendered with no nodes to choose from, as helm template renders it
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: ou-scale-auto
+            namespace: oneuptime
+          data:
+            profile: small
+            chosenFrom: ""
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: medium
+            chosenFrom: 2 nodes OneUptime can run on, with 15.8 CPUs and 57.9 GiB of memory to allocate
+
+  - it: chooses again when the stored profile is not one the chart has
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: ou-scale-auto
+            namespace: oneuptime
+          data:
+            profile: huge
+            chosenFrom: 1 node OneUptime can run on, with 3.9 CPUs and 14.2 GiB of memory to allocate
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data.profile
+          value: medium
+
+  - it: runs small with no cluster to look at, as under helm template, and keeps no choice
+    set:
+      scale: auto
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: ""
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.replicas
+          value: 1
+
+  - it: renders no ConfigMap with a profile named
+    set:
+      scale: medium
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        hasDocuments:
+          count: 0
+
+  - it: renders no ConfigMap with no profile
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        hasDocuments:
+          count: 0
+
+  - it: labels the ConfigMap as the chart's
+    set:
+      scale: auto
+    kubernetesProvider: *three-nodes
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: metadata.labels
+          value:
+            app.kubernetes.io/part-of: oneuptime
+            app.kubernetes.io/managed-by: Helm
+            app.kubernetes.io/component: scale-auto
+            appname: oneuptime
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: metadata.namespace
+          value: oneuptime

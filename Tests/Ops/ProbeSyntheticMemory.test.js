@@ -397,8 +397,8 @@ if (HELM_MISSING && !process.env.CI) {
 const describeWithHelm =
   HELM_MISSING && !process.env.CI ? describe.skip : describe;
 
-// The probe Deployments of the chart rendered with these values files and sets.
-function renderProbes({ valuesFiles = [], set = {} }) {
+// The probe Deployments of the chart rendered with these values.
+function renderProbes({ set = {} }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "probe-synthetic-"));
   const file = path.join(dir, "values.json");
 
@@ -413,9 +413,6 @@ function renderProbes({ valuesFiles = [], set = {} }) {
         CHART,
         "--namespace",
         "oneuptime",
-        ...valuesFiles.flatMap((valuesFile) => {
-          return ["--values", path.join(CHART, valuesFile)];
-        }),
         "--values",
         file,
         "--show-only",
@@ -464,13 +461,6 @@ describeWithHelm("the Helm chart", () => {
     ["scale: medium", { set: { scale: "medium" } }, 4096, 2],
     ["scale: large", { set: { scale: "large" } }, 8192, 4],
     ["scale: petabyte", { set: { scale: "petabyte" } }, 10240, 4],
-    ["profiles/small.yaml", { valuesFiles: ["profiles/small.yaml"] }, 2048, 1],
-    [
-      "profiles/production.yaml",
-      { valuesFiles: ["profiles/production.yaml"] },
-      4096,
-      2,
-    ],
   ])(
     "%s gives each probe %s MiB, %s checks at a time of 1.5 GiB",
     (_name, values, limitMb, atOnce) => {

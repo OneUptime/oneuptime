@@ -652,8 +652,9 @@ import "./Jobs/OnCallPolicy/DeleteOldTimeLogs";
 import "./Jobs/InstanceUpdate/CheckForNewVersion";
 
 /*
- * Tells master admins, through another channel, when the server's email or
- * its global probes stop working, and when they work again (#6879).
+ * Tells master admins, through another channel, when something on the
+ * server stops working - its email, its probes, its backups and the rest
+ * of Types/ServerSending/ServerAlerts - and when it works again (#6879).
  */
 import "./Jobs/ServerAlerts/TellMasterAdmins";
 import { startServerAlertsStandby } from "./Jobs/ServerAlerts/ServerAlertsStandby";

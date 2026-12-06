@@ -26,6 +26,7 @@ import {
   PROBE_MONITOR_RETRY_LIMIT,
   PROBE_PRIVATE_NETWORK_MONITOR_POLICY,
   PROBE_PACKET_CAPTURE_SETTINGS,
+  PROBE_HOLD_RESULTS_WHEN_OFFLINE,
   getInvertedMonitorBatchingWarning,
 } from "./Config";
 import AliveJob from "./Jobs/Alive";
@@ -54,6 +55,8 @@ import MetricsAPI from "./API/Metrics";
 import { createIngressApp } from "./API/IncomingRequestIngress";
 import ProbeApiDiagnostics from "./Utils/ProbeApiDiagnostics";
 import ProbeCapabilityCheck from "./Utils/ProbeCapabilityCheck";
+import OnlineCheck from "./Utils/OnlineCheck";
+import ProbeEgress from "./Utils/ProbeEgress";
 import ProbeReadiness from "./Utils/ProbeReadiness";
 import ProxyConfig from "./Utils/ProxyConfig";
 import PrivateNetworkMonitorPolicy from "./Utils/PrivateNetworkMonitorPolicy";
@@ -303,6 +306,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       await ProbeCapabilityCheck.checkPlaywrightReadiness();
       await Register.reportIfOffline();
       ProbeCapabilityCheck.startPeriodicRecheck();
+
+      /*
+       * Whether this probe reaches the internet: asked now and every ten
+       * minutes, so one that loses the access it had says so and holds
+       * the failed checks of public addresses (#12957, Utils/ProbeEgress).
+       */
+      ProbeEgress.start({
+        checkReferenceSites: OnlineCheck.checkWebsiteReferences,
+        holdsResults: PROBE_HOLD_RESULTS_WHEN_OFFLINE,
+      });
     } catch (err) {
       logger.error(ProbeStartupMessages.couldNotConnect);
       logger.error(err);

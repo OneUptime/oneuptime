@@ -55,6 +55,9 @@ const CHANNEL_WORDS: Record<ServerAlertChannel, string> = {
   [ServerAlertChannel.Push]: "push",
   [ServerAlertChannel.SMS]: "SMS",
   [ServerAlertChannel.Email]: "the Admin Notification Email",
+  // Tried last, only when nothing else took it (#12787).
+  [ServerAlertChannel.MasterAdmins]:
+    "their own email when nothing else takes it",
 };
 
 /*

@@ -158,6 +158,7 @@ const reasonOf = (result) => {
  */
 const notReadNote = (what, command, result) => {
   return {
+    id: "container-runs-unchecked",
     level: "note",
     message: `${what} could not be read (${command}: ${reasonOf(result)}).`,
     fix: null,
@@ -445,6 +446,8 @@ const restartFindings = (data) => {
     const times = container.restartCount === 1 ? "time" : "times";
 
     findings.push({
+      id: "service-restarted",
+      component: service,
       level: "warn",
       message: `The ${service} service restarted ${container.restartCount} ${times}: it last started ${agoOf(nowMs - startedAtMs)} ago${how}.${lines.length > 0 ? " Its last lines before that:" : ""}`,
       fix: fix,
@@ -488,6 +491,8 @@ const memoryFindings = (data) => {
     }
 
     findings.push({
+      id: "service-memory-near-limit",
+      component: service,
       level: "warn",
       message: `The ${service} service uses ${Math.round(percent)}% of its ${sizeOf(container.memoryLimit)} memory limit, so it is close to being killed for memory.`,
       fix: memoryFixOf(service, container, data),
@@ -731,6 +736,7 @@ const imageFindings = (data) => {
 
   return [
     {
+      id: "images-differ",
       level: "warn",
       message: `${said.join(" ")} What each runs:`,
       fix: recreated

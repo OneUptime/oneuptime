@@ -272,8 +272,9 @@ describe("the limits", () => {
 
   test("the ingress sidecar's and the Runner's heaps are never below what the Helm chart's small profile gives them, nor the app's", () => {
     /*
-     * HelmChart/Public/oneuptime/profiles/small.yaml: app 2Gi, nginx and the
-     * global Runner 512Mi; the images take three quarters of the limit.
+     * The chart's `scale: small` (HelmChart/Public/oneuptime/templates/
+     * _scale-profiles.tpl): app 2Gi, nginx and the global Runner 512Mi; the
+     * images take three quarters of the limit.
      */
     expect(budgetOf("APP_NODE_MAX_HEAP_MB").minimumMb).toBe(1536);
     expect(budgetOf("INGRESS_NODE_MAX_HEAP_MB").minimumMb).toBe(384);

@@ -54,7 +54,8 @@ flowchart TB
 | [自訂通知管道](/docs/self-hosted/custom-notification-channels)：透過您自己的服務（例如您公司的應用程式）呼叫人員 | 否 | 是 | 不適用 |
 | [工作階段長度](/docs/self-hosted/session-length)：使用者保持登入的時間，以及未使用 OneUptime 時保持登入的時間 | 否 | 是 | 不適用 |
 | ClickHouse 容量檢視、容量警示與磁碟自動清理 | 是 | 是 | 不適用 |
-| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | 是 | 是 | 不適用 |
+| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | 是 | 是 | 不適用 |
+| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | 是 | 是 | 不適用 |
 | Enterprise 授權、席位與執行個體管理 | 否 | 是 | 不適用 |
 
 在兩個版本中，單一登入都包括針對專案、私人狀態頁面與整個執行個體的「Require SSO to sign in」。

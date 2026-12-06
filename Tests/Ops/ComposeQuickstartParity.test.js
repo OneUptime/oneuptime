@@ -417,8 +417,14 @@ describe("compose.quickstart.yml", () => {
       `seccomp=./${QUICKSTART_PROFILE}`,
     ]);
 
+    /*
+     * But the doctor (#12818): its profile keeps `up` from creating it, and
+     * it must run on an install whose init-secrets failed, to say so.
+     */
+    expect(quickstart.services.doctor.profiles).toEqual(["doctor"]);
+
     for (const [name, service] of Object.entries(quickstart.services)) {
-      if (name !== "init-secrets") {
+      if (name !== "init-secrets" && name !== "doctor") {
         expect({ name, waitsFor: service.depends_on["init-secrets"] }).toEqual({
           name,
           waitsFor: { condition: "service_completed_successfully" },
