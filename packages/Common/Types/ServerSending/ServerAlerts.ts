@@ -46,6 +46,7 @@ import ServerChannelAlerts, {
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnersOutage,
 } from "../Runner/GlobalRunnerHeartbeats";
+import { SERVER_ALERT_SEE_WHY } from "./ServerAlertSeeWhy";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -264,6 +265,14 @@ export enum ServerAlertChannel {
   SMS = "sms",
   Email = "email",
   /*
+   * The alert destinations master admins added (#12789,
+   * ServerAlertDestinations): a webhook, Slack, Microsoft Teams,
+   * PagerDuty, Opsgenie or a OneUptime project. Each message goes to every
+   * one of them that may carry it, over the network, through none of the
+   * server's own channels.
+   */
+  Destinations = "destinations",
+  /*
    * Each master admin's own email (#12787): tried last, and only when
    * nothing master admins chose took the message.
    */
@@ -282,9 +291,10 @@ export const SERVER_ALERT_REMINDER_MS: number = 24 * 60 * 60 * 1000;
 
 /*
  * Where a probe behind is explained, and its fix: the finding OneUptime
- * Health lists for it. Short, so the message fits in one SMS.
+ * Health lists for it. Short, so the message fits in one SMS. The job puts
+ * OneUptime Health's address in its place (ServerAlertSeeWhy, #12790).
  */
-const BEHIND_SEE_WHY: string = "See OneUptime Health in the Admin Dashboard.";
+const BEHIND_SEE_WHY: string = SERVER_ALERT_SEE_WHY;
 
 // The replicas a message about refused probe work names; the rest are counted.
 const REFUSING_REPLICAS_NAMED: number = 2;
@@ -329,6 +339,17 @@ export type ServerAlertState = {
   [subject in ServerAlertSubject]?: ServerAlertSubjectState | undefined;
 };
 
+/*
+ * How many alert destinations there are (#12789): those that reach people
+ * elsewhere - a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie,
+ * another OneUptime - and the projects on this server, whose on-call pages
+ * go out through this server's own channels and background work.
+ */
+export interface ServerAlertDestinationReach {
+  elsewhere: number;
+  onThisServer: number;
+}
+
 // Where master admins chose the alerts go (Settings > Emails).
 export interface ServerAlertSettings {
   smsNumber: string | null;
@@ -340,6 +361,8 @@ export interface ServerAlertSettings {
    * its operator chooses. Left out: off.
    */
   isMasterAdminsFallbackOn?: boolean | undefined;
+  // The alert destinations master admins added (#12789). Left out: none.
+  destinations?: ServerAlertDestinationReach | undefined;
 }
 
 /*
@@ -362,18 +385,29 @@ export const getServerAlertSettings: (data: {
   isPushOn: boolean | null;
   adminNotificationEmail: string | null;
   isBillingEnabled: boolean;
+  /*
+   * The alert destinations added (#12789): a choice of their own, so they
+   * carry the alerts on OneUptime Cloud too. Left out: none.
+   */
+  destinations?: ServerAlertDestinationReach | undefined;
 }) => ServerAlertSettings = (data: {
   smsNumber: string | null;
   isPushOn: boolean | null;
   adminNotificationEmail: string | null;
   isBillingEnabled: boolean;
+  destinations?: ServerAlertDestinationReach | undefined;
 }): ServerAlertSettings => {
+  const destinations: Partial<ServerAlertSettings> = data.destinations
+    ? { destinations: data.destinations }
+    : {};
+
   if (data.isBillingEnabled && data.isPushOn !== true && !data.smsNumber) {
     return {
       smsNumber: null,
       isPushOn: false,
       adminNotificationEmail: null,
       isMasterAdminsFallbackOn: false,
+      ...destinations,
     };
   }
 
@@ -385,6 +419,7 @@ export const getServerAlertSettings: (data: {
         : data.isPushOn,
     adminNotificationEmail: data.adminNotificationEmail || null,
     isMasterAdminsFallbackOn: true,
+    ...destinations,
   };
 };
 
@@ -437,12 +472,40 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
 
 // The server's own channel each alert channel goes out through.
 const SENDING_CHANNEL_OF: {
-  [channel in ServerAlertChannel]: ServerSendingChannel;
+  [channel in ServerAlertChannel]: ServerSendingChannel | null;
 } = {
   [ServerAlertChannel.Push]: ServerSendingChannel.Push,
   [ServerAlertChannel.SMS]: ServerSendingChannel.SMS,
   [ServerAlertChannel.Email]: ServerSendingChannel.Email,
+  // Over the network, through none of the server's own channels (#12789).
+  [ServerAlertChannel.Destinations]: null,
   [ServerAlertChannel.MasterAdmins]: ServerSendingChannel.Email,
+};
+
+/*
+ * What stops a project on this server from paging its on-call (#12789):
+ * its pages go out through the server's own email, SMS, calls, push and
+ * other channels, by its background work, from records in PostgreSQL and
+ * jobs in Valkey. An alert destination that is a project on this server
+ * never carries these: it would be told through what stopped.
+ */
+const SUBJECTS_PAGED_THROUGH_THIS_SERVER: ReadonlyArray<ServerAlertSubject> = [
+  ServerAlertSubject.Email,
+  ServerAlertSubject.SMS,
+  ServerAlertSubject.Call,
+  ServerAlertSubject.Push,
+  ServerAlertSubject.WhatsApp,
+  ServerAlertSubject.Telegram,
+  ServerAlertSubject.CustomChannels,
+  ServerAlertSubject.BackgroundWork,
+  ServerAlertSubject.ValkeyPressure,
+  ServerAlertSubject.PostgresConnections,
+];
+
+export const isServerAlertPagedThroughThisServer: (
+  subject: ServerAlertSubject,
+) => boolean = (subject: ServerAlertSubject): boolean => {
+  return SUBJECTS_PAGED_THROUGH_THIS_SERVER.includes(subject);
 };
 
 const readTime: (value: unknown) => string | null = (
@@ -991,6 +1054,19 @@ export default class ServerAlertsUtil {
     }
 
     /*
+     * The alert destinations (#12789), when one may carry the subject: one
+     * elsewhere carries every subject, a project on this server none that
+     * stops it paging (isServerAlertPagedThroughThisServer).
+     */
+    if (
+      (settings.destinations?.elsewhere || 0) > 0 ||
+      ((settings.destinations?.onThisServer || 0) > 0 &&
+        !isServerAlertPagedThroughThisServer(subject))
+    ) {
+      chosen.push(ServerAlertChannel.Destinations);
+    }
+
+    /*
      * Last, each master admin's own email (#12787): the job sends through
      * it only when nothing before it took the message - a push that found
      * no device, an SMS refused. Never about email.
@@ -1011,15 +1087,20 @@ export default class ServerAlertsUtil {
         return false;
       }
 
-      if (
-        ServerChannelAlerts.getSendingChannel(subject) ===
-        SENDING_CHANNEL_OF[channel]
-      ) {
+      const sendingChannel: ServerSendingChannel | null =
+        SENDING_CHANNEL_OF[channel];
+
+      // An alert destination goes out over the network (#12789).
+      if (sendingChannel === null) {
+        return true;
+      }
+
+      if (ServerChannelAlerts.getSendingChannel(subject) === sendingChannel) {
         return false;
       }
 
       const status: ServerChannelStatus | null =
-        ServerSendingStatusUtil.getChannel(answer, SENDING_CHANNEL_OF[channel]);
+        ServerSendingStatusUtil.getChannel(answer, sendingChannel);
 
       return Boolean(status && ServerSendingStatusUtil.canSendNow(status));
     });

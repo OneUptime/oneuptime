@@ -5,6 +5,7 @@ import { InstallationHealthHistoryPeriod } from "Common/Types/InstallationHealth
 import FindingAlertsUtil, {
   FindingAlertChange,
   FindingAlertItem,
+  FindingAlertMessage,
   FindingAlertPlan,
   FindingAlertState,
 } from "Common/Types/ServerSending/FindingAlerts";
@@ -14,6 +15,7 @@ import {
   ServerAlertSettings,
 } from "Common/Types/ServerSending/ServerAlerts";
 import { ServerSendingStatusAnswer } from "Common/Types/ServerSending/ServerSendingStatus";
+import { linkServerAlertSeeWhy } from "Common/Types/ServerSending/ServerAlertSeeWhy";
 
 /*
  * TELLING MASTER ADMINS WHAT ONEUPTIME HEALTH FINDS TO FIX (#12788).
@@ -37,6 +39,8 @@ export type SendFindingMessage = (data: {
   channel: ServerAlertChannel;
   message: ServerAlertMessage;
   text: { title: string; body: string };
+  // The findings it tells, each an event of the alert destinations' (#12789).
+  findings: FindingAlertMessage;
 }) => Promise<boolean>;
 
 export const tellFindings: (data: {
@@ -45,6 +49,8 @@ export const tellFindings: (data: {
   answer: ServerSendingStatusAnswer;
   settings: ServerAlertSettings;
   serverName: string;
+  // OneUptime Health's address, for the words to give (#12790).
+  healthUrl?: string | undefined;
   now: Date;
   // Through one channel, as the job sends every message.
   send: SendFindingMessage;
@@ -53,6 +59,7 @@ export const tellFindings: (data: {
   answer: ServerSendingStatusAnswer;
   settings: ServerAlertSettings;
   serverName: string;
+  healthUrl?: string | undefined;
   now: Date;
   send: SendFindingMessage;
 }): Promise<FindingsTold> => {
@@ -86,11 +93,14 @@ export const tellFindings: (data: {
   for (const findingMessage of plan.messages) {
     const message: ServerAlertMessage =
       FindingAlertsUtil.toServerAlertMessage(findingMessage);
-    const text: { title: string; body: string } = FindingAlertsUtil.getText({
-      message: findingMessage,
-      serverName: data.serverName,
-      now: data.now,
-    });
+    const text: { title: string; body: string } = linkServerAlertSeeWhy(
+      FindingAlertsUtil.getText({
+        message: findingMessage,
+        serverName: data.serverName,
+        now: data.now,
+      }),
+      data.healthUrl,
+    );
     const sentThrough: Array<ServerAlertChannel> = [];
 
     for (const channel of message.channels) {
@@ -122,7 +132,9 @@ export const tellFindings: (data: {
       }
 
       try {
-        if (await data.send({ channel, message, text })) {
+        if (
+          await data.send({ channel, message, text, findings: findingMessage })
+        ) {
           sentThrough.push(channel);
         }
       } catch (err) {

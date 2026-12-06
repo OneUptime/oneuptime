@@ -50,6 +50,22 @@ describe("ServerAlertSending.email", () => {
     );
   });
 
+  test("a body's lines stay lines: each line break a <br>, the words escaped", async () => {
+    const sendMail: SpyInstance<typeof MailService.sendMail> = jest
+      .spyOn(MailService, "sendMail")
+      .mockResolvedValue(new HTTPResponse<EmptyResponseData>(200, {}, {}));
+
+    await ServerAlertSending.email({
+      to: new Email("ada@example.test"),
+      title: "OneUptime Health of oneuptime.example.com this week",
+      body: "What needed attention:\n- To fix: <ClickHouse>\r\n\nhttps://oneuptime.example.com/admin/health",
+    });
+
+    expect(sendMail.mock.calls[0]![0].vars["message"]).toBe(
+      "What needed attention:<br>\n- To fix: &lt;ClickHouse&gt;<br>\n<br>\nhttps://oneuptime.example.com/admin/health",
+    );
+  });
+
   test("a refusal says what the server said", async () => {
     jest
       .spyOn(MailService, "sendMail")

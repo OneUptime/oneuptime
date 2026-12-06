@@ -1466,8 +1466,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * requirement covers. #10864-#10866: where the server sends its
          * people for help (Settings > Help and Support).
          */
-        // #12787: Send Test, on the Emails page's Outage Notifications card.
-        "packages/Common/Server/API/GlobalConfigAPI.ts": 9,
+        /*
+         * #12787: Send Test, on the Emails page's Outage Notifications card.
+         * #12789: its alert destinations - add one, remove one, and Send
+         * Test to one.
+         */
+        "packages/Common/Server/API/GlobalConfigAPI.ts": 12,
         /*
          * #12952: Move Monitors, a master admin's move of every monitor of
          * one global probe to another, beside the global probes' list.

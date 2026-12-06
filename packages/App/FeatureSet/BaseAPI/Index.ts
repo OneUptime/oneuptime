@@ -2293,6 +2293,7 @@ import WhoIsToldAPI from "Common/Server/API/WhoIsToldAPI";
 import WhoWasToldAPI from "Common/Server/API/WhoWasToldAPI";
 import SetupHealthAPI from "Common/Server/API/SetupHealthAPI";
 import ProjectCanSendAPI from "Common/Server/API/ProjectCanSendAPI";
+import ProjectServerImpactAPI from "Common/Server/API/ProjectServerImpactAPI";
 import SecurityTrustedProxiesAPI from "Common/Server/API/SecurityTrustedProxiesAPI";
 import UsedByAPI from "Common/Server/API/UsedByAPI";
 import WelcomeChecklistAPI from "Common/Server/API/WelcomeChecklistAPI";
@@ -7399,6 +7400,15 @@ const BaseAPIFeatureSet: FeatureSet = {
      * never why. A bare router for the same reason as OnCallReadinessAPI.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, ProjectCanSendAPI);
+
+    /*
+     * Whether this server is behind on storing telemetry, sending
+     * notifications or checking monitors, and since when
+     * (ProjectServerImpactAPI, #12798): three answers for any member, never
+     * which datastore or queue. A bare router for the same reason as
+     * OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ProjectServerImpactAPI);
 
     /*
      * What Security Events trusts as a proxy without being told

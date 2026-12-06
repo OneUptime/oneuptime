@@ -49,6 +49,9 @@ import CapacityEmailCoverage from "Common/Server/Utils/ServerAlerts/CapacityEmai
 import MasterAdminRecipients from "Common/Server/Utils/ServerAlerts/MasterAdminRecipients";
 import ServerAlertReachReader from "Common/Server/Utils/ServerAlerts/ServerAlertReachReader";
 import ServerAlertSending from "Common/Server/Utils/ServerAlerts/ServerAlertSending";
+import ServerAlertDestinationSender from "Common/Server/Utils/ServerAlerts/ServerAlertDestinationSender";
+import ServerAlertLinks from "Common/Server/Utils/ServerAlerts/ServerAlertLinks";
+import { linkServerAlertSeeWhy } from "Common/Types/ServerSending/ServerAlertSeeWhy";
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
@@ -71,7 +74,12 @@ import { ServerAlertExtendedChannel } from "Common/Types/ServerSending/ServerCha
 import { ServerAlertBackupsSignal } from "Common/Types/ServerSending/BackupAlerts";
 import FindingAlertsUtil, {
   FINDING_ALERTS_STATE_KEY,
+  FindingAlertMessage,
 } from "Common/Types/ServerSending/FindingAlerts";
+import ServerAlertDestinationsUtil, {
+  SERVER_ALERT_DESTINATIONS_STATE_KEY,
+  ServerAlertDestination,
+} from "Common/Types/ServerSending/ServerAlertDestinations";
 import { ServerAlertReach } from "Common/Types/ServerSending/ServerAlertReach";
 import {
   InstanceCapacityClickhouseDiskReading,
@@ -95,6 +103,10 @@ import ServerAlertsUtil, {
 import { ServerSendingStatusAnswer } from "Common/Types/ServerSending/ServerSendingStatus";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import { FindingsTold, tellFindings } from "./TellFindings";
+import TellDestinations, {
+  ResolvePendingAtDestination,
+  SendToDestination,
+} from "./TellDestinations";
 
 /*
  * TELLING MASTER ADMINS WHEN SOMETHING ON THE SERVER STOPS WORKING - EACH
@@ -176,9 +188,17 @@ export interface ServerAlertSenders {
     title: string;
     body: string;
     tag: string;
+    // The page it opens (#12790).
+    clickAction?: string | undefined;
   }) => Promise<boolean>;
   sms: (data: { to: Phone; text: string }) => Promise<boolean>;
   email: (data: { to: Email; title: string; body: string }) => Promise<boolean>;
+  /*
+   * One message to one alert destination (#12789), and the resolves one
+   * did not take, again. Left out: ServerAlertDestinationSender's.
+   */
+  destination?: SendToDestination | undefined;
+  resolvePendingAtDestination?: ResolvePendingAtDestination | undefined;
 }
 
 /*
@@ -191,6 +211,7 @@ export const SERVER_ALERT_SENDERS: ServerAlertSenders = {
     title: string;
     body: string;
     tag: string;
+    clickAction?: string | undefined;
   }): Promise<boolean> => {
     return (await ServerAlertSending.push(data)).took;
   },
@@ -204,6 +225,8 @@ export const SERVER_ALERT_SENDERS: ServerAlertSenders = {
   }): Promise<boolean> => {
     return (await ServerAlertSending.email(data)).took;
   },
+  destination: ServerAlertDestinationSender.send,
+  resolvePendingAtDestination: ServerAlertDestinationSender.resolvePending,
 };
 
 /*
@@ -270,6 +293,9 @@ const sendThrough: (data: {
   text: { title: string; body: string };
   settings: ServerAlertSettings;
   senders: ServerAlertSenders;
+  // The alert destinations (#12789), and the findings a message tells.
+  destinations: TellDestinations;
+  findings?: FindingAlertMessage | undefined;
   now: Date;
 }) => Promise<boolean> = async (data: {
   channel: ServerAlertChannel;
@@ -277,6 +303,8 @@ const sendThrough: (data: {
   text: { title: string; body: string };
   settings: ServerAlertSettings;
   senders: ServerAlertSenders;
+  destinations: TellDestinations;
+  findings?: FindingAlertMessage | undefined;
   now: Date;
 }): Promise<boolean> => {
   switch (data.channel) {
@@ -285,6 +313,10 @@ const sendThrough: (data: {
         title: data.text.title,
         body: data.text.body,
         tag: `server-alert-${data.message.subject}`,
+        // OneUptime Health, or the page of the one finding it tells of (#12790).
+        clickAction: data.findings
+          ? ServerAlertLinks.getFindingsPath(data.findings)
+          : ServerAlertLinks.getHealthPath(),
       });
     case ServerAlertChannel.SMS:
       return data.settings.smsNumber
@@ -301,6 +333,16 @@ const sendThrough: (data: {
             body: data.text.body,
           })
         : false;
+    case ServerAlertChannel.Destinations:
+      return data.findings
+        ? await data.destinations.tellFindings({
+            message: data.findings,
+            text: data.text,
+          })
+        : await data.destinations.tellSubject({
+            message: data.message,
+            text: data.text,
+          });
     case ServerAlertChannel.MasterAdmins:
       return await emailMasterAdmins({
         message: data.message,
@@ -739,17 +781,39 @@ export const tellMasterAdmins: (options?: {
       isServerAlertPushOn: true,
       serverAlertState: true,
       adminNotificationEmail: true,
+      serverAlertDestinations: true,
       ...BACKUPS_ALERT_SELECT,
     },
     props: { isRoot: true },
   });
+
+  // Where the alerts go beside the master admins (#12789).
+  const destinationList: Array<ServerAlertDestination> =
+    ServerAlertDestinationsUtil.read(config?.serverAlertDestinations);
 
   const settings: ServerAlertSettings = getServerAlertSettings({
     smsNumber: config?.serverAlertPhoneNumber?.toString() || null,
     isPushOn: config?.isServerAlertPushOn ?? null,
     adminNotificationEmail: config?.adminNotificationEmail?.toString() || null,
     isBillingEnabled: IsBillingEnabled,
+    destinations: ServerAlertDestinationsUtil.getReachOf(destinationList),
   });
+
+  const destinations: TellDestinations = new TellDestinations({
+    destinations: destinationList,
+    storedState:
+      config?.serverAlertState?.[SERVER_ALERT_DESTINATIONS_STATE_KEY],
+    send: senders.destination || ServerAlertDestinationSender.send,
+    resolvePending:
+      senders.resolvePendingAtDestination ||
+      ServerAlertDestinationSender.resolvePending,
+    server: Host || "OneUptime",
+    links: ServerAlertLinks.getDestinationLinks(),
+    now: now,
+  });
+
+  // What cleared while a destination did not answer, resolved there now.
+  await destinations.resolvePending();
 
   const answer: ServerSendingStatusAnswer =
     await ServerSendingStatus.getAnswer();
@@ -835,17 +899,23 @@ export const tellMasterAdmins: (options?: {
   let state: ServerAlertState = plan.state;
   let hasStateChanged: boolean = plan.hasStateChanged;
 
+  // Where the words say to look, by its address (#12790).
+  const healthUrl: string | undefined = ServerAlertLinks.getHealthUrlForText();
+
   for (const message of plan.messages) {
-    const text: { title: string; body: string } = ServerAlertsUtil.getText({
-      message: message,
-      serverName: Host || "OneUptime",
-      probes: answer.globalProbes,
-      globalProbesBehind: globalProbesBehind,
-      probeWorkRefusals: probeWorkRefusals,
-      clusterSignals: clusterSignals,
-      now: now,
-      answer: answer,
-    });
+    const text: { title: string; body: string } = linkServerAlertSeeWhy(
+      ServerAlertsUtil.getText({
+        message: message,
+        serverName: Host || "OneUptime",
+        probes: answer.globalProbes,
+        globalProbesBehind: globalProbesBehind,
+        probeWorkRefusals: probeWorkRefusals,
+        clusterSignals: clusterSignals,
+        now: now,
+        answer: answer,
+      }),
+      healthUrl,
+    );
 
     const sentThrough: Array<ServerAlertChannel> = [];
 
@@ -860,7 +930,15 @@ export const tellMasterAdmins: (options?: {
 
       try {
         if (
-          await sendThrough({ channel, message, text, settings, senders, now })
+          await sendThrough({
+            channel,
+            message,
+            text,
+            settings,
+            senders,
+            destinations,
+            now,
+          })
         ) {
           sentThrough.push(channel);
         }
@@ -899,17 +977,26 @@ export const tellMasterAdmins: (options?: {
     answer: answer,
     settings: settings,
     serverName: Host || "OneUptime",
+    healthUrl: healthUrl,
     now: now,
     send: async (data: {
       channel: ServerAlertChannel;
       message: ServerAlertMessage;
       text: { title: string; body: string };
+      findings: FindingAlertMessage;
     }): Promise<boolean> => {
-      return await sendThrough({ ...data, settings, senders, now });
+      return await sendThrough({
+        ...data,
+        settings,
+        senders,
+        destinations,
+        now,
+      });
     },
   });
 
-  hasStateChanged = hasStateChanged || findings.hasStateChanged;
+  hasStateChanged =
+    hasStateChanged || findings.hasStateChanged || destinations.hasStateChanged;
 
   if (!hasStateChanged) {
     return;
@@ -925,6 +1012,10 @@ export const tellMasterAdmins: (options?: {
     ...ServerAlertsUtil.toJSON(state),
     // What was told of each finding, kept beside the subjects' (#12788).
     [FINDING_ALERTS_STATE_KEY]: FindingAlertsUtil.toJSON(findings.state),
+    // What each alert destination has open (#12789), when any has.
+    ...(destinations.hasOpen()
+      ? { [SERVER_ALERT_DESTINATIONS_STATE_KEY]: destinations.toJSON() }
+      : {}),
   };
 
   await GlobalConfigService.updateOneById({

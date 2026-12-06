@@ -1,4 +1,5 @@
 import ProbeBehindUtil, { ProbeBehindBy } from "./ProbeBehind";
+import { SERVER_ALERT_SEE_WHY } from "../ServerSending/ServerAlertSeeWhy";
 
 /*
  * A GLOBAL PROBE THAT STOPPED REPORTING WHILE ANOTHER STILL REPORTS, FOR
@@ -91,9 +92,10 @@ export interface GlobalProbesStoppedNotice {
 
 /*
  * Where an Outage Notification sends the master admins: OneUptime Health
- * names each global probe that stopped, and its fix.
+ * names each global probe that stopped, and its fix. The job puts its
+ * address in its place (#12790).
  */
-const SEE_WHY: string = "See OneUptime Health in the Admin Dashboard.";
+const SEE_WHY: string = SERVER_ALERT_SEE_WHY;
 
 // The probes a message names; the rest are counted.
 const PROBES_NAMED: number = 2;

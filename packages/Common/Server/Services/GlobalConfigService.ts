@@ -354,6 +354,17 @@ export const ROOT_ONLY_SERVER_ALERT_COLUMNS: ReadonlyArray<keyof Model> = [
 ];
 
 /*
+ * Where those alerts go beside the master admins (#12789, Types/
+ * ServerSending/ServerAlertDestinations), written by the Outage
+ * Notifications card's routes as OneUptime itself, once they checked each
+ * destination: through the CRUD API a master admin's session could point
+ * the server's alerts, and the keys they carry, at any address unchecked.
+ */
+export const ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS: ReadonlyArray<
+  keyof Model
+> = ["serverAlertDestinations"];
+
+/*
  * What the server remembers of its Slack and Microsoft Teams apps (#12944,
  * Types/Workspace/WorkspaceAppHealth): written as Slack's requests are
  * verified, as the Teams bot signs in and by the daily check, all as
@@ -1851,6 +1862,38 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses a write of the alert destinations by anyone but OneUptime
+   * itself (ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS): they are added
+   * and removed on the Outage Notifications card. An explicit null counts
+   * as a write.
+   */
+  public assertServerAlertDestinationsWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "Alert destinations are added and removed on the Outage Notifications card, so they cannot be changed here.",
+    );
+  }
+
+  /*
    * Refuses a write of what the server remembers of its Slack and Microsoft
    * Teams apps by anyone but OneUptime itself
    * (ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS). An explicit null counts as a
@@ -2699,6 +2742,10 @@ export class Service extends DatabaseService<Model> {
     this.assertBackupScriptRunWrittenByRootOnly(createBy.data, createBy.props);
     this.assertHostChecksWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerAlertStateWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertServerAlertDestinationsWrittenByRootOnly(
+      createBy.data,
+      createBy.props,
+    );
     this.assertWorkspaceAppHealthWrittenByRootOnly(
       createBy.data,
       createBy.props,
@@ -2768,6 +2815,10 @@ export class Service extends DatabaseService<Model> {
     this.assertBackupScriptRunWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertHostChecksWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerAlertStateWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertServerAlertDestinationsWrittenByRootOnly(
+      updateBy.data,
+      updateBy.props,
+    );
     this.assertWorkspaceAppHealthWrittenByRootOnly(
       updateBy.data,
       updateBy.props,

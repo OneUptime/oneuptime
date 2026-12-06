@@ -1,13 +1,18 @@
 import Link from "../Link/Link";
 import TopAlert, { TopAlertType } from "../TopAlert/TopAlert";
 import { useServerSendingStatus } from "../../Utils/ServerSending";
-import { translationKey, Translator } from "../../Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  translationKey,
+  Translator,
+} from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
 import OneUptimeDate from "../../../Types/Date";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
+  ServerHealthFindingCounts,
   ServerSendingChannel,
   ServerSendingState,
   ServerSendingStatusAnswer,
@@ -35,13 +40,19 @@ import React, { FunctionComponent, ReactElement } from "react";
  *     the channels that wake people at night. Never one recipient's
  *     refusal (#12941), and never while the channel is not set up;
  *   - the server's global probes have all stopped reporting, so monitors
- *     that run on them are not checked.
+ *     that run on them are not checked;
+ *   - OneUptime Health finds something to fix (#12790): an expired
+ *     certificate, a failed migration, ClickHouse refusing inserts - how
+ *     many, and the first of them, from the Workers' latest check. Only
+ *     where the page names OneUptime Health's address, so not on OneUptime
+ *     Health itself.
  *
  * Each says what is not happening and opens the place that fixes it. It is
  * one of the few things a banner is for (NoAlwaysOnInfoBannersGuard lists
  * it): an exception the reader must act on, drawn only while it lasts, and
  * gone by itself once email is set up and sends, or a probe reports. Email
- * comes first, then SMS, calls and push: one banner at a time.
+ * comes first, then SMS, calls and push, then the global probes, then
+ * OneUptime Health: one banner at a time.
  *
  * Nobody else sees it (GET /global-config/sending-status answers master
  * admins only): a project's owners read why an email was not sent in their
@@ -57,6 +68,8 @@ export enum ServerSendingAlertKind {
   CallFailing = "call-failing",
   PushFailing = "push-failing",
   GlobalProbesSilent = "global-probes-silent",
+  // OneUptime Health finds something to fix (#12790).
+  HealthNeedsFixing = "health-needs-fixing",
 }
 
 export interface ServerSendingAlert {
@@ -66,6 +79,9 @@ export interface ServerSendingAlert {
   lastFailure?: string | null | undefined;
   // What it sent was not delivered (#12936), rather than not sent.
   isUndelivered?: boolean | undefined;
+  // What OneUptime Health finds to fix (#12790): how many, and the first.
+  fixCount?: number | undefined;
+  worstTitle?: string | null | undefined;
 }
 
 export const SERVER_SENDING_ALERT_COPY: {
@@ -97,6 +113,10 @@ export const SERVER_SENDING_ALERT_COPY: {
   pushUndeliveredWithReasonDescription: string;
   checkCallAndSmsSettings: string;
   checkPushSettings: string;
+  healthNeedsFixingTitle: PluralTemplate;
+  healthNeedsFixingFirstDescription: string;
+  healthNeedsFixingFirstAndMoreDescription: PluralTemplate;
+  openHealth: string;
 } = {
   emailNotSetUpTitle: translationKey("Email is not set up"),
   emailNotSetUpDescription: translationKey(
@@ -159,6 +179,17 @@ export const SERVER_SENDING_ALERT_COPY: {
   ),
   checkCallAndSmsSettings: translationKey("Check call and SMS settings"),
   checkPushSettings: translationKey("Check push notification settings"),
+  // OneUptime Health finds something to fix (#12790): how many, then the first.
+  healthNeedsFixingTitle: {
+    one: "OneUptime Health: {{count}} thing needs fixing",
+    other: "OneUptime Health: {{count}} things need fixing",
+  },
+  healthNeedsFixingFirstDescription: translationKey("{{title}}."),
+  healthNeedsFixingFirstAndMoreDescription: {
+    one: "{{title}} and {{count}} other.",
+    other: "{{title}} and {{count}} others.",
+  },
+  openHealth: translationKey("Open OneUptime Health"),
 };
 
 // The server's own channels that page people, in the order the banner says them (#12938).
@@ -229,6 +260,18 @@ export const getServerSendingAlert: (
     return { kind: ServerSendingAlertKind.GlobalProbesSilent };
   }
 
+  // Last: what OneUptime Health finds to fix, while it lasts (#12790).
+  const health: ServerHealthFindingCounts | null =
+    ServerSendingStatusUtil.getHealthToFix(answer);
+
+  if (health) {
+    return {
+      kind: ServerSendingAlertKind.HealthNeedsFixing,
+      fixCount: health.fixCount,
+      worstTitle: health.worstTitle,
+    };
+  }
+
   return null;
 };
 
@@ -244,6 +287,11 @@ export interface ComponentProps {
    */
   callAndSmsSettingsLink?: Route | URL | undefined;
   pushSettingsLink?: Route | URL | undefined;
+  /*
+   * OneUptime Health, in the Admin Dashboard (#12790). Left out - as on
+   * OneUptime Health itself - what it finds to fix draws no banner.
+   */
+  healthLink?: Route | URL | undefined;
   /*
    * Where the emails that failed are listed, when the page has such a
    * list: the project's Notification Logs, in the Dashboard.
@@ -268,7 +316,11 @@ const ServerSendingTopAlert: FunctionComponent<ComponentProps> = (
 
   const alert: ServerSendingAlert | null = getServerSendingAlert(answer);
 
-  if (!alert) {
+  if (
+    !alert ||
+    (alert.kind === ServerSendingAlertKind.HealthNeedsFixing &&
+      !props.healthLink)
+  ) {
     return <></>;
   }
 
@@ -430,6 +482,40 @@ const ServerSendingTopAlert: FunctionComponent<ComponentProps> = (
         "server-sending-alert-action",
       );
       break;
+    case ServerSendingAlertKind.HealthNeedsFixing: {
+      const fixCount: number = alert.fixCount || 0;
+      // OneUptime Health's titles are in English, and its pages' keys.
+      const first: string = alert.worstTitle
+        ? translator.translateText(alert.worstTitle) || alert.worstTitle
+        : "";
+
+      title = translator.translatePlural(
+        SERVER_SENDING_ALERT_COPY.healthNeedsFixingTitle,
+        fixCount,
+      );
+      description = !first
+        ? ""
+        : fixCount > 1
+          ? translator.translatePlural(
+              SERVER_SENDING_ALERT_COPY.healthNeedsFixingFirstAndMoreDescription,
+              fixCount - 1,
+              { title: first },
+            )
+          : translator.translateTemplate(
+              SERVER_SENDING_ALERT_COPY.healthNeedsFixingFirstDescription,
+              { title: first },
+            );
+      action = props.healthLink ? (
+        link(
+          props.healthLink,
+          SERVER_SENDING_ALERT_COPY.openHealth,
+          "server-sending-alert-action",
+        )
+      ) : (
+        <></>
+      );
+      break;
+    }
   }
 
   return (
