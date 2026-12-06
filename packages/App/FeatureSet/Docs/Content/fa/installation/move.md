@@ -1,40 +1,40 @@
-# Move OneUptime
+# انتقال OneUptime
 
-Move a self-hosted OneUptime, with its users, monitors, incidents, stored credentials and probes, to a new Docker Compose server, from Docker Compose to Kubernetes, to a new Kubernetes cluster, or from the bundled PostgreSQL to one your cloud provider runs. The commands are those of OneUptime 18.4, its scripts and its Helm chart.
+یک OneUptime خودمیزبان را، با کاربران، مانیتورها، حوادث، اطلاعات ورود ذخیره‌شده و پراب‌هایش، به یک سرور Docker Compose جدید، از Docker Compose به Kubernetes، به یک خوشهٔ Kubernetes جدید، یا از PostgreSQL همراه OneUptime به PostgreSQL ارائه‌دهندهٔ ابری خود منتقل کنید. فرمان‌های این صفحه فرمان‌های OneUptime 18.4، اسکریپت‌ها و چارت Helm آن هستند.
 
 :::cards
-- [Before you move](#before-you-move): The order every move keeps, and why.
-- [Docker Compose to Docker Compose](#docker-compose-to-docker-compose): The same installation on a new server.
-- [Docker Compose to Kubernetes](#docker-compose-to-kubernetes): From `config.env` to the Helm chart.
-- [Kubernetes to Kubernetes](#kubernetes-to-kubernetes): A release on a new cluster.
-- [Onto a managed PostgreSQL](#onto-a-managed-postgresql): Amazon RDS, Cloud SQL or Azure Database for PostgreSQL in place of the bundled one.
-- [Settings and chart values](#settings-and-chart-values): Which value of the chart each `config.env` setting becomes.
+- [پیش از انتقال](#پیش-از-انتقال): ترتیبی که هر انتقال نگه می‌دارد، و چرا.
+- [از Docker Compose به Docker Compose](#از-docker-compose-به-docker-compose): همان نصب، روی یک سرور جدید.
+- [از Docker Compose به Kubernetes](#از-docker-compose-به-kubernetes): از `config.env` تا چارت Helm.
+- [از Kubernetes به Kubernetes](#از-kubernetes-به-kubernetes): یک release روی یک خوشهٔ جدید.
+- [انتقال به یک PostgreSQL مدیریت‌شده](#انتقال-به-یک-postgresql-مدیریتشده): Amazon RDS، Cloud SQL یا Azure Database for PostgreSQL به جای PostgreSQL همراه OneUptime.
+- [تنظیمات و مقادیر چارت](#تنظیمات-و-مقادیر-چارت): هر تنظیم `config.env` به کدام مقدار چارت تبدیل می‌شود.
 :::
 
-## Before you move
+## پیش از انتقال
 
-Every move takes the same steps, in this order:
+هر انتقال همین گام‌ها را، به همین ترتیب، طی می‌کند:
 
-1. **Keys first.** Give the new installation the old one's `ENCRYPTION_SECRET` and its other keys before it starts for the first time. OneUptime encrypts the credentials it stores with `ENCRYPTION_SECRET`, and does not start on a database encrypted with another key. PostgreSQL takes its password only when it creates its database, and a probe keeps its monitors only with its own key.
-2. **The same version on both.** Update the old installation first, then install that version on the new one. A backup restores onto a newer version too, but a move and an upgrade at once leave two causes for one problem.
-3. **Back up with OneUptime stopped.** Stop OneUptime, keep its databases running, and back them up: nothing is written after the backup.
-4. **Restore into an empty database.** The new installation's database has never had OneUptime start on it.
-5. **Move ClickHouse, or start without your telemetry.** ClickHouse holds your logs, traces and metrics. Its own `BACKUP` and `RESTORE` move them. Skip both, and the new installation starts with none.
-6. **Start, and check.** OneUptime starts only when `ENCRYPTION_SECRET` is the key its data was encrypted with. Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboard: it lists nothing to fix.
-7. **Switch DNS, and point your probes at the new installation.** Keep the old one stopped: two installations of the same data both page your team.
+1. **اول کلیدها.** پیش از آنکه نصب جدید برای نخستین بار راه‌اندازی شود، `ENCRYPTION_SECRET` نصب قدیمی و کلیدهای دیگرش را به آن بدهید. OneUptime اطلاعات ورودی را که ذخیره می‌کند با `ENCRYPTION_SECRET` رمزنگاری می‌کند، و روی پایگاه داده‌ای که با کلید دیگری رمزنگاری شده راه‌اندازی نمی‌شود. PostgreSQL رمز عبورش را فقط هنگام ساختن پایگاه داده‌اش می‌گیرد، و یک پراب مانیتورهایش را فقط با کلید خودش نگه می‌دارد.
+2. **نسخهٔ یکسان روی هر دو.** اول نصب قدیمی را به‌روز کنید، سپس همان نسخه را روی نصب جدید نصب کنید. پشتیبان روی نسخهٔ جدیدتر هم بازیابی می‌شود، ولی انتقال و ارتقا با هم، برای یک مشکل دو علت به جا می‌گذارند.
+3. **وقتی OneUptime متوقف است پشتیبان بگیرید.** OneUptime را متوقف کنید، پایگاه‌های داده‌اش را در حال اجرا نگه دارید، و از آن‌ها پشتیبان بگیرید: پس از پشتیبان‌گیری چیزی نوشته نمی‌شود.
+4. **در یک پایگاه دادهٔ خالی بازیابی کنید.** OneUptime هرگز روی پایگاه دادهٔ نصب جدید راه‌اندازی نشده است.
+5. **ClickHouse را منتقل کنید، یا بدون تله‌متری‌تان شروع کنید.** ClickHouse لاگ‌ها، ترِیس‌ها و متریک‌های شما را نگه می‌دارد. `BACKUP` و `RESTORE` خود ClickHouse آن‌ها را منتقل می‌کنند. اگر هر دو را کنار بگذارید، نصب جدید بدون هیچ‌کدام از آن‌ها شروع به کار می‌کند.
+6. **راه‌اندازی کنید، و بررسی کنید.** OneUptime فقط وقتی راه‌اندازی می‌شود که `ENCRYPTION_SECRET` همان کلیدی باشد که داده‌هایش با آن رمزنگاری شده‌اند. وارد شوید، مانیتورهایتان را پیدا کنید، و **سلامت OneUptime** را در داشبورد مدیریت باز کنید: چیزی برای رفع فهرست نمی‌کند.
+7. **DNS را تغییر دهید، و پراب‌هایتان را به نصب جدید وصل کنید.** نصب قدیمی را متوقف نگه دارید: دو نصب با داده‌های یکسان، هر دو تیم شما را فرا می‌خوانند.
 
-Valkey holds caches and queues only: nothing in it moves. Keep the old installation, its volumes and its backups until the new one has run as you expect for a few days.
+Valkey فقط کش‌ها و صف‌ها را نگه می‌دارد: چیزی از آن منتقل نمی‌شود. نصب قدیمی، ولوم‌ها و پشتیبان‌هایش را نگه دارید تا نصب جدید چند روز همان‌طور که انتظار دارید کار کرده باشد.
 
-On the Enterprise Edition, the backups the Admin Dashboard makes restore on the new installation, on Docker Compose or on Kubernetes, so they move an installation from Docker Compose to the Helm chart too: see [Move to a new server](/docs/installation/backups#انتقال-به-سرور-جدید). Its first step is this page's first step: the keys.
+در Enterprise Edition، پشتیبان‌هایی که داشبورد مدیریت می‌سازد روی نصب جدید، چه روی Docker Compose و چه روی Kubernetes، بازیابی می‌شوند، پس یک نصب را از Docker Compose به چارت Helm هم منتقل می‌کنند: [انتقال به سرور جدید](/docs/installation/backups#انتقال-به-سرور-جدید) را ببینید. نخستین گام آن همان نخستین گام این صفحه است: کلیدها.
 
-## Docker Compose to Docker Compose
+## از Docker Compose به Docker Compose
 
-Run each command in the `oneuptime` folder of the server it names.
+هر فرمان را در پوشهٔ `oneuptime` سروری که نام می‌برد اجرا کنید.
 
 :::steps
-### Copy config.env to the new server
+### فایل config.env را به سرور جدید کپی کنید
 
-On the new server, clone the release branch, as [Install OneUptime](/docs/installation/docker-compose) does, and copy the old server's `config.env` into the new folder. Put your old server's address and folder in place of `you@old-server:oneuptime`:
+روی سرور جدید، شاخهٔ release را همان‌طور که [نصب OneUptime](/docs/installation/docker-compose#نصب-oneuptime) می‌گوید کلون کنید، و `config.env` سرور قدیمی را در پوشهٔ جدید کپی کنید. نشانی و پوشهٔ سرور قدیمی خود را به جای `you@old-server:oneuptime` بگذارید:
 
 ```bash
 git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
@@ -42,29 +42,29 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-Do not run `npm start` yet: the first start creates the databases, with the passwords in `config.env`. Keep `HOST` as it is: links in emails, status pages, probes and agents all use it. A key OneUptime reads from a file (see [Read secrets from files](/docs/self-hosted/hardening)) is not in `config.env`: copy that file and your `docker-compose.override.yml` too, to the same paths.
+هنوز `npm start` را اجرا نکنید: نخستین راه‌اندازی، پایگاه‌های داده را با رمزهای عبور `config.env` می‌سازد. `HOST` را همان‌طور که هست نگه دارید: لینک‌های داخل ایمیل‌ها، صفحات وضعیت، پراب‌ها و عامل‌ها همه از آن استفاده می‌کنند. کلیدی که OneUptime از یک فایل می‌خواند ([خواندن رازها از فایل‌ها](/docs/self-hosted/hardening#خواندن-رازها-از-فایلها) را ببینید) در `config.env` نیست: آن فایل و `docker-compose.override.yml` خود را هم در همان مسیرها کپی کنید.
 
-### Update the old server
+### سرور قدیمی را به‌روز کنید
 
-Update the old server to the latest release, as [Update OneUptime](/docs/installation/docker-compose) says, so both run the same version:
+سرور قدیمی را، همان‌طور که [به‌روزرسانی OneUptime](/docs/installation/docker-compose#بهروزرسانی-oneuptime) می‌گوید، به آخرین نسخه به‌روز کنید تا هر دو یک نسخه را اجرا کنند:
 
 ```bash
 git checkout release
 npm run update
 ```
 
-Then check that the version the old server runs is the one the new folder holds:
+سپس بررسی کنید که نسخه‌ای که سرور قدیمی اجرا می‌کند همان نسخه‌ای باشد که پوشهٔ جدید دارد:
 
 ```bash
 curl -s https://oneuptime.example.com/version
 grep '"version"' package.json
 ```
 
-Run the first line anywhere, with your address, and the second in the new server's `oneuptime` folder.
+خط اول را هر جایی، با نشانی خودتان، اجرا کنید، و خط دوم را در پوشهٔ `oneuptime` سرور جدید.
 
-### Stop the old server and back it up
+### سرور قدیمی را متوقف کنید و از آن پشتیبان بگیرید
 
-On the old server, stop OneUptime, start PostgreSQL and ClickHouse alone, and back them up:
+روی سرور قدیمی، OneUptime را متوقف کنید، PostgreSQL و ClickHouse را به‌تنهایی راه‌اندازی کنید، و از آن‌ها پشتیبان بگیرید:
 
 ```bash
 npm stop
@@ -73,33 +73,33 @@ npm run backup -- --clickhouse-native-backup="File('move')"
 sh Scripts/Install/WithConfig.sh docker compose cp clickhouse:/var/lib/clickhouse/backups/move ./move-clickhouse
 ```
 
-`npm run backup` writes PostgreSQL's backup to `Backups/db-<date>T<time>Z-v<version>.backup`, and has ClickHouse write its own, `move`, into its volume. The last line copies that to the `move-clickhouse` folder. ClickHouse's backup needs room for its data twice: in its volume, and in `move-clickhouse`. To leave your telemetry behind, run `npm run backup` alone, and skip [Restore ClickHouse on the new server](#restore-clickhouse-on-the-new-server).
+`npm run backup` پشتیبان PostgreSQL را در `Backups/db-<date>T<time>Z-v<version>.backup` می‌نویسد، و از ClickHouse می‌خواهد پشتیبان خودش، `move`، را در ولومش بنویسد. خط آخر آن را در پوشهٔ `move-clickhouse` کپی می‌کند. پشتیبان ClickHouse به اندازهٔ داده‌هایش دو بار جا لازم دارد: یک بار در ولومش، و یک بار در `move-clickhouse`. برای جا گذاشتن تله‌متری‌تان، `npm run backup` را به‌تنهایی اجرا کنید، و [ClickHouse را روی سرور جدید بازیابی کنید](#clickhouse-را-روی-سرور-جدید-بازیابی-کنید) را کنار بگذارید.
 
-Then stop the old server's databases too:
+سپس پایگاه‌های دادهٔ سرور قدیمی را هم متوقف کنید:
 
 ```bash
 npm stop
 ```
 
-### Copy the backups to the new server
+### پشتیبان‌ها را به سرور جدید کپی کنید
 
-From the old server:
+از سرور قدیمی:
 
 ```bash
 scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-server:oneuptime/
 ```
 
-### Start the new server's databases
+### پایگاه‌های دادهٔ سرور جدید را راه‌اندازی کنید
 
-On the new server, start PostgreSQL, ClickHouse and Valkey alone. PostgreSQL creates its database with the password in `config.env`, and the database is empty:
+روی سرور جدید، PostgreSQL، ClickHouse و Valkey را به‌تنهایی راه‌اندازی کنید. PostgreSQL پایگاه داده‌اش را با رمز عبور `config.env` می‌سازد، و پایگاه داده خالی است:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
 ```
 
-### Restore ClickHouse on the new server
+### ClickHouse را روی سرور جدید بازیابی کنید
 
-Copy ClickHouse's backup into its volume, make it ClickHouse's, and restore it:
+پشتیبان ClickHouse را در ولومش کپی کنید، مالکیتش را به ClickHouse بدهید، و آن را بازیابی کنید:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
@@ -108,36 +108,36 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because the PostgreSQL restore starts OneUptime when it ends.
+خط آخر شناسهٔ بازیابی و `RESTORED` را چاپ می‌کند. `oneuptime` همان `CLICKHOUSE_DATABASE` در `config.env` است: اگر آن را تغییر داده‌اید، مقدار خودتان را به جایش بگذارید. ClickHouse پیش از PostgreSQL می‌آید، چون بازیابی PostgreSQL در پایان، OneUptime را راه‌اندازی می‌کند.
 
-### Restore PostgreSQL on the new server
+### PostgreSQL را روی سرور جدید بازیابی کنید
 
 ```bash
 npm run restore -- --no-safety-backup ./db-<date>T<time>Z-v<version>.backup
 npm start
 ```
 
-`npm run restore` checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops if it is not. It restores the backup into a new database, brings it up to this version, and puts it in place of the empty one. `--no-safety-backup` leaves out a backup of the empty database. OneUptime was not running, so the restore leaves starting it to `npm start`, which ends with **OneUptime is up!** See [Back up and restore](/docs/installation/docker-compose) for what the restore does at each step.
+`npm run restore` بررسی می‌کند که `ENCRYPTION_SECRET` همان کلیدی باشد که پشتیبان با آن رمزنگاری شده، و اگر نباشد متوقف می‌شود. پشتیبان را در یک پایگاه دادهٔ جدید بازیابی می‌کند، آن را به این نسخه می‌رساند، و به جای پایگاه دادهٔ خالی می‌گذارد. `--no-safety-backup` پشتیبان‌گیری از پایگاه دادهٔ خالی را کنار می‌گذارد. OneUptime در حال اجرا نبود، پس بازیابی راه‌اندازی آن را به `npm start` می‌سپارد، که با **OneUptime is up!** تمام می‌شود. برای آنچه بازیابی در هر مرحله انجام می‌دهد، [پشتیبان‌گیری و بازیابی](/docs/installation/docker-compose#پشتیبانگیری-و-بازیابی) را ببینید.
 
-### Check the new server
+### سرور جدید را بررسی کنید
 
-OneUptime started, so `ENCRYPTION_SECRET` is the key your data was encrypted with: OneUptime does not start on a database encrypted with another one. Sign in with an account of the old server, and find your projects, monitors and incidents. In the Admin Dashboard, **OneUptime Health** lists nothing to fix. Then delete the copies of ClickHouse's backup, on both servers:
+OneUptime راه‌اندازی شد، پس `ENCRYPTION_SECRET` همان کلیدی است که داده‌هایتان با آن رمزنگاری شده‌اند: OneUptime روی پایگاه داده‌ای که با کلید دیگری رمزنگاری شده راه‌اندازی نمی‌شود. با یکی از حساب‌های سرور قدیمی وارد شوید، و پروژه‌ها، مانیتورها و حوادث خود را پیدا کنید. در داشبورد مدیریت، **سلامت OneUptime** چیزی برای رفع فهرست نمی‌کند. سپس کپی‌های پشتیبان ClickHouse را روی هر دو سرور حذف کنید:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse rm -rf /var/lib/clickhouse/backups/move
 rm -rf move-clickhouse
 ```
 
-On the old server, `move` is in the `clickhouse` volume, which stays as it is until you delete the volume.
+روی سرور قدیمی، `move` در ولوم `clickhouse` است، که تا ولوم را حذف نکنید همان‌طور می‌ماند.
 
-### Point DNS at the new server
+### DNS را به سرور جدید اشاره دهید
 
-Point `HOST`'s DNS record at the new server. Its probe and its runner run with the old keys, so they are the old server's, monitors and all. Probes, agents and collectors you run elsewhere connect to `HOST`, and follow the DNS record. Keep the old server stopped, with its volumes, until the new one has run as you expect for a few days.
+رکورد DNS مربوط به `HOST` را به سرور جدید اشاره دهید. پراب و Runner سرور جدید با کلیدهای قدیمی اجرا می‌شوند، پس همان پراب و Runner سرور قدیمی‌اند، با همهٔ مانیتورهایشان. پراب‌ها، عامل‌ها و کالکتورهایی که جای دیگری اجرا می‌کنید به `HOST` وصل می‌شوند، و از رکورد DNS پیروی می‌کنند. سرور قدیمی را، با ولوم‌هایش، متوقف نگه دارید تا سرور جدید چند روز همان‌طور که انتظار دارید کار کرده باشد.
 :::
 
-## Docker Compose to Kubernetes
+## از Docker Compose به Kubernetes
 
-`npm run export-helm-values` turns `config.env` into the Helm chart's values, and the data moves as backups. Set these first, on the computer you run `helm` and `kubectl` on:
+`npm run export-helm-values` فایل `config.env` را به مقادیر چارت Helm تبدیل می‌کند، و داده‌ها به‌صورت پشتیبان منتقل می‌شوند. اول این‌ها را روی رایانه‌ای که `helm` و `kubectl` را روی آن اجرا می‌کنید تنظیم کنید:
 
 ```bash
 RELEASE=my-oneuptime     # the release to install
@@ -145,21 +145,21 @@ NAMESPACE=oneuptime      # and its namespace
 ```
 
 :::steps
-### Export config.env to Helm values
+### فایل config.env را به مقادیر Helm تبدیل کنید
 
-On the Docker Compose server, in the `oneuptime` folder:
+روی سرور Docker Compose، در پوشهٔ `oneuptime`:
 
 ```bash
 npm run export-helm-values
 ```
 
-It writes `oneuptime-values.yaml`: the chart's values for every setting `config.env` changed from `config.example.env`, and always for the address, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, the probe's and the runner's keys and the database passwords. A setting OneUptime reads that the chart has no value of its own for goes into `extraEnv`. It prints the value each setting became, and names each setting it did not carry, with why: read that list. The file holds your keys, so keep it as safe as `config.env`. Copy it to the computer you run `helm` on.
+فایل `oneuptime-values.yaml` را می‌نویسد: مقادیر چارت برای هر تنظیمی که `config.env` نسبت به `config.example.env` تغییر داده، و همیشه برای نشانی، `ENCRYPTION_SECRET`، `ONEUPTIME_SECRET`، کلیدهای پراب و Runner و رمزهای عبور پایگاه داده. تنظیمی که OneUptime می‌خواند و چارت مقدار مخصوص خودش را برای آن ندارد به `extraEnv` می‌رود. مقداری را که هر تنظیم به آن تبدیل شد چاپ می‌کند، و هر تنظیمی را که منتقل نکرد، با دلیلش، نام می‌برد: آن فهرست را بخوانید. این فایل کلیدهای شما را دارد، پس آن را به اندازهٔ `config.env` امن نگه دارید. آن را به رایانه‌ای که `helm` را روی آن اجرا می‌کنید کپی کنید.
 
-A PostgreSQL, ClickHouse or Valkey of your own, named by `DATABASE_HOST`, `CLICKHOUSE_HOST` or `VALKEY_HOST`, goes to `externalPostgres`, `externalClickhouse` or `externalValkey`, and the chart's own is turned off. Your data is already there: skip its backup and its restore below.
+PostgreSQL، ClickHouse یا Valkey خودتان، که `DATABASE_HOST`، `CLICKHOUSE_HOST` یا `VALKEY_HOST` آن را نام می‌برد، به `externalPostgres`، `externalClickhouse` یا `externalValkey` می‌رود، و نمونهٔ خود چارت خاموش می‌شود. داده‌های شما از قبل آنجاست: پشتیبان‌گیری و بازیابی آن را در گام‌های زیر کنار بگذارید.
 
-### Install the chart at the same version
+### چارت را با همان نسخه نصب کنید
 
-Find the version the Docker Compose server runs, then install the chart of that version, with OneUptime's own pods off for now: `deployment.disableDeployments` starts PostgreSQL, ClickHouse and Valkey alone.
+نسخه‌ای را که سرور Docker Compose اجرا می‌کند پیدا کنید، سپس چارت همان نسخه را نصب کنید، در حالی که پادهای خود OneUptime فعلاً خاموش‌اند: `deployment.disableDeployments` فقط PostgreSQL، ClickHouse و Valkey را راه‌اندازی می‌کند.
 
 ```bash
 curl -s https://oneuptime.example.com/version
@@ -169,11 +169,11 @@ helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --ver
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
 ```
 
-Add `-f values.yaml` with what the cluster needs that Docker Compose did not, such as its ingress: see [Install the chart](/docs/installation/kubernetes). Wait until `kubectl get pods -n $NAMESPACE` shows the PostgreSQL, ClickHouse and Valkey pods `Running`.
+`-f values.yaml` را با آنچه خوشه لازم دارد و Docker Compose لازم نداشت، مانند ingress آن، اضافه کنید: [چارت را نصب کنید](/docs/installation/kubernetes#چارت-را-نصب-کنید) را ببینید. صبر کنید تا `kubectl get pods -n $NAMESPACE` پادهای PostgreSQL، ClickHouse و Valkey را `Running` نشان دهد.
 
-### Stop Docker Compose and back it up
+### Docker Compose را متوقف کنید و از آن پشتیبان بگیرید
 
-On the Docker Compose server, stop OneUptime, start PostgreSQL and ClickHouse alone, and back them up:
+روی سرور Docker Compose، OneUptime را متوقف کنید، PostgreSQL و ClickHouse را به‌تنهایی راه‌اندازی کنید، و از آن‌ها پشتیبان بگیرید:
 
 ```bash
 npm stop
@@ -183,11 +183,11 @@ sh Scripts/Install/WithConfig.sh docker compose cp clickhouse:/var/lib/clickhous
 npm stop
 ```
 
-Copy `Backups/db-<date>T<time>Z-v<version>.backup` and the `move-clickhouse` folder to the computer you run `kubectl` on. To leave your telemetry behind, run `npm run backup` alone, and skip [Restore ClickHouse on Kubernetes](#restore-clickhouse-on-kubernetes).
+`Backups/db-<date>T<time>Z-v<version>.backup` و پوشهٔ `move-clickhouse` را به رایانه‌ای که `kubectl` را روی آن اجرا می‌کنید کپی کنید. برای جا گذاشتن تله‌متری‌تان، `npm run backup` را به‌تنهایی اجرا کنید، و [ClickHouse را روی Kubernetes بازیابی کنید](#clickhouse-را-روی-kubernetes-بازیابی-کنید) را کنار بگذارید.
 
-### Restore PostgreSQL on Kubernetes
+### PostgreSQL را روی Kubernetes بازیابی کنید
 
-Copy the backup into the PostgreSQL pod, and check that the database is empty:
+پشتیبان را در پاد PostgreSQL کپی کنید، و بررسی کنید که پایگاه داده خالی باشد:
 
 ```bash
 DUMP=db-<date>T<time>Z-v<version>.backup
@@ -197,7 +197,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
   psql -U postgres -d oneuptimedb -Atc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
 ```
 
-It prints `0`: OneUptime has not started on it. Restore the backup into it, with the flags `npm run restore` uses, then delete the copy:
+`0` را چاپ می‌کند: OneUptime روی آن راه‌اندازی نشده است. پشتیبان را با همان گزینه‌هایی که `npm run restore` به کار می‌برد در آن بازیابی کنید، سپس کپی را حذف کنید:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- \
@@ -207,11 +207,11 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` is the chart's database, `postgresql.auth.database`, which a `DATABASE_NAME` of your own was exported to. These steps are for the chart's own PostgreSQL. For CloudNativePG, move onto it first, then follow [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+`oneuptimedb` پایگاه دادهٔ چارت است، یعنی `postgresql.auth.database`، که اگر `DATABASE_NAME` خودتان را داشتید، در همین مقدار نوشته شده است. این گام‌ها برای PostgreSQL خود چارت هستند. برای CloudNativePG، اول به همین PostgreSQL خود چارت منتقل شوید، سپس [مهاجرت به CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) را دنبال کنید.
 
-### Restore ClickHouse on Kubernetes
+### ClickHouse را روی Kubernetes بازیابی کنید
 
-Copy ClickHouse's backup into its pod, make it ClickHouse's, restore it, then delete the copy:
+پشتیبان ClickHouse را در پادش کپی کنید، مالکیتش را به ClickHouse بدهید، آن را بازیابی کنید، سپس کپی را حذف کنید:
 
 ```bash
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
@@ -223,26 +223,26 @@ echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESP
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
 ```
 
-The restore prints its id and `RESTORED`. These steps are for the chart's own ClickHouse, which keeps its data on the pod's volume: it needs room for the backup beside the data.
+بازیابی، شناسهٔ خود و `RESTORED` را چاپ می‌کند. این گام‌ها برای ClickHouse خود چارت هستند، که داده‌هایش را روی ولوم پاد نگه می‌دارد: کنار داده‌ها برای پشتیبان هم جا لازم دارد.
 
-### Start OneUptime on Kubernetes
+### OneUptime را روی Kubernetes راه‌اندازی کنید
 
-Upgrade the release without `deployment.disableDeployments`, with the same version and values files:
+release را بدون `deployment.disableDeployments`، با همان نسخه و همان فایل‌های مقادیر، ارتقا دهید:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f oneuptime-values.yaml
 ```
 
-The migration Job runs first, with nothing to do on data of this version, then OneUptime's pods start. Once `kubectl get pods -n $NAMESPACE` shows every pod `Running` and ready, `helm test $RELEASE -n $NAMESPACE --logs` asks OneUptime what is wrong with itself. Sign in with an account of the Docker Compose server, find your monitors, and open **OneUptime Health** in the Admin Dashboard.
+اول Job مهاجرت اجرا می‌شود، که روی داده‌های این نسخه کاری برای انجام ندارد، سپس پادهای OneUptime راه‌اندازی می‌شوند. وقتی `kubectl get pods -n $NAMESPACE` همهٔ پادها را `Running` و آماده نشان داد، `helm test $RELEASE -n $NAMESPACE --logs` از OneUptime می‌پرسد چه ایرادی در خودش دارد. با یکی از حساب‌های سرور Docker Compose وارد شوید، مانیتورهایتان را پیدا کنید، و **سلامت OneUptime** را در داشبورد مدیریت باز کنید.
 
-### Point DNS at the cluster
+### DNS را به خوشه اشاره دهید
 
-Point `HOST`'s DNS record at the cluster's ingress. The chart's probe, `probes.one`, has `GLOBAL_PROBE_1_KEY` as its key: it is the Docker Compose server's `probe-1`, monitors and all. Keep the Docker Compose server stopped, with its volumes, until the cluster has run as you expect for a few days.
+رکورد DNS مربوط به `HOST` را به ingress خوشه اشاره دهید. پراب چارت، `probes.one`، کلید `GLOBAL_PROBE_1_KEY` را دارد: همان `probe-1` سرور Docker Compose است، با همهٔ مانیتورهایش. سرور Docker Compose را، با ولوم‌هایش، متوقف نگه دارید تا خوشه چند روز همان‌طور که انتظار دارید کار کرده باشد.
 :::
 
-## Kubernetes to Kubernetes
+## از Kubernetes به Kubernetes
 
-Run each command with `kubectl` and `helm` on the cluster its step names: `kubectl config use-context` switches both. Set these first:
+هر فرمان را با `kubectl` و `helm` روی خوشه‌ای اجرا کنید که گام آن نام می‌برد: `kubectl config use-context` خوشهٔ هر دو را عوض می‌کند. اول این‌ها را تنظیم کنید:
 
 ```bash
 RELEASE=my-oneuptime     # the release, the same on both clusters
@@ -250,9 +250,9 @@ NAMESPACE=oneuptime      # and its namespace
 ```
 
 :::steps
-### Copy the values and keys
+### مقادیر و کلیدها را کپی کنید
 
-On the old cluster, save the release's values, and print the keys and passwords the chart made:
+روی خوشهٔ قدیمی، مقادیر release را ذخیره کنید، و کلیدها و رمزهای عبوری را که چارت ساخته چاپ کنید:
 
 ```bash
 helm get values $RELEASE -n $NAMESPACE -o yaml > values.yaml
@@ -262,9 +262,9 @@ for name in secrets postgresql clickhouse valkey; do
 done
 ```
 
-Set each key it prints in `values.yaml`, under its name in the chart:
+هر کلیدی را که چاپ می‌کند، با نامش در چارت، در `values.yaml` تنظیم کنید:
 
-| Printed as | Set it as |
+| نام در خروجی | نام در چارت |
 | --- | --- |
 | `oneuptime-secret` | `oneuptimeSecret` |
 | `encryption-secret` | `encryptionSecret` |
@@ -275,11 +275,11 @@ Set each key it prints in `values.yaml`, under its name in the chart:
 | `admin-password` | `clickhouse.auth.password` |
 | `valkey-password` | `valkey.auth.password` |
 
-Keys you keep in Secrets of your own, named by `existingSecret` or `externalSecrets` values, stay there: create those Secrets on the new cluster too. `values.yaml` now holds your keys: keep it as safe as they are.
+کلیدهایی که در Secretهای خودتان نگه می‌دارید، که مقادیر `existingSecret` یا `externalSecrets` نامشان را می‌برند، همان‌جا می‌مانند: آن Secretها را روی خوشهٔ جدید هم بسازید. `values.yaml` اکنون کلیدهای شما را دارد: آن را به همان اندازهٔ خود کلیدها امن نگه دارید.
 
-### Install the same version on the new cluster
+### همان نسخه را روی خوشهٔ جدید نصب کنید
 
-`helm list -n $NAMESPACE` on the old cluster shows the chart the release runs, such as `oneuptime-18.4.0`. Install that version on the new cluster, with OneUptime's own pods off for now:
+`helm list -n $NAMESPACE` روی خوشهٔ قدیمی چارتی را که release اجرا می‌کند نشان می‌دهد، مانند `oneuptime-18.4.0`. همان نسخه را روی خوشهٔ جدید نصب کنید، در حالی که پادهای خود OneUptime فعلاً خاموش‌اند:
 
 ```bash
 VERSION=18.4.0
@@ -288,16 +288,16 @@ helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --ver
   -f values.yaml --set deployment.disableDeployments=true
 ```
 
-### Stop the old cluster and back it up
+### خوشهٔ قدیمی را متوقف کنید و از آن پشتیبان بگیرید
 
-On the old cluster, stop OneUptime's pods, keeping its databases running:
+روی خوشهٔ قدیمی، پادهای OneUptime را متوقف کنید و پایگاه‌های داده‌اش را در حال اجرا نگه دارید:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION \
   --reset-then-reuse-values --set deployment.disableDeployments=true
 ```
 
-Dump PostgreSQL in its pod, copy the dump out, and check that the copy is the same:
+از PostgreSQL در پادش دامپ بگیرید، دامپ را بیرون کپی کنید، و بررسی کنید که کپی یکسان باشد:
 
 ```bash
 DUMP=oneuptime-move.dump
@@ -309,7 +309,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- sha256sum /var/lib/postgresql/d
 sha256sum ./$DUMP
 ```
 
-Then have ClickHouse back itself up, and copy that out:
+سپس از ClickHouse بخواهید از خودش پشتیبان بگیرد، و آن را بیرون کپی کنید:
 
 ```bash
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
@@ -318,42 +318,42 @@ echo "BACKUP DATABASE oneuptime TO File('move')" | kubectl exec -i -n $NAMESPACE
 kubectl cp --retries=5 -c clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move ./move-clickhouse
 ```
 
-The `BACKUP` prints its id and `BACKUP_CREATED`. To leave your telemetry behind, skip it.
+`BACKUP` شناسهٔ خود و `BACKUP_CREATED` را چاپ می‌کند. برای جا گذاشتن تله‌متری‌تان، آن را کنار بگذارید.
 
-### Restore on the new cluster
+### روی خوشهٔ جدید بازیابی کنید
 
-On the new cluster, restore PostgreSQL and ClickHouse with the commands of [Restore PostgreSQL on Kubernetes](#restore-postgresql-on-kubernetes) and [Restore ClickHouse on Kubernetes](#restore-clickhouse-on-kubernetes), with `DUMP=oneuptime-move.dump`.
+روی خوشهٔ جدید، PostgreSQL و ClickHouse را با فرمان‌های [PostgreSQL را روی Kubernetes بازیابی کنید](#postgresql-را-روی-kubernetes-بازیابی-کنید) و [ClickHouse را روی Kubernetes بازیابی کنید](#clickhouse-را-روی-kubernetes-بازیابی-کنید)، با `DUMP=oneuptime-move.dump`، بازیابی کنید.
 
-### Start OneUptime on the new cluster
+### OneUptime را روی خوشهٔ جدید راه‌اندازی کنید
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f values.yaml
 ```
 
-Check it as in [Start OneUptime on Kubernetes](#start-oneuptime-on-kubernetes).
+آن را مانند [OneUptime را روی Kubernetes راه‌اندازی کنید](#oneuptime-را-روی-kubernetes-راهاندازی-کنید) بررسی کنید.
 
-### Point DNS at the new cluster
+### DNS را به خوشهٔ جدید اشاره دهید
 
-Point `HOST`'s DNS record at the new cluster's ingress. The probes have their old keys, so they are the old cluster's, monitors and all. Keep the old release stopped, with its volumes, until the new cluster has run as you expect for a few days.
+رکورد DNS مربوط به `HOST` را به ingress خوشهٔ جدید اشاره دهید. پراب‌ها کلیدهای قدیمی خود را دارند، پس همان پراب‌های خوشهٔ قدیمی‌اند، با همهٔ مانیتورهایشان. release قدیمی را، با ولوم‌هایش، متوقف نگه دارید تا خوشهٔ جدید چند روز همان‌طور که انتظار دارید کار کرده باشد.
 :::
 
-## Onto a managed PostgreSQL
+## انتقال به یک PostgreSQL مدیریت‌شده
 
-Move OneUptime's PostgreSQL to one your cloud provider runs, such as Amazon RDS, Google Cloud SQL or Azure Database for PostgreSQL. OneUptime, ClickHouse and the keys stay where they are.
+PostgreSQL مربوط به OneUptime را به PostgreSQL ارائه‌دهندهٔ ابری خود منتقل کنید، مانند Amazon RDS، Google Cloud SQL یا Azure Database for PostgreSQL. OneUptime، ClickHouse و کلیدها همان‌جا که هستند می‌مانند.
 
 :::steps
-### Create the database
+### پایگاه داده را بسازید
 
-Create a user for OneUptime on the managed PostgreSQL, and a database it owns. The user may also create databases: `npm run restore` restores into a new database, then renames it.
+روی PostgreSQL مدیریت‌شده یک کاربر برای OneUptime بسازید، و پایگاه داده‌ای که مالکش آن کاربر باشد. این کاربر می‌تواند پایگاه داده هم بسازد: `npm run restore` در یک پایگاه دادهٔ جدید بازیابی می‌کند، سپس نامش را تغییر می‌دهد.
 
 ```sql
 CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-On Docker Compose, use PostgreSQL 15: `npm run backup` dumps with PostgreSQL 15's `pg_dump`, which cannot dump a newer server.
+روی Docker Compose، از PostgreSQL 15 استفاده کنید: `npm run backup` با `pg_dump` نسخهٔ PostgreSQL 15 دامپ می‌گیرد، که نمی‌تواند از سرور جدیدتری دامپ بگیرد.
 
-### Stop OneUptime and back up PostgreSQL
+### OneUptime را متوقف کنید و از PostgreSQL پشتیبان بگیرید
 
 :::tabs
 @tab Docker Compose
@@ -363,14 +363,14 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
 npm run backup
 ```
 @tab Kubernetes
-Stop OneUptime's pods and dump PostgreSQL in its pod, as [Stop the old cluster and back it up](#stop-the-old-cluster-and-back-it-up) does, without copying the dump out. `VERSION` is the chart version the release runs, which `helm list -n $NAMESPACE` shows.
+پادهای OneUptime را متوقف کنید و از PostgreSQL در پادش دامپ بگیرید، همان‌طور که [خوشهٔ قدیمی را متوقف کنید و از آن پشتیبان بگیرید](#خوشهٔ-قدیمی-را-متوقف-کنید-و-از-آن-پشتیبان-بگیرید) انجام می‌دهد، بدون کپی کردن دامپ به بیرون. `VERSION` نسخهٔ چارتی است که release اجرا می‌کند، و `helm list -n $NAMESPACE` آن را نشان می‌دهد.
 :::
 
-### Point OneUptime at the managed PostgreSQL
+### OneUptime را به PostgreSQL مدیریت‌شده وصل کنید
 
 :::tabs
 @tab Docker Compose
-Set these in `config.env`, with your database's address. The `DATABASE_BACKUP_*` settings keep the nightly backup on it, and the `DATABASE_RESTORE_*` settings are where the next step restores to:
+این‌ها را با نشانی پایگاه دادهٔ خودتان در `config.env` تنظیم کنید. تنظیمات `DATABASE_BACKUP_*` پشتیبان‌گیری شبانه را روی آن نگه می‌دارند، و تنظیمات `DATABASE_RESTORE_*` می‌گویند گام بعد در کجا بازیابی می‌کند:
 
 ```ini title="config.env"
 DATABASE_HOST=oneuptime.abc123.eu-west-1.rds.amazonaws.com
@@ -388,9 +388,9 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-When your provider asks for TLS settings, set `DATABASE_SSL_CA`, `DATABASE_SSL_CERT` and `DATABASE_SSL_KEY`: fill only what it needs.
+اگر ارائه‌دهندهٔ شما تنظیمات TLS می‌خواهد، `DATABASE_SSL_CA`، `DATABASE_SSL_CERT` و `DATABASE_SSL_KEY` را تنظیم کنید: فقط آنچه را لازم دارد پر کنید.
 @tab Kubernetes
-Turn the chart's PostgreSQL off, and name yours, in the `values.yaml` the release runs with:
+در همان `values.yaml` که release با آن اجرا می‌شود، PostgreSQL چارت را خاموش کنید و PostgreSQL خودتان را نام ببرید:
 
 ```yaml title="values.yaml"
 postgresql:
@@ -403,10 +403,10 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-When your provider asks for TLS, set `externalPostgres.ssl.enabled: true`, with its certificate authority in `externalPostgres.ssl.ca`.
+اگر ارائه‌دهندهٔ شما TLS می‌خواهد، `externalPostgres.ssl.enabled: true` را تنظیم کنید، با مرجع صدور گواهی آن در `externalPostgres.ssl.ca`.
 :::
 
-### Restore into the managed PostgreSQL
+### در PostgreSQL مدیریت‌شده بازیابی کنید
 
 :::tabs
 @tab Docker Compose
@@ -414,9 +414,9 @@ When your provider asks for TLS, set `externalPostgres.ssl.enabled: true`, with 
 npm run restore -- --no-safety-backup
 npm start
 ```
-The restore takes the newest backup, the one you just made, into a new database on the managed PostgreSQL, and puts it in place of the empty one. `npm start` then starts OneUptime on it.
+بازیابی جدیدترین پشتیبان را، همانی که الان ساختید، به یک پایگاه دادهٔ جدید روی PostgreSQL مدیریت‌شده می‌برد، و آن را به جای پایگاه دادهٔ خالی می‌گذارد. سپس `npm start`، OneUptime را روی آن راه‌اندازی می‌کند.
 @tab Kubernetes
-Restore the dump from the PostgreSQL pod into the managed PostgreSQL, which the pod has to reach:
+دامپ را از پاد PostgreSQL در PostgreSQL مدیریت‌شده بازیابی کنید؛ پاد باید به آن دسترسی داشته باشد:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- env PGPASSWORD='<password>' \
@@ -425,23 +425,23 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- env PGPASSWORD='<password>' \
     --no-security-labels --exit-on-error /var/lib/postgresql/data/$DUMP
 ```
 
-Then start OneUptime with the new values:
+سپس OneUptime را با مقادیر جدید راه‌اندازی کنید:
 
 ```bash
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f values.yaml
 ```
 :::
 
-### Check OneUptime on the managed PostgreSQL
+### OneUptime را روی PostgreSQL مدیریت‌شده بررسی کنید
 
-Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboard. The bundled PostgreSQL's data stays where it was: on Docker Compose in the `postgres` volume, which the `postgres` container keeps running on, and on Kubernetes in the `PersistentVolumeClaim` of `$RELEASE-postgresql`. Delete it once OneUptime has run on the managed one as you expect for a few days.
+وارد شوید، مانیتورهایتان را پیدا کنید، و **سلامت OneUptime** را در داشبورد مدیریت باز کنید. داده‌های PostgreSQL همراه OneUptime همان‌جا که بودند می‌مانند: روی Docker Compose در ولوم `postgres`، که کانتینر `postgres` همچنان روی آن اجرا می‌شود، و روی Kubernetes در `PersistentVolumeClaim` مربوط به `$RELEASE-postgresql`. وقتی OneUptime چند روز روی PostgreSQL مدیریت‌شده همان‌طور که انتظار دارید کار کرد، آن‌ها را حذف کنید.
 :::
 
-## Settings and chart values
+## تنظیمات و مقادیر چارت
 
-`npm run export-helm-values` gives the chart a value for every `config.env` setting that has one, and names the others. The ones a move needs most:
+`npm run export-helm-values` برای هر تنظیم `config.env` که در چارت مقداری دارد، به چارت آن مقدار را می‌دهد، و بقیه را نام می‌برد. آن‌هایی که یک انتقال بیش از همه لازم دارد:
 
-| `config.env` | The chart's value |
+| `config.env` | مقدار چارت |
 | --- | --- |
 | `HOST`, `HTTP_PROTOCOL` | `host`, `httpProtocol` |
 | `ENCRYPTION_SECRET` | `encryptionSecret` |
@@ -456,42 +456,42 @@ Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboar
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
 | `VALKEY_PASSWORD` | `valkey.auth.password`, or `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
-| `APP_TAG` of the Enterprise Edition, or `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
+| `APP_TAG` مربوط به Enterprise Edition، یا `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
 | `PROVISION_SSL`, `LETS_ENCRYPT_NOTIFICATION_EMAIL`, `LETS_ENCRYPT_ACCOUNT_KEY` | `ssl.provision`, `letsEncrypt.email`, `letsEncrypt.accountKey` |
 | `GLOBAL_EMAIL_*` | `email.*` |
 | `GLOBAL_TWILIO_*` | `twilio.*` |
-| A setting OneUptime reads that the chart has no value for, such as `HSTS_MAX_AGE_SECONDS` | `extraEnv` |
+| تنظیمی که OneUptime می‌خواند و چارت مقداری برای آن ندارد، مانند `HSTS_MAX_AGE_SECONDS` | `extraEnv` |
 
-With `DATABASE_HOST`, `CLICKHOUSE_HOST` or `VALKEY_HOST` naming a server of your own, the chart's own one is turned off: `postgresql.enabled`, `clickhouse.enabled` or `valkey.enabled` is `false`. The chart's version picks the images, so `APP_TAG`'s version is the `--version` you install.
+وقتی `DATABASE_HOST`، `CLICKHOUSE_HOST` یا `VALKEY_HOST` سروری از خودتان را نام می‌برد، نمونهٔ خود چارت خاموش می‌شود: `postgresql.enabled`، `clickhouse.enabled` یا `valkey.enabled` برابر `false` است. نسخهٔ چارت ایمیج‌ها را انتخاب می‌کند، پس نسخهٔ `APP_TAG` همان `--version` است که نصب می‌کنید.
 
-## Troubleshooting
+## عیب‌یابی
 
-:::details RESTORE says a table already contains some data
-OneUptime started on the new ClickHouse before the restore, and wrote to it. Stop OneUptime again, keeping the databases running, then delete the new installation's ClickHouse database, which holds nothing of yours yet, and restore again. On Docker Compose:
+:::details RESTORE می‌گوید جدولی از قبل داده دارد
+OneUptime پیش از بازیابی روی ClickHouse جدید راه‌اندازی شد و در آن نوشت. OneUptime را دوباره متوقف کنید و پایگاه‌های داده را در حال اجرا نگه دارید، سپس پایگاه دادهٔ ClickHouse نصب جدید را، که هنوز چیزی از شما در آن نیست، حذف کنید و دوباره بازیابی کنید. روی Docker Compose:
 
 ```bash
 echo "DROP DATABASE oneuptime ON CLUSTER 'oneuptime' SYNC" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-On Kubernetes, send the same line to `clickhouse-client` in the ClickHouse pod, as the restore does.
+روی Kubernetes، همین خط را مانند فرمان بازیابی به `clickhouse-client` در پاد ClickHouse بفرستید.
 :::
 
-:::details RESTORE says Permission denied
-The copy of the backup belongs to the user who copied it, and ClickHouse cannot read it. Run the `chown` line of the restore again, then the restore.
+:::details RESTORE خطای Permission denied می‌دهد
+کپی پشتیبان مال کاربری است که آن را کپی کرده، و ClickHouse نمی‌تواند آن را بخواند. خط `chown` بازیابی را دوباره اجرا کنید، سپس خود بازیابی را.
 :::
 
-:::details The backup says the File backup already exists
-An earlier try left its backup in ClickHouse's volume. Delete it, then back up again. On Docker Compose:
+:::details پشتیبان‌گیری می‌گوید پشتیبان File از قبل وجود دارد
+تلاش قبلی پشتیبانش را در ولوم ClickHouse جا گذاشته است. آن را حذف کنید، سپس دوباره پشتیبان بگیرید. روی Docker Compose:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse rm -rf /var/lib/clickhouse/backups/move
 ```
 
-On Kubernetes, run `rm -rf /var/lib/clickhouse/backups/move` in the ClickHouse pod.
+روی Kubernetes، `rm -rf /var/lib/clickhouse/backups/move` را در پاد ClickHouse اجرا کنید.
 :::
 
-:::details pg_restore stops because something already exists
-OneUptime started on the chart's database before the restore, and created its tables. On the new installation, where the database holds nothing of yours yet, delete it, create it again, and restore again:
+:::details pg_restore متوقف می‌شود چون چیزی از قبل وجود دارد
+OneUptime پیش از بازیابی روی پایگاه دادهٔ چارت راه‌اندازی شد و جدول‌هایش را ساخت. روی نصب جدید، که پایگاه داده هنوز چیزی از شما ندارد، آن را حذف کنید، دوباره بسازید، و دوباره بازیابی کنید:
 
 ```bash
 kubectl exec -n $NAMESPACE $POD -c postgresql -- \
@@ -499,14 +499,14 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 ```
 :::
 
-:::details OneUptime does not start: ENCRYPTION_SECRET is not the key
-The new installation has another `ENCRYPTION_SECRET` than the one your data was encrypted with. Set the old one, as [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database) says, and start OneUptime again.
+:::details OneUptime راه‌اندازی نمی‌شود: ENCRYPTION_SECRET کلید درست نیست
+نصب جدید `ENCRYPTION_SECRET` دیگری دارد، نه آنی که داده‌هایتان با آن رمزنگاری شده‌اند. مقدار قدیمی را همان‌طور که [وقتی ENCRYPTION_SECRET با پایگاه داده جور درنمی‌آید](/docs/self-hosted/secrets#وقتی-encryption_secret-با-پایگاه-داده-جور-درنمیآید) می‌گوید تنظیم کنید، و OneUptime را دوباره راه‌اندازی کنید.
 :::
 
-## Next steps
+## گام‌های بعدی
 
 :::cards
-- [Backups](/docs/installation/backups): The Enterprise Edition's scheduled backups, which move an installation too.
-- [Kubernetes and Helm](/docs/installation/kubernetes): Run OneUptime on your own cluster.
-- [Secrets](/docs/self-hosted/secrets): Every key an installation has, and what changing it breaks.
+- [پشتیبان‌گیری](/docs/installation/backups): پشتیبان‌های زمان‌بندی‌شدهٔ Enterprise Edition، که یک نصب را هم منتقل می‌کنند.
+- [Kubernetes و Helm](/docs/installation/kubernetes): OneUptime را روی خوشهٔ خودتان اجرا کنید.
+- [رازها](/docs/self-hosted/secrets): همهٔ کلیدهای یک نصب، و اینکه تغییر هر کدام چه چیزی را خراب می‌کند.
 :::
