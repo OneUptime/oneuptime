@@ -390,7 +390,7 @@ OneUptime risponde a un'esportazione non appena i dati sono in coda, e i dati co
 | `415` | — | `Content-Encoding` non supportato. | Usa `gzip`, `deflate` o `zstd`, oppure nessuna compressione. |
 | `422` | `PERMISSION_DENIED` | La chiave è disattivata, oppure è una chiave Browser usata fuori dalle sue origini consentite. | Riattiva la chiave, oppure invia con una chiave Server. |
 | `429` | `RESOURCE_EXHAUSTED` | È stato raggiunto il **Limite di richieste al minuto** della chiave. | All'inizio niente: gli exporter riprovano dopo il tempo indicato da `Retry-After`. Alza il limite se succede spesso. |
-| `503` | `UNAVAILABLE` | OneUptime si sta avviando, oppure la coda di acquisizione non è disponibile. | Niente: gli exporter OTLP ripetono da soli dopo un `503`. |
+| `503` | `UNAVAILABLE` | OneUptime si sta avviando, oppure la coda di acquisizione non è disponibile. | Niente: gli exporter OTLP riprovano da soli dopo un `503`, trascorso il tempo di `Retry-After` (5 secondi). |
 
 `401`, `402`, `413`, `415` e `422` sono errori permanenti per gli exporter OTLP: l'exporter scarta il batch e registra l'errore invece di riprovare.
 

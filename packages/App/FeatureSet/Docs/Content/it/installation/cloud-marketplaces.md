@@ -108,7 +108,7 @@ Il servizio il cui nome termina con `-nginx` ha un `EXTERNAL-IP`: crea per il tu
 echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-Open it and sign up.
+Aprilo e registrati.
 
 Entro un'ora, l'etichetta dell'edizione mostra la Enterprise Edition, con licenza tramite il tuo marketplace. Gli amministratori principali vedono l'etichetta dell'edizione nell'intestazione dell'Admin Dashboard e nel piè di pagina della Dashboard.
 
