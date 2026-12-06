@@ -69105,7 +69105,7 @@
   "Encryption Secret Pending Rehashes": "Ricalcoli dell'hash in sospeso per il segreto di crittografia",
   "Instance Encryption Key Check": "Verifica della chiave di crittografia dell'istanza",
   "Instance Encryption Key Checks": "Verifiche della chiave di crittografia dell'istanza",
-  "Internal: a known text encrypted with ENCRYPTION_SECRET, which says whether ENCRYPTION_SECRET is the key this database was encrypted with.": "Interno: un testo noto crittografato con ENCRYPTION_SECRET, che indica se ENCRYPTION_SECRET è la chiave con cui è stato crittografato questo database.",
+  "Internal: a known text encrypted with ENCRYPTION_SECRET, which says whether ENCRYPTION_SECRET is the key this database was encrypted with.": "Interno: un testo noto cifrato con ENCRYPTION_SECRET, che indica se ENCRYPTION_SECRET è la chiave con cui è stato cifrato questo database.",
   "Internal: credentials kept only as a hash of the previous ENCRYPTION_SECRET that have not been presented since it was rotated.": "Interno: credenziali conservate solo come hash calcolato con il precedente ENCRYPTION_SECRET, che non sono più state presentate dalla sua rotazione.",
   "Key Check": "Verifica della chiave",
   "Rotation Key Check": "Verifica della chiave di rotazione",
