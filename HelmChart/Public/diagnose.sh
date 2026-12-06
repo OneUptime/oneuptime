@@ -2385,18 +2385,50 @@ check_valkey() {
   if [ -n "$max_bytes" ] && [ "$max_bytes" -gt 0 ] 2>/dev/null; then
     local pct=$(( used_bytes * 100 / max_bytes ))
     step "memory pct : ${pct}% of maxmemory"
-    if [ "$pct" -ge 85 ]; then
-      warn "Valkey memory at ${pct}% of maxmemory"
-      add_finding "WARN" "valkey-memory" "valkey" \
-        "Valkey memory at ${pct}% of maxmemory" \
-        "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+    # OneUptime Health's one rule (HealthThresholds, #12768): worth a look
+    # from 70%, something to fix from 85%, where OneUptime refuses
+    # telemetry. When OneUptime answered its own checks above, its
+    # valkey-memory finding says so, of every Valkey it uses.
+    if [ "$SERVER_FINDINGS_ANSWERED" != "true" ]; then
+      if [ "$pct" -ge 85 ]; then
+        crit "Valkey memory at ${pct}% of maxmemory"
+        add_finding "CRIT" "valkey-memory" "valkey" \
+          "Valkey memory at ${pct}% of maxmemory: from 85%, OneUptime refuses telemetry" \
+          "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+      elif [ "$pct" -ge 70 ]; then
+        warn "Valkey memory at ${pct}% of maxmemory"
+        add_finding "WARN" "valkey-memory" "valkey" \
+          "Valkey memory at ${pct}% of maxmemory" \
+          "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+      fi
     fi
   fi
   if [ -n "$evicted" ] && [ "$evicted" -gt 0 ] 2>/dev/null; then
-    crit "Valkey has evicted ${evicted} keys — cache or queue data is being lost"
-    add_finding "CRIT" "valkey-evictions" "valkey" \
-      "Valkey has evicted ${evicted} keys" \
-      "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
+    # evicted_keys counts from Valkey's start (#12769). This keeps no
+    # earlier reading, so it goes by how long Valkey has run: a count on
+    # one up for less than an hour is recent. On one up for longer it
+    # cannot tell when; OneUptime's own valkey-evictions finding, above
+    # when it answered, says how many in the last 30 minutes.
+    local valkey_uptime since=""
+    valkey_uptime=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO server 2>/dev/null | grep -E "^uptime_in_seconds:" | tr -d '\r' | cut -d: -f2)
+    if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 3600 ] 2>/dev/null; then
+      if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
+        info "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago; OneUptime's own checks above say whether any in the last 30 minutes."
+      else
+        warn "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago"
+        add_finding "WARN" "valkey-evictions" "valkey" \
+          "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago, and this cannot tell when" \
+          "Read evicted_keys again in a few minutes ($cli INFO stats in $pod): if it grew, raise Valkey memory (values.yaml: valkey.master.resources.limits.memory) and set maxmemory-policy to 'noeviction'."
+      fi
+    else
+      if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 0 ] 2>/dev/null; then
+        since=" since it started $(span_words "$valkey_uptime") ago"
+      fi
+      crit "Valkey has evicted ${evicted} keys${since} — cache or queue data is being lost"
+      add_finding "CRIT" "valkey-evictions" "valkey" \
+        "Valkey has evicted ${evicted} keys${since}" \
+        "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
+    fi
   fi
 
   # Queue backlog (BullMQ uses bull:* keys). When split Queue Valkey is enabled,

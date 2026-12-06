@@ -41,8 +41,12 @@ import {
   getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   parseRedisInfo,
-  RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
+import {
+  addValkeyCounterWindow,
+  ValkeyInfoReading,
+  ValkeyInstance,
+} from "Common/Server/Utils/InstanceHealth/ValkeyCounterHistory";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { readBootWarningFacts } from "Common/Server/Utils/InstanceHealth/BootWarningFacts";
 import { readChartFindings } from "Common/Server/Utils/InstanceHealth/ChartFindings";
@@ -243,6 +247,7 @@ import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInst
 import { getMigrateJob } from "Common/Server/Utils/ServerSetup/MigrateJob";
 import { readQueueWaits } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
 import { readQueueJobsRunBy } from "Common/Types/InstanceCapacity/QueueWait";
+import { readTelemetryBodyLifetimeSeconds } from "Common/Types/InstanceHealth/HealthThresholds";
 import { isPostgresBehindPgBouncer } from "Common/Types/InstanceCapacity/PgBouncerPools";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 import OpenedAddressUtil, {
@@ -2144,7 +2149,7 @@ const DATASTORE_VERSION_TIMEOUT_MS: number = 5000;
 const MS_PER_DAY: number = 24 * 60 * 60 * 1000;
 
 function toValkeyDoctorSnapshot(
-  snapshot: RedisInfoSnapshot | null,
+  snapshot: ValkeyInfoReading | null,
 ): InstallationHealthValkeySnapshot | null {
   if (!snapshot) {
     return null;
@@ -2156,6 +2161,10 @@ function toValkeyDoctorSnapshot(
     maxMemoryPolicy: snapshot.maxMemoryPolicy,
     evictedKeys: snapshot.evictedKeys,
     rejectedConnections: snapshot.rejectedConnections,
+    // Its run, and what its counters grew by lately (#12769).
+    uptimeInSeconds: snapshot.uptimeInSeconds,
+    runId: snapshot.runId || null,
+    counterWindow: snapshot.counterWindow,
     rdbLastBgsaveStatus: snapshot.rdbLastBgsaveStatus,
     isAofEnabled: snapshot.isAofEnabled,
     aofLastWriteStatus: snapshot.aofLastWriteStatus,
@@ -2971,11 +2980,21 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   // OneUptime's pool, the doctor's own connection, Valkey's last error (#12767).
   ...DEFAULT_DATASTORE_ERROR_READERS,
   valkeyHealth: async (): Promise<InstallationHealthValkeySnapshot | null> => {
-    return toValkeyDoctorSnapshot(await getRedisInfoSnapshot());
+    return toValkeyDoctorSnapshot(
+      await addValkeyCounterWindow(
+        await getRedisInfoSnapshot(),
+        ValkeyInstance.Primary,
+      ),
+    );
   },
   queueValkeyHealth:
     async (): Promise<InstallationHealthValkeySnapshot | null> => {
-      return toValkeyDoctorSnapshot(await getQueueRedisInfoSnapshot());
+      return toValkeyDoctorSnapshot(
+        await addValkeyCounterWindow(
+          await getQueueRedisInfoSnapshot(),
+          ValkeyInstance.Queue,
+        ),
+      );
     },
   postgresHealth: async (
     outsidePool?: PostgresQuery,
@@ -4347,6 +4366,8 @@ export async function getInstallationHealthFacts(
     migrateJob: getMigrateJob(process.env),
     // The workers' setting is the app's or theirs, by who runs the jobs (#12931).
     queueJobsRunBy: readQueueJobsRunBy(process.env),
+    // Past it, a Telemetry batch waiting in the queue is lost (#12768).
+    telemetryBodyLifetimeSeconds: readTelemetryBodyLifetimeSeconds(process.env),
     // Behind PgBouncer, the connections finding is its pools' (#12913).
     isBehindPgBouncer: isPostgresBehindPgBouncer(process.env),
     /*

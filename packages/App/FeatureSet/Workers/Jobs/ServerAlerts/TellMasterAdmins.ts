@@ -23,6 +23,11 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import {
+  addValkeyCounterWindow,
+  ValkeyInfoReading,
+  ValkeyInstance,
+} from "Common/Server/Utils/InstanceHealth/ValkeyCounterHistory";
+import {
   PostgresConnectionCounts,
   readPostgresConnectionCounts,
 } from "Common/Server/Utils/InstanceHealth/PostgresReadings";
@@ -49,6 +54,7 @@ import ServerSendingStatus, {
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
+import { readTelemetryIngestSheddingSettingsFromEnv } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import { ServerAlertCustomChannelsSignal } from "Common/Types/CustomNotificationChannel/CustomChannelAlerts";
 import { CustomChannelHealthFact } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import PartialEntity from "Common/Types/Database/PartialEntity";
@@ -455,15 +461,32 @@ const readBackgroundWork: () => Promise<ServerAlertBackgroundWorkSignal | null> 
 const readValkeyPressure: () => Promise<ServerAlertValkeySignal | null> =
   async (): Promise<ServerAlertValkeySignal | null> => {
     try {
-      const [primary, queue]: [
+      const [primarySnapshot, queueSnapshot]: [
         RedisInfoSnapshot | null,
         RedisInfoSnapshot | null,
       ] = await Promise.all([
         getRedisInfoSnapshot(),
         getQueueRedisInfoSnapshot(),
       ]);
+      /*
+       * With what their counters grew by lately, so keys evicted a month
+       * ago no longer keep the alert failing (#12769).
+       */
+      const [primary, queue]: [
+        ValkeyInfoReading | null,
+        ValkeyInfoReading | null,
+      ] = await Promise.all([
+        addValkeyCounterWindow(primarySnapshot, ValkeyInstance.Primary),
+        addValkeyCounterWindow(queueSnapshot, ValkeyInstance.Queue),
+      ]);
 
-      return ServerAlertsUtil.evaluateValkeyPressure({ primary, queue });
+      return ServerAlertsUtil.evaluateValkeyPressure({
+        primary,
+        queue,
+        // From the line ingest refuses telemetry at, as the doctor says (#12768).
+        telemetryRefusePercent:
+          readTelemetryIngestSheddingSettingsFromEnv().valkeyMemoryLimitPercent,
+      });
     } catch (err) {
       logger.warn(
         "Could not read Valkey health; master admins are told nothing of Valkey pressure this time.",
