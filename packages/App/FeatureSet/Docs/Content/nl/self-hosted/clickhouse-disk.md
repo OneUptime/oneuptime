@@ -22,7 +22,7 @@ De volste schijf telt: op een cluster is dat de volste schijf van welke shard of
 | 80%, de meldingsdrempel | **OneUptime-gezondheid > Capaciteit** toont **ClickHouse-schijf** als bijna aan de limiet, met de instelling die hem meer ruimte geeft. Elke hoofdbeheerder krijgt een e-mail. |
 | Naar verwachting vol binnen 14 dagen | Hetzelfde als bij de drempel. De e-mail zegt wanneer de schijf volloopt. |
 | Naar verwachting vol binnen 3 dagen | Elke hoofdbeheerder krijgt de tweede e-mail, gemarkeerd als kritiek. |
-| 90% | Elke hoofdbeheerder krijgt een tweede e-mail, gemarkeerd als kritiek, en een storingsmelding via push en sms, via de kanalen die zijn gekozen onder **Instellingen > Meldingen > E-mails** in het Admin Dashboard. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 punten onder de drempel (75%) | Weer gezond. De volgende keer dat de schijf volloopt, krijgt u het opnieuw te horen. |
 | Onder 85% na een storingsmelding | Een storingsmelding zegt dat de schijf weer ruimte heeft. |
 

@@ -22,7 +22,7 @@ Conta o disco mais cheio: num cluster, é o disco mais cheio de qualquer shard o
 | 80%, o limite de notificação | **Integridade do OneUptime > Capacidade** mostra **Disco do ClickHouse** como perto do limite, com a configuração que lhe dá mais espaço. Cada administrador mestre recebe um e-mail. |
 | Previsão de encher em até 14 dias | O mesmo que no limite. O e-mail diz quando o disco enche. |
 | Previsão de encher em até 3 dias | Cada administrador mestre recebe o segundo e-mail, marcado como crítico. |
-| 90% | Cada administrador mestre recebe um segundo e-mail, marcado como crítico, e uma notificação de interrupção por push e SMS, pelos canais escolhidos em **Configurações > Notificações > E-mails** no Admin Dashboard. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 pontos abaixo do limite (75%) | Saudável de novo. Na próxima vez que o disco encher, você é avisado de novo. |
 | Abaixo de 85% depois de uma notificação de interrupção | Uma notificação de interrupção diz que o disco tem espaço de novo. |
 

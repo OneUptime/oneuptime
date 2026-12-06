@@ -28,7 +28,7 @@ O banco de dados guarda um texto conhecido, criptografado com o `ENCRYPTION_SECR
 - **Ele é descriptografado**: nada a dizer.
 - **Ele não é**: o OneUptime não inicia, para que nada seja gravado com a chave errada. O log dele diz por quê, em uma linha, em qualquer `LOG_LEVEL` exceto `OFF`, e o `npm run doctor` e o `diagnose.sh` também.
 
-Uma instalação que rodou uma versão anterior a esta verificação ainda não tem o texto conhecido. A primeira inicialização dela lê em vez disso uma amostra das credenciais que ela armazena, e só grava o texto conhecido quando todas elas são descriptografadas com o `ENCRYPTION_SECRET`. Quando não são, a página **Integridade** do Admin Dashboard e o log dizem que o `ENCRYPTION_SECRET` não é a chave, e o OneUptime inicia mesmo assim.
+An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
 
 O `npm run restore` verifica um backup da mesma forma antes de mudar qualquer coisa, e a restauração da Enterprise Edition pede que você marque uma caixa antes de restaurar um backup feito com outro `ENCRYPTION_SECRET`.
 

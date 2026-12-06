@@ -22,7 +22,7 @@ Cuenta el disco más lleno: en un clúster, es el disco más lleno de cualquier 
 | 80 %, el umbral de notificación | **Estado de OneUptime > Capacidad** muestra **Disco de ClickHouse** cerca de su límite, con el ajuste que le da más espacio. Cada administrador maestro recibe un correo. |
 | Previsión de llenarse en menos de 14 días | Lo mismo que en el umbral. El correo dice cuándo se llena el disco. |
 | Previsión de llenarse en menos de 3 días | Cada administrador maestro recibe el segundo correo, marcado como crítico. |
-| 90 % | Cada administrador maestro recibe un segundo correo, marcado como crítico, y un aviso de caída por push y SMS, por los canales elegidos en **Ajustes > Notificaciones > Correos** del Admin Dashboard. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 puntos por debajo del umbral (75 %) | Vuelve a estar sano. La próxima vez que el disco se llene, se te vuelve a avisar. |
 | Por debajo del 85 % después de un aviso de caída | Un aviso de caída dice que el disco vuelve a tener espacio. |
 

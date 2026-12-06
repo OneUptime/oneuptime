@@ -22,7 +22,7 @@ Conta il disco più pieno: su un cluster, è il disco più pieno di qualsiasi sh
 | 80%, la soglia di notifica | **Integrità di OneUptime > Capacità** mostra **Disco ClickHouse** vicino al suo limite, con l'impostazione che gli dà più spazio. Ogni amministratore principale riceve un'email. |
 | Si prevede che si riempia entro 14 giorni | Come alla soglia. L'email dice quando il disco si riempirà. |
 | Si prevede che si riempia entro 3 giorni | Ogni amministratore principale riceve la seconda email, contrassegnata come critica. |
-| 90% | Ogni amministratore principale riceve una seconda email, contrassegnata come critica, e una notifica di interruzione via push e SMS, tramite i canali scelti in **Impostazioni > Notifiche > Email** nell'Admin Dashboard. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 punti sotto la soglia (75%) | Di nuovo in buono stato. La prossima volta che il disco si riempie, ti viene comunicato di nuovo. |
 | Sotto l'85% dopo una notifica di interruzione | Una notifica di interruzione dice che il disco ha di nuovo spazio. |
 

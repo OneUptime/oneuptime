@@ -22,7 +22,7 @@ ClickHouse 保存伺服器的所有遙測資料：日誌、指標、追蹤、例
 | 80%，即通知閾值 | **OneUptime 健康狀態 > 容量** 會把 **ClickHouse 磁碟** 顯示為接近上限，並附上給它更多空間的設定。每位主要管理員都會收到一封電子郵件。 |
 | 預測會在 14 天內滿 | 與達到閾值時相同。電子郵件會說明磁碟何時會滿。 |
 | 預測會在 3 天內滿 | 每位主要管理員都會收到第二封電子郵件，標示為嚴重。 |
-| 90% | 每位主要管理員都會收到第二封電子郵件（標示為嚴重），以及一則透過推播和簡訊傳送的故障通知，使用的是在 Admin Dashboard 的 **設定 > 通知 > 電子郵件** 下選擇的管道。 |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 比閾值低 5 個百分點（75%） | 恢復正常。下次磁碟再滿時，你會再次收到通知。 |
 | 發出故障通知後降到 85% 以下 | 一則故障通知會說明磁碟又有空間了。 |
 

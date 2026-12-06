@@ -22,7 +22,7 @@ C'est le disque le plus plein qui compte : sur un cluster, c'est le disque le pl
 | 80 %, le seuil de notification | **Santé OneUptime > Capacité** montre **Disque ClickHouse** comme proche de sa limite, avec le paramètre qui lui donne plus de place. Chaque administrateur principal reçoit un e-mail. |
 | Plein prévu d'ici 14 jours | Comme au seuil. L'e-mail indique quand le disque sera plein. |
 | Plein prévu d'ici 3 jours | Chaque administrateur principal reçoit le second e-mail, marqué critique. |
-| 90 % | Chaque administrateur principal reçoit un second e-mail, marqué critique, et une notification de panne par push et SMS, par les canaux choisis sous **Paramètres > Notifications > E-mails** dans l'Admin Dashboard. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 points sous le seuil (75 %) | De nouveau sain. La prochaine fois que le disque se remplit, vous êtes de nouveau prévenu. |
 | Sous 85 % après une notification de panne | Une notification de panne indique que le disque a de nouveau de la place. |
 

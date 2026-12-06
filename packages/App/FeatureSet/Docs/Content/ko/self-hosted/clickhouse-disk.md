@@ -22,7 +22,7 @@ ClickHouse는 서버의 모든 텔레메트리, 즉 로그, 메트릭, 트레이
 | 80%, 알림 임계값 | **OneUptime 상태 > 용량**에 **ClickHouse 디스크**가 공간을 늘려 주는 설정과 함께 한도에 근접으로 표시됩니다. 모든 마스터 관리자가 이메일을 받습니다. |
 | 14일 안에 가득 찰 것으로 예측됨 | 임계값에 이르렀을 때와 같습니다. 이메일에 디스크가 언제 가득 찰지 나옵니다. |
 | 3일 안에 가득 찰 것으로 예측됨 | 모든 마스터 관리자가 심각으로 표시된 두 번째 이메일을 받습니다. |
-| 90% | 모든 마스터 관리자가 심각으로 표시된 두 번째 이메일을 받고, Admin Dashboard의 **설정 > 알림 > 이메일**에서 고른 채널을 통해 푸시와 SMS로 중단 알림도 받습니다. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 임계값보다 5%포인트 낮음(75%) | 다시 정상입니다. 다음에 디스크가 다시 차면 다시 알림을 받습니다. |
 | 중단 알림 후 85% 미만 | 디스크에 다시 여유가 생겼다는 중단 알림이 갑니다. |
 

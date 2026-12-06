@@ -28,7 +28,7 @@ De database bewaart een bekende tekst, versleuteld met `ENCRYPTION_SECRET` de ee
 - **Het ontsleutelen lukt**: niets te melden.
 - **Het lukt niet**: OneUptime start niet, zodat er niets met de verkeerde sleutel wordt geschreven. Het log zegt waarom, op één regel bij elk `LOG_LEVEL` behalve `OFF`, en dat doen `npm run doctor` en `diagnose.sh` ook.
 
-Een installatie die een release van vóór deze controle draaide, heeft nog geen bekende tekst. Haar eerste start leest in plaats daarvan een steekproef van de inloggegevens die ze opslaat, en schrijft de bekende tekst pas wanneer die allemaal met `ENCRYPTION_SECRET` te ontsleutelen zijn. Is dat niet zo, dan zeggen de pagina **Gezondheid** van het Admin Dashboard en het log dat `ENCRYPTION_SECRET` niet de sleutel is, en start OneUptime toch.
+An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
 
 `npm run restore` controleert een back-up op dezelfde manier voordat het iets wijzigt, en het terugzetten van de Enterprise Edition vraagt u een vakje aan te vinken voordat het een back-up terugzet die met een andere `ENCRYPTION_SECRET` is gemaakt.
 
