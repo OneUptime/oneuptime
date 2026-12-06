@@ -432,6 +432,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "VALKEY_DB",
       type: SettingType.Integer,
+      defaultValue: "0",
+      min: 0,
+      isAnyNumberForm: true,
       helm: "externalValkey.database",
       template: {
         value: "0",
@@ -448,7 +451,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "VALKEY_IP_FAMILY",
-      type: SettingType.String,
+      type: SettingType.Enum,
+      values: ["4", "6", "0"],
+      defaultValue: "4",
       helm: "externalValkey.ipFamily",
       template: {
         value: "",
@@ -466,7 +471,7 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "VALKEY_TLS_SENTINEL_MODE",
       type: SettingType.Boolean,
-      isExact: true,
+      defaultValue: "false",
       helm: "externalValkey.tls.sentinelMode",
       template: {
         value: "false",
@@ -885,11 +890,18 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "VALKEY_COMMAND_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      defaultValue: "10000",
+      min: 0,
+      isAnyNumberForm: true,
     },
     {
       name: "VALKEY_CONNECT_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      defaultValue: "10000",
+      min: 0,
+      isMinExcluded: true,
+      isAnyNumberForm: true,
     },
     {
       name: "VALKEY_QUEUE_DB",

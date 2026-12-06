@@ -264,11 +264,11 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_SSL_ENABLED` |  | true or false |  | `externalPostgres.ssl.enabled` | npm start / helm upgrade |
 | `VALKEY_HOST` | Cache / queue settings. | text |  | `externalValkey.host` | npm start / helm upgrade |
 | `VALKEY_PORT` |  | a whole number |  | `externalValkey.port` | npm start / helm upgrade |
-| `VALKEY_DB` |  | a whole number |  | `externalValkey.database` | npm start / helm upgrade |
+| `VALKEY_DB` |  | a whole number, 0 or more | `0` | `externalValkey.database` | npm start / helm upgrade |
 | `VALKEY_USERNAME` |  | a secret |  | `externalValkey.username` | npm start / helm upgrade |
-| `VALKEY_IP_FAMILY` |  | text |  | `externalValkey.ipFamily` | npm start / helm upgrade |
+| `VALKEY_IP_FAMILY` |  | 4, 6 or 0 | `4` | `externalValkey.ipFamily` | npm start / helm upgrade |
 | `VALKEY_TLS_CA` |  | a secret |  | `externalValkey.tls.ca` | npm start / helm upgrade |
-| `VALKEY_TLS_SENTINEL_MODE` |  | true or false |  | `externalValkey.tls.sentinelMode` | npm start / helm upgrade |
+| `VALKEY_TLS_SENTINEL_MODE` |  | true or false | `false` | `externalValkey.tls.sentinelMode` | npm start / helm upgrade |
 | `VALKEY_TLS_ENABLED` |  | true or false | `false` | `externalValkey.tls.enabled` | npm start / helm upgrade |
 | `CLICKHOUSE_BACKGROUND_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
@@ -353,8 +353,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `REDIS_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_TLS_SENTINEL_MODE` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_COMMAND_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_CONNECT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
+| `VALKEY_COMMAND_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `10000` |  | npm start / helm upgrade |
+| `VALKEY_CONNECT_TIMEOUT_MS` |  | a whole number of milliseconds, more than 0 | `10000` |  | npm start / helm upgrade |
 | `VALKEY_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_QUEUE_HOST` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_QUEUE_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |

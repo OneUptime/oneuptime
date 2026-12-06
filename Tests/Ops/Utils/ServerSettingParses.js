@@ -18,6 +18,10 @@
  * parser is read through: parsePositiveIntegerFromEnv("A", 60) is
  * parseNumberEnvVar("A", 60, { min: 0, isMinExcluded: true, isInteger:
  * true }), as EnvironmentConfig.ts writes it (`via` names the function).
+ *
+ * A cache setting is handed to its parser as getCacheEnvVarName("DB"): the
+ * name the cache's settings are read by, VALKEY_DB, or REDIS_DB, its older
+ * name, while only that is set. It is read as VALKEY_DB, the list's.
  */
 
 const fs = require("fs");
@@ -182,6 +186,35 @@ function calleeNameOf(ts, node) {
   return ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
 }
 
+// The cache's name for a setting: "VALKEY_" and the suffix getCacheEnvVarName is given.
+const CACHE_NAME_FUNCTION = "getCacheEnvVarName";
+const CACHE_NAME_PREFIX = "VALKEY_";
+
+// The argument getCacheEnvVarName(argument) is given, or null for anything else.
+function cacheSuffixOf(ts, node) {
+  const at = unwrap(ts, node);
+
+  return at &&
+    ts.isCallExpression(at) &&
+    calleeNameOf(ts, at) === CACHE_NAME_FUNCTION &&
+    at.arguments.length === 1
+    ? at.arguments[0]
+    : null;
+}
+
+// The setting a parser is handed: its name, a constant holding it, or getCacheEnvVarName("DB").
+function settingNameOf(ts, node, constants) {
+  const suffix = cacheSuffixOf(ts, node);
+
+  if (suffix) {
+    const text = valueOf(ts, suffix, constants);
+
+    return typeof text === "string" ? `${CACHE_NAME_PREFIX}${text}` : undefined;
+  }
+
+  return valueOf(ts, node, constants);
+}
+
 // A function's parameters' names, in order; null for one that is not a plain name.
 function parameterNamesOf(ts, fn) {
   const names = fn.parameters.map((parameter) => {
@@ -249,7 +282,8 @@ function wrappersOf(ts, source, constants) {
       const visit = (node) => {
         if (ts.isCallExpression(node) && node.arguments.length > 0) {
           const calleeName = calleeNameOf(ts, node);
-          const first = unwrap(ts, node.arguments[0]);
+          const suffix = cacheSuffixOf(ts, node.arguments[0]);
+          const first = unwrap(ts, suffix || node.arguments[0]);
 
           if (
             calleeName &&
@@ -258,7 +292,12 @@ function wrappersOf(ts, source, constants) {
             ts.isIdentifier(first) &&
             parameters.indexOf(first.text) !== -1
           ) {
-            reads.push({ node: node, calleeName: calleeName, name: first.text });
+            reads.push({
+              node: node,
+              calleeName: calleeName,
+              name: first.text,
+              namePrefix: suffix ? CACHE_NAME_PREFIX : "",
+            });
           }
         }
 
@@ -290,6 +329,8 @@ function wrappersOf(ts, source, constants) {
       wrappers.set(entry.name, {
         parserName: parser ? read.calleeName : inner.parserName,
         nameAt: parameters.indexOf(read.name),
+        // "VALKEY_" for a cache setting it is given the suffix of.
+        namePrefix: read.namePrefix || (inner ? inner.namePrefix : ""),
         defaultAt: isDefaultGiven
           ? parameters.indexOf(defaultArgument.text)
           : null,
@@ -348,7 +389,7 @@ function serverSettingParses(ts, files) {
                 source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
               parser: wrapper.parserName,
               type: PARSERS[wrapper.parserName].type,
-              name: name,
+              name: `${wrapper.namePrefix}${name}`,
               defaultValue:
                 wrapper.defaultAt === null
                   ? wrapper.defaultValue
@@ -365,7 +406,7 @@ function serverSettingParses(ts, files) {
         const parser = parserName ? PARSERS[parserName] : null;
 
         if (parser && node.arguments.length > 0) {
-          const name = valueOf(ts, node.arguments[0], constants);
+          const name = settingNameOf(ts, node.arguments[0], constants);
 
           if (typeof name === "string" && /^[A-Z][A-Z0-9_]*$/.test(name)) {
             const read = optionsOf(
