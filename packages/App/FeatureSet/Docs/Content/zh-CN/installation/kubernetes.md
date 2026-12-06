@@ -12,7 +12,7 @@
 
 ## 安装 chart
 
-创建一个 `values.yaml`，写上大家将使用的域名或 IP 地址，不要带 `http://`：
+创建一个 `values.yaml`，写上大家将使用的域名或 IP 地址（不要带 `http://`），以及要运行的规模：
 
 ```yaml title="values.yaml"
 host: oneuptime.example.com
