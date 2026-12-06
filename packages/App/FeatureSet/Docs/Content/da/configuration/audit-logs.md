@@ -150,6 +150,8 @@ Auditlogning er slået fra fra start og registrerer intet fra før, den blev sl�
 
 :::details En ændring mangler i auditloggen
 Tjek, at ressourcen står under [Hvad registreres](#hvad-registreres), og at ændringen blev foretaget, efter auditlogning blev slået til. En ændring, OneUptime selv foretog, registreres kun med **Gem systemhændelser** slået til.
+
+Når du selvhoster, bliver en post, ClickHouse ikke kunne gemme, beholdt, indtil en masteradministrator prøver den igen: den første side af OneUptime-tilstand i Admin Dashboard siger, hvor mange der er, og tilbyder at prøve dem igen. Se [Når auditlogposter ikke kunne gemmes](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
 :::
 
 ## Næste skridt
