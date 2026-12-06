@@ -1261,10 +1261,10 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 | Global probes behind, and probe scheduling | [A probe is behind](/docs/probe/custom-probe#en-sonde-er-bagud) |
 | Address, and the certificate people get at it | [Turn on HTTPS](/docs/installation/self-hosting-guide#slå-https-til) |
 | DNS and network | [Other outbound connections](/docs/self-hosted/private-network-access#andre-udgående-forbindelser) |
-| Encryption secret | [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), and [Rotate ENCRYPTION_SECRET](/docs/self-hosted/secrets#rotate-encryption_secret) for the one OneUptime shipped |
+| Encryption secret | [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#når-encryption_secret-ikke-matcher-databasen), and [Rotate ENCRYPTION_SECRET](/docs/self-hosted/secrets#roter-encryption_secret) for the one OneUptime shipped |
 | Global probe registration | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
 | Cluster key | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
-| Datastore passwords | [Datastore passwords](/docs/self-hosted/secrets#datastore-passwords) |
+| Datastore passwords | [Datastore passwords](/docs/self-hosted/secrets#adgangskoder-til-datalagre) |
 | Incoming email | [Configure OneUptime](/docs/self-hosted/sendgrid-inbound-email#konfigurer-oneuptime) |
 | Twilio callbacks refused | [Configure network access](/docs/self-hosted/twilio-integration#3-konfigurer-netværksadgang) |
 | Twilio callbacks that do not reach this server | [Publish callbacks from a private deployment](/docs/self-hosted/twilio-integration#udgiv-callbacks-fra-en-privat-installation) |
