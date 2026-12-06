@@ -65,7 +65,7 @@ Alle appens roller er det samme image: Docker Compose kører dem i én `app`-con
 
 ## Baggrundsjobbene
 
-Det meste af det, OneUptime gør af sig selv, kører som baggrundsjob gennem køer i Valkey: vagttilkald og eskaleringer, heartbeat-tjek, notifikationer til abonnenter, sonderesultater, telemetri, workflows, runbooks og de advarsler, OneUptime sender sine masteradministratorer om sig selv.
+Det meste af det, OneUptime gør af sig selv, kører som baggrundsjob gennem køer i Valkey: vagttilkald og eskaleringer, heartbeat-tjek, notifikationer til abonnenter, sonderesultater, telemetri, arbejdsgange, runbooks og de advarsler, OneUptime sender sine masteradministratorer om sig selv.
 
 En server behandler køerne, medmindre den kører med `DISABLE_QUEUE_WORKERS=true`:
 
