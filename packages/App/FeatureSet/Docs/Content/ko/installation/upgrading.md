@@ -471,7 +471,7 @@ OneUptime 15는 저장하는 비밀을 데이터베이스 덤프나 백업을 �
 
 ## OneUptime 13 → 14 업그레이드
 
-OneUptime 14는 애플리케이션을 두 에디션으로 나누며, 어떤 에디션을 실행할지는 가져오는 이미지가 정합니다. **Community Edition** (Apache-2.0, 태그 `release` 와 `<version>`)에는 SAML SSO, OpenID Connect, 전역 SSO, "Require SSO to sign in"이 포함됩니다. 저장소의 `ee/` 디렉터리가 들어 있지 않으므로 SCIM 프로비저닝, 팀 규정 준수 설정, 감사 로그, 관리자 대시보드의 **Health** 대시보드, 관리자 대시보드의 **Query Console** 은 이 이미지에 전혀 없습니다. **Enterprise Edition** (태그 `enterprise-release` 와 `enterprise-<version>`)에는 이것들이 들어 있으며, 실행 중에 Enterprise 라이선스를 확인합니다. OneUptime 13은 이런 확인을 한 적이 없습니다. 싱글 사인온은 이 라이선스에 의존하지 않습니다.
+OneUptime 14는 애플리케이션을 두 에디션으로 나누며, 어떤 에디션을 실행할지는 가져오는 이미지가 정합니다. **Community Edition** (Apache-2.0, 태그 `release` 와 `<version>`)에는 SAML SSO, OpenID Connect, 전역 SSO, "Require SSO to sign in"이 포함됩니다. 저장소의 `ee/` 디렉터리가 들어 있지 않으므로 SCIM 프로비저닝, 팀 규정 준수 설정, 감사 로그, 관리자 대시보드의 **상태** 대시보드, 관리자 대시보드의 **쿼리 콘솔** 은 이 이미지에 전혀 없습니다. **Enterprise Edition** (태그 `enterprise-release` 와 `enterprise-<version>`)에는 이것들이 들어 있으며, 실행 중에 Enterprise 라이선스를 확인합니다. OneUptime 13은 이런 확인을 한 적이 없습니다. 싱글 사인온은 이 라이선스에 의존하지 않습니다.
 
 위의 [Community Edition과 Enterprise Edition 이미지](#community-edition과-enterprise-edition-이미지) 가 이 변경의 참조 문서입니다. 에디션마다 무엇이 들어 있는지, 배포 유형마다 무엇을 설정해야 하는지, 라이선스가 무엇을 하는지 설명합니다. 이 섹션은 업그레이드 자체입니다. 13에서 업그레이드하십시오. 아직 12라면 먼저 12 → 13을 하십시오.
 
@@ -479,7 +479,7 @@ OneUptime 14는 애플리케이션을 두 에디션으로 나누며, 어떤 에�
 
 ### 해야 할 일
 
-1. **이 설치에서 실행할 에디션을 정하십시오.** SCIM 프로비저닝, 팀 규정 준수 설정, 감사 로그를 쓰거나 관리자 대시보드의 **Health** 대시보드가 필요하다면 Enterprise Edition입니다. 그 밖의 경우에는 정할 것이 없습니다. Community Edition이 지금 쓰고 있는 것이며, SAML SSO와 OpenID Connect를 포함합니다.
+1. **이 설치에서 실행할 에디션을 정하십시오.** SCIM 프로비저닝, 팀 규정 준수 설정, 감사 로그를 쓰거나 관리자 대시보드의 **상태** 대시보드가 필요하다면 Enterprise Edition입니다. 그 밖의 경우에는 정할 것이 없습니다. Community Edition이 지금 쓰고 있는 것이며, SAML SSO와 OpenID Connect를 포함합니다.
 2. **Helm에서는 값 파일에 에디션을 설정하십시오:** `image.type: enterprise-edition` (기본값은 `community-edition`). `image.tag` 는 건드리지 마십시오. 차트가 알아서 `enterprise-` 접두사를 붙이므로 `image.tag: release` 는 `oneuptime/app:enterprise-release` 를 가져옵니다. 이 값은 새로운 것이 아닙니다. 이미 `enterprise-edition` 을 쓰고 있다면 바꿀 것이 없습니다. 이미 가져오는 태그에 이제 `ee/` 가 들어 있습니다.
 3. **Docker Compose에서는 `config.env` 에 `APP_TAG=enterprise-release` 를 설정하십시오** (버전을 고정하려면 `enterprise-<version>`). `APP_TAG=release` 는 Community 이미지입니다. 13의 설치를 멈추게 하는 것은 이것뿐입니다. 13에서 Compose의 Enterprise 설치는 `APP_TAG=release` 에 `IS_ENTERPRISE_EDITION=true` 를 더한 조합이었는데, 이 조합은 이제 SCIM 프로비저닝과 감사 로깅이 조용히 멈춘 Community Edition으로 올라오는 대신 **시작을 거부합니다**. `IS_ENTERPRISE_EDITION=true` 인 동안에는 `npm run update` 가 `APP_TAG` 를 대신 다시 써 주며(`release` 는 `enterprise-release` 가 되고, 고정한 `13.0.8` 은 `enterprise-13.0.8` 이 됩니다), 바꾼 내용을 출력합니다. 대신 이미지를 직접 가져온다면 먼저 `APP_TAG` 를 직접 설정하십시오.
 4. **Enterprise Edition에서는 라이선스를 활성화하십시오.** 라이선스가 없는 설치는 Enterprise Edition을 처음 시작한 때부터 세어 14일의 평가판 기간을 받습니다. 업그레이드의 경우 이는 OneUptime을 처음 설치한 날이 아니라 업그레이드한 날입니다. 마스터 관리자가 관리자 대시보드의 설정 > 라이선스 에서 활성화합니다. 네트워크와 분리된 설치는 대신 서명된 토큰으로 활성화합니다. [라이선싱](/docs/self-hosted/enterprise#라이선싱) 을 참조하십시오.
