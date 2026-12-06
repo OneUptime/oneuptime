@@ -9,6 +9,7 @@ import {
   UnexplainedErrorWords,
   WHERE_TO_LOOK_COMMANDS,
   WHERE_TO_LOOK_ON_INSTALL,
+  WHERE_TO_LOOK_ON_QUICKSTART,
 } from "../../../../Types/Exception/UnexplainedError";
 import { ServerInstallKind } from "../../../../Types/ServerSetup/ServerSetupChecklist";
 import { withoutIsolateMarks } from "../../../Helpers/IsolateMarks";
@@ -84,6 +85,14 @@ type App = "Accounts" | "AdminDashboard" | "Dashboard";
 // Where a Kubernetes install's logs name a reference (#12793).
 const KUBECTL_LOGS: string =
   "kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference>";
+
+// The standalone quickstart's (#12818): its logs, the app's log, and its doctor.
+const QUICKSTART_LOGS: string =
+  "docker compose -f compose.quickstart.yml logs --since 24h | grep <reference>";
+const QUICKSTART_APP_LOG: string =
+  "docker compose -f compose.quickstart.yml logs app --since 1h";
+const QUICKSTART_DOCTOR: string =
+  "docker compose -f compose.quickstart.yml run --rm doctor";
 type Words = Record<string, unknown>;
 
 // The apps whose locales carry where-to-look's words.
@@ -175,6 +184,19 @@ const WHERE_TO_LOOK: Array<{ key: string; command: string }> = [
       ServerInstallKind.Unknown
     ],
     command: "npm run doctor",
+  },
+  // On the standalone quickstart (#12818): the first it names.
+  {
+    key: WHERE_TO_LOOK_ON_QUICKSTART.adminWhereToLookWithReference,
+    command: QUICKSTART_LOGS,
+  },
+  {
+    key: WHERE_TO_LOOK_ON_QUICKSTART.adminWhereToLook,
+    command: QUICKSTART_DOCTOR,
+  },
+  {
+    key: WHERE_TO_LOOK_ON_QUICKSTART.serverDownWhereToLook,
+    command: QUICKSTART_DOCTOR,
   },
 ];
 
@@ -270,6 +292,9 @@ describe("the command in a where-to-look sentence", () => {
       "npm run doctor",
       KUBECTL_LOGS,
       "./diagnose.sh",
+      QUICKSTART_LOGS,
+      QUICKSTART_APP_LOG,
+      QUICKSTART_DOCTOR,
     ]);
     expect(
       splitAtWhereToLookCommand(UnexplainedErrorWords.tooLargeWhereToLook),

@@ -28,16 +28,27 @@ import ServerSetupChecklistUtil, {
   ServerSetupFacts,
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "../../../Types/ServerSetup/ServerSetupBrowserPushWords";
+import {
+  WorkspaceApp,
+  WorkspaceAppProblem,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import ServerSetUpProblem, {
   SERVER_EMAIL_SETTING_NAMES,
   ServerSetUpProblemWords,
 } from "../../../Types/ServerSending/ServerSetUpProblem";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import ServerAlertReachUtil, {
+  ServerAlertReach,
+} from "../../../Types/ServerSending/ServerAlertReach";
 import {
   BackupScriptClickhouseOutcome,
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
+import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
 
 /*
@@ -92,6 +103,76 @@ function channel(
   };
 }
 
+// A Slack or Microsoft Teams app the server runs with, where it stands (#12944).
+function workspaceApp(
+  app: WorkspaceApp,
+  state: WorkspaceAppState,
+  overrides: Partial<WorkspaceAppStatus> = {},
+): WorkspaceAppStatus {
+  return {
+    app: app,
+    state: state,
+    failures:
+      state === WorkspaceAppState.Failing
+        ? [
+            {
+              problem:
+                app === WorkspaceApp.Slack
+                  ? WorkspaceAppProblem.SigningSecretRefused
+                  : WorkspaceAppProblem.SecretExpired,
+              since: EARLIER,
+              code: app === WorkspaceApp.Slack ? null : "AADSTS7000222",
+              error: null,
+              setting: null,
+            },
+          ]
+        : [],
+    lastWorkedAt: state === WorkspaceAppState.Working ? EARLIER : null,
+    lastCheckedAt: null,
+    checkProblem: null,
+    ...overrides,
+  };
+}
+
+function workspaceApps(
+  slack: WorkspaceAppState,
+  microsoftTeams: WorkspaceAppState,
+): Array<WorkspaceAppStatus> {
+  return [
+    workspaceApp(WorkspaceApp.Slack, slack),
+    workspaceApp(WorkspaceApp.MicrosoftTeams, microsoftTeams),
+  ];
+}
+
+/*
+ * Whom outage notifications reach (#12787): push to a master admin's
+ * device, an SMS to the number given, or - on a new server - nobody.
+ */
+function outageReach(
+  by: "push" | "sms" | "nobody",
+  overrides: { isFallbackOn?: boolean } = {},
+): ServerAlertReach {
+  return ServerAlertReachUtil.getReach({
+    settings: {
+      smsNumber: by === "sms" ? "+15550100" : null,
+      isPushOn: by !== "sms",
+      adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: overrides.isFallbackOn ?? true,
+    },
+    answer: {
+      channels: [
+        channel(ServerSendingChannel.Email, ServerSendingState.Working),
+        channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+        channel(ServerSendingChannel.Push, ServerSendingState.Working),
+      ],
+      globalProbes: null,
+    },
+    masterAdmins: 1,
+    masterAdminsWithDevices: by === "push" ? 1 : 0,
+    devices: by === "push" ? 2 : 0,
+  });
+}
+
 // A server that has just started: nothing set up, nothing chosen.
 function freshFacts(
   overrides: Partial<ServerSetupFacts> = {},
@@ -109,6 +190,8 @@ function freshFacts(
     updateChecks: { isDisabled: false, lastCheckedAt: null, lastFailure: null },
     lastBackup: null,
     hasScheduledBackups: false,
+    // No master admin has signed in to the app, and no number is texted.
+    outageNotifications: outageReach("nobody"),
     isBrowserPushSetUp: false,
     hasAiProvider: false,
     hasSingleSignOn: false,
@@ -133,7 +216,12 @@ function finishedFacts(): ServerSetupFacts {
       lastFailure: null,
     },
     lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+    outageNotifications: outageReach("push"),
     isBrowserPushSetUp: true,
+    workspaceApps: workspaceApps(
+      WorkspaceAppState.Working,
+      WorkspaceAppState.Working,
+    ),
     hasAiProvider: true,
     hasSingleSignOn: true,
   });
@@ -167,6 +255,38 @@ function daysBeforeNow(days: number): string {
   return new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+/*
+ * The global Runners as a server reads them (#12963): unread, none - Runbooks
+ * and Code switched off, or the install's own turned off - one heartbeating,
+ * and one silent since the alive window.
+ */
+const GLOBAL_RUNNERS_SEEN: Array<GlobalRunnerHeartbeats | null> = [
+  null,
+  { runners: [], silentBefore: daysBeforeNow(0.01) },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: NOW.toISOString(),
+        markedOfflineAt: null,
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: daysBeforeNow(1),
+        markedOfflineAt: daysBeforeNow(0.9),
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+];
+
 describe("the catalogue", () => {
   test("every check, once, in the order it matters: required, recommended, optional", () => {
     expect(
@@ -177,11 +297,15 @@ describe("the catalogue", () => {
       ServerSetupCheckId.Email,
       ServerSetupCheckId.Https,
       ServerSetupCheckId.Signups,
+      ServerSetupCheckId.MasterAdminTwoFactor,
       ServerSetupCheckId.SmsAndCalls,
       ServerSetupCheckId.Probes,
       ServerSetupCheckId.Backups,
       ServerSetupCheckId.UpdateChecks,
+      ServerSetupCheckId.OutageNotifications,
+      ServerSetupCheckId.GlobalRunners,
       ServerSetupCheckId.BrowserPush,
+      ServerSetupCheckId.SlackAndMicrosoftTeams,
       ServerSetupCheckId.AiProvider,
       ServerSetupCheckId.SingleSignOn,
     ]);
@@ -200,6 +324,12 @@ describe("the catalogue", () => {
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
+      ServerSetupCheckTier.Recommended,
+      // Outage notifications that reach someone (#12787).
+      ServerSetupCheckTier.Recommended,
+      // Global Runners (#12963), browser push, Slack and Teams (#12944), LLM, SSO.
+      ServerSetupCheckTier.Optional,
+      ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
@@ -238,11 +368,15 @@ describe("the catalogue", () => {
       [ServerSetupCheckId.Email]: null,
       [ServerSetupCheckId.Https]: null,
       [ServerSetupCheckId.Signups]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.MasterAdminTwoFactor]: null,
       [ServerSetupCheckId.SmsAndCalls]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Probes]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Backups]: ServerSetupChoiceKind.Confirmed,
       [ServerSetupCheckId.UpdateChecks]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.OutageNotifications]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.GlobalRunners]: null,
       [ServerSetupCheckId.BrowserPush]: null,
+      [ServerSetupCheckId.SlackAndMicrosoftTeams]: null,
       [ServerSetupCheckId.AiProvider]: null,
       [ServerSetupCheckId.SingleSignOn]: null,
     });
@@ -261,12 +395,15 @@ describe("the catalogue", () => {
       };
       const facts: ServerSetupFacts = freshFacts({
         isHttpsSetUp: random(2) === 1,
+        isServedCertificateRefused: random(2) === 1,
         areSignupsClosed: random(2) === 1,
         email: channel(ServerSendingChannel.Email, pick()),
         sms: channel(ServerSendingChannel.SMS, pick()),
         call: channel(ServerSendingChannel.Call, pick()),
         globalProbes:
           random(3) === 0 ? null : { total: 2, reporting: random(3) },
+        // Global Runners unread, none, one heartbeating or silent (#12963).
+        globalRunners: GLOBAL_RUNNERS_SEEN[i % GLOBAL_RUNNERS_SEEN.length],
         updateChecks: {
           isDisabled: random(3) === 0,
           lastCheckedAt: random(2) ? EARLIER : null,
@@ -302,8 +439,22 @@ describe("the catalogue", () => {
               },
         push: channel(ServerSendingChannel.Push, pick()),
         isBrowserPushSetUp: random(2) === 1,
+        workspaceApps: workspaceApps(
+          Object.values(WorkspaceAppState)[random(4)]!,
+          Object.values(WorkspaceAppState)[random(4)]!,
+        ),
         hasAiProvider: random(2) === 1,
         hasSingleSignOn: random(2) === 1,
+        // Whom outage notifications reach (#12787), or not read.
+        outageNotifications: [
+          null,
+          outageReach("push"),
+          outageReach("sms"),
+          outageReach("nobody"),
+        ][random(4)],
+        masterAdminsWithoutTwoFactor: [["admin@example.com"], [], null][
+          random(3)
+        ],
         choices: {
           choices: Object.fromEntries(
             SERVER_SETUP_CHECKS.filter(
@@ -412,6 +563,7 @@ describe("the catalogue", () => {
       }).filter(Boolean),
       ...[
         ServerInstallKind.DockerCompose,
+        ServerInstallKind.DockerComposeQuickstart,
         ServerInstallKind.Kubernetes,
         ServerInstallKind.Unknown,
       ].flatMap((installKind: ServerInstallKind) => {
@@ -484,7 +636,9 @@ describe("a server that has just started", () => {
       [ServerSetupCheckId.Probes, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.Backups, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
+      [ServerSetupCheckId.OutageNotifications, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.BrowserPush, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.SlackAndMicrosoftTeams, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.AiProvider, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.SingleSignOn, ServerSetupStatus.NotSetUp],
     ]);
@@ -503,6 +657,197 @@ describe("a server that has just started", () => {
         return result.isFinished;
       }),
     ).toBe(true);
+  });
+});
+
+/*
+ * Outage notifications (#12787): recommended, and done while a master
+ * admin is told when the server's email stops working - push reaches a
+ * device of theirs, or an SMS goes to the number given. Their own email
+ * stops with the server's, so it never counts. Not checked while who they
+ * reach could not be read: never done, and never "nobody".
+ */
+describe("outage notifications", () => {
+  const status: (facts: ServerSetupFacts) => ServerSetupStatus = (
+    facts: ServerSetupFacts,
+  ): ServerSetupStatus => {
+    return check(facts, ServerSetupCheckId.OutageNotifications).status;
+  };
+
+  test("recommended, and set on the Emails page", () => {
+    expect(
+      SERVER_SETUP_CHECKS.find((definition: ServerSetupCheckDefinition) => {
+        return definition.id === ServerSetupCheckId.OutageNotifications;
+      }),
+    ).toMatchObject({
+      tier: ServerSetupCheckTier.Recommended,
+      adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+      choice: ServerSetupChoiceKind.Skipped,
+      tests: [],
+    });
+  });
+
+  test("done while push reaches a master admin's device, or a number is texted", () => {
+    expect(
+      status(freshFacts({ outageNotifications: outageReach("push") })),
+    ).toBe(ServerSetupStatus.Done);
+    expect(
+      status(freshFacts({ outageNotifications: outageReach("sms") })),
+    ).toBe(ServerSetupStatus.Done);
+  });
+
+  test("a new server reaches nobody: not set up, unless an admin chose to do without", () => {
+    expect(status(freshFacts())).toBe(ServerSetupStatus.NotSetUp);
+    expect(
+      status(
+        freshFacts({
+          choices: chose(
+            ServerSetupCheckId.OutageNotifications,
+            ServerSetupChoiceKind.Skipped,
+          ),
+        }),
+      ),
+    ).toBe(ServerSetupStatus.Skipped);
+  });
+
+  test("the master admins' own email does not count: it stops with the server's", () => {
+    const reach: ServerAlertReach = outageReach("nobody", {
+      isFallbackOn: true,
+    });
+
+    expect(reach.masterAdminsEmail.reaches).toBe(true);
+    expect(status(freshFacts({ outageNotifications: reach }))).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
+  });
+
+  test("not checked while who they reach could not be read, nor by an older server", () => {
+    for (const outageNotifications of [null, undefined]) {
+      const result: ServerSetupCheckResult = check(
+        freshFacts({ outageNotifications: outageNotifications }),
+        ServerSetupCheckId.OutageNotifications,
+      );
+
+      expect(result.status).toBe(ServerSetupStatus.Untested);
+      expect(result.isFinished).toBe(false);
+    }
+  });
+});
+
+/*
+ * The Slack and Microsoft Teams apps the server runs with (#12944): an
+ * optional check, done once each app set up has worked with the settings
+ * it runs with, failing while one is refused or set up in part.
+ */
+describe("Slack and Microsoft Teams", () => {
+  test.each([
+    [
+      "neither set up",
+      WorkspaceAppState.NotSetUp,
+      WorkspaceAppState.NotSetUp,
+      ServerSetupStatus.NotSetUp,
+      null,
+    ],
+    [
+      "one set up and not checked yet",
+      WorkspaceAppState.Untested,
+      WorkspaceAppState.NotSetUp,
+      ServerSetupStatus.Untested,
+      null,
+    ],
+    [
+      "one failing, the other working",
+      WorkspaceAppState.Working,
+      WorkspaceAppState.Failing,
+      ServerSetupStatus.Failing,
+      EARLIER,
+    ],
+    [
+      "each set up working",
+      WorkspaceAppState.NotSetUp,
+      WorkspaceAppState.Working,
+      ServerSetupStatus.Done,
+      EARLIER,
+    ],
+  ])(
+    "%s",
+    (
+      _label: string,
+      slack: WorkspaceAppState,
+      microsoftTeams: WorkspaceAppState,
+      status: ServerSetupStatus,
+      time: string | null,
+    ) => {
+      const facts: ServerSetupFacts = freshFacts({
+        workspaceApps: workspaceApps(slack, microsoftTeams),
+      });
+      const result: ServerSetupCheckResult = check(
+        facts,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      );
+
+      expect(result).toMatchObject({
+        tier: ServerSetupCheckTier.Optional,
+        status: status,
+        time: time,
+        canChoose: null,
+        tests: [],
+        workspaceApps: workspaceApps(slack, microsoftTeams),
+      });
+    },
+  );
+
+  test("a server that says nothing of its apps: not set up", () => {
+    expect(
+      check(freshFacts(), ServerSetupCheckId.SlackAndMicrosoftTeams),
+    ).toMatchObject({ status: ServerSetupStatus.NotSetUp, workspaceApps: [] });
+  });
+
+  test("failing never brings the Dashboard's card back: it is optional", () => {
+    const answer: ServerSetupChecklistAnswer =
+      ServerSetupChecklistUtil.getAnswer({
+        facts: {
+          ...finishedFacts(),
+          workspaceApps: workspaceApps(
+            WorkspaceAppState.Failing,
+            WorkspaceAppState.Failing,
+          ),
+        },
+        readerUserId: null,
+        now: NOW,
+      });
+
+    expect(answer.openRequired).toEqual([]);
+  });
+
+  test("its apps reach the browser as the server sent them", () => {
+    const facts: ServerSetupFacts = freshFacts({
+      workspaceApps: workspaceApps(
+        WorkspaceAppState.Failing,
+        WorkspaceAppState.Working,
+      ),
+    });
+    const sent: ServerSetupChecklistAnswer = ServerSetupChecklistUtil.getAnswer(
+      { facts: facts, readerUserId: null, now: NOW },
+    );
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(JSON.parse(JSON.stringify(sent)));
+
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        read!,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      ),
+    ).toEqual(
+      ServerSetupChecklistUtil.getCheck(
+        sent,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      ),
+    );
+    // No other check carries them.
+    expect(
+      ServerSetupChecklistUtil.getCheck(read!, ServerSetupCheckId.BrowserPush),
+    ).not.toHaveProperty("workspaceApps");
   });
 });
 
@@ -610,6 +955,47 @@ describe("HTTPS and sign-ups", () => {
         .status,
     ).toBe(ServerSetupStatus.Done);
     expect(check(freshFacts(), ServerSetupCheckId.Https).canChoose).toBeNull();
+  });
+
+  /*
+   * #12970: HTTP_PROTOCOL=https with a certificate browsers refuse - the
+   * ingress's temporary one while Let's Encrypt has not issued HOST's, or
+   * an expired one at the operator's proxy - is not done: people get a
+   * warning. One that could not be read from the server says nothing
+   * against it.
+   */
+  test("HTTPS with a certificate browsers refuse is failing, not done", () => {
+    const https: ServerSetupCheckResult = check(
+      freshFacts({ isHttpsSetUp: true, isServedCertificateRefused: true }),
+      ServerSetupCheckId.Https,
+    );
+
+    expect(https.status).toBe(ServerSetupStatus.Failing);
+    expect(https.isFinished).toBe(false);
+    expect(ServerSetupChecklistUtil.getStatusWords(https)).toBe(
+      "Not working: browsers refuse the certificate people get at this server's address. OneUptime Health says why.",
+    );
+  });
+
+  test("HTTPS is done with a valid certificate, or one that could not be read; over plain HTTP it is not set up", () => {
+    for (const refused of [false, undefined]) {
+      expect(
+        check(
+          freshFacts({
+            isHttpsSetUp: true,
+            isServedCertificateRefused: refused,
+          }),
+          ServerSetupCheckId.Https,
+        ).status,
+      ).toBe(ServerSetupStatus.Done);
+    }
+
+    expect(
+      check(
+        freshFacts({ isHttpsSetUp: false, isServedCertificateRefused: true }),
+        ServerSetupCheckId.Https,
+      ).status,
+    ).toBe(ServerSetupStatus.NotSetUp);
   });
 
   test("sign-ups are done once off, or once an admin chose to keep them open", () => {
@@ -1580,6 +1966,38 @@ describe("how to back up, by how the server was installed", () => {
     }
   });
 
+  /*
+   * #12839: the standalone quickstart has no npm run backup, and its keys
+   * are in its Docker volumes: its admin is sent to the quickstart's own
+   * steps, which back up the volumes with the database.
+   */
+  test("the standalone quickstart: the quickstart's own steps, which carry its keys", () => {
+    expect(
+      getServerSetupBackupGuides(ServerInstallKind.DockerComposeQuickstart),
+    ).toEqual([
+      {
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+        path: "/docs/installation/docker-compose#back-up-the-quickstart",
+      },
+    ]);
+
+    const guide: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+      ),
+      "utf8",
+    );
+    const steps: string = guide
+      .split("\n### Back up the quickstart\n")[1]!
+      .split("\n### ")[0]!;
+
+    expect(steps).toContain("compose.quickstart.yml");
+    expect(steps).toContain("ENCRYPTION_SECRET");
+    expect(steps).toContain("oneuptime-secrets");
+    expect(steps).not.toContain("npm run backup");
+  });
+
   test("the chart's checklist says how a Kubernetes install backs up, and never asks for npm run backup", () => {
     const checklist: string = fs.readFileSync(
       path.join(
@@ -2383,6 +2801,137 @@ describe("the push row, while the server's pushes fail", () => {
 });
 
 /*
+ * #12793: browser push needs VAPID keys, which go in config.env on Docker
+ * Compose and in the Helm values on Kubernetes. The push row said
+ * config.env to every server, a Kubernetes one too. Not set up, it now
+ * names this install's place, and both, each named, while the server
+ * cannot tell; a browser reads the install back with the row.
+ */
+describe("where the push row says the VAPID keys go", () => {
+  const notSetUp: (
+    installKind: ServerInstallKind | undefined,
+  ) => ServerSetupCheckResult = (
+    installKind: ServerInstallKind | undefined,
+  ): ServerSetupCheckResult => {
+    return check(
+      freshFacts(installKind ? { installKind: installKind } : {}),
+      ServerSetupCheckId.BrowserPush,
+    );
+  };
+
+  const BOTH: string = SERVER_SETUP_STATUS_WORDS[
+    ServerSetupCheckId.BrowserPush
+  ][ServerSetupStatus.NotSetUp] as string;
+
+  test("config.env on Docker Compose, the Helm values on Kubernetes, and both while the server cannot tell", () => {
+    const dockerCompose: string = ServerSetupChecklistUtil.getStatusWords(
+      notSetUp(ServerInstallKind.DockerCompose),
+    );
+    const kubernetes: string = ServerSetupChecklistUtil.getStatusWords(
+      notSetUp(ServerInstallKind.Kubernetes),
+    );
+
+    expect(dockerCompose).toBe(
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose,
+    );
+    expect(dockerCompose).toContain("config.env");
+    expect(dockerCompose).not.toContain("Helm");
+
+    expect(kubernetes).toBe(
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes,
+    );
+    expect(kubernetes).toContain("in the Helm values");
+    expect(kubernetes).toContain("vapid.publicKey and vapid.privateKey");
+    expect(kubernetes).not.toContain("config.env");
+
+    for (const unknown of [ServerInstallKind.Unknown, undefined]) {
+      expect(ServerSetupChecklistUtil.getStatusWords(notSetUp(unknown))).toBe(
+        BOTH,
+      );
+    }
+
+    expect(BOTH).toContain("in config.env on Docker Compose");
+    expect(BOTH).toContain("in the Helm values on Kubernetes");
+  });
+
+  test("each says what the keys are for, that a phone needs none, and takes no value", () => {
+    for (const sentence of [
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose,
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes,
+      BOTH,
+    ]) {
+      expect(sentence).toMatch(
+        /^Not set up: browser notifications need VAPID keys.* Mobile push works without them\.$/,
+      );
+      expect(getTemplatePlaceholders(sentence)).toEqual([]);
+    }
+  });
+
+  test("set up, or failing, it says the same on every install", () => {
+    for (const installKind of Object.values(ServerInstallKind)) {
+      expect(
+        ServerSetupChecklistUtil.getStatusWords(
+          check(
+            freshFacts({ installKind: installKind, isBrowserPushSetUp: true }),
+            ServerSetupCheckId.BrowserPush,
+          ),
+        ),
+      ).toBe("Set up: people can get alerts as browser notifications.");
+      expect(
+        ServerSetupChecklistUtil.getStatusWords(
+          check(
+            freshFacts({
+              installKind: installKind,
+              push: channel(
+                ServerSendingChannel.Push,
+                ServerSendingState.Failing,
+              ),
+            }),
+            ServerSetupCheckId.BrowserPush,
+          ),
+        ),
+      ).toBe("Failing: push notifications have not gone out since {{time}}.");
+    }
+  });
+
+  test("the push row carries how the server was installed, and a browser reads it back", () => {
+    for (const installKind of Object.values(ServerInstallKind)) {
+      const push: ServerSetupCheckResult = notSetUp(installKind);
+
+      expect(push.installKind).toBe(installKind);
+
+      const read: ServerSetupChecklistAnswer | null =
+        ServerSetupChecklistUtil.parseAnswer(
+          JSON.parse(
+            JSON.stringify({ checks: [push], isHiddenForReader: false }),
+          ),
+        );
+
+      expect(read!.checks[0]!.installKind).toBe(installKind);
+      expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+        ServerSetupChecklistUtil.getStatusWords(push),
+      );
+    }
+
+    // A server that does not say (an older one), or says something else: unknown, so both.
+    expect(notSetUp(undefined).installKind).toBe(ServerInstallKind.Unknown);
+
+    for (const sent of [undefined, "helm", 3]) {
+      const read: ServerSetupCheckResult = ServerSetupChecklistUtil.parseAnswer(
+        {
+          checks: [
+            { id: "browser-push", status: "not-set-up", installKind: sent },
+          ],
+        },
+      )!.checks[0]!;
+
+      expect(read.installKind).toBe(ServerInstallKind.Unknown);
+      expect(ServerSetupChecklistUtil.getStatusWords(read)).toBe(BOTH);
+    }
+  });
+});
+
+/*
  * #9437: what Email's settings are missing reaches a page as words too - a
  * sentence every language the Admin Dashboard speaks has, and what fills
  * it - beside the English sentence, which a page of an older version and
@@ -2584,5 +3133,187 @@ describe("a row whose messages went out and were not delivered", () => {
 
     expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
     expect(done!.checks[0]!.isUndelivered).toBeUndefined();
+  });
+});
+
+/*
+ * #12788: outage notifications read the Backups step alone, from the facts
+ * it reads, so the step and the notification never disagree.
+ */
+describe("the Backups step alone", () => {
+  test("is the step the whole checklist answers, whatever the backups", () => {
+    const cases: Array<ServerSetupFacts> = [
+      freshFacts(),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          refused: BackupScriptRefusal.NoRoom,
+        },
+      }),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 1),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+        installKind: ServerInstallKind.DockerCompose,
+      }),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(2),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+        choices: chose(
+          ServerSetupCheckId.Backups,
+          ServerSetupChoiceKind.Confirmed,
+        ),
+      }),
+      freshFacts({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "pg_dump: connection refused",
+        },
+      }),
+      finishedFacts(),
+    ];
+
+    for (const facts of cases) {
+      expect(ServerSetupChecklistUtil.getBackupsCheck(facts, NOW)).toEqual(
+        check(facts, ServerSetupCheckId.Backups),
+      );
+    }
+  });
+});
+
+/*
+ * #12949: a channel whose provider refused the server's credentials when
+ * they were checked, without sending, says that, and when they were
+ * checked - nothing may have been sent, so "have not gone out since" would
+ * say what did not happen.
+ */
+describe("a row whose credentials were refused when they were checked", () => {
+  const CHECKED: string = "2026-11-11T07:00:00.000Z";
+  const TWILIO_REFUSED: string =
+    "Twilio error 20003: Twilio did not accept the account's credentials.";
+
+  function refused(name: ServerSendingChannel): ServerChannelStatus {
+    return channel(name, ServerSendingState.Failing, {
+      failingSince: EARLIER,
+      lastFailure: TWILIO_REFUSED,
+      credentialsCheckedAt: CHECKED,
+      isCredentialsRefused: true,
+    });
+  }
+
+  test("SMS and calls: failing, when they were checked, and in Twilio's words", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: refused(ServerSendingChannel.SMS),
+        call: refused(ServerSendingChannel.Call),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.status).toBe(ServerSetupStatus.Failing);
+    expect(sms.time).toBe(CHECKED);
+    expect(sms.reason).toBe(TWILIO_REFUSED);
+    expect(sms.sentThrough).toBe("Twilio");
+    expect(sms.isCredentialsRefused).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}.",
+    );
+  });
+
+  test("Email: the same, through the mail server it names", () => {
+    const email: ServerSetupCheckResult = check(
+      freshFacts({
+        email: channel(ServerSendingChannel.Email, ServerSendingState.Failing, {
+          lastFailure:
+            "SendGrid did not accept the API key (HTTP 401): authorization required",
+          credentialsCheckedAt: CHECKED,
+          isCredentialsRefused: true,
+        }),
+        emailSentThrough: "SendGrid",
+      }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(email.status).toBe(ServerSetupStatus.Failing);
+    expect(email.time).toBe(CHECKED);
+    expect(email.isCredentialsRefused).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(email)).toBe(
+      "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}.",
+    );
+  });
+
+  test("a channel whose sends are refused keeps the words it had, and its time", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          credentialsCheckedAt: CHECKED,
+        }),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.time).toBe(EARLIER);
+    expect(sms.isCredentialsRefused).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: SMS or calls have not gone out since {{time}}.",
+    );
+  });
+
+  test("a browser reads it back as it was said, with when each channel was checked; on a row that does not fail, it is not read", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: refused(ServerSendingChannel.SMS),
+        call: refused(ServerSendingChannel.Call),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [sms] })),
+      );
+
+    expect(read!.checks[0]!.isCredentialsRefused).toBe(true);
+    expect(read!.checks[0]!.time).toBe(CHECKED);
+    expect(
+      read!.checks[0]!.channels.map(
+        (status: ServerSetupCheckResult["channels"][number]) => {
+          return [
+            status.channel,
+            status.credentialsCheckedAt,
+            status.isCredentialsRefused,
+          ];
+        },
+      ),
+    ).toEqual([
+      [ServerSendingChannel.SMS, CHECKED, true],
+      [ServerSendingChannel.Call, CHECKED, true],
+    ]);
+
+    const done: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(
+          JSON.stringify({
+            checks: [
+              {
+                ...check(finishedFacts(), ServerSetupCheckId.SmsAndCalls),
+                isCredentialsRefused: true,
+              },
+            ],
+          }),
+        ),
+      );
+
+    expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
+    expect(done!.checks[0]!.isCredentialsRefused).toBeUndefined();
   });
 });

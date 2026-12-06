@@ -11,6 +11,10 @@
                         "null"
                     ]
                 },
+                "storageClassCheck": {
+                    "type": "boolean",
+                    "description": "Whether helm install reads the cluster's StorageClasses, when no class is named for the databases' volumes, to say when none is the default. A role limited to one namespace may not read them: set false, or name a class."
+                },
                 "clusterDomain": {
                     "type": [
                         "string",
@@ -1355,6 +1359,24 @@
                                 },
                                 "online": {
                                     "type": "boolean"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "recovery": {
+                            "type": "object",
+                            "properties": {
+                                "backupName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "volumeSnapshotName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
                                 }
                             },
                             "additionalProperties": false
@@ -4490,6 +4512,49 @@
             },
             "additionalProperties": false
         },
+        "sessionReplay": {
+            "type": "object",
+            "description": "Session replay on this server: whether it is offered, the switch that refuses every upload, and its limits. Every pod of OneUptime's server gets the same values.",
+            "properties": {
+                "enabledByDefault": {
+                    "type": "boolean",
+                    "description": "Offer session replay on this server (SESSION_REPLAY_ENABLED_BY_DEFAULT). Off, every recorder is told to stop, whatever a project's own settings say."
+                },
+                "ingestEnabled": {
+                    "type": "boolean",
+                    "description": "Accept recordings (SESSION_REPLAY_INGEST_ENABLED). false refuses every recording from every project at once."
+                },
+                "maxBytesPerProjectPerDay": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Bytes of recordings one project may upload in a day (SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY)."
+                },
+                "maxChunksPerProjectPerMinute": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks one project may upload in a minute (SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE)."
+                },
+                "debug": {
+                    "type": "boolean",
+                    "description": "Make every recorder this server serves print its decisions to the browser console (SESSION_REPLAY_DEBUG)."
+                },
+                "trustedGeoHeader": {
+                    "type": "string",
+                    "description": "The one request header, lowercased, whose country is recorded with a session (SESSION_REPLAY_TRUSTED_GEO_HEADER). Empty records no country."
+                },
+                "inlineStagingMaxBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey (SESSION_REPLAY_INLINE_STAGING_MAX_BYTES)."
+                },
+                "workerConcurrency": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks one pod decodes and stores at once (SESSION_REPLAY_WORKER_CONCURRENCY)."
+                }
+            },
+            "additionalProperties": false
+        },
         "incomingRequests": {
             "type": "object",
             "description": "What a grouped Incoming Request monitor keeps waiting to be evaluated, and how many requests one job evaluates. The app refuses a value outside these bounds too, and uses its default.",
@@ -4557,6 +4622,55 @@
                 },
                 "inviteMessage": {
                     "type": "string"
+                }
+            },
+            "additionalProperties": false
+        },
+        "clickhouseCapacity": {
+            "type": "object",
+            "description": "ClickHouse's disk (Admin Dashboard > OneUptime Health > ClickHouse), set once, when the server is new: its notifications and automatic pruning. Empty keeps OneUptime's own.",
+            "properties": {
+                "notifications": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ]
+                        },
+                        "thresholdPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "pruning": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ]
+                        },
+                        "thresholdPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        },
+                        "targetPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -4881,6 +4995,13 @@
                         },
                         "automountServiceAccountToken": {
                             "type": "boolean"
+                        },
+                        "serviceAccountName": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The service account the probe's pods run as. Empty: the namespace's default."
                         },
                         "allowPrivateNetworkMonitors": {
                             "type": "boolean",
@@ -5633,7 +5754,7 @@
                         "string",
                         "null"
                     ],
-                    "description": "Headers OneUptime's own telemetry is exported with: name=value, several separated by ';', or by ',' with percent-encoded values as in OTEL_EXPORTER_OTLP_HEADERS. A value may hold '='."
+                    "description": "Headers OneUptime's own telemetry is exported with: name=value, several separated by ';', or by ',' with percent-encoded values as in OTEL_EXPORTER_OTLP_HEADERS. A value may hold '='. none sends it without a header, to a collector that asks for none."
                 },
                 "existingSecret": {
                     "type": "object",
@@ -5708,6 +5829,109 @@
             },
             "additionalProperties": false
         },
+        "metrics": {
+            "type": "object",
+            "description": "OneUptime's own metrics for a Prometheus to scrape (#12831). Off by default.",
+            "properties": {
+                "prometheus": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Serve them in Prometheus's text format at /metrics (OPENTELEMETRY_PROMETHEUS_PORT) in the app, worker, telemetry-writer, ingest and probe pods, each through a ClusterIP Service <release>-<workload>-metrics that nothing public serves."
+                        },
+                        "port": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535,
+                            "description": "The port they are served on, in each pod and its metrics Service."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "serviceMonitor": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "A Prometheus Operator ServiceMonitor that scrapes the metrics Services; turns prometheus on too. Rendered only with the monitoring.coreos.com/v1 ServiceMonitor CRD."
+                        },
+                        "interval": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "pattern": "^([0-9]+(ms|s|m|h))*$",
+                            "description": "How often Prometheus scrapes them, such as 30s. Empty: its own scrape interval."
+                        },
+                        "scrapeTimeout": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "pattern": "^([0-9]+(ms|s|m|h))*$",
+                            "description": "How long a scrape may take, at most the interval. Empty: Prometheus's own."
+                        },
+                        "labels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "description": "Labels your Prometheus selects ServiceMonitors by, such as release: kube-prometheus-stack."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "prometheusRule": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Alert rules on these metrics. Rendered only with the monitoring.coreos.com/v1 PrometheusRule CRD."
+                        },
+                        "labels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "description": "Labels your Prometheus selects rules by, such as release: kube-prometheus-stack."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "grafanaDashboard": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "A ConfigMap holding a Grafana dashboard of these metrics, labelled grafana_dashboard: \"1\" for the Grafana sidecar."
+                        },
+                        "namespace": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The ConfigMap's namespace. Empty: the release's."
+                        },
+                        "annotations": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "description": "Such as grafana_folder: OneUptime."
+                        },
+                        "labels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "browserOpenTelemetryExporter": {
             "type": "object",
             "description": "Deliberately public browser RUM exporter settings. browserIngestionKey must be a OneUptime Browser ingestion key with an origin allowlist, never a Server key.",
@@ -5738,6 +5962,23 @@
                 "object",
                 "null"
             ]
+        },
+        "platform": {
+            "type": "object",
+            "description": "Pod Security for every pod the chart renders (#12859).",
+            "properties": {
+                "preset": {
+                    "type": "string",
+                    "enum": [
+                        "",
+                        "restricted",
+                        "openshift",
+                        "gke-autopilot"
+                    ],
+                    "description": "restricted: Kubernetes Pod Security restricted. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. Empty runs the pods as before."
+                }
+            },
+            "additionalProperties": false
         },
         "affinity": {
             "type": [
@@ -5884,6 +6125,9 @@
         "letsEncrypt": {
             "type": "object",
             "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
                 "accountKey": {
                     "type": [
                         "string",
@@ -5913,6 +6157,9 @@
                         "string",
                         "null"
                     ]
+                },
+                "customDomainCertificateEmails": {
+                    "type": "boolean"
                 }
             },
             "additionalProperties": false
@@ -6019,6 +6266,54 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
+                        },
+                        "verify": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether OneUptime, and PgBouncer in front of it, check PostgreSQL's certificate: DATABASE_SSL_REJECT_UNAUTHORIZED, and server_tls_sslmode verify-full. Empty: checked when no CA, cert or key is given, and not when one is, with a warning."
+                        },
+                        "rejectUnauthorized": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED reads it: set one of them."
                         }
                     },
                     "additionalProperties": false
@@ -6133,6 +6428,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         },
                         "sentinelMode": {
                             "type": "boolean"
@@ -6283,6 +6612,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         },
                         "sentinelMode": {
                             "type": "boolean"
@@ -6547,6 +6910,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         }
                     },
                     "additionalProperties": false
@@ -7718,6 +8115,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -7810,6 +8208,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -8294,6 +8693,478 @@
             },
             "additionalProperties": false
         },
+        "criticalWorker": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "replicaCount": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
+                "databaseMaxOpenConnections": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "priorityClassName": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "disableTelemetryCollection": {
+                    "type": "boolean"
+                },
+                "enableProfiling": {
+                    "type": "boolean"
+                },
+                "disableAutoscaler": {
+                    "type": "boolean"
+                },
+                "autoscaling": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "minReplicas": {
+                            "type": "integer"
+                        },
+                        "maxReplicas": {
+                            "type": "integer"
+                        },
+                        "targetCPUUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "targetMemoryUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "ports": {
+                    "type": "object",
+                    "properties": {
+                        "http": {
+                            "type": "integer"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "resources": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "nodeSelector": {
+                    "type": "object"
+                },
+                "podSecurityContext": {
+                    "type": "object"
+                },
+                "hostAliases": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "affinity": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "topologySpreadConstraints": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "containerSecurityContext": {
+                    "type": "object"
+                },
+                "extraEnv": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "extraVolumes": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "extraVolumeMounts": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "podDisruptionBudget": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "minAvailable": {
+                            "type": [
+                                "integer",
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "maxUnavailable": {
+                            "type": [
+                                "integer",
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "keda": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ]
+                        },
+                        "minReplicas": {
+                            "type": "integer"
+                        },
+                        "maxReplicas": {
+                            "type": "integer"
+                        },
+                        "queueSizeThreshold": {
+                            "type": "integer"
+                        },
+                        "targetCPUUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "targetMemoryUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "pollingInterval": {
+                            "type": "integer"
+                        },
+                        "cooldownPeriod": {
+                            "type": "integer"
+                        },
+                        "fallback": {
+                            "type": "object",
+                            "properties": {
+                                "failureThreshold": {
+                                    "type": "integer"
+                                },
+                                "replicas": {
+                                    "type": "integer"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "telemetryWriter": {
             "type": "object",
             "properties": {
@@ -8331,6 +9202,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -10517,9 +11389,10 @@
                 "medium",
                 "large",
                 "petabyte",
+                "auto",
                 null
             ],
-            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults."
+            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults. auto chooses small or medium from the cluster's nodes on the first render that can see them, and keeps the choice in the ConfigMap <release>-scale-auto (templates/_scale.tpl)."
         },
         "allowDatabaseLayoutChange": {
             "type": "boolean",
@@ -10582,6 +11455,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },

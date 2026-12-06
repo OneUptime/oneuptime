@@ -40,7 +40,7 @@ RunCron(
       logger.error(
         "Discovered devices: removing the devices no longer seen failed.",
       );
-      logger.error(error);
+      throw error;
     }
   },
 );

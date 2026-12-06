@@ -243,7 +243,7 @@ export default class AppMetrics {
   ): void {
     if (
       this.probeNetworkDevicePollSlotsGaugeRegistered ||
-      !Telemetry.isMetricsEnabled()
+      !Telemetry.isMetricsRegistrationEnabled()
     ) {
       return;
     }
@@ -313,7 +313,10 @@ export default class AppMetrics {
   public static registerProbeCrlCacheGauges(
     read: () => { entries: number; bytes: number },
   ): void {
-    if (this.probeCrlCacheGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.probeCrlCacheGaugesRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -587,6 +590,45 @@ export default class AppMetrics {
     return this.createChainsUnfinishedAtShutdownCounter;
   }
 
+  // -- Uncaught exceptions and unhandled rejections (#12922) --------------
+
+  /*
+   * ProcessFaults counts each one. After an uncaught exception the process
+   * exits, so that count is mostly sent by the graceful shutdown's last
+   * telemetry flush; the outcome says whether it exited ("exit"), kept
+   * running ("kept_running": a lost connection's error, or
+   * EXIT_ON_UNCAUGHT_EXCEPTION=false) or was already shutting down.
+   */
+
+  private static uncaughtExceptionCounter: TelemetryCounter | null = null;
+  private static unhandledRejectionCounter: TelemetryCounter | null = null;
+
+  public static getUncaughtExceptionCounter(): TelemetryCounter {
+    if (!this.uncaughtExceptionCounter) {
+      this.uncaughtExceptionCounter = Telemetry.getCounter({
+        name: "oneuptime.process.uncaught_exception.count",
+        description:
+          "Number of uncaught exceptions in a OneUptime server process, partitioned by outcome (exit, kept_running, shutting_down).",
+        unit: "1",
+      });
+    }
+
+    return this.uncaughtExceptionCounter;
+  }
+
+  public static getUnhandledRejectionCounter(): TelemetryCounter {
+    if (!this.unhandledRejectionCounter) {
+      this.unhandledRejectionCounter = Telemetry.getCounter({
+        name: "oneuptime.process.unhandled_rejection.count",
+        description:
+          "Number of promise rejections nothing handled in a OneUptime server process. The process keeps running unless EXIT_ON_UNHANDLED_REJECTION=true.",
+        unit: "1",
+      });
+    }
+
+    return this.unhandledRejectionCounter;
+  }
+
   // -- Scheduled maintenance events the worker could not move -------------
 
   /*
@@ -725,7 +767,10 @@ export default class AppMetrics {
   public static registerProbeSchedulingGauges(
     read: () => Array<{ lane: string; running: number; waiting: number }>,
   ): void {
-    if (this.probeSchedulingGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.probeSchedulingGaugesRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -1065,7 +1110,10 @@ export default class AppMetrics {
       perTable: Array<{ table: string; bufferedRows: number }>;
     },
   ): void {
-    if (this.fanInGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.fanInGaugesRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -1185,7 +1233,10 @@ export default class AppMetrics {
   public static registerTelemetryWriterGauges(
     read: () => { inflight: number; inflightBytes: number },
   ): void {
-    if (this.telemetryWriterGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.telemetryWriterGaugesRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -1269,7 +1320,10 @@ export default class AppMetrics {
   public static registerDecodeBudgetGauges(
     read: () => { inFlightBytes: number; waitingCount: number },
   ): void {
-    if (this.decodeBudgetGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.decodeBudgetGaugesRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -1647,7 +1701,10 @@ export default class AppMetrics {
       waiting: number;
     }>,
   ): void {
-    if (this.postgresPoolGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.postgresPoolGaugesRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -1686,7 +1743,7 @@ export default class AppMetrics {
   ): void {
     if (
       this.queueJobConnectionGaugesRegistered ||
-      !Telemetry.isMetricsEnabled()
+      !Telemetry.isMetricsRegistrationEnabled()
     ) {
       return;
     }
@@ -1727,7 +1784,7 @@ export default class AppMetrics {
       this.redisReconnectCounter = Telemetry.getCounter({
         name: "oneuptime.redis.reconnect.count",
         description:
-          "Number of Valkey/Redis reconnect attempts, partitioned by client role (primary or bullmq).",
+          "Number of Valkey/Redis reconnect attempts, partitioned by client role (primary, bullmq, bullmq-fail-fast or job-data).",
         unit: "1",
       });
     }
@@ -1738,7 +1795,10 @@ export default class AppMetrics {
   public static registerRedisConnectionGauge(
     read: () => Array<{ client: string; connected: number }>,
   ): void {
-    if (this.redisConnectionGaugeRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.redisConnectionGaugeRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -1893,7 +1953,10 @@ export default class AppMetrics {
   public static registerRealtimeGauges(
     read: () => { connections: number; rooms: number; pendingEvents: number },
   ): void {
-    if (this.realtimeGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.realtimeGaugesRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -2436,7 +2499,10 @@ export default class AppMetrics {
   public static registerProbeIngestQueueGauge(
     read: () => { pending: number; queuedBytes: number },
   ): void {
-    if (this.probeIngestQueueGaugeRegistered || !Telemetry.isMetricsEnabled()) {
+    if (
+      this.probeIngestQueueGaugeRegistered ||
+      !Telemetry.isMetricsRegistrationEnabled()
+    ) {
       return;
     }
 
@@ -2535,7 +2601,7 @@ export default class AppMetrics {
   ): void {
     if (
       this.probeNetworkDeviceIngestQueueGaugeRegistered ||
-      !Telemetry.isMetricsEnabled()
+      !Telemetry.isMetricsRegistrationEnabled()
     ) {
       return;
     }
@@ -2581,7 +2647,7 @@ export default class AppMetrics {
   ): void {
     if (
       this.probeSyntheticSlotGaugesRegistered ||
-      !Telemetry.isMetricsEnabled()
+      !Telemetry.isMetricsRegistrationEnabled()
     ) {
       return;
     }
@@ -2792,7 +2858,7 @@ export default class AppMetrics {
   ): void {
     if (
       this.billingMeteredReportPassGaugeRegistered ||
-      !Telemetry.isMetricsEnabled()
+      !Telemetry.isMetricsRegistrationEnabled()
     ) {
       return;
     }

@@ -12,6 +12,7 @@ import {
   UnexplainedErrorExplanation,
   UnexplainedErrorKind,
   UnexplainedErrorReader,
+  UnexplainedErrorWords,
 } from "../../Types/Exception/UnexplainedError";
 import {
   readRefusalValues,
@@ -236,15 +237,17 @@ export const sayErrorMessage: (
 };
 
 /*
- * Whether the server failed in a way it could not explain, with or without
- * its reference: the errors whose where-to-look is the server's logs, with
- * OneUptime Health beside it (ErrorWhereToLook).
+ * Whether the server failed: in a way it could not explain, with or without
+ * its reference, or in words of its own with its reference (#12828): the
+ * errors whose where-to-look is the server's logs, with OneUptime Health
+ * beside it (ErrorWhereToLook).
  */
 export const isServerFailureKind: (kind: UnexplainedErrorKind) => boolean = (
   kind: UnexplainedErrorKind,
 ): boolean => {
   return (
     kind === UnexplainedErrorKind.ServerWithReference ||
+    kind === UnexplainedErrorKind.ServerMessageWithReference ||
     kind === UnexplainedErrorKind.Server
   );
 };
@@ -336,7 +339,16 @@ export const getErrorInSentenceWords: (data: {
       saysWhereToLook && explanation.whereToLook
         ? say(explanation.whereToLook)
         : null,
-    fullStop: fullStopOf(why),
+    /*
+     * The server's own words (#12828) are in the language it wrote them
+     * in: the reference closes the sentence after them, in the reader's,
+     * with the full stop of its own why sentence.
+     */
+    fullStop: fullStopOf(
+      error.kind === UnexplainedErrorKind.ServerMessageWithReference
+        ? say(UnexplainedErrorWords.serverWhy)
+        : why,
+    ),
   };
 };
 

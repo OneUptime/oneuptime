@@ -25,6 +25,9 @@ jest.mock("../../../../Server/Utils/Telemetry", () => {
       isMetricsEnabled: jest.fn(() => {
         return true;
       }),
+      isMetricsRegistrationEnabled: jest.fn(() => {
+        return true;
+      }),
       getObservableGauge: jest.fn((data: { name: string; unit: string }) => {
         return { __kind: "observable-gauge", ...data };
       }),
@@ -185,6 +188,20 @@ const CATALOG: Array<Instrument> = [
     factory: "getCounter",
     kind: "counter",
     name: "oneuptime.create_chain.unfinished_at_shutdown.count",
+    unit: "1",
+  },
+  {
+    getter: "getUncaughtExceptionCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.process.uncaught_exception.count",
+    unit: "1",
+  },
+  {
+    getter: "getUnhandledRejectionCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.process.unhandled_rejection.count",
     unit: "1",
   },
   {

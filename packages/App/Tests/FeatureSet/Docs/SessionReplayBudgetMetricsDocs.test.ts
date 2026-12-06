@@ -1389,6 +1389,27 @@ describe("Session replay storage budget alerts docs", (): void => {
       }
 
       /*
+       * sessionReplay.maxBytesPerProjectPerDay (#12877), written by
+       * oneuptime.env.runtime, which the app and the worker pods both
+       * include, so they hold the same value.
+       */
+      expect(
+        readCheckout("HelmChart/Public/oneuptime/templates/_helpers.tpl"),
+      ).toContain(
+        '- name: SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY\n  value: {{ dig "maxBytesPerProjectPerDay" 1073741824 $sessionReplay | int64 | squote }}',
+      );
+
+      for (const component of ["app", "worker"]) {
+        expect(
+          readCheckout(
+            `HelmChart/Public/oneuptime/templates/${component}.yaml`,
+          ),
+        ).toContain(
+          '{{- include "oneuptime.env.runtime" (dict "Values" $.Values',
+        );
+      }
+
+      /*
        * By default Valkey keeps nothing across a restart, on either install
        * path: no RDB snapshots, and an append-only file only with
        * VALKEY_APPEND_ONLY=yes, which compose and config.example.env leave
@@ -1451,8 +1472,8 @@ describe("Session replay storage budget alerts docs", (): void => {
       for (const phrase of [
         "from its own copy of the variable",
         "On Docker Compose, set it in `config.env`: one `app` container runs both.",
-        "set it in the chart-wide `extraEnv`, and keep `app.extraEnv` and `worker.extraEnv` aligned if either overrides the variable",
-        "a component's own `extraEnv` entry wins over the chart-wide entry of the same name",
+        "On Helm, set `sessionReplay.maxBytesPerProjectPerDay`: the chart gives the `app` and `worker` pods the same value.",
+        "a component's own `extraEnv` entry wins over the chart-wide entry of the same name, so if you set it in `extraEnv`, set it chart-wide",
         "which runs without persistence by default, so a Valkey restart resets them",
       ]) {
         expect([phrase, bullet.includes(phrase)]).toEqual([phrase, true]);
@@ -1479,9 +1500,32 @@ describe("Session replay storage budget alerts docs", (): void => {
         "App/FeatureSet/Telemetry/Config.ts",
       );
 
-      // parseBatchSize: an empty value is the default, not 0 or NaN.
+      /*
+       * parseBatchSize: an empty value is the default, not 0 or NaN. It reads
+       * by parseIntEnvVar since #12876, which keeps the default for a blank.
+       */
       expect(telemetryConfig).toContain(
-        "if (!value) {\n    return defaultValue;",
+        "return parseIntEnvVar(envKey, defaultValue);",
+      );
+
+      const environmentConfig: string = readRepo(
+        "Common/Server/EnvironmentConfig.ts",
+      );
+      const parseIntStart: number = environmentConfig.indexOf(
+        "export function parseIntEnvVar(",
+      );
+
+      expect(parseIntStart).toBeGreaterThan(-1);
+      expect(
+        environmentConfig.slice(
+          parseIntStart,
+          environmentConfig.indexOf(
+            "const trimmed: string = rawValue.trim();",
+            parseIntStart,
+          ),
+        ),
+      ).toContain(
+        'if (rawValue === undefined || rawValue.trim() === "") {\n    return defaultValue;\n  }',
       );
       expect(telemetryConfig).toContain(
         'parseBatchSize(\n    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",',

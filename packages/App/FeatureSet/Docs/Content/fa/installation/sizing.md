@@ -72,6 +72,8 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 فضای ذخیره‌سازی **به‌طور خطی با مدت نگهداری** بزرگ می‌شود: یک بازهٔ ۹۰ روزه حدود سه برابر یک بازهٔ ۳۰ روزه هزینه دارد.
 
+Once the server runs, **Admin Dashboard ← سلامت OneUptime ← ظرفیت** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### حافظه و نوع دیسک
 
 - **از NVMe یا SSD استفاده کنید.** تله‌متری پرنوشتن است و خواندن‌های تجمیعی به‌صورت انفجاری دارد؛ ClickHouse روی دیسک‌های چرخان به زحمت می‌افتد.

@@ -1,5 +1,4 @@
 import InstallationHealthUtil, {
-  INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthFinding,
@@ -7,6 +6,7 @@ import InstallationHealthUtil, {
   InstallationHealthLevel,
 } from "./InstallationHealth";
 import { REALTIME_PATH } from "../Realtime/RealtimeConnectionErrors";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 
 /*
  * LIVE UPDATES, TESTED FROM THE ADMIN'S BROWSER (#12776).
@@ -63,9 +63,14 @@ export interface LiveUpdatesCheckResult {
 }
 
 export default class LiveUpdatesCheckUtil {
-  // What the test found, as What needs attention says it.
+  /*
+   * What the test found, as What needs attention says it, with the guide to
+   * the proxy of this install (installKind, the page's own): Docker
+   * Compose's reverse proxy, or the ingress controller on Kubernetes.
+   */
   public static getFindings(
     result: LiveUpdatesCheckResult | null,
+    installKind?: ServerInstallKind | null | undefined,
   ): Array<InstallationHealthFinding> {
     if (!result) {
       return [];
@@ -103,7 +108,7 @@ export default class LiveUpdatesCheckUtil {
                 },
               }
             : undefined,
-        guidePath: INSTALLATION_HEALTH_GUIDES.proxy,
+        guidePath: InstallationHealthUtil.getGuide(id, installKind),
       });
     };
 

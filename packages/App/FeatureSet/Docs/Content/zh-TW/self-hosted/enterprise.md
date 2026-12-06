@@ -47,14 +47,15 @@ flowchart TB
 | 狀態頁面、公開儀表板與表單的 IP 允許清單 | 否 | 是 | Scale 方案以上 |
 | 狀態頁面存取控制：私人狀態頁面的讀者保持登入的時間長度，以及誰可以訂閱 | 否 | 是 | Scale 方案以上 |
 | 在狀態頁面上隱藏「Powered by OneUptime」 | 否 | 是 | Scale 方案以上 |
-| 管理端的 **Health** 儀表板：執行個體概覽、背景佇列、執行個體日誌、PostgreSQL、Valkey、ClickHouse 叢集、診斷日誌與遙測擷取 | 否 | 是 | 不適用 |
+| 管理端的 **Health** 儀表板：執行個體概覽、背景佇列、PostgreSQL、Valkey、ClickHouse 叢集、診斷日誌與遙測擷取 | 否 | 是 | 不適用 |
 | 管理端的 **Query Console** | 否 | 是 | 無法使用 |
 | PostgreSQL 與 Valkey（Redis）健康警示 | 否 | 是 | 不適用 |
 | 依排程將 PostgreSQL 與 ClickHouse [備份](/docs/installation/backups)到您自己的儲存空間，並可還原 | 否 | 是 | 不適用 |
 | [自訂通知管道](/docs/self-hosted/custom-notification-channels)：透過您自己的服務（例如您公司的應用程式）呼叫人員 | 否 | 是 | 不適用 |
 | [工作階段長度](/docs/self-hosted/session-length)：使用者保持登入的時間，以及未使用 OneUptime 時保持登入的時間 | 否 | 是 | 不適用 |
 | ClickHouse 容量檢視、容量警示與磁碟自動清理 | 是 | 是 | 不適用 |
-| 管理員儀表板中的移轉狀態、支援套件與全域探測器 | 是 | 是 | 不適用 |
+| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | 是 | 是 | 不適用 |
+| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | 是 | 是 | 不適用 |
 | Enterprise 授權、席位與執行個體管理 | 否 | 是 | 不適用 |
 
 在兩個版本中，單一登入都包括針對專案、私人狀態頁面與整個執行個體的「Require SSO to sign in」。

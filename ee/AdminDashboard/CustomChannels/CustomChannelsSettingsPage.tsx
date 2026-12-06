@@ -1,4 +1,5 @@
 import EnterpriseSettingLicenseNotice from "../../Dashboard/EnterpriseSettings/EnterpriseSettingLicenseNotice";
+import CustomChannelHealthCell from "./CustomChannelHealthCell";
 import {
   EnterpriseLicenseMode,
   LicensedFeature,
@@ -18,6 +19,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
+import CustomChannelHealthUtil from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import OneUptimeDate from "Common/Types/Date";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -50,6 +52,11 @@ import { useTranslation } from "react-i18next";
  * so it can be copied - then whether the channel pages everyone, on by
  * default: an admin adding the company's own app wants everybody paged
  * through it, and one adding a channel only some people use can say so.
+ *
+ * Each row's Status says how its pages go (#12943, CustomChannelHealthCell):
+ * failing since when and why - "HTTP 503", "no answer in time" - working,
+ * or untested. Closing a test's dialog reads the table again, so a test
+ * that got through shows the channel working at once.
  *
  * Each row's ⋯ menu turns its channel off or on again - Disable or Enable,
  * the shared row switch (ModelTable's rowSwitch) on the form's On switch -
@@ -355,6 +362,30 @@ const CustomChannelsSettingsPage: FunctionComponent = (): ReactElement => {
               },
               title: "Name",
               type: FieldType.Text,
+            },
+            {
+              /*
+               * How its pages go (#12943): failing since when and why
+               * ("HTTP 503"), working, or untested - what the admin needs
+               * before anything else here.
+               */
+              field: {
+                deliveryHealth: true,
+              },
+              title: "Status",
+              type: FieldType.Element,
+              getElement: (item: CustomNotificationChannel): ReactElement => {
+                return (
+                  <CustomChannelHealthCell
+                    deliveryHealth={item.deliveryHealth}
+                  />
+                );
+              },
+              getExportValue: (item: CustomNotificationChannel): string => {
+                return CustomChannelHealthUtil.getState(
+                  CustomChannelHealthUtil.readEntry(item.deliveryHealth),
+                );
+              },
             },
             {
               field: {

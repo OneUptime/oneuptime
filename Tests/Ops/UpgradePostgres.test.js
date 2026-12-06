@@ -614,8 +614,10 @@ describe("npm start sets POSTGRES_VERSION: 17 for a new install, the data's own 
     const result = check({ data: "15" });
 
     expect(result.config).toBe("POSTGRES_VERSION=15\n");
+    // Its id is the same from run to run (#12821).
     expect(result.findings).toEqual([
       {
+        id: "postgres-data-version",
         level: "warn",
         message:
           "The oneuptime_postgres volume holds PostgreSQL 15's data, which PostgreSQL 17 (POSTGRES_VERSION in config.env) does not start on: config.env says POSTGRES_VERSION=15 now. npm run upgrade-postgres moves the data to a newer major version, as the upgrade guide describes.",
@@ -639,6 +641,7 @@ describe("npm start sets POSTGRES_VERSION: 17 for a new install, the data's own 
     );
     expect(result.findings).toEqual([
       {
+        id: "postgres-new-install-version",
         level: "ok",
         message:
           "A new install: PostgreSQL 17 makes its data in the oneuptime_postgres volume, as config.env says now (POSTGRES_VERSION=17).",

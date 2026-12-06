@@ -13,6 +13,7 @@ import Express, {
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import {
   attachProjectNames,
@@ -29,7 +30,6 @@ import {
   CH_DIAG_QUERY_SETTINGS,
   getClickhouseDiagnostics,
   getClickhouseTelemetryIngestion,
-  getDiagnosticLogs,
   getFailedJobsForQueue,
   getPostgresClusterHealth,
   getPostgresStats,
@@ -46,8 +46,9 @@ import {
  *
  * The GET routes behind the Health screens of the enterprise Admin Dashboard
  * plugin: the overview, background queues and their failed jobs, Valkey,
- * diagnostic logs, the ClickHouse cluster, telemetry ingestion (by signal and
- * by project), the Postgres cluster and live Postgres activity.
+ * the ClickHouse cluster, telemetry ingestion (by signal and by project), the
+ * Postgres cluster and live Postgres activity. The diagnostic logs are core's,
+ * on every edition (#12830).
  *
  * Every handler asks EnterpriseEdition.assertFeatureAvailable(InstanceHealth)
  * first, so an Enterprise install whose license is missing, invalid, expired
@@ -169,7 +170,16 @@ export async function getHealthSummary(): Promise<JSONObject> {
       withoutWorkersQueues++;
     } else if ((toNumberOrNull(queueObject["overdue"]) || 0) > 0) {
       overdueQueues++;
-    } else if (failed > 0) {
+    } else if (
+      /*
+       * Failing by its failures now, counted by job name (#12932): a
+       * failed job it keeps from last week does not make it red.
+       */
+      QueueJobFailuresHealthUtil.isQueueFailing({
+        recentFailures: queueObject["recentFailures"],
+        failedJobsKept: failed,
+      })
+    ) {
       failingQueues++;
     } else {
       healthyQueues++;
@@ -692,40 +702,12 @@ export function registerHealthDashboardRoutes(router: ExpressRouter): void {
   );
 
   /*
-   * Diagnostic logs for the health dashboard: this app instance's own recent log
-   * lines plus what we can read from the datastores (Postgres log tail when
-   * collected, ClickHouse system-table errors/logs, Redis SLOWLOG + counters).
-   * Enterprise Edition + master-admin only, matching the overview it sits beside.
-   * Everything is scrubbed for credentials but logs can contain customer data.
-   */
-  router.get(
-    "/logs",
-    MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
-    async (
-      req: ExpressRequest,
-      res: ExpressResponse,
-      next: NextFunction,
-    ): Promise<void> => {
-      try {
-        await EnterpriseEdition.assertFeatureAvailable(
-          EnterpriseFeature.InstanceHealth,
-        );
-
-        const data: JSONObject = await getDiagnosticLogs();
-        return Response.sendJsonObjectResponse(req, res, data);
-      } catch (err) {
-        return next(err);
-      }
-    },
-  );
-
-  /*
    * ClickHouse cluster health for the dashboard: shard reachability, the
    * distributed-DDL queue, replica / replication-queue state and the Keeper
    * connection — the signals that reveal a wedged ON CLUSTER schema sync (where
    * the migrate Job or boot schema-sync times
    * out because a DDL task never finishes on some shards). Enterprise Edition +
-   * master-admin only, like the overview and logs beside it. Reuses the support
+   * master-admin only, like the overview beside it. Reuses the support
    * bundle's diagnostics so the dashboard and the downloaded bundle never disagree.
    */
   router.get(

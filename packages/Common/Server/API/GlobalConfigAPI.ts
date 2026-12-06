@@ -38,6 +38,19 @@ import ServerEmailEnvironment, {
 } from "../../Types/Email/ServerEmailEnvironment";
 import { ServerSendingStatusAnswer } from "../../Types/ServerSending/ServerSendingStatus";
 import ServerSetupChecklist from "../Utils/ServerSetup/ServerSetupChecklist";
+import ServerAlertReachReader from "../Utils/ServerAlerts/ServerAlertReachReader";
+import ServerAlertTest from "../Utils/ServerAlerts/ServerAlertTest";
+import ServerAlertToldReader from "../Utils/ServerAlerts/ServerAlertToldReader";
+import { ServerAlertReach } from "../../Types/ServerSending/ServerAlertReach";
+import {
+  SERVER_ALERTS_ROUTE,
+  SERVER_ALERTS_TEST_ROUTE,
+  ServerAlertsAnswer,
+  ServerAlertTestAnswer,
+  ServerAlertToldRow,
+} from "../../Types/ServerSending/ServerAlertsAnswer";
+import UserService from "../Services/UserService";
+import User from "../../Models/DatabaseModels/User";
 import ServerSetupChecklistUtil, {
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
@@ -274,6 +287,10 @@ export default class GlobalConfigAPI extends BaseAPI<
                   lastWorkedAt: status.lastWorkedAt,
                   failingSince: status.failingSince,
                   lastFailure: status.lastFailure,
+                  // The last check of its credentials (#12949).
+                  credentialsCheckedAt: status.credentialsCheckedAt || null,
+                  credentialsUnchecked: status.credentialsUnchecked || null,
+                  isCredentialsRefused: status.isCredentialsRefused === true,
                 };
               },
             ),
@@ -577,6 +594,91 @@ export default class GlobalConfigAPI extends BaseAPI<
 
           const answer: ServerSetupChecklistAnswer =
             await ServerSetupChecklist.getAnswer({ readerUserId: userId });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/server-alerts - whom Outage Notifications reach now
+     * (#12787, ServerAlertReachReader): the Emails page's Outage
+     * Notifications card says how many devices push reaches, and when
+     * nobody would be told that the server's email stopped. Master admins
+     * only. A reach that could not be read answers null, never "nobody".
+     * And what each subject last told, and where it goes now (#12788,
+     * ServerAlertToldReader), null when it could not be read.
+     */
+    this.router.get(
+      SERVER_ALERTS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          let reach: ServerAlertReach | null = null;
+
+          try {
+            reach = await ServerAlertReachReader.read();
+          } catch (err) {
+            logger.warn("Could not read whom outage notifications reach.");
+            logger.warn(err);
+          }
+
+          // What each subject last told, and where it goes now (#12788).
+          let told: Array<ServerAlertToldRow> | null = null;
+
+          try {
+            told = await ServerAlertToldReader.read();
+          } catch (err) {
+            logger.warn("Could not read what outage notifications told.");
+            logger.warn(err);
+          }
+
+          const answer: ServerAlertsAnswer = { reach: reach, told: told };
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/server-alerts/test - the Outage Notifications
+     * card's Send Test (#12787, ServerAlertTest): a test through every way
+     * master admins chose, answering for each whether it took it and what
+     * the provider said. The master admins' own email is tried on the
+     * admin who pressed it alone. A signed-in master admin only.
+     */
+    this.router.post(
+      SERVER_ALERTS_TEST_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const userId: ObjectID | null =
+            await GlobalConfigAPI.getSessionUserId(req);
+          const user: User | null = userId
+            ? await UserService.findOneById({
+                id: userId,
+                select: { email: true },
+                props: { isRoot: true },
+              })
+            : null;
+
+          const answer: ServerAlertTestAnswer = {
+            results: await ServerAlertTest.send({
+              requesterEmail: user?.email || null,
+            }),
+          };
 
           return Response.sendJsonObjectResponse(
             req,

@@ -44,7 +44,7 @@ const GUIDE = fs.readFileSync(
 const EXEC_CHECKS =
   "OneUptime's own checks, the address people open, PostgreSQL, ClickHouse, Valkey, and how full their volumes are";
 const LOGS_CHECKS =
-  "the app, worker and probe logs, nginx's access log, and the log of a container that stopped";
+  "each OneUptime component's log, nginx's access log, and the log of a container that stopped";
 
 const callsOf = (result) => {
   return result.calls.split("\n").filter(Boolean);
@@ -78,9 +78,18 @@ const withAWarning = (cluster) => {
   return cluster;
 };
 
-// The Role and RoleBinding the troubleshooting guide gives.
+/*
+ * The Role and RoleBinding the troubleshooting guide gives: the one YAML
+ * block of it that holds a Role. Its other YAML blocks are the chart's
+ * values, such as the extraEnv that keeps pods running after an uncaught
+ * exception (#12922).
+ */
 const guideRbac = () => {
-  const fences = GUIDE.match(/```yaml\n[\s\S]*?```/g) || [];
+  const fences = (GUIDE.match(/```yaml\n[\s\S]*?```/g) || []).filter(
+    (fence) => {
+      return /^kind: Role$/m.test(fence);
+    },
+  );
 
   expect(fences).toHaveLength(1);
 

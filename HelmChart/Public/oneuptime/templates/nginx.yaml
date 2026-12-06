@@ -43,6 +43,7 @@ spec:
         appname: oneuptime
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.nginx.terminationGracePeriodSeconds "Default" ($.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
+      enableServiceLinks: false
       volumes:
         - name: status-page-certs
           emptyDir:
@@ -80,13 +81,7 @@ spec:
         {{- if $nginxExtraVolumes }}
         {{- $nginxExtraVolumes | nindent 8 }}
         {{- end }}
-      {{- if $.Values.nginx.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.nginx.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.nginx.podSecurityContext "User" "nginx" "Indent" 6) }}
       {{- if $.Values.nginx.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.nginx.hostAliases | nindent 8 }}
@@ -107,8 +102,8 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.nginx.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      initContainers:
         {{- if and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+      initContainers:
         # Widen the ephemeral source-port range and enable TIME_WAIT reuse so
         # the ingress never runs out of local ports while proxying the ingest
         # and telemetry firehose to the backend Service. These net.* sysctls
@@ -143,10 +138,9 @@ spec:
               cpu: 50m
               memory: 32Mi
         {{- end }}
-        # The certificate sidecar connects to PostgreSQL as it starts, and the
-        # container exits when it cannot: wait for it here rather than restart
-        # while it starts (oneuptime.postgres.runtimeWaitInitContainer).
-        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "nginx" "SecurityContext" ($.Values.nginx.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
+      # No init container waits for PostgreSQL: the certificate sidecar
+      # connects until it answers, with its status server up meanwhile
+      # (Nginx/Utils/PostgresConnection.ts).
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "nginx") }}
           name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
@@ -206,13 +200,7 @@ spec:
             {{- if $nginxExtraVolumeMounts }}
             {{- $nginxExtraVolumeMounts | nindent 12 }}
             {{- end }}
-          {{- if $.Values.nginx.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.nginx.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.nginx.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- /* WithoutIntegrations: the gateway reads none of the integrations' credentials, nor the secrets of CAPTCHA, Google Analytics, web push, Expo or the queue dashboard (#12865). */ -}}
@@ -279,6 +267,7 @@ spec:
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.nginx.disableTelemetryCollection | quote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.nginx.nodeMaxHeapMb "Resources" $nginxEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.nginx.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.nginx.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
             {{- if $nginxExtraEnv }}
             {{- $nginxExtraEnv | nindent 12 }}
             {{- end }}

@@ -28,8 +28,20 @@ import ServerSetupChecklistUtil, {
   ServerSetupChoiceKind,
   ServerSetupStatus,
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+  SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+} from "Common/Types/ServerSetup/MasterAdminTwoFactor";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "Common/Types/ServerSetup/ServerSetupCredentialsWords";
 import { ServerTestSendAnswer } from "Common/Types/ServerSetup/ServerTestSend";
 import ServerSetUpProblem from "Common/Types/ServerSending/ServerSetUpProblem";
+import WorkspaceAppHealthUtil, {
+  WORKSPACE_APP_GUIDES,
+  WorkspaceApp,
+  WorkspaceAppSetupLine,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "Common/Types/Workspace/WorkspaceAppHealth";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
   ButtonSize,
@@ -95,9 +107,12 @@ export const SERVER_SETUP_COPY: {
     openSettings: string;
     chooseWhoCanSignUp: string;
     keepSignupsOpen: string;
+    turnOnTwoFactor: string;
     setUpSmsAndCalls: string;
     useEmailAndPushOnly: string;
     seeGlobalProbes: string;
+    setUpOutageNotifications: string;
+    seeGlobalRunners: string;
     notNeeded: string;
     howToBackUp: string;
     howToBackUpWithDockerCompose: string;
@@ -105,6 +120,10 @@ export const SERVER_SETUP_COPY: {
     setUpBackups: string;
     isBackedUp: string;
     readTheGuide: string;
+    howToSetUpSlack: string;
+    howToSetUpMicrosoftTeams: string;
+    howToFixSlack: string;
+    howToFixMicrosoftTeams: string;
     addLlmProvider: string;
     setUpSingleSignOn: string;
     undo: string;
@@ -135,9 +154,14 @@ export const SERVER_SETUP_COPY: {
     openSettings: "Open settings",
     chooseWhoCanSignUp: "Choose who can sign up",
     keepSignupsOpen: "Keep sign-ups open",
+    // Each master admin turns it on on their own profile (#12782).
+    turnOnTwoFactor: "Turn it on in your profile",
     setUpSmsAndCalls: "Set up SMS and calls",
     useEmailAndPushOnly: "Use email and push only",
     seeGlobalProbes: "See global probes",
+    // Settings > Emails, where the Outage Notifications card is (#12787).
+    setUpOutageNotifications: "Set up outage notifications",
+    seeGlobalRunners: "See global Runners",
     notNeeded: "Not needed",
     howToBackUp: "How to back up",
     // While the server cannot tell how it was installed: both, each named (#9378).
@@ -146,6 +170,11 @@ export const SERVER_SETUP_COPY: {
     setUpBackups: "Set up backups",
     isBackedUp: "This server is backed up",
     readTheGuide: "Read the guide",
+    // The Slack and Microsoft Teams apps' own guides, each named (#12944).
+    howToSetUpSlack: "How to set up Slack",
+    howToSetUpMicrosoftTeams: "How to set up Microsoft Teams",
+    howToFixSlack: "How to fix Slack",
+    howToFixMicrosoftTeams: "How to fix Microsoft Teams",
     addLlmProvider: "Add an LLM provider",
     setUpSingleSignOn: "Set up single sign-on",
     undo: "Undo",
@@ -337,6 +366,39 @@ const getChoiceTitle: (id: ServerSetupCheckId) => string = (
   }
 };
 
+/*
+ * A line the Slack and Microsoft Teams row says of an app, with its times
+ * written the reader's way.
+ */
+const getWorkspaceAppLine: (
+  line: WorkspaceAppSetupLine,
+  formatTime: FormatTime,
+) => { template: string; values: TemplateValues } = (
+  line: WorkspaceAppSetupLine,
+  formatTime: FormatTime,
+): { template: string; values: TemplateValues } => {
+  const values: TemplateValues = { ...line.values };
+
+  for (const [key, iso] of Object.entries(line.times)) {
+    values[key] = formatTime(iso);
+  }
+
+  return { template: line.template, values: values };
+};
+
+/*
+ * Whether the row offers an app's guide to fixing it: while it fails, and
+ * while the server's own check of it could not ask (Microsoft Teams).
+ */
+const needsWorkspaceAppGuide: (app: WorkspaceAppStatus) => boolean = (
+  app: WorkspaceAppStatus,
+): boolean => {
+  return (
+    app.state === WorkspaceAppState.Failing ||
+    (app.state === WorkspaceAppState.Untested && Boolean(app.checkProblem))
+  );
+};
+
 export const getServerSetupRow: (data: {
   check: ServerSetupCheckResult;
   definition: ServerSetupCheckDefinition;
@@ -355,7 +417,16 @@ export const getServerSetupRow: (data: {
 
   let status: ServerSetupRow["status"] = {
     template: ServerSetupChecklistUtil.getStatusWords(check),
-    values: { time: time },
+    values: {
+      time: time,
+      // Who refused the credentials when they were checked (#12949).
+      ...(check.isCredentialsRefused
+        ? {
+            sentThrough:
+              check.sentThrough || (translateText("The provider") as string),
+          }
+        : {}),
+    },
   };
   let isFinished: boolean = check.isFinished;
 
@@ -371,6 +442,52 @@ export const getServerSetupRow: (data: {
           reason: reason,
         },
       });
+    }
+  };
+
+  /*
+   * When a channel's credentials were last checked, without sending
+   * (#12949): taken, or why the check could not tell. A refusal is said by
+   * the status line, and what the provider said under it. SMS and calls
+   * share their Twilio account, and so one check: said once.
+   */
+  const credentialsChecked: (
+    channel: ServerSetupCheckResult["channels"][number],
+  ) => void = (channel: ServerSetupCheckResult["channels"][number]): void => {
+    if (
+      !channel.credentialsCheckedAt ||
+      channel.isCredentialsRefused ||
+      channel.state === ServerSendingState.NotSetUp
+    ) {
+      return;
+    }
+
+    const checkedAt: string = data.formatTime(channel.credentialsCheckedAt);
+    const line: ServerSetupRow["checked"][number] = channel.credentialsUnchecked
+      ? {
+          template: SERVER_SETUP_CREDENTIALS_WORDS.unchecked,
+          values: { time: checkedAt, reason: channel.credentialsUnchecked },
+        }
+      : {
+          template: SERVER_SETUP_CREDENTIALS_WORDS.accepted,
+          values: {
+            sentThrough:
+              channel.sentThrough || (translateText("The provider") as string),
+            time: checkedAt,
+          },
+        };
+
+    const isSaid: boolean = checked.some(
+      (said: ServerSetupRow["checked"][number]): boolean => {
+        return (
+          said.template === line.template &&
+          JSON.stringify(said.values) === JSON.stringify(line.values)
+        );
+      },
+    );
+
+    if (!isSaid) {
+      checked.push(line);
     }
   };
 
@@ -401,6 +518,10 @@ export const getServerSetupRow: (data: {
               }
             : { template: check.reason, values: {} },
         );
+      }
+
+      for (const channel of check.channels) {
+        credentialsChecked(channel);
       }
 
       if (check.status === ServerSetupStatus.NotSetUp) {
@@ -478,6 +599,28 @@ export const getServerSetupRow: (data: {
       }
       break;
 
+    // Who has it off, by email, and where each turns it on (#12782).
+    case ServerSetupCheckId.MasterAdminTwoFactor:
+      if (
+        check.status === ServerSetupStatus.NotSetUp &&
+        check.masterAdminsWithoutTwoFactor &&
+        check.masterAdminsWithoutTwoFactor.length > 0
+      ) {
+        checked.push({
+          template: SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+          values: { emails: check.masterAdminsWithoutTwoFactor.join(", ") },
+        });
+      }
+
+      if (check.status === ServerSetupStatus.NotSetUp) {
+        actions.push({
+          kind: "guide",
+          title: SERVER_SETUP_COPY.actions.turnOnTwoFactor,
+          url: MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+        });
+      }
+      break;
+
     case ServerSetupCheckId.SmsAndCalls:
       for (const channel of check.channels) {
         if (
@@ -499,6 +642,10 @@ export const getServerSetupRow: (data: {
 
       if (check.status === ServerSetupStatus.Failing) {
         providerSaid(check.sentThrough, check.reason);
+      }
+
+      for (const channel of check.channels) {
+        credentialsChecked(channel);
       }
 
       /*
@@ -539,6 +686,17 @@ export const getServerSetupRow: (data: {
           kind: "route",
           title: SERVER_SETUP_COPY.actions.seeGlobalProbes,
           route: route(PageMap.SETTINGS_PROBES),
+        });
+      }
+      break;
+
+    // Listed only while there is a global Runner (#12963).
+    case ServerSetupCheckId.GlobalRunners:
+      if (!check.isFinished) {
+        actions.push({
+          kind: "route",
+          title: SERVER_SETUP_COPY.actions.seeGlobalRunners,
+          route: route(PageMap.SETTINGS_GLOBAL_RUNNERS),
         });
       }
       break;
@@ -603,6 +761,17 @@ export const getServerSetupRow: (data: {
       }
       break;
 
+    // Who is told when email stops (#12787): set, and tested, on Settings > Emails.
+    case ServerSetupCheckId.OutageNotifications:
+      if (!check.isFinished) {
+        actions.push({
+          kind: "route",
+          title: SERVER_SETUP_COPY.actions.setUpOutageNotifications,
+          route: route(PageMap.SETTINGS_SMTP),
+        });
+      }
+      break;
+
     case ServerSetupCheckId.UpdateChecks:
       if (check.status === ServerSetupStatus.Done && check.time) {
         checked.push({
@@ -643,6 +812,50 @@ export const getServerSetupRow: (data: {
         actions.push({ kind: "test", title: "", channel: channel });
       }
       break;
+
+    case ServerSetupCheckId.SlackAndMicrosoftTeams: {
+      /*
+       * Each app the server runs with (#12944), under the row: why it
+       * fails, in OneUptime Health's words, when it last worked, or why it
+       * is not checked yet - and the guide to each that needs one.
+       */
+      const apps: Array<WorkspaceAppStatus> = check.workspaceApps || [];
+
+      for (const app of apps) {
+        for (const line of WorkspaceAppHealthUtil.getSetupLines(app)) {
+          checked.push(getWorkspaceAppLine(line, data.formatTime));
+        }
+      }
+
+      if (check.status === ServerSetupStatus.NotSetUp) {
+        actions.push({
+          kind: "guide",
+          title: SERVER_SETUP_COPY.actions.howToSetUpSlack,
+          url: WORKSPACE_APP_GUIDES[WorkspaceApp.Slack].setUp,
+        });
+        actions.push({
+          kind: "guide",
+          title: SERVER_SETUP_COPY.actions.howToSetUpMicrosoftTeams,
+          url: WORKSPACE_APP_GUIDES[WorkspaceApp.MicrosoftTeams].setUp,
+        });
+      } else {
+        for (const app of apps) {
+          if (!needsWorkspaceAppGuide(app)) {
+            continue;
+          }
+
+          actions.push({
+            kind: "guide",
+            title:
+              app.app === WorkspaceApp.Slack
+                ? SERVER_SETUP_COPY.actions.howToFixSlack
+                : SERVER_SETUP_COPY.actions.howToFixMicrosoftTeams,
+            url: WorkspaceAppHealthUtil.getSetupGuide(app),
+          });
+        }
+      }
+      break;
+    }
 
     case ServerSetupCheckId.AiProvider:
       if (!check.isFinished) {

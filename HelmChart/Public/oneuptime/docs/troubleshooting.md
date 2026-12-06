@@ -1,4 +1,14 @@
-# Troubleshooting Performance Issues
+# Troubleshooting
+
+When OneUptime is unhealthy or slow on Kubernetes, start with `helm test` or
+the diagnostic script below. Both print what OneUptime says is wrong with
+itself, each with its fix. The
+[OneUptime Health guide](https://oneuptime.com/docs/self-hosted/oneuptime-health)
+explains every finding, with the commands that confirm and fix it on
+Kubernetes, and the Troubleshooting section of the
+[Kubernetes guide](https://oneuptime.com/docs/installation/kubernetes#troubleshooting)
+covers pods that are not ready, a failed migrate Job, the address and its
+certificate, a full volume and background jobs.
 
 ## First, run helm test
 
@@ -12,7 +22,10 @@ Valkey answer, the migrations, the queues, the disks. It prints each finding
 with its fix, then checks that the chart's ingress gateway serves OneUptime
 for your `host`. It asks from inside the cluster, so it needs no `kubectl
 exec` permission, and it fails on anything to fix. The server's setup steps
-still open, such as email and HTTPS, are listed and do not fail it. A test
+still open, such as email and HTTPS, are listed and do not fail it. So are
+OneUptime's checks that could not run, such as whether a server takes jobs
+from the queues where Valkey does not list its connections: while one could
+not run, it says how many found nothing instead of that they pass. A test
 that passes looks like:
 
 ```console
@@ -50,11 +63,69 @@ PersistentVolumeClaim stuck in Pending, and a node that runs OneUptime's pods
 and is NotReady or short of memory or disk. The checks it runs inside a pod
 run in a Ready replica when there is one.
 
+It says when an upgrade is stuck. With the chart's default
+`migrate.hook: false`, `helm upgrade` returns at once: the migrate Job applies
+the new release's migrations in the background, and the new pods wait for
+them, not ready, while the old pods keep serving. A migrate Job that failed is
+critical, with the last 30 lines of its log and how to run it again; one that
+has run for more than 15 minutes, or tries again after a pod of it failed, is
+a warning. A Deployment whose new pods have not been Ready for more than five
+minutes is a finding that names the images of its new and old ReplicaSets,
+and quotes what a new pod says it waits for. Kubernetes deletes the migrate
+Job and its log a day after it finishes; OneUptime keeps the migration that
+failed and its error, and says so among its own findings below, asked of a pod
+of the release that still serves.
+
+It lists the image each of OneUptime's pods runs, by digest, and warns when
+the pods of one of OneUptime's images (app, probe, runner, nginx) do not all
+run one build of it, naming the pods on each. A rollout that did not finish,
+or a moving tag such as `image.tag: release` with `pullPolicy: Always`, pulled
+again when one pod restarted, leaves pods on different releases side by side.
+A pod being replaced or still starting is not counted, nor is a Job's, such as
+the migrate Job's; the pods of a Deployment that is rolling out are left to the
+upgrade check above, which names its old and new images. With `helm` installed,
+it also prints the chart the release runs, with OneUptime's release, the
+revision and its status (`helm list`).
+
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
-disks, the queues, the version, and the server's setup steps such as email and
-probes. These are the same findings `npm run doctor` prints on Docker Compose
-and the Admin Dashboard shows at the top of **OneUptime Health**.
+disks, the queues, telemetry it accepted and then lost and the times it was not
+receiving in the last day, telemetry it refuses now because too much waits in
+its queue, whether the clocks of PostgreSQL, ClickHouse and Valkey agree with
+its own, the version, and the server's setup steps such as email and probes. These are the same findings `npm run doctor` prints on Docker Compose
+and the Admin Dashboard shows at the top of **OneUptime Health**. A check
+OneUptime could not run, such as a query that ran out of time or a ClickHouse
+replica that did not answer, is named with why and never counted as passing:
+the line that says the datastores answer is printed only when every check ran.
+Each check gets a few seconds, so OneUptime answers within about 10: a
+datastore that takes connections but does not answer in time is named as too
+slow. When the app does not answer within 20 seconds, as when a datastore
+hangs, the script says so and goes on, and it stops its `kubectl exec` into the
+app pod after 30.
+
+OneUptime's background jobs check them every 5 minutes and keep what they
+find for 90 days. **OneUptime Health > History** in the Admin Dashboard shows
+the last 30 days: when each problem began, when it cleared, and each day's
+share of checks that found nothing to fix. If the last check is more than 15
+minutes old, the page says so: check that the app pods, or the worker pods if
+you run them apart, are running. The script always checks right away.
+
+The History also shows what changed on the server: each pod that started,
+with the version it runs, each version change, each save of the server
+settings and each migration run. A save is kept with the names of the
+settings it changed and who saved them, never their values. A problem that
+began within 2 hours after an upgrade, a settings change or a migration run
+is shown with it, on the History and at the top of **OneUptime Health**.
+
+Before those, it prints what the chart found wrong with your values when it
+last rendered them: the warnings `helm install` and `helm upgrade` print at the
+end of their output (ACTION REQUIRED, WARNING, IGNORED VALUES, DEPRECATED and
+the notes worth a look), which scroll away in a CI log and which Argo CD never
+shows. The chart renders them into the ConfigMap `<release>-chart-findings`,
+which the script reads with `kubectl` alone, so it prints them when no app pod
+runs too. The app reads the same ConfigMap, and **OneUptime Health** lists each
+of them with its fix. `kubectl get configmap <release>-chart-findings -o yaml`
+shows them too.
 
 When `encryptionSecret` is not the key the database was encrypted with - after
 a reinstall that made a new `<release>-secrets` Secret, for example - the app,
@@ -63,6 +134,15 @@ wrong key. The script finds the reason in their logs and says which value to
 set back. To start them with the key they have anyway, set
 `ALLOW_ENCRYPTION_SECRET_MISMATCH` to `"true"` in the chart's `extraEnv`; see
 [Secrets](https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database).
+
+A values file copied from the chart before 18.1.0 holds
+`telemetryWaitForAsyncInsert: false`, the chart's default then: OneUptime
+acknowledges telemetry, audit log entries and metrics before ClickHouse has
+stored them, so a write ClickHouse refuses is lost. The script reads the
+setting from the environment of OneUptime's pods and warns, when OneUptime's
+own checks cannot run too. Set it to `true`, or remove it, and run
+`helm upgrade`; see
+[Settings whose default changed](https://oneuptime.com/docs/installation/upgrading#settings-whose-default-changed).
 
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:
@@ -83,10 +163,95 @@ renew the certificate.
 The script is **read-only** — it only runs `SELECT` queries and
 `kubectl get/logs/exec` commands. It does not modify any cluster state.
 
+## Pods that wait for PostgreSQL, Valkey or ClickHouse
+
+As it starts, each app, worker, critical-worker, telemetry-writer and ingest
+pod connects to PostgreSQL, Valkey and ClickHouse. It waits for each one until
+it answers, so Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
+answers 503 with the one it waits for and why. Its log says the same each time
+it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
+
+```text
+Waiting for Valkey at oneuptime-valkey.oneuptime.svc.cluster.local:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+`diagnose.sh` prints that cause and what to check. To read it yourself:
+
+```console
+kubectl logs deployment/<release>-app -n <namespace> | grep "Waiting for"
+```
+
+Fix what the line names in your values, then run `helm upgrade`. To have a pod
+exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
+milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
+database migration, still ends the pod after three more tries.
+
+While a pod applies the database migrations itself, with
+`migrate.enabled: false`, `/status/ready` answers 503 with the migration it
+applies and since when, and its log says so every 30 seconds.
+
+The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
+profiles) do not wait for ClickHouse: they start without it, as they queue
+what they receive in Valkey. They try ClickHouse again every 10 seconds and
+connect as soon as it answers, without a restart. Until then, a request that
+reads or writes ClickHouse, such as the network flows a probe sends, answers
+503 with `Retry-After`, and the probe sends it again. The log says so once as
+the pod starts, and once when it has connected:
+
+```text
+ClickHouse at oneuptime-clickhouse.oneuptime.svc.cluster.local:8123 is not connected: connection refused (ECONNREFUSED). Check that ClickHouse is running, and CLICKHOUSE_HOST and CLICKHOUSE_PORT in config.env (Helm: externalClickhouse.host and externalClickhouse.port). This process (APP_ROLE=ingest) runs on without it: until it connects, its requests that read or write ClickHouse answer 503 with Retry-After. Trying again every 10 s.
+```
+
+To read it:
+
+```console
+kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
+```
+
+## Pods that restart after an error in OneUptime's code
+
+An error that OneUptime's code does not catch ends the pod's process, and
+Kubernetes starts it again: the process cannot know what the error left half
+done. Before it exits with code 1, it takes up to 10 seconds to finish its
+queue jobs and save the data it holds. Its log has the error, the pod's role,
+the version and where in the code the error happened:
+
+```text
+Uncaught exception in api (APP_ROLE=worker), version 18.3.1. Exiting with code 1 so Docker or Kubernetes starts it again, after up to 10 s finishing its work and saving its data. Set EXIT_ON_UNCAUGHT_EXCEPTION=false to keep it running instead. TypeError: Cannot read properties of undefined (reading 'id')
+    at ...
+```
+
+`kubectl get pods -n <namespace>` shows how often each pod restarted. The log
+of the container that exited stays until the next restart:
+
+```console
+kubectl logs <pod> -n <namespace> --previous | grep -A 20 "Uncaught exception"
+```
+
+Send that log with your bug report. To keep pods running after such an error
+until it is fixed, set this in your values and run `helm upgrade`:
+
+```yaml
+extraEnv:
+  - name: EXIT_ON_UNCAUGHT_EXCEPTION
+    value: "false"
+```
+
+A connection's error that nothing listened for, such as `ECONNRESET`, ends that
+connection only: it is logged, and the pod keeps running. A promise rejection
+that nothing handled is logged with its stack, on a line that starts with
+`Unhandled promise rejection`, and the pod keeps running. To have it exit then
+too, set `EXIT_ON_UNHANDLED_REJECTION` to `"true"` in `extraEnv`. The support
+bundle in the Admin Dashboard counts both since the pod started.
+
+A queue worker that stops taking jobs while nothing stopped it makes
+`/status/live` fail, so Kubernetes restarts that pod too. Its log says which
+queue: `Queue worker for <queue> stopped taking jobs`.
+
 ## Run it
 
 ```console
-curl -sLO https://raw.githubusercontent.com/OneUptime/oneuptime/main/HelmChart/Public/diagnose.sh
+curl -fsSL https://oneuptime.example.com/install/diagnose -o diagnose.sh
 chmod +x diagnose.sh
 
 # Auto-detects namespace and helm release name
@@ -95,6 +260,14 @@ chmod +x diagnose.sh
 # Or specify them explicitly
 ./diagnose.sh --namespace my-namespace --release my-oneuptime
 ```
+
+Every OneUptime serves the `diagnose.sh` of its own release at
+`/install/diagnose`: put the address you open OneUptime at in place of
+`https://oneuptime.example.com`. `helm install` and `helm upgrade` print the
+commands for your release. While OneUptime does not answer, download it from
+`https://oneuptime.com/install/diagnose` instead, the latest release's, which
+checks earlier releases too. Inside an air gap, the folder `air-gap.sh save`
+writes holds it.
 
 It needs `kubectl`, with access to the cluster, and bash 3.2 or later: the
 `/bin/bash` that comes with macOS runs it, and so does the bash of CentOS 7
@@ -158,6 +331,14 @@ rules:
   - apiGroups: ["metrics.k8s.io"]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # Whether an upgrade is stuck: the migrate Job, and the Deployments'
+  # rollouts with the ReplicaSets they are between.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
   # How people reach OneUptime: the gateway's Service and address, the
   # app's TRUSTED_PROXY_HOPS, and the chart's Ingress or Gateway API routes.
   - apiGroups: [""]
@@ -199,6 +380,16 @@ crashed database's volume is from its node (`nodes/proxy`: get). Without
 them it says so in a line and goes on; they are not counted under COULD NOT
 CHECK.
 
+StorageClasses are the cluster's too. The script lists them
+(`storageclasses`: list) only for a claim that is Pending and names no class,
+to say whether the cluster has the default class the claim waits for.
+Without that it says so in a line, and the claim's finding gives the usual
+causes.
+
+`helm list`, which the chart line asks, reads the release from its Secrets,
+and this Role does not let anyone list Secrets. Without that, the line says
+why the chart is not known, and nothing is counted under COULD NOT CHECK.
+
 ## Output
 
 The script prints findings as it runs and ends with a summary grouped by
@@ -212,6 +403,42 @@ A full report is saved to `oneuptime-diagnostic-<timestamp>.txt` in your current
 directory. Attach this file to support tickets at
 [oneuptime.com/support](https://oneuptime.com/support) so we can help diagnose
 faster.
+
+## Errors in the logs
+
+With `--logs` the report also shows the errors each of OneUptime's pods
+logged in the last hour, as `npm run doctor -- --logs` does on Docker
+Compose: nginx, the app, the workers, ingest, the telemetry writer, the
+probes, PostgreSQL, ClickHouse, Valkey and the migrate Job. It reads every
+replica and every container, init containers too, and for a container that
+restarted, the run before the restart, whose log says why it stopped. Each
+line starts with its pod and its time, and each component shows its last 10
+errors and how many there were:
+
+```console
+./diagnose.sh --logs                     # the last hour
+./diagnose.sh --logs --since 6h          # the last 6 hours (90m, 2d)
+./diagnose.sh --logs --component nginx   # nginx's pods only
+```
+
+A component is what a pod's `app` label names after the release name:
+`app`, `nginx`, `clickhouse`, `migrate`, `probe-one`; `--component probe`
+reads every probe. A line is an error when it says error, fatal, exception,
+panic, failed or unhandled, the words the doctor looks for; a stack trace's
+frames are left out.
+
+Without the script, kubectl reads the same logs, as every pod of OneUptime
+carries the label `appname=oneuptime`:
+
+```console
+kubectl logs -n <namespace> -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors \
+  | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
+```
+
+With a label, kubectl reads only the last 10 lines of each log unless
+`--tail=-1` says otherwise, and stops at the first pod still starting unless
+`--ignore-errors` says otherwise. The run before a pod's last restart:
+`kubectl logs <pod> -n <namespace> --previous`.
 
 ## Exit codes
 
@@ -227,6 +454,36 @@ post-sync job or `helm upgrade ... && ./diagnose.sh` can act on the result:
 With `--exit-zero` it exits `0` whatever it finds. An option it does not know
 still exits `2`.
 
+## For a script: --json and --quiet
+
+`--json` prints only the run, as one JSON document, and exits with the code
+the run exits with without it:
+
+```console
+./diagnose.sh --json
+```
+
+It is the shape `npm run doctor -- --json` prints on Docker Compose,
+`Scripts/Install/DoctorReport.schema.json` in the repository: `tool` is
+`diagnose-sh`, `target` names the kubectl context, namespace, release and
+host it checked, `findings` lists each finding with its `id`, `level`
+(`fix` for CRITICAL, `warn` for WARNING, `note` for INFO), `source`,
+`component`, `title` and `fix`, and `skipped` lists what COULD NOT CHECK
+lists. Each finding's `id`, such as `valkey-evictions`, stays the same from
+version to version, whatever its words say, so match on it, never on
+`title`. What OneUptime found of itself has `source` `server` and keeps the
+id OneUptime gives it. While `schemaVersion` is `1`, fields and ids may be
+added, and none is renamed or removed.
+
+`--quiet` prints nothing when every check ran and none found anything
+critical or worth a warning, and otherwise only those, with their actions:
+
+```console
+./diagnose.sh --quiet
+```
+
+With either, the report file is written only when `--output` names one.
+
 ## Options
 
 ```console
@@ -234,5 +491,8 @@ still exits `2`.
 ./diagnose.sh --no-color          # plain text (for piping/logging)
 ./diagnose.sh --output report.txt # custom report file path to send to OneUptime support
 ./diagnose.sh --context staging   # check the cluster of another kubectl context
+./diagnose.sh --logs              # and the errors each pod logged (--since, --component)
 ./diagnose.sh --exit-zero         # exit 0 whatever it finds
+./diagnose.sh --json              # the run as one JSON document
+./diagnose.sh --quiet             # nothing when all is well
 ```

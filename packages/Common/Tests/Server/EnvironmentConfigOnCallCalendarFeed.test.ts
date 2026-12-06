@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import fs from "fs";
 import path from "path";
 
@@ -95,13 +96,49 @@ describe("DISABLE_ON_CALL_CALENDAR_FEED", () => {
     expect(config.DisableOnCallCalendarFeed).toBe(true);
   });
 
-  it("is off for anything that is not the literal true", async () => {
-    for (const value of ["false", "", "1", "yes", "TRUE", "True", " true"]) {
+  /*
+   * An operator who writes TRUE means it: the feeds answer 503, as they do
+   * for true (#12876).
+   */
+  it("is on for true in any case, trimmed", async () => {
+    for (const value of ["TRUE", "True", " true"]) {
       const config: EnvironmentConfigShape = await load({
         DISABLE_ON_CALL_CALENDAR_FEED: value,
       });
 
-      expect(config.DisableOnCallCalendarFeed).toBe(false);
+      expect(config.DisableOnCallCalendarFeed).toBe(true);
+    }
+  });
+
+  it("is off for false, blank, and anything that is not true or false", async () => {
+    const warnSpy: SpyInstance<typeof console.warn> = jest
+      .spyOn(console, "warn")
+      .mockImplementation((): void => {});
+
+    try {
+      for (const value of ["false", "FALSE", "", "1", "yes"]) {
+        const config: EnvironmentConfigShape = await load({
+          DISABLE_ON_CALL_CALENDAR_FEED: value,
+        });
+
+        expect(config.DisableOnCallCalendarFeed).toBe(false);
+      }
+
+      // 1 and yes are not read as true, and are said rather than ignored.
+      expect(
+        warnSpy.mock.calls
+          .map((call: Array<unknown>): string => {
+            return String(call[0]);
+          })
+          .filter((line: string): boolean => {
+            return line.includes("DISABLE_ON_CALL_CALENDAR_FEED=");
+          }),
+      ).toEqual([
+        expect.stringContaining('DISABLE_ON_CALL_CALENDAR_FEED="1"'),
+        expect.stringContaining('DISABLE_ON_CALL_CALENDAR_FEED="yes"'),
+      ]);
+    } finally {
+      warnSpy.mockRestore();
     }
   });
 });

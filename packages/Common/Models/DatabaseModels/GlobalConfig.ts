@@ -1596,7 +1596,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Email,
     title: "Admin Notification Email",
     description:
-      "Email to send admin notifications to (when probes are offline, etc.)",
+      "Where OneUptime emails about this server, such as a probe that goes offline, a new version, or an outage notification about anything but email.",
   })
   @Column({
     type: ColumnType.Email,
@@ -1608,10 +1608,12 @@ export default class GlobalConfig extends GlobalConfigModel {
   public adminNotificationEmail?: Email = undefined;
 
   /*
-   * Where OneUptime texts the master admins when the server's email stops
-   * working or every global probe stops reporting, and when they work again
-   * (#6879, Types/ServerSending/ServerAlerts). Null: no SMS. A master
-   * admin's choice, on Settings > Emails.
+   * Where OneUptime texts the master admins when something on the server
+   * stops working - each subject of Types/ServerSending/ServerAlerts: its
+   * email, its other channels, its probes, its background work, its
+   * datastores, its backups, what OneUptime Health finds to fix - and when
+   * it works again (#6879, #12804). Null: no SMS. A master admin's choice,
+   * on Settings > Emails.
    */
   @ColumnAccessControl({
     create: [],
@@ -1622,7 +1624,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Phone,
     title: "Server Alert Phone Number",
     description:
-      "Where OneUptime texts master admins when this server's email stops working or its global probes stop reporting, and when they work again.",
+      "Where OneUptime texts master admins when something on this server stops working, such as its email, probes or backups, and when it works again.",
   })
   @Column({
     type: ColumnType.Phone,
@@ -1647,7 +1649,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Boolean,
     title: "Server Alerts by Push",
     description:
-      "Whether master admins get push notifications on their own devices when this server's email stops working or its global probes stop reporting.",
+      "Whether master admins get a push on their own devices when something on this server stops working, such as its email, probes or backups.",
   })
   @Column({
     type: ColumnType.Boolean,
@@ -1669,7 +1671,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.JSON,
     title: "Server Alert State",
     description:
-      "What OneUptime last told master admins about this server's email and global probes, and when.",
+      "What OneUptime last told master admins about each thing on this server that can stop working, and when.",
   })
   @Column({
     type: ColumnType.JSON,
@@ -2590,19 +2592,24 @@ export default class GlobalConfig extends GlobalConfigModel {
     read: [],
     update: [],
   })
+  /*
+   * On by default, as every other capacity check is (#12783): a server says
+   * it is running out of room unasked. Turned off, ClickHouse's disk sends
+   * no email and no Master Admin Alert.
+   */
   @TableColumn({
     type: TableColumnType.Boolean,
     title: "ClickHouse Capacity Notifications",
     description:
       "Notify master administrators when ClickHouse capacity rises above the configured threshold.",
-    defaultValue: false,
+    defaultValue: true,
     isDefaultValueColumn: true,
     required: true,
   })
   @Column({
     type: ColumnType.Boolean,
     nullable: false,
-    default: false,
+    default: true,
   })
   public clickhouseCapacityNotificationEnabled?: boolean = undefined;
 
@@ -3337,6 +3344,55 @@ export default class GlobalConfig extends GlobalConfigModel {
   public serverSendingHealth?: JSONObject = undefined;
 
   /*
+   * What the server remembers of the Slack app it runs with (#12944, Types/
+   * Workspace/WorkspaceAppHealth): when Slack's last request was accepted,
+   * since when its requests are refused for their signature, and how the
+   * last token exchanges with the app's client ID and secret went. Written
+   * by OneUptime only (isRoot), as Slack is used: GlobalConfigService
+   * refuses a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Slack App Health",
+    description:
+      "What this server remembers of the Slack app it runs with: when Slack's last request was accepted, since when its requests are refused for their signature, and how its last token exchanges went.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public slackAppHealth?: JSONObject = undefined;
+
+  /*
+   * What the server remembers of the Microsoft Teams app it runs with
+   * (#12944): when Microsoft Entra ID last gave the bot a token, since when
+   * it refuses the app's sign-in and its error (an expired client secret:
+   * AADSTS7000222), and the server's own last check. Written by OneUptime
+   * only (isRoot), as the bot signs in.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Microsoft Teams App Health",
+    description:
+      "What this server remembers of the Microsoft Teams app it runs with: when Microsoft Entra ID last signed it in, since when it refuses the app's sign-in and why, and when the server last checked it.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public microsoftTeamsAppHealth?: JSONObject = undefined;
+
+  /*
    * What the server's admins chose on its setup checklist (Types/ServerSetup/
    * ServerSetupChecklist): a check the server does without ("We will use
    * email and push only"), one done some way the server cannot see ("This
@@ -3499,6 +3555,34 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public helpAndSupport?: JSONObject = undefined;
+
+  /*
+   * Whether this OneUptime sends its own metrics, traces and logs to a
+   * project of its own (issue #12833, Types/SelfMonitoring/SelfMonitoring):
+   * { enabled, projectId, telemetryIngestionKeyId, dashboardId, monitorIds,
+   * changedAt, changedByUserId }. Null until a master admin turns on Admin
+   * Dashboard > Settings > Monitor This OneUptime; what was made is kept
+   * while it is off. The App's services read it every minute, and tell the
+   * global probes. Written by OneUptime only (isRoot), through the page's
+   * own route, which makes the project, its key, dashboard and monitors:
+   * GlobalConfigService refuses a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Self Monitoring",
+    description:
+      "Whether this OneUptime sends its own metrics, traces and logs to a project of its own, which project, and who turned it on or off.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public selfMonitoring?: JSONObject = undefined;
 
   /*
    * Self-hosted opt-in (issue #11265): whether SMS and voice call notifications

@@ -7,23 +7,36 @@ import InstallationHealthUtil, {
   CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT,
   ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS,
   INSTALLATION_HEALTH_ADMIN_PATHS,
+  INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_SECONDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
+  INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+  INSTALLATION_HEALTH_UNCHECKED_FIX,
+  INSTALLATION_HEALTH_UNCHECKED_WORDS,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
   InstallationHealthCheck,
+  InstallationHealthClickhouseSnapshot,
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
   InstallationHealthLevel,
   InstallationHealthProduct,
   InstallationHealthProducts,
+  InstallationHealthUnchecked,
+  InstallationHealthUncheckedReason,
   POSTGRES_BLOCKED_QUERIES_FIX_COUNT,
   POSTGRES_CONNECTIONS_FIX_PERCENT,
   POSTGRES_CONNECTIONS_WARN_PERCENT,
@@ -36,6 +49,24 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
+import {
+  ClickhouseInsertRefusalCode,
+  ClickhouseReplicasState,
+} from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
+import { ClickhouseRetentionBacklog } from "../../../Types/AnalyticsDatabase/ClickhouseRetention";
+import {
+  InstanceCapacityForecast,
+  InstanceCapacityForecastBasis,
+} from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
+import {
+  MarkdownHeading,
+  readMarkdownHeadings,
+} from "../../../Server/Types/MarkdownHeadings";
+import {
+  ProcessConfig,
+  ProcessRunning,
+} from "../../../Types/InstallationHealth/ProcessHealth";
 import InstallationHealthSetupReason, {
   INSTALLATION_HEALTH_SETUP_REASON_WORDS,
   MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
@@ -73,6 +104,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import fs from "fs";
 import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
@@ -192,9 +224,48 @@ function healthyFacts(
         totalInBytes: 100 * GB,
       },
     ],
-    // A server works it, and its scheduled jobs are on time (#12927).
-    queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
+    /*
+     * A server works it, and its scheduled jobs are on time (#12927); none
+     * of its jobs failed in the last hour (#12932).
+     */
+    queues: [
+      {
+        name: "Worker",
+        waiting: 3,
+        workers: 2,
+        overdue: 0,
+        failures: {
+          lastFifteenMinutes: 0,
+          lastHour: 0,
+          lastAt: null,
+          job: null,
+          reason: null,
+        },
+      },
+    ],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Twilio's callbacks: none refused, and none waited for (#12940).
+    twilioCallbacks: {
+      kinds: [],
+      unanswered: {
+        sms: 0,
+        calls: 0,
+        newestUnansweredAt: null,
+        newestAnsweredAt: null,
+      },
+      isOnCallCallsInUse: false,
+      readAt: EARLIER,
+    },
+    // Every process read, and none restarting (#12763).
+    processes: {
+      checkedAt: EARLIER,
+      installKind: "docker-compose",
+      running: [],
+      ended: [],
+      missingRoles: [],
+    },
+    // Each scheduled job runs, and none keeps failing (#12929).
+    scheduledJobs: { notRunning: [], failing: [], skipped: [] },
     version: {
       current: "14.0.108",
       latest: "14.0.108",
@@ -202,6 +273,18 @@ function healthyFacts(
       isUpdateCheckDisabled: false,
     },
     serverSetup: checklist(),
+    // Its global Runner heartbeated a minute before the look (#12963).
+    globalRunners: {
+      runners: [
+        {
+          id: "runner-1",
+          name: "Global Runner",
+          lastAlive: EARLIER,
+          markedOfflineAt: null,
+        },
+      ],
+      silentBefore: "2026-11-10T09:26:00.000Z",
+    },
     ...overrides,
   };
 }
@@ -236,6 +319,8 @@ describe("a healthy server", () => {
     expect(answer).toEqual({
       findings: [],
       checked: Object.values(InstallationHealthCheck),
+      // Every check ran (#12759).
+      unchecked: [],
       version: healthyFacts().version,
       // A reader that did not ask for the products says nothing of them.
       products: null,
@@ -619,6 +704,90 @@ describe("the datastores", () => {
     },
   );
 
+  /*
+   * #12760: a datastore that takes connections and hangs held every read
+   * of it for as long as its client lets it. Its ping now has a deadline,
+   * and one past it is something to fix, said as too slow: starting it is
+   * no fix.
+   */
+  test.each([
+    [
+      "PostgreSQL",
+      { isPostgresConnected: false },
+      InstallationHealthCheck.Postgres,
+      InstallationHealthFindingId.Postgres,
+    ],
+    [
+      "ClickHouse",
+      { isClickhouseConnected: false },
+      InstallationHealthCheck.Clickhouse,
+      InstallationHealthFindingId.Clickhouse,
+    ],
+    [
+      "Valkey",
+      { isValkeyConnected: false },
+      InstallationHealthCheck.Valkey,
+      InstallationHealthFindingId.Valkey,
+    ],
+    [
+      "Queue Valkey",
+      { isQueueValkeySeparate: true, isQueueValkeyConnected: false },
+      InstallationHealthCheck.QueueValkey,
+      InstallationHealthFindingId.QueueValkey,
+    ],
+  ])(
+    "%s that did not answer its ping in time is something to fix, said as too slow",
+    (
+      title: string,
+      overrides: Partial<InstallationHealthFacts>,
+      check: InstallationHealthCheck,
+      id: InstallationHealthFindingId,
+    ) => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          ...overrides,
+          slowPings: [{ check: check, seconds: 3 }],
+        }),
+      );
+
+      expect(finding.id).toBe(id);
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.title).toBe(title);
+      expect(finding.sentence).toBe(
+        `${title} took more than 3 seconds to answer a ping.`,
+      );
+      expect(finding.fixSentence).toBe(
+        `Check that ${title} is not overloaded or stuck, and read its log for the reason.`,
+      );
+      // The seconds, in the reader's plural on the card.
+      expect(finding.plurals).toEqual({
+        seconds: { count: 3, ...INSTALLATION_HEALTH_SECONDS },
+      });
+    },
+  );
+
+  test("a datastore down for another reason is still said as down, while another was too slow", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({
+          isClickhouseConnected: false,
+          isValkeyConnected: false,
+          slowPings: [
+            { check: InstallationHealthCheck.Clickhouse, seconds: 3 },
+          ],
+        }),
+      );
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.sentence;
+      }),
+    ).toEqual([
+      "ClickHouse took more than 3 seconds to answer a ping.",
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.Valkey].words,
+    ]);
+  });
+
   test("PostgreSQL down: the checklist could not be read, and nothing is said about it", () => {
     expect(
       ids(
@@ -719,6 +888,40 @@ describe("ClickHouse's disk", () => {
     expect(only(withFree(5)).level).toBe(InstallationHealthLevel.Fix);
   });
 
+  test("the fix names the Helm value on Kubernetes, the server's disk on Docker Compose, and both ways when the server cannot tell (#12783)", () => {
+    const fixOn: (installKind: ServerInstallKind | undefined) => string = (
+      installKind: ServerInstallKind | undefined,
+    ): string => {
+      return only({
+        ...withFree(5),
+        serverSetup: checklist({ installKind }),
+      }).fixSentence!;
+    };
+
+    expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
+      INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+    );
+    expect(fixOn(ServerInstallKind.Kubernetes)).toContain(
+      "clickhouse.persistence.size",
+    );
+    expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+      INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose,
+    );
+    expect(fixOn(ServerInstallKind.DockerCompose)).toContain(
+      "the server Docker Compose runs on",
+    );
+
+    const catalogue: string =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk].fix;
+
+    expect(fixOn(ServerInstallKind.Unknown)).toBe(catalogue);
+    expect(fixOn(undefined)).toBe(catalogue);
+    // A server whose setup checklist could not be read keeps it too.
+    expect(only({ ...withFree(5), serverSetup: null }).fixSentence).toBe(
+      catalogue,
+    );
+  });
+
   test("a disk with no size is left out", () => {
     expect(
       InstallationHealthUtil.evaluate(
@@ -727,6 +930,230 @@ describe("ClickHouse's disk", () => {
         }),
       ),
     ).toEqual([]);
+  });
+
+  describe("when it fills (#12799)", () => {
+    const FORECAST_NOW: number = Date.parse("2026-12-04T12:00:00.000Z");
+    const DAY: number = 24 * 60 * 60 * 1000;
+
+    // A 100 GB disk with `free` GB free, forecast to fill in `days`.
+    const filling: (data: {
+      name?: string;
+      free: number;
+      days: number;
+    }) => InstallationHealthFacts["clickhouseDisks"][number] = (data: {
+      name?: string;
+      free: number;
+      days: number;
+    }): InstallationHealthFacts["clickhouseDisks"][number] => {
+      return {
+        name: data.name ?? "clickhouse default",
+        freeInBytes: data.free * GB,
+        totalInBytes: 100 * GB,
+        forecast: {
+          state: "days",
+          days: data.days,
+          perDay: (data.free * GB) / data.days,
+          basis: InstanceCapacityForecastBasis.Partitions,
+          fullAt: new Date(FORECAST_NOW + data.days * DAY).toISOString(),
+        },
+      };
+    };
+
+    test("a disk forecast to fill within two weeks is worth a look, however much is free: when, and at what rate", () => {
+      const disk: InstallationHealthFacts["clickhouseDisks"][number] = filling({
+        free: 60,
+        days: 6,
+      });
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ clickhouseDisks: [disk] }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseDiskForecast,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toBe(
+        `ClickHouse's disk clickhouse default fills in about 6 days, around ${InstallationHealthUtil.formatTime(disk.forecast!.fullAt!)}, at 10\u00A0GB a day: it has 60\u00A0GB free of 100\u00A0GB. When it fills, ClickHouse stops saving telemetry.`,
+      );
+      // The Admin Dashboard writes the days in its reader's plural, and the day on their clock.
+      expect(finding.plurals).toEqual({
+        days: { one: "{{count}} day", other: "{{count}} days", count: 6 },
+      });
+      expect(finding.times).toEqual({ date: disk.forecast!.fullAt });
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast,
+      );
+    });
+
+    test("within three days, or as short of room as the fullest disk's fix, it is something to fix", () => {
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 60, days: 2.5 })] }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 5, days: 10 })] }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+      // Less than a day still reads as about a day.
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 1, days: 0.5 })] }),
+        ).sentence,
+      ).toContain("fills in about 1 day,");
+    });
+
+    test("one finding a disk: the fullest disk filling soon says when; another disk filling soon is its own finding", () => {
+      // The fullest disk is the one filling: its forecast alone.
+      expect(
+        ids(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseDisks: [filling({ free: 15, days: 6 })] }),
+          ),
+        ),
+      ).toEqual([InstallationHealthFindingId.ClickhouseDiskForecast]);
+
+      // The fullest is not growing, another fills in six days: both.
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseDisks: [
+              {
+                name: "chi-0-0 default",
+                freeInBytes: 15 * GB,
+                totalInBytes: 100 * GB,
+              },
+              filling({ name: "chi-0-1 default", free: 60, days: 6 }),
+            ],
+          }),
+        );
+
+      expect(ids(findings).sort()).toEqual(
+        [
+          InstallationHealthFindingId.ClickhouseDisk,
+          InstallationHealthFindingId.ClickhouseDiskForecast,
+        ].sort(),
+      );
+    });
+
+    test("the disk that fills soonest is named", () => {
+      expect(
+        only(
+          healthyFacts({
+            clickhouseDisks: [
+              filling({ name: "chi-0-0 default", free: 60, days: 10 }),
+              filling({ name: "chi-0-1 default", free: 60, days: 4 }),
+            ],
+          }),
+        ).values["disk"],
+      ).toBe("chi-0-1 default");
+    });
+
+    test("a disk filling later, not growing, too new to tell or not read says nothing", () => {
+      const roomy: InstallationHealthFacts["clickhouseDisks"][number] = {
+        name: "clickhouse default",
+        freeInBytes: 60 * GB,
+        totalInBytes: 100 * GB,
+      };
+
+      for (const forecast of [
+        filling({ free: 60, days: 14 }).forecast,
+        {
+          state: "not-growing",
+          perDay: 0,
+          basis: InstanceCapacityForecastBasis.Samples,
+        },
+        { state: "not-enough-history", perDay: null, basis: null },
+        // Days, with no day it fills on: a server from before it was kept.
+        { state: "days", days: 6, perDay: null, basis: null },
+        null,
+        undefined,
+      ] as Array<InstanceCapacityForecast | null | undefined>) {
+        expect(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseDisks: [{ ...roomy, forecast }] }),
+          ),
+        ).toEqual([]);
+      }
+    });
+
+    test("the fix names the install's resize step, and keeping less telemetry", () => {
+      const fixOn: (installKind: ServerInstallKind | undefined) => string = (
+        installKind: ServerInstallKind | undefined,
+      ): string => {
+        return only(
+          healthyFacts({
+            clickhouseDisks: [filling({ free: 60, days: 6 })],
+            serverSetup: checklist({ installKind }),
+          }),
+        ).fixSentence!;
+      };
+
+      expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+      );
+      expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose,
+      );
+      // Where the install cannot be told: this finding's own, with retention too.
+      expect(fixOn(undefined)).toBe(
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseDiskForecast
+        ].fix,
+      );
+
+      for (const installKind of [
+        ServerInstallKind.Kubernetes,
+        ServerInstallKind.DockerCompose,
+        undefined,
+      ]) {
+        expect(fixOn(installKind)).toContain("lower its retention");
+        expect(fixOn(installKind)).toContain("automatic pruning");
+      }
+    });
+
+    test("its guide is the section of the ClickHouse Disk page that says how it fills", () => {
+      const [page, anchor]: Array<string> =
+        INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast.split("#");
+
+      expect(page).toBe("/docs/self-hosted/clickhouse-disk");
+      expect(
+        readMarkdownHeadings(
+          fs.readFileSync(
+            path.join(
+              REPOSITORY_ROOT,
+              "packages/App/FeatureSet/Docs/Content/en/self-hosted/clickhouse-disk.md",
+            ),
+            "utf8",
+          ),
+        ).map((heading: MarkdownHeading): string => {
+          return heading.anchor;
+        }),
+      ).toContain(anchor);
+    });
+
+    test("read back in a browser, the finding keeps its days and its day", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            clickhouseDisks: [filling({ free: 60, days: 6 })],
+          }),
+          addressProof: null,
+          checkedAt: "2026-12-04T12:00:00.000Z",
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
+    });
   });
 
   test("bytes as people read a disk", () => {
@@ -1444,7 +1871,7 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-backups");
-    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
       "Failing: the last backup failed on 2026-11-10 09:30 UTC for lack of disk space.",
     );
@@ -1467,7 +1894,7 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-backups");
-    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
       "Failing: the last backup, on 2026-11-10 09:30 UTC, was not copied off the server.",
     );
@@ -1497,6 +1924,48 @@ describe("the server setup checklist, in its own words", () => {
         }),
       ).toEqual([]);
     }
+  });
+
+  // #12788: backups set up that failed or stopped are something to fix; never set up, a warning.
+  test("backups that failed or stopped are something to fix", () => {
+    const dayMs: number = 24 * 60 * 60 * 1000;
+    const levelOf: (overrides: Partial<ServerSetupFacts>) => string = (
+      overrides: Partial<ServerSetupFacts>,
+    ): string => {
+      return only(healthyFacts({ serverSetup: checklist(overrides) })).level;
+    };
+
+    expect(
+      levelOf({
+        lastBackup: null,
+        lastScriptBackup: {
+          at: new Date(Date.now() - dayMs).toISOString(),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(
+      levelOf({
+        lastBackup: null,
+        lastScriptBackup: {
+          at: new Date(Date.now() - 8 * dayMs).toISOString(),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(
+      levelOf({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "disk full",
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(levelOf({ lastBackup: null })).toBe(InstallationHealthLevel.Warn);
   });
 
   test("a failing channel that says no why, or not whom it was sent through, says since when alone", () => {
@@ -1616,6 +2085,31 @@ describe("a failing channel says why, and one that pages people is to fix", () =
     );
     expect(finding.sentence).toBe(
       "Failing: SMS or calls sent since 2026-11-10 09:30 UTC were not delivered. Twilio said: Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+    );
+  });
+
+  test("SMS whose Twilio account was refused when the credentials were checked: to fix, and says when they were checked (#12949)", () => {
+    const CHECKED: string = "2026-11-11T07:00:00.000Z";
+    const REFUSED: string =
+      "Twilio error 20003: Twilio did not accept the account's credentials.";
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, REFUSED, {
+            credentialsCheckedAt: CHECKED,
+            isCredentialsRefused: true,
+          }),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-sms-and-calls");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.credentialsRefused,
+    );
+    expect(finding.sentence).toBe(
+      `Failing: Twilio refused this server's credentials when they were checked on 2026-11-11 07:00 UTC. Twilio said: ${REFUSED}`,
     );
   });
 
@@ -1786,6 +2280,17 @@ describe("worst first", () => {
   });
 });
 
+/*
+ * The values a fix says and its words do not, each filled wherever the
+ * finding is: the commands that free the telemetry past its retention
+ * (#12779), whose tables and partitions the words name.
+ */
+const FIX_ONLY_VALUES: Partial<
+  Record<InstallationHealthFindingId, Array<string>>
+> = {
+  [InstallationHealthFindingId.RetentionNotApplied]: ["materialize", "drop"],
+};
+
 describe("the words", () => {
   test("every finding's words, fix and title are filled from its own values, with no placeholder left", () => {
     for (const id of Object.values(InstallationHealthFindingId)) {
@@ -1793,9 +2298,11 @@ describe("the words", () => {
         INSTALLATION_HEALTH_WORDS[id];
       const placeholders: Array<string> = getTemplatePlaceholders(words.words);
 
-      // The fix uses no value the words do not.
+      // The fix uses no value the words do not, but the commands only it gives.
       for (const placeholder of getTemplatePlaceholders(words.fix)) {
-        expect(placeholders).toContain(placeholder);
+        expect([...placeholders, ...(FIX_ONLY_VALUES[id] || [])]).toContain(
+          placeholder,
+        );
       }
 
       expect(words.title.length).toBeGreaterThan(0);
@@ -1906,6 +2413,455 @@ describe("the answer, read back in a browser", () => {
     expect(parsed!.findings[0]!.adminPath).toBe(null);
     expect(parsed!.findings[0]!.guidePath).toBe(null);
     expect(parsed!.findings[1]!.adminPath).toBe("/admin/setup");
+  });
+});
+
+/*
+ * #12759: a check that could not run is named, with why, and left out of
+ * what was looked at - never read as all right.
+ */
+describe("the checks that could not run", () => {
+  function answerOf(facts: InstallationHealthFacts): InstallationHealthAnswer {
+    return InstallationHealthUtil.getAnswer({
+      facts: facts,
+      addressProof: null,
+      checkedAt: EARLIER,
+    });
+  }
+
+  function checksOf(
+    unchecked: Array<InstallationHealthUnchecked> | undefined,
+  ): Array<InstallationHealthCheck> {
+    return (unchecked || []).map(
+      (entry: InstallationHealthUnchecked): InstallationHealthCheck => {
+        return entry.check;
+      },
+    );
+  }
+
+  test("a read that failed is worth a look: the check, the first line of why, and where it is looked into; it is not counted as looked at", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.Failed,
+          error: "Timeout error.",
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding = only(facts);
+
+    expect(finding.id).toBe("unchecked-clickhouse-disk");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.title).toBe("ClickHouse disk");
+    expect(finding.sentence).toBe("Could not be checked: Timeout error.");
+    expect(finding.fixSentence).toBe(INSTALLATION_HEALTH_UNCHECKED_FIX.failed);
+    expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).toEqual(
+      Object.values(InstallationHealthCheck).filter(
+        (check: InstallationHealthCheck): boolean => {
+          return check !== InstallationHealthCheck.ClickhouseDisk;
+        },
+      ),
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.Failed
+          ],
+        values: { error: "Timeout error." },
+        sentence: "Could not be checked: Timeout error.",
+      },
+    ]);
+  });
+
+  test("ClickHouse replicas that did not answer are named, worth a look, and the disks that answered are still read", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({
+          clickhouseDisks: [
+            {
+              name: "clickhouse-1 default",
+              freeInBytes: 5 * GB,
+              totalInBytes: 100 * GB,
+            },
+          ],
+          unchecked: [
+            {
+              check: InstallationHealthCheck.ClickhouseDisk,
+              reason: InstallationHealthUncheckedReason.ReplicasUnanswered,
+              replicas: ["clickhouse-2", "clickhouse-3"],
+            },
+          ],
+        }),
+      );
+
+    expect(ids(findings)).toEqual([
+      InstallationHealthFindingId.ClickhouseDisk,
+      "unchecked-clickhouse-disk",
+    ]);
+    expect(findings[1]!.level).toBe(InstallationHealthLevel.Warn);
+    expect(findings[1]!.sentence).toBe(
+      "Could not be checked on clickhouse-2, clickhouse-3, which did not answer.",
+    );
+    expect(findings[1]!.fixSentence).toBe(
+      INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered,
+    );
+  });
+
+  test("one not asked because a datastore it needs does not answer is no finding of its own - the datastore's is - but is named", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      isClickhouseConnected: false,
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.DatastoreDown,
+          datastore: InstallationHealthCheck.Clickhouse,
+        },
+      ],
+    });
+
+    expect(ids(InstallationHealthUtil.evaluate(facts))).toEqual([
+      InstallationHealthFindingId.Clickhouse,
+    ]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.ClickhouseDisk,
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.DatastoreDown
+          ],
+        values: { datastore: "ClickHouse" },
+        sentence: "Could not be checked, as ClickHouse does not answer.",
+      },
+    ]);
+  });
+
+  test("who works the queues, where Valkey did not list its connections, is named as not known, with no finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      queues: [{ name: "Worker", waiting: 3, workers: null, overdue: null }],
+    });
+
+    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(InstallationHealthCheck.QueueWorkers);
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.QueueWorkers,
+        title: "Queue workers",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.ConnectionsUnlisted
+          ],
+        values: {},
+        sentence:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.ConnectionsUnlisted
+          ],
+      },
+    ]);
+  });
+
+  test("queues that could not be read leave who works them unknown too, for the same reason, and are one finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      queues: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.Queues,
+          reason: InstallationHealthUncheckedReason.Failed,
+          error: "Connection is closed. (Worker)",
+        },
+      ],
+    });
+
+    expect(ids(InstallationHealthUtil.evaluate(facts))).toEqual([
+      "unchecked-queues",
+    ]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(checksOf(answer.unchecked)).toEqual([
+      InstallationHealthCheck.Queues,
+      InstallationHealthCheck.QueueWorkers,
+    ]);
+    expect(
+      answer.unchecked!.map((entry: InstallationHealthUnchecked): string => {
+        return entry.sentence;
+      }),
+    ).toEqual([
+      "Could not be checked: Connection is closed. (Worker)",
+      "Could not be checked: Connection is closed. (Worker)",
+    ]);
+    expect(answer.checked).not.toContain(InstallationHealthCheck.Queues);
+    expect(answer.checked).not.toContain(InstallationHealthCheck.QueueWorkers);
+  });
+
+  test("a check said twice is named once, as it was first said", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        unchecked: [
+          {
+            check: InstallationHealthCheck.ClickhouseHealth,
+            reason: InstallationHealthUncheckedReason.DatastoreDown,
+            datastore: InstallationHealthCheck.Clickhouse,
+          },
+          {
+            check: InstallationHealthCheck.ClickhouseHealth,
+            reason: InstallationHealthUncheckedReason.Failed,
+            error: "Timeout error.",
+          },
+        ],
+      }),
+    );
+
+    expect(answer.unchecked).toHaveLength(1);
+    expect(answer.unchecked![0]!.sentence).toBe(
+      "Could not be checked, as ClickHouse does not answer.",
+    );
+    expect(answer.findings).toEqual([]);
+  });
+
+  test("a reason without its detail still reads as a sentence", () => {
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.Migrations,
+        reason: InstallationHealthUncheckedReason.Failed,
+      }).sentence,
+    ).toBe("Could not be checked: no reason was given");
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.OwnChecks,
+        reason: InstallationHealthUncheckedReason.DatastoreDown,
+      }).sentence,
+    ).toBe("Could not be checked, as a datastore does not answer.");
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.ClickhouseDisk,
+        reason: InstallationHealthUncheckedReason.ReplicasUnanswered,
+      }).sentence,
+    ).toBe("Could not be checked on a replica, which did not answer.");
+  });
+
+  test("every check has a name, and every reason its words, filled only from the values it gives", () => {
+    for (const check of Object.values(InstallationHealthCheck)) {
+      expect(INSTALLATION_HEALTH_CHECK_TITLES[check].length).toBeGreaterThan(0);
+    }
+
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.Failed
+        ],
+      ),
+    ).toEqual(["error"]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.DatastoreDown
+        ],
+      ),
+    ).toEqual(["datastore"]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.ConnectionsUnlisted
+        ],
+      ),
+    ).toEqual([]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.ReplicasUnanswered
+        ],
+      ),
+    ).toEqual(["replicas"]);
+    expect(
+      getTemplatePlaceholders(INSTALLATION_HEALTH_UNCHECKED_FIX.failed),
+    ).toEqual([]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered,
+      ),
+    ).toEqual([]);
+  });
+
+  test("read back in a browser: round-trips, a row it does not know is left out, and an older server's answer has none", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        isClickhouseConnected: false,
+        clickhouseDisks: [],
+        unchecked: [
+          {
+            check: InstallationHealthCheck.PostgresHealth,
+            reason: InstallationHealthUncheckedReason.Failed,
+            error: "permission denied for table pg_stat_activity",
+          },
+          {
+            check: InstallationHealthCheck.ClickhouseDisk,
+            reason: InstallationHealthUncheckedReason.DatastoreDown,
+            datastore: InstallationHealthCheck.Clickhouse,
+          },
+        ],
+      }),
+    );
+
+    expect(ids(answer.findings)).toEqual([
+      InstallationHealthFindingId.Clickhouse,
+      "unchecked-postgres-health",
+    ]);
+    expect(
+      InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+    ).toEqual(answer);
+
+    const parsed: InstallationHealthAnswer | null =
+      InstallationHealthUtil.parseAnswer({
+        findings: [],
+        checked: [],
+        unchecked: [
+          "nonsense",
+          { check: "a-check-of-later", title: "Later", words: "Later." },
+          { check: "postgres-health", title: "PostgreSQL health" },
+          {
+            check: "clickhouse-disk",
+            title: "ClickHouse disk",
+            words: "Could not be checked: {{error}}",
+            values: { error: "Timeout error.", count: 3, nested: { a: 1 } },
+          },
+        ],
+      });
+
+    expect(parsed!.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words: "Could not be checked: {{error}}",
+        values: { error: "Timeout error.", count: "3" },
+        sentence: "Could not be checked: Timeout error.",
+      },
+    ]);
+    expect(
+      InstallationHealthUtil.parseAnswer({ findings: [], checked: [] }),
+    ).not.toHaveProperty("unchecked");
+  });
+
+  /*
+   * #12760: a read that does not answer within its deadline answers its
+   * fallback, and its check could not run: worth a look, with the seconds
+   * it had, in the reader's plural.
+   */
+  test("a read that ran out of time is worth a look, with the seconds it had, and is not counted as looked at", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.TimedOut,
+          seconds: 6,
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding = only(facts);
+
+    expect(finding.id).toBe("unchecked-clickhouse-disk");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.title).toBe("ClickHouse disk");
+    expect(finding.sentence).toBe(
+      "Could not be checked: no answer within 6 seconds.",
+    );
+    expect(finding.fixSentence).toBe(
+      INSTALLATION_HEALTH_UNCHECKED_FIX.timedOut,
+    );
+    expect(finding.plurals).toEqual({
+      seconds: { count: 6, ...INSTALLATION_HEALTH_SECONDS },
+    });
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.ClickhouseDisk,
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.TimedOut
+          ],
+        values: { seconds: "6 seconds" },
+        plurals: {
+          seconds: { count: 6, ...INSTALLATION_HEALTH_SECONDS },
+        },
+        sentence: "Could not be checked: no answer within 6 seconds.",
+      },
+    ]);
+    // Read back in a browser with its count, and one second is one.
+    expect(
+      InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer)))!
+        .unchecked,
+    ).toEqual(answer.unchecked);
+    expect(
+      answerOf(
+        healthyFacts({
+          clickhouseDisks: [],
+          unchecked: [
+            {
+              check: InstallationHealthCheck.ClickhouseDisk,
+              reason: InstallationHealthUncheckedReason.TimedOut,
+              seconds: 1,
+            },
+          ],
+        }),
+      ).unchecked![0]!.sentence,
+    ).toBe("Could not be checked: no answer within 1 second.");
+  });
+
+  test("who works the queues could not be told while the queues ran out of time, said the same way, with no finding of its own", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        queues: [],
+        unchecked: [
+          {
+            check: InstallationHealthCheck.Queues,
+            reason: InstallationHealthUncheckedReason.TimedOut,
+            seconds: 6,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      answer.findings.map((finding: InstallationHealthFinding): string => {
+        return finding.id;
+      }),
+    ).toEqual(["unchecked-queues"]);
+    expect(checksOf(answer.unchecked)).toEqual([
+      InstallationHealthCheck.Queues,
+      InstallationHealthCheck.QueueWorkers,
+    ]);
+    expect(answer.unchecked![1]!.sentence).toBe(
+      "Could not be checked: no answer within 6 seconds.",
+    );
+    expect(answer.unchecked![1]!.plurals).toEqual({
+      seconds: { count: 6, ...INSTALLATION_HEALTH_SECONDS },
+    });
   });
 });
 
@@ -2353,6 +3309,423 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
     });
   });
 
+  /*
+   * #12765: a ClickHouse table whose Keeper session expired - Keeper down,
+   * its disk full - turns read-only and ClickHouse refuses every insert
+   * into it, while it still answers a ping.
+   */
+  describe("ClickHouse tables that refuse inserts (#12765)", () => {
+    const AT: string = "2026-12-04T10:00:00.000Z";
+
+    function replicas(
+      overrides: Partial<ClickhouseReplicasState> = {},
+    ): ClickhouseReplicasState {
+      return {
+        tables: 38,
+        readOnlyTables: 0,
+        sessionExpiredTables: 0,
+        maxDelaySeconds: 0,
+        missingReplicas: 0,
+        readOnlyTableNames: [],
+        ...overrides,
+      };
+    }
+
+    // A healthy single node, as the doctor reads it.
+    function healthyClickhouse(
+      overrides: Partial<InstallationHealthClickhouseSnapshot> = {},
+    ): InstallationHealthClickhouseSnapshot {
+      return {
+        isInsertBackpressureActive: false,
+        failedMutations: 0,
+        maxPartsPerPartition: null,
+        replicas: replicas(),
+        distributionQueue: {
+          files: 0,
+          failingFiles: 0,
+          maxErrorCount: 0,
+          failingTable: null,
+        },
+        keeper: { sessions: 1, expiredSessions: 0, errorCode: null },
+        insertRefusals: [],
+        ...overrides,
+      };
+    }
+
+    test("a healthy single node says nothing, nor one whose replication could not be read", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({ clickhouseHealth: healthyClickhouse() }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: null,
+              distributionQueue: null,
+              keeper: null,
+              insertRefusals: null,
+            }),
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a read-only table is something to fix, named, with the commands that bring it back", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            replicas: replicas({
+              readOnlyTables: 1,
+              readOnlyTableNames: ["oneuptime.LogItemV3Local"],
+            }),
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.sentence).toBe(
+        "1 ClickHouse table is read-only (oneuptime.LogItemV3Local). ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+      );
+      expect(finding.plurals).toEqual({
+        readOnly: {
+          ...INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
+          count: 1,
+        },
+      });
+      expect(finding.fixSentence).toContain("Free ClickHouse's disk");
+      expect(finding.fixSentence).toContain("SYSTEM RESTART REPLICA");
+      expect(finding.fixSentence).toContain("SYSTEM RESTORE REPLICA");
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+    });
+
+    test("tables read-only since Keeper's session expired say so, and that ClickHouse cannot reach Keeper", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: replicas({
+                readOnlyTables: 7,
+                sessionExpiredTables: 7,
+                readOnlyTableNames: [
+                  "oneuptime.ExceptionItemV3Local",
+                  "oneuptime.LogItemV3Local",
+                  "oneuptime.MetricItemV3Local",
+                  "oneuptime.MonitorLogV4Local",
+                  "oneuptime.SpanItemV3Local",
+                ],
+              }),
+              keeper: { sessions: 1, expiredSessions: 1, errorCode: null },
+            }),
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+        InstallationHealthFindingId.ClickhouseKeeperUnreachable,
+      ]);
+      expect(findings[0]!.words).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+      );
+      expect(findings[0]!.sentence).toBe(
+        "7 ClickHouse tables are read-only (oneuptime.ExceptionItemV3Local, oneuptime.LogItemV3Local, oneuptime.MetricItemV3Local, oneuptime.MonitorLogV4Local, oneuptime.SpanItemV3Local, …) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+      );
+      expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[1]!.sentence).toBe(
+        "ClickHouse cannot reach Keeper, so its tables turn read-only and it refuses every telemetry insert.",
+      );
+    });
+
+    test("a ClickHouse that answers with a Keeper error cannot reach Keeper", () => {
+      expect(
+        only(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              keeper: { sessions: 0, expiredSessions: 0, errorCode: "999" },
+            }),
+          }),
+        ).id,
+      ).toBe(InstallationHealthFindingId.ClickhouseKeeperUnreachable);
+    });
+
+    test("files stuck in the distributed insert queue are worth a look; files on their way are not", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            distributionQueue: {
+              files: 130,
+              failingFiles: 120,
+              maxErrorCount: 57,
+              failingTable: "LogItemV3",
+            },
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseDistributionQueue,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toBe(
+        "ClickHouse holds 120 files of telemetry for LogItemV3 that it could not pass on to its shards, after 57 failed tries. That telemetry is not saved until they go through.",
+      );
+      expect(finding.fixSentence).toContain("SYSTEM FLUSH DISTRIBUTED");
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              distributionQueue: {
+                files: 40,
+                failingFiles: 0,
+                maxErrorCount: 0,
+                failingTable: null,
+              },
+            }),
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("an insert refused with TABLE_IS_READ_ONLY: which table, why and when, and the read-only fix", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            insertRefusals: [
+              {
+                table: "LogItemV3",
+                code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+                at: AT,
+              },
+            ],
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe("clickhouse-inserts-refused-242");
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.sentence).toBe(
+        "ClickHouse refused inserts into Log: TABLE_IS_READ_ONLY, most recently at 2026-12-04 10:00 UTC. That telemetry was not saved.",
+      );
+      expect(finding.times).toEqual({ time: AT });
+      expect(finding.fix).toBe(
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ].fix,
+      );
+    });
+
+    test("each reason its own finding and fix: a full disk's for how the server was installed, Keeper's, a password's", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            serverSetup: checklist({
+              installKind: ServerInstallKind.Kubernetes,
+            }),
+            clickhouseHealth: healthyClickhouse({
+              insertRefusals: [
+                {
+                  table: "SpanItemV3",
+                  code: ClickhouseInsertRefusalCode.AuthenticationFailed,
+                  at: AT,
+                },
+                {
+                  table: "MetricItemV3",
+                  code: ClickhouseInsertRefusalCode.KeeperException,
+                  at: AT,
+                },
+                {
+                  table: "LogItemV3",
+                  code: ClickhouseInsertRefusalCode.NotEnoughSpace,
+                  at: AT,
+                },
+                {
+                  table: "SpanItemV3",
+                  code: ClickhouseInsertRefusalCode.NotEnoughSpace,
+                  at: "2026-12-04T09:59:00.000Z",
+                },
+              ],
+            }),
+          }),
+        );
+
+      expect(
+        findings.map(
+          (finding: InstallationHealthFinding): [string, string | null] => {
+            return [finding.id, finding.fix];
+          },
+        ),
+      ).toEqual([
+        [
+          "clickhouse-inserts-refused-243",
+          INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+        ],
+        [
+          "clickhouse-inserts-refused-999",
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ClickhouseKeeperUnreachable
+          ].fix,
+        ],
+        [
+          "clickhouse-inserts-refused-516",
+          INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+        ],
+      ]);
+      expect(findings[0]!.sentence).toBe(
+        "ClickHouse refused inserts into Log, Span: NOT_ENOUGH_SPACE, most recently at 2026-12-04 10:00 UTC. That telemetry was not saved.",
+      );
+    });
+
+    test("read back in a browser, a refusal keeps its time to write the reader's way, and a count its plural", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: replicas({
+                readOnlyTables: 2,
+                readOnlyTableNames: [
+                  "oneuptime.LogItemV3Local",
+                  "oneuptime.SpanItemV3Local",
+                ],
+              }),
+              insertRefusals: [
+                {
+                  table: "LogItemV3",
+                  code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+                  at: AT,
+                },
+              ],
+            }),
+          }),
+          addressProof: null,
+          checkedAt: AT,
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
+    });
+  });
+
+  describe("Telemetry ClickHouse keeps past its retention (#12779)", () => {
+    const BACKLOG: ClickhouseRetentionBacklog = {
+      bytes: 212 * GB,
+      tables: [
+        {
+          table: "LogItemV3Local",
+          bytes: 202 * GB,
+          partitions: 6,
+          oldestPartitionId: "20261112",
+          newestPartitionId: "20261117",
+        },
+        {
+          table: "SpanItemV3Local",
+          bytes: 10 * GB,
+          partitions: 1,
+          oldestPartitionId: "20261120",
+          newestPartitionId: "20261120",
+        },
+      ],
+      tableCount: 2,
+      database: "oneuptime",
+      cluster: "oneuptime",
+    };
+
+    function clickhouse(
+      retention: ClickhouseRetentionBacklog | null | undefined,
+    ): InstallationHealthClickhouseSnapshot {
+      return {
+        isInsertBackpressureActive: false,
+        failedMutations: 0,
+        maxPartsPerPartition: null,
+        retention: retention,
+      };
+    }
+
+    test("telemetry past its retention: a warning naming the tables, their days and the size, with the commands that free the oldest", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ clickhouseHealth: clickhouse(BACKLOG) }),
+      );
+
+      expect(finding.id).toBe("retention-not-applied");
+      expect(finding.id).toBe(InstallationHealthFindingId.RetentionNotApplied);
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.title).toBe("Telemetry past its retention");
+      expect(finding.sentence).toBe(
+        "ClickHouse still keeps 212\u00A0GB of telemetry it should have deleted at least two days ago, in these tables and partitions: Log 202\u00A0GB, 2026-11-12 – 2026-11-17; Span 10\u00A0GB, 2026-11-20. Its disk fills faster than the retention settings allow.",
+      );
+      expect(finding.fixSentence).toBe(
+        "ClickHouse deletes expired telemetry in its background merges, which a nearly full disk or a failed mutation stops: fix those first. Then have ClickHouse apply the retention to each partition past it, oldest first, in clickhouse-client, and follow that in system.mutations: ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' MATERIALIZE TTL IN PARTITION ID '20261112'. To free the room at once, drop the partition instead: ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' DROP PARTITION ID '20261112' SETTINGS max_partition_size_to_drop = 0.",
+      );
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.clickhouseRetention,
+      );
+    });
+
+    test("retention applied on time, unread, or not read by a server from before it, says nothing", () => {
+      for (const retention of [
+        { ...BACKLOG, bytes: 0, tables: [], tableCount: 0 },
+        null,
+        undefined,
+      ]) {
+        expect(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseHealth: clickhouse(retention) }),
+          ),
+        ).toEqual([]);
+      }
+    });
+
+    test("its guide is the section of the ClickHouse Disk page that says how to free it", () => {
+      const [page, anchor]: Array<string> =
+        INSTALLATION_HEALTH_GUIDES.clickhouseRetention.split("#");
+
+      expect(page).toBe("/docs/self-hosted/clickhouse-disk");
+      expect(
+        readMarkdownHeadings(
+          fs.readFileSync(
+            path.join(
+              REPOSITORY_ROOT,
+              "packages/App/FeatureSet/Docs/Content/en/self-hosted/clickhouse-disk.md",
+            ),
+            "utf8",
+          ),
+        ).map((heading: MarkdownHeading): string => {
+          return heading.anchor;
+        }),
+      ).toContain(anchor);
+    });
+
+    test("read back in a browser, the finding keeps its words, its commands and its guide", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({ clickhouseHealth: clickhouse(BACKLOG) }),
+          addressProof: null,
+          checkedAt: "2026-12-04T10:00:00.000Z",
+        },
+      );
+
+      expect(answer.findings).toHaveLength(1);
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
+    });
+  });
+
   describe("Probe fleet per-replica issues", () => {
     test("inverted batching, ICMP unavailable, Playwright unavailable, and degraded replica findings", () => {
       const replica: ProbeReplicaDiagnostics = makeProbeReplica({
@@ -2440,7 +3813,8 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         `${InstallationHealthFindingId.ProbeInvertedBatching}-p-1`,
         `${InstallationHealthFindingId.ProbeIcmpUnavailable}-p-1`,
         `${InstallationHealthFindingId.ProbePlaywrightUnavailable}-p-1`,
-        `${InstallationHealthFindingId.ProbeReplicaDegraded}-p-1`,
+        // One for each kind of trouble, named for it (#12791).
+        `${InstallationHealthFindingId.ProbeReplicaDegraded}-dropped-results-p-1`,
       ]);
 
       for (const finding of findings) {
@@ -2453,12 +3827,16 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[0]!.sentence).toContain("5");
       expect(findings[1]!.fixSentence).toContain("CAP_NET_RAW");
       expect(findings[2]!.fixSentence).toContain("/dev/shm");
-      expect(findings[3]!.sentence).toContain("degraded replicas");
+      // The copy it was on, how many results it lost, and where to read why.
+      expect(findings[3]!.sentence).toBe(
+        "Probe US-East dropped 14 check results it could not hand to OneUptime, on probe-pod-1: their monitors missed those checks.",
+      );
+      expect(findings[3]!.fixSentence).toContain("the probe's log says which");
     });
   });
 
   describe("Runtime config, TLS, License, Sending & Proxy traps", () => {
-    test("shared visitor addresses warn and point to Host settings", () => {
+    test("shared visitor addresses warn, and link their guide rather than a page that is not about them", () => {
       const finding: InstallationHealthFinding = only(
         healthyFacts({
           sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
@@ -2470,7 +3848,11 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(finding.level).toBe(InstallationHealthLevel.Warn);
       expect(finding.sentence).toContain("10.0.0.1");
       expect(finding.fixSentence).toContain("TRUSTED_PROXY_HOPS");
-      expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.host);
+      // /admin/settings/host draws Settings > Authentication (#12791).
+      expect(finding.adminPath).toBe(null);
+      expect(finding.guidePath).toBe(
+        ONEUPTIME_HEALTH_GUIDES.sharedVisitorAddress,
+      );
     });
 
     test("insecure TLS bypass, shipped encryption secret (non-dev only), and invalid env vars", () => {
@@ -2636,6 +4018,200 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
           ),
         ),
       ).not.toContain(InstallationHealthFindingId.EncryptionSecretUnchecked);
+    });
+
+    /*
+     * #12774: what the app says once at boot of its secrets and incoming
+     * email, on the card too, by the setting's name.
+     */
+    test("a REGISTER_PROBE_KEY OneUptime refuses is something to fix: no global probe can register, and the fix says where to set it on each install", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ runtimeConfig: { isRegisterProbeKeyShipped: true } }),
+      );
+
+      expect(finding.id).toBe("shipped-probe-key");
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.title).toBe("Global probe registration");
+      expect(finding.sentence).toBe(
+        "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.",
+      );
+      expect(finding.fixSentence).toContain("in config.env and run npm start");
+      expect(finding.fixSentence).toContain(
+        "as registerProbeKey in your Helm values and run helm upgrade",
+      );
+      expect(finding.guidePath).toBe(
+        "/docs/self-hosted/secrets#register_probe_key",
+      );
+    });
+
+    test("once an admin chose to do without global probes, a refused REGISTER_PROBE_KEY is only worth a look", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: checklist({
+              globalProbes: { total: 0, reporting: 0 },
+              choices: {
+                choices: {
+                  [ServerSetupCheckId.Probes]: {
+                    kind: ServerSetupChoiceKind.Skipped,
+                    at: EARLIER,
+                    byUserId: null,
+                  },
+                },
+                hiddenBy: {},
+              },
+            }),
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ShippedProbeKey,
+      ]);
+      expect(findings[0]!.level).toBe(InstallationHealthLevel.Warn);
+
+      // Expected while the step is open: none reporting is the refusal's doing.
+      const open: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: checklist({
+              globalProbes: { total: 1, reporting: 0 },
+            }),
+          }),
+        );
+
+      expect(
+        open.find((entry: InstallationHealthFinding): boolean => {
+          return entry.id === InstallationHealthFindingId.ShippedProbeKey;
+        })?.level,
+      ).toBe(InstallationHealthLevel.Fix);
+
+      // The checklist unread: expected, as both installs run global probes.
+      expect(
+        only(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: null,
+          }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+    });
+
+    test("a refused ONEUPTIME_SECRET and public datastore passwords are worth a look, naming the settings and never a value", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isClusterKeyShipped: true,
+              shippedDatastorePasswords: [
+                "DATABASE_PASSWORD",
+                " CLICKHOUSE_PASSWORD ",
+                "DATABASE_PASSWORD",
+                // A value handed over by mistake is never shown.
+                "please-change-this-to-random-value",
+                "",
+              ],
+            },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ShippedClusterKey,
+        InstallationHealthFindingId.ShippedDatastorePassword,
+      ]);
+
+      const clusterKey: InstallationHealthFinding = findings[0]!;
+
+      expect(clusterKey.level).toBe(InstallationHealthLevel.Warn);
+      expect(clusterKey.title).toBe("Cluster key");
+      expect(clusterKey.sentence).toContain("ONEUPTIME_SECRET");
+      expect(clusterKey.fixSentence).toContain(
+        "as oneuptimeSecret in your Helm values and run helm upgrade",
+      );
+      expect(clusterKey.guidePath).toBe(
+        "/docs/self-hosted/secrets#oneuptime_secret",
+      );
+
+      const passwords: InstallationHealthFinding = findings[1]!;
+
+      expect(passwords.level).toBe(InstallationHealthLevel.Warn);
+      expect(passwords.values).toEqual({
+        settings: "DATABASE_PASSWORD, CLICKHOUSE_PASSWORD",
+      });
+      expect(passwords.sentence).toBe(
+        "These datastore passwords still hold a value shipped in the OneUptime repository, which is public: DATABASE_PASSWORD, CLICKHOUSE_PASSWORD.",
+      );
+      expect(JSON.stringify(findings)).not.toContain("please-change-this");
+      expect(passwords.guidePath).toBe(
+        "/docs/self-hosted/secrets#datastore-passwords",
+      );
+
+      // Nothing to name, nothing to say.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isClusterKeyShipped: false,
+              shippedDatastorePasswords: ["not a setting"],
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("incoming email with no webhook secret is something to fix: every email is refused, in development too", () => {
+      for (const isDevelopment of [false, true]) {
+        const finding: InstallationHealthFinding = only(
+          healthyFacts({
+            runtimeConfig: { isInboundEmailSecretMissing: true, isDevelopment },
+          }),
+        );
+
+        expect(finding.id).toBe("inbound-email-secret-missing");
+        expect(finding.level).toBe(InstallationHealthLevel.Fix);
+        expect(finding.title).toBe("Incoming email");
+        expect(finding.sentence).toBe(
+          "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder, so OneUptime refuses every email delivered to the inbound domain: none reaches an Incoming Email monitor or a workflow.",
+        );
+        expect(finding.fixSentence).toContain(
+          "as inboundEmail.webhookSecret in your Helm values and run helm upgrade",
+        );
+        expect(finding.guidePath).toBe(
+          "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
+        );
+      }
+    });
+
+    test("the secrets the app says at boot are silent in development, as the encryption secret is, and say nothing from a server from before them", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isRegisterProbeKeyShipped: true,
+              isClusterKeyShipped: true,
+              shippedDatastorePasswords: ["DATABASE_PASSWORD"],
+              isDevelopment: true,
+            },
+          }),
+        ),
+      ).toEqual([]);
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isRegisterProbeKeyShipped: false,
+              isClusterKeyShipped: false,
+              shippedDatastorePasswords: [],
+              isInboundEmailSecretMissing: false,
+            },
+          }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(healthyFacts({ runtimeConfig: {} })),
+      ).toEqual([]);
     });
 
     test("TLS certificates: expired (Fix), repeated ACME renewal failures (Fix), expiring soon (Warn)", () => {
@@ -2872,6 +4448,62 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).toEqual(answer);
     });
 
+    test("a messaging channel whose credentials were refused when they were checked says when, in the reader's zone (#12949)", () => {
+      const CHECKED: string = "2026-11-11T07:00:00.000Z";
+      const facts: InstallationHealthFacts = healthyFacts({
+        extendedSendingChannels: [
+          {
+            channel: "telegram",
+            state: ServerSendingState.Failing,
+            lastFailure:
+              "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+            failingSince: EARLIER,
+            isCredentialsRefused: true,
+            credentialsCheckedAt: CHECKED,
+          },
+        ],
+      });
+      const finding: InstallationHealthFinding = only(facts);
+
+      expect(finding.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS,
+      );
+      expect(finding.times).toEqual({ checkedAt: CHECKED });
+      expect(finding.sentence).toBe(
+        "Telegram refused this server's credentials when they were checked on 2026-11-11 07:00 UTC: Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+
+      // A time that is none: since when it fails, as before.
+      const older: InstallationHealthFinding = only(
+        healthyFacts({
+          extendedSendingChannels: [
+            {
+              channel: "telegram",
+              state: ServerSendingState.Failing,
+              lastFailure: "Unauthorized",
+              failingSince: EARLIER,
+              isCredentialsRefused: true,
+              credentialsCheckedAt: "not a time",
+            },
+          ],
+        }),
+      );
+
+      expect(older.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+      );
+
+      // And it survives the trip to the doctor and back.
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        { facts: facts, addressProof: null, checkedAt: EARLIER },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+      ).toEqual(answer);
+    });
+
     test("getAnswer records all new checks and parseAnswer round-trips every Day 2 finding", () => {
       const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
         {
@@ -2934,5 +4566,291 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
 
       expect(roundTripped).toEqual(answer);
     });
+  });
+});
+
+/*
+ * ONE VIEW OF EVERY PROCESS'S SETTINGS, AND OF EVERY GLOBAL PROBE'S RELEASE
+ * (#12772): the runtime checks name the processes they apply to, from what
+ * each says of its settings, whichever process answers; and a global probe
+ * a minor release or more from the server's, or whose replicas run
+ * different releases, is worth a look.
+ */
+
+const NOT_SHIPPED: ProcessConfig = {
+  isTlsVerifyDisabled: false,
+  isEncryptionSecretShipped: false,
+  isDevelopment: false,
+  invalidEnvVars: [],
+  fingerprints: {},
+};
+
+function runningProcess(
+  overrides: Partial<ProcessRunning> = {},
+): ProcessRunning {
+  return {
+    bootId: "app-now",
+    hostname: "oneuptime-app-1",
+    role: "all",
+    version: "14.0.108",
+    startedAt: "2026-11-08T09:30:00.000Z",
+    reportedAt: EARLIER,
+    heapUsedBytes: 100 * 1000 * 1000,
+    heapLimitBytes: 2000 * 1000 * 1000,
+    rssBytes: 300 * 1000 * 1000,
+    memoryLimitBytes: null,
+    longestGcPauseMs: null,
+    samples: [],
+    build: null,
+    config: NOT_SHIPPED,
+    uncleanRestartsLastHour: 0,
+    ...overrides,
+  };
+}
+
+function withProcesses(
+  running: Array<ProcessRunning>,
+  overrides: Partial<InstallationHealthFacts> = {},
+): InstallationHealthFacts {
+  return healthyFacts({
+    processes: {
+      checkedAt: EARLIER,
+      installKind: "kubernetes",
+      running: running,
+      ended: [],
+      missingRoles: [],
+    },
+    ...overrides,
+  });
+}
+
+const WORKER_PROCESS: Partial<ProcessRunning> = {
+  bootId: "worker-now",
+  hostname: "oneuptime-worker-1",
+  role: "worker",
+};
+
+describe("the runtime checks, in every process (#12772)", () => {
+  test("a TLS bypass set only on a worker shows even when an app pod answers, naming the worker", () => {
+    const finding: InstallationHealthFinding = only(
+      withProcesses(
+        [
+          runningProcess(),
+          runningProcess({
+            ...WORKER_PROCESS,
+            config: { ...NOT_SHIPPED, isTlsVerifyDisabled: true },
+          }),
+        ],
+        // The app pod that answers has no bypass of its own.
+        { runtimeConfig: { isTlsVerifyDisabled: false } },
+      ),
+    );
+
+    expect(finding).toMatchObject({
+      id: InstallationHealthFindingId.InsecureTlsBypass,
+      level: InstallationHealthLevel.Fix,
+      title:
+        INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.InsecureTlsBypass]
+          .title,
+      words: INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS.tlsBypass,
+      /*
+       * /admin/settings/host draws Settings > Authentication, which says
+       * nothing of it: it links no page, and its guide says how (#12791).
+       */
+      adminPath: null,
+      guidePath: ONEUPTIME_HEALTH_GUIDES.tlsCertificateVerification,
+    });
+    expect(finding.sentence).toBe(
+      "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections of these processes: worker (oneuptime-worker-1).",
+    );
+    expect(finding.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
+  });
+
+  test("an invalid whole number set only in the worker's settings is in the Environment configuration finding, naming the worker role", () => {
+    const finding: InstallationHealthFinding = only(
+      withProcesses(
+        [
+          runningProcess(),
+          runningProcess({
+            ...WORKER_PROCESS,
+            config: {
+              ...NOT_SHIPPED,
+              invalidEnvVars: ["DATABASE_MAX_OPEN_CONNECTIONS"],
+            },
+          }),
+        ],
+        { runtimeConfig: { invalidEnvVars: [] } },
+      ),
+    );
+
+    expect(finding.id).toBe(
+      InstallationHealthFindingId.InvalidEnvironmentConfig,
+    );
+    expect(finding.title).toBe("Environment configuration");
+    expect(finding.sentence).toBe(
+      "Invalid environment variable values fell back to defaults: DATABASE_MAX_OPEN_CONNECTIONS (worker).",
+    );
+  });
+
+  test("a check that applies to every process names none, and the answering process's own still counts without them", () => {
+    const shipped: ProcessConfig = {
+      ...NOT_SHIPPED,
+      isEncryptionSecretShipped: true,
+    };
+    const everywhere: InstallationHealthFinding = only(
+      withProcesses([
+        runningProcess({ config: shipped }),
+        runningProcess({ ...WORKER_PROCESS, config: shipped }),
+      ]),
+    );
+
+    expect(everywhere.words).toBe(
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ShippedEncryptionSecret
+      ].words,
+    );
+
+    // Valkey away: the answering process alone, as before.
+    const answering: InstallationHealthFacts = healthyFacts({
+      runtimeConfig: {
+        isTlsVerifyDisabled: true,
+        invalidEnvVars: ["DATABASE_QUERY_TIMEOUT_MS"],
+      },
+    });
+
+    delete answering.processes;
+
+    expect(
+      InstallationHealthUtil.evaluate(answering).map(
+        (finding: InstallationHealthFinding): string => {
+          return finding.sentence;
+        },
+      ),
+    ).toEqual([
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.InsecureTlsBypass]
+        .words,
+      "Invalid environment variable values fell back to defaults: DATABASE_QUERY_TIMEOUT_MS.",
+    ]);
+
+    // A process in development says nothing of a shipped secret.
+    expect(
+      InstallationHealthUtil.evaluate(
+        withProcesses([
+          runningProcess({ config: { ...shipped, isDevelopment: true } }),
+        ]),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("a global probe on another release (#12772)", () => {
+  const SERVER_VERSION: InstallationHealthFacts["version"] = {
+    current: "18.4.0",
+    latest: "18.4.0",
+    isUpdateAvailable: false,
+    isUpdateCheckDisabled: false,
+  };
+
+  // The server has run 18.4.0 for two days, its probes as they report.
+  function releaseFacts(
+    probes: Array<{ probeId: string; name: string; version: string | null }>,
+    replicas: Array<ProbeReplicaDiagnostics> = [],
+  ): InstallationHealthFacts {
+    return withProcesses([runningProcess({ version: "18.4.0" })], {
+      version: SERVER_VERSION,
+      globalProbeReleases: {
+        checkedAt: EARLIER,
+        installKind: "kubernetes",
+        probes: probes,
+      },
+      probeFleetDiagnostics: {
+        probes: [
+          {
+            probeId: "probe-eu",
+            probeName: "Probe-EU",
+            replicas: replicas,
+            evaluation: {
+              replicaCount: replicas.length,
+              healthyReplicaCount: replicas.length,
+              unhealthyReplicaCount: 0,
+              issues: [],
+              issueCountsByKind: {},
+            },
+          },
+        ],
+        totalReplicaCount: replicas.length,
+        unhealthyReplicaCount: 0,
+        issueCountsByKind: {},
+      },
+    });
+  }
+
+  test("a connected global probe one minor release behind is worth a look, naming both releases and how to update it here", () => {
+    const finding: InstallationHealthFinding = only(
+      releaseFacts([
+        { probeId: "probe-eu", name: "Probe-EU", version: "18.3.2" },
+      ]),
+    );
+
+    expect(finding).toMatchObject({
+      id: "global-probe-release-probe-eu",
+      level: InstallationHealthLevel.Warn,
+      title: "Global probe release",
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.versions,
+      guidePath: INSTALLATION_HEALTH_GUIDES.versions,
+    });
+    expect(finding.sentence).toBe(
+      "Global probe Probe-EU runs 18.3.2; this OneUptime runs 18.4.0.",
+    );
+    expect(finding.fixSentence).toBe(
+      "Run helm upgrade, and check that the probe's new pods start: kubectl rollout status deployment for the probe. A probe you started yourself: pull oneuptime/probe:18.4.0 and start it again.",
+    );
+  });
+
+  test("two replicas of one global probe on different releases are named", () => {
+    const finding: InstallationHealthFinding = only(
+      releaseFacts(
+        [{ probeId: "probe-eu", name: "Probe-EU", version: "18.4.0" }],
+        [
+          makeProbeReplica({
+            hostname: "probe-eu-7d9f",
+            reportedVersion: "18.4.0",
+            reportedAt: EARLIER,
+            uptimeSeconds: 2 * 3600,
+          }),
+          makeProbeReplica({
+            hostname: "probe-eu-5c2a",
+            reportedVersion: "18.3.2",
+            reportedAt: EARLIER,
+            uptimeSeconds: 9 * 3600,
+          }),
+        ],
+      ),
+    );
+
+    expect(finding.sentence).toBe(
+      "The replicas of global probe Probe-EU run different releases: probe-eu-5c2a 18.3.2, probe-eu-7d9f 18.4.0. This OneUptime runs 18.4.0.",
+    );
+  });
+
+  test("bundled probes on the server's release, or a patch apart, are no finding", () => {
+    expect(
+      InstallationHealthUtil.evaluate(
+        releaseFacts([
+          { probeId: "probe-eu", name: "Probe-EU", version: "18.4.0" },
+          { probeId: "probe-us", name: "Probe-US", version: "18.4.1" },
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  test("unread, the probes' releases leave the answer as it was", () => {
+    const facts: InstallationHealthFacts = releaseFacts([
+      { probeId: "probe-eu", name: "Probe-EU", version: "17.0.0" },
+    ]);
+
+    delete facts.globalProbeReleases;
+
+    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
   });
 });

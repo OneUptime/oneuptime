@@ -31,6 +31,8 @@ const ALL: { postgres: boolean; clickhouse: boolean; valkey: boolean } = {
 };
 
 let asked: Array<string> = [];
+// The abort signal each ClickHouse question was handed, if any.
+let clickhouseSignals: Array<AbortSignal | undefined> = [];
 
 const postgres: (version: unknown) => DataSource = (
   version: unknown,
@@ -52,8 +54,13 @@ const clickhouse: (version: unknown) => ClickhouseClient = (
   version: unknown,
 ): ClickhouseClient => {
   return {
-    query: async (options: { query: string; format: string }) => {
+    query: async (options: {
+      query: string;
+      format: string;
+      abort_signal?: AbortSignal;
+    }) => {
       asked.push(`${options.query} (${options.format})`);
+      clickhouseSignals.push(options.abort_signal);
 
       return {
         json: async (): Promise<unknown> => {
@@ -76,6 +83,7 @@ const valkey: (info: string) => never = (info: string): never => {
 describe("readDatastoreVersions", () => {
   beforeEach(() => {
     asked = [];
+    clickhouseSignals = [];
     jest.spyOn(logger, "debug").mockImplementation((): void => {
       return undefined;
     });
@@ -178,5 +186,23 @@ describe("readDatastoreVersions", () => {
     expect(versions.clickhouse).toBeNull();
     // Kept to a length worth keeping.
     expect(versions.valkey).toHaveLength(100);
+  });
+
+  test("OneUptime Health's read deadline ends ClickHouse's question with the read (#12760)", async () => {
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue(null as never);
+    jest
+      .spyOn(ClickhouseAppInstance, "getDataSource")
+      .mockReturnValue(clickhouse("26.7.38.18"));
+    jest.spyOn(Redis, "getClient").mockReturnValue(null);
+
+    const controller: AbortController = new AbortController();
+
+    await readDatastoreVersions(ALL, controller.signal);
+    // Without one, the question is asked as before.
+    await readDatastoreVersions(ALL);
+
+    expect(clickhouseSignals).toEqual([controller.signal, undefined]);
   });
 });

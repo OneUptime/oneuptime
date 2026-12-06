@@ -112,24 +112,26 @@ const appIndexSource: string = readAppSource("Index.ts");
 /*
  * Every Health page whose content is an Enterprise feature, and the plugin
  * key its shell renders. The Community pages (ClickHouse capacity, the
- * instance log, probes, migrations, the support bundle) are not in this list.
+ * instance log, the diagnostic logs, probes, migrations, the support bundle)
+ * are not in this list.
  */
 const ENTERPRISE_HEALTH_SHELLS: Array<{ file: string; pluginKey: string }> = [
   { file: "Index.tsx", pluginKey: "HealthOverview" },
   { file: "Queues.tsx", pluginKey: "HealthQueues" },
   { file: "Postgres.tsx", pluginKey: "HealthPostgres" },
   { file: "Redis.tsx", pluginKey: "HealthRedis" },
-  { file: "Logs.tsx", pluginKey: "HealthLogs" },
   { file: "Telemetry.tsx", pluginKey: "HealthTelemetry" },
   { file: "QueryConsole.tsx", pluginKey: "HealthQueryConsole" },
   { file: "Clickhouse.tsx", pluginKey: "HealthClickhouseCluster" },
 ];
 
-// The Enterprise screens that moved to ee/AdminDashboard/Health.
+/*
+ * The Enterprise screens that moved to ee/AdminDashboard/Health. The
+ * diagnostic logs came back to core, for every edition (#12830).
+ */
 const MOVED_TO_ENTERPRISE: Array<string> = [
   "BackgroundQueues.tsx",
   "ClickhouseCluster.tsx",
-  "DiagnosticLogs.tsx",
   "PostgresCluster.tsx",
   "PostgresHealthSettings.tsx",
   "RedisHealth.tsx",

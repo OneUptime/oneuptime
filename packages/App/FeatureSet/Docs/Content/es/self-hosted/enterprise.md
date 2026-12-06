@@ -47,14 +47,15 @@ Esta página explica qué incluye cada edición, cómo ejecutar la Enterprise Ed
 | Listas de IP permitidas para páginas de estado, paneles públicos y formularios | No | Sí | Plan Scale y superiores |
 | Controles de acceso de las páginas de estado: cuánto tiempo siguen con la sesión iniciada los lectores de una página de estado privada, y quién puede suscribirse | No | Sí | Plan Scale y superiores |
 | Ocultar «Powered by OneUptime» en las páginas de estado | No | Sí | Plan Scale y superiores |
-| Paneles **Health** de la administración: resumen de la instancia, colas en segundo plano, logs de la instancia, PostgreSQL, Valkey, clúster de ClickHouse, logs de diagnóstico e ingesta de telemetría | No | Sí | No aplica |
+| Paneles **Health** de la administración: resumen de la instancia, colas en segundo plano, PostgreSQL, Valkey, clúster de ClickHouse, logs de diagnóstico e ingesta de telemetría | No | Sí | No aplica |
 | **Query Console** de la administración | No | Sí | No disponible |
 | Alertas de salud de PostgreSQL y Valkey (Redis) | No | Sí | No aplica |
 | [Copias de seguridad](/docs/installation/backups) de PostgreSQL y ClickHouse en un almacenamiento propio, según una programación, con restauración | No | Sí | No aplica |
 | [Canales de notificación personalizados](/docs/self-hosted/custom-notification-channels): avisar a las personas a través de su propio servicio, como la aplicación de su empresa | No | Sí | No aplica |
 | [Duración de la sesión](/docs/self-hosted/session-length): cuánto tiempo permanecen las personas con la sesión iniciada, y cuánto tiempo sin usar OneUptime | No | Sí | No aplica |
 | Vista de capacidad de ClickHouse, alertas de capacidad y depuración automática del disco | Sí | Sí | No aplica |
-| Estado de las migraciones, paquete de soporte y sondas globales en el panel de administración | Sí | Sí | No aplica |
+| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | Sí | Sí | No aplica |
+| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | Sí | Sí | No aplica |
 | Gestión de la licencia Enterprise, de los puestos y de las instancias | No | Sí | No aplica |
 
 El inicio de sesión único incluye «Require SSO to sign in» para proyectos, páginas de estado privadas y toda la instancia, en ambas ediciones.

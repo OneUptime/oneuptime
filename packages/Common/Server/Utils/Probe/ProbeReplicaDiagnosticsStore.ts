@@ -1,6 +1,9 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import logger from "../Logger";
 import ObjectID from "../../../Types/ObjectID";
+import ProbeClockSkewUtil from "../../../Types/Probe/ProbeClockSkew";
+import { ProbeDisagreement } from "../../../Types/Probe/ProbeDisagreement";
+import ProbeAgreementStore from "./ProbeAgreementStore";
 import {
   PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
   PROBE_REPLICA_DIAGNOSTICS_TTL_SECONDS,
@@ -10,6 +13,7 @@ import {
   ProbeReplicaEvaluation,
   ProbeReplicaIssueKind,
   evaluateProbeReplicaDiagnostics,
+  getReplicaHeardAtMs,
   parseProbeReplicaDiagnostics,
 } from "../../../Types/Probe/ProbeReplicaDiagnostics";
 
@@ -21,9 +25,14 @@ import {
  *   - Writes and reads are bounded by a strict 250ms timeout and fail open.
  *   - Each probe maps to one small Redis Hash (instanceId -> JSON snapshot)
  *     with a 5-minute TTL and a hard cap of 200 replicas per probe.
- *   - Reads also discard individual replica entries whose reportedAt is older
- *     than the TTL so terminated pods expire even while sibling replicas keep
+ *   - Reads also discard individual replica entries received longer than the
+ *     TTL ago so terminated pods expire even while sibling replicas keep
  *     refreshing the probe hash key.
+ *   - Each entry keeps when OneUptime received it, on its own clock, and how
+ *     far the probe's clock was off OneUptime's then (receivedAt and
+ *     clockSkewMs, ProbeClockSkew, #12967). An entry is fresh by the time
+ *     it was received, not the time the probe stamped on it: a probe whose
+ *     clock ran more than the TTL slow dropped out of every fleet finding.
  */
 
 export const PROBE_REPLICA_DIAGNOSTICS_KEY_PREFIX: string =
@@ -68,14 +77,14 @@ export default class ProbeReplicaDiagnosticsStore {
     snapshot: ProbeReplicaDiagnostics,
     nowMs: number,
   ): boolean {
-    const reportedAtMs: number = new Date(snapshot.reportedAt).getTime();
+    const heardAtMs: number = getReplicaHeardAtMs(snapshot);
 
-    if (Number.isNaN(reportedAtMs)) {
+    if (Number.isNaN(heardAtMs)) {
       return false;
     }
 
     const ttlMs: number = PROBE_REPLICA_DIAGNOSTICS_TTL_SECONDS * 1000;
-    return nowMs - reportedAtMs <= ttlMs;
+    return nowMs - heardAtMs <= ttlMs;
   }
 
   /*
@@ -106,8 +115,19 @@ export default class ProbeReplicaDiagnosticsStore {
     const probeIdStr: string = data.probeId.toString();
     const redisKey: string = ProbeReplicaDiagnosticsStore.keyFor(probeIdStr);
 
+    // When it arrived, on OneUptime's clock, whatever the probe sent (#12967).
+    const clockSkewMs: number | null = ProbeClockSkewUtil.getSkewMs({
+      reportedAt: parsed.reportedAt,
+      receivedAt: now,
+    });
+    const kept: ProbeReplicaDiagnostics = {
+      ...parsed,
+      receivedAt: now.toISOString(),
+      clockSkewMs: clockSkewMs ?? undefined,
+    };
+
     try {
-      const serialized: string = JSON.stringify(parsed);
+      const serialized: string = JSON.stringify(kept);
 
       const [, , hashLen] = await ProbeReplicaDiagnosticsStore.withTimeout(
         Promise.all([
@@ -137,8 +157,8 @@ export default class ProbeReplicaDiagnosticsStore {
 
   /*
    * Keeps each probe hash strictly capped at MAX_REPLICAS_PER_PROBE entries:
-   * drops unparseable and expired replicas first, then evicts the oldest
-   * entries by reportedAt until within cap.
+   * drops unparseable and expired replicas first, then evicts the entries
+   * heard from longest ago (getReplicaHeardAtMs) until within cap.
    */
   private static async pruneExcessReplicas(data: {
     client: ClientType;
@@ -156,7 +176,7 @@ export default class ProbeReplicaDiagnosticsStore {
     }
 
     const fieldsToDelete: Array<string> = [];
-    const surviving: Array<{ field: string; reportedAtMs: number }> = [];
+    const surviving: Array<{ field: string; heardAtMs: number }> = [];
 
     for (const [field, value] of Object.entries(raw)) {
       if (field === data.keepInstanceId) {
@@ -180,7 +200,7 @@ export default class ProbeReplicaDiagnosticsStore {
 
       surviving.push({
         field,
-        reportedAtMs: new Date(parsed.reportedAt).getTime(),
+        heardAtMs: getReplicaHeardAtMs(parsed),
       });
     }
 
@@ -192,10 +212,10 @@ export default class ProbeReplicaDiagnosticsStore {
     if (surviving.length > maxOtherEntries) {
       surviving.sort(
         (
-          a: { field: string; reportedAtMs: number },
-          b: { field: string; reportedAtMs: number },
+          a: { field: string; heardAtMs: number },
+          b: { field: string; heardAtMs: number },
         ): number => {
-          return a.reportedAtMs - b.reportedAtMs;
+          return a.heardAtMs - b.heardAtMs;
         },
       );
 
@@ -306,12 +326,16 @@ export default class ProbeReplicaDiagnosticsStore {
               );
             const evaluation: ProbeReplicaEvaluation =
               evaluateProbeReplicaDiagnostics(replicas);
+            // Whether it fails what the other probes pass (#12957).
+            const disagreement: ProbeDisagreement | null =
+              await ProbeAgreementStore.getDisagreement(probeIdStr, now);
 
             return {
               probeId: probeIdStr,
               probeName: probe.name?.trim() || probeIdStr,
               replicas,
               evaluation,
+              ...(disagreement ? { disagreement: disagreement } : {}),
             };
           },
         ),

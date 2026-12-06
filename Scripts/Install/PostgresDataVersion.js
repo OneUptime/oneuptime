@@ -141,6 +141,7 @@ const newInstallFindings = (options, volume, imageMajor) => {
   if (error) {
     return [
       {
+        id: "postgres-new-install-version",
         level: "warn",
         message: `A new install starts on PostgreSQL ${TARGET_VERSION}, but config.env could not be written (${error.message}), so it starts on ${DEFAULT_VERSION}. For ${TARGET_VERSION}, set POSTGRES_VERSION=${TARGET_VERSION} in config.env before OneUptime first starts.`,
       },
@@ -149,6 +150,7 @@ const newInstallFindings = (options, volume, imageMajor) => {
 
   return [
     {
+      id: "postgres-new-install-version",
       level: "ok",
       message: `A new install: PostgreSQL ${TARGET_VERSION} makes its data in the ${volume} volume, as config.env says now (POSTGRES_VERSION=${TARGET_VERSION}).`,
     },
@@ -158,8 +160,9 @@ const newInstallFindings = (options, volume, imageMajor) => {
 /*
  * The findings to say, after setting POSTGRES_VERSION in config.env for a
  * new install, or when the data is another major version's:
- * [{ level, message }]. `config` is Docker Compose's rendered config,
- * `settings` config.env's.
+ * [{ id, level, message }], each id kebab-case and the same from run to
+ * run, as the other checks' (#12821). `config` is Docker Compose's
+ * rendered config, `settings` config.env's.
  */
 const postgresDataFindings = (options) => {
   const runCommand = options.runCommand;
@@ -262,6 +265,7 @@ const postgresDataFindings = (options) => {
   if (error) {
     return [
       {
+        id: "postgres-data-version",
         level: "stop",
         message: `${said}, and config.env could not be written (${error.message}). Set POSTGRES_VERSION=${dataMajor} in config.env, then run npm start again.`,
       },
@@ -270,6 +274,7 @@ const postgresDataFindings = (options) => {
 
   return [
     {
+      id: "postgres-data-version",
       level: "warn",
       message: `${said}: config.env says POSTGRES_VERSION=${dataMajor} now. npm run upgrade-postgres moves the data to a newer major version, as the upgrade guide describes.`,
     },

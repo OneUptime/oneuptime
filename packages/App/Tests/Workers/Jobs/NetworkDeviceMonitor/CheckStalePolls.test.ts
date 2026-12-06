@@ -764,18 +764,28 @@ describe("NetworkDeviceMonitor:CheckStalePolls", () => {
   });
 
   test("devices are read page after page, each asked after the last one's id, in one pass", async () => {
-    const pageOne: Array<NetworkDevice> = Array.from(
-      { length: STALE_DEVICE_PAGE_SIZE },
+    /*
+     * In id order, as the database reads them: the second page's device
+     * comes after the first page's last (a page that did not move on
+     * fails the run, #12930).
+     */
+    const devices: Array<NetworkDevice> = Array.from(
+      { length: STALE_DEVICE_PAGE_SIZE + 1 },
       () => {
         return device({ lastPolledAt: minutesAgo(1) });
       },
     ).sort((a: NetworkDevice, b: NetworkDevice) => {
-      return a.id!.toString().localeCompare(b.id!.toString());
+      const aId: string = a.id!.toString();
+      const bId: string = b.id!.toString();
+
+      return aId < bId ? -1 : aId > bId ? 1 : 0;
     });
+    const pageOne: Array<NetworkDevice> = devices.slice(
+      0,
+      STALE_DEVICE_PAGE_SIZE,
+    );
     const last: NetworkDevice = pageOne[pageOne.length - 1]!;
-    const pageTwo: Array<NetworkDevice> = [
-      device({ lastPolledAt: minutesAgo(1) }),
-    ];
+    const pageTwo: Array<NetworkDevice> = devices.slice(STALE_DEVICE_PAGE_SIZE);
 
     deviceFindBy.mockImplementation(
       async (args: { query: Record<string, unknown> }) => {

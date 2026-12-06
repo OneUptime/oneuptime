@@ -44,8 +44,8 @@ import { formatHealthDateTime } from "./HealthTime";
  * of one kind of service for 15 minutes, an hour or 4 hours, without a
  * restart, and it goes back to LOG_LEVEL by itself
  * (Common/Types/AdminDashboard/RaisedLogLevel). Every raise is recorded in
- * Instance Logs. On every edition: the Enterprise Edition's diagnostic logs
- * are below it.
+ * Instance Logs. On every edition, as are the diagnostic logs below it
+ * (#12830).
  */
 
 const ROUTE: string = "/admin/log-level";

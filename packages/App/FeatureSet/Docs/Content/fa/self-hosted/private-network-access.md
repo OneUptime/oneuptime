@@ -136,7 +136,7 @@ outboundConnections:
 
 این تنظیم بر ارائه‌دهنده سراسری LLM اثر ندارد، که آن را یک مدیر پیکربندی می‌کند و نه یک پروژه (با متغیرهای `GLOBAL_LLM_PROVIDER_*`، مقدار `vllm.globalProvider` در چارت Helm، یا در داشبورد مدیریت زیر **تنظیمات** > **ارائه‌دهندگان LLM سراسری**): چنین ارائه‌دهنده‌ای همچنان می‌تواند به نشانی‌های خصوصی برسد، هرچند بازگشتی و محلی-پیوند برای آن هم رد می‌مانند.
 
-فقط مقدار دقیق `true` آن را روشن می‌کند. روی نمونه‌ای با `BILLING_ENABLED=true` همیشه روشن است، هرچه تنظیم کنید. تغییر نمی‌دهد که تنظیمات وب‌هوک بالا یا تنظیم پراب پایین به کدام هدف‌ها اجازه می‌دهند؛ هر دروازه جداگانه پیکربندی می‌شود. ولی شکل پیام‌های رد را، برای وب‌هوک‌ها و درخواست‌های گردش کاری هم، تغییر می‌دهد: وقتی روشن باشد، نام میزبان ردشده بدون گفتن اینکه به چه نشانی‌ای تفکیک شده گزارش می‌شود ([تأیید اینکه کار می‌کند](#تأیید-اینکه-کار-میکند) را ببینید).
+مقدار `true`، با هر ترکیبی از حروف بزرگ و کوچک، آن را روشن می‌کند؛ هر مقدار دیگری آن را خاموش نگه می‌دارد و OneUptime هشداری با نام آن مقدار در لاگ ثبت می‌کند. روی نمونه‌ای با `BILLING_ENABLED=true` همیشه روشن است، هرچه تنظیم کنید. تغییر نمی‌دهد که تنظیمات وب‌هوک بالا یا تنظیم پراب پایین به کدام هدف‌ها اجازه می‌دهند؛ هر دروازه جداگانه پیکربندی می‌شود. ولی شکل پیام‌های رد را، برای وب‌هوک‌ها و درخواست‌های گردش کاری هم، تغییر می‌دهد: وقتی روشن باشد، نام میزبان ردشده بدون گفتن اینکه به چه نشانی‌ای تفکیک شده گزارش می‌شود ([تأیید اینکه کار می‌کند](#تأیید-اینکه-کار-میکند) را ببینید).
 
 روی Docker Compose، فایل `config.env` خطی به شکل `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` دارد (اگر `config.env` شما قدیمی‌تر از آن است، اضافه‌اش کنید). به‌جای افزودن خطی دوم، همان خط را به `true` تغییر دهید، سپس `npm run start` را اجرا کنید تا کانتینرها با مقدار تازه از نو ساخته شوند؛ `docker compose restart` فایل `config.env` را دوباره نمی‌خواند. روی Kubernetes، آن را در فایل values خود تنظیم کنید و انتشار را ارتقا دهید؛ چارت آن را به پادهای app و worker می‌دهد.
 
@@ -179,6 +179,8 @@ probes:
 
 > [!WARNING]
 > روی پراب‌هایی که به نمایندگی از دیگران اداره می‌کنید، آن را خاموش بگذارید.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#اتصال-از-راه-پراکسی).
 
 ## تأیید اینکه کار می‌کند
 

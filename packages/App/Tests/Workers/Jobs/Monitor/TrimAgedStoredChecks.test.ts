@@ -271,12 +271,13 @@ describe("Monitor:TrimAgedStoredChecks - what it runs", () => {
     );
   });
 
-  test("a failure is logged, and the job does not fail: the next hour tries again", async () => {
+  test("a failure is logged, and fails the job: the next hour tries again", async () => {
     mockRun.mockRejectedValue(new Error("database is restarting") as never);
 
-    await expect(runJob()).resolves.toBeUndefined();
+    await expect(runJob()).rejects.toThrow("database is restarting");
 
-    expect(mockedLogger.error).toHaveBeenCalledTimes(2);
+    // The queue logs the error itself, once the job fails.
+    expect(mockedLogger.error).toHaveBeenCalledTimes(1);
     expect(String(mockedLogger.error.mock.calls[0]![0])).toBe(
       "Aged stored checks: trimming the checks kept past their length failed. It is tried again next run.",
     );

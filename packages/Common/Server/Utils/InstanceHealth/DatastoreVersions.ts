@@ -51,7 +51,9 @@ async function readPostgresVersion(): Promise<string | null> {
   }
 }
 
-async function readClickhouseVersion(): Promise<string | null> {
+async function readClickhouseVersion(
+  signal?: AbortSignal,
+): Promise<string | null> {
   try {
     const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
       ClickhouseAppInstance.getDataSource();
@@ -64,6 +66,8 @@ async function readClickhouseVersion(): Promise<string | null> {
       await client.query({
         query: "SELECT version() AS version",
         format: "JSON",
+        // OneUptime Health's deadline ends the query with its read (#12760).
+        ...(signal ? { abort_signal: signal } : {}),
       })
     ).json()) as { data?: Array<{ version?: unknown }> };
 
@@ -105,10 +109,13 @@ export interface DatastoresAnswering {
 
 export async function readDatastoreVersions(
   answering: DatastoresAnswering,
+  signal?: AbortSignal,
 ): Promise<InstallationHealthDatastoreVersions> {
   const [postgres, clickhouse, valkey] = await Promise.all([
     answering.postgres ? readPostgresVersion() : Promise.resolve(null),
-    answering.clickhouse ? readClickhouseVersion() : Promise.resolve(null),
+    answering.clickhouse
+      ? readClickhouseVersion(signal)
+      : Promise.resolve(null),
     answering.valkey ? readValkeyVersion() : Promise.resolve(null),
   ]);
 

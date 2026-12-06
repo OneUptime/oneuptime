@@ -33,6 +33,11 @@ export enum InstanceHealthLogEventType {
   PostgresConnectionCapacityNotification = "PostgresConnectionCapacityNotification",
   ProbeBacklogNotification = "ProbeBacklogNotification",
   /*
+   * Browsers refuse the certificate people get at HOST, or it expires
+   * within two weeks (#12970, Workers' EvaluateServedCertificate).
+   */
+  ServedCertificateNotification = "ServedCertificateNotification",
+  /*
    * A service's log level a master admin raised for a while in OneUptime
    * Health > Diagnostic Logs, ended early, or that ran out (#12835,
    * Server/Utils/RaisedLogLevelAudit).
@@ -40,6 +45,18 @@ export enum InstanceHealthLogEventType {
   LogLevelRaised = "LogLevelRaised",
   LogLevelRaiseEnded = "LogLevelRaiseEnded",
   LogLevelRaiseRanOut = "LogLevelRaiseRanOut",
+  /*
+   * A master admin turned Monitor This OneUptime on or off in Admin
+   * Dashboard > Settings (#12833, Server/Utils/SelfMonitoring).
+   */
+  SelfMonitoringTurnedOn = "SelfMonitoringTurnedOn",
+  SelfMonitoringTurnedOff = "SelfMonitoringTurnedOff",
+  /*
+   * The failed jobs of a queue a master admin retried or discarded on
+   * OneUptime Health (#12933, Server/Utils/QueueFailedJobsAudit).
+   */
+  FailedJobsRetried = "FailedJobsRetried",
+  FailedJobsDiscarded = "FailedJobsDiscarded",
 }
 
 export enum InstanceHealthLogStatus {

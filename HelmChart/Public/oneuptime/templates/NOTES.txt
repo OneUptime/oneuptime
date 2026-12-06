@@ -63,6 +63,19 @@ Once the pods are running, this checks OneUptime from inside the cluster, and pr
   helm test {{ $.Release.Name }} --namespace {{ $.Release.Namespace }} --logs
 {{- end }}
 {{- /*
+  diagnose.sh checks a Helm install as npm run doctor checks Docker Compose,
+  with the reader's kubectl (#12817). Every OneUptime serves the one of its
+  own release at /install/diagnose, and OneUptime Cloud the latest one, for
+  an install that does not answer (tests/notes-diagnose_test.yaml).
+*/}}
+
+If something does not work, diagnose.sh checks the pods, the databases, the address people open and the logs with your kubectl, and says what to fix. OneUptime serves the one of this release:
+
+  curl -fsSL {{ $openAt }}/install/diagnose -o diagnose.sh
+  bash diagnose.sh --namespace {{ $.Release.Namespace }} --release {{ $.Release.Name }}
+
+While OneUptime does not answer, download it from https://oneuptime.com/install/diagnose instead. Add --logs for the errors each pod logged in the last hour.
+{{- /*
   `helm uninstall` keeps the Secrets of the keys and database passwords, and
   the databases' volumes. An install under the same name in the same
   namespace takes its keys and passwords from those Secrets, so it reads the
@@ -239,6 +252,8 @@ A new installation gets a random password of its own. Details: HelmChart/Docs/Cl
   data onto them (oneuptime.databaseOperators.notes, _database-operators.tpl).
 */}}
 {{- include "oneuptime.databaseOperators.notes" . }}
+{{- /* An externalPostgres reached over TLS whose certificate is not checked (#12856, _datastore-tls.tpl). */}}
+{{- include "oneuptime.datastoreTls.notes" . }}
 {{- /*
   Incoming email is on (inboundEmail.domain) with no webhook secret of the
   installation's own: the app refuses every email SendGrid delivers until
@@ -282,6 +297,35 @@ render the ScaledObjects:
 helm upgrade --install {{ .Release.Name }} oneuptime/oneuptime --namespace={{ .Release.Namespace }} -f values.yaml
 
 Details: HelmChart/Docs/Keda.md
+{{- end }}
+{{- /*
+  metrics.serviceMonitor and metrics.prometheusRule render only where the
+  cluster has Prometheus Operator's CRDs (templates/metrics.yaml), so that an
+  install without them still succeeds: say what was left out (#12831).
+*/}}
+{{- $metricsLeftOut := list }}
+{{- if and (.Values.metrics).serviceMonitor (.Values.metrics).serviceMonitor.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor")) }}
+{{- $metricsLeftOut = append $metricsLeftOut "ServiceMonitor (metrics.serviceMonitor)" }}
+{{- end }}
+{{- if and (.Values.metrics).prometheusRule (.Values.metrics).prometheusRule.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule")) }}
+{{- $metricsLeftOut = append $metricsLeftOut "PrometheusRule (metrics.prometheusRule)" }}
+{{- end }}
+{{- if $metricsLeftOut }}
+
+NOTE: No {{ join " or " $metricsLeftOut }} was installed: this cluster has no
+monitoring.coreos.com/v1 CRD for it. Install Prometheus Operator
+(kube-prometheus-stack installs it), then run helm upgrade again.
+{{- if include "oneuptime.metrics.endpointEnabled" . }}
+Meanwhile each OneUptime workload serves its metrics at /metrics on port {{ include "oneuptime.metrics.port" . }}
+of its Service {{ .Release.Name }}-<workload>-metrics, for a Prometheus of your own to scrape.
+{{- end }}
+Details: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+{{- else if and (.Values.metrics).prometheusRule (.Values.metrics).prometheusRule.enabled (not ((.Values.metrics).serviceMonitor).enabled) }}
+
+NOTE: The PrometheusRule's alerts read the metrics the chart's ServiceMonitor
+scrapes (metrics.serviceMonitor.enabled), from the jobs
+{{ .Release.Name }}-<workload>-metrics. Without it they fire only if your own
+scrape configuration gives the jobs those names.
 {{- end }}
 {{- /*
   A new runtime pod waits at boot for the migrate Job to apply the schema
@@ -404,6 +448,12 @@ Note: the {{ include "oneuptime.scale" $ }} profile gives {{ $volume.service }} 
 Note: {{ $volume.sizeKey }} is {{ $state.shrink }}, below the {{ $state.live }} {{ $volume.service }}'s volume already has. A volume cannot shrink, so it stays {{ $state.live }}.
 {{- end }}
 {{- end }}
+{{- /* Volumes that wait for a default StorageClass the cluster does not have (#12866). */}}
+{{- include "oneuptime.storageClassCheck" . }}
+{{- /* A namespace whose Pod Security refuses the pods, or OpenShift, without platform.preset (#12859). */}}
+{{- include "oneuptime.platformPreset.notes" . }}
+{{- /* What size the install runs: what scale: auto chose, or what no profile leaves out (#12916). */}}
+{{- include "oneuptime.scale.notes" . }}
 {{- if (.Values.sizing).report }}
 
 Sizing - what this configuration runs, from the chart's own numbers (sizing.report: true).
@@ -682,9 +732,21 @@ To use it with OneUptime AI features, go to AI Agents > LLM Providers > Create L
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /*
+  A probe's key is its identity (#12952): a probe given a new key registers as
+  a new probe, and the monitors stay on the old one. Each probe whose key the
+  render generates is named with the two values that pin it.
+*/ -}}
+{{- $probeKeyPins := list }}
+{{- range $setting := $renderedKeys }}
+{{- if and (hasPrefix "probes." $setting) (hasSuffix ".key" $setting) }}
+{{- $probeKeyPins = append $probeKeyPins (printf "%s or %s.existingSecret" $setting (trimSuffix ".key" $setting)) }}
+{{- end }}
+{{- end }}
 {{- if $renderedKeys }}
 
 Note for GitOps (Argo CD / helm template): the chart generates {{ join ", " $renderedKeys }}, as neither your values nor a Secret of yours sets them. helm install and helm upgrade keep them, and so does Flux, which installs through Helm. `helm template`, which Argo CD renders the chart with, cannot read them back and makes new ones on every render: a new encryption key, which cannot read your data, database passwords the databases refuse, new probes. With Argo CD, set gitops: argocd; with anything else built on `helm template`, set secrets.generateInCluster: true. A hook Job then makes them in the cluster, and keeps them.
+{{- if $probeKeyPins }} A probe is known by its key alone: given a new one, it registers as a new probe, and its monitors stay on the old one until Admin Dashboard > Settings > Global Probes > Move Monitors moves them. To pin a probe's key yourself, set {{ join "; " $probeKeyPins }}.{{ end }}
 {{- end }}
 
 🚀 OneUptime is deployed! 🚀

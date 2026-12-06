@@ -62,7 +62,7 @@ RunCron(
       logger.error(
         `${SUBSCRIPTION_STATUS_JOB_NAME}: the run failed; the next run carries the pass on from its last page.`,
       );
-      logger.error(err);
+      throw err;
     }
   },
 );

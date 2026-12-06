@@ -85,8 +85,10 @@ import {
 } from "../Utils/AnsweredBy";
 import CallLog from "Common/Models/DatabaseModels/CallLog";
 import Project from "Common/Models/DatabaseModels/Project";
+import ProjectSendingOutcomes from "Common/Server/Utils/ProjectSending/ProjectSendingOutcomes";
 import Twilio from "twilio";
 import TwilioHttpClient from "../Utils/TwilioHttpClient";
+import TwilioRequestTries from "../Utils/TwilioRequestTries";
 import { CallInstance } from "twilio/lib/rest/api/v2010/account/call";
 import Phone from "Common/Types/Phone";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
@@ -500,6 +502,13 @@ export default class CallService {
      */
     let isServersOwnCall: boolean = false;
     let hasReachedProvider: boolean = false;
+    /*
+     * Set once the gateway or Twilio took the call: it was placed,
+     * whatever fails after, and its log says so (#12947).
+     */
+    let isTakenByProvider: boolean = false;
+    // The requests made to Twilio for it, for its log (#12947).
+    const twilioTries: TwilioRequestTries = new TwilioRequestTries();
     /*
      * What the page's notification is told of the call, when it is not
      * what the call's log says: a call still ringing (#11525).
@@ -916,6 +925,7 @@ export default class CallService {
 
         callLog.status = CallStatus.Success;
         callLog.statusMessage = result.message;
+        isTakenByProvider = true;
       } else {
         if (!client || !fromNumber) {
           // Not reached: a call with no gateway was refused above without an account.
@@ -1039,25 +1049,27 @@ export default class CallService {
         // Handed to Twilio from here on.
         hasReachedProvider = true;
 
-        twillioCall = await client.calls.create({
-          twiml: twiml,
-          to: callRequest.to.toString(),
-          from: fromNumber.toString(), // From a valid Twilio number
-          ...(statusCallbackUrl
-            ? {
-                statusCallback: statusCallbackUrl,
-                statusCallbackEvent: ["completed"],
-                statusCallbackMethod: "POST",
-              }
-            : {}),
-          ...(voicemailCallbackUrl
-            ? {
-                machineDetection: VOICEMAIL_MACHINE_DETECTION,
-                asyncAmd: "true",
-                asyncAmdStatusCallback: voicemailCallbackUrl,
-                asyncAmdStatusCallbackMethod: "POST",
-              }
-            : {}),
+        twillioCall = await twilioTries.run((): Promise<CallInstance> => {
+          return client.calls.create({
+            twiml: twiml,
+            to: callRequest.to.toString(),
+            from: fromNumber.toString(), // From a valid Twilio number
+            ...(statusCallbackUrl
+              ? {
+                  statusCallback: statusCallbackUrl,
+                  statusCallbackEvent: ["completed"],
+                  statusCallbackMethod: "POST",
+                }
+              : {}),
+            ...(voicemailCallbackUrl
+              ? {
+                  machineDetection: VOICEMAIL_MACHINE_DETECTION,
+                  asyncAmd: "true",
+                  asyncAmdStatusCallback: voicemailCallbackUrl,
+                  asyncAmdStatusCallbackMethod: "POST",
+                }
+              : {}),
+          });
         });
 
         dispatch.markSucceeded();
@@ -1070,6 +1082,13 @@ export default class CallService {
           );
         }
 
+        // Or the project's own Twilio config did (ProjectSendingStatus, #12937).
+        await ProjectSendingOutcomes.recordTwilioSucceeded({
+          projectId: options.projectId,
+          config: customTwilioConfig,
+          kind: TwilioMessageKind.Call,
+        });
+
         /*
          * Placed, and still ringing: Calling, until its status callback
          * says how it ended (#11138) - Success once it is answered, or Missed
@@ -1081,6 +1100,7 @@ export default class CallService {
           ? CallStatus.Calling
           : CallStatus.Success;
         callLog.statusMessage = getCallIdStatusMessage(twillioCall.sid);
+        isTakenByProvider = true;
 
         /*
          * Its notification says it is still ringing, as its log says
@@ -1124,36 +1144,72 @@ export default class CallService {
         logger.debug("Current Balance: " + balanceInUSDCents);
       }
     } catch (e: any) {
-      callLog.callCostInUSDCents = 0;
-      callLog.status = CallStatus.Error;
-      callLog.statusMessage =
-        e && e.message ? e.message.toString() : e.toString();
-
-      logger.error("Call Request failed.");
-      logger.error(callLog.statusMessage);
-
-      /*
-       * The server's own gateway or Twilio account refused it, or was not
-       * reached: whose it is by Twilio's code, so one number's refusal is
-       * kept with that number and never says calls fail (#12941).
-       */
-      if (hasReachedProvider && isServersOwnCall) {
-        const failure: TwilioSendFailureOutcome =
-          TwilioSendError.getServerSendFailure({
-            error: e,
-            statusMessage: callLog.statusMessage!,
-            recipient: callRequest.to.toString(),
-          });
-
-        await ServerSendingOutcomes.recordFailed(
-          ServerSendingChannel.Call,
-          failure.reason,
-          { scope: failure.scope, recipient: failure.recipient },
+      if (isTakenByProvider) {
+        /*
+         * The gateway or Twilio took the call: it was placed (#12947).
+         * What failed after leaves it placed, at its cost - a call said
+         * not placed might be placed again - and is the server's own,
+         * for its log.
+         */
+        logger.error(
+          "Call went out; something failed after the provider took it.",
         );
-      }
+        logger.error(e);
+      } else {
+        callLog.callCostInUSDCents = 0;
+        callLog.status = CallStatus.Error;
+        callLog.statusMessage =
+          e && e.message ? e.message.toString() : e.toString();
 
-      // Twilio's refusal keeps its words on the way out (TwilioSendError).
-      callError = TwilioSendError.toSendError(e, TwilioSendKind.Call) as Error;
+        logger.error("Call Request failed.");
+        logger.error(callLog.statusMessage);
+
+        /*
+         * The server's own gateway or Twilio account refused it, or was not
+         * reached: whose it is by Twilio's code, so one number's refusal is
+         * kept with that number and never says calls fail (#12941).
+         */
+        if (hasReachedProvider && isServersOwnCall) {
+          const failure: TwilioSendFailureOutcome =
+            TwilioSendError.getServerSendFailure({
+              error: e,
+              statusMessage: callLog.statusMessage!,
+              recipient: callRequest.to.toString(),
+            });
+
+          await ServerSendingOutcomes.recordFailed(
+            ServerSendingChannel.Call,
+            failure.reason,
+            { scope: failure.scope, recipient: failure.recipient },
+          );
+        }
+
+        // Twilio's refusal keeps its words on the way out (TwilioSendError).
+        callError = TwilioSendError.toSendError(
+          e,
+          TwilioSendKind.Call,
+        ) as Error;
+
+        /*
+         * The project's own Twilio config refused it, or was not reached:
+         * written on that config, for its owners (ProjectSendingStatus,
+         * #12937). A refusal of this one number is not the config's.
+         */
+        if (hasReachedProvider && !isServersOwnCall) {
+          await ProjectSendingOutcomes.recordTwilioFailed({
+            projectId: options.projectId,
+            config: options.customTwilioConfig,
+            kind: TwilioMessageKind.Call,
+            error: e,
+            reason: callLog.statusMessage,
+          });
+        }
+      }
+    }
+
+    // How many times it was handed to Twilio, when it was (#12947).
+    if (twilioTries.count > 0) {
+      callLog.attempts = twilioTries.count;
     }
 
     logger.debug("Saving Call Log if project id is provided.");

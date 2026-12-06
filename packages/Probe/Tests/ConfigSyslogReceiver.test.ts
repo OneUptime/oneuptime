@@ -87,14 +87,20 @@ describe("syslog receiver configuration", () => {
     expect(DEFAULT_SYSLOG_RECEIVER_PORT).toBeGreaterThan(1024);
   });
 
-  test("turns off only for an explicit false", () => {
-    expect(
-      load({ PROBE_SYSLOG_RECEIVER_ENABLED: "false" })
-        .PROBE_SYSLOG_RECEIVER_ENABLED,
-    ).toBe(false);
+  test("turns off only for an explicit false, in any case", () => {
+    for (const value of ["false", "FALSE", " False "]) {
+      expect({
+        value,
+        enabled: load({ PROBE_SYSLOG_RECEIVER_ENABLED: value })
+          .PROBE_SYSLOG_RECEIVER_ENABLED,
+      }).toEqual({ value, enabled: false });
+    }
 
-    // The old opt-in value keeps it on; anything else does too.
-    for (const value of ["true", "", "0", "no", "FALSE"]) {
+    /*
+     * The old opt-in value keeps it on; anything that is not true or false
+     * does too, and the probe says so at startup (#12876).
+     */
+    for (const value of ["true", "", "0", "no"]) {
       expect({
         value,
         enabled: load({ PROBE_SYSLOG_RECEIVER_ENABLED: value })

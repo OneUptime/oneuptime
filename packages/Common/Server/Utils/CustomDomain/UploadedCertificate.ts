@@ -1,12 +1,16 @@
 import {
+  UPLOADED_CERTIFICATE_EXPIRED_MESSAGE,
   UPLOADED_CERTIFICATE_MISSING_MESSAGE,
+  UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE,
   UPLOADED_CERTIFICATE_REFUSALS,
   UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
+  UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE,
   UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE,
   UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
   UPLOADED_KEY_UNREADABLE_MESSAGE,
 } from "../../../Types/CustomDomain/UploadedCertificateRefusals";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import ServerSetColumns from "../Database/ServerSetColumns";
 import crypto from "crypto";
 
 /*
@@ -29,7 +33,17 @@ import crypto from "crypto";
  *   - both there;
  *   - a certificate in PEM (the first one of a chain is the domain's own);
  *   - a private key in PEM, without a passphrase - nginx cannot type one;
- *   - the key the certificate was issued for.
+ *   - the key the certificate was issued for;
+ *   - valid now - not expired, not before its validity starts - and for
+ *     the domain: one of its names, or a wildcard, covers it (#12972).
+ *     Browsers refuse it otherwise, the day the domain goes live.
+ *
+ * And the write keeps when the certificate expires with it
+ * (customCertificateExpiresAt), so Setup health, the Custom Domains page,
+ * Admin Health and the emails to the project's owners (#12983) can say so
+ * before it does. A row saved before that was kept is read by a data
+ * migration (AddCustomCertificateExpiresAt); one whose certificate cannot
+ * be read keeps none, and keeps serving as before.
  *
  * Each refusal says which half is wrong and how to fix it, in words that
  * never quote what was pasted. Nothing here logs either half. The words are
@@ -39,9 +53,12 @@ import crypto from "crypto";
  */
 
 export {
+  UPLOADED_CERTIFICATE_EXPIRED_MESSAGE,
   UPLOADED_CERTIFICATE_MISSING_MESSAGE,
+  UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE,
   UPLOADED_CERTIFICATE_REFUSALS,
   UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
+  UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE,
   UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE,
   UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
   UPLOADED_KEY_UNREADABLE_MESSAGE,
@@ -52,6 +69,10 @@ export interface UploadedCertificateColumns {
   isCustomCertificate?: boolean | null | undefined;
   customCertificate?: string | null | undefined;
   customCertificateKey?: string | null | undefined;
+  // The name the certificate must cover; a create has it once it is built.
+  fullDomain?: string | null | undefined;
+  // When the certificate expires: OneUptime's, from the certificate.
+  customCertificateExpiresAt?: Date | null | undefined;
 }
 
 // The select that reads them, for a hook that reads the rows an update writes.
@@ -59,10 +80,12 @@ export const UPLOADED_CERTIFICATE_SELECT: {
   isCustomCertificate: true;
   customCertificate: true;
   customCertificateKey: true;
+  fullDomain: true;
 } = {
   isCustomCertificate: true,
   customCertificate: true,
   customCertificateKey: true,
+  fullDomain: true,
 };
 
 /*
@@ -94,6 +117,9 @@ export default class UploadedCertificate {
   public static assertServable(data: {
     certificate: unknown;
     privateKey: unknown;
+    // The domain it is to serve; its names are not asked about without one.
+    domain?: string | null | undefined;
+    now?: Date | undefined;
   }): void {
     const certificateText: string = readText(data.certificate);
     const privateKeyText: string = readText(data.privateKey);
@@ -110,6 +136,12 @@ export default class UploadedCertificate {
     } catch {
       throw new BadDataException(UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE);
     }
+
+    UploadedCertificate.assertValidFor({
+      certificate: certificate,
+      domain: readText(data.domain),
+      now: data.now || new Date(),
+    });
 
     if (
       ENCRYPTED_KEY_MARKERS.some((marker: string): boolean => {
@@ -150,10 +182,66 @@ export default class UploadedCertificate {
   }
 
   /*
+   * A certificate browsers take today for `domain`: its validity has
+   * started and not ended, and one of its names covers the domain -
+   * X509Certificate.checkHost, which reads the subject alternative names
+   * (the common name only without any), wildcards included as browsers
+   * read them: *.acme.com covers status.acme.com, not acme.com or
+   * a.status.acme.com.
+   */
+  private static assertValidFor(data: {
+    certificate: crypto.X509Certificate;
+    domain: string;
+    now: Date;
+  }): void {
+    const validFrom: number = new Date(data.certificate.validFrom).getTime();
+    const validTo: number = new Date(data.certificate.validTo).getTime();
+    const now: number = data.now.getTime();
+
+    if (!Number.isNaN(validTo) && validTo <= now) {
+      throw new BadDataException(UPLOADED_CERTIFICATE_EXPIRED_MESSAGE);
+    }
+
+    if (!Number.isNaN(validFrom) && validFrom > now) {
+      throw new BadDataException(UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE);
+    }
+
+    const domain: string = data.domain.toLowerCase().replace(/\.$/, "");
+
+    if (domain && !data.certificate.checkHost(domain)) {
+      throw new BadDataException(UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE);
+    }
+  }
+
+  /*
+   * When a certificate in PEM expires - the first of a chain, the domain's
+   * own - or null when there is none, or it cannot be read.
+   */
+  public static expiryOf(certificate: unknown): Date | null {
+    const text: string = readText(certificate);
+
+    if (!text) {
+      return null;
+    }
+
+    try {
+      const expiresAt: Date = new Date(
+        new crypto.X509Certificate(text).validTo,
+      );
+
+      return Number.isNaN(expiresAt.getTime()) ? null : expiresAt;
+    } catch {
+      return null;
+    }
+  }
+
+  /*
    * A write's certificate and key as they are stored: without the blank
    * lines and spaces a paste picks up around them, which nginx would trip
    * over at the start of the file. A value a write does not set is left
-   * alone.
+   * alone. A write of the certificate keeps when it expires with it
+   * (customCertificateExpiresAt): OneUptime's value, marked as such, as
+   * nobody else writes that column (ServerSetColumns).
    */
   public static normalize(data: UploadedCertificateColumns): void {
     if (typeof data.customCertificate === "string") {
@@ -162,6 +250,14 @@ export default class UploadedCertificate {
 
     if (typeof data.customCertificateKey === "string") {
       data.customCertificateKey = data.customCertificateKey.trim();
+    }
+
+    if (data.customCertificate !== undefined) {
+      ServerSetColumns.set(data as Record<string, unknown>, {
+        customCertificateExpiresAt: UploadedCertificate.expiryOf(
+          data.customCertificate,
+        ),
+      });
     }
   }
 
@@ -179,6 +275,7 @@ export default class UploadedCertificate {
     UploadedCertificate.assertServable({
       certificate: data.customCertificate,
       privateKey: data.customCertificateKey,
+      domain: data.fullDomain,
     });
   }
 
@@ -238,6 +335,10 @@ export default class UploadedCertificate {
           data.data.customCertificateKey !== undefined
             ? data.data.customCertificateKey
             : row.customCertificateKey,
+        domain:
+          data.data.fullDomain !== undefined
+            ? data.data.fullDomain
+            : row.fullDomain,
       });
     }
   }

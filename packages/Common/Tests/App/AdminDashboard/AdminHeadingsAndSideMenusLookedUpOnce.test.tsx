@@ -128,6 +128,8 @@ const SETTINGS_ENTRIES: Array<string> = [
   "settingsDataRetention",
   "settingsIngestionBudgets",
   "settingsApiKey",
+  // A project that watches this OneUptime, turned on in one click (#12833).
+  "settingsSelfMonitoring",
 ];
 
 // A user's menu. Advanced's entry says what it deletes (#9216).

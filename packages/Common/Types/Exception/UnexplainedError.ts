@@ -111,6 +111,14 @@ export enum UnexplainedErrorKind {
   // The server failed and named no reference (an older server, a proxy).
   Server = "Server",
   /*
+   * The server failed and said why in words of its own - a read that took
+   * too long, an SMTP or LLM provider that did not answer, a dependency
+   * that is down - with the reference of its log lines beside them
+   * (#12828). Drawn as the others are, with the server's words as why it
+   * failed (getServerMessageWithReference).
+   */
+  ServerMessageWithReference = "ServerMessageWithReference",
+  /*
    * The gateway in front of OneUptime answered for it (a 502 or a 504 page):
    * the server is down or restarting - on a new self-hosted install, often
    * a container that keeps stopping (#1741).
@@ -323,6 +331,27 @@ export const WHERE_TO_LOOK_ON_INSTALL: Readonly<
 };
 
 /*
+ * Where to look on the standalone quickstart (compose.quickstart.yml,
+ * ServerInstallKind.DockerComposeQuickstart, #12818): Docker Compose, but
+ * with neither the repository nor Node.js on the host, so with no npm run
+ * doctor and no oneuptime folder. Its logs are read with docker compose,
+ * and its check is the doctor service the file has, each run beside it.
+ */
+export const WHERE_TO_LOOK_ON_QUICKSTART: Readonly<
+  Record<keyof typeof WHERE_TO_LOOK_ON_INSTALL, string>
+> = {
+  adminWhereToLookWithReference: translationKey(
+    "To see what failed, look for this reference in the server's logs: run docker compose -f compose.quickstart.yml logs --since 24h | grep <reference> beside compose.quickstart.yml.",
+  ),
+  adminWhereToLook: translationKey(
+    "To see what failed, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml, and read the app's log with docker compose -f compose.quickstart.yml logs app --since 1h.",
+  ),
+  serverDownWhereToLook: translationKey(
+    "If you run this server, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml: it checks the databases and the app, and gives the fix for what is wrong.",
+  ),
+};
+
+/*
  * The commands where-to-look names (#7539), drawn as commands: one unbroken
  * box of code, left to right in every script, with a copy button beside it,
  * like the reference. Drawn as words, "npm run doctor -- --logs" broke
@@ -335,12 +364,23 @@ export const WHERE_TO_LOOK_ON_INSTALL: Readonly<
  */
 const LOGS_COMMAND: string = "npm run doctor -- --logs";
 
+// The quickstart's logs, searched for a reference (#12818).
+const QUICKSTART_LOGS_COMMAND: string =
+  "docker compose -f compose.quickstart.yml logs --since 24h | grep <reference>";
+
+// Where a command searches for the reference, until it is filled in.
+const REFERENCE_IN_COMMAND: string = "<reference>";
+
 export const WHERE_TO_LOOK_COMMANDS: ReadonlyArray<string> = [
   LOGS_COMMAND,
   "npm run doctor",
   // Kubernetes (#12793).
   "kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference>",
   "./diagnose.sh",
+  // The standalone quickstart (#12818).
+  QUICKSTART_LOGS_COMMAND,
+  "docker compose -f compose.quickstart.yml logs app --since 1h",
+  "docker compose -f compose.quickstart.yml run --rm doctor",
 ];
 
 export interface WhereToLookParts {
@@ -359,8 +399,9 @@ export interface WhereToLookParts {
  * with it (#12824): `npm run doctor -- --logs --reference 1a2b3c4d` prints
  * the lines every service logged around it, however many lines and newer
  * errors came after, where `npm run doctor -- --logs` alone shows only the
- * last errors of each service. Every locale names the command as English
- * does, so the reference is put in where it is drawn, in any language.
+ * last errors of each service. The quickstart's logs command greps for it
+ * (#12818). Every locale names the command as English does, so the
+ * reference is put in where it is drawn, in any language.
  */
 export const splitAtWhereToLookCommand: (
   text: string | null | undefined,
@@ -390,7 +431,10 @@ export const splitAtWhereToLookCommand: (
     command:
       first.command === LOGS_COMMAND && isErrorReference(reference)
         ? `${first.command} --reference ${reference}`
-        : first.command,
+        : first.command === QUICKSTART_LOGS_COMMAND &&
+            isErrorReference(reference)
+          ? first.command.replace(REFERENCE_IN_COMMAND, reference)
+          : first.command,
     after: sentence.substring(first.at + first.command.length),
   };
 };
@@ -408,9 +452,90 @@ export const getUnexplainedServerErrorMessage: (
 
 export interface UnexplainedError {
   kind: UnexplainedErrorKind;
-  // Only for ServerWithReference.
+  // Only for ServerWithReference and ServerMessageWithReference.
   reference: string | null;
+  // Only for ServerMessageWithReference: what the server said, as it said it.
+  message?: string | undefined;
 }
+
+/*
+ * What the next step is said with after a failure the server explained, in
+ * the transport (getServerMessageWithReference): the words the reference
+ * follows in an explanation, for a server somebody runs and for OneUptime
+ * Cloud. Translation keys already, so the transport needs no sentence of
+ * its own in any locale.
+ */
+const SERVER_MESSAGE_NEXT_STEPS: ReadonlyArray<string> = [
+  UnexplainedErrorWords.serverNextWithReferenceSelfHosted,
+  UnexplainedErrorWords.serverNextWithReferenceCloud,
+];
+
+/*
+ * A failure the server explained, with its reference (#12828), as
+ * API.getFriendlyMessage hands it on: the server's words, what to do next
+ * and the reference - "This search took too long. Narrow the time range.
+ * Try again. If it keeps failing, give this reference to whoever runs your
+ * OneUptime server: 1a2b3c4d." - one string that reads as it should where a
+ * page shows it as text, and that readUnexplainedError reads back, so
+ * ErrorExplanation draws the words, the next step in the reader's language
+ * and the reference with its copy button.
+ */
+export const getServerMessageWithReference: (data: {
+  message: string;
+  reference: string;
+  isCloud: boolean;
+}) => string = (data: {
+  message: string;
+  reference: string;
+  isCloud: boolean;
+}): string => {
+  const next: string = data.isCloud
+    ? UnexplainedErrorWords.serverNextWithReferenceCloud
+    : UnexplainedErrorWords.serverNextWithReferenceSelfHosted;
+
+  return `${data.message.trim()} ${next} ${data.reference}.`;
+};
+
+/*
+ * A failure the server explained, read back from
+ * getServerMessageWithReference's string, or null for any other.
+ */
+const readServerMessageWithReference: (
+  text: string,
+) => UnexplainedError | null = (text: string): UnexplainedError | null => {
+  if (!text.endsWith(".")) {
+    return null;
+  }
+
+  const referenceStart: number = text.length - 1 - ERROR_REFERENCE_LENGTH;
+  const reference: string = text.substring(referenceStart, text.length - 1);
+
+  if (referenceStart < 0 || !isErrorReference(reference)) {
+    return null;
+  }
+
+  const beforeReference: string = text.substring(0, referenceStart);
+
+  for (const next of SERVER_MESSAGE_NEXT_STEPS) {
+    const ending: string = ` ${next} `;
+
+    if (beforeReference.endsWith(ending)) {
+      const message: string = beforeReference
+        .substring(0, beforeReference.length - ending.length)
+        .trim();
+
+      return message
+        ? {
+            kind: UnexplainedErrorKind.ServerMessageWithReference,
+            reference: reference,
+            message: message,
+          }
+        : null;
+    }
+  }
+
+  return null;
+};
 
 // The words before and after {{reference}} in the server's sentence.
 const REFERENCE_PLACEHOLDER: string = "{{reference}}";
@@ -491,7 +616,7 @@ export const readUnexplainedError: (
     }
   }
 
-  return null;
+  return readServerMessageWithReference(text);
 };
 
 /*
@@ -522,6 +647,11 @@ const whereToLookOnInstall: (
   words: keyof typeof WHERE_TO_LOOK_ON_INSTALL,
   installKind: ServerInstallKind | undefined,
 ): string => {
+  // The standalone quickstart's own doctor and logs (#12818).
+  if (installKind === ServerInstallKind.DockerComposeQuickstart) {
+    return WHERE_TO_LOOK_ON_QUICKSTART[words];
+  }
+
   if (!installKind) {
     return UnexplainedErrorWords[words];
   }
@@ -564,8 +694,14 @@ export const getExplanationWords: (
 
   switch (data.error.kind) {
     case UnexplainedErrorKind.ServerWithReference:
+    case UnexplainedErrorKind.ServerMessageWithReference:
       return {
-        why: UnexplainedErrorWords.serverWhy,
+        // A failure the server explained is said in its own words (#12828).
+        why:
+          (data.error.kind ===
+            UnexplainedErrorKind.ServerMessageWithReference &&
+            data.error.message) ||
+          UnexplainedErrorWords.serverWhy,
         next: data.isVisitor
           ? UnexplainedErrorWords.serverNext
           : data.isCloud
