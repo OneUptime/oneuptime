@@ -140,7 +140,7 @@ flowchart TB
 :::details 主机正常运行，但监视器显示离线
 主机或它前面的防火墙没有应答来自探测器的 ICMP 回显请求。许多服务器和云网络默认会丢弃 ping。请放行来自探测器的 ICMP 回显请求，或者改用 [端口监控](/docs/monitor/port-monitor) 监视主机上的服务。失败检查上的 **故障时的网络路径** 会显示路由到达了哪里。
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+如果检查结果显示 **检查方式**，说明探测器无法发送 ping，改为检查了 TCP 端口 `80`，因此能应答 ping 但端口 `80` 上没有服务的主机（例如路由器）会显示为离线。请在能够发送 ping 的探测器上运行监视器。
 :::
 
 :::details 检查失败，并对该主机显示 "This probe could not resolve"
@@ -150,7 +150,7 @@ If the check's result shows **Checked With**, the probe could not send pings and
 :::details 丢包率和抖动为空
 运行检查的探测器无法发送 ping，因此改为检查 TCP 端口 `80`，这种方式两者都不测量。请在允许发送 ICMP 的探测器上运行监视器。
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+检查结果会在 **检查方式** 下说明这一点，并附上探测器给出的原因。要让[自定义探测器](/docs/probe/custom-probe)恢复发送 ping，请为其容器授予 `CAP_NET_RAW` 或设置 `net.ipv4.ping_group_range`，然后重启它；如果它所在的网络阻止 ICMP，请允许它发出出站 ICMP。探测器的页面会在 **自检** 下显示它能否发送 ping。
 :::
 
 ## 后续步骤

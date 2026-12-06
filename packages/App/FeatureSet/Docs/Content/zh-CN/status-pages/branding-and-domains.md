@@ -220,7 +220,7 @@ statusPage:
 
 #### 使用免费证书，或上传您自己的证书
 
-**更多字段** 默认折叠，其标题会说明该域名将使用哪种证书："我们为此域名签发免费的 SSL 证书并自动续期。" 只有在使用您自己的证书时才需要展开它：打开 **上传自定义证书**，然后以 PEM 格式粘贴 **证书** 和 **证书私钥**。此时两者都是必填项。密钥会加密存储，且不会再次显示。不匹配的证书和密钥会被拒绝，原因会显示在出错的字段下方。
+**更多字段** 默认折叠，其标题会说明该域名将使用哪种证书："我们为此域名签发免费的 SSL 证书并自动续期。" 只有在使用您自己的证书时才需要展开它：打开 **上传自定义证书**，然后以 PEM 格式粘贴 **证书** 和 **证书私钥**。此时两者都是必填项。密钥会加密存储，且不会再次显示。不匹配的证书和密钥会被拒绝，原因会显示在出错的字段下方。已过期或尚未生效的证书，以及名称不涵盖该域名的证书，也会被拒绝：通配符证书涵盖比它自身低一级的名称。
 
 #### 继续
 
@@ -273,7 +273,9 @@ OneUptime 会检查每个未验证域名的 CNAME 记录，一旦记录生效就
 
 如果您在 **更多字段** 下上传了自己的证书，OneUptime 会改为提供该证书，在保存后 15 分钟内生效。请在它到期之前，通过编辑域名上传替换证书。
 
-没有 Let's Encrypt 账户密钥 `LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中为 `letsEncrypt.accountKey`）的自托管安装不签发免费证书。在这种安装中，域名的 CNAME 记录一经验证即可访问，状态列也会如此显示：请通过您自己的代理或负载均衡器为其提供 HTTPS，或在 **更多字段** 下上传证书。
+如果某个域名即将因只有您的项目才能修复的原因而无法再通过 HTTPS 打开，项目所有者会收到一封电子邮件，其中写明该域名、原因、它停止工作的日期及其 **自定义域名** 页面，项目的配置健康也会在顶部说明这一点。这些原因包括：免费证书已连续一天续期失败且剩余有效期不足三周；证书仍在提供服务，但 CNAME 记录已不再指向 OneUptime；或者您上传的证书将在 30 天内过期（7 天内会再次提醒）。每种情况只通知一次，每天最多一封电子邮件。服务器一侧的原因（例如所有域名的 80 端口都已关闭）会改为通知服务器的管理员。设置 `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false`（Helm chart 中为 `letsEncrypt.customDomainCertificateEmails: false`）的自托管服务器不会发送此类电子邮件。
+
+自托管安装在拥有 Let's Encrypt 账户密钥时签发免费证书。设置 `PROVISION_SSL=true`（Helm chart 中为 `ssl.provision`）时，OneUptime 会生成并保存一个密钥。在您自己的代理后面时，`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`（Helm chart 中为 `letsEncrypt.enabled: true`）的作用相同：此时自定义域名必须能通过 80 和 443 端口直接访问服务器本身。`LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中为 `letsEncrypt.accountKey`）则改为设置您自己的密钥。这些都没有设置时，它不签发免费证书。在这种安装中，域名的 CNAME 记录一经验证即可访问，状态列也会如此显示：请通过您自己的代理或负载均衡器为其提供 HTTPS，或在 **更多字段** 下上传证书。
 
 ### 重新签发证书
 
@@ -290,7 +292,7 @@ OneUptime 会检查每个未验证域名的 CNAME 记录，一旦记录生效就
 
 ### 解读域名的状态列
 
-**状态** 列以八种状态之一，说明每个域名在通往 HTTPS 的路上走到了哪一步。订购失败时，原因位于下一行。
+**状态** 列以十种状态之一，说明每个域名在通往 HTTPS 的路上走到了哪一步。订购失败时，原因位于下一行。
 
 | 状态列显示的内容 | 含义 |
 | --------------------------- | ------------- |
@@ -301,8 +303,8 @@ OneUptime 会检查每个未验证域名的 CNAME 记录，一旦记录生效就
 | 证书已签发，将自动续期。 | 完成。域名通过 HTTPS 提供其证书，由 OneUptime 负责续期。 |
 | 证书已签发，但续期失败。我们会继续尝试。 | 域名仍在提供有效的证书，但上一次续期失败了，原因见下一行。OneUptime 会在证书到期前很早再次尝试。 |
 | 正在使用您上传的证书。 | 记录已验证，域名使用您上传的证书提供服务。 |
-| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
-| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
+| 上传的证书即将过期。请上传续期后的证书。 | 您上传的证书将在 30 天内过期，过期日期见下一行。请在此之前编辑域名并粘贴续期后的证书。项目的配置健康也会说明这一点。 |
+| 上传的证书已过期。请上传续期后的证书。 | 您上传的证书已于下一行的日期过期，因此浏览器会拒绝该域名。请编辑域名并粘贴续期后的证书。 |
 | 已验证。正在使用您自己的代理提供的 HTTPS。 | 在没有 Let's Encrypt 账户密钥的自托管安装上，记录已验证，域名可以访问。除非您上传证书，否则其 HTTPS 由您自己的代理负责。 |
 
 :::details 添加记录很久之后，域名仍停留在“等待 DNS”
@@ -310,7 +312,7 @@ OneUptime 会检查每个未验证域名的 CNAME 记录，一旦记录生效就
 :::
 
 :::details 状态列显示无法签发免费证书
-在您的域名上查找没有包含 `letsencrypt.org` 的 CAA 记录；在自托管安装中，检查您的服务器是否在 80 端口上响应。修复原因后，在 **DNS 设置** 中点击 **立即检查** 重新订购。
+状态列会给出 Let's Encrypt 自己的原因及处理方法：通常是您的域名上有一条没有包含 `letsencrypt.org` 的 CAA 记录，或者在自托管安装中，服务器没有在 80 端口上响应。修复原因后，在 **DNS 设置** 中点击 **立即检查** 重新订购。
 :::
 
 ### 谁可以检查和重新签发

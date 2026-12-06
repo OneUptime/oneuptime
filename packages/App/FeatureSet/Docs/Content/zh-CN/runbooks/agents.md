@@ -87,19 +87,19 @@ Runner 只保存自己的 ID 和密钥。其余一切都随它领取的任务一
 
 要关闭内置的全局 Runner，请在 Docker Compose 的 `config.env` 中设置 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中将 `globalRunner.enabled` 设为 `false`。完全没有全局 Runner 时， **运行手册 → Runbook 代理** 只列出你自己的 Runner，每个 JavaScript 步骤和每个代码存储库都要选择其中一个。
 
-### When a global Runner stops heartbeating
+### 全局 Runner 停止发送心跳时
 
-A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+全局 Runner 没有可以通知的所有者，因此当某个全局 Runner 停止发送心跳时，OneUptime 会通知主管理员：
 
-- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
-- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#在邮件或探测器停止时收到通知).
-- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+- Admin Dashboard 中的 **OneUptime 健康状况** 会列出 5 分钟没有发送心跳的每个全局 Runner，以及从何时开始。没有其他全局 Runner 发送心跳时，这是需要修复的问题，因为使用全局 Runner 的 Runbook 步骤会先等待，然后失败。该 Runner 一旦再次发送心跳，这一项就会消失。
+- **故障通知** 会在某个全局 Runner 离线时通知一次，在没有任何全局 Runner 离线时再通知一次，就像电子邮件或全局探测器停止时那样。请参阅[在邮件或探测器停止时收到通知](/docs/emails/email-providers#在邮件或探测器停止时收到通知)。
+- 存在全局 Runner 时，`/admin/setup` 上的检查清单会说明它是否在发送心跳。
 
-A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+从未发送过心跳的全局 Runner 不会被报告为离线，因为还没有人启动它；OneUptime 自身宕机的那几分钟也不计算在内。服务器上的运行手册和代码都已关闭时，不会报告任何关于全局 Runner 的情况。
 
-To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+要让它恢复，请在其主机上再次启动它的容器，并查看其日志了解原因。对于安装自带的全局 Runner，请检查 Docker Compose 中的 `global-runner` 服务，或 Helm chart 中的 `globalRunner` 部署。你添加的全局 Runner 如果已永久停用，请在 **全局 Runner** 页面上删除它。
 
-The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+**全局 Runner** 页面还会在每个 Runner 的状态下方显示它的版本，并在它比服务器的版本旧时提示：再次拉取它的镜像并重启它。
 
 ## 开始之前
 
@@ -258,7 +258,7 @@ Runner 领取作业时会获得一个短租约（默认 30 秒）。步骤运行
 
 如果步骤运行时所选 Runner 处于离线状态，作业会以 `Pending` 等待到 claim timeout 结束，然后步骤失败，消息为“No runbook agent picked up this step before the wait window expired.”在正式运行 Runbook 之前，可以在 **Runbook 代理** 页面上检查覆盖情况。 全局 Runner 上的步骤则会失败，消息为“No global Runner picked up this step before the wait window expired.”
 
-So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+为了让你在 Runbook 因此失败之前就得知，Runner 页面上列出的所有者会在它 5 分钟没有心跳而离线时收到一次通知，恢复时再收到一次。没有所有者的 Runner 会通知项目所有者。每个人可以在 **用户设置 → 通知设置** 下的 **Runner 状态已变更** 中选择接收方式：它默认通过电子邮件开启。
 
 ### 输出上限
 

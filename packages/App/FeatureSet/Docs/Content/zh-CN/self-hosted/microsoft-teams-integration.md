@@ -102,7 +102,7 @@ Incoming Webhook 或 Teams 工作流 URL 都不能替代此机器人的消息传
 > [!IMPORTANT]
 > 复制密码的 **Value**，而不是它的 **Secret ID**。值是较长的那个字符串。
 
-Note when the secret expires, and create the next one before then: an expired secret stops the bot posting in every project. OneUptime Health says so within a day, see [When OneUptime Health says the Microsoft Teams app does not work](#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work).
+记下密码的过期时间，并在此之前创建下一个：过期的密码会让机器人在所有项目中都无法发布消息。OneUptime 健康状况会在一天之内说明这一点，请参阅[OneUptime 健康状况显示 Microsoft Teams 应用无法工作时](#oneuptime-健康状况显示-microsoft-teams-应用无法工作时)。
 
 ### 第 4 步：创建 Bot Service
 
@@ -393,21 +393,21 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 当 `MICROSOFT_TEAMS_APP_CLIENT_ID` 不是 GUID 时，**下载应用清单 Zip** 会拒绝生成应用包，因为 Teams 要求应用 ID 和机器人 ID 是 GUID。请从应用注册的概述页面重新复制 **Application (client) ID**，设置它并应用配置。
 
-### When OneUptime Health says the Microsoft Teams app does not work
+### OneUptime 健康状况显示 Microsoft Teams 应用无法工作时
 
-Before it posts for any project, the bot signs in to Microsoft Entra ID with `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` and `MICROSOFT_TEAMS_APP_TENANT_ID`. When Entra refuses that sign-in, every project's Teams posts fail at once. OneUptime notices at the first post that fails, and checks the app itself once a day, and once an hour while it fails, so **OneUptime 健康状况** and **服务器设置** in the Admin Dashboard say so within a day even when nothing is posted. `npm run doctor` prints the same finding, with Entra's code.
+在为任何项目发布消息之前，机器人会使用 `MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 登录 Microsoft Entra ID。当 Entra 拒绝这次登录时，所有项目发往 Teams 的消息都会同时失败。OneUptime 会在第一条消息发送失败时发现这一点，并且每天自行检查一次应用，失败期间每小时检查一次，因此即使没有发布任何消息，Admin Dashboard 中的 **OneUptime 健康状况** 和 **服务器设置** 也会在一天之内说明这一点。`npm run doctor` 会打印同样的发现，并附上 Entra 的代码。
 
-| Entra's code | What it means | What to do |
+| Entra 的代码 | 含义 | 处理方法 |
 | --- | --- | --- |
-| `AADSTS7000222` | The client secret has expired. | In the app registration, open **Certificates & secrets** and create a new client secret, as in [Step 3](#第-3-步创建客户端密码). Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to its **Value** and apply the configuration, as in [Step 6](#第-6-步配置-oneuptime-环境变量). |
-| `AADSTS7000215` | The secret is not one of the app's: often its **Secret ID** was copied instead of its **Value**. | Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to the secret's **Value**. |
-| `AADSTS700016` | The tenant has no app with this client ID. | Set `MICROSOFT_TEAMS_APP_CLIENT_ID` to the **Application (client) ID** and `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID**, both from the app's **Overview**. |
-| `AADSTS90002` or `AADSTS900023` | Entra knows no tenant by that ID. | Set `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID** on the app's **Overview**. |
-| `AADSTS7000112` | The app is disabled. | Under **Enterprise applications**, open the app's **Properties** and set **Enabled for users to sign-in?** to Yes. |
+| `AADSTS7000222` | 客户端密码已过期。 | 在应用注册中打开 **Certificates & secrets** 并创建新的客户端密码，如[第 3 步](#第-3-步创建客户端密码)所述。将 `MICROSOFT_TEAMS_APP_CLIENT_SECRET` 设为它的 **Value** 并应用配置，如[第 6 步](#第-6-步配置-oneuptime-环境变量)所述。 |
+| `AADSTS7000215` | 该密码不属于此应用：通常是复制了它的 **Secret ID** 而不是它的 **Value**。 | 将 `MICROSOFT_TEAMS_APP_CLIENT_SECRET` 设为该密码的 **Value**。 |
+| `AADSTS700016` | 该租户中没有使用此客户端 ID 的应用。 | 将 `MICROSOFT_TEAMS_APP_CLIENT_ID` 设为 **Application (client) ID**，将 `MICROSOFT_TEAMS_APP_TENANT_ID` 设为 **Directory (tenant) ID**，两者都在应用的 **Overview** 中。 |
+| `AADSTS90002` 或 `AADSTS900023` | Entra 不认识这个 ID 的租户。 | 将 `MICROSOFT_TEAMS_APP_TENANT_ID` 设为应用 **Overview** 上的 **Directory (tenant) ID**。 |
+| `AADSTS7000112` | 应用已被禁用。 | 在 **Enterprise applications** 下打开应用的 **Properties**，将 **Enabled for users to sign-in?** 设为 Yes。 |
 
-Any other code is shown with Entra's own first sentence. The finding clears at the next sign-in that works: the next post, or the next hourly check.
+其他代码会连同 Entra 自己给出的第一句话一起显示。下一次成功的登录会清除该发现：下一条发布的消息，或下一次每小时检查。
 
-When Server Setup says OneUptime could not check the Microsoft Teams app, no answer came from Entra: the outbound proxy or the network refused the request, or Entra was unavailable. That says nothing about the credentials. Check that the server can reach `login.microsoftonline.com` (`login.microsoftonline.us` in a US Government cloud), through the outbound proxy when it has one: the bot asks for its tokens on the proxy's route.
+当服务器设置显示 OneUptime 无法检查 Microsoft Teams 应用时，说明 Entra 没有给出任何回复：出站代理或网络拒绝了请求，或者 Entra 不可用。这并不能说明凭据有问题。请检查服务器能否访问 `login.microsoftonline.com`（在 US Government 云中为 `login.microsoftonline.us`），有出站代理时则通过它访问：机器人会沿代理的路线获取它的令牌。
 
 ### 连接未完成
 

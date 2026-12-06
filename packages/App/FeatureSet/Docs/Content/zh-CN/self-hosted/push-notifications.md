@@ -242,7 +242,7 @@ Expo 接受了推送，并不意味着推送已到达设备：Apple 或 Google �
 - `DeviceNotRegistered`：移动应用已从设备上删除，或其推送令牌已失效。请参阅下一节。
 - `MessageRateExceeded`：短时间内向设备发送了太多通知。之后发往它的推送会照常发送。
 - `MessageTooBig`：通知超出了推送服务接受的大小。OneUptime 会缩短通知以适应大小，所以这种情况不应发生；如果发生了，请告诉我们。
-- `InvalidCredentials` 或 `MismatchSenderId`：发送该推送的 Expo 项目的推送凭据无效。使用 `EXPO_ACCESS_TOKEN` 时，请检查你的 Expo 项目的推送凭据；使用默认中继时，请联系 OneUptime 支持。
+- `InvalidCredentials` 或 `MismatchSenderId`：发送该推送的 Expo 项目的推送凭据无效。使用 `EXPO_ACCESS_TOKEN` 时，请检查你的 Expo 项目的推送凭据；使用默认中继时，请联系 OneUptime 支持。此后发往这类手机的每条推送都会失败，因此 Admin Dashboard 也会显示推送失败。
 
 当 Expo 当场拒绝推送时，推送日志会立即给出原因。通过推送中继也一样：中继会传回 Expo 的错误代码，而不是以服务器错误作答。
 
@@ -258,7 +258,7 @@ Expo 接受了推送，并不意味着推送已到达设备：Apple 或 Google �
 
 ### Admin Dashboard 显示推送失败
 
-当服务器自身的推送通知不再发出时，Admin Dashboard 会显示推送失败：推送中继、Expo Push 或 Web Push 拒绝了它们，或者无法连接。它会显示从何时开始，以及得到了什么回复。只有一台设备拒绝的推送，例如发往已卸载应用的推送，不计在内。一旦推送再次发出，推送就显示为正常。发送一条测试推送来确认。
+当服务器自身的推送通知不再发出时，Admin Dashboard 会显示推送失败：推送中继、Expo Push 或 Web Push 拒绝了它们，或者无法连接。当投递回执表明 Apple 或 Google 拒绝了推送凭据时，即使 Expo 仍在接受推送，它也会这样显示。它会显示从何时开始，以及得到了什么回复或该怎么做。只有一台设备拒绝的推送，例如发往已卸载应用的推送，不计在内。一旦推送再次发出，推送就显示为正常；如果是凭据被拒绝，则要等回执表明发往那类手机（iPhone 或 Android）的推送已送达才会显示为正常，大约在推送发出 15 分钟之后。发送一条测试推送来确认。
 
 ## 后续步骤
 
