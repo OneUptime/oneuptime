@@ -6,6 +6,7 @@ Execute o OneUptime no seu próprio cluster Kubernetes com o chart do Helm. O se
 - [Instalar o chart](#instalar-o-chart): Um arquivo de valores e dois comandos.
 - [Fazer backup dos seus dados](#fazer-backup-dos-seus-dados): PostgreSQL e ClickHouse, num armazenamento fora do cluster.
 - [Guardar as suas chaves](#guardar-as-suas-chaves): Aquilo sem o qual os seus backups não podem ser lidos.
+- [Monitorar o OneUptime de fora](#monitorar-o-oneuptime-de-fora): Saiba quando ele para, a partir de outro lugar.
 - [Troubleshooting](#troubleshooting): diagnose.sh, the pods' logs, OneUptime Health, and what to check first.
 :::
 
@@ -15,7 +16,12 @@ Crie um `values.yaml` com o nome de domínio ou o endereço IP que as pessoas v�
 
 ```yaml title="values.yaml"
 host: oneuptime.example.com
+# One team: small.
+# Production: medium.
+scale: small
 ```
+
+`scale` sizes every pod and volume. `small` runs one pod of each service, for one team or a trial. `medium` runs two of each, with autoscaling, for production. With `scale: auto`, the chart chooses between the two from your cluster's nodes. [Sizing](/docs/installation/sizing) says how much telemetry each keeps. Without `scale`, each service runs one pod with little CPU and memory, and the install notes say what that leaves out.
 
 Depois instale o chart:
 
@@ -26,17 +32,17 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **Funcionou quando** `kubectl get pods` mostra todos os pods `Running` e o endereço abre o OneUptime. O [Guia de auto-hospedagem](/docs/installation/self-hosting-guide) continua a partir daí: HTTPS, a conta de administração e o e-mail, os SMS e as chamadas.
 
-To check it from inside the cluster, run `helm test my-oneuptime --logs`. It asks OneUptime what is wrong with itself, such as a database it cannot reach or a migration that failed, and prints each problem with its fix. The setup steps a new server still has open, such as email and HTTPS, are listed and do not fail it.
+Para verificar de dentro do cluster, execute `helm test my-oneuptime --logs`. Ele pergunta ao OneUptime o que há de errado com ele, como um banco de dados que ele não alcança ou uma migração que falhou, e mostra cada problema com a sua correção. As etapas de configuração que um servidor novo ainda tem em aberto, como o e-mail e o HTTPS, são listadas e não o fazem falhar.
 
-### Create the admin account
+### Criar a conta de administração
 
-The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+A primeira conta de um servidor novo passa a ser o administrador principal dele, e só o link de cadastro que contém o token de configuração do servidor pode criá-la. O chart guarda o token no Secret `my-oneuptime-secrets`, e o `helm install` mostra o comando que mostra o link:
 
 ```bash
 echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+Para que o OneUptime crie a conta ao iniciar, sem navegador, coloque a senha dela em um Secret e indique esse Secret no `values.yaml`:
 
 ```bash
 kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
@@ -49,7 +55,7 @@ firstAdmin:
     name: oneuptime-first-admin
 ```
 
-Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+Quando o servidor já tem uma conta, nenhum dos dois é usado, e você pode apagar esse Secret. Para que o cadastro fique desligado desde a primeira inicialização, de modo que só pessoas convidadas para um projeto possam criar uma conta, defina também `disableSignup: true`. O OneUptime lê isso uma vez, enquanto o servidor é novo: daí em diante, quem decide é **Permitir cadastro** em **Configurações > Autenticação** no Admin Dashboard.
 
 ### Check your installation
 
@@ -83,9 +89,61 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Com este agendamento, o backup do PostgreSQL é feito todos os dias às 03:00. O CloudNativePG não apaga os snapshots de volume antigos, por isso apague você mesmo os que já não precisa.
+Com este agendamento, o backup do PostgreSQL é feito todos os dias às 03:00. O CloudNativePG não apaga os snapshots de volume antigos, por isso apague você mesmo os que já não precisa. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
-O OneUptime não vê os backups feitos fora dele. Quando os seus estiverem em execução, clique em **Este servidor tem backup** no item Backups da página **Configuração do servidor** do Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+### Avisar o OneUptime sobre os seus backups
+
+OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+
+```bash
+kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+```
+
+The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+
+The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+
+O item Backups da página **Configuração do servidor** do Admin Dashboard mostra então quando o último backup terminou. Ele avisa quando o último falhou e mostra os seus backups como desatualizados quando nenhum termina há 7 dias.
+
+Com os backups do CloudNativePG ligados, o chart avisa o OneUptime por você: a cada hora, um pequeno CronJob informa como foi o mais recente. Para desligar isso, defina `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false`.
+
+Com o Velero, adicione um hook pós-backup ao seu Schedule. O Velero o executa no pod do app do OneUptime, que tem a chave do cluster, depois de fazer o backup desse pod. Ele diz ao OneUptime que um backup rodou, mas não se cada parte dele funcionou:
+
+```yaml title="velero-schedule.yaml"
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: oneuptime
+  namespace: velero
+spec:
+  schedule: "0 3 * * *"
+  template:
+    includedNamespaces:
+      - default # OneUptime's namespace
+    hooks:
+      resources:
+        - name: tell-oneuptime
+          labelSelector:
+            matchLabels:
+              app: my-oneuptime-app
+          post:
+            - exec:
+                container: my-oneuptime-app
+                command:
+                  - node
+                  - /usr/src/app/scripts/backup-check-in.js
+                  - succeeded
+                onError: Continue
+```
+
+With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+
+```bash
+if <your backup command>; then outcome=succeeded; else outcome=failed; fi
+kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+```
+
+If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
 
 ## Guardar as suas chaves
 
@@ -95,6 +153,25 @@ O que o OneUptime cifra só pode ser lido com o `encryptionSecret` com que foi c
 oneuptimeSecret: <random string>
 encryptionSecret: <random string>
 ```
+
+## Monitorar o OneUptime de fora
+
+O OneUptime avisa os seus administradores principais quando o e-mail, as sondas ou os bancos de dados dele falham, mas avisa de dentro. Quando o cluster, o PostgreSQL, o Valkey ou os pods de worker param, nada dentro dele consegue avisar ninguém. Por isso, monitore-o também de outro lugar: do OneUptime Cloud, de um segundo OneUptime ou de qualquer serviço de disponibilidade.
+
+Envie um heartbeat: uma requisição que o OneUptime envia a cada minuto enquanto está bem, ou seja, enquanto o PostgreSQL, o ClickHouse e o Valkey respondem e um servidor assume os seus jobs em segundo plano. No OneUptime Cloud ou em outro OneUptime, [crie um monitor de requisições recebidas](/docs/monitor/incoming-request-monitor#criar-um-monitor-de-requisições-recebidas) que fique offline quando nenhuma requisição chegar, como em [Alertar quando os pings param](/docs/monitor/incoming-request-monitor#marcar-como-offline-se-não-houver-heartbeat-em-10-minutos-um-interruptor-de-homem-morto). Coloque a URL de heartbeat dele no `values.yaml` e depois aplique a mudança:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+```
+
+```bash
+helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
+```
+
+Cada requisição é um POST da versão do OneUptime, e nada mais. O topo de **Integridade do OneUptime** no Admin Dashboard mostra quando a última foi enviada e o que a URL respondeu.
+
+Aponte também um monitor HTTP para `https://<host>/status/health`. Ele responde `200` enquanto nada em **Integridade do OneUptime** precisar de correção, e `503` enquanto algo precisar, ou enquanto o OneUptime não souber dizer. Ele não exige login, então não diz mais do que `ok`, `degraded` ou `unknown`. `/status/database`, `/status/global-cache` e `/status/analytics-database` respondem `200` enquanto o PostgreSQL, o Valkey e o ClickHouse respondem.
 
 ## Troubleshooting
 

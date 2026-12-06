@@ -3960,6 +3960,12 @@ router.get(
  * An older server answers the newer script with a 404, which the script
  * says and lets the backup be; an older script never calls it, and the
  * checklist reads as before.
+ *
+ * A Kubernetes install's own backups check in here too (#12904), through
+ * the app image's scripts/backup-check-in.js: the chart's CronJob runs it
+ * for CloudNativePG's, any other tool in the app's pod. It says
+ * `source: "kubernetes"` and when the backup finished (`finishedAt`), which
+ * the server keeps instead of its own time.
  * ---------------------------------------------------------------------------
  */
 router.post(
@@ -3977,7 +3983,7 @@ router.post(
 
       if (!checkIn) {
         throw new BadDataException(
-          "Say how the backup went: succeeded, true or false, and the size of the dump in bytes.",
+          "Say how the backup went: succeeded, true or false, and the size of the dump in bytes. When said, finishedAt is an ISO date, such as 2026-12-04T03:00:00Z, and source is kubernetes.",
         );
       }
 

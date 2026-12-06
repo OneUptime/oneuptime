@@ -483,6 +483,33 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       checkDeclaration:
         'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
     },
+    /*
+     * A Kubernetes install's backups saying they ran (#12904): in the app's
+     * image, run by the chart's CronJob for CloudNativePG's backups, or in
+     * the app's pod by any other backup tool, with the key the pod holds, at
+     * the app's Service as the chart names it to every pod, or else the app
+     * in its own pod.
+     */
+    {
+      route: BACKUP_RUN_ROUTE,
+      tool: "packages/App/scripts/backup-check-in.js",
+      script: null,
+      calls: "checkInUrl",
+      address: [
+        'const BACKUP_CHECK_IN_PATH = "/api/admin/health/backup-run";',
+        'const appHost = process.env.SERVER_APP_HOSTNAME || "127.0.0.1";',
+        'const appPort = process.env.APP_PORT || process.env.PORT || "3002";',
+        'const checkInUrl = "http://" + appHost + ":" + appPort + BACKUP_CHECK_IN_PATH;',
+      ],
+      path: "/api/admin/health/backup-run",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "node-http",
+      body: "checkIn",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
+    },
   ];
 
 function parse(relativePath: string): ts.SourceFile {

@@ -8165,12 +8165,15 @@ export default class InstallationHealthUtil {
 
       /*
        * Backups that were set up, and failed or stopped (#12788): a restore
-       * is needed on the day nobody expects. Never set up stays a warning.
+       * is needed on the day nobody expects. Never set up stays a warning,
+       * and so do backups made on time that no restore check proved in 30
+       * days (#12907): they neither failed nor stopped.
        */
       if (
         check.id === ServerSetupCheckId.Backups &&
         (check.status === ServerSetupStatus.Failing ||
-          check.status === ServerSetupStatus.Stale)
+          check.status === ServerSetupStatus.Stale) &&
+        !check.isRestoreUnproven
       ) {
         level = InstallationHealthLevel.Fix;
       }

@@ -22,9 +22,10 @@ flowchart TB
 
 - **一致。** PostgreSQL 在一个事务中导出，因此转储就是 OneUptime 继续运行期间某一时刻的数据库。ClickHouse 按读取每个表的数据部分时的状态备份该表。
 - **直达目标。** `pg_dump` 的输出边写边流式传输到存储，ClickHouse 则自己将备份写入存储。无论数据多大，都不会写入服务器的磁盘。
-- **经过检查。** 在备份算作完成之前，`pg_restore` 会从目标读回转储，并在那里找到 ClickHouse 为其备份留下的记录。转储的 SHA-256 与备份一起保存，恢复在替换任何内容之前都会先检查它。失败或被取消的备份会删除它已写入的内容，因此目标中只保存完整的备份。
+- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
 - **经过加密。** 备份通过 HTTPS 传到存储，除非你输入的是 `http://` 端点。Amazon S3、Google Cloud Storage、Azure Blob Storage 和 Cloudflare R2 会加密其存储的所有内容；在其他存储上，请为存储桶开启静态加密。目标的凭据以加密形式保存，并且不会再次显示。
-- **一次一个。** 整个安装同一时间只运行一个备份或恢复。其他的会排队等待。
+- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
+- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
 
 每个备份都是目标文件夹（除非你另选，否则为 `oneuptime/backups/`）中的一个独立文件夹，以其开始时间（UTC）命名：
 
@@ -161,6 +162,7 @@ Amazon S3 会加密它存储的每个文件，OneUptime 也会为写入的每个
 | **星期几** | 每周备份运行的日子。 |
 | **备份保留天数** | 1 到 3650 天。除非你更改，否则为 30 天。 |
 | **同时备份 ClickHouse** | 除非你关闭，否则开启。PostgreSQL 始终会被备份。 |
+| **Weekly restore drill** | Under **更多字段**. Off unless you turn it on. See [Restore drills](#restore-drills). |
 
 每次备份完成后，开始于 **备份保留天数** 之前的备份会从目标和列表中删除，但最新的成功备份除外，无论它有多旧都会保留。因此，关闭备份或许可证过期都不会让你失去可恢复的备份。
 
@@ -208,6 +210,25 @@ Amazon S3 会加密它存储的每个文件，OneUptime 也会为写入的每个
 OneUptime 存储的凭据（例如目标的密钥）使用 `ENCRYPTION_SECRET` 加密。恢复之前，请设置创建该备份时使用的 `ENCRYPTION_SECRET`，否则之后将无法读取这些凭据。
 :::
 
+## Restore drills
+
+A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **更多字段** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+
+| Step | What happens |
+| --- | --- |
+| **检查备份** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
+| **恢复 PostgreSQL** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
+| **恢复 ClickHouse** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
+| **清理** | The scratch databases are dropped. |
+
+The drill runs at the backups' time on their **星期几**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+
+A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+
+The status card shows how the last drill went, **Restore Drills** lists every drill, and **查看步骤** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+
+A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+
 ## 迁移到新服务器
 
 :::steps
@@ -230,7 +251,7 @@ Before the new server starts for the first time, give it the old installation's 
 
 ## 备份失败时
 
-状态卡片会显示 **上次备份失败** 以及错误信息，**查看步骤** 会显示它停在哪一步以及原因。每位主管理员还会收到一封电子邮件，在备份持续失败期间最多每 12 小时一封。恢复失败时总会发送电子邮件。
+The status card says **上次备份失败**, with the error, and **查看步骤** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
 
 ## 故障排除
 
@@ -243,7 +264,7 @@ ClickHouse 会自己连接到存储。请让它的网络能够访问目标地址
 :::
 
 :::details 恢复 PostgreSQL 需要一项更改
-恢复会创建数据库，OneUptime 的数据库用户必须有此权限。以超级用户身份在 PostgreSQL 上运行以下命令（将 `oneuptime` 替换为你的 `DATABASE_USERNAME`），然后重新恢复：
+A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
 
 ```sql
 ALTER USER oneuptime CREATEDB;

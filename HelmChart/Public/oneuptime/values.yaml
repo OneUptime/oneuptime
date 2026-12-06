@@ -1057,6 +1057,18 @@ postgresOperator:
       # Online (hot) snapshot — no downtime. false = cold snapshot (fences a standby;
       # on a single-instance cluster this briefly stops the primary).
       online: true
+      # Tells OneUptime how these backups go, so the Backups item of the Admin
+      # Dashboard's Server Setup page measures them: done, failing, or out of
+      # date once none has finished for 7 days. A small CronJob, in the app's
+      # image, reads the cluster's newest Backup (its Role may only get and
+      # list Backups) and posts how it went to the app, with the cluster key.
+      # false: no CronJob, and the item takes an admin's word that the server
+      # is backed up.
+      reportToOneUptime:
+        enabled: true
+        # 5-field Kubernetes CronJob format (not the 6-field one above).
+        # Default: every hour, at a quarter past.
+        schedule: "15 * * * *"
 
 clickhouse:
   enabled: true
