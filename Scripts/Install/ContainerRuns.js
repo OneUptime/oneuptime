@@ -2,6 +2,8 @@
 // last run ended, how close it runs to its memory limit, and which image of
 // OneUptime it runs. For npm run doctor (Doctor.js).
 
+const { NO_OVERLAY, OVERLAY_SETTING } = require("./ComposeFiles");
+const { PRODUCTS_SETTING, TURN_ON } = require("./LowRamProfile");
 const {
   LOW_RAM_OVERRIDE,
   NODE_HEAP_SETTINGS,
@@ -358,14 +360,36 @@ const lastEndOf = (container, events, startedAtMs) => {
 };
 
 /*
+ * Pure: how config.env (`settings`, a Map) turns the low-RAM profile off:
+ * the way it turned it on. ONEUPTIME_COMPOSE_OVERLAY is the way since
+ * #12848; a config.env that names the overlay in COMPOSE_FILE, as the guide
+ * used to say, keeps working, and setting the overlay to none would not
+ * take it out of COMPOSE_FILE.
+ */
+const lowRamProfileOffOf = (settings) => {
+  const get = (name) => {
+    return settings ? settings.get(name) : undefined;
+  };
+
+  return usesLowRamOverride(get("COMPOSE_FILE"), get("COMPOSE_PATH_SEPARATOR"))
+    ? `take ${LOW_RAM_OVERRIDE} out of COMPOSE_FILE in ${CONFIG_FILE}`
+    : `set ${OVERLAY_SETTING}=${NO_OVERLAY}, and ${PRODUCTS_SETTING} to the products you want, in ${CONFIG_FILE}`;
+};
+
+/*
  * Pure: what to change for a service that runs short of memory: the
- * setting that sizes its container's limit, or the low-RAM override that
- * sets it, or with no limit what it takes of the server's memory.
+ * setting that sizes its container's limit, or the low-RAM profile that
+ * sets it, or with no limit what it takes of the server's memory. The
+ * profile is turned on and off in config.env (LowRamProfile.js), not by
+ * typing COMPOSE_FILE before npm start, which the next npm start or npm run
+ * update forgets (#12848).
  */
 const memoryFixOf = (service, container, options) => {
-  const lowRam =
-    usesLowRamOverride(options.composeFile, options.composePathSeparator) &&
-    LOW_RAM_LIMITED_SERVICES.indexOf(service) !== -1;
+  const profileOn = usesLowRamOverride(
+    options.composeFile,
+    options.composePathSeparator,
+  );
+  const lowRam = profileOn && LOW_RAM_LIMITED_SERVICES.indexOf(service) !== -1;
   const limitSetting = MEMORY_LIMIT_SETTINGS[service];
   const setting = MEMORY_SETTINGS[service];
 
@@ -375,13 +399,18 @@ const memoryFixOf = (service, container, options) => {
     }
 
     if (lowRam) {
-      return `${LOW_RAM_OVERRIDE} holds its container to ${sizeOf(container.memoryLimit)}. On a server with more memory, take ${LOW_RAM_OVERRIDE} out of COMPOSE_FILE in ${CONFIG_FILE}, then run npm start.`;
+      return `The low-RAM profile (${LOW_RAM_OVERRIDE}) holds its container to ${sizeOf(container.memoryLimit)}. On a server with more memory, ${lowRamProfileOffOf(options.settings)}, then run npm start.`;
     }
 
     return `Its container may use ${sizeOf(container.memoryLimit)}: raise its mem_limit, then run npm start.`;
   }
 
-  return `The server ran out of memory: give it more${setting ? `, or lower ${setting} in ${CONFIG_FILE} and run npm start` : ""}. On a small server, run the low-RAM override: COMPOSE_FILE=docker-compose.yml:${LOW_RAM_OVERRIDE} npm start.`;
+  const giveItMore = `The server ran out of memory: give it more${setting ? `, or lower ${setting} in ${CONFIG_FILE} and run npm start` : ""}.`;
+
+  // The profile already runs: it has nothing more to give.
+  return profileOn
+    ? giveItMore
+    : `${giveItMore} On a small server, turn on the low-RAM profile: set ${TURN_ON} in ${CONFIG_FILE}, then run npm start.`;
 };
 
 /*
@@ -461,8 +490,8 @@ const restartFindings = (data) => {
 /*
  * Pure: a warning for each running service that uses more than
  * MEMORY_WARN_PERCENT of its container's memory limit. data: { services,
- * containers, inspected, percents (memoryPercentsOf), composeFile,
- * composePathSeparator }.
+ * containers, inspected, percents (memoryPercentsOf), settings,
+ * composeFile, composePathSeparator }.
  */
 const memoryFindings = (data) => {
   const findings = [];
@@ -996,6 +1025,7 @@ const containerRunFindings = (options) => {
           containers: options.containers,
           inspected: inspected,
           percents: memoryPercentsOf(statsResult.stdout),
+          settings: options.settings,
           composeFile: options.composeFile,
           composePathSeparator: options.composePathSeparator,
         })
