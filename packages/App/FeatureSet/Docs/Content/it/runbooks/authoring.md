@@ -121,7 +121,7 @@ Un server il cui certificato è autofirmato, o firmato dalla tua CA, viene rifiu
 Quando molti passaggi chiamano servizi firmati dalla tua CA, tieni il suo certificato in una [variabile di runbook](/docs/runbooks/variables) e scrivi solo `{{global.variables.INTERNAL_CA}}` in **Certificato della CA**. Il passaggio legge la variabile a ogni esecuzione, quindi quando la CA cambia, cambi la variabile una volta sola. Basta una variabile normale, perché un certificato non è un segreto; anche una segreta funziona, ed è nascosta in ciò che il passaggio registra. Una variabile che non esiste, o che non contiene alcun certificato, fa fallire il passaggio prima che venga inviato qualcosa, e l'errore nomina la variabile. Finché **Consenti certificati autofirmati** è attivo, il passaggio non legge la variabile.
 
 > [!TIP]
-> Per fidarti invece della tua CA per tutte le richieste in una volta, monitor compresi, un'installazione self-hosted imposta `NODE_EXTRA_CA_CERTS` sui suoi container.
+> Per fidarti invece della tua CA per tutte le richieste in una volta, monitor compresi, un'installazione self-hosted imposta `TRUSTED_CA_CERTIFICATES_FILE` su Docker Compose, o `ssl.trustedCaBundle` su Kubernetes. Vedi [Fidarsi della tua autorità di certificazione](/docs/self-hosted/private-network-access#fidarsi-della-tua-autorità-di-certificazione).
 
 Tramite l'API e Terraform, l'interruttore è il `allowSelfSignedCertificates` della configurazione del passaggio, `true` o `false`, e il certificato della CA è il suo `caCertificate`: il PEM come testo, oppure un solo riferimento a una variabile. Un salvataggio viene rifiutato quando `caCertificate` non è né l'uno né l'altro, o contiene una chiave privata.
 

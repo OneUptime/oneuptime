@@ -491,7 +491,10 @@ describe("an install made before POSTGRES_VERSION stays on 15 until it moves", (
   const compose = read("docker-compose.base.yml");
 
   test("docker-compose.base.yml runs 15 on the postgres volume when config.env names neither, and declares 17's volume", () => {
-    expect(compose).toContain("    image: postgres:${POSTGRES_VERSION:-15}\n");
+    // From the registry IMAGE_REGISTRY names, when config.env names one (#12978).
+    expect(compose).toContain(
+      "    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}\n",
+    );
     expect(compose).toContain(
       "      - ${POSTGRES_VOLUME:-postgres}:/var/lib/postgresql/data\n",
     );
@@ -532,7 +535,7 @@ describe("an install made before POSTGRES_VERSION stays on 15 until it moves", (
       const code = read(file);
 
       expect(code).toContain(
-        'POSTGRES_IMAGE="postgres:${POSTGRES_VERSION:-15}"',
+        'POSTGRES_IMAGE="${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}"',
       );
       expect(code).not.toMatch(/postgres:15 \/usr\/bin/);
     }
@@ -663,6 +666,40 @@ describe("npm start sets POSTGRES_VERSION: 17 for a new install, the data's own 
         volume: false,
       }).config,
     ).toBe(`POSTGRES_VERSION=${TARGET_VERSION}\n`);
+  });
+
+  test("a new install whose images come from the registry IMAGE_REGISTRY names runs the stock image there, so config.env says 17 the same (#12978)", () => {
+    const moved = config(DEFAULT_VERSION);
+    moved.services.postgres.image = `registry.example.com:5000/oneuptime/postgres:${DEFAULT_VERSION}`;
+
+    const result = check({
+      contents: "HOST=oneuptime.example.com\n",
+      settings: [
+        ["DATABASE_HOST", "postgres"],
+        ["IMAGE_REGISTRY", "registry.example.com:5000/oneuptime"],
+      ],
+      config: moved,
+      volume: false,
+    });
+
+    expect(result.config).toBe(
+      `HOST=oneuptime.example.com\nPOSTGRES_VERSION=${TARGET_VERSION}\n`,
+    );
+    expect(
+      result.findings.map((finding) => {
+        return finding.id;
+      }),
+    ).toEqual(["postgres-new-install-version"]);
+
+    // Under a registry config.env does not name, it is an image of one's own: nothing.
+    const own = check({
+      contents: "HOST=oneuptime.example.com\n",
+      config: moved,
+      volume: false,
+    });
+
+    expect(own.findings).toEqual([]);
+    expect(own.config).toBe("HOST=oneuptime.example.com\n");
   });
 
   test("no volume yet, but a POSTGRES_VERSION of its own, an image of its own, or a volume Docker would not say is missing: nothing", () => {

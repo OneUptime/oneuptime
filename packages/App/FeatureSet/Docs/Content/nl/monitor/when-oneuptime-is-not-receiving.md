@@ -54,6 +54,8 @@ env:
 
 OneUptime begint deze registratie bij te houden wanneer u upgradet naar een versie die haar bevat; tijd daarvoor wordt beoordeeld zoals altijd. Zolang geen proces vastlegt dat het ontvangt, geldt de tijd sinds de laatste registratie hooguit een uur als onderbreking; daarna telt stilte weer, zodat een registratie die niet meer wordt geschreven een storing van uw resources niet lang kan verbergen. Registraties worden 400 dagen bewaard, en wanneer OneUptime ze niet kan lezen, beoordeelt het stilte alsof het de hele tijd heeft ontvangen.
 
+OneUptime legt ook telemetrie vast die het heeft aangenomen en daarna is kwijtgeraakt, en waarom: ClickHouse weigerde haar totdat OneUptime het opgaf, ze wachtte langer in de wachtrij dan OneUptime haar bewaart, de Valkey van de wachtrij verloor wat erin stond, of de scrub-regels van haar project konden niet worden gelezen. Die tijd wordt net als de rest buiten beschouwing gelaten. OneUptime-gezondheid in het Admin Dashboard toont beide registraties van de afgelopen week, elke keer met wanneer die begon en eindigde, hoe lang die duurde en waarom. De lijst van OneUptime-gezondheid met wat aandacht nodig heeft, `npm run doctor` en `diagnose.sh` noemen elke keer nog een dag nadat die voorbij is, en het ondersteuningspakket bevat de laatste maand van beide.
+
 ## Volgende stappen
 
 :::cards

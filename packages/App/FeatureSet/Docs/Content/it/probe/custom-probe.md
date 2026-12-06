@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **Il piano Growth, su OneUptime Cloud.** Serve per creare una sonda. Un'installazione self-hosted non ha limiti di piano.
 - **Il permesso di creare sonde.** Ce l'hanno i Proprietari del progetto, gli Amministratori del progetto e i Membri del progetto, e anche chiunque abbia un ruolo che permette di creare sonde.
-- **Una macchina nella rete da monitorare.** Le servono Docker, Docker Compose o Kubernetes, un percorso verso i servizi che la sonda controllerà e HTTPS in uscita verso `ONEUPTIME_URL`. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
+- **Una macchina nella rete da monitorare.** Le servono Docker, Docker Compose o Kubernetes, un percorso verso i servizi che la sonda controllerà e HTTPS in uscita verso `ONEUPTIME_URL`. L'HTTPS in uscita verso internet è facoltativo: vedi [Quando una sonda perde l'accesso a internet](#quando-una-sonda-perde-laccesso-a-internet).
 
 ## Installare una sonda
 
@@ -40,7 +40,7 @@ sequenceDiagram
 
 Apri **Monitor → Impostazioni → Sonde** e fai clic su **Crea: Sonda**. Dalle un **Nome** e una **Descrizione**: sono obbligatori entrambi. **Altri campi** contiene il **Logo della sonda**, **Aggiungi ai nuovi monitor**, che fa partire ogni nuovo monitor con questa sonda selezionata, e le **Etichette**.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+In un OneUptime self-hosted, un amministratore master può invece creare una sonda globale, che ogni progetto può usare, nell'Admin Dashboard in **Impostazioni > Sonde globali**. Lì, **Aggiungi ai nuovi monitor**, in **Altri campi**, parte attivo: i nuovi monitor partono con la sonda selezionata, tranne in un progetto che ha disattivato **Aggiungi le sonde globali ai nuovi monitor** in questa pagina. Per mettere la sonda sui monitor già esistenti, scegli **Aggiungi ai monitor esistenti** nel suo menu, che dice quanti monitor sono prima di aggiungere la sonda. La aggiunge a ogni monitor controllato da una sonda, ma non in quei progetti, e non a un monitor creato per un dispositivo di rete, che mantiene la sonda del suo dispositivo. Un monitor da cui qualcuno ha rimosso la sonda la riceve di nuovo.
 
 ### Copiare ID e chiave
 
@@ -81,7 +81,7 @@ services:
 
 Poi avviala con `docker compose up -d`.
 @tab Kubernetes
-Put the probe's key in a Secret first, so that the Deployment does not hold it:
+Metti prima la chiave della sonda in un Secret, così che il Deployment non la contenga:
 
 ```bash
 kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
@@ -150,13 +150,13 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 La rete dell'host (`--network host`, `network_mode: host`) permette alla sonda di usare la rete dell'host stesso, IPv6 compreso. Leggi [Monitorare destinazioni IPv6](#monitorare-destinazioni-ipv6) prima di avviarla senza la rete dell'host.
 
-Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
+Ogni configurazione riavvia la sonda dopo un crash e dopo il riavvio del suo host: Docker e Docker Compose con la policy di riavvio `unless-stopped`, che imposta anche lo script di installazione, e Kubernetes con il suo Deployment. Una sonda avviata con un comando più vecchio, senza `--restart`, resta ferma dopo un riavvio: assegnale la policy con `docker update --restart unless-stopped oneuptime-probe`.
 
-Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+Ogni configurazione avvia la sonda dall'immagine della versione eseguita da questo OneUptime, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, come fanno lo script di installazione e il comando nella pagina della sonda, così la sonda esegue ogni controllo che OneUptime le affida. Questa documentazione indica la versione dell'istanza di OneUptime che la serve: su un OneUptime self-hosted, aprila lì, oppure copia il comando dalla pagina della sonda.
 
 Senza la rete dell'host, come nel Deployment Kubernetes qui sopra o con Docker su una rete bridge, i controlli della sonda lasciano la macchina dall'indirizzo proprio dell'host, che la sonda non vede dal suo container. `PROBE_HOST_IP_ADDRESSES` le indica quell'indirizzo, così che [Eventi di sicurezza](/docs/telemetry/security-events) riconosca le interrogazioni, le scoperte e i controlli dei monitor della sonda come lavoro suo. Il Deployment Kubernetes lo imposta da `status.hostIPs`, che contiene i due indirizzi di un nodo dual-stack; su Kubernetes precedenti alla 1.29, usa `status.hostIP`. Su una rete bridge Docker, indica tu l'indirizzo dell'host, per esempio `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
-The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
+Il Deployment Kubernetes imposta anche `enableServiceLinks: false`. Altrimenti Kubernetes dà alla sonda una variabile per ogni Service del suo namespace, e uno chiamato `redis`, `database` o `clickhouse` le dà un valore come `REDIS_PORT=tcp://10.96.12.7:6379` con il nome di un'impostazione di OneUptime: la sonda lo ignora e lo dice nel suo log. Con il suo limite di memoria di 2Gi, la sonda esegue un controllo sintetico alla volta: [Monitor sintetico](/docs/monitor/synthetic-monitor) dice cosa serve per più controlli alla volta. Kubernetes riavvia la sonda quando `/status/live` smette di rispondere, e la considera pronta quando `/status/ready` dice che si è connessa a OneUptime.
 
 ### Verificare che si connetta
 
@@ -178,9 +178,9 @@ I monitor che le sonde non controllano (Manuale, Richiesta in arrivo, Email in a
 
 ## Aggiornare una sonda
 
-A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
+Una sonda esegue la versione dell'immagine da cui è stata avviata. Per aggiornarla, avviala di nuovo con lo stesso ID e la stessa chiave della sonda dall'immagine della versione eseguita da OneUptime, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. L'immagine `oneuptime/probe:release` è sempre la versione più recente, che può essere più recente di un OneUptime self-hosted.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+La sonda di un server che segue il canale stabile può invece eseguire `oneuptime/probe:stable`, la release stabile più recente: vedi [Canali di release](/docs/installation/upgrading#canali-di-release).
 
 :::tabs
 @tab Docker
@@ -192,7 +192,7 @@ docker rm -f oneuptime-probe
 Poi esegui di nuovo il comando di [Avviare la sonda](#avviare-la-sonda).
 @tab Docker Compose
 
-Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+Imposta l'`image` della sonda in `docker-compose.yml` su `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, poi:
 
 ```bash
 docker compose pull oneuptime-probe
@@ -203,33 +203,33 @@ docker compose up -d oneuptime-probe
 kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+Scrivi la stessa immagine in `oneuptime-probe.yaml`, così che applicare di nuovo il file la mantenga.
 @tab install.sh
 ```bash
 ./oneuptime-probe/update.sh
 ```
 
-`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+`update.sh` si trova nella cartella della sonda, `./oneuptime-probe` a meno che tu non imposti `ONEUPTIME_PROBE_DIR`. Chiede a OneUptime quale versione esegue, avvia la sonda dall'immagine di quella versione e scrive la versione nel `.env` della sonda. Quando OneUptime non è raggiungibile, non cambia nulla e lo dice. Per una sonda installata prima che lo script di installazione scrivesse `update.sh`, esegui di nuovo `install.sh` con lo stesso ID e la stessa chiave.
 
-To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
+Per mantenere la sonda sulla versione di OneUptime senza che nessuno esegua `update.sh`, imposta `ONEUPTIME_PROBE_DAILY_UPDATE=true` quando esegui `install.sh`: aggiunge `update.sh` al crontab dell'utente che lo esegue, una volta al giorno.
 :::
 
 La pagina della sonda mostra la versione che esegue, sotto **Stato della sonda**. Una sonda precedente alla 17.1.0 non può generare i codici di un [segreto di tipo codice monouso](/docs/monitor/monitor-secrets#accedere-con-un-codice-monouso): la sua pagina lo dice, e così il modulo di un monitor che controlla. Lo stesso vale per una sonda troppo vecchia per inviare il corpo della richiesta di un monitor API che sia un array JSON, un singolo valore o testo.
 
-A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
+Una sonda su una versione successiva a quella di OneUptime, come una avviata da `oneuptime/probe:release` prima che un OneUptime self-hosted venisse aggiornato a quella versione, lo dice anche nella sua pagina, con l'immagine della versione di OneUptime da cui avviarla.
 
 Quando una sonda resta indietro di una o più versioni principali rispetto a OneUptime, i suoi proprietari ricevono un avviso una volta, con ciò che le manca e un link a questa sezione; una sonda senza proprietari avvisa i Proprietari del progetto. Ricevono un nuovo avviso solo quando resta indietro rispetto a una versione principale successiva, o quando torna indietro dopo essere stata aggiornata. Ognuno sceglie come saperlo con **Sonda indietro di una versione principale**, in **Impostazioni utente → Impostazioni notifiche**: all'inizio via email. Una sonda indietro solo di versioni secondarie lo dice nella sua pagina, e nessuno riceve avvisi.
 
 ## Cosa invia una sonda quando comunica
 
-Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
+Ogni richiesta inviata dalla sonda contiene il suo ID e la sua chiave, la versione che esegue e cosa sa fare, e una volta al minuto la sonda comunica gli indirizzi con cui si identifica e cosa è andato storto da quando ha comunicato l'ultima volta. Della tua rete non viene inviato nient'altro, oltre ai risultati dei suoi controlli e a ciò che dicono i suoi avvisi e i suoi errori.
 
 | Campo | Inviato | Cosa ne fa OneUptime |
 | --- | --- | --- |
 | `probeVersion` | Con ogni richiesta | Conserva la versione che la sonda esegue. La sua pagina e **Sonde personalizzate** indicano quando è più vecchia di OneUptime, e i suoi proprietari ricevono un avviso una volta quando resta indietro di una versione principale. |
 | `probeCapabilities` | Con ogni richiesta | Affida alla sonda solo il lavoro che sa fare. Un controllo che richiede una sonda più recente fallisce, con una frase che dice di aggiornarla. |
 | `probeInterfaceAddresses` | Una volta al minuto | Conserva gli indirizzi delle interfacce di rete della sonda, e quelli che le dà `PROBE_HOST_IP_ADDRESSES`. [Eventi di sicurezza](/docs/telemetry/security-events) riconosce da questi le interrogazioni, le scoperte e i controlli dei monitor della sonda nei tuoi flussi di rete, e la blocklist non li blocca mai. Gli indirizzi di loopback, link-local e multicast vengono esclusi. |
-| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
+| `recentProblems` | Quando comunica, se c'è qualcosa di nuovo | Conserva per 24 ore, solo in Valkey, gli avvisi e gli errori registrati dalla sonda (al massimo gli ultimi 50), ogni volta che non ha potuto raggiungere OneUptime, e le impostazioni che ha stampato all'avvio, inviate una volta e poi ogni ora. Chiavi e password sono nascoste, come nel suo log. La sua pagina li mostra in **Problemi recenti** e **Impostazioni di avvio** ai Proprietari del progetto e agli Amministratori del progetto. Non viene inviato quando la sonda è stata avviata con `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime conserva anche l'indirizzo da cui la sonda comunica, come lo vede: il NAT della tua rete, se ne ha uno. La pagina della sonda li mostra entrambi in **Stato della sonda**, come **Indirizzo di comunicazione** e **Indirizzi delle interfacce**, a chi può leggere la sonda, e nessuno dei due per una sonda che non ha ancora comunicato.
 
@@ -341,7 +341,7 @@ Cosa passa dal proxy:
 - **I controlli HTTP dei monitor**: monitor Website, API, Pagina di stato esterna, Custom Code, di certificato SSL, sintetici e di dominio. I monitor di certificato SSL e sintetici usano `HTTPS_PROXY_URL`, oppure `HTTP_PROXY_URL` quando è impostata solo quella.
 - **Non gli altri controlli.** Ping, Port, DNS, SNMP e gli altri controlli che non sono HTTP si connettono direttamente.
 
-A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
+Una voce di `NO_PROXY` è un nome host (`api.internal`), un dominio con un punto iniziale o `*.` per ogni nome sotto di esso (`.internal.example.com`), uno dei due con una `:port`, un indirizzo (`10.0.0.5`, `fd00::5`), un intervallo di indirizzi (`10.0.0.0/8`, `fd00::/8`), oppure `*` per tutto. Un intervallo corrisponde a un monitor il cui URL contiene un indirizzo al suo interno, non a un nome host che si risolve al suo interno: elenca anche quei nomi. Ogni monitor legge l'elenco allo stesso modo, e la sonda registra all'avvio un avviso per ogni voce che non riesce a leggere, che ignora. Funzionano anche i nomi in minuscolo `http_proxy`, `https_proxy` e `no_proxy`, e `HTTP_PROXY` e `HTTPS_PROXY`.
 
 ## Monitorare destinazioni IPv6
 
@@ -430,7 +430,7 @@ La sonda legge le sue impostazioni dal proprio ambiente all'avvio: modificane un
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | Memoria, in megabyte, in cui questa sonda conserva gli elenchi di revoca dei certificati (CRL), minimo 1. Ogni CRL viene conservata fino al successivo aggiornamento del suo emittente, al massimo un'ora, e poi viene scaricata di nuovo solo se è cambiata. Se le CRL usate dai tuoi monitor non ci stanno, la sonda ne scarica alcune prima della scadenza e registra un avviso al massimo una volta all'ora. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Quanti dispositivi di rete la sonda interroga contemporaneamente. Aumentala per una sonda che interroga molti dispositivi. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Numero massimo di traceroute che la sonda esegue contemporaneamente dopo controlli di monitor di rete falliti, da 1 a 64. |
-| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Impostala su `false` per segnalare ogni controllo fallito di un indirizzo pubblico mentre la sonda ha perso l'accesso a internet che aveva, invece di trattenerne il risultato finché la sonda non torna. Vedi [Quando una sonda perde l'accesso a internet](#quando-una-sonda-perde-laccesso-a-internet). |
 
 I limiti entro cui gira un monitor sintetico (quanti contemporaneamente, la loro memoria e il loro disco) sono nella pagina [Monitor sintetico](/docs/monitor/synthetic-monitor).
 
@@ -448,7 +448,7 @@ I limiti entro cui gira un monitor sintetico (quanti contemporaneamente, la loro
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Numero massimo di risultati di polling di dispositivi di rete che la sonda raggruppa in una richiesta batch verso OneUptime, da 1 a 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Attesa massima in millisecondi prima che la sonda invii un batch parziale di risultati di dispositivi di rete, da 0 a 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Numero massimo di risultati di dispositivi di rete non inviati tenuti in memoria sulla sonda mentre OneUptime è occupato, da 1 a 20000. |
-| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#cosa-invia-una-sonda-quando-comunica). |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Impostala su `false` per non inviare, quando la sonda comunica, nessuno degli avvisi e degli errori che registra, delle volte in cui non ha potuto raggiungere OneUptime o delle sue impostazioni di avvio: restano nel suo log. Vedi [Cosa invia una sonda quando comunica](#cosa-invia-una-sonda-quando-comunica). |
 
 ### Rilevamento della rete
 
@@ -501,12 +501,12 @@ Il ricevitore syslog inoltra al massimo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` mes
 
 Una sonda viene segnalata come `Disconnected` quando le sue richieste a OneUptime smettono di andare a buon fine. Il log della sonda dice dove si è bloccata ogni richiesta fallita, quindi raramente devi tirare a indovinare.
 
-Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+Quando la sonda raggiunge di nuovo OneUptime, puoi leggere le stesse informazioni nella sua pagina, senza una shell sul suo host. **Problemi recenti** dice da quando a quando non ha potuto raggiungere OneUptime, quante richieste sono fallite, dove si sono bloccate e come è andato il suo autotest di connettività, ed elenca gli avvisi e gli errori che ha registrato. **Impostazioni di avvio** mostra il blocco dell'ambiente che ha stampato all'avvio. Entrambi sono mostrati ai Proprietari del progetto e agli Amministratori del progetto, per 24 ore; quelli di una sonda globale sono in **Integrità di OneUptime > Sonde globali** nell'Admin Dashboard. Finché la sonda non può raggiungere OneUptime non può inviare nulla, quindi leggi il suo log.
 
 :::steps
 #### Leggere il blocco dell'ambiente stampato all'avvio
 
-Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
+Ogni sonda stampa all'avvio un blocco JSON con l'URL di OneUptime che usa, la scadenza delle sue richieste, le sue impostazioni del proxy, i resolver DNS che ha ereditato, la versione di Node e del sistema operativo, e se la verifica TLS è stata disattivata. La sua pagina lo mostra in **Impostazioni di avvio**. Includi questo blocco ogni volta che segnali un problema.
 
 #### Trovare il rapporto di errore
 
@@ -556,48 +556,48 @@ Una sonda interroga fino a `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivi d
 
 Finché resta indietro con i suoi dispositivi, la sua pagina dice quanti ne interroga al minuto, quanti dovrebbe interrogarne per interrogare ciascuno con la frequenza impostata, e a quale valore impostare `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, e su quante copie, per stare al passo. L'avviso che ricevono i suoi proprietari dice lo stesso. Per le sonde che un OneUptime self-hosted esegue da sé, Integrità di OneUptime nel Pannello amministratore dice cosa impostare.
 
-### When a probe loses its internet access
+### Quando una sonda perde l'accesso a internet
 
-A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+Una sonda che raggiunge internet controlla di raggiungerlo ancora all'avvio e ogni dieci minuti: interroga google.com, facebook.com, microsoft.com, youtube.com e apple.com via HTTPS, tramite le sue impostazioni del proxy. Quando ne raggiungeva uno e ora non ne raggiunge nessuno, ha perso la sua via d'uscita (una modifica al firewall o al proxy, un resolver DNS che non funziona sul suo host, un'interruzione del gateway NAT), e ogni controllo di un indirizzo pubblico fallisce per questo. La sonda allora:
 
-- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
-- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+- registra una riga che lo dice, e segnala quando e perché ogni volta che comunica: Integrità di OneUptime nell'Admin Dashboard la nomina, e la pagina di una sonda personalizzata lo dice in **Accesso a internet**;
+- trattiene i risultati dei suoi controlli falliti di indirizzi pubblici finché non raggiunge di nuovo i siti, come fanno le sonde di OneUptime Cloud, così i loro monitor mantengono il loro stato invece di andare tutti giù insieme. Un controllo fallito interroga di nuovo i siti, quindi la sonda trattiene fin dal primo. I controlli di indirizzi privati (RFC 1918, CGNAT e indirizzi IPv6 unique-local, nomi a etichetta singola, nomi che terminano in `.local` o `.internal`, e nomi che si risolvono in tali indirizzi) vengono comunque segnalati, e così ogni prova con Testa il monitor.
 
-Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+Imposta `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` per segnalare ogni controllo fallito così com'è. Una sonda che non ha raggiunto nessuno di questi siti dal suo avvio, come una in una rete isolata, non trattiene mai un risultato: segnala ogni controllo come ha sempre fatto.
 
-When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
+Quando più di una sonda controlla gli stessi monitor, OneUptime nomina anche una sonda che fallisce ciò che le altre superano: più dell'80% dei suoi controlli di almeno 10 monitor che un'altra sonda ha visto attivi negli ultimi 10 minuti. Lo dice Integrità di OneUptime, e la pagina di una sonda personalizzata in **Altre sonde**.
 
 ### Altri problemi
 
 :::details La sonda si ferma subito dopo l'avvio
-Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
+Il suo log indica cosa manca: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` o `PROBE_ID is not set`. Quando sono impostati tutti e tre ma l'ID e la chiave non corrispondono a una sonda, OneUptime li rifiuta e la sonda si ferma subito, con la risposta di OneUptime nel suo log: `No probe has this ID and key`. Copia di nuovo l'ID e la chiave con **Mostra ID e chiave**.
 
-When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
+Quando l'ID è quello di una sonda e la chiave non è la sua, lo dice anche la pagina della sonda, sotto il suo stato di connessione: quando la sonda è stata rifiutata l'ultima volta, e da quale indirizzo, per 24 ore.
 :::
 
-:::details The probe started while OneUptime could not be reached
-It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::details La sonda si è avviata mentre OneUptime non era raggiungibile
+Continua a riprovare, e si connette appena OneUptime risponde: 30 secondi dopo il primo errore, poi il doppio del tempo dopo ciascuno, fino a una volta ogni 5 minuti. Ogni errore viene registrato con cosa è andato storto e quando la sonda riproverà, in una riga che inizia con `Failed to register probe`. Finché non si connette, `/status/ready` risponde che non è ancora registrata.
 :::
 
-:::details The probe is Disconnected after its host restarted
-It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
+:::details La sonda resta disconnessa dopo il riavvio del suo host
+È stata avviata senza una policy di riavvio, quindi è rimasta ferma. Avviala con `docker start oneuptime-probe`, poi assegnale la policy con `docker update --restart unless-stopped oneuptime-probe`, così che si avvii da sola dopo il prossimo riavvio.
 :::
 
 :::details La sonda funzionava finché qualcuno non ne ha reimpostato la chiave
 **Reimposta la chiave della sonda**, nella pagina della sonda, crea una nuova chiave e quella vecchia smette subito di funzionare. Copia la nuova chiave con **Mostra ID e chiave**, impostala come `PROBE_KEY` e riavvia la sonda.
 
-Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
+Fino ad allora, la pagina della sonda lo dice sotto il suo stato di connessione: quando la sonda è stata rifiutata l'ultima volta, da quale indirizzo, e che la chiave che invia è quella che aveva prima della reimpostazione.
 :::
 
-:::details A self-hosted global probe shows twice, and the old one stays Disconnected
-A global probe is known by its key alone. Started with a new key, it registers as a new global probe of the same name, and every monitor stays on the old one, which stays **Disconnected**. This happens when the key is generated again, for example by the Helm chart under Argo CD or `helm template` without `gitops: argocd`. The server's log then names the new probe and says what to do. OneUptime never moves the monitors on its own: anyone with `REGISTER_PROBE_KEY` can register a probe of any name, so a name proves nothing. New monitors are no longer given a global probe that has been **Disconnected** for more than a day.
+:::details Una sonda globale self-hosted compare due volte, e quella vecchia resta disconnessa
+Una sonda globale è riconosciuta solo dalla sua chiave. Avviata con una nuova chiave, si registra come nuova sonda globale con lo stesso nome, e ogni monitor resta su quella vecchia, che resta nello stato **Disconnesso**. Succede quando la chiave viene generata di nuovo, per esempio dal chart Helm con Argo CD o con `helm template` senza `gitops: argocd`. Il log del server allora nomina la nuova sonda e dice cosa fare. OneUptime non sposta mai i monitor da solo: chiunque abbia `REGISTER_PROBE_KEY` può registrare una sonda con qualsiasi nome, quindi un nome non prova nulla. Ai nuovi monitor non viene più assegnata una sonda globale che è nello stato **Disconnesso** da più di un giorno.
 
-To get the monitors checked again, do one of these in the Admin Dashboard, under **Settings > Global Probes**:
+Per far controllare di nuovo i monitor, fai una di queste cose nell'Admin Dashboard, in **Impostazioni > Sonde globali**:
 
-- Give the probe its old key back. Pick **Show ID and Key** on the old row, set that key as the probe's `PROBE_KEY` (the probe's `key` in the Helm chart's values, or `GLOBAL_PROBE_1_KEY` in `config.env`), restart the probe, then delete the new row.
-- Or pick **Move Monitors** on the old row and choose the new probe. Every monitor of the old probe, in every project, moves to it in one step. A monitor that already runs on both keeps both. Then delete the old row.
+- Restituisci alla sonda la sua vecchia chiave. Scegli **Mostra ID e chiave** sulla riga vecchia, imposta quella chiave come `PROBE_KEY` della sonda (la `key` della sonda nei valori del chart Helm, o `GLOBAL_PROBE_1_KEY` in `config.env`), riavvia la sonda, poi elimina la riga nuova.
+- Oppure scegli **Sposta i monitor** sulla riga vecchia e scegli la nuova sonda. Ogni monitor della vecchia sonda, in ogni progetto, passa a quella nuova in un solo passaggio. Un monitor che viene già eseguito su entrambe le mantiene entrambe. Poi elimina la riga vecchia.
 
-Pin the key so it does not change again: with the Helm chart, set the probe's `key` or `existingSecret`, or `gitops: argocd` (see the chart's [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
+Fissa la chiave perché non cambi di nuovo: con il chart Helm, imposta la `key` o l'`existingSecret` della sonda, oppure `gitops: argocd` (vedi [Argo CD e `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) nella documentazione del chart).
 :::
 
 :::details Un monitor dice di non poter raggiungere un indirizzo privato

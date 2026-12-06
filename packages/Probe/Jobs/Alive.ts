@@ -1,5 +1,6 @@
 import {
   HOSTNAME,
+  HasRegisterProbeKey,
   ONEUPTIME_BASE_URL,
   PROBE_HOST_IP_ADDRESSES,
   PROBE_INGEST_URL,
@@ -24,6 +25,7 @@ import API from "Common/Utils/API";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import BasicCron from "Common/Server/Utils/BasicCron";
+import CheckInLogLineSender from "Common/Server/Utils/Fleet/CheckInLogLineSender";
 import logger from "Common/Server/Utils/Logger";
 import { applyRaisedLogLevel } from "Common/Server/Utils/RaisedLogLevel";
 import { readRaisedLogLevelFromAnswer } from "Common/Types/AdminDashboard/RaisedLogLevel";
@@ -98,6 +100,23 @@ export function readDiagnosticsForCheckIn(): JSONObject {
 }
 
 /*
+ * The warnings and errors a global probe logged since its last check-in
+ * the server answered (#12827), which OneUptime Health > Diagnostic Logs
+ * lists beside the server's own, under this probe's hostname. A project's
+ * own probe - one without REGISTER_PROBE_KEY - sends none: its lines stay
+ * on its project's machines. Nothing when there are none.
+ */
+export function readLogLinesForCheckIn(
+  isGlobalProbe: boolean = HasRegisterProbeKey,
+): JSONObject {
+  if (!isGlobalProbe) {
+    return {};
+  }
+
+  return CheckInLogLineSender.read(HOSTNAME);
+}
+
+/*
  * What went wrong on this probe since the last check-in OneUptime answered
  * (#12964): the warnings and errors it logged, the times it could not reach
  * OneUptime and where its requests stalled, and the settings it started
@@ -152,6 +171,7 @@ export async function checkAliveAndReport(): Promise<void> {
         ...ProbeAPIRequest.getDefaultRequestBody(),
         ...readInterfaceAddressesForCheckIn(),
         ...readDiagnosticsForCheckIn(),
+        ...readLogLinesForCheckIn(),
         ...readRecentProblemsForCheckIn(),
       },
       options: ProbeAPIRequest.getDefaultRequestOptions(aliveUrl),
@@ -173,6 +193,8 @@ export async function checkAliveAndReport(): Promise<void> {
        * admin raised for the global probes, or LOG_LEVEL.
        */
       applyRaisedLogLevel(readRaisedLogLevelFromAnswer(result.data));
+      // The server has the log lines it carried: the next sends newer ones.
+      CheckInLogLineSender.markSent();
       /*
        * Whether to send this probe's own telemetry to the project that
        * watches OneUptime, as the server says now (#12833).

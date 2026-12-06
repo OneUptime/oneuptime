@@ -15,6 +15,10 @@ import ConfigLogLevel from "../../../Server/Types/ConfigLogLevel";
 import logger from "../../../Server/Utils/Logger";
 import QueueFailedJobsAudit from "../../../Server/Utils/QueueFailedJobsAudit";
 import { QueueFailedJobsAction } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
+import {
+  getInstanceHealthLogEnglish,
+  parseInstanceHealthLogWords,
+} from "../../../Types/InstallationHealth/InstanceHealthLogWords";
 import { messageOfPrintedLine } from "../../Helpers/PrintedLogLine";
 
 /*
@@ -86,6 +90,16 @@ describe("Instance Logs records", () => {
     });
     expect(rows[0]!.completedAt).toBeInstanceOf(Date);
     expect(printed).toEqual([message]);
+
+    // The words it keeps, which Instance Logs writes in the reader's language (#12803), say the same.
+    expect(
+      getInstanceHealthLogEnglish(
+        parseInstanceHealthLogWords(
+          rows[0]!.messageTemplate,
+          rows[0]!.messageValues,
+        )!,
+      ),
+    ).toBe(message);
   });
 
   test("a discard of one job's failed jobs, and one job said as one", async () => {

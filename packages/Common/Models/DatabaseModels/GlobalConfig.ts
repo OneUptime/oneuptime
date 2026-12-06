@@ -3560,6 +3560,34 @@ export default class GlobalConfig extends GlobalConfigModel {
   public backupScriptLastRun?: JSONObject = undefined;
 
   /*
+   * What the scheduled doctor last reported (Types/InstallationHealth/
+   * HostChecks, issue #12820): the last report of `npm run doctor` on the
+   * Docker Compose server ("host") and of the Helm chart's doctor CronJob
+   * ("cluster"), each with when it came - the findings' ids, levels,
+   * words and fixes, never a log line. Null until a doctor first reports.
+   * Written by OneUptime only (isRoot), from POST
+   * /api/admin/health/host-checks, which takes the server's cluster key:
+   * GlobalConfigService refuses a write through the CRUD API, so no session
+   * can clear what the host or the cluster said.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Host Checks",
+    description:
+      "The last report of the scheduled doctor from the host and from the cluster: what each found, and when it reported.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public hostChecks?: JSONObject = undefined;
+
+  /*
    * Whether OneUptime asks people how things went (issue #6832): the
    * question at the end of a guided setup, Was this clear? and the
    * first-week check-in, and whether Give feedback is in Help. On unless

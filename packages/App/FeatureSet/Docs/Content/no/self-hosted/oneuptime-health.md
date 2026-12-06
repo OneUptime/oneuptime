@@ -12,6 +12,7 @@ OneUptime sjekker seg selv hvert 5. minutt: databasene, bakgrunnsjobbene, sonden
 - [Sonder](#sonder): Batching, ping, den syntetiske nettleseren og replikaer.
 - [Adresse og sertifikater](#adresse-og-sertifikater): Besøkendes adresser, direkteoppdateringer, TLS, din egen sertifiseringsinstans og sertifikatene til egendefinerte domener.
 - [Innstillinger, lisens og meldinger](#innstillinger-lisens-og-meldinger): Miljøvariabler, migreringer ved oppstart, tofaktorautentisering for hovedadministratorer, Enterprise-lisensen, meldingskanaler og egendefinerte kanaler, og Slack og Microsoft Teams.
+- [Sett fra verten og klyngen](#sett-fra-verten-og-klyngen): Det den planlagte doctor-kjøringen fant på serveren eller i klyngen, og når rapportene stopper.
 - [Sjekker som ikke kunne kjøre](#sjekker-som-ikke-kunne-kjøre): Når OneUptime ikke kunne lese det den sjekker.
 - [Funn med egen veiledning](#funn-med-egen-veiledning): Migreringer og oppgraderinger, bakgrunnsjobber og planlagte jobber, prosesser og utgivelser, avviste innsettinger og oppbevaring i ClickHouse, hemmelighetene, heartbeatet, nettverket, tilbakekall fra Twilio og oppdateringer.
 :::
@@ -1247,6 +1248,59 @@ npm run logs --services=app | grep -i "email event"
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
+:::
+
+## Sett fra verten og klyngen
+
+OneUptime sjekker seg selv innenfra, så den kan ikke se en av sine egne containere som stadig starter på nytt, at disken på serveren fylles opp, eller en pod som aldri starter. Den planlagte doctor-kjøringen sjekker dette utenfra, og rapporterer det den finner til OneUptime-tilstand: under **Sett fra verten** på Docker Compose, og **Sett fra klyngen** på Kubernetes, hver med tidspunktet for den siste rapporten. Hovedadministratorene får beskjed én gang om et funn som må rettes, slik de får om OneUptimes egne funn. En rapport inneholder ordlyden og løsningen for hvert funn, og aldri en logglinje eller en innstilling.
+
+- På Docker Compose planlegger `npm start` `npm run doctor -- --report` hvert 15. minutt, med en systemd-timer, eller med en cron-linje der den ikke kan bruke systemd. `DOCTOR_SCHEDULE` i `config.env` bestemmer hvor ofte: `5m`, `10m`, `15m`, `30m` eller `1h`, eller `off`.
+- På Kubernetes kjører doctor-CronJob-en i Helm-chartet `diagnose.sh` i navnerommet til OneUptime hvert 15. minutt. Rollen dens leser podene, Kubernetes-hendelsene, Jobs, Deployments, volumkravene og autoskalererne til OneUptime der, men verken en hemmelighet, en logg eller et skall. `doctor.schedule.everyMinutes` i Helm-verdiene dine bestemmer hvor ofte, og `doctor.schedule.enabled: false` slår den av.
+
+### Sett fra verten eller klyngen
+
+Hvert funn sier hva doctor-kjøringen fant, og løsningen. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Rett det den sier. Den neste rapporten utelater det som er rettet, og funnet forsvinner.
+@tab Kubernetes
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+Rett det den sier. Den neste rapporten fra CronJob-en utelater det som er rettet, og funnet forsvinner.
+:::
+
+### Ingen rapport fra den planlagte doctor-kjøringen
+
+OneUptime-tilstand sier fra når det ikke har kommet noen rapport på dobbelt så lang tid som intervallet i tidsplanen: Det bare verten eller klyngen ser, sjekkes ikke før en rapport kommer.
+
+:::tabs
+@tab Docker Compose
+Se om tidsplanen kjører, og hvorfor en kjøring ikke rapporterte:
+
+```bash
+systemctl status oneuptime-doctor.timer
+journalctl -u oneuptime-doctor.service -n 50
+npm run doctor -- --report
+```
+
+Uten systemd viser `crontab -l` linjen dens, eller `/etc/cron.d/oneuptime-doctor` som root. `npm start` setter opp tidsplanen igjen. For å stoppe den setter du `DOCTOR_SCHEDULE=off` i `config.env` og kjører `npm start`.
+@tab Kubernetes
+Se de siste kjøringene til CronJob-en, og les loggen til én av dem:
+
+```bash
+kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
+kubectl logs job/<job>
+```
+
+For å stoppe den setter du `doctor.schedule.enabled` til `false` i Helm-verdiene dine og kjører `helm upgrade`. OneUptime-tilstand slutter å vente på rapportene 7 dager etter den siste.
 :::
 
 ## Sjekker som ikke kunne kjøre

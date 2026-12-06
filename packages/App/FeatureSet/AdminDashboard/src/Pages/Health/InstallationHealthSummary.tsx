@@ -14,12 +14,18 @@ import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
 import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
 import { AuditLogEntriesActions } from "../../Components/FailedJobs/FailedJobActions";
+import InstallationHealthActionButton from "../../Components/HealthActions/InstallationHealthActionButton";
 import {
   getAddressFindings,
   getOpenedAt,
   withBrowserFindings,
 } from "./BrowserHealthFindings";
 import { useLiveUpdatesCheck } from "./UseLiveUpdatesCheck";
+import {
+  HostChecksFindings,
+  HostChecksGroups,
+  splitHostChecksFindings,
+} from "./HostChecksGroup";
 import { EnterpriseHealthPagePlugin, getFindingLinkPath } from "./FindingLink";
 import { isEnterprisePluginShown } from "../../Enterprise/EnterprisePluginPage";
 import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
@@ -53,6 +59,7 @@ import {
 import SelfHeartbeatHealthUtil, {
   InstallationHealthSelfHeartbeat,
 } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import { InstallationHealthHostChecksLine } from "Common/Types/InstallationHealth/HostChecks";
 import { JSONObject } from "Common/Types/JSON";
 import {
   composedValue,
@@ -349,7 +356,7 @@ export const FindingRow: FunctionComponent<{
   history?: FindingRowHistory | null | undefined;
   /*
    * Once what the finding offers is done - its audit log entries retried
-   * or discarded (#12933) - so the card checks again.
+   * or discarded (#12933), its fix run (#12802) - so the card checks again.
    */
   onActed?: (() => void) | undefined;
 }> = (props: {
@@ -504,6 +511,23 @@ export const FindingRow: FunctionComponent<{
             count={finding.plurals?.["entries"]?.count || 0}
             onDone={props.onActed}
           />
+        ) : (
+          <></>
+        )}
+        {finding.action ? (
+          /*
+           * The fix OneUptime applies itself, where this server can (#12802):
+           * it asks first, and the card checks again once it ran.
+           */
+          <div
+            className="pt-1"
+            data-testid="installation-health-finding-action"
+          >
+            <InstallationHealthActionButton
+              action={finding.action}
+              onActed={props.onActed}
+            />
+          </div>
         ) : (
           <></>
         )}
@@ -719,6 +743,18 @@ const InstallationHealthSummary: FunctionComponent<
         [...getAddressFindings(), ...liveUpdatesFindings],
       );
     }, [state, liveUpdatesFindings]);
+
+  /*
+   * The scheduled doctor's findings under their own headings, Seen from
+   * the host and Seen from the cluster, with when each last reported
+   * (#12820, HostChecksGroup). The verdict counts them still.
+   */
+  const hostChecksLines: Array<InstallationHealthHostChecksLine> =
+    state.kind === "answer" ? state.answer.hostChecks || [] : [];
+  const listed: HostChecksFindings = splitHostChecksFindings({
+    findings: findings,
+    lines: hostChecksLines,
+  });
 
   const onFindings:
     | ((state: InstallationHealthFindingsState) => void)
@@ -1018,13 +1054,19 @@ const InstallationHealthSummary: FunctionComponent<
                 <></>
               )}
             </div>
-            <FindingList
-              findings={findings}
-              history={record}
-              now={now}
-              after={<UncheckedRows answer={state.answer} />}
-              onActed={handleRecheck}
-            />
+            {/* What only the scheduled doctor found is listed under its views, below. */}
+            {listed.own.length > 0 ||
+            (state.answer.unchecked || []).length > 0 ? (
+              <FindingList
+                findings={listed.own}
+                history={record}
+                now={now}
+                after={<UncheckedRows answer={state.answer} />}
+                onActed={handleRecheck}
+              />
+            ) : (
+              <></>
+            )}
           </div>
         )}
         {state.kind === "answer" && state.answer.selfHeartbeat ? (
@@ -1032,6 +1074,22 @@ const InstallationHealthSummary: FunctionComponent<
         ) : (
           <></>
         )}
+        <HostChecksGroups
+          lines={hostChecksLines}
+          bySource={listed.bySource}
+          renderFindings={(
+            viewFindings: Array<InstallationHealthFinding>,
+          ): ReactElement => {
+            return (
+              <FindingList
+                findings={viewFindings}
+                history={record}
+                now={now}
+                onActed={handleRecheck}
+              />
+            );
+          }}
+        />
         {clearedRecently.length > 0 ? (
           <div
             className="mt-4 space-y-2 border-t border-gray-100 pt-4"

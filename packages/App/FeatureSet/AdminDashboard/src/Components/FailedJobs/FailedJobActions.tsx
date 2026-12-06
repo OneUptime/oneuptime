@@ -44,7 +44,9 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
  *   - the finding that says audit log entries could not be stored
  *     (AuditLogEntriesActions): their failed jobs are the only copy;
  *   - on the Enterprise Edition, a queue's failed jobs, from Background
- *     Queues (ee BackgroundQueues), with the same words.
+ *     Queues (ee BackgroundQueues), with the same words;
+ *   - each queue of the card that says why jobs failed, on every edition
+ *     (QueueFailedJobsActions, #12802).
  *
  * A retry runs at once: it is what the person came for, and each job runs
  * once more as it ran before. A discard asks first - what it removes may be
@@ -422,6 +424,127 @@ export const AuditLogEntriesActions: FunctionComponent<{
           description={translator.translatePlural(
             FAILED_JOB_ACTIONS_COPY.discardAudit,
             props.count,
+          )}
+          submitButtonText={FAILED_JOB_ACTIONS_COPY.discard}
+          submitButtonType={ButtonStyleType.DANGER}
+          isLoading={running === QueueFailedJobsAction.Discard}
+          error={discardError || undefined}
+          errorWhatFailed={translator.translateText(
+            FAILED_JOB_ACTIONS_COPY.notDiscarded,
+          )}
+          onClose={(): void => {
+            setIsAskingToDiscard(false);
+          }}
+          onSubmit={discard}
+        />
+      ) : (
+        <></>
+      )}
+    </div>
+  );
+};
+
+/*
+ * Retry and Discard for the failed jobs one queue keeps, `count` of them:
+ * on each queue of the card that says why jobs failed (Pages/Health/
+ * QueueFailures, #12802). As everywhere else, a retry runs at once and a
+ * discard asks first, naming how many jobs of which queue. `onDone` reads
+ * the card again.
+ */
+export const QueueFailedJobsActions: FunctionComponent<{
+  queue: string;
+  count: number;
+  onDone?: (() => void) | undefined;
+}> = (props: {
+  queue: string;
+  count: number;
+  onDone?: (() => void) | undefined;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const [running, setRunning] = useState<QueueFailedJobsAction | null>(null);
+  const [isAskingToDiscard, setIsAskingToDiscard] = useState<boolean>(false);
+  const [discardError, setDiscardError] = useState<string>("");
+
+  const retry: () => void = (): void => {
+    setRunning(QueueFailedJobsAction.Retry);
+
+    postFailedJobsAction({
+      queue: props.queue,
+      job: null,
+      action: QueueFailedJobsAction.Retry,
+    })
+      .then((answer: QueueFailedJobsActionAnswer): void => {
+        showFailedJobsActionToast({ answer: answer, translator: translator });
+        props.onDone?.();
+      })
+      .catch((err: unknown): void => {
+        Toast.error(
+          translator.translateText(FAILED_JOB_ACTIONS_COPY.notRetried) || "",
+          { description: API.getFriendlyMessage(err) },
+        );
+      })
+      .finally((): void => {
+        setRunning(null);
+      });
+  };
+
+  const discard: () => void = (): void => {
+    setRunning(QueueFailedJobsAction.Discard);
+    setDiscardError("");
+
+    postFailedJobsAction({
+      queue: props.queue,
+      job: null,
+      action: QueueFailedJobsAction.Discard,
+    })
+      .then((answer: QueueFailedJobsActionAnswer): void => {
+        setIsAskingToDiscard(false);
+        showFailedJobsActionToast({ answer: answer, translator: translator });
+        props.onDone?.();
+      })
+      .catch((err: unknown): void => {
+        setDiscardError(API.getFriendlyMessage(err));
+      })
+      .finally((): void => {
+        setRunning(null);
+      });
+  };
+
+  return (
+    <div
+      className="flex flex-wrap gap-2"
+      data-testid="queue-failed-jobs-actions"
+    >
+      <Button
+        title={FAILED_JOB_ACTIONS_COPY.retry}
+        icon={IconProp.Refresh}
+        buttonStyle={ButtonStyleType.NORMAL}
+        buttonSize={ButtonSize.Small}
+        isLoading={running === QueueFailedJobsAction.Retry}
+        disabled={running !== null}
+        dataTestId="queue-failed-jobs-retry"
+        onClick={retry}
+      />
+      <Button
+        title={FAILED_JOB_ACTIONS_COPY.discard}
+        icon={IconProp.Trash}
+        buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+        buttonSize={ButtonSize.Small}
+        disabled={running !== null}
+        dataTestId="queue-failed-jobs-discard"
+        onClick={(): void => {
+          setDiscardError("");
+          setIsAskingToDiscard(true);
+        }}
+      />
+      {isAskingToDiscard ? (
+        <ConfirmModal
+          title={FAILED_JOB_ACTIONS_COPY.discardTitle}
+          description={translator.translatePlural(
+            FAILED_JOB_ACTIONS_COPY.discardQueue,
+            props.count,
+            { queue: props.queue },
+            { setsValuesApart: true },
           )}
           submitButtonText={FAILED_JOB_ACTIONS_COPY.discard}
           submitButtonType={ButtonStyleType.DANGER}

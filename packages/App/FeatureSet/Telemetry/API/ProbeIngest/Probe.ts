@@ -3,6 +3,8 @@ import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import ProbeRaisedLogLevel from "../../Utils/ProbeRaisedLogLevel";
+import ProbeCheckInLogLines from "../../Utils/ProbeCheckInLogLines";
+import ProbeCheckInProcess from "../../Utils/ProbeCheckInProcess";
 import ProbeSelfMonitoring from "../../Utils/ProbeSelfMonitoring";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
@@ -289,6 +291,16 @@ router.post(
        */
       recordInterfaceAddresses(req as ProbeExpressRequest);
       recordReplicaDiagnostics(req as ProbeExpressRequest);
+      // A global probe's warnings and errors since its last check-in (#12827).
+      ProbeCheckInLogLines.keep(
+        ProbeRequest.getProbeId(req as ProbeExpressRequest),
+        req.body as JSONObject | undefined,
+      );
+      // A global probe is a running OneUptime process, with its release (#12796).
+      ProbeCheckInProcess.record(
+        ProbeRequest.getProbeId(req as ProbeExpressRequest),
+        req.body as JSONObject | undefined,
+      );
       recordRecentProblems(req as ProbeExpressRequest);
 
       /*

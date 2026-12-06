@@ -128,6 +128,13 @@ import SelfHeartbeatHealthUtil, {
   InstallationHealthSelfHeartbeat,
   SelfHeartbeatAttempt,
 } from "./SelfHeartbeatHealth";
+import HostChecksUtil, {
+  HOST_CHECKS_TITLES,
+  HostCheckFindingSay,
+  HostChecksFact,
+  HostChecksSource,
+  InstallationHealthHostChecksLine,
+} from "./HostChecks";
 import UpgradeHealthUtil, {
   InstallationHealthUpgrade,
   UpgradeHealthSentence,
@@ -303,6 +310,10 @@ import NetworkCheckUtil, {
   NetworkCheckService,
 } from "./NetworkCheck";
 import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
+import {
+  InstallationHealthAction,
+  parseInstallationHealthAction,
+} from "./InstallationHealthActions";
 import UpdateAvailableHealthUtil, {
   INSTALLATION_HEALTH_BREAKING_CHANGES,
   INSTALLATION_HEALTH_UPDATE_WORDS,
@@ -341,6 +352,8 @@ import { Datastore } from "../Datastore/SupportedVersions";
  *     counted by job name (#12932, QueueJobFailuresHealth);
  *   - the heartbeat someone outside watches, where one is set up, reached
  *     its URL (#12784, SelfHeartbeatHealth);
+ *   - what the scheduled doctor last saw from the host or the cluster, and
+ *     whether its reports stopped (#12820, HostChecks);
  *   - the server's processes stay up: none keeps restarting, runs its heap
  *     to its limit or blocks its event loop, and no role is gone without
  *     being stopped (#12763, ProcessHealth);
@@ -511,6 +524,16 @@ export enum InstallationHealthFindingId {
   OwnChecksNotRunning = "own-checks-not-running",
   // The heartbeat URL did not take the last heartbeat (#12784).
   SelfHeartbeatNotTaken = "self-heartbeat-not-taken",
+  /*
+   * What the scheduled doctor saw from the host (npm run doctor on Docker
+   * Compose) and from the cluster (the Helm chart's doctor CronJob), and
+   * that its reports stopped (#12820, HostChecks). A kind it reported is
+   * this and the doctor's own id ("host-check-container-restarting").
+   */
+  HostCheck = "host-check",
+  ClusterCheck = "cluster-check",
+  HostChecksOverdue = "host-checks-overdue",
+  ClusterChecksOverdue = "cluster-checks-overdue",
   /*
    * The server's own processes (#12763, ProcessHealth): one that keeps
    * restarting, a heap near its limit, an event loop blocked, a role no
@@ -789,6 +812,8 @@ export enum InstallationHealthCheck {
   Processes = "processes",
   // Whether the heartbeat someone outside watches was taken (#12784), where one is sent.
   SelfHeartbeat = "self-heartbeat",
+  // What the scheduled doctor last reported from the host and the cluster (#12820).
+  HostChecks = "host-checks",
   // Live updates connections the App servers refused (#12776).
   RealtimeConnections = "realtime-connections",
   Receiving = "receiving",
@@ -844,6 +869,9 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   // The server's processes (#12763), as the Versions page names them.
   [InstallationHealthCheck.Processes]: translationKey("Server processes"),
   [InstallationHealthCheck.SelfHeartbeat]: translationKey("Heartbeat"),
+  [InstallationHealthCheck.HostChecks]: translationKey(
+    "Reports from the host and the cluster",
+  ),
   [InstallationHealthCheck.RealtimeConnections]: translationKey("Live updates"),
   [InstallationHealthCheck.Receiving]: translationKey(
     "Downtime and lost telemetry",
@@ -1850,6 +1878,47 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
+    ),
+  },
+  /*
+   * What the scheduled doctor saw (#12820, HostChecks): its own words, in
+   * English, as {{findings}}, and its own fix, which these stand in for
+   * when it gave none.
+   */
+  [InstallationHealthFindingId.HostCheck]: {
+    title: HOST_CHECKS_TITLES[HostChecksSource.Host],
+    guide: ONEUPTIME_HEALTH_GUIDES.seenFromTheHostOrTheCluster,
+    words: translationKey("On the server, npm run doctor found: {{findings}}"),
+    fix: translationKey(
+      "Run npm run doctor on the server: it says what to do about each finding.",
+    ),
+  },
+  [InstallationHealthFindingId.ClusterCheck]: {
+    title: HOST_CHECKS_TITLES[HostChecksSource.Cluster],
+    guide: ONEUPTIME_HEALTH_GUIDES.seenFromTheHostOrTheCluster,
+    words: translationKey("In the cluster, diagnose.sh found: {{findings}}"),
+    fix: translationKey(
+      "Run diagnose.sh against the cluster: it says what to do about each finding.",
+    ),
+  },
+  [InstallationHealthFindingId.HostChecksOverdue]: {
+    title: HOST_CHECKS_TITLES[HostChecksSource.Host],
+    guide: ONEUPTIME_HEALTH_GUIDES.scheduledDoctorStopped,
+    words: translationKey(
+      "npm run doctor runs on the server every {{every}}, but has not reported since {{time}}, so what only the server sees is not checked: its containers, its disk and the certificate people get.",
+    ),
+    fix: translationKey(
+      "On the server, run npm run doctor -- --report: it says why it cannot report. Then run npm start, which puts its schedule back, or set DOCTOR_SCHEDULE=off in config.env and run npm start to stop it.",
+    ),
+  },
+  [InstallationHealthFindingId.ClusterChecksOverdue]: {
+    title: HOST_CHECKS_TITLES[HostChecksSource.Cluster],
+    guide: ONEUPTIME_HEALTH_GUIDES.scheduledDoctorStopped,
+    words: translationKey(
+      "The Helm chart's doctor CronJob runs every {{every}}, but has not reported since {{time}}, so what only the cluster sees is not checked: OneUptime's pods, its Jobs and its volumes.",
+    ),
+    fix: translationKey(
+      "Read its last runs: kubectl get jobs -l app.kubernetes.io/component=doctor, then kubectl logs job/<job>. To stop it, set doctor.schedule.enabled to false in your Helm values and run helm upgrade.",
     ),
   },
   /*
@@ -3404,6 +3473,12 @@ export interface InstallationHealthFinding {
    * from before them.
    */
   links?: Array<InstallationHealthLink> | undefined;
+  /*
+   * The fix OneUptime applies itself, when a master admin presses it
+   * (#12802, InstallationHealthActions): offered by the server that serves
+   * the Admin Dashboard, where it can run it. Left out when there is none.
+   */
+  action?: InstallationHealthAction | undefined;
   // `words` and `fix` filled, for a terminal.
   sentence: string;
   fixSentence: string | null;
@@ -3790,6 +3865,13 @@ export interface InstallationHealthFacts {
    */
   selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
   /*
+   * The scheduled doctor's last reports, from the host and the cluster, as
+   * OneUptime Health says them now (#12820, HostChecksUtil.getFacts): none
+   * on a server no doctor reports to. Null while they could not be read;
+   * left out by a reader that does not ask.
+   */
+  hostChecks?: Array<HostChecksFact> | null | undefined;
+  /*
    * Every server process, its restarts and its failed boots, from what each
    * writes to Valkey (#12763, ProcessRegistry). Null or left out when they
    * were not read: nothing is said of them then, and the server's reads
@@ -4082,6 +4164,13 @@ export interface InstallationHealthAnswer {
    */
   selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
   /*
+   * The scheduled doctor's last report from the host and from the cluster
+   * (#12820), for the card's line above what each saw: when it came, how
+   * often it is due, and whether reports stopped. Left out where no doctor
+   * reports, and by an older server.
+   */
+  hostChecks?: Array<InstallationHealthHostChecksLine> | undefined;
+  /*
    * Whether the Enterprise Edition's scheduled backups are on (#12897):
    * `npm start` reads it, and schedules no `npm run backup` while they
    * are. Null when it could not be read; left out by an older server.
@@ -4193,6 +4282,7 @@ export default class InstallationHealthUtil {
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
     links?: Array<InstallationHealthLink> | undefined;
+    action?: InstallationHealthAction | undefined;
   }): InstallationHealthFinding {
     const values: Record<string, string> = { ...(data.values || {}) };
 
@@ -4235,6 +4325,10 @@ export default class InstallationHealthUtil {
 
     if (data.links && data.links.length > 0) {
       finding.links = data.links;
+    }
+
+    if (data.action) {
+      finding.action = data.action;
     }
 
     return finding;
@@ -8246,6 +8340,70 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * What the scheduled doctor saw from the host and from the cluster, and
+   * that its reports stopped (#12820, HostChecks): a finding of each kind
+   * of its last reports, in the doctor's own words and with its fix, and
+   * none the server says itself - one of the catalogue's ids, or a step of
+   * the setup checklist.
+   */
+  public static hostCheckFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const serverIds: Array<string> = Object.values(InstallationHealthFindingId);
+    const findingIds: Record<
+      HostChecksSource,
+      {
+        check: InstallationHealthFindingId;
+        overdue: InstallationHealthFindingId;
+      }
+    > = {
+      [HostChecksSource.Host]: {
+        check: InstallationHealthFindingId.HostCheck,
+        overdue: InstallationHealthFindingId.HostChecksOverdue,
+      },
+      [HostChecksSource.Cluster]: {
+        check: InstallationHealthFindingId.ClusterCheck,
+        overdue: InstallationHealthFindingId.ClusterChecksOverdue,
+      },
+    };
+
+    return HostChecksUtil.getFindings({
+      facts: facts.hostChecks || [],
+      isServerFinding: (id: string): boolean => {
+        return serverIds.includes(id) || id.startsWith("setup-");
+      },
+    }).map((say: HostCheckFindingSay): InstallationHealthFinding => {
+      const level: InstallationHealthLevel =
+        say.level === "fix"
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn;
+
+      if (say.kind === "overdue") {
+        return InstallationHealthUtil.ofCatalogue({
+          id: findingIds[say.source].overdue,
+          level: level,
+          plurals: {
+            every: HostChecksUtil.getEvery(say.everyMinutes || 0),
+          },
+          times: { time: say.receivedAt || "" },
+        });
+      }
+
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[findingIds[say.source].check];
+
+      return InstallationHealthUtil.finding({
+        id: say.id,
+        level: level,
+        title: catalogue.title,
+        words: catalogue.words,
+        fix: say.fix || catalogue.fix,
+        values: { findings: say.findings || "" },
+      });
+    });
+  }
+
+  /*
    * The server's own processes (#12763): a host that keeps restarting -
    * something to fix from PROCESS_RESTARTS_FIX_COUNT restarts an hour - a
    * heap near its limit, an event loop blocked, a role no process reports
@@ -9535,6 +9693,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.scheduledJobFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
       ...InstallationHealthUtil.selfHeartbeatFindings(facts),
+      ...InstallationHealthUtil.hostCheckFindings(facts),
       ...InstallationHealthUtil.processFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
@@ -9798,6 +9957,10 @@ export default class InstallationHealthUtil {
       ...(data.facts.selfHeartbeat
         ? { selfHeartbeat: data.facts.selfHeartbeat }
         : {}),
+      // Only where a doctor reports (#12820): an answer without it is as before.
+      ...(data.facts.hostChecks && data.facts.hostChecks.length > 0
+        ? { hostChecks: HostChecksUtil.getLines(data.facts.hostChecks) }
+        : {}),
       areScheduledBackupsOn: data.facts.areScheduledBackupsOn,
       addressProof: data.addressProof,
       checkedAt: data.checkedAt,
@@ -9987,6 +10150,7 @@ export default class InstallationHealthUtil {
           adminPath: InstallationHealthUtil.readPath(row["adminPath"]),
           guidePath: InstallationHealthUtil.readPath(row["guidePath"]),
           links: InstallationHealthUtil.readLinks(row["links"]),
+          action: parseInstallationHealthAction(row["action"]),
         }),
       );
     }
@@ -10025,6 +10189,9 @@ export default class InstallationHealthUtil {
         ? {
             selfHeartbeat: SelfHeartbeatHealthUtil.read(value["selfHeartbeat"]),
           }
+        : {}),
+      ...(HostChecksUtil.readLines(value["hostChecks"]).length > 0
+        ? { hostChecks: HostChecksUtil.readLines(value["hostChecks"]) }
         : {}),
       addressProof: readText(value["addressProof"], 200),
       checkedAt: readText(value["checkedAt"], 100) || "",
