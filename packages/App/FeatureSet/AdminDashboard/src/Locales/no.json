@@ -3751,7 +3751,7 @@
   "The person blocked the bot, or never started a chat with it.": "Personen har blokkert boten, eller har aldri startet en chat med den.",
   "Telegram asked the bot to send fewer messages.": "Telegram ba boten sende færre meldinger.",
   "Meta did not accept the WhatsApp access token.": "Meta godtok ikke WhatsApp-tilgangstokenet.",
-  "Meta has blocked the WhatsApp Business account for a while for going against its policies.": "Meta har blokkert WhatsApp Business-kontoen for en periode for brudd på retningslinjene.",
+  "Meta has blocked the WhatsApp Business account for a while for going against its policies.": "Meta har blokkert WhatsApp Business-kontoen for en periode for brudd på policyene sine.",
   "Meta could not deliver the message to this number, for example because it does not use WhatsApp.": "Meta kunne ikke levere meldingen til dette nummeret, for eksempel fordi det ikke bruker WhatsApp.",
   "Meta has locked the WhatsApp Business account.": "Meta har låst WhatsApp Business-kontoen.",
   "Meta refused the message because of a payment problem with the WhatsApp Business account.": "Meta avviste meldingen på grunn av et betalingsproblem med WhatsApp Business-kontoen.",
