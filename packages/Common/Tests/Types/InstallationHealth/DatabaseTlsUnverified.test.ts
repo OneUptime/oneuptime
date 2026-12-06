@@ -9,6 +9,7 @@ import InstallationHealthUtil, {
   InstallationHealthRuntimeConfig,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 
 /*
  * POSTGRESQL REACHED OVER TLS WITHOUT CHECKING ITS CERTIFICATE (#12856).
@@ -74,6 +75,10 @@ describe("OneUptime Health on PostgreSQL's certificate", () => {
       "Have OneUptime check the certificate: DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env on Docker Compose, externalPostgres.ssl.verify: true in the Helm values on Kubernetes. Give the CA that signed it too, unless a public CA did.",
     );
     expect(finding!.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.postgres);
+    // Its guide, with the steps for Docker Compose and Kubernetes (#12794).
+    expect(finding!.guidePath).toBe(
+      ONEUPTIME_HEALTH_GUIDES.postgresTlsCertificate,
+    );
   });
 
   test("each install is told its own setting", () => {

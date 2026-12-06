@@ -1489,6 +1489,8 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a call's outcome, stored as its status message",
   "packages/Common/Types/OnCallDutyPolicy/OnCallTestPage.ts":
     "a test page's status message, stored with its run and read back by its English",
+  "packages/Common/Types/ServerSending/BackupAlerts.ts":
+    "an outage notification's title and body (#12788), sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
   "packages/Common/Types/OpenStack/OpenStackCheck.ts":
     "the API's refusal of an OpenStack check's interval",
   "packages/Common/Types/Retention/ResolvedRecordRetention.ts":

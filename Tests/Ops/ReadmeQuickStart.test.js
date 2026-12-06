@@ -502,6 +502,7 @@ describe("running the quick start's step 3, which sets HOST", () => {
     expect(settings.get("HOST")).toBe(Preflight.HOST_PLACEHOLDER);
     expect(Preflight.hostFindings(settings, {})).toEqual([
       {
+        id: "host-placeholder",
         level: "stop",
         message: expect.stringContaining(
           `HOST in config.env is ${Preflight.HOST_PLACEHOLDER}, which is not an address yet.`,

@@ -38,6 +38,7 @@ import {
   test,
 } from "@jest/globals";
 import { DataSource } from "typeorm";
+import { PostgresQueryRunner } from "typeorm/driver/postgres/PostgresQueryRunner";
 
 jest.mock("../../../Server/Utils/Logger");
 
@@ -1930,21 +1931,53 @@ describePostgres(
           return scheduledMaintenance;
         }
 
-        // First, so the one at a time after it reads warmer pages.
-        const togetherStarted: number = Date.now();
-        await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
-          over(togetherEvent.id, together.inOrder),
-        );
-        const togetherMs: number = Date.now() - togetherStarted;
+        /*
+         * What eight at a time overlaps is each monitor's wait for the
+         * database: some 17 statements a monitor, one after the other, each
+         * a round trip. To a database on the same machine, as here and in
+         * CI, a round trip costs next to nothing, and a release spends its
+         * time in the server's own work, which one thread does at any
+         * concurrency (the event loop was busy 95% of the release eight at
+         * a time, measured): on CI, eight at a time took 0.58 and 0.61 of
+         * the time of one at a time, either side of the 0.6 below (299 ms
+         * against 515, 275 against 449). So each statement of both releases
+         * waits a millisecond first, as one to a database across a network
+         * does.
+         */
+        const ROUND_TRIP_MS: number = 1;
+        const realQuery: PostgresQueryRunner["query"] =
+          PostgresQueryRunner.prototype.query;
+        PostgresQueryRunner.prototype.query = async function (
+          this: PostgresQueryRunner,
+          ...args: Parameters<PostgresQueryRunner["query"]>
+        ): ReturnType<PostgresQueryRunner["query"]> {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, ROUND_TRIP_MS);
+          });
+          return realQuery.apply(this, args);
+        };
 
-        // As before #12190: one monitor after the other.
-        const oneAtATimeStarted: number = Date.now();
-        for (const monitorId of oneAtATime.inOrder) {
+        let togetherMs: number = 0;
+        let oneAtATimeMs: number = 0;
+        try {
+          // First, so the one at a time after it reads warmer pages.
+          const togetherStarted: number = Date.now();
           await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
-            over(oneAtATimeEvent.id, [monitorId]),
+            over(togetherEvent.id, together.inOrder),
           );
+          togetherMs = Date.now() - togetherStarted;
+
+          // As before #12190: one monitor after the other.
+          const oneAtATimeStarted: number = Date.now();
+          for (const monitorId of oneAtATime.inOrder) {
+            await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+              over(oneAtATimeEvent.id, [monitorId]),
+            );
+          }
+          oneAtATimeMs = Date.now() - oneAtATimeStarted;
+        } finally {
+          PostgresQueryRunner.prototype.query = realQuery;
         }
-        const oneAtATimeMs: number = Date.now() - oneAtATimeStarted;
 
         // Each monitor ends where its twin, given back on its own, ends.
         for (let index: number = 0; index < together.inOrder.length; index++) {
@@ -1961,14 +1994,15 @@ describePostgres(
         await expectHeldWhereTheyWere(together);
 
         /*
-         * Each monitor is a dozen statements, one after the other; eight
-         * monitors at a time finish well inside the time of one at a time
-         * on any machine. (Each release on its own also reads the
+         * Each monitor's statements wait their round trips one after the
+         * other; eight monitors at a time wait theirs together, and finish
+         * well inside the time of one at a time (about a fifth of it with
+         * the millisecond, measured). (Each release on its own also reads the
          * operational status once more: a read of one row.)
          */
         // eslint-disable-next-line no-console
         console.info(
-          `#12190: 40 monitors given back in ${togetherMs} ms, ${MONITORS_RELEASED_AT_ONCE} at a time; ${oneAtATimeMs} ms one at a time.`,
+          `#12190: 40 monitors given back in ${togetherMs} ms, ${MONITORS_RELEASED_AT_ONCE} at a time; ${oneAtATimeMs} ms one at a time; each statement a ${ROUND_TRIP_MS} ms round trip.`,
         );
         expect(togetherMs).toBeLessThan(oneAtATimeMs * 0.6);
       });

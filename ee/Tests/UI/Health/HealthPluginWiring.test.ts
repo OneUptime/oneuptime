@@ -71,7 +71,6 @@ const PLUGIN_ENTRIES: Array<{ key: string; module: string }> = [
   { key: "HealthQueues", module: "./Queues" },
   { key: "HealthPostgres", module: "./Postgres" },
   { key: "HealthRedis", module: "./Redis" },
-  { key: "HealthLogs", module: "./DiagnosticLogs" },
   { key: "HealthTelemetry", module: "./Telemetry" },
   { key: "HealthQueryConsole", module: "./QueryConsole" },
   { key: "HealthClickhouseCluster", module: "./ClickhouseCluster" },
@@ -111,6 +110,23 @@ describe("the Health plugin object", () => {
 
     expect(contractSource).not.toContain("HealthInstanceLogs");
     expect(contractSource).toContain("HealthOverview?:");
+  });
+
+  /*
+   * The diagnostic logs are core's on every edition (#12830): the support
+   * bundle every edition downloads carries the same lines, so neither the
+   * plugin nor the contract has them.
+   */
+  test("does not provide the diagnostic logs, and the contract has no key for them", () => {
+    const contractSource: string = stripComments(
+      fs.readFileSync(CORE_PLUGIN_CONTRACT, "utf8"),
+    );
+
+    expect(pluginsSource).not.toMatch(/HealthLogs:/);
+    expect(contractSource).not.toContain("HealthLogs");
+    expect(fs.existsSync(path.join(HEALTH_DIR, "DiagnosticLogs.tsx"))).toBe(
+      false,
+    );
   });
 
   test("is assembled into the Admin Dashboard plugin", () => {

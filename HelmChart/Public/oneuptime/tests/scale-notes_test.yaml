@@ -1,0 +1,139 @@
+# What the install notes say about the size an install runs (#12916,
+# oneuptime.scale.notes in templates/_scale.tpl). An install with no scale
+# profile that runs as the chart ships it - one app pod, no autoscaler -
+# hears what that leaves out, how much telemetry its ClickHouse volume has
+# room for, and the command that chooses a profile; one sized by hand or by a
+# profile hears nothing. scale: auto says what it chose and from what, or
+# that it keeps an earlier choice. A note, not a warning: the chart's findings
+# (_chart-findings.tpl) leave it out.
+suite: the install notes say what size an install runs
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/scale/auto/configmap.yaml
+  - templates/NOTES.txt
+tests:
+  - it: says what an install with no profile runs, how much telemetry its ClickHouse volume has room for, and the command that chooses a profile
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n\nSizing: no scale profile, so OneUptime runs one pod of each service, with no autoscaling, and keeps telemetry on a 25Gi ClickHouse volume, with room for about 3\.9 GB of it a day, before compression, for the 15 days projects keep it by default\. That suits a trial\. To size OneUptime for one team, choose small; for production, medium; or auto, to have the chart choose from your nodes:\n\n  helm upgrade ou oneuptime/oneuptime --namespace oneuptime --version [^ ]+ --reset-then-reuse-values --set scale=small\n\nWith Helm before 3\.14, set scale in the values file you install with, and run helm upgrade with it\. docs/sizing\.md says what each profile runs\.\n'
+
+  - it: works the room out from the volume the values ask for
+    set:
+      clickhouse.persistence.size: 100Gi
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: 'keeps telemetry on a 100Gi ClickHouse volume, with room for about 15\.5 GB of it a day, before compression, for the 15 days'
+
+  - it: leaves the volume out when ClickHouse is not the chart's own
+    set:
+      clickhouse.enabled: false
+      externalClickhouse.host: clickhouse.example.com
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n\nSizing: no scale profile, so OneUptime runs one pod of each service, with no autoscaling\. That suits a trial\.'
+
+  - it: says nothing of sizing for an install that runs more than one app pod
+    set:
+      app.replicaCount: 3
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'Sizing:'
+
+  - it: says nothing of sizing for an install that autoscales
+    set:
+      autoscaling.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'Sizing:'
+
+  - it: says nothing of sizing for an install with a profile
+    set:
+      scale: small
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'Sizing:'
+
+  - it: says what scale auto chose, from what, and how to have it choose again
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: &scheme
+        "v1/Node":
+          gvr:
+            version: "v1"
+            resource: "nodes"
+          namespaced: false
+        "v1/ConfigMap":
+          gvr:
+            version: "v1"
+            resource: "configmaps"
+          namespaced: true
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: &eight-vcpus
+            allocatable:
+              cpu: 7910m
+              memory: 30350324Ki
+            conditions:
+              - type: Ready
+                status: "True"
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-3
+          status: *eight-vcpus
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n\nSizing: scale: auto chose medium, from 3 nodes OneUptime can run on, with 23\.7 CPUs and 86\.8 GiB of memory to allocate \(medium from 15 CPUs and 28Gi of memory; small below that\)\. The ConfigMap ou-scale-auto keeps that choice however the cluster changes: delete it, and the next helm upgrade chooses again\.\n'
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'Sizing: no scale profile'
+
+  - it: says which profile scale auto keeps, and what it chose it from
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: ou-scale-auto
+            namespace: oneuptime
+          data:
+            profile: small
+            chosenFrom: 1 node OneUptime can run on, with 3.9 CPUs and 14.2 GiB of memory to allocate
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+          status: *eight-vcpus
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n\nSizing: scale: auto runs small, which it chose from 1 node OneUptime can run on, with 3\.9 CPUs and 14\.2 GiB of memory to allocate\. The ConfigMap ou-scale-auto keeps that choice however the cluster changes: delete it, and the next helm upgrade chooses again\.\n'
+
+  - it: says scale auto runs small when the render could not see the nodes
+    set:
+      scale: auto
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n\nSizing: scale: auto runs small, since this render could not see the cluster''s nodes\. The first helm upgrade that sees them chooses\.\n'

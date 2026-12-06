@@ -11376,9 +11376,10 @@
                 "medium",
                 "large",
                 "petabyte",
+                "auto",
                 null
             ],
-            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults."
+            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults. auto chooses small or medium from the cluster's nodes on the first render that can see them, and keeps the choice in the ConfigMap <release>-scale-auto (templates/_scale.tpl)."
         },
         "allowDatabaseLayoutChange": {
             "type": "boolean",

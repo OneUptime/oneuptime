@@ -19,6 +19,9 @@ import {
   withBrowserFindings,
 } from "./BrowserHealthFindings";
 import { useLiveUpdatesCheck } from "./UseLiveUpdatesCheck";
+import { EnterpriseHealthPagePlugin, getFindingLinkPath } from "./FindingLink";
+import { isEnterprisePluginShown } from "../../Enterprise/EnterprisePluginPage";
+import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -361,6 +364,20 @@ export const FindingRow: FunctionComponent<{
   const fix: string | null = finding.fix
     ? translator.translateTemplate(finding.fix, values)
     : null;
+  /*
+   * The page its title links, never one that draws only an upsell for
+   * it here (FindingLink, #12785).
+   */
+  const linkPath: string | null = isServerSetupFinding(finding)
+    ? null
+    : getFindingLinkPath({
+        finding: finding,
+        isPluginShown: (plugin: EnterpriseHealthPagePlugin): boolean => {
+          return isEnterprisePluginShown({
+            plugin: getAdminDashboardPlugins()[plugin],
+          });
+        },
+      });
 
   /*
    * The title on a line of its own, then what is wrong, then the fix: run
@@ -384,9 +401,9 @@ export const FindingRow: FunctionComponent<{
           className="font-semibold text-gray-900"
           data-testid="installation-health-finding-title"
         >
-          {finding.adminPath && !isServerSetupFinding(finding) ? (
+          {linkPath ? (
             <Link
-              to={new Route(finding.adminPath)}
+              to={new Route(linkPath)}
               className="text-indigo-600 hover:underline"
             >
               {title}

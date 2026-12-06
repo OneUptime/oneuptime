@@ -100,7 +100,7 @@ The list shows every kind of record you can work with, and its command, such as 
 | `oneuptime login [api-key] [instance-url]` | Verifies and saves an API key and an address as a context | [Authentication](/docs/cli/authentication#log-in) |
 | `oneuptime context list`, `use`, `current`, `delete` | Lists, switches, shows and deletes saved contexts | [Authentication](/docs/cli/authentication#contexts) |
 | `oneuptime whoami` | Shows the URL and API key the next command will use, and with `--check` whether OneUptime takes the key | [Authentication](/docs/cli/authentication#check-what-the-cli-will-use) |
-| `oneuptime doctor` | Checks credentials, server reachability, CLI version match and admin health | [Command Reference](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Checks credentials, server reachability and CLI version match, and with a master API key lists what the server's own checks found | [Command Reference](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Queries or tails application logs filtered by service, severity or time | [Command Reference](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | Prints a shell completion script for `bash`, `zsh` or `fish` | [Command Reference](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Records a deploy, or another change, for charts and OneUptime AI | [Deploys and Changes](/docs/telemetry/change-events) |

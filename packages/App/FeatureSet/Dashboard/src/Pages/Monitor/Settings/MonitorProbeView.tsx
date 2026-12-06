@@ -42,6 +42,7 @@ import ProbeBehindUtil, {
 import CustomProbeDocumentation from "../../../Components/Probe/CustomProbeDocumentation";
 import ProbePacketCaptures from "../../../Components/PacketCapture/ProbePacketCaptures";
 import ProbeSnmpTraps from "../../../Components/Probe/ProbeSnmpTraps";
+import ProbeRecentProblemsElement from "../../../Components/Probe/ProbeRecentProblems";
 import ProbeSelfChecksElement, {
   PROBE_SELF_CHECKS_COPY,
 } from "../../../Components/Probe/ProbeSelfChecks";
@@ -432,6 +433,14 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
           modelId: modelId,
         }}
       />
+
+      {/*
+       * What went wrong on it in the last 24 hours, and the settings it
+       * started with (#12964): when it could not reach OneUptime and where
+       * its requests stalled, the warnings and errors it logged, and the
+       * block it prints at startup. For the project's owners and admins.
+       */}
+      <ProbeRecentProblemsElement probeId={modelId} />
 
       {/*
        * Its SNMP trap receiver (#11005): the SNMPv3 engine ID a device that

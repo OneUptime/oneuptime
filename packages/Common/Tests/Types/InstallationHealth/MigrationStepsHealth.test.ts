@@ -127,7 +127,8 @@ describe("what the latest ClickHouse schema sync could not do", () => {
     );
     // No data migration is left: the catalogue's fix says so.
     expect(findings[0]!.fixSentence).toBe(
-      "No data migration of 18.4.0 is left to change it. Open an issue on OneUptime's GitHub with what the Migrations page lists: changing a ClickHouse column, or rebuilding a view, is a data migration's job.",
+      // Where on the Migrations page to read (FixPagesShowWhatTheyName, #12791).
+      "No data migration of 18.4.0 is left to change it. Open an issue on OneUptime's GitHub with what the Migrations page lists under Database migrations: changing a ClickHouse column, or rebuilding a view, is a data migration's job.",
     );
   });
 

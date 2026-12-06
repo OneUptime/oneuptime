@@ -24,7 +24,9 @@ import logger, { OPERATOR_NOTICE } from "../Logger";
  * can tell (describeWait). Nothing more while none is pending, so an install
  * in steady state logs no more than before. `npm run doctor` finds a
  * migration in progress in these lines (Scripts/Install/MigrationProgress.js
- * reads them): their words are kept in step with it.
+ * reads them): their words are kept in step with it. While the App starts,
+ * /status/ready names it too, with how long it has run (getInProgress,
+ * #12924).
  *
  * Nothing here throws, or holds a migration up: the heartbeat is a timer
  * that does not keep the process alive, and a describeWait that fails or
@@ -49,6 +51,20 @@ export enum MigrationKind {
  * waiting for a lock". Null when it cannot be told.
  */
 export type MigrationWaitDescriber = () => Promise<string | null>;
+
+/*
+ * The migration a process applies now, and for how long: what /status/ready
+ * says while the App starts (BootStatus, #12924).
+ */
+export interface MigrationInProgress {
+  kind: MigrationKind;
+  name: string;
+  // " (3 of 12)", as its lines say it; "" when its place is not known.
+  place: string;
+  // When its first attempt started.
+  since: Date;
+  runningForMs: number;
+}
 
 interface CurrentMigration {
   name: string;
@@ -110,6 +126,12 @@ export function boundedLockWaitDescriber(
 }
 
 export default class MigrationProgressLog {
+  /*
+   * The logs whose migration runs now, in the order their last attempt
+   * started: the last is the one getInProgress names.
+   */
+  private static applying: Array<MigrationProgressLog> = [];
+
   private current: CurrentMigration | null = null;
   private heartbeat: ReturnType<typeof setTimeout> | null = null;
   private isBeating: boolean = false;
@@ -143,6 +165,34 @@ export default class MigrationProgressLog {
   }
 
   /*
+   * The migration this process applies now, whichever runner applies it,
+   * and how long it has run, from its first attempt: what /status/ready
+   * names while the App starts, instead of the PostgreSQL connect the
+   * schema migrations run in (BootStatus, #12924). Of two runners at once,
+   * the migration whose attempt started last. Null while none runs.
+   */
+  public static getInProgress(): MigrationInProgress | null {
+    for (let i: number = this.applying.length - 1; i >= 0; i--) {
+      const log: MigrationProgressLog | undefined = this.applying[i];
+      const current: CurrentMigration | null = log ? log.current : null;
+
+      if (!log || !current) {
+        continue;
+      }
+
+      return {
+        kind: log.kind,
+        name: current.name,
+        place: log.placeOf(current.index),
+        since: new Date(current.startedAt),
+        runningForMs: Math.max(0, log.now() - current.startedAt),
+      };
+    }
+
+    return null;
+  }
+
+  /*
    * Runs one migration, saying when it starts, while it runs long, and when
    * it is done. One that throws says nothing more here: its runner logs the
    * failure.
@@ -170,6 +220,9 @@ export default class MigrationProgressLog {
   // An attempt of a migration starts: its first, or another of the one running.
   public started(migration: { name: string; index: number | null }): void {
     try {
+      this.release();
+      MigrationProgressLog.applying.push(this);
+
       const current: CurrentMigration | null = this.current;
 
       if (current && current.name === migration.name) {
@@ -225,6 +278,7 @@ export default class MigrationProgressLog {
       if (current) {
         this.current = null;
         this.clearHeartbeat();
+        this.release();
       }
     } catch {
       // Saying how a migration goes is never worth the migration.
@@ -256,11 +310,21 @@ export default class MigrationProgressLog {
   public stop(): void {
     this.current = null;
     this.clearHeartbeat();
+    this.release();
   }
 
   // The migration this run is on, if one is.
   public getCurrentName(): string | null {
     return this.current ? this.current.name : null;
+  }
+
+  // No migration of this log runs now: none for getInProgress either.
+  private release(): void {
+    const at: number = MigrationProgressLog.applying.indexOf(this);
+
+    if (at !== -1) {
+      MigrationProgressLog.applying.splice(at, 1);
+    }
   }
 
   private placeOf(index: number | null): string {

@@ -9,7 +9,10 @@ import ProbeDevicePollCapacityUtil, {
   ProbeDevicePollCopy,
   UNKNOWN_DEVICE_POLL_CAPACITY,
 } from "../../../Types/Probe/ProbeDevicePollCapacity";
-import { ProbeReplicaDiagnostics } from "../../../Types/Probe/ProbeReplicaDiagnostics";
+import {
+  ProbeReplicaDiagnostics,
+  getReplicaHeardAtMs,
+} from "../../../Types/Probe/ProbeReplicaDiagnostics";
 import ProbeWorkRefusalsUtil from "../../../Types/Probe/ProbeWorkRefusals";
 import logger from "../Logger";
 import ProbeDevicePollRate from "./ProbeDevicePollRate";
@@ -109,11 +112,12 @@ export default class ProbeDevicePollCapacityReader {
   ): Array<ProbeDevicePollCopy> {
     return replicas
       .filter((replica: ProbeReplicaDiagnostics): boolean => {
-        const reportedAtMs: number = new Date(replica.reportedAt).getTime();
+        // When OneUptime heard from it, on its own clock (#12967).
+        const heardAtMs: number = getReplicaHeardAtMs(replica);
 
         return (
-          Number.isFinite(reportedAtMs) &&
-          now.getTime() - reportedAtMs <= LIVE_COPY_WITHIN_MS &&
+          Number.isFinite(heardAtMs) &&
+          now.getTime() - heardAtMs <= LIVE_COPY_WITHIN_MS &&
           Number.isFinite(replica.devicePollSlotsTotal) &&
           replica.devicePollSlotsTotal > 0
         );
