@@ -26,6 +26,8 @@ import RaisedLogLevelStore, {
 import AdminSelfMonitoringAPI from "./API/AdminSelfMonitoring";
 import SelfMonitoringWatcher from "Common/Server/Utils/SelfMonitoring/SelfMonitoringWatcher";
 import IngressCertificatesAPI from "./API/IngressCertificates";
+// Whether a name is a verified custom domain, for a proxy's on-demand certificates (#12981).
+import CustomDomainAllowedAPI from "./API/CustomDomainAllowed";
 import EnterpriseLoader from "./Utils/EnterpriseLoader";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import RelaxedScimTeamLocksReport from "Common/Server/Utils/RelaxedScimTeamLocksReport";
@@ -614,6 +616,15 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * (App/API/IngressCertificates.ts, #12140).
      */
     expressApp.use("/api/ingress", IngressCertificatesAPI);
+
+    /*
+     * GET /status-page-api/custom-domain-allowed: 200 for a verified status
+     * page's, dashboard's or form's domain, 404 for any other name, so a
+     * proxy of your own orders certificates for them alone (Caddy's
+     * on_demand_tls ask). It takes no token (App/API/CustomDomainAllowed.ts,
+     * #12981).
+     */
+    expressApp.use("/api/status-page", CustomDomainAllowedAPI);
 
     /*
      * Start the feature sets this process's role starts (APP_ROLE /

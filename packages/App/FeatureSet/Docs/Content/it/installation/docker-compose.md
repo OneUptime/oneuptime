@@ -431,6 +431,113 @@ Apri `https://oneuptime.example.com`. Dovresti vedere la pagina di accesso di On
 > [!NOTE]
 > Dietro il tuo proxy, invia la telemetria tramite OTLP/HTTP (`/otlp`). OTLP su gRPC raggiunge OneUptime solo quando è il suo ingress a terminare TLS (`PROVISION_SSL=true`).
 
+### Custom domains behind your own proxy
+
+Status pages, dashboards and forms on their own domains reach OneUptime through your proxy as well, so the proxy has to serve each of those domains over HTTPS. Two setups do that with no change to the proxy when someone adds a domain, and only for a domain whose CNAME record OneUptime has verified:
+
+| | Caddy orders the certificates | HAProxy passes the domains on to OneUptime |
+| --- | --- | --- |
+| **Who orders a domain's certificate** | Caddy, the first time someone opens the domain | OneUptime, from Let's Encrypt, once the domain is verified |
+| **HOST's certificate** | Caddy's | Your proxy's |
+| **Settings** | Those of the steps above | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, `INGRESS_PROXY_PROTOCOL=true`, `TRUSTED_PROXY_HOPS=1` |
+
+Nginx does neither: it orders no certificates, and while it ends TLS for `HOST` it cannot also pass other names on whole and still name each visitor to OneUptime. Behind Nginx, upload a certificate for each domain under its **Altri campi**, or put Caddy or HAProxy in front of OneUptime instead.
+
+#### Let Caddy order the certificates
+
+Before Caddy orders a certificate for a name it has none for, it asks OneUptime. `GET /status-page-api/custom-domain-allowed?domain=<name>` answers `200` for the domain of a status page, a dashboard or a form whose CNAME record OneUptime has verified, and `404` for any other name, so nobody can make Caddy order certificates for names of their own. Replace the Caddyfile of the steps above with:
+
+```text title="Caddyfile"
+{
+	on_demand_tls {
+		ask http://localhost:8080/status-page-api/custom-domain-allowed
+	}
+}
+
+oneuptime.example.com {
+	reverse_proxy localhost:8080
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy localhost:8080
+}
+```
+
+Reload Caddy, for example with `sudo systemctl reload caddy`. `config.env` keeps the settings of the steps above, `TRUSTED_PROXY_HOPS=2` included: Caddy replaces any `X-Forwarded-For` a visitor sends with the address it sees.
+
+The first visit to a newly verified domain waits a few seconds while Caddy orders its certificate. A domain verified in the last minute may answer `404` until the minute is over, as OneUptime keeps each answer a minute. Caddy passes each name on as the browser sent it, so OneUptime serves that domain's status page, dashboard or form.
+
+#### Pass the domains on to OneUptime with HAProxy
+
+Here HAProxy ends TLS for `HOST` with its own certificate, and passes every other name on whole to OneUptime's ingress, which orders each domain's certificate from Let's Encrypt and serves it, as it does with no proxy in front. A connection passed on whole has no `X-Forwarded-For` for the proxy to add the visitor to, so HAProxy names each visitor with the PROXY protocol instead, on every connection it opens to the ingress, `HOST`'s included. The ingress then adds the only `X-Forwarded-For` entry OneUptime counts, so `TRUSTED_PROXY_HOPS` goes back to `1`.
+
+The ingress sees HAProxy's connections come from the gateway of OneUptime's Docker network. Print its address:
+
+```bash
+docker network ls --quiet --filter name=_oneuptime | xargs docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}'
+```
+
+Put it in `config.env`, in place of `172.18.0.1`, next to the settings of the steps above:
+
+```ini title="config.env"
+TRUSTED_PROXY_HOPS=1
+CUSTOM_DOMAIN_CERTIFICATES=letsencrypt
+INGRESS_PROXY_PROTOCOL=true
+INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=172.18.0.1
+```
+
+HAProxy reads `HOST`'s certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`.
+
+```text title="/etc/haproxy/haproxy.cfg"
+defaults
+    timeout connect 5s
+    timeout client  300s
+    timeout server  300s
+    timeout tunnel  1h
+
+# Port 80: HOST goes to HTTPS. Every other name goes on to OneUptime,
+# which answers Let's Encrypt's checks of the custom domains there.
+frontend oneuptime_http
+    bind :80
+    mode http
+    http-request redirect scheme https code 301 if { hdr(host) -i oneuptime.example.com }
+    default_backend oneuptime_ingress_http
+
+# Port 443: TLS for HOST ends at HAProxy. Every other name passes on whole.
+frontend oneuptime_https
+    bind :443
+    mode tcp
+    tcp-request inspect-delay 5s
+    tcp-request content accept if { req.ssl_hello_type 1 }
+    use_backend oneuptime_host_tls if { req.ssl_sni -i oneuptime.example.com }
+    default_backend oneuptime_ingress_tls
+
+backend oneuptime_host_tls
+    mode tcp
+    server host 127.0.0.1:4443 send-proxy-v2
+
+frontend oneuptime_host
+    bind 127.0.0.1:4443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem accept-proxy
+    mode http
+    http-request set-header X-Forwarded-Proto https
+    default_backend oneuptime_ingress_http
+
+backend oneuptime_ingress_http
+    mode http
+    server ingress 127.0.0.1:8080 send-proxy-v2
+
+backend oneuptime_ingress_tls
+    mode tcp
+    server ingress 127.0.0.1:8443 send-proxy-v2
+```
+
+Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`, then run `npm start`. The ingress now takes only connections that open with the PROXY protocol on ports 8080 and 8443, and `npm start`, `npm run doctor` and the bundled probe reach it on `127.0.0.1:7848` instead (see [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)).
+
+`npm run doctor` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS`. A custom domain is served with its own Let's Encrypt certificate within 15 minutes of being verified: its Status column says when.
+
 ## Send OTLP over gRPC
 
 The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default, where `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` publishes it. Point an exporter at `oneuptime.example.com:4317` with TLS off, and send your ingestion key in the `x-oneuptime-token` header. In an OpenTelemetry Collector:
