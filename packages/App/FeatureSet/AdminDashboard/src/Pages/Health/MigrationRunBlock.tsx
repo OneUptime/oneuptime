@@ -11,6 +11,7 @@ import ProgressBar, {
 } from "Common/UI/Components/ProgressBar/ProgressBar";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import { translationKey } from "Common/Types/Translator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
@@ -35,6 +36,18 @@ import { formatHealthDateTime as formatDateTime } from "./HealthTime";
 
 // How often the page reads a run that goes on again.
 export const MIGRATION_RUN_REFRESH_MS: number = 15 * 1000;
+
+/*
+ * The block's heading, as the Migrations page's other sections have theirs:
+ * a fix that sends the admin here names it ("under Latest migration run",
+ * when OneUptime Health runs the pending migrations, #12802).
+ */
+export const MIGRATION_RUN_COPY: { title: string; description: string } = {
+  title: translationKey("Latest migration run"),
+  description: translationKey(
+    "What the migrate Job, or OneUptime as it started, applied last. During an upgrade, these are the new release's migrations, while this release serves.",
+  ),
+};
 
 // Whether `value` - the answer's `run` - is a run that goes on: the page follows it.
 export const isMigrationRunGoingOn: (value: unknown) => boolean = (
@@ -178,12 +191,10 @@ const MigrationRunBlock: FunctionComponent<{ run: unknown }> = (props: {
       <div className="flex items-center justify-between gap-4">
         <div>
           <div className="text-sm font-semibold text-gray-900">
-            {text("Latest migration run")}
+            {text(MIGRATION_RUN_COPY.title)}
           </div>
           <div className="text-xs text-gray-500 mt-0.5">
-            {text(
-              "What the migrate Job, or OneUptime as it started, applied last. During an upgrade, these are the new release's migrations, while this release serves.",
-            )}
+            {text(MIGRATION_RUN_COPY.description)}
           </div>
         </div>
         <Statusbubble

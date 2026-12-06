@@ -172,11 +172,12 @@ export const INSTALLATION_HEALTH_ACTION_DONE_WORDS: {
     "Automatic pruning is on. Once a ClickHouse disk is {{trigger}}% full, OneUptime deletes its oldest telemetry until it is {{target}}% full.",
   ),
   testEmailNotSent: translationKey("The test email was not sent."),
+  // The run records itself in the Migrations page's latest run (MigrationRunBlock).
   migrationsRunning: translationKey(
-    "The pending migrations are running. The Migrations page shows how they go.",
+    "The pending migrations are running. See how they go under Latest migration run on the Migrations page.",
   ),
   migrationsAlreadyRunning: translationKey(
-    "The pending migrations are already running. The Migrations page shows how they go.",
+    "The pending migrations are already running. See how they go under Latest migration run on the Migrations page.",
   ),
   mutationKilled: translationKey(
     "Mutation {{mutation}} of {{database}}.{{table}} killed.",

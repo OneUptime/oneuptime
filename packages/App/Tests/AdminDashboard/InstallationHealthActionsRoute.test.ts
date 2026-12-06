@@ -645,10 +645,10 @@ describe("a master admin who confirmed it's them", () => {
 
     expect(first.status).toBe(200);
     expect(first.body["words"]).toBe(
-      "The pending migrations are running. The Migrations page shows how they go.",
+      "The pending migrations are running. See how they go under Latest migration run on the Migrations page.",
     );
     expect(second.body["words"]).toBe(
-      "The pending migrations are already running. The Migrations page shows how they go.",
+      "The pending migrations are already running. See how they go under Latest migration run on the Migrations page.",
     );
     expect(runMigrations).toHaveBeenCalledTimes(1);
     expect(isMigrationRunGoing()).toBe(true);
