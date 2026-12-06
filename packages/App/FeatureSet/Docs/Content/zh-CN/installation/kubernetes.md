@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-修复日志指出的问题，然后按照[再次运行迁移](/docs/installation/upgrading#run-the-migrations-again)中的说明再次运行迁移。
+修复日志指出的问题，然后按照[再次运行迁移](/docs/installation/upgrading#再次运行迁移)中的说明再次运行迁移。
 
 ### 地址打不开，或其证书不受信任
 
