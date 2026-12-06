@@ -640,7 +640,7 @@ kubectl get pvc
 `clickhouse.persistence.size` बढ़ाएँ और `helm upgrade` चलाएँ: जब स्टोरेज क्लास अनुमति देती है, तो चार्ट वॉल्यूम को अपनी जगह पर ही बढ़ा देता है। या OneUptime स्वास्थ्य के **ClickHouse** पेज पर **ClickHouse क्षमता नीति** के अंतर्गत स्वचालित सफ़ाई चालू करें।
 :::
 
-जिस डिस्क के जल्द भरने का अनुमान है, उसका भी यही समाधान है: [जब यह भर जाए](/docs/self-hosted/clickhouse-disk#when-it-fills) बताता है कि OneUptime इसका अनुमान कैसे लगाता है।
+जिस डिस्क के जल्द भरने का अनुमान है, उसका भी यही समाधान है: [जब यह भर जाए](/docs/self-hosted/clickhouse-disk#जब-यह-भर-जाए) बताता है कि OneUptime इसका अनुमान कैसे लगाता है।
 
 ### ClickHouse स्कीमा
 
@@ -667,7 +667,7 @@ echo "SELECT database, table, name, type FROM system.columns WHERE table = '<tab
 
 ### ऑडिट लॉग प्रविष्टियाँ जो सहेजी नहीं गईं
 
-एक वर्कर हर ऑडिट लॉग प्रविष्टि को ClickHouse में सहेजता है, और जब ClickHouse उसे अस्वीकार करता है, तो लगभग एक दिन तक फिर से प्रयास करता है। निष्कर्ष बताता है कि कम से कम कितनी प्रविष्टियाँ अब भी सहेजी नहीं गई हैं: ऑडिट लॉग की क्यू उन्हें रखने वाले जॉब रखती है, नवीनतम 10,000 जॉब, जब तक कोई मास्टर एडमिन उनका फिर से प्रयास न करे या उन्हें छोड़ न दे, और प्रविष्टियाँ कहीं और सहेजी नहीं जातीं। पहले पता करें कि ClickHouse इंसर्ट क्यों अस्वीकार करता है, जैसे बिना जगह वाली डिस्क: [जब ClickHouse टेलीमेट्री अस्वीकार करता है](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) देखें। जब वह उन्हें स्वीकार करने लगे, तो Admin Dashboard में **OneUptime स्वास्थ्य** के पहले पेज पर इस निष्कर्ष के नीचे **फिर से प्रयास करें** चुनें। **छोड़ें** उन्हें हमेशा के लिए हटा देता है। [जब ऑडिट लॉग प्रविष्टियाँ सहेजी नहीं जा सकीं](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored) देखें।
+एक वर्कर हर ऑडिट लॉग प्रविष्टि को ClickHouse में सहेजता है, और जब ClickHouse उसे अस्वीकार करता है, तो लगभग एक दिन तक फिर से प्रयास करता है। निष्कर्ष बताता है कि कम से कम कितनी प्रविष्टियाँ अब भी सहेजी नहीं गई हैं: ऑडिट लॉग की क्यू उन्हें रखने वाले जॉब रखती है, नवीनतम 10,000 जॉब, जब तक कोई मास्टर एडमिन उनका फिर से प्रयास न करे या उन्हें छोड़ न दे, और प्रविष्टियाँ कहीं और सहेजी नहीं जातीं। पहले पता करें कि ClickHouse इंसर्ट क्यों अस्वीकार करता है, जैसे बिना जगह वाली डिस्क: [जब ClickHouse टेलीमेट्री अस्वीकार करता है](/docs/self-hosted/clickhouse-disk#जब-clickhouse-टेलीमेट्री-अस्वीकार-करता-है) देखें। जब वह उन्हें स्वीकार करने लगे, तो Admin Dashboard में **OneUptime स्वास्थ्य** के पहले पेज पर इस निष्कर्ष के नीचे **फिर से प्रयास करें** चुनें। **छोड़ें** उन्हें हमेशा के लिए हटा देता है। [जब ऑडिट लॉग प्रविष्टियाँ सहेजी नहीं जा सकीं](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored) देखें।
 
 :::tabs
 @tab Docker Compose
@@ -1252,10 +1252,10 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | शेड्यूल किए गए जॉब जो नहीं चलते, बार-बार विफल होते हैं या छोड़ दिए जाते हैं | [जब कोई शेड्यूल किया गया जॉब रुक जाता है या बार-बार विफल होता है](/docs/self-hosted/architecture) |
 | प्रक्रिया पुनरारंभ, मेमोरी, इवेंट लूप और गायब प्रक्रियाएँ | [जब कोई प्रक्रिया बार-बार फिर से शुरू होती है](/docs/self-hosted/architecture) |
 | मिले-जुले संस्करण, पॉड के बीच अलग-अलग सेटिंग्स, और किसी ग्लोबल प्रोब की रिलीज़ | [जब OneUptime के हिस्से अलग-अलग रिलीज़ या सेटिंग्स चलाते हैं](/docs/self-hosted/architecture) |
-| ग्लोबल Runner | [जब कोई ग्लोबल Runner हार्टबीट भेजना बंद कर देता है](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
-| ClickHouse के अस्वीकार किए गए इंसर्ट, केवल-पढ़ने वाली टेबल, Keeper और डिस्ट्रीब्यूटेड इंसर्ट | [जब ClickHouse टेलीमेट्री अस्वीकार करता है](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
-| प्रतिधारण अवधि पार कर चुकी टेलीमेट्री | [प्रतिधारण अवधि पार कर चुकी टेलीमेट्री](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
-| ClickHouse डिस्क के भरने का अनुमान | [जब यह भर जाए](/docs/self-hosted/clickhouse-disk#when-it-fills) |
+| ग्लोबल Runner | [जब कोई ग्लोबल Runner हार्टबीट भेजना बंद कर देता है](/docs/runbooks/agents#जब-कोई-ग्लोबल-runner-हार्टबीट-भेजना-बंद-कर-दे) |
+| ClickHouse के अस्वीकार किए गए इंसर्ट, केवल-पढ़ने वाली टेबल, Keeper और डिस्ट्रीब्यूटेड इंसर्ट | [जब ClickHouse टेलीमेट्री अस्वीकार करता है](/docs/self-hosted/clickhouse-disk#जब-clickhouse-टेलीमेट्री-अस्वीकार-करता-है) |
+| प्रतिधारण अवधि पार कर चुकी टेलीमेट्री | [प्रतिधारण अवधि पार कर चुकी टेलीमेट्री](/docs/self-hosted/clickhouse-disk#प्रतिधारण-अवधि-पार-कर-चुकी-टेलीमेट्री) |
+| ClickHouse डिस्क के भरने का अनुमान | [जब यह भर जाए](/docs/self-hosted/clickhouse-disk#जब-यह-भर-जाए) |
 | हार्टबीट | [OneUptime पर बाहर से नज़र रखें](/docs/installation/docker-compose), [Kubernetes](/docs/installation/kubernetes) पर |
 | डेटा नहीं मिल रहा, और खोई हुई टेलीमेट्री | [जब OneUptime डेटा प्राप्त नहीं कर रहा हो](/docs/monitor/when-oneuptime-is-not-receiving) |
 | पीछे चल रहे ग्लोबल प्रोब, और प्रोब को काम बाँटना | [कोई प्रोब पीछे चल रहा है](/docs/probe/custom-probe#कोई-प्रोब-पीछे-चल-रहा-है) |
