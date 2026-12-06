@@ -21,6 +21,7 @@ L'invio non richiede mai un accesso in entrata: OneUptime si connette in uscita 
 | Qualcuno collega il proprio account Telegram | Telegram | Sì, oppure usa il polling verso Telegram e non consentire nulla |
 | Qualcuno fa clic su un pulsante in un messaggio Slack o Microsoft Teams | Slack o Microsoft | No: nessuno dei due pubblica indirizzi fissi |
 | WhatsApp segnala che un messaggio è stato consegnato o letto | Meta | No: Meta non pubblica indirizzi fissi |
+| Il servizio di posta del server segnala che un'email è stata respinta, segnalata come spam o consegnata | Amazon SNS, SendGrid, Mailgun, Postmark o Resend | Solo dove il servizio di posta pubblica gli indirizzi da cui invia |
 
 Un server self-hosted comunica direttamente con questi provider, mai attraverso i server di OneUptime, quindi non c'è alcun elenco di indirizzi di OneUptime da consentire.
 
@@ -81,7 +82,7 @@ Avvisi e conferme non richiedono nulla in entrata. Meta invia le ricevute di con
 
 ### Email
 
-Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Inviare email non richiede nulla in entrata. Per leggere le email respinte e le segnalazioni di spam, il servizio di posta del server le invia a `POST /api/notification/email/events/<mail service>`, ad esempio `/api/notification/email/events/sendgrid`; senza di esse, un'email respinta dopo che il servizio di posta l'ha presa resta **Successo** nel Log email. Ogni servizio di posta firma i suoi eventi, e OneUptime rifiuta qualsiasi evento non firmato con ciò che hai salvato: vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#read-bounces-and-spam-complaints).
 
 ### Slack e Microsoft Teams
 

@@ -232,28 +232,28 @@ Su un server self-hosted, **Impostazioni > Notifiche > E-mail** nell'Admin Dashb
 - Il log non conserva mai il messaggio stesso, perché un ripristino della password o un link di accesso fa entrare chiunque lo abbia. Un link nell'oggetto viene conservato come `[link]`.
 - Solo gli amministratori principali possono leggerlo. Ogni email viene conservata per 30 giorni.
 
-## Read bounces and spam complaints
+## Leggere le email respinte e le segnalazioni di spam
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+Un servizio di posta che accetta un'email non significa che l'email arrivi: una casella eliminata dopo che il suo titolare se n'è andato la respinge più tardi, e un iscritto che non vuole più le email della pagina di stato ne segnala una come spam. Indirizza il servizio di posta del server a OneUptime e li legge entrambi:
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- La riga dell'email nel **Log email** del suo progetto passa da **Successo** a **Consegnati**, **Respinto**, con ciò che ha risposto il server di posta del destinatario, o **Segnalato come spam**.
+- Un indirizzo respinto entra in **Indirizzi rifiutati dal server di posta** in **Impostazioni > Notifiche > E-mail**, e ne esce appena un'email a quell'indirizzo viene consegnata.
+- **Integrità di OneUptime > Consegna** conta ogni email respinta come un'email non consegnata, con il suo codice di risposta SMTP.
+- La scheda **Email respinte e segnalazioni di spam** in **Impostazioni > Notifiche > E-mail** mostra i tassi di email respinte e di segnalazioni delle ultime 24 ore. Integrità di OneUptime avvisa quando il tasso di segnalazioni supera lo 0,1% o il tasso di email respinte raggiunge il 5% (almeno cinque email respinte), i tassi a cui Amazon SES esamina un account, e dice di intervenire allo 0,5% e al 10%, dove SES può sospendere l'account e ogni email fallisce.
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+Viene letto solo il servizio di posta del server stesso. Un'email inviata tramite il server di posta di un progetto, tramite Microsoft Graph, o prima di questa configurazione resta **Successo**. Un rifiuto temporaneo (soft bounce), come una casella piena, non viene letto: il servizio di posta riprova.
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+Per configurarlo, copia l'indirizzo del servizio di posta da **URL degli eventi** nella scheda, ad esempio `https://oneuptime.example.com/api/notification/email/events/sendgrid`, poi:
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| Servizio di posta | Nel servizio di posta | Salva in **Modifica eventi email** |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | Crea un topic SNS e inviagli le notifiche Bounce, Complaint e Delivery dell'identità o del set di configurazione. Salva prima qui il suo ARN, poi iscrivi l'indirizzo al topic tramite HTTPS: OneUptime conferma l'iscrizione. | L'ARN del topic, in **ARN dei topic Amazon SNS**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: l'indirizzo come Post URL, con Delivered, Bounced e Spam Reports, e **Signed Event Webhook Requests** attivo. | La **Verification Key** che SendGrid mostra. |
+| Mailgun | **Sending > Webhooks**: l'indirizzo per Delivered Messages, Permanent Failure e Spam Complaints. | La **HTTP webhook signing key**. |
+| Postmark | I **Webhooks** del server: l'indirizzo con un nome utente e una password di tua scelta, ad esempio `https://name:password@oneuptime.example.com/...`, per Delivery, Bounce e Spam Complaint. | Lo stesso nome utente e la stessa password. |
+| Resend | **Webhooks**: l'indirizzo, per `email.delivered`, `email.bounced` e `email.complained`. | Il **Signing Secret** del webhook, che inizia con `whsec_`. |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+Un evento non firmato con ciò che hai salvato viene rifiutato, e così ogni evento di un servizio di posta per cui non hai salvato nulla: il log del server dice perché, una volta al minuto. La chiave di firma di Mailgun, il segreto di firma di Resend e la password di Postmark sono conservati cifrati. La chiave di verifica di SendGrid è una chiave pubblica, e l'ARN di un topic non è un segreto.
 
 ## Essere avvisati quando l'email o le sonde si fermano
 
