@@ -142,7 +142,7 @@ OneUptime выполняет в этих очередях около 280 зап�
 
 Запуск, который завершился без корректной остановки, был принудительно завершён: чаще всего из-за нехватки памяти, иногда из-за неудачной проверки работоспособности или потерянного узла. Если в последний раз он использовал 90% памяти или больше, OneUptime сообщает, что память, вероятно, закончилась. Чтобы дать процессу больше памяти:
 
-- **Docker Compose:** увеличьте `APP_NODE_MAX_HEAP_MB` в `config.env` (`WORKER_NODE_MAX_HEAP_MB` или `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` для этих контейнеров), затем выполните `npm start`. На небольшом сервере вместо этого запустите оверлей для малого объёма памяти: `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`. Что контейнер записал в журнал перед остановкой, покажет `docker compose logs app`.
+- **Docker Compose:** увеличьте `APP_NODE_MAX_HEAP_MB` в `config.env` (`WORKER_NODE_MAX_HEAP_MB` или `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` для этих контейнеров), затем выполните `npm start`. На небольшом сервере вместо этого запустите оверлей для малого объёма RAM: `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`. Что контейнер записал в журнал перед остановкой, покажет `docker compose logs app`.
 - **Kubernetes:** увеличьте `app.nodeMaxHeapMb` и `app.resources.limits.memory` в своих значениях (то же самое в `worker`, `telemetryWriter` или `ingest` для этих подов), затем выполните `helm upgrade`. Что под записал в журнал перед последним перезапуском, покажет `kubectl logs --previous <pod>`.
 
 Когда Valkey не работает, страница не может перечислить процессы, и «Состояние OneUptime» указывает их среди проверок, которые не удалось выполнить.

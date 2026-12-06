@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-Зонды работают в собственной сети сервера, поэтому каждый отдаёт свои метрики только на `127.0.0.1`, на своём порту: задайте `GLOBAL_PROBE_1_PROMETHEUS_PORT`, а для второго зонда — `GLOBAL_PROBE_2_PROMETHEUS_PORT`, и включите телеметрию с помощью `DISABLE_TELEMETRY_FOR_PROBE=false`. Prometheus на том же сервере собирает метрики с `127.0.0.1` на этих портах.
+Зонды работают в собственной сети сервера, поэтому каждый отдаёт свои метрики только на `127.0.0.1`, на своём порту: задайте `GLOBAL_PROBE_1_PROMETHEUS_PORT`, а для второго зонда — `GLOBAL_PROBE_2_PROMETHEUS_PORT`, и задайте `DISABLE_TELEMETRY_FOR_PROBE=false`, чтобы включить их телеметрию. Prometheus на том же сервере собирает метрики с `127.0.0.1` на этих портах.
 
 #### Панель Grafana
 
@@ -399,7 +399,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Счётчик | `1` | `redis.client` | Повторные подключения к Valkey по `redis.client`: `primary`, `bullmq` для подключений очередей, `bullmq-fail-fast` для заданий, добавляемых вне задания очереди, которые отклоняются, пока Valkey очередей недоступен, или `job-data` для данных, которые задания в очереди читают из отдельного Valkey очередей |
+| `oneuptime.redis.reconnect.count` | Счётчик | `1` | `redis.client` | Повторные подключения к Valkey по `redis.client`: `primary`, `bullmq` для очередей, `bullmq-fail-fast` для заданий, добавляемых вне задания очереди, которые отклоняются, пока Valkey очередей недоступен, или `job-data` для данных, которые задания в очереди читают из отдельного Valkey очередей |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1`, пока клиент подключён к Valkey, и `0`, пока не подключён |
 | `oneuptime.cache.request.count` | Счётчик | `1` | `cache.tier`, `outcome` | Обращения к кэшу по `cache.tier` и `outcome`: `hit`, `miss` или `error` |
 | `oneuptime.cache.eviction.count` | Счётчик | `1` | `cache.tier`, `reason` | Записи, которые кэш в памяти вытеснил или не принял, по `reason` |
@@ -529,7 +529,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `probe.scheduling.running` | Gauge | `1` | `lane` | Запросы зондов на работу, которые сейчас выполняются на этом сервере `app` |
 | `probe.scheduling.slot_wait` | Гистограмма | `ms` | `lane` | Сколько каждый запрос зонда ждал слота |
 | `probe.scheduling.refused.count` | Счётчик | `1` | `lane`, `reason` | Запросы зондов, получившие ответ «занято», по `reason`: `queue-full` или `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Счётчик | `1` | `lane` | Ответы, в которых зонду предлагалось переподключиться, потому что запросы ждали слота |
+| `probe.scheduling.reconnect.count` | Счётчик | `1` | `lane` | Ответы, в которых зонду предлагалось переподключиться, потому что запросы ждали слота на этом сервере `app`, чтобы его следующие запросы могли попасть на сервер, где есть место, по `lane` |
 | `probe.dispatch.lag` | Гистограмма | `ms` | — | Насколько позже срока каждый монитор был передан своему зонду: опоздание на целый интервал или больше означает пропущенную проверку |
 | `probe.monitor_test.wait` | Гистограмма | `ms` | — | Сколько каждый запуск «Протестировать монитор» ждал зонда |
 
