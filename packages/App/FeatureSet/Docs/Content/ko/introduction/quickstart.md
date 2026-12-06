@@ -16,7 +16,7 @@ flowchart TB
 
 ## 시작하기 전에
 
-- **계정.** OneUptime Cloud에서는 [oneuptime.com](https://oneuptime.com/accounts/register)에서 가입하고, 받은 이메일의 링크를 엽니다. On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. 설치 방법은 [Docker Compose](/docs/installation/docker-compose)를 참고하세요.
+- **계정.** OneUptime Cloud에서는 [oneuptime.com](https://oneuptime.com/accounts/register)에서 가입하고, 받은 이메일의 링크를 엽니다. 직접 설치한 경우에는 첫 번째 계정이 마스터 관리자가 되며, 설치의 설정 토큰이 담긴 가입 링크로만 이 계정을 만들 수 있습니다. 그 링크는 `npm start`가 출력합니다. 설치 방법은 [Docker Compose](/docs/installation/docker-compose)를 참고하세요.
 - **모니터링할 웹사이트.** HTTP 또는 HTTPS로 응답하는 주소면 무엇이든 됩니다. 예를 들면 회사 홈페이지입니다.
 
 ## 프로젝트 만들기
