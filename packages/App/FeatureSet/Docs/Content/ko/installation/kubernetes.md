@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-로그가 가리키는 것을 고친 다음, [마이그레이션 다시 실행](/docs/installation/upgrading#run-the-migrations-again)에 나온 대로 마이그레이션을 다시 실행하세요.
+로그가 가리키는 것을 고친 다음, [마이그레이션 다시 실행](/docs/installation/upgrading#마이그레이션-다시-실행하기)에 나온 대로 마이그레이션을 다시 실행하세요.
 
 ### 주소가 열리지 않거나 인증서를 신뢰할 수 없음
 
