@@ -116,20 +116,30 @@ means no installed agent can be updated.
 ### 2. Add the secrets
 
 ```bash
-base64 -w0 oneuptime-android-agent.jks | gh secret set ANDROID_AGENT_KEYSTORE_BASE64 --repo OneUptime/oneuptime
+test -s oneuptime-android-agent.jks && base64 < oneuptime-android-agent.jks | tr -d '\n' | gh secret set ANDROID_AGENT_KEYSTORE_BASE64 --repo OneUptime/oneuptime
 gh secret set ANDROID_AGENT_KEYSTORE_PASSWORD --repo OneUptime/oneuptime
 gh secret set ANDROID_AGENT_KEY_ALIAS --repo OneUptime/oneuptime --body oneuptime-android-agent
 gh secret set ANDROID_AGENT_KEY_PASSWORD --repo OneUptime/oneuptime
 ```
 
+Run them in the directory that holds the keystore. When `base64` cannot
+read it, `gh secret set` reads nothing and stores an empty secret, which the
+job reads as not set: `test -s` stops the first line when the keystore is
+not there, and `base64 <` with `tr -d '\n'` is one line of base64 on Linux
+and macOS alike (macOS's `base64` takes no file name, and no `-w0`).
 `gh secret set` without `--body` asks for the value, so the passwords are
-never on a command line. On macOS, `base64 -i oneuptime-android-agent.jks`.
+never on a command line.
 
 ### 3. Record the certificate
 
 ```bash
-keytool -list -v -keystore oneuptime-android-agent.jks -alias oneuptime-android-agent | grep SHA256
+keytool -list -v -keystore oneuptime-android-agent.jks -alias oneuptime-android-agent
 ```
+
+The SHA-256 is the `SHA256:` line under "Certificate fingerprints". Leave
+keytool's output to the terminal while it asks for the password: piped or
+redirected (`| grep SHA256`), it can no longer hide what is typed, and shows
+the password.
 
 Write the SHA-256 in the table above, in a pull request of its own. People
 check a download against it (below), and Esper and other device managers show
@@ -325,7 +335,7 @@ instead of making another; its JSON key then goes in this app's secret too.
 #### 6. Add the secrets
 
 ```bash
-base64 -w0 oneuptime-android-agent-upload.jks | gh secret set ANDROID_AGENT_UPLOAD_KEYSTORE_BASE64 --repo OneUptime/oneuptime
+test -s oneuptime-android-agent-upload.jks && base64 < oneuptime-android-agent-upload.jks | tr -d '\n' | gh secret set ANDROID_AGENT_UPLOAD_KEYSTORE_BASE64 --repo OneUptime/oneuptime
 gh secret set ANDROID_AGENT_UPLOAD_KEYSTORE_PASSWORD --repo OneUptime/oneuptime
 gh secret set ANDROID_AGENT_UPLOAD_KEY_ALIAS --repo OneUptime/oneuptime --body oneuptime-android-agent-upload
 gh secret set ANDROID_AGENT_UPLOAD_KEY_PASSWORD --repo OneUptime/oneuptime
@@ -340,6 +350,9 @@ gh secret set ANDROID_AGENT_GOOGLE_PLAY_SERVICE_ACCOUNT_JSON --repo OneUptime/on
 | `ANDROID_AGENT_UPLOAD_KEY_PASSWORD` | The key's password, which is the keystore's |
 | `ANDROID_AGENT_GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | The service account's JSON key |
 
+Run them where the upload keystore and the JSON key are, as for the APK's
+secrets: the first line stores nothing rather than an empty secret when the
+keystore is not there.
 Delete the JSON key's file once the secret is set. The job publishes only
 when all five are set, and says which are not otherwise.
 
