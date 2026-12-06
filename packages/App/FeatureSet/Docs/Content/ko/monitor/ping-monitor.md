@@ -140,7 +140,7 @@ flowchart TB
 :::details 호스트는 작동 중인데 모니터가 오프라인으로 표시됨
 호스트나 그 앞의 방화벽이 프로브의 ICMP 에코 요청에 응답하지 않습니다. 많은 서버와 클라우드 네트워크는 기본적으로 ping을 버립니다. 프로브의 ICMP 에코 요청을 허용하거나, 대신 [포트 모니터](/docs/monitor/port-monitor)로 호스트의 서비스를 감시합니다. 실패한 확인의 **실패 시점의 네트워크 경로**에 경로가 어디까지 갔는지 표시됩니다.
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+확인 결과에 **검사 방식**이 표시되면 프로브가 ping을 보낼 수 없어 대신 TCP 포트 `80`을 확인한 것이므로, 라우터처럼 ping에는 응답하지만 포트 `80`에 아무것도 없는 호스트는 오프라인으로 표시됩니다. ping을 보낼 수 있는 프로브에서 모니터를 실행합니다.
 :::
 
 :::details 확인이 호스트에 대해 "This probe could not resolve"로 실패함
@@ -150,7 +150,7 @@ If the check's result shows **Checked With**, the probe could not send pings and
 :::details 패킷 손실과 지터가 비어 있음
 확인을 실행한 프로브는 ping을 보낼 수 없어서 대신 TCP 포트 `80`을 확인했으며, 이 방식은 둘 다 측정하지 않습니다. ICMP를 보낼 수 있도록 허용된 프로브에서 모니터를 실행합니다.
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+확인 결과의 **검사 방식** 아래에 프로브가 알려 준 이유와 함께 이 사실이 표시됩니다. [사용자 지정 프로브](/docs/probe/custom-probe)가 다시 ping을 보낼 수 있게 하려면 컨테이너에 `CAP_NET_RAW`를 부여하거나 `net.ipv4.ping_group_range`를 설정한 다음 다시 시작합니다. 네트워크가 ICMP를 차단한다면 프로브에서 나가는 ICMP를 허용합니다. 프로브 페이지의 **자체 검사** 아래에서 프로브가 ping을 보낼 수 있는지 확인할 수 있습니다.
 :::
 
 ## 다음 단계
