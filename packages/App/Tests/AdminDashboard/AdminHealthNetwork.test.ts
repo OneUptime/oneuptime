@@ -16,6 +16,7 @@ import os from "os";
 import path from "path";
 import AdminHealthRouter, {
   DEFAULT_INSTALLATION_HEALTH_READERS,
+  NETWORK_PAGE_READERS,
 } from "../../API/AdminHealth";
 import { getNetworkCheckOptions } from "../../API/AdminHealthNetwork";
 import TwilioHttpClient from "../../FeatureSet/Notification/Utils/TwilioHttpClient";
@@ -36,6 +37,8 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
+import AddressCheck from "Common/Server/Utils/Network/AddressCheck";
+import AddressCheckStore from "Common/Server/Utils/Network/AddressCheckStore";
 import NetworkCheck, {
   NetworkCheckOptions,
 } from "Common/Server/Utils/Network/NetworkCheck";
@@ -45,6 +48,14 @@ import NetworkCheckTargets, {
 } from "Common/Server/Utils/Network/NetworkCheckTargets";
 import { clearOutboundProxyEnvironmentForEachTest } from "Common/Tests/Server/TestingUtils/OutboundProxyFixture";
 import Exception from "Common/Types/Exception/Exception";
+import AddressCheckUtil, {
+  ADDRESS_CHECK_KEEP_FOR_MS,
+  AddressCheckOutcome,
+  AddressCheckProxy,
+  AddressCheckReason,
+  AddressCheckResult,
+  AddressCheckStep,
+} from "Common/Types/InstallationHealth/AddressCheck";
 import InstallationHealthUtil, {
   InstallationHealthAnswer,
   InstallationHealthFinding,
@@ -56,6 +67,11 @@ import NetworkCheckUtil, {
   NetworkCheckService,
   NetworkCheckTarget,
 } from "Common/Types/InstallationHealth/NetworkCheck";
+import NetworkPageUtil, {
+  NetworkPageAnswer,
+  NetworkPageRow,
+  NetworkPageRowState,
+} from "Common/Types/InstallationHealth/NetworkPage";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -75,7 +91,10 @@ import ObjectID from "Common/Types/ObjectID";
  *   - a check that cannot run is an error, never an answer that all is
  *     well;
  *   - each host is reached as OneUptime's own requests reach it: through
- *     the outbound proxy, and Twilio's as Twilio's client sends them.
+ *     the outbound proxy, and Twilio's as Twilio's client sends them;
+ *   - both answer Admin > Health > Network & domains too (#12982): the
+ *     page around what the check found, whose Run again runs the address
+ *     check beside it.
  */
 
 clearOutboundProxyEnvironmentForEachTest();
@@ -148,6 +167,42 @@ const twilioRefused: () => NetworkCheckResult = (): NetworkCheckResult => {
 
 const asJson: (value: unknown) => JSONObject = (value: unknown): JSONObject => {
   return JSON.parse(JSON.stringify(value)) as JSONObject;
+};
+
+// Behind Nginx that passes no Upgrade header on: checked just now.
+const nginxDropsUpgrade: () => AddressCheckResult = (): AddressCheckResult => {
+  return {
+    checkedAt: new Date().toISOString(),
+    address: "https://oneuptime.example.com",
+    proxy: AddressCheckProxy.Nginx,
+    server: "nginx",
+    proxyHeaders: [],
+    forwardedForCount: 2,
+    steps: [
+      AddressCheckUtil.stepOf({
+        step: AddressCheckStep.Reach,
+        outcome: AddressCheckOutcome.Ok,
+        status: 200,
+      }),
+      AddressCheckUtil.stepOf({
+        step: AddressCheckStep.WebSocket,
+        outcome: AddressCheckOutcome.Failed,
+        reason: AddressCheckReason.UpgradeDropped,
+        status: 400,
+      }),
+    ],
+  };
+};
+
+// The page, as the route answered it.
+const pageOf: (body: JSONObject) => NetworkPageAnswer = (
+  body: JSONObject,
+): NetworkPageAnswer => {
+  const page: NetworkPageAnswer | null = NetworkPageUtil.parse(body["page"]);
+
+  expect(page).not.toBeNull();
+
+  return page!;
 };
 
 let httpServer: Server;
@@ -289,6 +344,32 @@ beforeEach(async () => {
       Date.now() - NETWORK_CHECK_KEEP_FOR_MS - 60_000,
     ).toISOString(),
   });
+  await AddressCheckStore.save({
+    ...nginxDropsUpgrade(),
+    checkedAt: new Date(
+      Date.now() - ADDRESS_CHECK_KEEP_FOR_MS - 60_000,
+    ).toISOString(),
+  });
+
+  // What Network & domains reads besides the checks: no datastore here.
+  jest.spyOn(NETWORK_PAGE_READERS, "servedCertificate").mockResolvedValue(null);
+  jest.spyOn(NETWORK_PAGE_READERS, "visitors").mockResolvedValue({
+    trustedProxyHops: 1,
+    windowDays: 30,
+    sharedAddresses: [],
+  });
+  jest.spyOn(NETWORK_PAGE_READERS, "customDomainCounts").mockResolvedValue({
+    total: 3,
+    verified: 3,
+    issued: 2,
+    uploaded: 1,
+  });
+  jest
+    .spyOn(NETWORK_PAGE_READERS, "tlsCertificateIssues")
+    .mockResolvedValue([]);
+  jest
+    .spyOn(NETWORK_PAGE_READERS, "uploadedCertificatesExpiring")
+    .mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -370,7 +451,8 @@ describe("what a master admin reads and runs", () => {
     const result: HttpResult = await ask("GET");
 
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ result: null });
+    expect(result.body["result"]).toBeNull();
+    expect(pageOf(result.body).network).toBeNull();
     expect(read).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
@@ -386,7 +468,7 @@ describe("what a master admin reads and runs", () => {
     const result: HttpResult = await ask("POST");
 
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ result: asJson(found) });
+    expect(result.body["result"]).toEqual(asJson(found));
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]?.[0]).toEqual([TWILIO]);
     // Every check gets the same options, loaded once.
@@ -414,7 +496,7 @@ describe("what a master admin reads and runs", () => {
     expect((await ask("POST")).status).toBe(200);
 
     // The page.
-    expect((await ask("GET")).body).toEqual({ result: asJson(found) });
+    expect((await ask("GET")).body["result"]).toEqual(asJson(found));
 
     // What needs attention: the doctor's own reader, and its answer.
     expect(await DEFAULT_INSTALLATION_HEALTH_READERS.networkCheck!()).toEqual(
@@ -440,6 +522,10 @@ describe("what a master admin reads and runs", () => {
 
     expect(bundle.status).toBe(200);
     expect(bundle.body["network"]).toEqual(asJson(found));
+    // And Network & domains around it, as the page shows it (#12982).
+    expect(
+      NetworkPageUtil.parse(bundle.body["networkAndDomains"])?.network,
+    ).toEqual(found);
     expect(
       findingIds(InstallationHealthUtil.parseAnswer(bundle.body["doctor"])),
     ).toContain(TWILIO_FINDING);
@@ -498,7 +584,166 @@ describe("what a master admin reads and runs", () => {
     expect(result.status).toBe(500);
     expect(result.body["result"]).toBeUndefined();
     expect(run).not.toHaveBeenCalled();
-    expect((await ask("GET")).body).toEqual({ result: null });
+    expect((await ask("GET")).body["result"]).toBeNull();
+  });
+});
+
+describe("Admin > Health > Network & domains (#12982)", () => {
+  const askWith: (body: JSONObject) => Promise<HttpResult> = async (
+    body: JSONObject,
+  ): Promise<HttpResult> => {
+    const response: globalThis.Response = await fetch(
+      `${baseUrl}/api/admin/health/network`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+
+    return {
+      status: response.status,
+      body: (await response.json()) as JSONObject,
+    };
+  };
+
+  const rowOf: (rows: Array<NetworkPageRow>, key: string) => NetworkPageRow = (
+    rows: Array<NetworkPageRow>,
+    key: string,
+  ): NetworkPageRow => {
+    const row: NetworkPageRow | undefined = rows.find(
+      (candidate: NetworkPageRow): boolean => {
+        return candidate.key === key;
+      },
+    );
+
+    expect(row).toBeDefined();
+
+    return row!;
+  };
+
+  test("opening the page answers every part from what was last found, and runs no check", async () => {
+    signInAs(session({ isMasterAdmin: true }));
+    const runNetwork: SpyInstance<typeof NetworkCheck.run> = jest.spyOn(
+      NetworkCheck,
+      "run",
+    );
+    const runAddress: SpyInstance<typeof AddressCheck.run> = jest.spyOn(
+      AddressCheck,
+      "run",
+    );
+
+    const result: HttpResult = await ask("GET");
+    const page: NetworkPageAnswer = pageOf(result.body);
+
+    expect(result.status).toBe(200);
+    expect(page.address).toBeNull();
+    expect(page.network).toBeNull();
+    expect(page.visitors).toEqual({
+      trustedProxyHops: 1,
+      windowDays: 30,
+      sharedAddresses: [],
+    });
+    expect(page.customDomains).toMatchObject({
+      total: 3,
+      verified: 3,
+      issued: 2,
+      uploaded: 1,
+      failing: 0,
+    });
+    // Nothing checked in the last day: every row of Your address says so.
+    expect(
+      NetworkPageUtil.getAddressRows(page).every(
+        (row: NetworkPageRow): boolean => {
+          return row.state === NetworkPageRowState.NotChecked;
+        },
+      ),
+    ).toBe(true);
+    expect(runNetwork).not.toHaveBeenCalled();
+    expect(runAddress).not.toHaveBeenCalled();
+  });
+
+  test("Run again runs the address check beside the Network check, and the WebSocket row says what the proxy stopped", async () => {
+    signInAs(session({ isMasterAdmin: true }));
+    jest.spyOn(NetworkCheckTargets, "read").mockResolvedValue(TWILIO_ONLY);
+    jest.spyOn(NetworkCheck, "run").mockResolvedValue(twilioRefused());
+    const runAddress: SpyInstance<typeof AddressCheck.run> = jest
+      .spyOn(AddressCheck, "run")
+      .mockResolvedValue(nginxDropsUpgrade());
+
+    const result: HttpResult = await askWith({ address: true });
+    const page: NetworkPageAnswer = pageOf(result.body);
+
+    expect(result.status).toBe(200);
+    expect(runAddress).toHaveBeenCalledTimes(1);
+    expect(page.address?.proxy).toBe(AddressCheckProxy.Nginx);
+    expect(
+      rowOf(NetworkPageUtil.getAddressRows(page), AddressCheckStep.WebSocket)
+        .state,
+    ).toBe(NetworkPageRowState.Failed);
+    expect(
+      rowOf(
+        NetworkPageUtil.getOutboundRows(page),
+        `${NetworkCheckService.SmsAndCalls}-api.twilio.com-443`,
+      ).state,
+    ).toBe(NetworkPageRowState.Failed);
+
+    // Kept: opening the page again reads it, and runs nothing.
+    expect(pageOf((await ask("GET")).body).address?.proxy).toBe(
+      AddressCheckProxy.Nginx,
+    );
+    expect(runAddress).toHaveBeenCalledTimes(1);
+  });
+
+  test("the Health page's Network button runs no address check", async () => {
+    signInAs(session({ isMasterAdmin: true }));
+    jest.spyOn(NetworkCheckTargets, "read").mockResolvedValue(TWILIO_ONLY);
+    jest.spyOn(NetworkCheck, "run").mockResolvedValue(twilioRefused());
+    const runAddress: SpyInstance<typeof AddressCheck.run> = jest.spyOn(
+      AddressCheck,
+      "run",
+    );
+
+    expect((await askWith({})).status).toBe(200);
+    expect((await askWith({ address: "yes" })).status).toBe(200);
+    expect(runAddress).not.toHaveBeenCalled();
+  });
+
+  test("an address check that cannot run leaves the page as it was, and the Network check still answers", async () => {
+    signInAs(session({ isMasterAdmin: true }));
+    const found: NetworkCheckResult = twilioRefused();
+    jest.spyOn(NetworkCheckTargets, "read").mockResolvedValue(TWILIO_ONLY);
+    jest.spyOn(NetworkCheck, "run").mockResolvedValue(found);
+    jest
+      .spyOn(AddressCheck, "run")
+      .mockRejectedValue(new Error("getaddrinfo ENOTFOUND"));
+
+    const result: HttpResult = await askWith({ address: true });
+
+    expect(result.status).toBe(200);
+    expect(result.body["result"]).toEqual(asJson(found));
+    expect(pageOf(result.body).address).toBeNull();
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("a part that cannot be read is not read, never none, and the rest still come", async () => {
+    signInAs(session({ isMasterAdmin: true }));
+    jest
+      .spyOn(NETWORK_PAGE_READERS, "customDomainCounts")
+      .mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:5432"));
+    jest
+      .spyOn(NETWORK_PAGE_READERS, "visitors")
+      .mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:5432"));
+
+    const result: HttpResult = await ask("GET");
+    const page: NetworkPageAnswer = pageOf(result.body);
+
+    expect(result.status).toBe(200);
+    expect(page.customDomains).toBeNull();
+    expect(page.visitors).toBeNull();
+    expect(
+      rowOf(NetworkPageUtil.getVisitorRows(page), "shared-addresses").state,
+    ).toBe(NetworkPageRowState.NotChecked);
   });
 });
 

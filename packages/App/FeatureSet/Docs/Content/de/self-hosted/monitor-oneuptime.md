@@ -563,6 +563,7 @@ Die Seiten, die Personen geöffnet haben, verfolgen die Datensätze, die sie zei
 | `oneuptime.realtime.rooms.active` | Gauge | `1` | — | Arten von Datensätzen, denen sie gerade folgen |
 | `oneuptime.realtime.pending_events` | Gauge | `1` | — | Änderungen, die gerade darauf warten, gesendet zu werden |
 | `oneuptime.realtime.join.count` | Zähler | `1` | `oneuptime.realtime.outcome` | Anfragen, Datensätzen zu folgen, nach Ergebnis |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Zähler | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | In die Warteschlange gestellte, gesendete oder verworfene Änderungen, nach Tabelle, Art der Änderung und Ergebnis |
 | `oneuptime.realtime.cluster.rpc.duration` | Histogramm | `ms` | `oneuptime.realtime.outcome` | Wie lange Server brauchten, um voneinander zu erfahren, wer einer Änderung folgt |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Zähler | `1` | — | Davon die, die in eine Zeitüberschreitung liefen |

@@ -10,7 +10,7 @@ OneUptime se vérifie lui-même toutes les 5 minutes : ses bases de données, se
 - [Santé de ClickHouse](#santé-de-clickhouse): Insertions refusées, mutations, parties, son disque et son schéma.
 - [Télémétrie et horloges](#télémétrie-et-horloges): Télémétrie refusée, et horloges en désaccord.
 - [Sondes](#sondes): Regroupement par lots, pings, navigateur synthétique et réplicas.
-- [Address and certificates](#adresse-et-certificats): Visitor addresses, live updates, TLS and custom domains' certificates.
+- [Address and certificates](#adresse-et-certificats): Visitor addresses, live updates, the proxy in front of OneUptime, TLS and custom domains' certificates.
 - [Réglages, licence et messagerie](#réglages-licence-et-messagerie): Variables d'environnement, migrations de démarrage, authentification à deux facteurs des administrateurs principaux, licence Enterprise, canaux de messagerie et canaux personnalisés, et Slack et Microsoft Teams.
 - [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [Vérifications qui n'ont pas pu s'exécuter](#vérifications-qui-nont-pas-pu-sexécuter): Quand OneUptime n'a pas pu lire ce qu'il vérifie.
@@ -941,6 +941,8 @@ Redémarrez-la ensuite avec `kubectl rollout restart deploy/my-oneuptime-probe-o
 
 ## Adresse et certificats
 
+**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+
 ### Adresse visiteur partagée
 
 Plusieurs personnes se sont connectées depuis une même adresse de réseau privé. OneUptime compte un visiteur selon son adresse : il les compte donc comme un seul visiteur, et les échecs de connexion d'une personne peuvent bloquer les autres. Le plus souvent, quelque chose placé devant OneUptime lui transmet chaque visiteur depuis une adresse à lui. Rien n'est à changer si ces personnes partagent un même ordinateur ou un même VPN.
@@ -976,13 +978,40 @@ Un équilibreur de charge qui termine lui-même la connexion, comme un AWS Class
 
 ### Mises à jour en direct
 
-Les pages se mettent à jour d'elles-mêmes par une connexion à `/realtime/socket`. Un proxy placé devant OneUptime qui ne transmet pas les en-têtes `Upgrade` et `Connection` bloque les WebSockets ; un proxy qui ferme les connexions qui restent ouvertes les coupe ; un proxy qui répartit les requêtes de long polling d'une page entre plusieurs serveurs App casse la solution de repli.
+Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
 
 :::tabs
 @tab Docker Compose
 Votre proxy doit transmettre les en-têtes `Upgrade` et `Connection` pour `/realtime/socket`, et garder les connexions ouvertes plus d'une minute. [Configurer le proxy](/docs/installation/docker-compose#configurer-le-proxy) donne les réglages pour Caddy, NGINX et Traefik.
 @tab Kubernetes
 La passerelle de OneUptime transmet les WebSockets. Derrière votre propre contrôleur d'ingress, réglez ses délais de lecture et d'envoi au-delà d'une minute, et laissez-le transmettre les WebSockets : voir [Les mises à jour en direct n'atteignent pas le navigateur](/docs/installation/kubernetes#les-mises-à-jour-en-direct-natteignent-pas-le-navigateur).
+:::
+
+### The proxy in front of OneUptime
+
+`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+
+- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
+- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#via-votre-propre-proxy) shows.
+
+OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#configurer-le-proxy) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+@tab Kubernetes
+```bash
+bash diagnose.sh
+```
+
+`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#vérifier-votre-installation) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
 :::
 
 ### Certificat TLS

@@ -170,6 +170,8 @@ OneUptime 自身のサービスには、`NO_PROXY` の内容にかかわらず�
 
 サーバーが何を使っているかは、管理者ダッシュボードでサポートバンドルを開くとわかります。その `outboundProxy` は、プロキシをホストとポートで示し (ユーザー名やパスワードは決して示しません)、`NO_PROXY` の内容にかかわらず直接接続するホストを一覧にします。
 
+To see what gets through, open **Network & domains** under **OneUptime のヘルス** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+
 ## 独自の認証局を信頼する
 
 OneUptime は、独自の認証局が署名した証明書を持つサーバーを、その認証局を信頼するまで拒否します: 社内の Webhook、SMTP リレー、SSO プロバイダー、プローブが監視するサイト、TLS を検査するプロキシなどです。その認証局の証明書を、PEM 形式で一つの設定に渡します:

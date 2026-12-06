@@ -10,7 +10,7 @@ OneUptime 每 5 分鐘檢查一次自己：它的資料庫、它的背景工作�
 - [ClickHouse 健康狀態](#clickhouse-健康狀態): 被拒絕的寫入、mutation、parts、它的磁碟和它的結構描述。
 - [遙測與時鐘](#遙測與時鐘): 被拒絕的遙測資料，以及不一致的時鐘。
 - [探測器](#探測器): 批次處理、Ping、合成瀏覽器和副本。
-- [Address and certificates](#位址與憑證): Visitor addresses, live updates, TLS, your own certificate authority and custom domains' certificates.
+- [Address and certificates](#位址與憑證): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
 - [設定、授權與訊息傳遞](#設定授權與訊息傳遞): 環境變數、啟動時的移轉、主要管理員的雙重驗證、Enterprise 授權、訊息傳遞與自訂管道，以及 Slack 和 Microsoft Teams。
 - [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [無法執行的檢查](#無法執行的檢查): OneUptime 無法讀取它要檢查的內容時。
@@ -941,6 +941,8 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## 位址與憑證
 
+**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+
 ### 共用訪客位址
 
 好幾個人從同一個私人網路位址登入。OneUptime 以位址計算訪客，因此會把他們算成一個人：一個人的登入失敗可能會把其他人鎖在外面。通常是 OneUptime 前面的某個東西，把每位訪客都以它自己的位址交給 OneUptime。如果這些人共用一台電腦或一個 VPN，就不需要變更任何東西。
@@ -976,13 +978,40 @@ A load balancer that ends the connection itself, such as an AWS Classic Load Bal
 
 ### 即時更新
 
-頁面會透過連到 `/realtime/socket` 的連線自行更新。OneUptime 前面的代理如果不傳遞 `Upgrade` 和 `Connection` 標頭，會讓 WebSocket 停止運作；如果會關閉保持開啟的連線，會切斷它們；如果把同一頁面的長輪詢請求分散到不同的 App 伺服器，會破壞備援方式。
+Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
 
 :::tabs
 @tab Docker Compose
 你的代理必須為 `/realtime/socket` 傳遞 `Upgrade` 和 `Connection` 標頭，並讓連線保持開啟超過一分鐘。[設定代理](/docs/installation/docker-compose#設定代理) 有 Caddy、NGINX 和 Traefik 的設定。
 @tab Kubernetes
 OneUptime 的閘道會傳遞 WebSocket。在你自己的 ingress 控制器後面時，請把它的讀取和傳送逾時調高到一分鐘以上，並讓它傳遞 WebSocket：請參閱 [即時更新無法到達瀏覽器](/docs/installation/kubernetes#即時更新無法到達瀏覽器)。
+:::
+
+### The proxy in front of OneUptime
+
+`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+
+- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
+- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#through-your-own-proxy) shows.
+
+OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#設定代理) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+@tab Kubernetes
+```bash
+bash diagnose.sh
+```
+
+`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#檢查你的安裝) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
 :::
 
 ### TLS 憑證

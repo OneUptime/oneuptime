@@ -563,6 +563,7 @@ De pagina's die mensen open hebben, volgen via live-updates de records die ze to
 | `oneuptime.realtime.rooms.active` | Gauge | `1` | — | Soorten records die ze nu volgen |
 | `oneuptime.realtime.pending_events` | Gauge | `1` | — | Wijzigingen die nu wachten om te worden verstuurd |
 | `oneuptime.realtime.join.count` | Teller | `1` | `oneuptime.realtime.outcome` | Verzoeken om records te volgen, per uitkomst |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Teller | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Wijzigingen die in de wachtrij zijn gezet, verstuurd of weggegooid, per tabel, soort wijziging en uitkomst |
 | `oneuptime.realtime.cluster.rpc.duration` | Histogram | `ms` | `oneuptime.realtime.outcome` | Hoe lang servers erover deden om van elkaar te horen wie een wijziging volgt |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Teller | `1` | — | Daarvan de aanvragen die een time-out kregen |

@@ -66,6 +66,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   globalProbeDisconnected: string;
   sharedVisitorAddress: string;
   liveUpdates: string;
+  proxyInFront: string;
   tlsCertificate: string;
   tlsCertificateVerification: string;
   ownCertificateAuthority: string;
@@ -135,6 +136,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   sharedVisitorAddress: sectionOf("shared-visitor-address"),
   // Both installs' proxies; each install has its own guide too (below).
   liveUpdates: sectionOf("live-updates"),
+  // What the proxy in front lets through, as the address check found it (#12976).
+  proxyInFront: sectionOf("the-proxy-in-front-of-oneuptime"),
   tlsCertificate: sectionOf("tls-certificate"),
   tlsCertificateVerification: sectionOf("tls-certificate-verification"),
   // A file of your own certificate authorities, and one that expires (#12974).

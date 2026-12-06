@@ -78,6 +78,9 @@ const {
   CHANGE_PASSWORD_DOCS_URL,
   FREE_DISK_FIX,
 } = require("../../Scripts/Install/DoctorInContainers");
+const {
+  ADDRESS_CHECK_PATH,
+} = require("../../Scripts/Install/DoctorAddressCheck");
 const { installModulesRequiredBy } = require("./Utils/InstallModules");
 const { loadCommonModule } = require("./Utils/AgentLogSeverityConfigs");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
@@ -493,10 +496,14 @@ const checkSaid = (mark, word, lines) => {
   };
 };
 
+// The server's address check, as a server answers it that found nothing to say (#12976).
+const NOTHING_CHECKED = { result: null, findings: [] };
+
 /*
- * A fake network: { ready, doctor, address } are the answers to the ready
- * check, the server's answer (to a POST, as the app answers) and the address
- * check; every request is recorded with its method and headers.
+ * A fake network: { ready, doctor, address, addressCheck } are the answers
+ * to the ready check, the server's answer (to a POST, as the app answers),
+ * the address check and the server's check of what the proxy in front lets
+ * through (#12976); every request is recorded with its method and headers.
  */
 const fakeNetwork = (answers) => {
   const given = answers || {};
@@ -537,6 +544,18 @@ const fakeNetwork = (answers) => {
     if (url.indexOf("/status-page-api/custom-domain-readiness/") !== -1) {
       return Promise.resolve(
         given.address === undefined ? { status: 200, body: "" } : given.address,
+      );
+    }
+
+    if (url.endsWith(ADDRESS_CHECK_PATH) && method === "POST") {
+      return Promise.resolve(
+        given.addressCheck === undefined
+          ? {
+              status: 200,
+              body: JSON.stringify(NOTHING_CHECKED),
+              json: NOTHING_CHECKED,
+            }
+          : given.addressCheck,
       );
     }
 
@@ -4911,6 +4930,356 @@ describe("npm run doctor", () => {
     expect(all.output).toContain(
       "  ✓ Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.",
     );
+  });
+
+  /*
+   * What the proxy in front lets through (#12976): the server opens HOST as
+   * a visitor does and answers what did not get through in its own words,
+   * with the fix of the proxy it found; the doctor prints them as they are.
+   */
+  describe("what the proxy in front lets through, as the server checks it (#12976)", () => {
+    const ADDRESS = "https://oneuptime.example.com";
+    const GUIDE_PATH =
+      "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime";
+    const REACHED = {
+      proof: "0123abcd.signature",
+      request: { host: "oneuptime.example.com", isHttps: true },
+    };
+    const reachedAnswer = (seen) => {
+      const json = Object.assign({}, REACHED, seen ? { request: seen } : {});
+
+      return { status: 200, body: JSON.stringify(json), json: json };
+    };
+    const step = (name, outcome, extra) => {
+      return Object.assign(
+        {
+          step: name,
+          outcome: outcome,
+          reason: null,
+          status: null,
+          error: null,
+          bytes: null,
+          value: null,
+        },
+        extra || {},
+      );
+    };
+    const THROUGH = [
+      step("dns", "ok", { value: "203.0.113.10" }),
+      step("reach", "ok", { status: 200 }),
+      step("host", "ok", { value: "oneuptime.example.com" }),
+      step("forwarded-proto", "ok"),
+    ];
+    // The server's answer: what the check found, and its findings as it words them.
+    const checkAnswer = (steps, findings) => {
+      const json = {
+        result: {
+          checkedAt: NOW.toISOString(),
+          address: ADDRESS,
+          proxy: "nginx",
+          server: "nginx/1.24.0",
+          proxyHeaders: [],
+          forwardedForCount: 2,
+          steps: steps,
+        },
+        findings: findings,
+      };
+
+      return { status: 200, body: JSON.stringify(json), json: json };
+    };
+    const serverFinding = (id, level, sentence, fixSentence) => {
+      return {
+        id: id,
+        level: level,
+        title: "Proxy",
+        words: sentence,
+        fix: fixSentence,
+        values: {},
+        adminPath: null,
+        guidePath: GUIDE_PATH,
+        sentence: sentence,
+        fixSentence: fixSentence,
+      };
+    };
+    const NGINX_WEBSOCKET = serverFinding(
+      "proxy-blocks-websocket",
+      "warn",
+      "A proxy in front of OneUptime does not pass WebSocket connections on: a WebSocket request for /realtime/ at https://oneuptime.example.com reached OneUptime without its Upgrade header. Live updates fall back to long-polling, which is slower and needs each page's requests to reach the same App server.",
+      'In Nginx, add proxy_set_header Upgrade $http_upgrade; and proxy_set_header Connection "upgrade"; with proxy_http_version 1.1; where it passes requests on to OneUptime, then reload Nginx.',
+    );
+    const NGINX_BODY_LIMIT = serverFinding(
+      "proxy-limits-request-size",
+      "fix",
+      "A proxy in front of OneUptime refused a request of 5 MB to https://oneuptime.example.com (HTTP 413). OneUptime takes requests of up to 50 MB, so larger attachments, probes' screenshots and telemetry batches fail.",
+      "In Nginx, set client_max_body_size 50M; in the server block that passes requests on to OneUptime, then reload Nginx.",
+    );
+    const addressChecksOf = (result) => {
+      return result.network.requests.filter((entry) => {
+        return entry.url.endsWith(ADDRESS_CHECK_PATH);
+      });
+    };
+
+    test("an Nginx in front without the Upgrade headers: WebSockets do not get through, worth a look, with the two lines to add", async () => {
+      const result = await runDoctor({
+        network: {
+          address: reachedAnswer(),
+          addressCheck: checkAnswer(
+            THROUGH.concat([
+              step("websocket", "failed", {
+                reason: "upgrade-dropped",
+                status: 400,
+              }),
+              step("request-size", "ok", { bytes: 50000000 }),
+              step("grpc", "ok", { status: 200 }),
+            ]),
+            [NGINX_WEBSOCKET],
+          ),
+        },
+      });
+
+      expect(result.output).toContain(
+        "  ! Proxy: A proxy in front of OneUptime does not pass WebSocket connections on: a WebSocket request for /realtime/ at https://oneuptime.example.com reached OneUptime without its Upgrade header.",
+      );
+      expect(result.output).toContain(
+        '      Fix: In Nginx, add proxy_set_header Upgrade $http_upgrade; and proxy_set_header Connection "upgrade"; with proxy_http_version 1.1; where it passes requests on to OneUptime, then reload Nginx. https://oneuptime.com/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime',
+      );
+      expect(result.output).toContain("Nothing to fix. 1 thing worth a look.");
+      expect(result.code).toBe(0);
+    });
+
+    test("a proxy that refuses a body of 5 MB (client_max_body_size 1m): the limit it hit is something to fix, with the setting that raises it to 50M", async () => {
+      const result = await runDoctor({
+        network: {
+          address: reachedAnswer(),
+          addressCheck: checkAnswer(
+            THROUGH.concat([
+              step("websocket", "ok", { status: 101 }),
+              step("request-size", "failed", {
+                reason: "too-large",
+                status: 413,
+                bytes: 5000000,
+              }),
+              step("grpc", "ok", { status: 200 }),
+            ]),
+            [NGINX_BODY_LIMIT],
+          ),
+        },
+      });
+
+      expect(result.output).toContain(
+        "  ✗ Proxy: A proxy in front of OneUptime refused a request of 5 MB to https://oneuptime.example.com (HTTP 413).",
+      );
+      expect(result.output).toContain(
+        "      Fix: In Nginx, set client_max_body_size 50M; in the server block that passes requests on to OneUptime, then reload Nginx.",
+      );
+      expect(result.output).toContain("1 thing to fix.");
+      expect(result.code).toBe(1);
+    });
+
+    test("it is asked of the ingress on this server, with the key in a POST, and never of HOST", async () => {
+      const result = await runDoctor({
+        network: { address: reachedAnswer() },
+      });
+      const withTheKey = result.network.requests.filter((entry) => {
+        return (
+          Object.keys(entry.headers).some((name) => {
+            return /^(?:x-)?clusterkey$/i.test(name);
+          }) ||
+          Object.values(entry.headers).some((value) => {
+            return String(value).indexOf(SECRET) !== -1;
+          })
+        );
+      });
+
+      expect(withTheKey).toEqual([
+        {
+          url: `http://localhost${DOCTOR_PATH}`,
+          method: "POST",
+          headers: { Host: "localhost", clusterkey: SECRET },
+        },
+        {
+          url: `http://localhost${ADDRESS_CHECK_PATH}`,
+          method: "POST",
+          headers: { Host: "localhost", clusterkey: SECRET },
+        },
+      ]);
+    });
+
+    test("what the server's check said is said once, in its words: the doctor's own words for the host name are left out", async () => {
+      const rewritten = serverFinding(
+        "proxy-rewrites-host",
+        "fix",
+        "A proxy in front of OneUptime changes the host name: a request to https://oneuptime.example.com reached OneUptime as 127.0.0.1, so people who open https://oneuptime.example.com are told OneUptime is not set up for that address, and signing in fails.",
+        "In Nginx, add proxy_set_header Host $host; where it passes requests on to OneUptime, then reload Nginx.",
+      );
+      const result = await runDoctor({
+        network: {
+          address: reachedAnswer({ host: "127.0.0.1", isHttps: true }),
+          addressCheck: checkAnswer(
+            [
+              step("dns", "ok"),
+              step("reach", "ok", { status: 200 }),
+              step("host", "failed", { value: "127.0.0.1" }),
+              step("forwarded-proto", "ok"),
+              step("websocket", "not-checked", { reason: "host-rewritten" }),
+              step("request-size", "not-checked", {
+                reason: "host-rewritten",
+              }),
+              step("grpc", "not-checked", { reason: "host-rewritten" }),
+            ],
+            [rewritten],
+          ),
+        },
+        argv: ["--json"],
+      });
+      const report = JSON.parse(result.output);
+      const ids = report.findings.map((entry) => {
+        return entry.id;
+      });
+
+      expect(
+        ids.filter((id) => {
+          return id === "proxy-rewrites-host";
+        }),
+      ).toEqual(["proxy-rewrites-host"]);
+      expect(
+        report.findings.find((entry) => {
+          return entry.id === "proxy-rewrites-host";
+        }),
+      ).toEqual(
+        expect.objectContaining({
+          source: "server",
+          level: "fix",
+          title: rewritten.sentence,
+        }),
+      );
+      expect(result.code).toBe(1);
+    });
+
+    test("all of it through: said with --all, and nothing without it", async () => {
+      const network = {
+        address: reachedAnswer(),
+        addressCheck: checkAnswer(
+          THROUGH.concat([
+            step("websocket", "ok", { status: 101 }),
+            step("request-size", "ok", { bytes: 50000000 }),
+            step("grpc", "ok", { status: 200 }),
+          ]),
+          [],
+        ),
+      };
+
+      const quiet = await runDoctor({ network: network });
+
+      expect(quiet.output).toContain("Everything looks right.");
+      expect(quiet.output).not.toContain("Through https://");
+
+      const all = await runDoctor({ network: network, argv: ["--all"] });
+
+      expect(all.output).toContain(
+        "  ✓ Through https://oneuptime.example.com, WebSocket connections are passed on, requests of 50 MB get through and OTLP over gRPC is answered.",
+      );
+    });
+
+    test("OTLP over gRPC that does not get through is a note: worth knowing, nothing to fix", async () => {
+      const result = await runDoctor({
+        network: {
+          address: reachedAnswer(),
+          addressCheck: checkAnswer(
+            THROUGH.concat([
+              step("websocket", "ok", { status: 101 }),
+              step("request-size", "ok", { bytes: 50000000 }),
+              step("grpc", "info", { reason: "no-http2" }),
+            ]),
+            [
+              serverFinding(
+                "proxy-blocks-grpc",
+                "info",
+                "https://oneuptime.example.com does not speak HTTP/2, so OpenTelemetry exporters cannot send OTLP over gRPC there. OTLP over HTTP at /otlp works.",
+                "Have the proxy speak HTTP/2.",
+              ),
+            ],
+          ),
+        },
+      });
+
+      expect(result.output).toContain(
+        "  • Proxy: https://oneuptime.example.com does not speak HTTP/2, so OpenTelemetry exporters cannot send OTLP over gRPC there.",
+      );
+      expect(result.output).not.toContain("Fix: Have the proxy speak HTTP/2.");
+      expect(result.code).toBe(0);
+    });
+
+    test("not asked after npm start, nor of a server that does not say how the request arrived", async () => {
+      const afterStart = await runDoctor({
+        network: { address: reachedAnswer() },
+        argv: ["--after-start"],
+      });
+
+      expect(addressChecksOf(afterStart)).toEqual([]);
+
+      const older = await runDoctor({
+        network: { address: { status: 200, body: "" } },
+      });
+
+      expect(addressChecksOf(older)).toEqual([]);
+
+      const unreached = await runDoctor({
+        network: { address: { status: 404, body: "Not found" } },
+      });
+
+      expect(addressChecksOf(unreached)).toEqual([]);
+    });
+
+    test("a check that did not finish is a note; a server from before the check says nothing", async () => {
+      const timedOut = await runDoctor({
+        network: {
+          address: reachedAnswer(),
+          addressCheck: { error: "ETIMEDOUT" },
+        },
+      });
+
+      expect(timedOut.output).toContain(
+        "  • What the proxy in front of OneUptime lets through to https://oneuptime.example.com was not checked: OneUptime did not finish the check (no answer in time).",
+      );
+      expect(timedOut.code).toBe(0);
+
+      const older = await runDoctor({
+        network: {
+          address: reachedAnswer(),
+          addressCheck: { status: 404, body: "Not found" },
+        },
+      });
+
+      expect(older.output).not.toContain("What the proxy in front");
+      expect(older.output).toContain("Everything looks right.");
+    });
+
+    test("an address OneUptime's containers cannot open is a note, and nothing else is said of the proxy", async () => {
+      const result = await runDoctor({
+        network: {
+          address: reachedAnswer(),
+          addressCheck: checkAnswer(
+            [
+              step("dns", "ok"),
+              step("reach", "not-checked", {
+                reason: "unreachable",
+                error: "ECONNREFUSED",
+              }),
+              step("host", "not-checked", { reason: "unreachable" }),
+              step("websocket", "not-checked", { reason: "unreachable" }),
+              step("request-size", "not-checked", { reason: "unreachable" }),
+            ],
+            [],
+          ),
+        },
+      });
+
+      expect(result.output).toContain(
+        "  • What the proxy in front of OneUptime lets through was not checked: from OneUptime's own containers, https://oneuptime.example.com could not be opened (connection refused).",
+      );
+      expect(result.code).toBe(0);
+    });
   });
 
   test("the ingress on another port is checked there", async () => {

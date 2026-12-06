@@ -563,6 +563,7 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 | `oneuptime.realtime.rooms.active` | 게이지 | `1` | — | 브라우저가 지금 따라가는 레코드의 종류 |
 | `oneuptime.realtime.pending_events` | 게이지 | `1` | — | 지금 보내기를 기다리는 변경 |
 | `oneuptime.realtime.join.count` | 카운터 | `1` | `oneuptime.realtime.outcome` | 레코드를 따라가려는 요청, 결과별 |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | 카운터 | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | 큐에 들어가거나, 보내지거나, 버려진 변경, 테이블, 변경 종류, 결과별 |
 | `oneuptime.realtime.cluster.rpc.duration` | 히스토그램 | `ms` | `oneuptime.realtime.outcome` | 누가 변경을 따라가는지 서버끼리 알아내는 데 걸린 시간 |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | 카운터 | `1` | — | 그중 시간 초과된 것 |

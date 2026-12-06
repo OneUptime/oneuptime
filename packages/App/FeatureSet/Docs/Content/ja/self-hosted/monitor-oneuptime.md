@@ -563,6 +563,7 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 | `oneuptime.realtime.rooms.active` | ゲージ | `1` | — | 現在追いかけているレコードの種類 |
 | `oneuptime.realtime.pending_events` | ゲージ | `1` | — | 現在送信を待っている変更 |
 | `oneuptime.realtime.join.count` | カウンター | `1` | `oneuptime.realtime.outcome` | レコードを追いかける要求。結果ごと |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | カウンター | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | キューに入れた、送信した、または破棄した変更。テーブル、変更の種類、結果ごと |
 | `oneuptime.realtime.cluster.rpc.duration` | ヒストグラム | `ms` | `oneuptime.realtime.outcome` | 変更を誰が追いかけているかを、サーバー同士で確かめ合うのにかかった時間 |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | カウンター | `1` | — | そのうち、タイムアウトしたもの |

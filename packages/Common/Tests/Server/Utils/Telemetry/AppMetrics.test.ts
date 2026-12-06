@@ -541,6 +541,13 @@ const CATALOG: Array<Instrument> = [
     unit: "1",
   },
   {
+    getter: "getRealtimeConnectionCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.realtime.connection.count",
+    unit: "1",
+  },
+  {
     getter: "getRealtimeEventCounter",
     factory: "getCounter",
     kind: "counter",

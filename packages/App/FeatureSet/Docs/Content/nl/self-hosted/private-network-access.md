@@ -170,6 +170,8 @@ De eigen services van OneUptime worden altijd rechtstreeks bereikt, wat `NO_PROX
 
 Om te zien wat de server gebruikt, opent u het Ondersteuningspakket in het Admin-dashboard. De `outboundProxy` ervan noemt de proxy met host en poort, nooit met gebruikersnaam of wachtwoord, en somt de hosts op die rechtstreeks worden bereikt, wat `NO_PROXY` ook zegt.
 
+To see what gets through, open **Network & domains** under **OneUptime-gezondheid** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+
 ## Uw eigen certificeringsinstantie vertrouwen
 
 OneUptime weigert een server waarvan uw eigen certificeringsinstantie het certificaat heeft ondertekend, totdat het die instantie vertrouwt: een interne webhook, een SMTP-relay, een SSO-provider, een site die een sonde bewaakt, of een proxy die TLS inspecteert. Geef het het certificaat van de instantie, in PEM-vorm, met één instelling:

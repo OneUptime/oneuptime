@@ -2,6 +2,7 @@ import { ReceivesIngressTraffic } from "../EnvironmentConfig";
 import Express from "../Utils/Express";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import RealtimeConnectionErrors from "../Utils/Realtime/RealtimeConnectionErrors";
+import RealtimeTransports from "../Utils/Realtime/RealtimeTransports";
 import Redis from "./Redis";
 import {
   ValkeySocketIOClusterBus,
@@ -74,6 +75,13 @@ export default abstract class IO {
      * when there are many.
      */
     RealtimeConnectionErrors.watch(this.socketServer.engine);
+
+    /*
+     * The transport each connection it accepts opened on, and those that
+     * upgrade to WebSocket after (#12976): OneUptime Health says when a
+     * whole day of them never had a WebSocket.
+     */
+    RealtimeTransports.watch(this.socketServer);
 
     /*
      * Broadcast ADAPTER_CLOSE immediately on SIGTERM so peers drop this pod
