@@ -54,6 +54,8 @@ import {
   parseProbeReplicaDiagnostics,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import { PROBE_RECENT_PROBLEMS_FIELD } from "Common/Types/Probe/ProbeRecentProblems";
+import ProbeRecentProblemsStore from "Common/Server/Utils/Probe/ProbeRecentProblemsStore";
 import ProbeOfflineReport, {
   GLOBAL_PROBE_OFFLINE_EMAIL_REASON,
   PROJECT_PROBE_OFFLINE_EMAIL_REASON,
@@ -240,6 +242,31 @@ function recordReplicaDiagnostics(req: ProbeExpressRequest): void {
   });
 }
 
+/*
+ * What went wrong on the probe since its last check-in OneUptime answered
+ * (#12964): its warnings and errors, the times it could not reach
+ * OneUptime, and the settings it started with, kept in Valkey for 24 hours
+ * for its page (ProbeRecentProblemsStore). Read and bounded there, never
+ * awaited: /alive answers whatever Valkey does.
+ */
+function recordRecentProblems(req: ProbeExpressRequest): void {
+  const probeId: ObjectID | null = ProbeRequest.getProbeId(req);
+  const report: unknown = (req.body as JSONObject | undefined)?.[
+    PROBE_RECENT_PROBLEMS_FIELD
+  ];
+
+  if (!probeId || report === undefined || report === null) {
+    return;
+  }
+
+  ProbeRecentProblemsStore.record({ probeId, report }).catch((err: unknown) => {
+    logger.debug(
+      `Failed to keep the recent problems of probe ${probeId.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+      getLogAttributesFromRequest(req as any),
+    );
+  });
+}
+
 router.post(
   "/alive",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
@@ -262,6 +289,7 @@ router.post(
        */
       recordInterfaceAddresses(req as ProbeExpressRequest);
       recordReplicaDiagnostics(req as ProbeExpressRequest);
+      recordRecentProblems(req as ProbeExpressRequest);
 
       /*
        * Optionally include lightweight Redis-cached pendingWork hints so idle

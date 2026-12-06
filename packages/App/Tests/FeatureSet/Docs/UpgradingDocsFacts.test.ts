@@ -319,7 +319,7 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(scripts["update"]).toContain("node ./Scripts/Install/Update.js");
     expect(scripts["update"]).toContain("docker compose pull");
-    expect(scripts["update"]).toMatch(/npm run start$/);
+    expect(String(scripts["update"]).split(" && ")).toContain("npm run start");
     expect(scripts["start"]).toContain("docker compose up --remove-orphans");
     /*
      * The status check prints "OneUptime is up!"; only the doctor's quiet

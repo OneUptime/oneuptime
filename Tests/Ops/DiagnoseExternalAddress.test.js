@@ -784,8 +784,8 @@ describe("the address check, against real servers", () => {
 
       expect(lines).toEqual([
         `HOST|${host}|http`,
-        "ok|Address|oneuptime.test resolves to 127.0.0.1 inside the cluster.|",
-        `ok|Address|From inside the cluster, http://${host} reaches this OneUptime.|`,
+        "ok|Address|oneuptime.test resolves to 127.0.0.1 inside the cluster.||host-resolves",
+        `ok|Address|From inside the cluster, http://${host} reaches this OneUptime.||address-reaches`,
       ]);
       expect(seen).toEqual([
         {
@@ -854,11 +854,11 @@ describe("the address check, against real servers", () => {
 
         expect(untrusted[0]).toBe(`HOST|${host}|https`);
         expect(untrusted).toContain(
-          "fix|HTTPS|Browsers do not trust the certificate oneuptime.test presents: it is self-signed (from Acme Test CA).|If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: With cert-manager, kubectl describe certificate -A shows why it was not issued or renewed. With ssl.provision, the worker and app pod logs say why: look for CoreSSL.",
+          "fix|HTTPS|Browsers do not trust the certificate oneuptime.test presents: it is self-signed (from Acme Test CA).|If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: With cert-manager, kubectl describe certificate -A shows why it was not issued or renewed. With ssl.provision, the worker and app pod logs say why: look for CoreSSL.|certificate-untrusted",
         );
         // The certificate is no reason not to see whether it reaches this OneUptime.
         expect(untrusted).toContain(
-          `ok|Address|From inside the cluster, https://${host} reaches this OneUptime.|`,
+          `ok|Address|From inside the cluster, https://${host} reaches this OneUptime.||address-reaches`,
         );
 
         // Trusted, as a cluster that trusts its own certificate authority would.
@@ -875,7 +875,7 @@ describe("the address check, against real servers", () => {
         });
 
         expect(line).toMatch(
-          /^ok\|HTTPS\|The certificate for oneuptime\.test, from Acme Test CA, covers oneuptime\.test and is valid until \d{4}-\d{2}-\d{2}\.\|$/,
+          /^ok\|HTTPS\|The certificate for oneuptime\.test, from Acme Test CA, covers oneuptime\.test and is valid until \d{4}-\d{2}-\d{2}\.\|\|certificate-valid$/,
         );
         expect(seen.length).toBe(2);
         expect(

@@ -12,14 +12,11 @@ import {
 import Card from "Common/UI/Components/Card/Card";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
-import HealthLicenseRequired, {
-  HealthRequestError,
-  toHealthRequestError,
-} from "./HealthLicenseRequired";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import { formatMillisecondsIn } from "./HealthUnits";
+import { formatDurationUnit } from "Common/Types/DateLanguage";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { translationKey } from "Common/Types/Translator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import TableEmptyValue, {
@@ -27,6 +24,35 @@ import TableEmptyValue, {
 } from "Common/UI/Components/Table/TableEmptyValue";
 
 type LogTab = "application" | "clickhouse" | "postgres" | "redis";
+
+// The unit's symbol, as SI writes it in every language.
+const MILLISECOND_SYMBOL: string = "\u00A0ms";
+
+/*
+ * A count of milliseconds as the reader's language writes the unit: "12 ms",
+ * "12 мс" (Intl's short unit), not an English "ms" glued to the number
+ * (#8599). An engine with no unit style writes the number in the reader's
+ * digits and the unit's symbol.
+ */
+const formatMillisecondsIn: (
+  value: unknown,
+  translator: Translator,
+) => string = (value: unknown, translator: Translator): string => {
+  const count: number = Number(value);
+
+  if (value === null || value === undefined || isNaN(count)) {
+    return EMPTY_VALUE_MARK;
+  }
+
+  return (
+    formatDurationUnit({
+      part: { count, unit: "millisecond" },
+      locale: translator.language,
+      unitDisplay: "short",
+      maximumFractionDigits: 0,
+    }) || translator.formatNumber(count) + MILLISECOND_SYMBOL
+  );
+};
 
 const TABS: Array<{ key: LogTab; label: string }> = [
   { key: "application", label: "Application" },
@@ -90,8 +116,11 @@ const SectionNote: FunctionComponent<{ text: string }> = (props: {
 };
 
 /*
- * Diagnostic logs card for the master-admin health dashboard. Loads on demand
- * (logs can be large) and shows the four reachable log surfaces in tabs:
+ * Diagnostic logs card for the master-admin health dashboard, on every
+ * edition (#12830): the support bundle, which every edition downloads,
+ * carries the same logs, so they are read here rather than in a JSON file.
+ * Loads on demand (logs can be large) and shows the four reachable log
+ * surfaces in tabs:
  *   - Application: this app process's own recent in-memory log lines.
  *   - ClickHouse: system.errors / text_log / query_log / crash_log.
  *   - Postgres: server log tail (only when logging_collector is on).
@@ -103,7 +132,7 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [hasLoaded, setHasLoaded] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [error, setError] = useState<HealthRequestError | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<JSONObject | null>(null);
   const [activeTab, setActiveTab] = useState<LogTab>("application");
 
@@ -126,7 +155,7 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
       setData(response.data);
       setHasLoaded(true);
     } catch (err) {
-      setError(toHealthRequestError(err));
+      setError(API.getFriendlyMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -470,11 +499,6 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
     return renderApplication();
   };
 
-  // A 402 means the license, not the datastore: say so instead of the data.
-  if (error?.isLicenseRequired) {
-    return <HealthLicenseRequired />;
-  }
-
   return (
     <Card
       title="Diagnostic logs"
@@ -498,11 +522,7 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
     >
       <div>
         {error ? (
-          <Alert
-            type={AlertType.DANGER}
-            title={error.message}
-            className="mb-4"
-          />
+          <Alert type={AlertType.DANGER} title={error} className="mb-4" />
         ) : (
           <></>
         )}

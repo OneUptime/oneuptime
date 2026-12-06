@@ -184,6 +184,7 @@ import InstanceReceivingPeriod from "./InstanceReceivingPeriod";
 import InstanceIngestLossPeriod from "./InstanceIngestLossPeriod";
 import InstanceTokenSigningKey from "./InstanceTokenSigningKey";
 import InstanceSamlSigningKey from "./InstanceSamlSigningKey";
+import InstanceVapidKey from "./InstanceVapidKey";
 import InstanceEncryptionKeyCheck from "./InstanceEncryptionKeyCheck";
 import EncryptionSecretPendingRehash from "./EncryptionSecretPendingRehash";
 // Incidents
@@ -1207,6 +1208,7 @@ const AllModelTypes: Array<{
   InstanceIngestLossPeriod,
   InstanceTokenSigningKey,
   InstanceSamlSigningKey,
+  InstanceVapidKey,
   InstanceEncryptionKeyCheck,
   EncryptionSecretPendingRehash,
 

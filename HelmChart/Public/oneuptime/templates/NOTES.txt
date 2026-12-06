@@ -64,6 +64,19 @@ Once the pods are running, this checks OneUptime from inside the cluster, and pr
   helm test {{ $.Release.Name }} --namespace {{ $.Release.Namespace }} --logs
 {{- end }}
 {{- /*
+  diagnose.sh checks a Helm install as npm run doctor checks Docker Compose,
+  with the reader's kubectl (#12817). Every OneUptime serves the one of its
+  own release at /install/diagnose, and OneUptime Cloud the latest one, for
+  an install that does not answer (tests/notes-diagnose_test.yaml).
+*/}}
+
+If something does not work, diagnose.sh checks the pods, the databases, the address people open and the logs with your kubectl, and says what to fix. OneUptime serves the one of this release:
+
+  curl -fsSL {{ $openAt }}/install/diagnose -o diagnose.sh
+  bash diagnose.sh --namespace {{ $.Release.Namespace }} --release {{ $.Release.Name }}
+
+While OneUptime does not answer, download it from https://oneuptime.com/install/diagnose instead. Add --logs for the errors each pod logged in the last hour.
+{{- /*
   `helm uninstall` keeps the Secrets of the keys and database passwords, and
   the databases' volumes. An install under the same name in the same
   namespace takes its keys and passwords from those Secrets, so it reads the

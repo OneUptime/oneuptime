@@ -10,7 +10,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { Job, Worker } from "bullmq";
+import { Job, Queue as BullQueue, Worker } from "bullmq";
 
 /*
  * A DEDUPLICATED ADD IS ONE CALL TO VALKEY, AND A SCHEDULE'S FAN-OUT ONE
@@ -207,7 +207,12 @@ describe("a deduplicated add, against a real Valkey", () => {
       },
     );
     const addBulk: SpyInstance<ReturnType<typeof Queue.getQueue>["addBulk"]> =
-      jest.spyOn(queue(), "addBulk");
+      /*
+       * On whichever of the queue's BullMQ queues adds them: one added
+       * outside a queue job goes through the fail-fast client's
+       * (QueueUnavailable, #12923).
+       */
+      jest.spyOn(BullQueue.prototype, "addBulk");
 
     try {
       await resetCommandCounts();
