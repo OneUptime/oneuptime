@@ -190,7 +190,7 @@ Valkey 停止時，此頁面無法列出處理程序，OneUptime 健康狀態會
 | `oneuptime.com` | 線上啟用 Enterprise 授權 | [企業版](/docs/self-hosted/enterprise) |
 | Let's Encrypt | OneUptime 自行申請的憑證：`PROVISION_SSL=true`（Helm Chart 中為 `ssl.provision`）時為你的安裝位址申請，以及為狀態頁的自有網域申請 | [狀態頁憑證](/docs/status-pages/branding-and-domains#ssl-憑證) |
 | ClamAV 的病毒碼更新，來自 `database.clamav.net` | 在你開啟 OneUptime 隨附的 ClamAV 後，對人們傳送的檔案進行惡意軟體掃描 | [惡意軟體掃描](/docs/forms/sharing-and-security#惡意軟體掃描) |
-| 你設定的心跳 URL，例如 OneUptime Cloud 上「傳入請求」監測器的 URL | 在 OneUptime、其資料庫或其 worker 停止時，通知 OneUptime 之外的人 | [從外部監看 OneUptime](/docs/installation/docker-compose#watch-oneuptime-from-outside) |
+| 你設定的心跳 URL，例如 OneUptime Cloud 上「傳入請求」監測器的 URL | 在 OneUptime、其資料庫或其 worker 停止時，通知 OneUptime 之外的人 | [從外部監看 OneUptime](/docs/installation/docker-compose#從外部監看-oneuptime) |
 
 反方向的連線——SendGrid 投遞傳入郵件、Slack 與 Microsoft Teams 回呼——需要 ingress 能從網際網路連到。應用程式和探測器可以連到哪些私有位址由你決定：請參閱[私有網路存取](/docs/self-hosted/private-network-access)。
 
