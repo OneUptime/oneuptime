@@ -979,7 +979,7 @@ Com o perfil `pgbouncer`, o PostgreSQL vê só as conexões que o pool do PgBoun
 
 Para manter a sobreposição e os perfis dela ativos no `npm start` e no `npm run update`, defina-os no `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` e `COMPOSE_PROFILES` com os perfis que você roda, como `worker,pgbouncer`. O `config.example.env` lista todas as configurações que a sobreposição lê.
 
-Para saber se um servidor precisa da sobreposição, abra **Admin Dashboard → Integridade do OneUptime → Capacidade**. Em **Plano**, ela compara a telemetria que o servidor recebeu nos últimos 30 dias com as [camadas iniciais](/docs/installation/sizing#starting-tiers), e imprime as linhas do `config.env` que rodam as camadas do perfil `medium`, combinadas com os arquivos e os perfis que o `config.env` já indica, e depois `npm start`.
+Para saber se um servidor precisa da sobreposição, abra **Admin Dashboard → Integridade do OneUptime → Capacidade**. Em **Plano**, ela compara a telemetria que o servidor recebeu nos últimos 30 dias com as [camadas iniciais](/docs/installation/sizing#camadas-iniciais), e imprime as linhas do `config.env` que rodam as camadas do perfil `medium`, combinadas com os arquivos e os perfis que o `config.env` já indica, e depois `npm start`.
 
 ## Colocar os dados do OneUptime num disco próprio
 

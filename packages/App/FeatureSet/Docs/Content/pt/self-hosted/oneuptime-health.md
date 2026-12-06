@@ -12,7 +12,7 @@ O OneUptime verifica a si mesmo a cada 5 minutos: os bancos de dados, os trabalh
 - [Sondas](#sondas): Agrupamento, pings, o navegador sintético e as réplicas.
 - [Endereço e certificados](#endereço-e-certificados): Endereços dos visitantes, atualizações ao vivo, TLS, a sua própria autoridade certificadora e os certificados dos domínios personalizados.
 - [Configurações, licença e mensagens](#configurações-licença-e-mensagens): Variáveis de ambiente, migrações de inicialização, a autenticação de dois fatores dos administradores mestres, a licença Enterprise, os canais de mensagens e os personalizados, e o Slack e o Microsoft Teams.
-- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
+- [Visto do host e do cluster](#visto-do-host-e-do-cluster): O que o doctor agendado encontrou no servidor ou no cluster, e quando os relatórios dele param.
 - [Verificações que não puderam ser executadas](#verificações-que-não-puderam-ser-executadas): Quando o OneUptime não conseguiu ler o que verifica.
 - [Descobertas com um guia próprio](#descobertas-com-um-guia-próprio): Migrações e atualizações, trabalhos em segundo plano e agendados, processos e versões, as inserções recusadas e a retenção do ClickHouse, os segredos, o heartbeat, a rede, os callbacks do Twilio e as atualizações.
 :::
@@ -1250,16 +1250,16 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
 :::
 
-## Seen from the host and the cluster
+## Visto do host e do cluster
 
-OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+O OneUptime verifica a si mesmo por dentro, então não consegue ver um contêiner próprio que reinicia sem parar, o disco do servidor enchendo, ou um pod que nunca inicia. O doctor agendado verifica essas coisas por fora, e informa o que encontra à Integridade do OneUptime: em **Visto do host** no Docker Compose, e em **Visto do cluster** no Kubernetes, cada um com o horário do último relatório dele. Os administradores mestres são avisados uma vez de uma descoberta a corrigir, como são avisados das descobertas do próprio OneUptime. Um relatório contém as palavras e a correção de cada descoberta, e nunca uma linha de log nem uma configuração.
 
-- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
-- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+- No Docker Compose, o `npm start` agenda o `npm run doctor -- --report` a cada 15 minutos, com um timer do systemd, ou com uma linha do cron onde não pode usar o systemd. O `DOCTOR_SCHEDULE` no `config.env` diz com que frequência: `5m`, `10m`, `15m`, `30m` ou `1h`, ou `off`.
+- No Kubernetes, o CronJob do doctor do chart do Helm roda o `diagnose.sh` no namespace do OneUptime a cada 15 minutos. A Role dele lê ali os pods, os eventos, os Jobs, os Deployments, os volume claims e os autoscalers do OneUptime, e nunca um segredo, um log ou um shell. O `doctor.schedule.everyMinutes` nos seus valores do Helm diz com que frequência, e `doctor.schedule.enabled: false` o desativa.
 
-### Seen from the host or the cluster
+### Visto do host ou do cluster
 
-Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+Cada descoberta traz o que o doctor encontrou, e a correção dela. Execute o doctor para ver cada uma por completo:
 
 :::tabs
 @tab Docker Compose
@@ -1267,23 +1267,23 @@ Each finding gives what the doctor found, and its fix. Run the doctor to see eac
 npm run doctor
 ```
 
-Fix what it says. The next report leaves out what is fixed, and the finding goes.
+Corrija o que ele diz. O próximo relatório deixa de fora o que foi corrigido, e a descoberta some.
 @tab Kubernetes
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+Corrija o que ele diz. O próximo relatório do CronJob deixa de fora o que foi corrigido, e a descoberta some.
 :::
 
-### No report from the scheduled doctor
+### Nenhum relatório do doctor agendado
 
-OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+A Integridade do OneUptime avisa quando nenhum relatório chegou durante o dobro do intervalo do agendamento: o que só o host ou o cluster vê não é verificado até que chegue um.
 
 :::tabs
 @tab Docker Compose
-See whether the schedule runs, and why a run did not report:
+Veja se o agendamento roda, e por que uma execução não informou nada:
 
 ```bash
 systemctl status oneuptime-doctor.timer
@@ -1291,16 +1291,16 @@ journalctl -u oneuptime-doctor.service -n 50
 npm run doctor -- --report
 ```
 
-Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+Sem o systemd, `crontab -l` mostra a linha dele, ou `/etc/cron.d/oneuptime-doctor`, como root. O `npm start` restaura o agendamento. Para pará-lo, defina `DOCTOR_SCHEDULE=off` no `config.env` e execute `npm start`.
 @tab Kubernetes
-See the CronJob's last runs, and read one's log:
+Veja as últimas execuções do CronJob, e leia o log de uma delas:
 
 ```bash
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
 
-To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
+Para pará-lo, defina `doctor.schedule.enabled` como `false` nos seus valores do Helm e execute `helm upgrade`. A Integridade do OneUptime para de esperar pelos relatórios dele 7 dias depois do último.
 :::
 
 ## Verificações que não puderam ser executadas

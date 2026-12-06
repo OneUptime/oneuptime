@@ -108,7 +108,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-A última linha imprime o id da restauração e `RESTORED`. `oneuptime` é o `CLICKHOUSE_DATABASE` do `config.env`: coloque o seu no lugar dele se você o mudou. O ClickHouse vem antes do PostgreSQL porque a restauração do PostgreSQL inicia o OneUptime quando termina.
+A última linha imprime o id da restauração e `RESTORED`. `oneuptime` é o `CLICKHOUSE_DATABASE` do `config.env`: coloque o seu no lugar dele se você o mudou. O ClickHouse vem antes do PostgreSQL porque o OneUptime inicia assim que o PostgreSQL é restaurado, com o `npm start` abaixo.
 
 ### Restaurar o PostgreSQL no novo servidor
 
@@ -351,7 +351,7 @@ CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-No Docker Compose, use o PostgreSQL 15: o `npm run backup` faz o dump com o `pg_dump` do PostgreSQL 15, que não consegue fazer o dump de um servidor mais novo.
+No Docker Compose, use a versão principal que a sua instalação roda, `POSTGRES_VERSION` no `config.env` (17 numa instalação nova, 15 quando não está definida): o `npm run backup` faz o dump com o `pg_dump` dessa versão, que não consegue fazer o dump de um servidor mais novo.
 
 ### Parar o OneUptime e fazer o backup do PostgreSQL
 

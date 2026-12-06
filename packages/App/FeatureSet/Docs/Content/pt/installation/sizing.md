@@ -204,6 +204,8 @@ Como a retenção multiplica o armazenamento do ClickHouse, decida-a antes de di
 
 O volume de telemetria varia enormemente com o detalhamento dos logs das aplicações, o número de namespaces, o intervalo de coleta e se há logging DEBUG ativado em algum lugar. Trate as camadas acima como pontos de partida: **colete dados do seu ambiente por pelo menos quatro semanas**, meça os GB reais por dia de cada sinal e depois dimensione a retenção e o armazenamento a partir de dados reais.
 
+Quando o OneUptime está rodando, **Admin Dashboard → Integridade do OneUptime → Capacidade** mede isso para você, em **Plano**. Ela soma a telemetria que cada um dos últimos 30 dias recebeu, calcula em quanto o disco do ClickHouse se estabiliza, e compara os dois, junto com as verificações de capacidade, com as camadas iniciais acima. Ela indica o perfil `scale` que serve, diz o que mediu e em quais dias, e imprime a mudança: no Kubernetes, um `helm upgrade` que define `scale` e, quando o volume do ClickHouse não tem espaço para uma vez e meia o tamanho em que os dados dele se estabilizam, o tamanho do volume; no Docker Compose, as linhas do `config.env` a acrescentar antes do `npm start`.
+
 ## Próximos passos
 
 :::cards
