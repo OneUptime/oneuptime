@@ -83,7 +83,7 @@ Finché un backup non è stato ripristinato, non sai se si può ripristinare. Ri
 
 ### Provare su Docker Compose
 
-`npm run restore` ripristina in un database con un altro nome mentre OneUptime continua a funzionare sul proprio. Eseguilo senza `--with-clickhouse`, che sostituirebbe le tabelle di ClickHouse. Tra una prova e l'altra, `npm run backup -- --verify`, o `BACKUP_VERIFY=weekly` in `config.env`, ripristina il dump in un PostgreSQL temporaneo e dice se si ripristina: vedi [Controllare che un backup si ripristini](/docs/installation/docker-compose#check-that-a-backup-restores).
+`npm run restore` ripristina in un database con un altro nome mentre OneUptime continua a funzionare sul proprio. Eseguilo senza `--with-clickhouse`, che sostituirebbe le tabelle di ClickHouse. Tra una prova e l'altra, `npm run backup -- --verify`, o `BACKUP_VERIFY=weekly` in `config.env`, ripristina il dump in un PostgreSQL temporaneo e dice se si ripristina: vedi [Controlla che un backup si ripristini](/docs/installation/docker-compose#controlla-che-un-backup-si-ripristini).
 
 :::steps
 #### Puntare il ripristino a un database temporaneo

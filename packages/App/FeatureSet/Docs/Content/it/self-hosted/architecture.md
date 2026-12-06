@@ -190,7 +190,7 @@ Tutto il resto si collega all'esterno solo quando lo attivi, e ognuno ha una pag
 | `oneuptime.com` | Attivare online una licenza Enterprise | [Edizione Enterprise](/docs/self-hosted/enterprise) |
 | Let's Encrypt | I certificati che OneUptime ordina da sé: per l'indirizzo della tua installazione con `PROVISION_SSL=true` (`ssl.provision` nel chart Helm) e per i domini propri delle pagine di stato | [Certificati delle pagine di stato](/docs/status-pages/branding-and-domains#certificati-ssl) |
 | Aggiornamenti delle firme di ClamAV, da `database.clamav.net` | La scansione antimalware dei file inviati, quando attivi il ClamAV incluso in OneUptime | [Scansione antimalware](/docs/forms/sharing-and-security#scansione-antimalware) |
-| L'URL di heartbeat che imposti, come quello di un monitor di richieste in arrivo su OneUptime Cloud | Far sapere a qualcuno fuori da OneUptime quando OneUptime, i suoi database o i suoi worker si fermano | [Sorvegliare OneUptime dall'esterno](/docs/installation/docker-compose#watch-oneuptime-from-outside) |
+| L'URL di heartbeat che imposti, come quello di un monitor di richieste in arrivo su OneUptime Cloud | Far sapere a qualcuno fuori da OneUptime quando OneUptime, i suoi database o i suoi worker si fermano | [Sorvegliare OneUptime dall'esterno](/docs/installation/docker-compose#sorvegliare-oneuptime-dallesterno) |
 
 Le connessioni nell'altra direzione – SendGrid che consegna le email in arrivo, Slack e Microsoft Teams che richiamano – richiedono che l'ingress sia raggiungibile da internet. Quali indirizzi privati possano raggiungere l'applicazione e le sonde lo decidi tu: vedi [Accesso alla rete privata](/docs/self-hosted/private-network-access).
 
