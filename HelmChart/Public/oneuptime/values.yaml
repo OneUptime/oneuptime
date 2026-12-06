@@ -257,6 +257,27 @@ testHook:
   # 256Mi memory limit.
   resources: {}
 
+# The scheduled doctor (templates/doctor-cron-job.yaml, #12820): a CronJob that
+# checks the cluster as diagnose.sh does - pods that crash, wait for a node,
+# cannot pull their image or never get ready, an upgrade whose rollout or
+# migrate Job stalled, pods of one image on different builds, volume claims
+# that never bound, autoscalers at their limit - and tells OneUptime Health,
+# which lists what it found under "Seen from the cluster" and tells master
+# admins of a new finding to fix. Its Role reads the pods, events, Jobs,
+# Deployments, ReplicaSets, PersistentVolumeClaims and HorizontalPodAutoscalers
+# of this namespace: no Secret, no exec, no pod log. So helm install and helm
+# upgrade make a Role and a RoleBinding: where whoever runs them may not, set
+# enabled to false.
+doctor:
+  schedule:
+    enabled: true
+    # How often it runs, in minutes: 5, 10, 15, 30 or 60. OneUptime Health
+    # says so when no report has come for twice that.
+    everyMinutes: 15
+    # Its pod's resources. Empty: requests 50m CPU and 128Mi memory, a 512Mi
+    # memory limit, and under a scale profile a 500m CPU limit.
+    resources: {}
+
 # Leave these empty and the chart generates a long random value for each on
 # install, into the `<release>-secrets` Secret, and keeps it across upgrades.
 # If you set one, make it a long random string.

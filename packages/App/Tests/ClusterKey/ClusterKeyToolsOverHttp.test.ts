@@ -48,8 +48,9 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * to the doctor's POST, `npm run backup`'s report to the backup run's, and
  * the ingress's certificate fetch (packages/Nginx/CertificateFetch.js, #12140)
  * to the certificates' (CLUSTER_KEY_ROUTE_TOOL_CALLERS), as the quickstart's
- * doctor presents its server-secrets volume's to the doctor's (#12818) and
- * `npm run doctor -- --report` what it saw to the host checks' (#12820);
+ * doctor presents its server-secrets volume's to the doctor's (#12818), and
+ * `npm run doctor -- --report` and the chart's doctor CronJob what they saw
+ * to the host checks' (#12820);
  * ClusterKeyGuard holds how each writes that request. Here each runs as it
  * runs on a server, with this machine's node - the doctor as `npm start`
  * ends, in a folder with a config.env, the scripts diagnose.sh hands the app
@@ -89,6 +90,9 @@ const INGRESS_TOOL: string = "packages/Nginx/CertificateFetch.js";
 const QUICKSTART_DOCTOR_TOOL: string = "Scripts/Install/QuickstartDoctor.js";
 // `npm run doctor -- --report`'s report of what it saw on this host (#12820).
 const HOST_CHECKS_TOOL: string = "Scripts/Install/HostChecksReport.js";
+// The chart's doctor CronJob's report of what it saw in the cluster (#12820).
+const SCHEDULED_DOCTOR_TOOL: string =
+  "HelmChart/Public/oneuptime/files/scheduled-doctor.js";
 
 // The path each tool's route is at on the app.
 const TOOL_PATHS: Record<string, string> = {
@@ -99,6 +103,7 @@ const TOOL_PATHS: Record<string, string> = {
   [HELM_TEST_TOOL]: "/api/admin/health/doctor",
   [BACKUP_TOOL]: "/api/admin/health/backup-run",
   [HOST_CHECKS_TOOL]: "/api/admin/health/host-checks",
+  [SCHEDULED_DOCTOR_TOOL]: "/api/admin/health/host-checks",
   [INGRESS_TOOL]: "/api/ingress/certificates",
 };
 
@@ -113,6 +118,38 @@ const KEYS: Array<ClusterKeyConfiguration> = [
   ...OPERATOR_CLUSTER_KEYS,
   { label: "+ / = @ & % between letters", value: "Ab+c/d=e@f&g%h" },
 ];
+
+/*
+ * The diagnose.sh the app serves the chart's doctor CronJob, stood in for:
+ * the report of a cluster where nothing is wrong, as --scheduled --json
+ * prints it.
+ */
+const DIAGNOSE_PATH: string = "/install/diagnose";
+const SCHEDULED_REPORT: JSONObject = {
+  schemaVersion: 1,
+  tool: "diagnose-sh",
+  version: null,
+  checkedAt: "2026-12-06T08:00:00Z",
+  target: {
+    kind: "kubernetes",
+    context: null,
+    namespace: "oneuptime",
+    release: "oneuptime",
+    folder: null,
+    host: null,
+  },
+  findings: [],
+  skipped: [],
+  summary: "No issues detected by automated checks.",
+  exitCode: 0,
+};
+const SCHEDULED_DIAGNOSE: string = [
+  "#!/usr/bin/env bash",
+  "cat <<'REPORT'",
+  JSON.stringify(SCHEDULED_REPORT),
+  "REPORT",
+  "",
+].join("\n");
 
 // The app's answer: one thing to fix, and its version.
 const ANSWER: JSONObject = {
@@ -509,6 +546,34 @@ const TOOL_RUNS: Record<string, ToolRun> = {
     },
     printed: "OneUptime Health was told what this run found",
   },
+  [SCHEDULED_DOCTOR_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      // The CronJob's pod and the app run with the key the chart gives every pod.
+      startApp(key);
+
+      // As the CronJob's pod runs it: node, with its environment, at the app's address.
+      return await runProgram(
+        process.execPath,
+        [path.join(REPOSITORY_ROOT, SCHEDULED_DOCTOR_TOOL)],
+        {
+          env: {
+            ONEUPTIME_DOCTOR_APP_URL: `http://127.0.0.1:${port}`,
+            ONEUPTIME_DOCTOR_NAMESPACE: "oneuptime",
+            ONEUPTIME_DOCTOR_RELEASE: "oneuptime",
+            ONEUPTIME_DOCTOR_EVERY_MINUTES: "15",
+            TMPDIR: os.tmpdir(),
+            ONEUPTIME_SECRET: key,
+          },
+        },
+      );
+    },
+    printed:
+      "OneUptime Health was told what the cluster's doctor found, and lists it under Seen from the cluster.",
+  },
   [INGRESS_TOOL]: {
     run: async (
       port: number,
@@ -611,6 +676,13 @@ describe("the key the installation's own tools present is the key the app accept
                   : ANSWER,
           ),
         );
+        return;
+      }
+
+      // The release's diagnose.sh, which the chart's doctor CronJob runs.
+      if (req.method === "GET" && req.url === DIAGNOSE_PATH) {
+        res.writeHead(200, { "content-type": "text/x-shellscript" });
+        res.end(SCHEDULED_DIAGNOSE);
         return;
       }
 

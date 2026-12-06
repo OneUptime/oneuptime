@@ -11365,6 +11365,37 @@
             },
             "additionalProperties": false
         },
+        "doctor": {
+            "type": "object",
+            "description": "The scheduled doctor: a CronJob that checks the cluster as diagnose.sh does and tells OneUptime Health what it found.",
+            "properties": {
+                "schedule": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "everyMinutes": {
+                            "type": "integer",
+                            "enum": [
+                                5,
+                                10,
+                                15,
+                                30,
+                                60
+                            ],
+                            "description": "How often it runs, in minutes. OneUptime Health says so when no report has come for twice that."
+                        },
+                        "resources": {
+                            "type": "object",
+                            "description": "Its pod's resources. Empty: requests 50m CPU and 128Mi memory, and a 512Mi memory limit."
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "scale": {
             "type": [
                 "string",

@@ -491,6 +491,30 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       },
     },
     /*
+     * The chart's doctor CronJob (#12820): its pod, with the key the chart
+     * gives every pod, tells the release's app Service
+     * (ONEUPTIME_DOCTOR_APP_URL) what diagnose.sh --scheduled saw in the
+     * cluster.
+     */
+    {
+      route: HOST_CHECKS_ROUTE,
+      tool: "HelmChart/Public/oneuptime/files/scheduled-doctor.js",
+      script: null,
+      calls: "hostChecksUrl",
+      address: [
+        'const HOST_CHECKS_PATH = "/api/admin/health/host-checks";',
+        "const hostChecksUrl = `${settings.appUrl}${HOST_CHECKS_PATH}`;",
+      ],
+      path: "/api/admin/health/host-checks",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      body: "body",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
+    },
+    /*
      * The ingress's certificate fetch (#12140): in the ingress's container,
      * with the key it holds - in the file ONEUPTIME_SECRET_FILE names, when
      * it is set (#12881) - at the app's address where nginx proxies to it,
