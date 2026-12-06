@@ -343,6 +343,16 @@ describe("the Backup API", () => {
       expect(JSON.stringify(overview)).not.toContain(BACKUP_SECRET);
     });
 
+    test("a scheduled backup that a restart cut short runs again first: its retry is the next backup (#12911)", async () => {
+      tables.settings.rows[0]!["retryBackupAt"] = new Date(
+        "2026-10-24T12:10:00.000Z",
+      );
+
+      expect(await BackupApiHandlers.overview()).toEqual(
+        expect.objectContaining({ nextBackupAt: "2026-10-24T12:10:00.000Z" }),
+      );
+    });
+
     test("before anything is set up, says so", async () => {
       tables.settings.rows.length = 0;
 
@@ -775,7 +785,28 @@ describe("the Backup API", () => {
 
       await expect(
         BackupApiHandlers.delete({ body: { backupRunId: BACKUP_ID } }),
-      ).rejects.toThrow("A restore is reading this backup right now.");
+      ).rejects.toThrow(
+        "A restore or a restore drill is reading this backup right now. Delete it once that is done.",
+      );
+    });
+
+    test("refuses a backup the weekly restore drill is reading (#12907)", async () => {
+      seedBackup();
+      tables.runs.rows.push(
+        runRow({
+          kind: BackupRunKind.Drill,
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Running,
+          restoredBackupRunId: BACKUP_ID,
+        }),
+      );
+
+      await expect(
+        BackupApiHandlers.delete({ body: { backupRunId: BACKUP_ID } }),
+      ).rejects.toThrow(
+        "A restore or a restore drill is reading this backup right now.",
+      );
+      expect(tables.runs.get(BACKUP_ID)).toBeDefined();
     });
 
     test("needs no license", async () => {

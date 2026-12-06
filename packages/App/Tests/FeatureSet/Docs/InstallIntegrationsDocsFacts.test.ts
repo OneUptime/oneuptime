@@ -23,6 +23,9 @@ import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
 import TwilioConfigWrite from "Common/Types/CallAndSMS/TwilioConfigWrite";
+import SupportedVersionsUtil, {
+  Datastore,
+} from "Common/Types/Datastore/SupportedVersions";
 import TwilioPhoneNumbers from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
 import Phone from "Common/Types/Phone";
 import {
@@ -1548,6 +1551,17 @@ describe("Docker Compose, against the compose files and scripts", () => {
         image = releaseImage.slice(0, releaseImage.lastIndexOf(":"));
       }
 
+      /*
+       * PostgreSQL's major version is POSTGRES_VERSION, which npm start sets
+       * to the one a new install runs (#12893): the table names that one.
+       */
+      if (service === "postgres") {
+        expect(image).toBe("postgres:${POSTGRES_VERSION:-15}");
+        image = `postgres:${
+          SupportedVersionsUtil.getSupport(Datastore.PostgreSQL).recommended
+        }`;
+      }
+
       expect({ service, image }).toEqual({
         service,
         image: unwrap(row[1] as string),
@@ -1658,8 +1672,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     const base: Record<string, ComposeService> = composeServices("baseCompose");
     const command: string = base["valkey"]?.["command"] as string;
 
+    // The postgres volume, or the one npm run upgrade-postgres moved the data to (#12893).
     expect(base["postgres"]?.["volumes"]).toContain(
-      "postgres:/var/lib/postgresql/data",
+      "${POSTGRES_VOLUME:-postgres}:/var/lib/postgresql/data",
     );
     expect(base["clickhouse"]?.["volumes"]).toContain(
       "clickhouse:/var/lib/clickhouse/",

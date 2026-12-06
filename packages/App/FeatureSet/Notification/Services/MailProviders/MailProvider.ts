@@ -33,10 +33,12 @@ export default interface MailProvider {
    *               attachments, and come in `options`.
    * @param emailServer - The transport config, including OAuth credentials and
    *                      fromEmail/fromName.
+   * @returns The id the mail service gave the email, when it says one: what
+   *          its events name the email by (MailProviderMessageId, #12950).
    */
   send(
     mail: EmailMessage,
     emailServer: EmailServer,
     options?: MailProviderSendOptions | undefined,
-  ): Promise<void>;
+  ): Promise<string | null>;
 }

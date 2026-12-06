@@ -13,6 +13,8 @@ import {
   getServerTwilioProjectCallVoices,
 } from "../ServerTwilioConfig";
 import { getServerInstallKind } from "./ServerInstallKind";
+import EnterpriseBackupSchedule from "../Backup/EnterpriseBackupSchedule";
+import EnterpriseRestoreDrills from "../Backup/EnterpriseRestoreDrills";
 import ServerAlertReachReader, {
   SERVER_ALERT_SETTINGS_SELECT,
 } from "../ServerAlerts/ServerAlertReachReader";
@@ -359,6 +361,8 @@ export default class ServerSetupChecklist {
     const [
       globalProbes,
       lastBackup,
+      backupSchedule,
+      restoreDrills,
       hasAiProvider,
       hasSingleSignOn,
       servedCertificate,
@@ -378,6 +382,24 @@ export default class ServerSetupChecklist {
         },
         null,
         "the last backup",
+        unreadable,
+      ),
+      // The schedule the last backup is judged by (#12900).
+      ServerSetupChecklist.orDefault<ServerSetupFacts["backupSchedule"]>(
+        () => {
+          return EnterpriseBackupSchedule.read();
+        },
+        null,
+        "the backup schedule",
+        unreadable,
+      ),
+      // What the restore drills proved (#12907).
+      ServerSetupChecklist.orDefault<ServerSetupFacts["restoreDrills"]>(
+        () => {
+          return EnterpriseRestoreDrills.read();
+        },
+        null,
+        "the restore drills",
         unreadable,
       ),
       ServerSetupChecklist.orDefault<boolean>(
@@ -459,6 +481,8 @@ export default class ServerSetupChecklist {
         lastFailure: config?.updateCheckLastFailure || null,
       },
       lastBackup: lastBackup,
+      backupSchedule: backupSchedule,
+      restoreDrills: restoreDrills,
       lastScriptBackup: readBackupScriptRun(config?.backupScriptLastRun),
       hasScheduledBackups: EnterpriseEdition.isLoaded(),
       installKind: getServerInstallKind(process.env),

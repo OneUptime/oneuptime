@@ -21,6 +21,7 @@ L'envoi ne demande jamais d'accès entrant : OneUptime se connecte vers l'extér
 | Quelqu'un lie son compte Telegram | Telegram | Oui, ou interrogez Telegram périodiquement et n'autorisez rien |
 | Quelqu'un clique sur un bouton d'un message Slack ou Microsoft Teams | Slack ou Microsoft | Non : aucun des deux ne publie d'adresses fixes |
 | WhatsApp signale qu'un message a été livré ou lu | Meta | Non : Meta ne publie aucune adresse fixe |
+| The server's mail service reports that an email bounced, was marked as spam or was delivered | Amazon SNS, SendGrid, Mailgun, Postmark or Resend | Only where the mail service publishes the addresses it posts from |
 
 Un serveur auto-hébergé communique directement avec ces fournisseurs, jamais via les serveurs de OneUptime : il n'existe donc aucune liste d'adresses OneUptime à autoriser.
 
@@ -78,6 +79,10 @@ Quand un intervenant appuie sur 1 pendant un appel pour acquitter l'alerte, Twil
 ### WhatsApp
 
 Les alertes et les acquittements n'ont besoin d'aucun accès entrant. Meta envoie les accusés de livraison et de lecture à `/api/notification/whatsapp/webhook` ; sans eux, le journal WhatsApp de OneUptime ne peut pas indiquer si un message a été livré, lu ou a échoué une fois accepté par Meta. Meta signe chaque requête, et ne publie aucune adresse fixe.
+
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
 
 ### Slack et Microsoft Teams
 

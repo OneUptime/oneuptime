@@ -40,6 +40,9 @@ import {
   ServerSendingFailureScope,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import TelegramSendFailure from "Common/Types/Telegram/TelegramSendFailure";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import Project from "Common/Models/DatabaseModels/Project";
 import TelegramLog from "Common/Models/DatabaseModels/TelegramLog";
 import API, { RequestOutcome } from "Common/Utils/API";
@@ -116,6 +119,8 @@ export default class TelegramService {
         channel: NotificationDeliveryChannel.Telegram,
         provider: NotificationDeliveryProvider.TelegramBotApi,
         isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options.projectId,
       },
       (dispatch: NotificationDispatch): Promise<void> => {
         return this.sendTelegramMessage(message, options, dispatch);
@@ -458,6 +463,14 @@ export default class TelegramService {
           description: description,
         });
 
+        // Why, as OneUptime Health > Delivery counts it: the Bot API's status (#12948).
+        dispatch.setFailureReason(
+          NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Telegram,
+            response.statusCode,
+          ),
+        );
+
         throw new BadDataException(safeDescription);
       }
 
@@ -473,6 +486,13 @@ export default class TelegramService {
           statusCode: responseData["error_code"] as number | undefined,
           description: description,
         });
+
+        dispatch.setFailureReason(
+          NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Telegram,
+            responseData["error_code"],
+          ),
+        );
 
         throw new BadDataException(description);
       }

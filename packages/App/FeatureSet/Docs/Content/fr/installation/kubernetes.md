@@ -89,9 +89,61 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Ce planning sauvegarde PostgreSQL chaque jour à 03:00. CloudNativePG ne supprime pas les anciens instantanés de volume : supprimez vous-même ceux dont vous n'avez plus besoin.
+Ce planning sauvegarde PostgreSQL chaque jour à 03:00. CloudNativePG ne supprime pas les anciens instantanés de volume : supprimez vous-même ceux dont vous n'avez plus besoin. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
-OneUptime ne voit pas les sauvegardes faites en dehors de lui. Une fois les vôtres en place, cliquez sur **Ce serveur est sauvegardé** dans l'élément Sauvegardes de la page **Configuration du serveur** de l'Admin Dashboard. [Reprise après sinistre](/docs/installation/disaster-recovery) indique ce que chaque méthode peut perdre, et comment répéter une restauration.
+### Informer OneUptime de vos sauvegardes
+
+OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+
+```bash
+kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+```
+
+The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+
+The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+
+L'élément Sauvegardes de la page **Configuration du serveur** de l'Admin Dashboard montre alors quand la dernière sauvegarde s'est terminée. Il le dit quand la dernière a échoué, et il montre vos sauvegardes comme périmées quand aucune ne s'est terminée depuis 7 jours.
+
+Avec les sauvegardes de CloudNativePG activées, le chart en informe OneUptime pour vous : toutes les heures, un petit CronJob indique comment s'est passée la plus récente. Pour désactiver cela, définissez `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false`.
+
+Avec Velero, ajoutez un hook post-sauvegarde à votre Schedule. Velero l'exécute dans le pod app de OneUptime, qui a la clé du cluster, après avoir sauvegardé ce pod. Il dit à OneUptime qu'une sauvegarde a eu lieu, mais pas si chaque partie a fonctionné :
+
+```yaml title="velero-schedule.yaml"
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: oneuptime
+  namespace: velero
+spec:
+  schedule: "0 3 * * *"
+  template:
+    includedNamespaces:
+      - default # OneUptime's namespace
+    hooks:
+      resources:
+        - name: tell-oneuptime
+          labelSelector:
+            matchLabels:
+              app: my-oneuptime-app
+          post:
+            - exec:
+                container: my-oneuptime-app
+                command:
+                  - node
+                  - /usr/src/app/scripts/backup-check-in.js
+                  - succeeded
+                onError: Continue
+```
+
+With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+
+```bash
+if <your backup command>; then outcome=succeeded; else outcome=failed; fi
+kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+```
+
+If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
 
 ## Garder vos clés
 

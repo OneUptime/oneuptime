@@ -1842,6 +1842,7 @@ logged at debug level, the last answer is kept, and nothing new is shown. See
 | `updateCheck.disabled`              | Set to `true` to make no outbound call at all.                                                                                                                                                | `false` |
 | `updateCheck.url`                   | Point the release check at an internal mirror. Must answer with GitHub's release shape (`tag_name`, `html_url`, `published_at`).                                                             | `""` (GitHub) |
 | `updateCheck.securityAdvisoriesUrl` | Point the security advisory check at an internal mirror. Must answer with GitHub's repository security advisory shape (`ghsa_id`, `summary`, `severity`, `html_url`, `published_at`, `vulnerabilities`). | `""` (GitHub) |
+| `updateCheck.channel`               | The release channel the check offers releases of: `release` (every release) or `stable` (the newest release that has been out a week with no fix release). Set `stable` when you upgrade to the chart of the newest stable release: see [Release channels](https://oneuptime.com/docs/installation/upgrading#release-channels). | `""` (the one `image.tag` names) |
 
 ## Daily check-in
 

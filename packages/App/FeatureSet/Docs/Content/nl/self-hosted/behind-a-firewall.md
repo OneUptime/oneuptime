@@ -79,6 +79,10 @@ Wanneer een responder op 1 drukt om een oproep te bevestigen, stuurt Twilio de t
 
 Meldingen versturen en bevestigen heeft niets inkomends nodig. Meta stuurt ontvangst- en leesbevestigingen naar `/api/notification/whatsapp/webhook`; zonder die bevestigingen kan het WhatsApp-logboek van OneUptime niet tonen of een bericht is bezorgd, gelezen of mislukt nadat Meta het had geaccepteerd. Meta ondertekent elk verzoek en publiceert geen vaste adressen.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack en Microsoft Teams
 
 Knoppen, menu's en opdrachten in hun berichten roepen uw server aan vanaf adressen die geen van beide publiceert. De paden, en hoe u ze publiceert, staan in [Slack-integratie](/docs/self-hosted/slack-integration) en [Microsoft Teams-integratie](/docs/self-hosted/microsoft-teams-integration).

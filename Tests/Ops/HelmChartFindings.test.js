@@ -68,6 +68,10 @@ const NOTES_WARNINGS = [
     "legacy-cache-extra-env",
   ],
   [
+    /^WARNING -- extraEnv names a setting OneUptime does not read/m,
+    "unknown-extra-env",
+  ],
+  [
     /^ACTION REQUIRED -- \S+-nginx is a second way in/m,
     "gateway-second-way-in",
   ],
@@ -132,6 +136,11 @@ const CASES = [
     "a cache setting in extraEnv",
     { extraEnv: [{ name: "REDIS_HOST", value: "cache.example.com" }] },
     "legacy-cache-extra-env",
+  ],
+  [
+    "a name in extraEnv OneUptime does not read (#12879)",
+    { extraEnv: [{ name: "PROVISON_SSL", value: "true" }] },
+    "unknown-extra-env",
   ],
   [
     "an ingress controller in front of a gateway that is a LoadBalancer too",

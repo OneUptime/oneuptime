@@ -40,6 +40,8 @@ sequenceDiagram
 
 打开 **监视器 → 设置 → 探测器** ，点击 **创建探测器** 。填写 **名称** 和 **描述** ：两者都必填。 **更多字段** 中有 **探测器徽标** 、 **添加到新监视器** （让每个新监视器一开始就选中此探测器）以及 **标签** 。
 
+On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+
 ### 复制它的 ID 和密钥
 
 探测器需要 ID 和密钥才能连接。要复制它们，在 **自定义探测器** 表中打开探测器的菜单，选择 **显示 ID 和密钥** 。能看到该表的人都可以复制探测器的 ID；只有项目所有者和项目管理员能看到密钥，他们看到的是 **显示 ID 和密钥** ，其他人看到的是 **显示 ID** 。
@@ -177,6 +179,8 @@ The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kuber
 ## 更新探测器
 
 A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
+
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
 
 :::tabs
 @tab Docker
