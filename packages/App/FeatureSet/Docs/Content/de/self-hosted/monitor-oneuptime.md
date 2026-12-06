@@ -365,7 +365,7 @@ Die Jobs, die OneUptime in Valkey in Warteschlangen stellt und im Hintergrund au
 | `worker.job.retry.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobs, die nach einem fehlgeschlagenen Versuch erneut gestartet wurden |
 | `worker.job.stalled.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name` | Jobs, deren Worker ihre Sperre nicht mehr erneuerte, bevor sie fertig waren |
 | `worker.error.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name` | Fehler des Workers einer Warteschlange selbst, etwa eine verlorene Verbindung zu Valkey |
-| `queue.enqueue.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobs, die einer Warteschlange hinzugefügt wurden |
+| `queue.enqueue.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobs, die einer Warteschlange hinzugefügt wurden, nach `outcome`: `enqueued`, `deduplicated` oder `error` für einen, der nicht hinzugefügt werden konnte, etwa einen, der abgewiesen wurde, während das Warteschlangen-Valkey fehlt |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobs, die gerade in jeder Warteschlange sind, nach `state`: `waiting`, `active`, `delayed`, `failed` und die übrigen |
 
 ### Geplante Jobs
@@ -399,7 +399,7 @@ Das eigene PostgreSQL, ClickHouse und Valkey von OneUptime. `db.system.name` nen
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Zähler | `1` | `redis.client` | Neuverbindungen zu Valkey, nach `redis.client`: `primary` oder `bullmq` für den Client der Warteschlangen |
+| `oneuptime.redis.reconnect.count` | Zähler | `1` | `redis.client` | Neuverbindungen zu Valkey, nach `redis.client`: `primary`, `bullmq` für den Client der Warteschlangen, `bullmq-fail-fast` für Jobs, die außerhalb eines Warteschlangen-Jobs hinzugefügt werden und abgewiesen werden, während das Warteschlangen-Valkey fehlt, oder `job-data` für die Daten, die Jobs in der Warteschlange aus einem separaten Warteschlangen-Valkey lesen |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1`, solange der Client mit Valkey verbunden ist, `0`, solange er es nicht ist |
 | `oneuptime.cache.request.count` | Zähler | `1` | `cache.tier`, `outcome` | Cache-Abfragen, nach `cache.tier` und `outcome`: `hit`, `miss` oder `error` |
 | `oneuptime.cache.eviction.count` | Zähler | `1` | `cache.tier`, `reason` | Einträge, die ein In-Memory-Cache verworfen oder abgelehnt hat, nach `reason` |
