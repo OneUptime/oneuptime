@@ -139,6 +139,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `BACKUP_KEEP_DAYS` | How many days of backups npm run backup keeps. | text |  |  | npm start / helm upgrade |
 | `BACKUP_SCHEDULE` | Whether npm start schedules npm run backup every day. | text |  |  | npm start / helm upgrade |
 | `BACKUP_AT` | When the daily backup runs, as HH:MM in this server's time. | text |  |  | npm start / helm upgrade |
+| `BACKUP_VERIFY` | Whether npm run backup checks once a week that a backup restores: weekly, or empty for never. | text |  |  | npm start / helm upgrade |
 | `BACKUP_OFFSITE_DESTINATION` | Where each backup is copied off this server. | a secret |  |  | npm start / helm upgrade |
 | `BACKUP_OFFSITE_ENDPOINT` | The S3-compatible endpoint of that destination. | text |  |  | npm start / helm upgrade |
 | `BACKUP_OFFSITE_REGION` | The region of that destination. | text |  |  | npm start / helm upgrade |

@@ -1438,8 +1438,10 @@ export const RedisTlsSentinelMode: boolean = parseBooleanEnvVar(
  * CAs Node.js trusts, which sign ElastiCache's and Azure Cache for Redis'
  * certificates. The Helm chart sets it from externalValkey.tls.enabled.
  */
-export const RedisTlsEnabled: boolean =
-  getCacheEnvVar("TLS_ENABLED") === "true";
+export const RedisTlsEnabled: boolean = parseBooleanEnvVar(
+  getCacheEnvVarName("TLS_ENABLED"),
+  false,
+);
 
 export const ShouldRedisTlsEnable: boolean = Boolean(
   RedisTlsEnabled || RedisTlsCa || (RedisTlsCert && RedisTlsKey),

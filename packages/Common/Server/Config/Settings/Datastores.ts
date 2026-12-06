@@ -503,7 +503,6 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "VALKEY_TLS_ENABLED",
       type: SettingType.Boolean,
-      isExact: true,
       defaultValue: "false",
       helm: "externalValkey.tls.enabled",
       template: {
