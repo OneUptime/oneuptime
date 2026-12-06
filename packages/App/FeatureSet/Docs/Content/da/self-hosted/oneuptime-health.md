@@ -640,7 +640,7 @@ kubectl get pvc
 Raise `clickhouse.persistence.size` and run `helm upgrade`: the chart grows the volume in place when its storage class allows it. Or turn on automatic pruning under **ClickHouse capacity policy** on the **ClickHouse** page of OneUptime Health.
 :::
 
-A disk forecast to fill soon has the same fix: [When it fills](/docs/self-hosted/clickhouse-disk#when-it-fills) says how OneUptime forecasts it.
+A disk forecast to fill soon has the same fix: [When it fills](/docs/self-hosted/clickhouse-disk#hvornår-den-bliver-fyldt) says how OneUptime forecasts it.
 
 ### ClickHouse schema
 
@@ -667,7 +667,7 @@ With `migrate.enabled: false`, the app pods sync it as they start: read `kubectl
 
 ### Audit log entries not stored
 
-A worker stores each audit log entry in ClickHouse, and tries again for about a day when ClickHouse refuses it. The finding says how many entries, at least, are still not stored: the audit log's queue keeps the jobs that hold them, the latest 10,000 jobs, until a master admin retries or discards them, and the entries are stored nowhere else. First find out why ClickHouse refuses inserts, such as a disk with no room: see [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry). Once it accepts them, choose **Retry** under this finding on the first page of **OneUptime Health** in the Admin Dashboard. **Discard** removes them for good. See [When audit log entries could not be stored](/docs/self-hosted/architecture#når-auditlogposter-ikke-kunne-gemmes).
+A worker stores each audit log entry in ClickHouse, and tries again for about a day when ClickHouse refuses it. The finding says how many entries, at least, are still not stored: the audit log's queue keeps the jobs that hold them, the latest 10,000 jobs, until a master admin retries or discards them, and the entries are stored nowhere else. First find out why ClickHouse refuses inserts, such as a disk with no room: see [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#når-clickhouse-afviser-telemetri). Once it accepts them, choose **Retry** under this finding on the first page of **OneUptime Health** in the Admin Dashboard. **Discard** removes them for good. See [When audit log entries could not be stored](/docs/self-hosted/architecture#når-auditlogposter-ikke-kunne-gemmes).
 
 :::tabs
 @tab Docker Compose
@@ -1253,9 +1253,9 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 | Process restarts, memory, event loop and missing processes | [When a process keeps restarting](/docs/self-hosted/architecture) |
 | Mixed versions, settings that differ between pods, and a global probe's release | [When parts of OneUptime run different releases or settings](/docs/self-hosted/architecture) |
 | Global Runners | [When a global Runner stops heartbeating](/docs/runbooks/agents#når-en-global-runner-holder-op-med-at-sende-heartbeats) |
-| ClickHouse refused inserts, read-only tables, Keeper and distributed inserts | [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
-| Telemetry past its retention | [Telemetry past its retention](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
-| ClickHouse disk forecast to fill | [When it fills](/docs/self-hosted/clickhouse-disk#when-it-fills) |
+| ClickHouse refused inserts, read-only tables, Keeper and distributed inserts | [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#når-clickhouse-afviser-telemetri) |
+| Telemetry past its retention | [Telemetry past its retention](/docs/self-hosted/clickhouse-disk#telemetri-over-sin-opbevaringstid) |
+| ClickHouse disk forecast to fill | [When it fills](/docs/self-hosted/clickhouse-disk#hvornår-den-bliver-fyldt) |
 | Heartbeat | [Watch OneUptime from outside](/docs/installation/docker-compose), on [Kubernetes](/docs/installation/kubernetes) |
 | Not receiving, and lost telemetry | [When OneUptime is not receiving data](/docs/monitor/when-oneuptime-is-not-receiving) |
 | Global probes behind, and probe scheduling | [A probe is behind](/docs/probe/custom-probe#en-sonde-er-bagud) |
