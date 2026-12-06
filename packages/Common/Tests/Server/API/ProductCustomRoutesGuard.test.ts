@@ -1512,6 +1512,11 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Notification/API/Call.ts": 4,
         "packages/App/FeatureSet/Notification/API/SMS.ts": 3,
         "packages/App/FeatureSet/Notification/API/Mail.ts": 1,
+        /*
+         * #12950: the server's mail service posts its bounces, spam
+         * complaints and deliveries, signed by it, for every product's email.
+         */
+        "packages/App/FeatureSet/Notification/API/EmailEvents.ts": 1,
         "packages/App/FeatureSet/Notification/API/Webhook.ts": 1,
         "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 3,
         "packages/App/FeatureSet/Notification/API/Telegram.ts": 3,

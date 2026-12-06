@@ -74,6 +74,9 @@ import CustomChannelHealthUtil, {
 import NotificationDeliveryLedgerUtil, {
   NotificationDeliveryFacts,
 } from "../NotificationDelivery/NotificationDeliveryLedger";
+import EmailReputation, {
+  EmailReputationCounts,
+} from "../Email/EmailReputation";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
@@ -482,6 +485,13 @@ export enum InstallationHealthFindingId {
   OnCallPagesFailing = "on-call-pages-failing",
   // On-call policy runs that never started in the last hour, so they paged nobody (#12948).
   OnCallPolicyRunsNotStarted = "on-call-policy-runs-not-started",
+  /*
+   * The server's own emails of the last 24 hours that recipients marked as
+   * spam, past the rate mail services review an account at (#12950), and
+   * those that bounced for good, past theirs.
+   */
+  EmailComplaintRateHigh = "email-complaint-rate-high",
+  EmailBounceRateHigh = "email-bounce-rate-high",
   /*
    * The Slack or Microsoft Teams app the server runs with, refused or set
    * up in part (#12944): "workspace-app-failing-<app>-<problem>", one
@@ -1817,6 +1827,24 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       'The app and worker logs name each policy, the incident, alert or episode it was for, and why: look for "could not be started". That record\'s on-call tab shows the runs that did start.',
     ),
   },
+  [InstallationHealthFindingId.EmailComplaintRateHigh]: {
+    title: translationKey("Email spam complaints"),
+    words: translationKey(
+      "Recipients marked {{complaints}} as spam in the last 24 hours, {{rate}}% of the {{sent}} the server sent. Mail services review an account whose complaint rate passes 0.1%.",
+    ),
+    fix: translationKey(
+      "Send status page emails only to subscribers who asked for them, and keep unsubscribing one click away. At 0.5%, Amazon SES may pause the account, and then every email fails.",
+    ),
+  },
+  [InstallationHealthFindingId.EmailBounceRateHigh]: {
+    title: translationKey("Email bounces"),
+    words: translationKey(
+      "{{bounces}} bounced for good in the last 24 hours, {{rate}}% of the {{sent}} the server sent. Mail services review an account whose bounce rate reaches 5%.",
+    ),
+    fix: translationKey(
+      "Settings > Emails lists the addresses the mail service refused, and a project's Email Log marks each email that bounced: take those addresses off status page subscribers and notification methods. At 10%, Amazon SES may pause the account, and then every email fails.",
+    ),
+  },
   /*
    * Each problem has words and a fix of its own (WORKSPACE_APP_PROBLEM_WORDS),
    * which its finding says: these are the words of one set up in part.
@@ -1950,6 +1978,12 @@ export const INSTALLATION_HEALTH_ON_CALL_POLICY_RUNS: InstallationHealthPluralWo
     one: translationKey("{{count}} on-call policy run"),
     other: translationKey("{{count}} on-call policy runs"),
   };
+
+// How many of the server's emails were sent, bounced or marked as spam (#12950).
+export const INSTALLATION_HEALTH_EMAILS: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} email"),
+  other: translationKey("{{count}} emails"),
+};
 
 /*
  * A behind global probe's fix while App replicas refuse the probes their
@@ -5036,6 +5070,106 @@ export default class InstallationHealthUtil {
             },
           },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
+        }),
+      );
+    }
+
+    findings.push(
+      ...InstallationHealthUtil.emailReputationFindings(
+        delivery.emailReputation,
+      ),
+    );
+
+    return findings;
+  }
+
+  /*
+   * The server's own emails of the last 24 hours that its mail service
+   * said bounced for good, or that recipients marked as spam (#12950):
+   * warned of past the rates mail services review an account at
+   * (EmailReputation), and a thing to fix past those they may pause it
+   * at, when every email fails at once. Only where the server reads the
+   * mail service's events: without them, nothing bounces here.
+   */
+  public static emailReputationFindings(
+    counts: EmailReputationCounts | null | undefined,
+  ): Array<InstallationHealthFinding> {
+    if (!counts) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const percents: {
+      bouncePercent: number | null;
+      complaintPercent: number | null;
+    } = EmailReputation.getRates(counts);
+    const sent: InstallationHealthPlural = {
+      ...INSTALLATION_HEALTH_EMAILS,
+      count: Math.max(counts.sent, counts.bounced + counts.complained),
+    };
+
+    if (
+      EmailReputation.isComplaintRateHigh(counts) &&
+      percents.complaintPercent !== null
+    ) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.EmailComplaintRateHigh
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.EmailComplaintRateHigh,
+          level: EmailReputation.isComplaintRateAtPause(counts)
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            rate: EmailReputation.formatRate(percents.complaintPercent),
+          },
+          plurals: {
+            complaints: {
+              ...INSTALLATION_HEALTH_EMAILS,
+              count: counts.complained,
+            },
+            sent: sent,
+          },
+          adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+        }),
+      );
+    }
+
+    if (
+      EmailReputation.isBounceRateHigh(counts) &&
+      percents.bouncePercent !== null
+    ) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.EmailBounceRateHigh
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.EmailBounceRateHigh,
+          level: EmailReputation.isBounceRateAtPause(counts)
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            rate: EmailReputation.formatRate(percents.bouncePercent),
+          },
+          plurals: {
+            bounces: {
+              ...INSTALLATION_HEALTH_EMAILS,
+              count: counts.bounced,
+            },
+            sent: sent,
+          },
+          adminPath: SERVER_SETUP_ADMIN_PATHS.email,
         }),
       );
     }

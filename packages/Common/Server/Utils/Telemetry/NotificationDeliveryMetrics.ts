@@ -662,6 +662,27 @@ export default class NotificationDeliveryMetrics {
     }
   }
 
+  /*
+   * An email its recipient marked as spam, as the mail service said later
+   * (#12950): counted for the server's complaint rate (EmailReputation,
+   * OneUptime Health), never as a failure - it arrived. No metric of its
+   * own: notification.delivery.count has no status for it.
+   */
+  public static recordComplaint(data: {
+    channel: NotificationDeliveryChannel;
+    providerConfig: NotificationProviderConfig;
+    isOnCallPage: boolean;
+    projectId?: ObjectID | string | undefined;
+  }): void {
+    NotificationDeliveryMetrics.countLedger({
+      channel: data.channel,
+      providerConfig: data.providerConfig,
+      isOnCallPage: data.isOnCallPage,
+      outcome: NotificationDeliveryLedgerOutcome.Complained,
+      projectId: data.projectId,
+    });
+  }
+
   // A record that notifies people was created (notification.trigger.count).
   public static recordTrigger(data: {
     type: NotificationTriggerType;

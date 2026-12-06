@@ -1,3 +1,7 @@
+import {
+  EMPTY_EMAIL_REPUTATION_COUNTS,
+  EmailReputationCounts,
+} from "../Email/EmailReputation";
 import { translationKey } from "../Translator";
 
 /*
@@ -68,6 +72,11 @@ export enum NotificationDeliveryLedgerOutcome {
   NotAnswered = "not_answered",
   // An on-call policy's run that never started.
   NotStarted = "not_started",
+  /*
+   * An email its recipient marked as spam, as the mail service said later
+   * (#12950): it arrived, so it is neither a failure nor a delivery.
+   */
+  Complained = "complained",
 }
 
 // What one count is of.
@@ -199,6 +208,12 @@ export interface NotificationDeliveryAnswer {
     lastDay: NotificationDeliveryWindow;
   };
   policyRunsNotStarted: { lastHour: number; lastDay: number };
+  /*
+   * The emails the server sent through its own settings in the last 24
+   * hours, and those its mail service said bounced for good or were marked
+   * as spam (#12950): Settings > Emails' rates (EmailReputation).
+   */
+  emailReputation?: EmailReputationCounts | undefined;
 }
 
 // What the support bundle keeps: the answer, and the last 24 hours by the hour.
@@ -219,6 +234,12 @@ export interface NotificationDeliveryFacts {
     count: number;
   }>;
   policyRunsNotStartedLastHour: number;
+  /*
+   * The server's own emails of the last 24 hours, bounced and marked as
+   * spam (#12950): what Admin Health judges the mail service account by.
+   * Left out when the day's counts were not read.
+   */
+  emailReputation?: EmailReputationCounts | null | undefined;
 }
 
 // The channels a message goes by, in the order the page lists them.
@@ -497,7 +518,7 @@ export default class NotificationDeliveryLedgerUtil {
    * the minutes of the hour they start in that are in them.
    */
   public static getLastDay(
-    read: NotificationDeliveryLedgerRead,
+    read: Pick<NotificationDeliveryLedgerRead, "minutes" | "hours">,
     nowMs: number,
   ): Array<NotificationDeliveryLedgerCount> {
     const fromMs: number = NotificationDeliveryLedgerUtil.getWindowStartMs(
@@ -641,7 +662,52 @@ export default class NotificationDeliveryLedgerUtil {
         lastDay:
           NotificationDeliveryLedgerUtil.countPolicyRunsNotStarted(lastDay),
       },
+      emailReputation: NotificationDeliveryLedgerUtil.getEmailReputation(
+        read,
+        now,
+      ),
     };
+  }
+
+  /*
+   * The emails the server sent through its own settings in the last 24
+   * hours, and those its mail service said later bounced for good or were
+   * marked as spam (#12950). A project's own mail server is its own
+   * account, judged by its own provider: left out.
+   */
+  public static getEmailReputation(
+    read: Pick<NotificationDeliveryLedgerRead, "minutes" | "hours">,
+    now: Date,
+  ): EmailReputationCounts {
+    const counts: EmailReputationCounts = { ...EMPTY_EMAIL_REPUTATION_COUNTS };
+
+    for (const entry of NotificationDeliveryLedgerUtil.getLastDay(
+      read,
+      now.getTime(),
+    )) {
+      if (
+        entry.channel !== NotificationDeliveryLedgerChannel.Email ||
+        entry.config !== NotificationDeliveryLedgerConfig.Server
+      ) {
+        continue;
+      }
+
+      switch (entry.outcome) {
+        case NotificationDeliveryLedgerOutcome.Sent:
+          counts.sent += entry.count;
+          break;
+        case NotificationDeliveryLedgerOutcome.Undelivered:
+          counts.bounced += entry.count;
+          break;
+        case NotificationDeliveryLedgerOutcome.Complained:
+          counts.complained += entry.count;
+          break;
+        default:
+          break;
+      }
+    }
+
+    return counts;
   }
 
   // What is answered when Valkey could not be read: nothing said of delivery.
@@ -656,6 +722,7 @@ export default class NotificationDeliveryLedgerUtil {
       reasons: [],
       onCallPages: { lastHour: none, lastDay: none },
       policyRunsNotStarted: { lastHour: 0, lastDay: 0 },
+      emailReputation: { ...EMPTY_EMAIL_REPUTATION_COUNTS },
     };
   }
 

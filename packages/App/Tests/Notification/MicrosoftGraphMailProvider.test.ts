@@ -324,9 +324,12 @@ describe("MicrosoftGraphMailProvider", () => {
     const server: EmailServer = makeEmailServer("blast@contoso.com");
 
     // Fire many sends through the SAME mailbox at once.
-    const sends: Array<Promise<void>> = Array.from({ length: 6 }, () => {
-      return provider.send(makeMail(), server);
-    });
+    const sends: Array<Promise<string | null>> = Array.from(
+      { length: 6 },
+      () => {
+        return provider.send(makeMail(), server);
+      },
+    );
 
     await Promise.all(sends);
 
@@ -554,7 +557,7 @@ describe("MicrosoftGraphMailProvider", () => {
     const serverB: EmailServer = makeEmailServer("b@contoso.com");
 
     // 3 through each of two distinct mailboxes — neither gate blocks the other.
-    const sends: Array<Promise<void>> = [
+    const sends: Array<Promise<string | null>> = [
       ...Array.from({ length: 3 }, () => {
         return provider.send(makeMail(), serverA);
       }),

@@ -386,6 +386,8 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
       "email settings",
       "sendgrid",
       "global smtp",
+      "bounces",
+      "spam complaints",
     ],
   },
   {

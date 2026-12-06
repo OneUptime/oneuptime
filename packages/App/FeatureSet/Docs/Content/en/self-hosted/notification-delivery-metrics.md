@@ -124,15 +124,17 @@ A message to a status page subscriber's own webhook counts once, however many ti
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Until the call was picked up, or else ended |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Not timed: a receipt says whether Apple or Google took the push, not when |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Until Meta reports the status |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Until the mail service reports it |
 
-A call that rang out, was busy or was declined is `not_answered`. A push to an app that is gone is `undelivered`, and a WhatsApp message read counts as delivered. `notification.provider.config` is `project` only for SMS and calls on a project's own Twilio account.
+A call that rang out, was busy or was declined is `not_answered`. A push to an app that is gone is `undelivered`, a WhatsApp message read counts as delivered, and an email that bounced for good is `undelivered`. An email marked as spam is counted for the complaint rate only: it arrived. `notification.provider.config` is `project` only for SMS and calls on a project's own Twilio account.
 
 Statuses arrive only where the provider can report them:
 
 - SMS and calls: through Twilio, when Twilio can reach your server at its `HOST` (see [Twilio Integration](/docs/self-hosted/twilio-integration#3-configure-network-access)). The SMS and call gateway reports none.
 - WhatsApp: when Meta's webhook is set up for your installation.
 - Push: from Expo's receipts, which OneUptime reads about 15 minutes after the push, through the push relay too. The installation that sent the push counts it.
-- Email, Telegram, webhooks, chat and custom channels report no final status.
+- Email: for an email sent through the server's own settings, when the server reads its mail service's events (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)).
+- Telegram, webhooks, chat and custom channels report no final status.
 
 ## How a page is timed
 

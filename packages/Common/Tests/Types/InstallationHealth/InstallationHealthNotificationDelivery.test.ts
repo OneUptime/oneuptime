@@ -12,6 +12,7 @@ import {
   NotificationDeliveryFacts,
   NotificationDeliveryLedgerChannel,
 } from "../../../Types/NotificationDelivery/NotificationDeliveryLedger";
+import { SERVER_SETUP_ADMIN_PATHS } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -216,6 +217,127 @@ describe("on-call policy runs that never started", () => {
       InstallationHealthFindingId.OnCallPagesFailing,
       InstallationHealthFindingId.OnCallPolicyRunsNotStarted,
     ]);
+  });
+});
+
+/*
+ * THE SERVER'S OWN EMAILS THAT BOUNCED, OR WERE MARKED AS SPAM (#12950).
+ *
+ * Where the server reads its mail service's events, the last 24 hours'
+ * rates are judged as Amazon SES judges an account: a warning once the
+ * complaint rate passes 0.1% or the bounce rate reaches 5% (at least 5
+ * bounces), and something to fix at 0.5% and 10%, where it may pause the
+ * account and every email fails. Looked into on Settings > Emails.
+ */
+describe("the server's email bounce and complaint rates", () => {
+  function emailFindings(
+    emailReputation: NotificationDeliveryFacts["emailReputation"],
+  ): Array<InstallationHealthFinding> {
+    return InstallationHealthUtil.evaluate(
+      facts(delivery({ emailReputation: emailReputation })),
+    );
+  }
+
+  test("a complaint rate past 0.1% is warned of, on Settings > Emails", () => {
+    const findings: Array<InstallationHealthFinding> = emailFindings({
+      sent: 1000,
+      bounced: 0,
+      complained: 2,
+    });
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      id: InstallationHealthFindingId.EmailComplaintRateHigh,
+      level: InstallationHealthLevel.Warn,
+      title: "Email spam complaints",
+      values: { rate: "0.2" },
+      adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+      sentence:
+        "Recipients marked 2 emails as spam in the last 24 hours, 0.2% of the 1000 emails the server sent. Mail services review an account whose complaint rate passes 0.1%.",
+    });
+  });
+
+  test("not at 0.1%, nor with no complaint", () => {
+    expect(emailFindings({ sent: 1000, bounced: 0, complained: 1 })).toEqual(
+      [],
+    );
+    expect(emailFindings({ sent: 0, bounced: 0, complained: 0 })).toEqual([]);
+    expect(emailFindings(null)).toEqual([]);
+  });
+
+  test("at 0.5%, something to fix: SES may pause the account", () => {
+    const finding: InstallationHealthFinding = emailFindings({
+      sent: 400,
+      bounced: 0,
+      complained: 2,
+    })[0]!;
+
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.values).toMatchObject({ rate: "0.5" });
+    expect(finding.fixSentence).toContain("At 0.5%, Amazon SES may pause");
+  });
+
+  test("a bounce rate of 5% is warned of from the fifth bounce, and is to fix at 10%", () => {
+    expect(emailFindings({ sent: 80, bounced: 4, complained: 0 })).toEqual([]);
+
+    const warned: InstallationHealthFinding = emailFindings({
+      sent: 100,
+      bounced: 5,
+      complained: 0,
+    })[0]!;
+
+    expect(warned).toMatchObject({
+      id: InstallationHealthFindingId.EmailBounceRateHigh,
+      level: InstallationHealthLevel.Warn,
+      title: "Email bounces",
+      sentence:
+        "5 emails bounced for good in the last 24 hours, 5% of the 100 emails the server sent. Mail services review an account whose bounce rate reaches 5%.",
+    });
+    expect(
+      emailFindings({ sent: 50, bounced: 5, complained: 0 })[0]!.level,
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(emailFindings({ sent: 101, bounced: 5, complained: 0 })).toEqual([]);
+  });
+
+  test("both at once: the complaints first, and never an address", () => {
+    const findings: Array<InstallationHealthFinding> = emailFindings({
+      sent: 100,
+      bounced: 6,
+      complained: 1,
+    });
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.id;
+      }),
+    ).toEqual([
+      InstallationHealthFindingId.EmailComplaintRateHigh,
+      InstallationHealthFindingId.EmailBounceRateHigh,
+    ]);
+    expect(JSON.stringify(findings)).not.toMatch(/@/);
+  });
+
+  test("an email bounced or complained of counts as sent, so a rate is never past 100%", () => {
+    expect(
+      emailFindings({ sent: 0, bounced: 0, complained: 1 })[0]!.sentence,
+    ).toBe(
+      "Recipients marked 1 email as spam in the last 24 hours, 100% of the 1 email the server sent. Mail services review an account whose complaint rate passes 0.1%.",
+    );
+  });
+
+  test("read back whole, as the answer is", () => {
+    const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+      facts: facts(
+        delivery({ emailReputation: { sent: 100, bounced: 6, complained: 1 } }),
+      ),
+      addressProof: null,
+      checkedAt: CHECKED_AT,
+    });
+
+    expect(answer.findings).toHaveLength(2);
+    expect(
+      InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+    ).toEqual(answer);
   });
 });
 

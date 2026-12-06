@@ -493,6 +493,8 @@ describe("what the page and Admin Health read back", () => {
         { channel: "sms", reason: "twilio:20003", count: 10 },
       ],
       policyRunsNotStartedLastHour: 1,
+      // A project's own mail server's emails are not the server's account's.
+      emailReputation: { sent: 0, bounced: 0, complained: 0 },
     });
     expect(NotificationDeliveryLedgerUtil.isOnCallPagesFailing(facts)).toBe(
       true,

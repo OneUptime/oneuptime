@@ -5,6 +5,7 @@ import NotificationDeliveryLedgerUtil, {
   NotificationDeliveryFacts,
   NotificationDeliveryLedgerChannel,
   NotificationDeliveryLedgerConfig,
+  NotificationDeliveryLedgerHourCount,
   NotificationDeliveryLedgerKey,
   NotificationDeliveryLedgerMinuteCount,
   NotificationDeliveryLedgerOutcome,
@@ -247,6 +248,104 @@ describe("the page's answer", () => {
         lastDay: { counts: counts(), successPercent: null },
       },
       policyRunsNotStarted: { lastHour: 0, lastDay: 0 },
+      emailReputation: { sent: 0, bounced: 0, complained: 0 },
+    });
+  });
+});
+
+/*
+ * The server's own emails of the last 24 hours, and those its mail service
+ * said later bounced for good or were marked as spam (#12950): the rates
+ * Settings > Emails shows and Admin Health warns of.
+ */
+describe("the server's email bounces and spam complaints", () => {
+  function emailHour(
+    iso: string,
+    key: Partial<NotificationDeliveryLedgerKey> & { count?: number },
+  ): NotificationDeliveryLedgerHourCount {
+    return {
+      channel: NotificationDeliveryLedgerChannel.Email,
+      config: NotificationDeliveryLedgerConfig.Server,
+      isOnCallPage: false,
+      outcome: NotificationDeliveryLedgerOutcome.Sent,
+      reason: "",
+      count: 1,
+      ...key,
+      hourMs: new Date(iso).getTime(),
+    };
+  }
+
+  test("are counted over the last 24 hours, of the server's own emails only", () => {
+    expect(
+      NotificationDeliveryLedgerUtil.getEmailReputation(
+        {
+          minutes: [],
+          hours: [
+            emailHour("2026-12-04T10:00:00.000Z", { count: 400 }),
+            emailHour("2026-12-04T09:00:00.000Z", {
+              outcome: NotificationDeliveryLedgerOutcome.Undelivered,
+              reason: "smtp:550",
+              count: 3,
+            }),
+            emailHour("2026-12-03T11:00:00.000Z", {
+              outcome: NotificationDeliveryLedgerOutcome.Complained,
+            }),
+            // A project's own mail server is its own account.
+            emailHour("2026-12-04T10:00:00.000Z", {
+              config: NotificationDeliveryLedgerConfig.Project,
+              outcome: NotificationDeliveryLedgerOutcome.Undelivered,
+              count: 50,
+            }),
+            // Not an email.
+            emailHour("2026-12-04T10:00:00.000Z", {
+              channel: NotificationDeliveryLedgerChannel.SMS,
+              outcome: NotificationDeliveryLedgerOutcome.Undelivered,
+              count: 9,
+            }),
+            // The hour the day starts in is read by the minute.
+            emailHour("2026-12-03T10:00:00.000Z", {
+              outcome: NotificationDeliveryLedgerOutcome.Complained,
+              count: 7,
+            }),
+          ],
+        },
+        NOW,
+      ),
+    ).toEqual({ sent: 400, bounced: 3, complained: 1 });
+  });
+
+  test("a complaint is neither a failure nor a delivery on the page, and its field reads back", () => {
+    const complaint: NotificationDeliveryLedgerKey = {
+      channel: NotificationDeliveryLedgerChannel.Email,
+      config: NotificationDeliveryLedgerConfig.Server,
+      isOnCallPage: false,
+      outcome: NotificationDeliveryLedgerOutcome.Complained,
+      reason: "",
+    };
+
+    expect(
+      NotificationDeliveryLedgerUtil.parseField(
+        NotificationDeliveryLedgerUtil.toField(complaint),
+      ),
+    ).toEqual(complaint);
+
+    const answer: NotificationDeliveryAnswer =
+      NotificationDeliveryLedgerUtil.summarize(
+        {
+          minutes: [
+            minute("2026-12-04T10:01:00.000Z", { ...complaint, count: 4 }),
+          ],
+          hours: [emailHour("2026-12-04T10:00:00.000Z", { ...complaint })],
+          projects: [],
+        },
+        NOW,
+      );
+
+    expect(answer.reasons).toEqual([]);
+    expect(answer.emailReputation).toEqual({
+      sent: 0,
+      bounced: 0,
+      complained: 1,
     });
   });
 });

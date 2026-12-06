@@ -312,8 +312,10 @@ export default class NotificationDeliveryLedger {
   }
 
   /*
-   * What Admin Health judges on-call pages by: the last hour's counts,
-   * read in one round trip. Null when Valkey cannot be read.
+   * What Admin Health judges on-call pages by: the last hour's counts -
+   * and the server's own emails of the last 24 hours, bounced and marked
+   * as spam (#12950) - read in one round trip. Null when Valkey cannot be
+   * read.
    */
   public static async readFacts(
     now: Date = new Date(),
@@ -325,27 +327,55 @@ export default class NotificationDeliveryLedger {
         return null;
       }
 
-      const thisHourMs: number = NotificationDeliveryLedgerUtil.getHourStartMs(
-        now.getTime(),
+      const nowMs: number = now.getTime();
+      const minuteHours: Array<number> = Array.from(
+        new Set(NotificationDeliveryLedgerUtil.getMinuteHours(nowMs)),
       );
+      const dayHours: Array<number> =
+        NotificationDeliveryLedgerUtil.getDayHours(nowMs);
       const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
 
-      pipeline.hgetall(NotificationDeliveryLedger.getMinutesKey(thisHourMs));
-      pipeline.hgetall(
-        NotificationDeliveryLedger.getMinutesKey(thisHourMs - HOUR_MS),
-      );
+      for (const hourMs of minuteHours) {
+        pipeline.hgetall(NotificationDeliveryLedger.getMinutesKey(hourMs));
+      }
+
+      for (const hourMs of dayHours) {
+        pipeline.hgetall(NotificationDeliveryLedger.getHoursKey(hourMs));
+      }
 
       const results: Array<[Error | null, unknown]> = throwIfAnyCommandFailed(
         await pipeline.exec(),
       );
 
-      return NotificationDeliveryLedgerUtil.getFacts(
-        [
-          ...NotificationDeliveryLedger.toMinuteCounts(toHash(results[0]?.[1])),
-          ...NotificationDeliveryLedger.toMinuteCounts(toHash(results[1]?.[1])),
-        ],
-        now,
-      );
+      let index: number = 0;
+      const minutes: Array<NotificationDeliveryLedgerMinuteCount> = [];
+
+      for (let read: number = 0; read < minuteHours.length; read++) {
+        minutes.push(
+          ...NotificationDeliveryLedger.toMinuteCounts(
+            toHash(results[index++]?.[1]),
+          ),
+        );
+      }
+
+      const hours: Array<NotificationDeliveryLedgerHourCount> = [];
+
+      for (const hourMs of dayHours) {
+        hours.push(
+          ...NotificationDeliveryLedger.toHourCounts(
+            toHash(results[index++]?.[1]),
+            hourMs,
+          ),
+        );
+      }
+
+      return {
+        ...NotificationDeliveryLedgerUtil.getFacts(minutes, now),
+        emailReputation: NotificationDeliveryLedgerUtil.getEmailReputation(
+          { minutes: minutes, hours: hours },
+          now,
+        ),
+      };
     } catch (err) {
       logger.warn(
         `Could not read how on-call pages were delivered: ${(err as Error)?.message || String(err)}`,

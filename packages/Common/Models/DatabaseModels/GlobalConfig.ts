@@ -1452,6 +1452,120 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public resendFromName?: string = undefined;
 
+  /*
+   * WHAT THE MAIL SERVICE'S EVENTS ARE SIGNED WITH (#12950): bounces, spam
+   * complaints and deliveries, posted to /notification/email/events/<mail
+   * service> (EmailEvents). An event that is not signed with what is saved
+   * here is refused, and a mail service with nothing saved has its events
+   * refused. Each secret is encrypted at rest; SendGrid's verification key
+   * is a public key, and an SNS topic's ARN names a topic.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    title: "SendGrid Event Webhook Verification Key",
+    description:
+      "The public key SendGrid signs its Event Webhook's events with, from its Mail Settings.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public sendgridEventWebhookVerificationKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Mailgun Webhook Signing Key",
+    description:
+      "The HTTP webhook signing key Mailgun signs its events with. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public mailgunWebhookSigningKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Postmark Webhook Username",
+    description:
+      "The username of the basic auth Postmark sends with its webhooks' events.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public postmarkWebhookUsername?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Postmark Webhook Password",
+    description:
+      "The password of the basic auth Postmark sends with its webhooks' events. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public postmarkWebhookPassword?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Resend Webhook Signing Secret",
+    description:
+      'The signing secret of the Resend webhook, starting with "whsec_". Encrypted at rest.',
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public resendWebhookSigningSecret?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    title: "Amazon SNS Topic ARNs",
+    description:
+      "The Amazon SNS topics Amazon SES sends bounces, complaints and deliveries to, one a line.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public amazonSesEventTopicArns?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

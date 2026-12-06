@@ -142,6 +142,8 @@ refuseRequestsTo([
   "/global-config/email-environment",
   // The page's Email Log card: these tests read the Host Settings dialog.
   "/global-config/email-log",
+  // The page's bounces and spam complaints card, its 24 hours' rates (#12950).
+  "/admin/health/delivery",
 ]);
 
 const WAIT: { timeout: number } = { timeout: 30000 };
