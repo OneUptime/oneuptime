@@ -1,6 +1,11 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { REFERENCE_MARKER } from "Common/Server/Config/SettingFiles";
+import {
+  MarkdownHeading,
+  getMarkdownHeadingShape,
+  readMarkdownHeadings,
+} from "Common/Server/Types/MarkdownHeadings";
 import { DOCS_CONTAINER_NAMES } from "Common/Server/Types/MarkdownDocsExtensions";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
 import fs from "fs";
@@ -119,6 +124,50 @@ export const readPage: (lang: string, page: string) => string = (
   );
   pageCache.set(key, markdown);
   return markdown;
+};
+
+// "/docs/<category>/<page>#<anchor>": its page and its anchor.
+const DOCS_HEADING_LINK: RegExp =
+  /^\/docs\/([a-z0-9-]+\/[a-z0-9-]+)#([^#\s]+)$/;
+
+/*
+ * A link to a heading of another docs page ("/docs/<category>/<page>#<anchor>")
+ * as a translation writes it: pointed at the heading in the same place of
+ * the language's copy of that page, as docs:localize-anchors writes it
+ * (Scripts/Docs/LocalizeAnchors.ts), when the copy has the English page's
+ * shape. A link into a copy of another shape, or into a page with no copy,
+ * keeps its English anchor, as the script leaves it.
+ */
+export const localizedDocsLink: (lang: string, target: string) => string = (
+  lang: string,
+  target: string,
+): string => {
+  const link: RegExpExecArray | null = DOCS_HEADING_LINK.exec(target);
+
+  if (lang === "en" || !link) {
+    return target;
+  }
+
+  const page: string = link[1]!;
+
+  if (!hasPage("en", page) || !hasPage(lang, page)) {
+    return target;
+  }
+
+  const from: Array<MarkdownHeading> = readMarkdownHeadings(
+    readPage("en", page),
+  );
+  const to: Array<MarkdownHeading> = readMarkdownHeadings(readPage(lang, page));
+
+  if (getMarkdownHeadingShape(from) !== getMarkdownHeadingShape(to)) {
+    return target;
+  }
+
+  const index: number = from.findIndex((heading: MarkdownHeading): boolean => {
+    return heading.anchor === link[2];
+  });
+
+  return index === -1 ? target : `/docs/${page}#${to[index]!.anchor}`;
 };
 
 export interface DocsFence {
