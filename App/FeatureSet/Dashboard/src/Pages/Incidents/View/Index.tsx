@@ -90,6 +90,61 @@ const IncidentView: FunctionComponent<
     null,
   );
   const [isPrivate, setIsPrivate] = useState<boolean>(false);
+  const [incidentTitle, setIncidentTitle] = useState<string>("");
+  const [isUnbanning, setIsUnbanning] = useState<boolean>(false);
+  const [unbanResult, setUnbanResult] = useState<string>("");
+
+  const CROWDSEC_WEBHOOKS: Record<string, string> = {
+    tools:
+      "https://oneuptime.cw2tecnologia.com.br/workflow/trigger/de95af4d-b0d4-4d63-a05b-fc5dec16d07b",
+    monitoramento:
+      "https://oneuptime.cw2tecnologia.com.br/workflow/trigger/95c052c2-2d1e-4249-80fd-156af4790942",
+  };
+
+  type CrowdSecInfo = { server: string; ip: string } | null;
+
+  const parseCrowdSec = (title: string): CrowdSecInfo => {
+    const m: RegExpMatchArray | null = title.match(
+      /\[CrowdSec\/(\w+)\].*?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/,
+    );
+    if (!m) {
+      return null;
+    }
+    return { server: m[1]!, ip: m[2]! };
+  };
+
+  const handleUnban: PromiseVoidFunction = async (): Promise<void> => {
+    const info: CrowdSecInfo = parseCrowdSec(incidentTitle);
+    if (!info) {
+      return;
+    }
+    setIsUnbanning(true);
+    setUnbanResult("");
+    try {
+      const url: string | undefined = CROWDSEC_WEBHOOKS[info.server];
+      if (!url) {
+        setUnbanResult(`Servidor desconhecido: ${info.server}`);
+        return;
+      }
+      const resp: Response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip: info.ip }),
+      });
+      const data: { status?: string } = (await resp.json()) as {
+        status?: string;
+      };
+      setUnbanResult(
+        data.status === "Scheduled"
+          ? `IP ${info.ip} desbanido com sucesso`
+          : `Resposta: ${JSON.stringify(data)}`,
+      );
+    } catch (err: unknown) {
+      setUnbanResult(`Erro: ${(err as Error).message}`);
+    } finally {
+      setIsUnbanning(false);
+    }
+  };
 
   const fetchData: PromiseVoidFunction = async (): Promise<void> => {
     try {
@@ -138,6 +193,7 @@ const IncidentView: FunctionComponent<
         select: {
           telemetryQuery: true,
           isPrivate: true,
+          title: true,
         },
       });
 
@@ -150,6 +206,7 @@ const IncidentView: FunctionComponent<
       }
 
       setIsPrivate(incident?.isPrivate === true);
+      setIncidentTitle(incident?.title || "");
       setTelemetryQuery(telemetryQuery);
       setIncidentStates(incidentStates.data as IncidentState[]);
       setIncidentStateTimeline(
@@ -313,6 +370,35 @@ const IncidentView: FunctionComponent<
               hidden from all status pages and from other project members.
             </div>
           </div>
+        </div>
+      )}
+
+      {/* CrowdSec Unban Banner */}
+      {parseCrowdSec(incidentTitle) && (
+        <div className="mb-4 flex items-center gap-3 rounded-lg border border-orange-200 bg-orange-50 px-4 py-3">
+          <div className="flex-1">
+            <div className="text-sm font-semibold text-orange-800">
+              🛡️ CrowdSec — IP bloqueado:{" "}
+              <span className="font-mono">
+                {parseCrowdSec(incidentTitle)?.ip}
+              </span>{" "}
+              (servidor: {parseCrowdSec(incidentTitle)?.server})
+            </div>
+            {unbanResult && (
+              <div className="text-sm mt-1 text-orange-700">{unbanResult}</div>
+            )}
+          </div>
+          <button
+            onClick={(): void => {
+              handleUnban().catch((err: Error) => {
+                setUnbanResult(`Erro: ${err.message}`);
+              });
+            }}
+            disabled={isUnbanning}
+            className="shrink-0 px-4 py-2 rounded-md bg-orange-600 text-white text-sm font-medium hover:bg-orange-700 disabled:opacity-50 transition-colors"
+          >
+            {isUnbanning ? "Desbanindo..." : "Desbanir IP"}
+          </button>
         </div>
       )}
 
