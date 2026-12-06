@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **Тариф Growth в OneUptime Cloud.** Он нужен для создания зонда. У самостоятельно размещённой установки нет ограничений по тарифам.
 - **Право создавать зонды.** Оно есть у Владельцев проекта, Администраторов проекта и Участников проекта, а также у всех, чья роль позволяет создавать зонды.
-- **Машина в сети, которую вы хотите отслеживать.** На ней нужны Docker, Docker Compose или Kubernetes, маршрут до сервисов, которые будет проверять зонд, и исходящий HTTPS до `ONEUPTIME_URL`. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
+- **Машина в сети, которую вы хотите отслеживать.** На ней нужны Docker, Docker Compose или Kubernetes, маршрут до сервисов, которые будет проверять зонд, и исходящий HTTPS до `ONEUPTIME_URL`. Исходящий HTTPS в интернет необязателен: см. [Когда зонд теряет доступ в интернет](#когда-зонд-теряет-доступ-в-интернет).
 
 ## Установка зонда
 
@@ -40,7 +40,7 @@ sequenceDiagram
 
 Откройте **Мониторы → Настройки → Зонды** и нажмите **Создать: Зонд**. Задайте ему **Имя** и **Описание**: оба поля обязательны. В **Дополнительные поля** находятся **Логотип зонда**, **Добавлять к новым мониторам**, благодаря чему каждый новый монитор создаётся с уже выбранным этим зондом, и **Метки**.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+В самостоятельно размещённом OneUptime главный администратор может вместо этого создать глобальный зонд, которым может пользоваться любой проект: в Admin Dashboard в разделе **Настройки > Глобальные зонды**. Там **Добавлять в новые мониторы** в **Дополнительные поля** включено с самого начала: новые мониторы создаются с уже выбранным зондом, кроме проектов, где на этой странице выключено **Добавлять глобальные зонды к новым мониторам**. Чтобы добавить зонд в уже существующие мониторы, выберите в его меню **Добавить в существующие мониторы**: прежде чем добавить зонд, это действие говорит, во сколько мониторов он попадёт. Зонд добавляется в каждый монитор, который проверяют зонды, но не в этих проектах и не в монитор, созданный для сетевого устройства: тот сохраняет зонд своего устройства. Монитор, из которого кто-то убрал этот зонд, получает его обратно.
 
 ### Скопируйте его ID и ключ
 
@@ -81,7 +81,7 @@ services:
 
 Затем запустите его командой `docker compose up -d`.
 @tab Kubernetes
-Put the probe's key in a Secret first, so that the Deployment does not hold it:
+Сначала поместите ключ зонда в Secret, чтобы Deployment его не содержал:
 
 ```bash
 kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
@@ -150,13 +150,13 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Сеть хоста (`--network host`, `network_mode: host`) позволяет зонду пользоваться собственной сетью хоста, включая IPv6. Прочитайте [Мониторинг адресов IPv6](#мониторинг-адресов-ipv6), прежде чем запускать его без сети хоста.
 
-Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
+Каждый из этих способов запускает зонд заново после его сбоя и после перезапуска его хоста: Docker и Docker Compose — с политикой перезапуска `unless-stopped`, которую задаёт и скрипт установки, а Kubernetes — со своим Deployment. Зонд, запущенный более старой командой, без `--restart`, после перезагрузки остаётся остановленным: задайте ему политику командой `docker update --restart unless-stopped oneuptime-probe`.
 
-Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+Каждый из этих способов запускает зонд из образа того выпуска, на котором работает этот OneUptime, — `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, как это делают скрипт установки и команда на странице зонда, поэтому зонд выполняет любую проверку, которую ему поручает OneUptime. Эта документация называет выпуск того OneUptime, который её отдаёт: в самостоятельно размещённом OneUptime откройте её там или скопируйте команду со страницы зонда.
 
 Без сети хоста, как в Deployment для Kubernetes выше или с Docker в bridge-сети, проверки зонда покидают машину с собственного адреса хоста, которого зонд не видит из своего контейнера. `PROBE_HOST_IP_ADDRESSES` сообщает ему этот адрес, чтобы [События безопасности](/docs/telemetry/security-events) узнавали опросы, обнаружение и проверки мониторов зонда как его собственную работу. Deployment для Kubernetes задаёт её из `status.hostIPs`, где оба адреса узла с двойным стеком; в Kubernetes старше 1.29 используйте `status.hostIP`. В bridge-сети Docker укажите адрес хоста сами, например `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
-The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
+Deployment для Kubernetes также задаёт `enableServiceLinks: false`. Иначе Kubernetes передаёт зонду переменную для каждого Service в его пространстве имён, и Service с именем `redis`, `database` или `clickhouse` передаёт ему значение вроде `REDIS_PORT=tcp://10.96.12.7:6379` под именем настройки OneUptime: зонд его игнорирует и сообщает об этом в журнале. С лимитом памяти 2Gi зонд выполняет одну синтетическую проверку за раз: что нужно для большего числа одновременных проверок, описано на странице [Синтетический мониторинг](/docs/monitor/synthetic-monitor). Kubernetes перезапускает зонд, когда `/status/live` перестаёт отвечать, и считает его готовым, как только `/status/ready` сообщает, что он подключился к OneUptime.
 
 ### Убедитесь, что он подключился
 
@@ -178,9 +178,9 @@ The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kuber
 
 ## Обновите зонд
 
-A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
+Зонд работает на выпуске того образа, из которого он запущен. Чтобы обновить его, запустите его снова с теми же ID и ключом зонда из образа выпуска, на котором работает OneUptime, — `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. Образ `oneuptime/probe:release` — всегда самый новый выпуск, который может быть новее самостоятельно размещённого OneUptime.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+Зонд сервера, который следует стабильному каналу, может вместо этого работать на `oneuptime/probe:stable` — самом новом стабильном выпуске: см. [Каналы выпусков](/docs/installation/upgrading#каналы-выпусков).
 
 :::tabs
 @tab Docker
@@ -192,7 +192,7 @@ docker rm -f oneuptime-probe
 Затем снова выполните команду из раздела [Запустите зонд](#запустите-зонд).
 @tab Docker Compose
 
-Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+Задайте `image` зонда в `docker-compose.yml` равным `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, затем:
 
 ```bash
 docker compose pull oneuptime-probe
@@ -203,33 +203,33 @@ docker compose up -d oneuptime-probe
 kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+Запишите тот же образ в `oneuptime-probe.yaml`, чтобы он сохранился при повторном применении файла.
 @tab install.sh
 ```bash
 ./oneuptime-probe/update.sh
 ```
 
-`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+`update.sh` находится в папке зонда — `./oneuptime-probe`, если вы не задали `ONEUPTIME_PROBE_DIR`. Он спрашивает OneUptime, на каком выпуске тот работает, запускает зонд из образа этого выпуска и записывает выпуск в `.env` зонда. Если OneUptime недоступен, скрипт ничего не меняет и сообщает об этом. Для зонда, установленного до того, как скрипт установки стал создавать `update.sh`, снова выполните `install.sh` с теми же ID и ключом.
 
-To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
+Чтобы зонд оставался на выпуске OneUptime без того, чтобы кто-то запускал `update.sh`, задайте `ONEUPTIME_PROBE_DAILY_UPDATE=true` при запуске `install.sh`: он добавит в crontab запускающего его пользователя запуск `update.sh` раз в сутки.
 :::
 
 Страница зонда показывает версию, на которой он работает, в разделе **Статус зонда**. Зонд старше 17.1.0 не умеет создавать коды [секрета для одноразовых кодов](/docs/monitor/monitor-secrets#вход-с-одноразовым-кодом): об этом говорит его страница, а также форма монитора, который он проверяет. То же касается зонда, слишком старого, чтобы отправить тело запроса API-монитора, которое является массивом JSON, одним значением или текстом.
 
-A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
+Зонд на более позднем выпуске, чем OneUptime, например запущенный из `oneuptime/probe:release` до того, как самостоятельно размещённый OneUptime был обновлён до этого выпуска, тоже сообщает об этом на своей странице и называет образ выпуска OneUptime, из которого его нужно запустить.
 
 Когда зонд отстаёт от OneUptime на основной выпуск или больше, его владельцы получают оповещение один раз — с тем, чего ему не хватает, и ссылкой на этот раздел; зонд без владельцев оповещает Владельцев проекта. Повторно они получают оповещение, только когда он отстаёт от более позднего основного выпуска или снова отстаёт после обновления. Каждый выбирает, как узнавать об этом, в пункте **Зонд отстаёт на основной выпуск** в разделе **Настройки пользователя → Настройки уведомлений**: сначала по электронной почте. Зонд, отстающий только на дополнительные выпуски, сообщает об этом на своей странице, и никто не получает оповещения.
 
 ## Что зонд отправляет при выходе на связь
 
-Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
+Каждый запрос зонда несёт его ID и ключ, выпуск, на котором он работает, и то, что он умеет, а раз в минуту зонд выходит на связь с адресами, по которым он себя знает, и с тем, что пошло не так с прошлого выхода на связь. Ничего другого о вашей сети не отправляется, кроме результатов его проверок и того, что говорят его предупреждения и ошибки.
 
 | Поле | Когда отправляется | Что OneUptime с ним делает |
 | --- | --- | --- |
 | `probeVersion` | С каждым запросом | Хранит версию, на которой работает зонд. Его страница и **Пользовательские зонды** показывают, когда он старше OneUptime, а его владельцы получают оповещение один раз, когда он отстаёт на основной выпуск. |
 | `probeCapabilities` | С каждым запросом | Даёт зонду только ту работу, которую он умеет выполнять. Проверка, которой нужен более новый зонд, завершается ошибкой с предложением обновить его. |
 | `probeInterfaceAddresses` | Раз в минуту | Хранит адреса сетевых интерфейсов зонда и те, что ему передаёт `PROBE_HOST_IP_ADDRESSES`. [События безопасности](/docs/telemetry/security-events) узнают по ним собственные опросы, обнаружение и проверки мониторов зонда в ваших сетевых потоках, а список блокировки никогда их не блокирует. Адреса loopback, link-local и multicast не учитываются. |
-| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
+| `recentProblems` | При выходе на связь, когда есть что-то новое | Хранит 24 часа, только в Valkey, предупреждения и ошибки, которые зонд записал в журнал (не больше 50 последних), каждый случай, когда он не мог достучаться до OneUptime, и настройки, которые он вывел при запуске, — они отправляются один раз, а затем раз в час. Ключи и пароли скрыты, как и в его журнале. Его страница показывает их в разделах **Недавние проблемы** и **Настройки запуска** Владельцам проекта и Администраторам проекта. Не отправляется, если зонд запущен с `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime также хранит адрес, с которого зонд выходит на связь, — таким, каким его видит OneUptime: адрес NAT вашей сети, если он есть. Страница зонда показывает оба в разделе **Статус зонда** как **Адрес выхода на связь** и **Адреса интерфейсов** тем, кто может читать зонд, и ни один из них для зонда, который ещё не выходил на связь.
 
@@ -341,7 +341,7 @@ spec:
 - **HTTP-проверки мониторов**: мониторы Website, API, Внешняя страница статуса, Custom Code, SSL-сертификатов, синтетические и доменные. Мониторы SSL-сертификатов и синтетические используют `HTTPS_PROXY_URL`, а если задана только она, то `HTTP_PROXY_URL`.
 - **Не остальные проверки.** Ping, Port, DNS, SNMP и прочие проверки, которые не являются HTTP, подключаются напрямую.
 
-A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
+Запись `NO_PROXY` — это имя хоста (`api.internal`), домен с точкой или `*.` в начале для всех имён под ним (`.internal.example.com`), любое из них с `:port`, адрес (`10.0.0.5`, `fd00::5`), диапазон адресов (`10.0.0.0/8`, `fd00::/8`) или `*` для всего. Диапазону соответствует монитор, URL которого содержит адрес из этого диапазона, а не имя хоста, которое в него разрешается: такие имена тоже перечислите. Каждый монитор читает этот список одинаково, а для каждой записи, которую зонд не может прочитать, он при запуске пишет в журнал предупреждение и игнорирует её. Имена в нижнем регистре `http_proxy`, `https_proxy` и `no_proxy`, а также `HTTP_PROXY` и `HTTPS_PROXY` тоже работают.
 
 ## Мониторинг адресов IPv6
 
@@ -430,7 +430,7 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | Память в мегабайтах, в которой этот зонд хранит списки отозванных сертификатов (CRL), минимум 1. Каждый CRL хранится до следующего обновления у издателя, но не дольше часа, а затем скачивается заново, только если он изменился. Если CRL, которые используют ваши мониторы, не помещаются, зонд скачивает некоторые из них раньше срока и записывает в журнал предупреждение не чаще раза в час. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Сколько сетевых устройств зонд опрашивает одновременно. Увеличьте для зонда, который опрашивает много устройств. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Максимальное число трассировок маршрута, которые зонд запускает одновременно после неудачных проверок сетевых мониторов, от 1 до 64. |
-| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Установите `false`, чтобы сообщать о каждой неудачной проверке публичного адреса, пока зонд лишён доступа в интернет, который у него был, вместо того чтобы придерживать её результат до возвращения зонда. См. [Когда зонд теряет доступ в интернет](#когда-зонд-теряет-доступ-в-интернет). |
 
 Пределы, в которых работает синтетический монитор (сколько одновременно, их память и их диск), описаны на странице [Синтетический мониторинг](/docs/monitor/synthetic-monitor).
 
@@ -448,7 +448,7 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Максимальное число результатов опроса сетевых устройств, объединяемых зондом в один пакетный запрос к OneUptime, от 1 до 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Максимальное ожидание в миллисекундах перед отправкой неполного пакета результатов опроса сетевых устройств, от 0 до 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Максимальное число неотправленных результатов опроса сетевых устройств в памяти зонда при занятости OneUptime, от 1 до 20000. |
-| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#что-зонд-отправляет-при-выходе-на-связь). |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Установите `false`, чтобы не отправлять при выходе на связь ни предупреждения и ошибки, которые зонд пишет в журнал, ни случаи, когда он не мог достучаться до OneUptime, ни его настройки запуска: они остаются только в его собственном журнале. См. [Что зонд отправляет при выходе на связь](#что-зонд-отправляет-при-выходе-на-связь). |
 
 ### Обнаружение сети
 
@@ -501,12 +501,12 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 
 Зонд помечается как `Disconnected`, когда его запросы к OneUptime перестают выполняться успешно. Журнал зонда сообщает, где застрял каждый неудавшийся запрос, так что гадать приходится редко.
 
-Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+Когда зонд снова достучится до OneUptime, то же самое можно прочитать на его странице, без оболочки на его хосте. **Недавние проблемы** говорит, с какого и до какого времени он не мог достучаться до OneUptime, сколько запросов не удалось, где они застряли и чем закончилась его самопроверка связи, и перечисляет предупреждения и ошибки, которые он записал в журнал. **Настройки запуска** показывает блок окружения, который он вывел при запуске. Оба раздела показываются Владельцам проекта и Администраторам проекта в течение 24 часов; у глобального зонда они находятся в разделе **Состояние OneUptime > Глобальные зонды** в Admin Dashboard. Пока зонд не может достучаться до OneUptime, он ничего не может отправить, поэтому читайте его журнал.
 
 :::steps
 #### Прочитайте блок окружения, который выводится при запуске
 
-Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
+При запуске каждый зонд выводит один блок JSON с URL OneUptime, который он использует, сроком ожидания запроса, настройками прокси, унаследованными DNS-резолверами, версией Node/ОС и тем, отключена ли проверка TLS. Его страница показывает этот блок в разделе **Настройки запуска**. Прикладывайте этот блок к каждому сообщению о проблеме.
 
 #### Найдите отчёт о сбое
 
@@ -556,48 +556,48 @@ Every probe prints one JSON block at boot with the OneUptime URL it is using, it
 
 Пока он отстаёт с устройствами, его страница показывает, сколько устройств он опрашивает в минуту, сколько ему нужно опрашивать, чтобы опрашивать каждое так часто, как задано, и какое значение `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` задать и на скольких копиях, чтобы успевать. То же сказано в уведомлении, которое получают его владельцы. Для зондов, которые самостоятельно размещённый OneUptime запускает сам, Состояние OneUptime в панели администратора показывает, что задать.
 
-### When a probe loses its internet access
+### Когда зонд теряет доступ в интернет
 
-A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+Зонд, у которого есть доступ в интернет, проверяет, что он сохраняется, при запуске и каждые десять минут: он обращается к google.com, facebook.com, microsoft.com, youtube.com и apple.com по HTTPS, с учётом своих настроек прокси. Если раньше он достигал одного из них, а теперь не достигает ни одного, он потерял выход наружу (изменился брандмауэр или прокси, на его хосте отказал DNS-резолвер, сбой NAT-шлюза), и вместе с ним не проходит каждая проверка публичного адреса. Тогда зонд:
 
-- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
-- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+- пишет об этом одну строку в журнал и при выходе на связь сообщает, когда и почему это случилось: «Состояние OneUptime» в Admin Dashboard называет его, а страница пользовательского зонда сообщает об этом в разделе **Доступ в интернет**;
+- придерживает результаты своих неудачных проверок публичных адресов, пока снова не достигнет этих сайтов, как это делают зонды OneUptime Cloud, поэтому их мониторы сохраняют свой статус, а не падают все разом. Неудачная проверка снова обращается к сайтам, поэтому придерживание начинается с первой же из них. О проверках частных адресов (адреса RFC 1918, CGNAT и уникальные локальные адреса IPv6, имена из одной метки, имена, заканчивающиеся на `.local` или `.internal`, и имена, которые разрешаются в такие адреса) по-прежнему сообщается, как и о каждом запуске «Протестировать монитор».
 
-Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+Задайте `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`, чтобы сообщать о каждой неудачной проверке как есть. Зонд, который с момента запуска не достиг ни одного из этих сайтов, например в изолированной сети, никогда не придерживает результат: он сообщает о каждой проверке, как всегда.
 
-When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
+Когда одни и те же мониторы проверяют несколько зондов, OneUptime также называет зонд, у которого не проходит то, что проходит у других: больше 80 % его проверок не меньше чем 10 мониторов, которые другой зонд за последние 10 минут видел работающими. Об этом сообщают «Состояние OneUptime» и страница пользовательского зонда в разделе **Другие зонды**.
 
 ### Другие проблемы
 
 :::details Зонд останавливается сразу после запуска
-Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
+Его журнал называет, чего не хватает: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` или `PROBE_ID is not set`. Если заданы все три, но ID и ключ не соответствуют ни одному зонду, OneUptime их отклоняет, и зонд сразу останавливается с ответом OneUptime в журнале: `No probe has this ID and key`. Скопируйте ID и ключ заново через **Показать ID и ключ**.
 
-When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
+Если ID принадлежит зонду, а ключ — нет, об этом сообщает и страница зонда, под статусом его подключения: когда зонду в последний раз отказали и с какого адреса, — в течение 24 часов.
 :::
 
-:::details The probe started while OneUptime could not be reached
-It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::details Зонд запустился, когда OneUptime был недоступен
+Он продолжает попытки и подключается, как только OneUptime ответит: через 30 секунд после первой неудачи, затем после каждой следующей вдвое дольше, но не реже чем раз в 5 минут. Каждая неудача записывается в журнал строкой, начинающейся с `Failed to register probe`, с тем, что пошло не так и когда зонд попробует снова. Пока он не подключится, `/status/ready` отвечает, что он ещё не зарегистрирован.
 :::
 
-:::details The probe is Disconnected after its host restarted
-It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
+:::details Зонд показан как «Отключено» после перезапуска его хоста
+Он был запущен без политики перезапуска, поэтому остался остановленным. Запустите его командой `docker start oneuptime-probe`, затем задайте ему политику командой `docker update --restart unless-stopped oneuptime-probe`, чтобы после следующего перезапуска он запустился сам.
 :::
 
 :::details Зонд работал, пока кто-то не сбросил его ключ
 **Сбросить ключ зонда** на странице зонда создаёт новый ключ, и старый сразу перестаёт работать. Скопируйте новый ключ через **Показать ID и ключ**, задайте его в `PROBE_KEY` и перезапустите зонд.
 
-Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
+До тех пор страница зонда сообщает об этом под статусом его подключения: когда зонду в последний раз отказали, с какого адреса и что ключ, который он отправляет, — тот, что был у него до сброса.
 :::
 
-:::details A self-hosted global probe shows twice, and the old one stays Disconnected
-A global probe is known by its key alone. Started with a new key, it registers as a new global probe of the same name, and every monitor stays on the old one, which stays **Disconnected**. This happens when the key is generated again, for example by the Helm chart under Argo CD or `helm template` without `gitops: argocd`. The server's log then names the new probe and says what to do. OneUptime never moves the monitors on its own: anyone with `REGISTER_PROBE_KEY` can register a probe of any name, so a name proves nothing. New monitors are no longer given a global probe that has been **Disconnected** for more than a day.
+:::details Глобальный зонд самостоятельно размещённого сервера показан дважды, а старый остаётся в состоянии «Отключено»
+Глобальный зонд узнают только по его ключу. Запущенный с новым ключом, он регистрируется как новый глобальный зонд с тем же именем, а все мониторы остаются на старом, который остаётся в состоянии **Отключено**. Так бывает, когда ключ генерируется заново, например Helm-чартом под Argo CD или `helm template` без `gitops: argocd`. Тогда журнал сервера называет новый зонд и говорит, что делать. OneUptime никогда не переносит мониторы сам: любой, у кого есть `REGISTER_PROBE_KEY`, может зарегистрировать зонд с любым именем, поэтому имя ничего не доказывает. Глобальный зонд, который находится в состоянии **Отключено** больше суток, больше не добавляется в новые мониторы.
 
-To get the monitors checked again, do one of these in the Admin Dashboard, under **Settings > Global Probes**:
+Чтобы мониторы снова проверялись, сделайте одно из следующего в Admin Dashboard, в разделе **Настройки > Глобальные зонды**:
 
-- Give the probe its old key back. Pick **Show ID and Key** on the old row, set that key as the probe's `PROBE_KEY` (the probe's `key` in the Helm chart's values, or `GLOBAL_PROBE_1_KEY` in `config.env`), restart the probe, then delete the new row.
-- Or pick **Move Monitors** on the old row and choose the new probe. Every monitor of the old probe, in every project, moves to it in one step. A monitor that already runs on both keeps both. Then delete the old row.
+- Верните зонду его старый ключ. Выберите **Показать ID и ключ** в старой строке, задайте этот ключ как `PROBE_KEY` зонда (`key` зонда в значениях Helm-чарта или `GLOBAL_PROBE_1_KEY` в `config.env`), перезапустите зонд, затем удалите новую строку.
+- Или выберите **Переместить мониторы** в старой строке и укажите новый зонд. Все мониторы старого зонда во всех проектах переходят на него за один шаг. Монитор, который уже работает на обоих, сохраняет оба. Затем удалите старую строку.
 
-Pin the key so it does not change again: with the Helm chart, set the probe's `key` or `existingSecret`, or `gitops: argocd` (see the chart's [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
+Закрепите ключ, чтобы он больше не менялся: в Helm-чарте задайте `key` или `existingSecret` зонда либо `gitops: argocd` (см. раздел чарта [Argo CD и `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
 :::
 
 :::details Монитор сообщает, что не может достучаться до частного адреса

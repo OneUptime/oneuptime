@@ -1,54 +1,54 @@
-# Settings Reference
+# Справочник настроек
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
+Каждая настройка, которую читает OneUptime: для чего она, какие значения принимает, её значение по умолчанию, значение Helm-чарта, которое её задаёт, и что нужно для её изменения. В Docker Compose настройка задаётся в `config.env`. В Kubernetes — в названном здесь значении Helm-чарта или в `extraEnv`, если у чарта нет для неё собственного значения.
 
-The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+Настройки групп **OneUptime Cloud only** и **Development and tests only** предназначены для OneUptime Cloud, а также для разработки и тестирования OneUptime. Самостоятельно размещённому серверу ни одна из них не нужна, поэтому `config.example.env` их не содержит: они находятся в `config.cloud.example.env`.
 
 :::cards
-- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
-- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
-- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+- [Проверка настроек](#проверка-настроек): Найдите неправильно написанное имя, значение, которое OneUptime не может прочитать, и секрет, который всё ещё равен заполнителю.
+- [Что нужно для изменения](#что-нужно-для-изменения): Большинство настроек применяются, когда вы выполняете `npm start` или `helm upgrade`.
+- [Что использует ваш сервер](#что-использует-ваш-сервер): Значение каждой настройки и откуда оно взялось.
 :::
 
-## Check your settings
+## Проверка настроек
 
-On Docker Compose, run this in the folder `config.env` is in:
+В Docker Compose выполните это в папке, где находится `config.env`:
 
 ```bash
 npm run config -- check
 ```
 
-It reads `config.env` as OneUptime reads it, and names:
+Команда читает `config.env` так же, как его читает OneUptime, и называет:
 
-- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
-- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
-- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
-- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
-- a password or key still at the placeholder `config.example.env` ships.
+- имя, которое OneUptime не читает, вместе с настройкой, которую вы, вероятно, имели в виду: `PORT` — это `ONEUPTIME_HTTP_PORT`;
+- значение, которое OneUptime не может прочитать, и значение, которое он использует вместо него: `DISABLE_INSTANCE_CHECK_IN=yes` — это ни `true`, ни `false`;
+- значение, которое OneUptime читает, но которое пишется иначе: `LOG_LEVEL=debug` работает, а пишется `DEBUG`;
+- настройки, которые не согласуются друг с другом, например `HTTP_PROTOCOL=https` без сертификата;
+- пароль или ключ, который всё ещё равен заполнителю из `config.example.env`.
 
-It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+Она ничего не меняет и завершается с кодом 1, только когда `npm start` отказался бы запускаться. `npm start` и `npm run doctor` сообщают то же самое.
 
-On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+В Kubernetes выполните её там, где `kubectl` имеет доступ к вашему кластеру. Она читает то, что Helm-чарт передаёт каждому контейнеру OneUptime, включая `extraEnv`:
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+`helm install` и `helm upgrade` также называют каждую запись `extraEnv`, которая не является настройкой, читаемой OneUptime, и то же самое делает «Состояние OneUptime» в Admin Dashboard.
 
-## What a change needs
+## Что нужно для изменения
 
-| A change needs | What to do |
+| Что нужно для изменения | Что делать |
 | --- | --- |
-| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
-| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
-| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
+| npm start / helm upgrade | Измените её, затем выполните `npm start` в Docker Compose или `helm upgrade` в Kubernetes. Каждый контейнер или под, который её читает, запускается заново с новым значением. |
+| applies live | Это начальное значение. Когда её страница в Admin Dashboard сохранена, меняйте её там: с этого момента значение хранит страница. |
+| more than a restart | То, что она настроила, сохраняет старое значение, например пароль базы данных. Как её изменить, описано в её руководстве. |
 
-## See what your server runs with
+## Что использует ваш сервер
 
-In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+В Admin Dashboard раздел **Настройки** > **Конфигурация** показывает каждую настройку со значением, с которым работает OneUptime, откуда оно взялось и допустимо ли оно. Секрет показывается только как заданный, заполнитель или не заданный. Пакет поддержки показывает то же самое, но без секретов.
 
-On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+В Kubernetes настройка, заданная по-разному для разных частей OneUptime, например уровень журнала только для воркеров, показывается для каждой части.
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
@@ -75,17 +75,17 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | --- | --- | --- | --- | --- | --- |
 | `ONEUPTIME_SECRET` | Signs what OneUptime's services send each other: the same in every one of them. | a secret |  | `oneuptimeSecret` | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY` | The key a probe of your own registers with. | a secret |  | `registerProbeKey` | npm start / helm upgrade |
-| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
+| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#смените-пароль-базы-данных) |
 | `CLICKHOUSE_PASSWORD` | ClickHouse's password. | a secret |  | `externalClickhouse.password`, `clickhouse.auth.password` | npm start / helm upgrade |
 | `VALKEY_PASSWORD` | Valkey's password. | a secret |  | `externalValkey.password`, `valkey.auth.password` | npm start / helm upgrade |
-| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#ротация-encryption_secret) |
 | `GLOBAL_PROBE_1_KEY` | The key of the first probe Docker Compose runs. | a secret |  | `probes.one.key` | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_KEY` | The key of the second probe Docker Compose runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SETUP_TOKEN` | Only a sign-up link that holds it creates a new server's first account. | a secret |  |  | npm start / helm upgrade |
 | `ALLOW_ENCRYPTION_SECRET_MISMATCH` | Starts OneUptime even when ENCRYPTION_SECRET does not match the one the data was written with. | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_PASSWORD_FILE` | A file that holds CLICKHOUSE_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |
-| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
-| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#смените-пароль-базы-данных) |
+| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#ротация-encryption_secret) |
 | `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY_FILE` | A file that holds REGISTER_PROBE_KEY, read in its place. | text |  |  | npm start / helm upgrade |
@@ -264,8 +264,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
-| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
-| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#перенесите-postgresql-на-новую-основную-версию) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#перенесите-postgresql-на-новую-основную-версию) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |

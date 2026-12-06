@@ -102,7 +102,7 @@ Incoming Webhook или URL рабочего процесса Teams не зам�
 > [!IMPORTANT]
 > Скопируйте **Value** секрета, а не его **Secret ID**. Значение — более длинная строка.
 
-Note when the secret expires, and create the next one before then: an expired secret stops the bot posting in every project. OneUptime Health says so within a day, see [When OneUptime Health says the Microsoft Teams app does not work](#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work).
+Запомните, когда истекает срок действия секрета, и создайте следующий заранее: с истёкшим секретом бот перестаёт публиковать сообщения во всех проектах. «Состояние OneUptime» сообщит об этом в течение суток, см. [Когда «Состояние OneUptime» сообщает, что приложение Microsoft Teams не работает](#когда-состояние-oneuptime-сообщает-что-приложение-microsoft-teams-не-работает).
 
 ### Шаг 4. Создайте Bot Service
 
@@ -393,21 +393,21 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 **Скачать ZIP-архив манифеста приложения** отказывается собирать пакет, когда `MICROSOFT_TEAMS_APP_CLIENT_ID` не является GUID, потому что Teams требует GUID для идентификатора приложения и бота. Скопируйте **Application (client) ID** заново со страницы обзора регистрации приложения, задайте его и примените конфигурацию.
 
-### When OneUptime Health says the Microsoft Teams app does not work
+### Когда «Состояние OneUptime» сообщает, что приложение Microsoft Teams не работает
 
-Before it posts for any project, the bot signs in to Microsoft Entra ID with `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` and `MICROSOFT_TEAMS_APP_TENANT_ID`. When Entra refuses that sign-in, every project's Teams posts fail at once. OneUptime notices at the first post that fails, and checks the app itself once a day, and once an hour while it fails, so **Состояние OneUptime** and **Настройка сервера** in the Admin Dashboard say so within a day even when nothing is posted. `npm run doctor` prints the same finding, with Entra's code.
+Прежде чем публиковать что-либо для любого проекта, бот входит в Microsoft Entra ID с `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` и `MICROSOFT_TEAMS_APP_TENANT_ID`. Когда Entra отклоняет этот вход, публикации в Teams перестают проходить сразу во всех проектах. OneUptime замечает это при первой неудачной публикации, а также сам проверяет приложение раз в сутки, а пока вход не проходит, раз в час, поэтому **Состояние OneUptime** и **Настройка сервера** в Admin Dashboard сообщают об этом в течение суток, даже если ничего не публикуется. `npm run doctor` выводит ту же находку с кодом Entra.
 
-| Entra's code | What it means | What to do |
+| Код Entra | Что он значит | Что делать |
 | --- | --- | --- |
-| `AADSTS7000222` | The client secret has expired. | In the app registration, open **Certificates & secrets** and create a new client secret, as in [Step 3](#шаг-3-создайте-секрет-клиента). Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to its **Value** and apply the configuration, as in [Step 6](#шаг-6-задайте-переменные-окружения-oneuptime). |
-| `AADSTS7000215` | The secret is not one of the app's: often its **Secret ID** was copied instead of its **Value**. | Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to the secret's **Value**. |
-| `AADSTS700016` | The tenant has no app with this client ID. | Set `MICROSOFT_TEAMS_APP_CLIENT_ID` to the **Application (client) ID** and `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID**, both from the app's **Overview**. |
-| `AADSTS90002` or `AADSTS900023` | Entra knows no tenant by that ID. | Set `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID** on the app's **Overview**. |
-| `AADSTS7000112` | The app is disabled. | Under **Enterprise applications**, open the app's **Properties** and set **Enabled for users to sign-in?** to Yes. |
+| `AADSTS7000222` | Срок действия секрета клиента истёк. | В регистрации приложения откройте **Certificates & secrets** и создайте новый секрет клиента, как в [шаге 3](#шаг-3-создайте-секрет-клиента). Задайте в `MICROSOFT_TEAMS_APP_CLIENT_SECRET` его **Value** и примените конфигурацию, как в [шаге 6](#шаг-6-задайте-переменные-окружения-oneuptime). |
+| `AADSTS7000215` | Секрет не принадлежит приложению: часто вместо его **Value** скопирован его **Secret ID**. | Задайте в `MICROSOFT_TEAMS_APP_CLIENT_SECRET` **Value** секрета. |
+| `AADSTS700016` | В этом клиенте (tenant) нет приложения с таким идентификатором приложения (client ID). | Задайте в `MICROSOFT_TEAMS_APP_CLIENT_ID` **Application (client) ID**, а в `MICROSOFT_TEAMS_APP_TENANT_ID` — **Directory (tenant) ID**, оба со страницы **Overview** приложения. |
+| `AADSTS90002` или `AADSTS900023` | Entra не знает клиента (tenant) с таким ID. | Задайте в `MICROSOFT_TEAMS_APP_TENANT_ID` **Directory (tenant) ID** со страницы **Overview** приложения. |
+| `AADSTS7000112` | Приложение отключено. | В разделе **Enterprise applications** откройте **Properties** приложения и задайте для **Enabled for users to sign-in?** значение Yes. |
 
-Any other code is shown with Entra's own first sentence. The finding clears at the next sign-in that works: the next post, or the next hourly check.
+Любой другой код показывается с первым предложением самого Entra. Находка исчезает при следующем успешном входе: при следующей публикации или следующей ежечасной проверке.
 
-When Server Setup says OneUptime could not check the Microsoft Teams app, no answer came from Entra: the outbound proxy or the network refused the request, or Entra was unavailable. That says nothing about the credentials. Check that the server can reach `login.microsoftonline.com` (`login.microsoftonline.us` in a US Government cloud), through the outbound proxy when it has one: the bot asks for its tokens on the proxy's route.
+Когда страница «Настройка сервера» сообщает, что OneUptime не смог проверить приложение Microsoft Teams, ответа от Entra не было: исходящий прокси или сеть отклонили запрос, либо Entra был недоступен. О самих учётных данных это ничего не говорит. Проверьте, что сервер может достучаться до `login.microsoftonline.com` (`login.microsoftonline.us` в облаке для госорганов США), через исходящий прокси, если он есть: бот запрашивает свои токены по маршруту прокси.
 
 ### Подключение не завершилось
 

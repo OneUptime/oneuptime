@@ -346,7 +346,7 @@ OneUptime отвечает только на то, что обращено к н
 
 - **Отключить** отвязывает только вашу учётную запись Slack и вместе с ней удаляет ваш метод уведомлений Slack.
 - **Удалить OneUptime из Slack** на странице **Настройки проекта** > **Рабочее пространство** > **Slack** отключает проект. OneUptime перестаёт публиковать в Slack, а меню **Рабочее пространство** перестают его показывать. Правила уведомлений и сводки сохраняются на случай повторного подключения.
-- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **Не работает** at once, and the Владелец проекта and Администратор проекта are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
+- Когда администратор Slack удаляет OneUptime из рабочего пространства или отзывает его доступ, в OneUptime ничего не отключается. Карточка Slack проекта сразу показывает **Не работает**, а Владельцам проекта и Администраторам проекта отправляется письмо. Нажмите **Подключить снова** на карточке, чтобы установить его заново: правила уведомлений и сводки сохраняются.
 
 > [!WARNING]
 > Удаление также отвязывает учётную запись Slack каждого участника проекта и удаляет методы уведомлений Slack и правила дежурства, которые их использовали. Тех, кого вызывали в Slack, будут вызывать через их другие методы уведомлений, пока они снова не добавят Slack.
@@ -369,10 +369,10 @@ OneUptime читает из Slack только то, что нужно этим 
 Проверьте условия правила с помощью **Протестировать правило**: если тестовое сообщение приходит, условия правила не совпали с событием. Если нет, **Тест не удался** говорит почему. Для приватного канала сначала пригласите в него приложение OneUptime в Slack. Каждое сообщение, которое публикует OneUptime, и каждое, которое отклонил Slack, перечислено в **Настройки проекта** > **Уведомления** > **Журналы уведомлений**, на вкладке **Рабочее пространство**. Для сообщения, которое Slack отклонил, **Причина** говорит, почему, и что делать.
 :::
 
-:::details The Slack card or a rule says Not working
-The project's Slack card says **Не работает**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The Владелец проекта and Администратор проекта are emailed once each time it happens, and **Состояние настройки** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+:::details Карточка Slack или правило показывает «Не работает»
+Карточка Slack проекта показывает **Не работает**, с какого времени и что ответил Slack, когда Slack отклоняет каждую публикацию OneUptime для проекта: приложение удалено (`app_uninstalled`), его токен отозван (`token_revoked`) или рабочее пространство деактивировано (`account_inactive`). Владельцам проекта и Администраторам проекта каждый раз, когда это происходит, отправляется одно письмо, а **Состояние настройки** показывает это. Нажмите **Подключить снова** на карточке: правила уведомлений сохраняются и снова публикуют сообщения, как только Slack подключён.
 
-A rule whose channel refuses its posts says **Не работает** on its card and in **Правила уведомлений**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
+Правило, канал которого отклоняет его публикации, показывает **Не работает** на своей карточке и в разделе **Правила уведомлений**, с каналом и тем, что ответил Slack: `is_archived`, `channel_not_found` или `not_in_channel`, либо `team_access_not_granted` для рабочего пространства вашей организации, из которого удалили OneUptime. Разархивируйте канал, снова пригласите в него приложение OneUptime или выберите для правила другой канал. Отметку снимает следующая публикация, которая туда пройдёт, а также изменение правила. Занятость Slack (`ratelimited`, `service_unavailable`) ничего не отмечает.
 :::
 
 :::details Кого-то нет в канале правила
