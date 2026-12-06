@@ -219,7 +219,7 @@ En Redis eller en administrert hurtigbuffer i stedet for Valkey oppgir ingen Val
 
 Slik flytter du PostgreSQL til en nyere hovedversjon, noe som krever en dump og en gjenoppretting:
 
-- På Docker Compose flytter `npm run upgrade-postgres` OneUptimes egen PostgreSQL fra 15 til 17 og beholder de gamle dataene, slik [Flytt PostgreSQL til en nyere hovedversjon](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) beskriver. En ny installasjon kjører 17 fra starten: `npm start` setter `POSTGRES_VERSION=17` i `config.env` før PostgreSQL starter første gang.
+- På Docker Compose flytter `npm run upgrade-postgres` OneUptimes egen PostgreSQL fra 15 til 17 og beholder de gamle dataene, slik [Flytt PostgreSQL til en nyere hovedversjon](/docs/installation/docker-compose#flytt-postgresql-til-en-nyere-hovedversjon) beskriver. En ny installasjon kjører 17 fra starten: `npm start` setter `POSTGRES_VERSION=17` i `config.env` før PostgreSQL starter første gang.
 - På Kubernetes blir chartets egen PostgreSQL værende på 15 for en installasjon som har data, siden PostgreSQL 17 ikke starter på dem. Å flytte den til CloudNativePG, som kjører 17, med `postgresOperator.cnpg.migrateFrom: standalone` kopierer den med en dump og en gjenoppretting, så også på tvers av hovedversjoner, slik [chartets veiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) beskriver. En ny installasjon kan sette `postgresql.image.tag: "17"` før første oppstart.
 - En PostgreSQL du kjører selv, flyttes slik leverandøren beskriver. Ta sikkerhetskopi først.
 

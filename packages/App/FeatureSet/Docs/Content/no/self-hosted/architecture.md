@@ -190,7 +190,7 @@ Alt annet kobler seg bare utover når du slår det på, og hver har en side som 
 | `oneuptime.com` | Aktivere en Enterprise-lisens på nett | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Sertifikater OneUptime bestiller selv: for installasjonens adresse med `PROVISION_SSL=true` (`ssl.provision` i Helm-chartet), og for statussiders egne domener | [Statussidesertifikater](/docs/status-pages/branding-and-domains#ssl-sertifikater) |
 | ClamAVs signaturoppdateringer, fra `database.clamav.net` | Skanning etter skadevare i filene folk sender, når du slår på ClamAV-en som følger med OneUptime | [Skanning etter skadevare](/docs/forms/sharing-and-security#skanning-etter-skadevare) |
-| Heartbeat-URL-en du angir, for eksempel den til en monitor for innkommende forespørsler på OneUptime Cloud | Å si fra til noen utenfor OneUptime når den, databasene dens eller workerne dens stopper | [Overvåk OneUptime utenfra](/docs/installation/docker-compose#watch-oneuptime-from-outside) |
+| Heartbeat-URL-en du angir, for eksempel den til en monitor for innkommende forespørsler på OneUptime Cloud | Å si fra til noen utenfor OneUptime når den, databasene dens eller workerne dens stopper | [Overvåk OneUptime utenfra](/docs/installation/docker-compose#overvåk-oneuptime-utenfra) |
 
 Tilkoblinger den andre veien – SendGrid som leverer innkommende e-post, og Slack og Microsoft Teams som ringer tilbake – krever at ingress kan nås fra internett. Hvilke private adresser appen og sondene kan nå, bestemmer du: se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access).
 
