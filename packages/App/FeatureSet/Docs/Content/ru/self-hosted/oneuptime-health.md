@@ -41,7 +41,7 @@ kubectl get pods
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-`diagnose.sh` выводит то же самое, а также проверяет поды, тома и ingress: см. [Устранение неполадок](/docs/installation/kubernetes#troubleshooting).
+`diagnose.sh` выводит то же самое, а также проверяет поды, тома и ingress: см. [Устранение неполадок](/docs/installation/kubernetes#устранение-неполадок).
 :::
 
 ## Хранилища данных, которые не отвечают
@@ -480,7 +480,7 @@ Valkey близок к своему `maxmemory` или работает без �
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Увеличьте `VALKEY_MAX_MEMORY` в `config.env` (`2gb`, если значение пустое), затем выполните `npm start`. Если очереди продолжают расти, воркеры не успевают: см. [Когда очереди не обрабатывает ни один сервер](/docs/self-hosted/architecture#when-no-server-works-the-queues).
+Увеличьте `VALKEY_MAX_MEMORY` в `config.env` (`2gb`, если значение пустое), затем выполните `npm start`. Если очереди продолжают расти, воркеры не успевают: см. [Когда очереди не обрабатывает ни один сервер](/docs/self-hosted/architecture#когда-очереди-не-обрабатывает-ни-один-сервер).
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -676,7 +676,7 @@ kubectl get pvc
 Увеличьте `clickhouse.persistence.size` и выполните `helm upgrade`: чарт увеличит том на месте, если его класс хранения это разрешает. Или включите автоматическую очистку в разделе **Политика ёмкости ClickHouse** на странице **ClickHouse** раздела «Состояние OneUptime».
 :::
 
-Для диска, который по прогнозу скоро заполнится, исправление то же: в разделе [Когда он заполняется](/docs/self-hosted/clickhouse-disk#when-it-fills) рассказано, как OneUptime это прогнозирует.
+Для диска, который по прогнозу скоро заполнится, исправление то же: в разделе [Когда он заполняется](/docs/self-hosted/clickhouse-disk#когда-он-заполнится) рассказано, как OneUptime это прогнозирует.
 
 ### Схема ClickHouse
 
@@ -703,7 +703,7 @@ echo "SELECT database, table, name, type FROM system.columns WHERE table = '<tab
 
 ### Записи журнала аудита не сохранены
 
-Воркер сохраняет каждую запись журнала аудита в ClickHouse и, если ClickHouse её отклоняет, повторяет попытки около суток. Находка сообщает, сколько записей как минимум всё ещё не сохранено: очередь журнала аудита хранит задания с ними — последние 10 000 заданий, — пока главный администратор не повторит или не отменит их, и больше нигде эти записи не хранятся. Сначала выясните, почему ClickHouse отклоняет вставки, — например, на диске нет места: см. [Когда ClickHouse отклоняет телеметрию](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry). Когда он снова будет их принимать, нажмите **Повторить** под этой находкой на первой странице **Состояние OneUptime** в Admin Dashboard. **Отменить** удаляет их навсегда. См. [Когда записи журнала аудита не удалось сохранить](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
+Воркер сохраняет каждую запись журнала аудита в ClickHouse и, если ClickHouse её отклоняет, повторяет попытки около суток. Находка сообщает, сколько записей как минимум всё ещё не сохранено: очередь журнала аудита хранит задания с ними — последние 10 000 заданий, — пока главный администратор не повторит или не отменит их, и больше нигде эти записи не хранятся. Сначала выясните, почему ClickHouse отклоняет вставки, — например, на диске нет места: см. [Когда ClickHouse отклоняет телеметрию](/docs/self-hosted/clickhouse-disk#когда-clickhouse-отклоняет-телеметрию). Когда он снова будет их принимать, нажмите **Повторить** под этой находкой на первой странице **Состояние OneUptime** в Admin Dashboard. **Отменить** удаляет их навсегда. См. [Когда записи журнала аудита не удалось сохранить](/docs/self-hosted/architecture#когда-записи-журнала-аудита-не-удалось-сохранить).
 
 :::tabs
 @tab Docker Compose
@@ -959,7 +959,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` учитывает ваш прокси и ingress OneUptime: добавьте по единице на каждый следующий прокси, который дописывает `X-Forwarded-For`, например CDN. Затем выполните `npm start`. Если прокси на другой машине, разрешите брандмауэром доступ к портам 80 и 443 только прокси. Все шаги — в разделе [Ваш собственный обратный прокси](/docs/installation/docker-compose#ваш-собственный-обратный-прокси). Балансировщик нагрузки, который сам завершает каждое подключение, например у DigitalOcean или Hetzner, не добавляет `X-Forwarded-For`: настройте его на отправку протокола PROXY и задайте `INGRESS_PROXY_PROTOCOL=true` с его адресами в `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, как показано в разделе [За балансировщиком нагрузки, который отправляет протокол PROXY](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol).
+`TRUSTED_PROXY_HOPS=2` учитывает ваш прокси и ingress OneUptime: добавьте по единице на каждый следующий прокси, который дописывает `X-Forwarded-For`, например CDN. Затем выполните `npm start`. Если прокси на другой машине, разрешите брандмауэром доступ к портам 80 и 443 только прокси. Все шаги — в разделе [Ваш собственный обратный прокси](/docs/installation/docker-compose#ваш-собственный-обратный-прокси). Балансировщик нагрузки, который сам завершает каждое подключение, например у DigitalOcean или Hetzner, не добавляет `X-Forwarded-For`: настройте его на отправку протокола PROXY и задайте `INGRESS_PROXY_PROTOCOL=true` с его адресами в `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, как показано в разделе [За балансировщиком нагрузки, который отправляет протокол PROXY](/docs/installation/docker-compose#за-балансировщиком-нагрузки-который-отправляет-протокол-proxy).
 @tab Kubernetes
 Если Service шлюза чарта имеет тип `LoadBalancer` или `NodePort`, сохраняйте адрес каждого посетителя на пути к шлюзу. Задайте это в своих значениях Helm, затем выполните `helm upgrade`:
 
@@ -982,7 +982,7 @@ nginx:
 @tab Docker Compose
 Ваш прокси должен передавать заголовки `Upgrade` и `Connection` для `/realtime/socket` и держать подключения открытыми дольше минуты. Настройки для Caddy, NGINX и Traefik — в разделе [Настройте прокси](/docs/installation/docker-compose#настройте-прокси).
 @tab Kubernetes
-Шлюз OneUptime пропускает WebSocket. За собственным ingress-контроллером увеличьте его тайм-ауты чтения и отправки больше чем до минуты и разрешите ему пропускать WebSocket: см. [Обновления в реальном времени не доходят до браузера](/docs/installation/kubernetes#live-updates-do-not-reach-the-browser).
+Шлюз OneUptime пропускает WebSocket. За собственным ingress-контроллером увеличьте его тайм-ауты чтения и отправки больше чем до минуты и разрешите ему пропускать WebSocket: см. [Обновления в реальном времени не доходят до браузера](/docs/installation/kubernetes#обновления-в-реальном-времени-не-доходят-до-браузера).
 :::
 
 ### Сертификат TLS
@@ -1008,7 +1008,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 ### Проверка сертификатов TLS
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` отключает проверку сертификатов для всех HTTPS-подключений, которые устанавливает OneUptime, поэтому любой в сети может читать и изменять то, что он отправляет. Вместо этого доверьтесь центру сертификации, который использует ваша сеть, с помощью одной настройки: все шаги — в разделе [Доверие собственному центру сертификации](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+`NODE_TLS_REJECT_UNAUTHORIZED=0` отключает проверку сертификатов для всех HTTPS-подключений, которые устанавливает OneUptime, поэтому любой в сети может читать и изменять то, что он отправляет. Вместо этого доверьтесь центру сертификации, который использует ваша сеть, с помощью одной настройки: все шаги — в разделе [Доверие собственному центру сертификации](/docs/self-hosted/private-network-access#доверие-собственному-центру-сертификации).
 
 :::tabs
 @tab Docker Compose
@@ -1039,7 +1039,7 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 Последняя команда выводит сертификаты из набора: срок действия каждого, затем его субъект; с `ssl.trustedCaBundle.pem` поместите их в `ca.pem` сами; с ключом, отличным от `ca.crt`, укажите его вместо `ca\.crt`. Поместите в набор сертификаты своих центров сертификации в формате PEM, включая продлённые. Затем выполните `helm upgrade` и перезапустите поды OneUptime, если набор — ваш собственный ConfigMap или Secret: они читают его при запуске.
 :::
 
-Все шаги — в разделе [Доверие собственному центру сертификации](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+Все шаги — в разделе [Доверие собственному центру сертификации](/docs/self-hosted/private-network-access#доверие-собственному-центру-сертификации).
 
 ### Сертификаты пользовательских доменов
 
@@ -1177,7 +1177,7 @@ kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r)
 
 ### Slack и Microsoft Teams
 
-Настройки приложений Slack и Microsoft Teams принадлежат серверу, поэтому, когда одно из них перестаёт работать, оно перестаёт работать сразу во всех проектах. Каждая находка сообщает, что не так и как это исправить, и ссылается на руководство своего приложения: [Slack](/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work) или [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work). Скопируйте значения заново со страницы своего приложения Slack на api.slack.com или из регистрации приложения на портале Azure, затем задайте их:
+Настройки приложений Slack и Microsoft Teams принадлежат серверу, поэтому, когда одно из них перестаёт работать, оно перестаёт работать сразу во всех проектах. Каждая находка сообщает, что не так и как это исправить, и ссылается на руководство своего приложения: [Slack](/docs/self-hosted/slack-integration#когда-состояние-oneuptime-сообщает-что-приложение-slack-не-работает) или [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#когда-состояние-oneuptime-сообщает-что-приложение-microsoft-teams-не-работает). Скопируйте значения заново со страницы своего приложения Slack на api.slack.com или из регистрации приложения на портале Azure, затем задайте их:
 
 :::tabs
 @tab Docker Compose
@@ -1267,7 +1267,7 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
 
 ### Возвраты писем и жалобы на спам
 
-Собственный почтовый сервис сервера сообщил, что слишком многие письма, отправленные сервером за последние 24 часа, окончательно вернулись или были помечены как спам: см. [Получать возвраты и жалобы на спам](/docs/emails/email-providers#read-bounces-and-spam-complaints). Почтовые сервисы проверяют аккаунт, доля возвратов которого достигает 5% или доля жалоб превышает 0,1%, а Amazon SES может приостановить его при 10% или 0,5%: тогда любое письмо, которое отправляет сервер, не доходит. Обе доли — в карточке **Возвраты писем и жалобы на спам** в разделе **Настройки > Уведомления > Email** в Admin Dashboard.
+Собственный почтовый сервис сервера сообщил, что слишком многие письма, отправленные сервером за последние 24 часа, окончательно вернулись или были помечены как спам: см. [Получать возвраты и жалобы на спам](/docs/emails/email-providers#получать-возвраты-и-жалобы-на-спам). Почтовые сервисы проверяют аккаунт, доля возвратов которого достигает 5% или доля жалоб превышает 0,1%, а Amazon SES может приостановить его при 10% или 0,5%: тогда любое письмо, которое отправляет сервер, не доходит. Обе доли — в карточке **Возвраты писем и жалобы на спам** в разделе **Настройки > Уведомления > Email** в Admin Dashboard.
 
 - Возвраты: карточка **Адреса, отклонённые почтовым сервером** на той же странице перечисляет каждый адрес, письмо на который вернулось, а **Email Журнал** каждого проекта помечает такие письма. Уберите эти адреса из подписчиков страниц статуса и способов уведомления.
 - Жалобы на спам: отправляйте письма страниц статуса только подписчикам, которые их запросили, и оставляйте отписку на расстоянии одного клика.
@@ -1359,29 +1359,29 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 
 | Находка | Руководство |
 | --- | --- |
-| Миграции базы данных завершились ошибкой или ещё выполняются, и обновление, которое остановилось | [Запустите миграции снова](/docs/installation/upgrading#run-the-migrations-again) |
-| Фоновые задания, воркеры очередей, запланированные задания и собственные проверки OneUptime | [Когда очереди не обрабатывает ни один сервер](/docs/self-hosted/architecture#when-no-server-works-the-queues) |
-| Фоновые задания, которые постоянно завершаются ошибкой | [Когда фоновые задания постоянно завершаются ошибкой](/docs/self-hosted/architecture#when-background-jobs-keep-failing) |
-| Запланированные задания, которые не выполняются, постоянно завершаются ошибкой или пропускаются | [Когда запланированное задание останавливается или постоянно завершается ошибкой](/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing) |
-| Перезапуски процессов, память, цикл событий и отсутствующие процессы | [Когда процесс постоянно перезапускается](/docs/self-hosted/architecture#when-a-process-keeps-restarting) |
-| Смешанные версии, настройки, которые различаются между подами, и выпуск глобального зонда | [Когда части OneUptime работают на разных выпусках или с разными настройками](/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings) |
-| Глобальные Runner-ы | [Когда глобальный Runner перестаёт присылать сигналы доступности](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
-| Отклонённые вставки ClickHouse, таблицы только для чтения, Keeper и распределённые вставки | [Когда ClickHouse отклоняет телеметрию](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
-| Телеметрия сверх срока хранения | [Телеметрия сверх срока хранения](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
-| Диск ClickHouse, который по прогнозу заполнится | [Когда он заполняется](/docs/self-hosted/clickhouse-disk#when-it-fills) |
-| Сигнал доступности | [Следите за OneUptime снаружи](/docs/installation/docker-compose#watch-oneuptime-from-outside), в [Kubernetes](/docs/installation/kubernetes#следите-за-oneuptime-снаружи) |
+| Миграции базы данных завершились ошибкой или ещё выполняются, и обновление, которое остановилось | [Запустите миграции снова](/docs/installation/upgrading#запустите-миграции-снова) |
+| Фоновые задания, воркеры очередей, запланированные задания и собственные проверки OneUptime | [Когда очереди не обрабатывает ни один сервер](/docs/self-hosted/architecture#когда-очереди-не-обрабатывает-ни-один-сервер) |
+| Фоновые задания, которые постоянно завершаются ошибкой | [Когда фоновые задания постоянно завершаются ошибкой](/docs/self-hosted/architecture#когда-фоновые-задания-постоянно-завершаются-ошибкой) |
+| Запланированные задания, которые не выполняются, постоянно завершаются ошибкой или пропускаются | [Когда запланированное задание останавливается или постоянно завершается ошибкой](/docs/self-hosted/architecture#когда-запланированное-задание-останавливается-или-постоянно-завершается-ошибкой) |
+| Перезапуски процессов, память, цикл событий и отсутствующие процессы | [Когда процесс постоянно перезапускается](/docs/self-hosted/architecture#когда-процесс-постоянно-перезапускается) |
+| Смешанные версии, настройки, которые различаются между подами, и выпуск глобального зонда | [Когда части OneUptime работают на разных выпусках или с разными настройками](/docs/self-hosted/architecture#когда-части-oneuptime-работают-на-разных-выпусках-или-с-разными-настройками) |
+| Глобальные Runner-ы | [Когда глобальный Runner перестаёт присылать сигналы доступности](/docs/runbooks/agents#когда-глобальный-runner-перестаёт-присылать-сигналы-доступности) |
+| Отклонённые вставки ClickHouse, таблицы только для чтения, Keeper и распределённые вставки | [Когда ClickHouse отклоняет телеметрию](/docs/self-hosted/clickhouse-disk#когда-clickhouse-отклоняет-телеметрию) |
+| Телеметрия сверх срока хранения | [Телеметрия сверх срока хранения](/docs/self-hosted/clickhouse-disk#телеметрия-сверх-срока-хранения) |
+| Диск ClickHouse, который по прогнозу заполнится | [Когда он заполняется](/docs/self-hosted/clickhouse-disk#когда-он-заполнится) |
+| Сигнал доступности | [Следите за OneUptime снаружи](/docs/installation/docker-compose#наблюдение-за-oneuptime-извне), в [Kubernetes](/docs/installation/kubernetes#следите-за-oneuptime-снаружи) |
 | Данные не поступают, и потерянная телеметрия | [Когда OneUptime не получает данные](/docs/monitor/when-oneuptime-is-not-receiving) |
 | Глобальные зонды отстают, и раздача работы зондам | [Зонд отстаёт](/docs/probe/custom-probe#зонд-отстаёт) |
 | Адрес и сертификат, который люди получают по нему | [Включите HTTPS](/docs/installation/self-hosting-guide#включите-https) |
 | DNS и сеть | [Другие исходящие соединения](/docs/self-hosted/private-network-access#другие-исходящие-соединения) |
-| Секрет шифрования | [Когда ENCRYPTION_SECRET не совпадает с базой данных](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), а также [Смените ENCRYPTION_SECRET](/docs/self-hosted/secrets#rotate-encryption_secret) для значения, которое поставлялось с OneUptime |
+| Секрет шифрования | [Когда ENCRYPTION_SECRET не совпадает с базой данных](/docs/self-hosted/secrets#когда-encryption_secret-не-совпадает-с-базой-данных), а также [Смените ENCRYPTION_SECRET](/docs/self-hosted/secrets#ротация-encryption_secret) для значения, которое поставлялось с OneUptime |
 | Регистрация глобальных зондов | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
 | Ключ кластера | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
-| Пароли хранилищ данных | [Пароли хранилищ данных](/docs/self-hosted/secrets#datastore-passwords) |
+| Пароли хранилищ данных | [Пароли хранилищ данных](/docs/self-hosted/secrets#пароли-хранилищ-данных) |
 | Входящая почта | [Настройте OneUptime](/docs/self-hosted/sendgrid-inbound-email#настройте-oneuptime) |
 | Отклонённые обратные вызовы Twilio | [Настройте сетевой доступ](/docs/self-hosted/twilio-integration#3-настройте-сетевой-доступ) |
 | Обратные вызовы Twilio, которые не доходят до этого сервера | [Публикация обратных вызовов из частной установки](/docs/self-hosted/twilio-integration#публикация-обратных-вызовов-из-частной-установки) |
-| Helm-чарт в Kubernetes | [О чём предупреждает чарт](/docs/installation/kubernetes#what-the-chart-warns-about) |
-| Запись телеметрии | [Настройки, у которых изменилось значение по умолчанию](/docs/installation/upgrading#settings-whose-default-changed) |
+| Helm-чарт в Kubernetes | [О чём предупреждает чарт](/docs/installation/kubernetes#о-чём-предупреждает-чарт) |
+| Запись телеметрии | [Настройки, у которых изменилось значение по умолчанию](/docs/installation/upgrading#настройки-у-которых-изменилось-значение-по-умолчанию) |
 | Версия, выполняющееся обновление и база данных, которую мигрировала более новая версия | [Обновление](/docs/installation/upgrading) |
-| Версии хранилищ данных: старше, чем нужно OneUptime, с истёкшим сроком поддержки или новее, чем те, на которых OneUptime проверяется | [Версии хранилищ данных](/docs/installation/upgrading#datastore-versions) |
+| Версии хранилищ данных: старше, чем нужно OneUptime, с истёкшим сроком поддержки или новее, чем те, на которых OneUptime проверяется | [Версии хранилищ данных](/docs/installation/upgrading#версии-хранилищ-данных) |

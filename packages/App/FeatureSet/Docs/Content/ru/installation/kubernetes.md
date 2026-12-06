@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-Исправьте то, что называет журнал, затем снова запустите миграции, как показано в разделе [Запустите миграции снова](/docs/installation/upgrading#run-the-migrations-again).
+Исправьте то, что называет журнал, затем снова запустите миграции, как показано в разделе [Запустите миграции снова](/docs/installation/upgrading#запустите-миграции-снова).
 
 ### Адрес не открывается или его сертификату нет доверия
 
