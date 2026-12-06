@@ -1836,6 +1836,28 @@ describe("the questions buyers ask", () => {
     );
   });
 
+  test("a Docker Compose install takes each release across in a bundle, and npm run update takes the next one from it (#12978)", () => {
+    expectFileToSay(
+      "HelmChart/AirGap/install.sh",
+      "air-gap.sh save   --version VERSION [--compose] [options]",
+    );
+    expectFileToSay(
+      "HelmChart/AirGap/install.sh",
+      "air-gap.sh load   --bundle FOLDER [--install FOLDER]",
+    );
+    expectFileToSay(
+      "Scripts/Install/Update.js",
+      "environment.ONEUPTIME_UPDATE_BUNDLE",
+    );
+    expectFileToSay(
+      docsPagePath("installation/air-gapped"),
+      "ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update",
+    );
+    expect(faqAnswer("Can we run it with Docker Compose?")).toContain(
+      "`air-gap.sh save --compose` saves its images and files, `air-gap.sh load` installs it, and `npm run update` updates to the next release from its folder.",
+    );
+  });
+
   test("the phone-home answer names every connection made by default", () => {
     const text: string = faqAnswer("Does OneUptime phone home?");
 
