@@ -1705,6 +1705,30 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public serverAlertDestinations?: string = undefined;
 
+  /*
+   * Whether the master admins and the Admin Notification Email are emailed
+   * the week of OneUptime Health on Monday mornings (#12801, Workers'
+   * InstanceHealth:WeeklyHealthDigest). Null, as on every server until a
+   * master admin chooses: yes on a self-hosted server, no on OneUptime
+   * Cloud (isWeeklyHealthDigestOnByDefault).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Weekly Health Digest",
+    description:
+      "Whether master admins and the Admin Notification Email are emailed the week of OneUptime Health on Monday mornings, when there is something to say.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+  })
+  public isWeeklyHealthDigestOn?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

@@ -1354,6 +1354,7 @@ import { AddRunnerMarkedOfflineAt1809323000000 } from "./1809323000000-AddRunner
 import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddCustomCertificateExpiresAt";
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
 import { AddServerAlertDestinations1809212000000 } from "./1809212000000-AddServerAlertDestinations";
+import { AddWeeklyHealthDigest1809212010000 } from "./1809212010000-AddWeeklyHealthDigest";
 
 export default [
   InitialMigration,
@@ -2712,4 +2713,5 @@ export default [
   AddCustomCertificateExpiresAt1809330000000,
   AddCustomDomainCertificateNotice1809330010000,
   AddServerAlertDestinations1809212000000,
+  AddWeeklyHealthDigest1809212010000,
 ];

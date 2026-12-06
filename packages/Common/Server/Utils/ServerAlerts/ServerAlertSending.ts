@@ -160,7 +160,8 @@ export default class ServerAlertSending {
   /*
    * An email through the server's own email. Its template takes the body as
    * HTML, and a body names what the server holds - a probe's, a replica's or
-   * a channel's name - so it goes in as text, escaped.
+   * a channel's name - so it goes in as text, escaped, each of its lines a
+   * line (the weekly health digest's, #12801).
    */
   public static async email(data: {
     to: Email;
@@ -174,7 +175,10 @@ export default class ServerAlertSending {
           subject: data.title,
           isSubjectLiteral: true,
           templateType: EmailTemplateType.SimpleMessage,
-          vars: { subject: data.title, message: SafeHtml.escape(data.body) },
+          vars: {
+            subject: data.title,
+            message: SafeHtml.escape(data.body).replace(/\r?\n/g, "<br>\n"),
+          },
         }),
       );
     } catch (err) {

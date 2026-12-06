@@ -417,6 +417,12 @@ import "./Jobs/InstanceHealth/EvaluateServedCertificate";
 import "./Jobs/InstanceHealth/RecordFindings";
 
 /*
+ * The week of OneUptime Health, emailed to the master admins on Monday
+ * mornings when there is something to say (#12801).
+ */
+import "./Jobs/InstanceHealth/WeeklyHealthDigest";
+
+/*
  * The heartbeat someone outside OneUptime watches (#12784): every minute,
  * to SELF_HEARTBEAT_URL, while the datastores answer and the queues move.
  */
