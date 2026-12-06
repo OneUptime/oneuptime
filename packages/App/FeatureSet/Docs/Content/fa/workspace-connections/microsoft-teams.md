@@ -314,10 +314,10 @@ Payments به سیاست در OneUptime پیوند دارد. هر فرد با ن
 Microsoft انتشار را رد کرد، چون ربات در آن تیم نیست. اپ را به تیم بیفزایید ([اتصال Microsoft Teams](#اتصال-microsoft-teams) را ببینید)، یا برای یک کانال خصوصی، به خود کانال. افزودن آن به یک تیم برای تیم‌های دیگر کاری نمی‌کند.
 :::
 
-:::details The Microsoft Teams card or a rule says Not working
-The project's Microsoft Teams card says **کار نمی‌کند**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The مالک پروژه and مدیر پروژه are emailed once each time it happens, and **سلامت پیکربندی** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+:::details کارت Microsoft Teams یا یک قاعده می‌گوید کار نمی‌کند
+وقتی Microsoft Teams هر انتشاری را که OneUptime برای پروژه انجام می‌دهد رد کند، کارت Microsoft Teams پروژه **کار نمی‌کند** را نشان می‌دهد، همراه اینکه از کی و Microsoft Teams چه گفته است: یک مدیر Teams اپ را مسدود کرده است (`403 BotDisabledByAdmin`)، یا اتصال دسترسی‌اش را از دست داده است (`401`، `403`). OneUptime با نخستین انتشاری که Microsoft رد کند از آن باخبر می‌شود. هر بار که این اتفاق بیفتد، یک بار به مالکان پروژه و مدیران پروژه ایمیل فرستاده می‌شود، و **سلامت پیکربندی** آن را فهرست می‌کند. اگر اپ مسدود شده است، آن را در مرکز مدیریت Teams از مسدودی درآورید، سپس روی کارت **اتصال دوباره** را بزنید، که دوباره از یک مدیر Microsoft 365 رضایت می‌خواهد: قواعد اعلان نگه داشته می‌شوند.
 
-A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **کار نمی‌کند** on its card and in **قواعد اعلان**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+قاعده‌ای که تیم یا کانالش انتشارهای آن را رد می‌کند، چون اپ در تیم نیست یا کانال حذف شده است، روی کارتش و در **قواعد اعلان**، **کار نمی‌کند** را نشان می‌دهد، همراه آنچه Microsoft گفته است. اپ را به تیم بیفزایید، یا کانال دیگری را روی قاعده برگزینید. انتشار بعدی که به آن‌جا برود این وضعیت را پاک می‌کند، و ویرایش قاعده هم همین‌طور. شلوغ بودن Microsoft (`429`، `503`) چیزی را علامت‌گذاری نمی‌کند.
 :::
 
 :::details Microsoft Teams وصل نشد

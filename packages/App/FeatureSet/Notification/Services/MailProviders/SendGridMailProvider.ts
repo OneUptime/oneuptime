@@ -5,6 +5,7 @@ import InlineImageRefusal, {
   InlineImageRefusalFlag,
 } from "./InlineImageRefusal";
 import HttpMailApi from "./HttpMailApi";
+import MailProviderMessageId from "./MailProviderMessageId";
 import SendgridMail, {
   ClientResponse,
   MailDataRequired,
@@ -202,7 +203,7 @@ export default class SendGridMailProvider {
     mail: EmailMessage,
     config: SendGridConfig,
     options?: SendGridSendOptions | undefined,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const inlineImages: Array<EmailInlineImage> = options?.inlineImages || [];
 
     SendgridMail.setApiKey(config.apiKey);
@@ -236,6 +237,26 @@ export default class SendGridMailProvider {
         2,
       ),
     );
+
+    return SendGridMailProvider.readMessageId(response[0]);
+  }
+
+  /*
+   * The X-Message-Id SendGrid answered the email with: the start of the
+   * sg_message_id its Event Webhook names the email by (#12950).
+   */
+  public static readMessageId(
+    response: ClientResponse | undefined,
+  ): string | null {
+    const headers: unknown = response?.headers;
+
+    if (!headers || typeof headers !== "object") {
+      return null;
+    }
+
+    return MailProviderMessageId.normalize(
+      (headers as Record<string, unknown>)["x-message-id"],
+    );
   }
 
   /*
@@ -250,13 +271,14 @@ export default class SendGridMailProvider {
     mail: EmailMessage,
     config: SendGridConfig,
     options?: SendGridOwnClientSendOptions | undefined,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const inlineImages: Array<EmailInlineImage> = options?.inlineImages || [];
     const message: MailDataRequired = SendGridMailProvider.buildMessage(
       mail,
       config,
       inlineImages,
     );
+    let messageId: string | null = null;
 
     await HttpMailApi.withSendSlot(
       HttpMailApi.getSlotKey({
@@ -283,7 +305,10 @@ export default class SendGridMailProvider {
             SendGridMailProvider.routeThroughOutboundProxy(mailer);
 
             try {
-              await mailer.send(message);
+              const response: [ClientResponse, Record<string, unknown>] =
+                await mailer.send(message);
+
+              messageId = SendGridMailProvider.readMessageId(response[0]);
             } catch (error) {
               throw SendGridMailProvider.explainError(error, {
                 hadInlineImages: inlineImages.length > 0,
@@ -294,6 +319,8 @@ export default class SendGridMailProvider {
         });
       },
     );
+
+    return messageId;
   }
 
   /**

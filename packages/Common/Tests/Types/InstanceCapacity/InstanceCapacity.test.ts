@@ -18,11 +18,15 @@ import InstanceCapacityUtil, {
   InstanceCapacityProbeReading,
   InstanceCapacityResult,
   InstanceCapacitySetting,
+  InstanceCapacitySettingSentence,
   InstanceCapacityState,
   InstanceCapacityValkey,
   InstanceCapacityWords,
   POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT,
   POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+  POSTGRES_DISK_CRITICAL_PERCENT,
+  POSTGRES_DISK_HEALTHY_BELOW_PERCENT,
+  POSTGRES_DISK_NEAR_LIMIT_PERCENT,
   PROBE_BACKLOG_HEALTHY_BELOW_PERCENT,
   PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS,
   PROBE_BACKLOG_NEAR_LIMIT_PERCENT,
@@ -32,6 +36,8 @@ import InstanceCapacityUtil, {
   VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { PostgresVolumeSource } from "../../../Types/InstallationHealth/PostgresDisk";
+import { InstanceCapacityPgBouncerReading } from "../../../Types/InstanceCapacity/PgBouncerPools";
 import {
   createTranslator,
   getTemplatePlaceholders,
@@ -51,6 +57,7 @@ import { readAdminDashboardLocale } from "../../Helpers/AdminDashboardLocales";
 
 const MINUTE: number = 60 * 1000;
 const GB: number = 1000 * 1000 * 1000;
+const GI: number = 1024 * 1024 * 1024;
 
 // The Admin Dashboard's own words, as a page's translator reads them.
 const adminTranslator: (language: string) => Translator = (
@@ -90,6 +97,12 @@ const facts: (
       return { queue, oldestWaitingMs: 0 };
     }),
     postgres: { inUse: 20, max: 100 },
+    // The chart's own PostgreSQL, its 25Gi volume half used (#12766).
+    postgresDisk: {
+      totalBytes: 25 * GI,
+      usedBytes: 12.5 * GI,
+      source: PostgresVolumeSource.Chart,
+    },
     clickhouseDisks: [
       {
         host: "clickhouse-0",
@@ -228,7 +241,7 @@ const probe: (
 };
 
 describe("the checks", () => {
-  test("are the five limits, in the page's order, each with its own setting", () => {
+  test("are the six limits, in the page's order, each with its own setting", () => {
     const results: Array<InstanceCapacityResult> =
       InstanceCapacityUtil.evaluate({ facts: facts() });
 
@@ -251,6 +264,11 @@ describe("the checks", () => {
         InstanceCapacityCheck.PostgresConnections,
         InstanceCapacityState.Healthy,
         InstanceCapacitySetting.PgBouncer,
+      ],
+      [
+        InstanceCapacityCheck.PostgresDisk,
+        InstanceCapacityState.Healthy,
+        InstanceCapacitySetting.PostgresDiskChart,
       ],
       [
         InstanceCapacityCheck.ClickhouseDisk,
@@ -366,8 +384,9 @@ describe("ClickHouse's disk", () => {
         facts: facts({ clickhouseDisks: undefined }),
       });
 
-    expect(results[3]!.check).toBe(InstanceCapacityCheck.ClickhouseDisk);
-    expect(results[3]!.state).toBe(InstanceCapacityState.Unknown);
+    // After PostgreSQL's disk (#12766).
+    expect(results[4]!.check).toBe(InstanceCapacityCheck.ClickhouseDisk);
+    expect(results[4]!.state).toBe(InstanceCapacityState.Unknown);
 
     // A disk with no size, or an answer that is not one, is left out.
     expect(
@@ -804,6 +823,296 @@ describe("PostgreSQL connections", () => {
   test("is critical from 90%", () => {
     expect(InstanceCapacityUtil.isCritical(postgresAt(89, false))).toBe(false);
     expect(InstanceCapacityUtil.isCritical(postgresAt(90, false))).toBe(true);
+  });
+});
+
+describe("PostgreSQL's connections behind PgBouncer (#12913)", () => {
+  const behind: (
+    pgbouncer: InstanceCapacityPgBouncerReading | null,
+    wasNearLimit?: boolean,
+  ) => InstanceCapacityResult = (
+    pgbouncer: InstanceCapacityPgBouncerReading | null,
+    wasNearLimit: boolean = false,
+  ): InstanceCapacityResult => {
+    return InstanceCapacityUtil.evaluate({
+      // PostgreSQL's own count, where the pools hold it: 36% of 497.
+      facts: facts({ postgres: { inUse: 180, max: 497 }, pgbouncer }),
+      nearLimitBefore: {
+        [InstanceCapacityCheck.PostgresConnections]: wasNearLimit,
+      },
+    }).find((result: InstanceCapacityResult) => {
+      return result.check === InstanceCapacityCheck.PostgresConnections;
+    })!;
+  };
+  const pools: (
+    clientsWaiting: Array<number>,
+    maxWaitMs: number,
+  ) => InstanceCapacityPgBouncerReading = (
+    clientsWaiting: Array<number>,
+    maxWaitMs: number,
+  ): InstanceCapacityPgBouncerReading => {
+    return {
+      clientsWaiting,
+      maxWaitMs,
+      serverConnections: 180,
+      poolSize: 180,
+    };
+  };
+  const en: Translator = adminTranslator("en");
+
+  test("full pools with no client waiting are healthy, judged by PgBouncer's pool", () => {
+    const result: InstanceCapacityResult = behind(pools([0, 0], 0));
+
+    expect(result.state).toBe(InstanceCapacityState.Healthy);
+    expect(result.setting).toBe(InstanceCapacitySetting.PgBouncerPools);
+    expect(result.postgres).toBeUndefined();
+    expect(InstanceCapacityUtil.getWords(result, en).measure).toBe(
+      "No client waits in PgBouncer for a connection to PostgreSQL. Its pool holds 180 of the 180 connections it may open.",
+    );
+  });
+
+  test("a client that has waited a second is near the limit, and critical from ten", () => {
+    const near: InstanceCapacityResult = behind(pools([2, 4], 1500));
+
+    expect(near.state).toBe(InstanceCapacityState.NearLimit);
+    expect(InstanceCapacityUtil.isCritical(near)).toBe(false);
+    expect(
+      InstanceCapacityUtil.isCritical(behind(pools([2, 4], 10 * 1000))),
+    ).toBe(true);
+
+    const words: InstanceCapacityWords = InstanceCapacityUtil.getWords(
+      near,
+      en,
+    );
+
+    expect(words.title).toBe("PostgreSQL connections");
+    expect(words.measure).toBe(
+      "Clients wait in PgBouncer for a connection to PostgreSQL, the longest for 2\u00A0seconds. Its pool holds 180 of the 180 connections it may open.",
+    );
+    expect(words.limits).toEqual([
+      "Near the limit once a client has waited 1\u00A0second in PgBouncer, or clients wait at two reads a second apart; healthy again once none waits.",
+      "Critical once one has waited 10\u00A0seconds: master admins are emailed again.",
+    ]);
+    // Judged by the wait, not by a share of a limit.
+    expect(InstanceCapacityUtil.getObservedPercent(near)).toBeUndefined();
+    expect(
+      InstanceCapacityUtil.getNearLimitPercent(near.check, near),
+    ).toBeUndefined();
+  });
+
+  test("clients waiting at both reads are near, however briefly; once near, until none waits", () => {
+    const briefly: InstanceCapacityResult = behind(pools([1, 3], 200));
+
+    expect(briefly.state).toBe(InstanceCapacityState.NearLimit);
+    expect(InstanceCapacityUtil.getWords(briefly, en).measure).toBe(
+      "Clients wait in PgBouncer for a connection to PostgreSQL, none of them yet for a second. Its pool holds 180 of the 180 connections it may open.",
+    );
+    expect(behind(pools([0, 2], 200)).state).toBe(
+      InstanceCapacityState.Healthy,
+    );
+    expect(behind(pools([0, 2], 200), true).state).toBe(
+      InstanceCapacityState.NearLimit,
+    );
+    expect(behind(pools([0, 0], 0), true).state).toBe(
+      InstanceCapacityState.Healthy,
+    );
+  });
+
+  test("a PgBouncer that could not be read is Unknown, with PgBouncer's limits and setting still", () => {
+    const result: InstanceCapacityResult = behind(null);
+
+    expect(result.state).toBe(InstanceCapacityState.Unknown);
+    expect(result.setting).toBe(InstanceCapacitySetting.PgBouncerPools);
+    expect(InstanceCapacityUtil.getWords(result, en).limits[0]).toContain(
+      "in PgBouncer",
+    );
+  });
+
+  test("names PgBouncer's pool with max_connections, for each install, and never to turn PgBouncer on", () => {
+    expect(
+      InstanceCapacityUtil.getSettingSentence(
+        InstanceCapacitySetting.PgBouncerPools,
+        ServerInstallKind.Kubernetes,
+      ).slots,
+    ).toEqual({
+      poolSize: "pgbouncer.defaultPoolSize",
+      maxDbConnections: "pgbouncer.maxDbConnections",
+      maxConnections: "max_connections",
+      upgrade: "helm upgrade",
+    });
+    expect(
+      InstanceCapacityUtil.getSettingSentence(
+        InstanceCapacitySetting.PgBouncerPools,
+        ServerInstallKind.DockerCompose,
+      ).slots,
+    ).toEqual({
+      poolSize: "PGBOUNCER_DEFAULT_POOL_SIZE",
+      maxDbConnections: "PGBOUNCER_MAX_DB_CONNECTIONS",
+      maxConnections: "POSTGRES_MAX_CONNECTIONS",
+    });
+
+    for (const installKind of [
+      ServerInstallKind.Kubernetes,
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Unknown,
+    ]) {
+      const sentence: InstanceCapacitySettingSentence =
+        InstanceCapacityUtil.getSettingSentence(
+          InstanceCapacitySetting.PgBouncerPools,
+          installKind,
+        );
+
+      expect(sentence.template).not.toMatch(/turn on pgbouncer/i);
+      expect(Object.values(sentence.slots)).not.toContain(
+        "pgbouncer.enabled: true",
+      );
+      expect(Object.values(sentence.slots)).not.toContain(
+        "COMPOSE_PROFILES=pgbouncer",
+      );
+    }
+  });
+
+  test("reads back as it was sent", () => {
+    const result: InstanceCapacityResult = behind(pools([2, 4], 1500));
+
+    expect(
+      InstanceCapacityUtil.parseResult(JSON.parse(JSON.stringify(result))),
+    ).toEqual(result);
+  });
+
+  test("PostgreSQL reached directly keeps its own measure and advice", () => {
+    const direct: InstanceCapacityResult = InstanceCapacityUtil.evaluate({
+      facts: facts(),
+    }).find((result: InstanceCapacityResult) => {
+      return result.check === InstanceCapacityCheck.PostgresConnections;
+    })!;
+
+    expect(direct.setting).toBe(InstanceCapacitySetting.PgBouncer);
+    expect(direct.postgres).toEqual({ inUse: 20, max: 100, percent: 20 });
+    expect(direct.pgbouncer).toBeUndefined();
+  });
+});
+
+describe("PostgreSQL's disk (#12766)", () => {
+  const diskAt: (
+    percent: number,
+    wasNearLimit: boolean,
+    source?: PostgresVolumeSource,
+  ) => InstanceCapacityResult = (
+    percent: number,
+    wasNearLimit: boolean,
+    source: PostgresVolumeSource = PostgresVolumeSource.Chart,
+  ): InstanceCapacityResult => {
+    return InstanceCapacityUtil.evaluatePostgresDisk({
+      reading: {
+        totalBytes: 100 * GB,
+        usedBytes: percent * GB,
+        source: source,
+      },
+      wasNearLimit,
+    });
+  };
+
+  test.each([
+    [79, false, InstanceCapacityState.Healthy],
+    [80, false, InstanceCapacityState.NearLimit],
+    [76, true, InstanceCapacityState.NearLimit],
+    [74, true, InstanceCapacityState.Healthy],
+  ])(
+    "%s%% used (near before: %s) is %s",
+    (percent: number, wasNearLimit: boolean, state: InstanceCapacityState) => {
+      expect(diskAt(percent, wasNearLimit).state).toBe(state);
+    },
+  );
+
+  test("the thresholds are OneUptime Health's: near from 80%, critical from 90%", () => {
+    expect([
+      POSTGRES_DISK_NEAR_LIMIT_PERCENT,
+      POSTGRES_DISK_HEALTHY_BELOW_PERCENT,
+      POSTGRES_DISK_CRITICAL_PERCENT,
+    ]).toEqual([80, 75, 90]);
+    expect(InstanceCapacityUtil.isCritical(diskAt(89, false))).toBe(false);
+    expect(InstanceCapacityUtil.isCritical(diskAt(90, false))).toBe(true);
+  });
+
+  test("names the setting that grows the volume where it is", () => {
+    expect(diskAt(85, false, PostgresVolumeSource.Chart).setting).toBe(
+      InstanceCapacitySetting.PostgresDiskChart,
+    );
+    expect(diskAt(85, false, PostgresVolumeSource.Cnpg).setting).toBe(
+      InstanceCapacitySetting.PostgresDiskCnpg,
+    );
+    expect(diskAt(85, false, PostgresVolumeSource.External).setting).toBe(
+      InstanceCapacitySetting.PostgresDiskExternal,
+    );
+    expect(
+      InstanceCapacityUtil.getSettingSentence(
+        InstanceCapacitySetting.PostgresDiskExternal,
+        ServerInstallKind.DockerCompose,
+      ).slots,
+    ).toEqual({ size: "POSTGRES_VOLUME_SIZE_BYTES" });
+    expect(
+      InstanceCapacityUtil.getSettingSentence(
+        InstanceCapacitySetting.PostgresDiskChart,
+        ServerInstallKind.Kubernetes,
+      ).slots,
+    ).toEqual({
+      size: "postgresql.primary.persistence.size",
+      upgrade: "helm upgrade",
+    });
+  });
+
+  test("a size the install does not tell is nothing to measure; a read that failed is Unknown", () => {
+    const notTold: InstanceCapacityResult =
+      InstanceCapacityUtil.evaluatePostgresDisk({
+        reading: { totalBytes: null, usedBytes: null },
+        wasNearLimit: true,
+      });
+
+    expect(notTold.state).toBe(InstanceCapacityState.Unknown);
+    expect(notTold.isNotApplicable).toBe(true);
+
+    for (const reading of [
+      null,
+      undefined,
+      { totalBytes: 100 * GB, usedBytes: null },
+    ]) {
+      const result: InstanceCapacityResult =
+        InstanceCapacityUtil.evaluatePostgresDisk({
+          reading,
+          wasNearLimit: true,
+        });
+
+      expect([result.state, result.isNotApplicable]).toEqual([
+        InstanceCapacityState.Unknown,
+        undefined,
+      ]);
+    }
+  });
+
+  test("says what its databases and WAL take, in the reader's words, and reads back", () => {
+    const result: InstanceCapacityResult = diskAt(84, false);
+    const words: InstanceCapacityWords = InstanceCapacityUtil.getWords(
+      result,
+      adminTranslator("en"),
+    );
+
+    expect(words.title).toBe("PostgreSQL disk");
+    expect(words.measure).toBe(
+      "PostgreSQL's volume is 84% full: 84 GB of 100 GB used, by its databases and WAL.",
+    );
+    expect(words.limits).toEqual([
+      "Near the limit from 80%, healthy again below 75%.",
+      "Critical from 90%: master admins are emailed again.",
+    ]);
+    expect(
+      InstanceCapacityUtil.parseResult(JSON.parse(JSON.stringify(result))),
+    ).toEqual(result);
+    expect(InstanceCapacityUtil.getObservedPercent(result)).toBe(84);
+    expect(InstanceCapacityUtil.getCurrentValue(result)).toEqual({
+      value: 84 * GB,
+      limit: 100 * GB,
+    });
   });
 });
 
@@ -1311,11 +1620,12 @@ describe("the API's answer, read back", () => {
     expect(
       InstanceCapacityUtil.getObservedPercent(queueWaiting(11 * MINUTE, false)),
     ).toBeUndefined();
+    // PostgreSQL's disk (#12766) is near its limit from 80% too.
     expect(
       INSTANCE_CAPACITY_CHECKS.map((check: InstanceCapacityCheck) => {
         return InstanceCapacityUtil.getNearLimitPercent(check);
       }),
-    ).toEqual([70, undefined, 80, 80, 10]);
+    ).toEqual([70, undefined, 80, 80, 80, 10]);
 
     // ClickHouse's disk: its fullest disk's share, against its own line.
     const disk: InstanceCapacityResult = clickhouseDiskAt(83, false, 82);

@@ -1,5 +1,7 @@
 import { JSONObject } from "../JSON";
 import VersionUtil from "../../Utils/VersionUtil";
+import NewerReleasesUtil, { ReleaseBreakingChanges } from "./NewerReleases";
+import { ReleaseChannel } from "./ReleaseChannel";
 import SecurityAdvisoryUtil, {
   MAX_SUMMARY_LENGTH,
   SecurityAdvisorySeverity,
@@ -69,6 +71,24 @@ export interface UpdateStatus {
   // Taking the update crosses a major version (one major at a time).
   isMajorUpgrade: boolean;
   /*
+   * The breaking changes the releases between this version and the latest
+   * list in their notes, newest release first (#12885): what to read before
+   * updating. Minor releases carry them too (RELEASING.md).
+   */
+  breakingChanges: Array<ReleaseBreakingChanges>;
+  // How many in all: the list stops at MAX_BREAKING_RELEASES_SHOWN releases.
+  breakingChangeCount: number;
+  /*
+   * Whether every release in between was read, so an empty list means
+   * none. Implies isUpdateAvailable.
+   */
+  areBreakingChangesKnown: boolean;
+  /*
+   * When the first release above this version came out, when known: how
+   * long an update has been out.
+   */
+  newerReleaseSince: string | null;
+  /*
    * The release to upgrade to: the latest one when no advisory affects it,
    * else the first release no known advisory affects. Null when no release
    * fixes everything yet, or there is nothing to fix.
@@ -84,9 +104,18 @@ export interface UpdateStatus {
   lastCheckAttemptedAt: string | null;
   // Why that attempt failed; null when it did not.
   lastCheckFailure: UpdateCheckFailure | null;
+  /*
+   * The release channel latestVersion is the newest release of, when it is
+   * the stable channel (#12895): the footer's notice says the newer release
+   * is the newest stable one. Absent on the release channel.
+   */
+  channel?: ReleaseChannel.Stable;
 }
 
 const MAX_ADVISORIES_SHOWN: number = 100;
+
+// Releases with a breaking change sent at most; the notes hold the rest.
+export const MAX_BREAKING_RELEASES_SHOWN: number = 100;
 
 const toStringOrNull: (value: unknown, maxLength: number) => string | null = (
   value: unknown,
@@ -139,6 +168,21 @@ export default class UpdateStatusUtil {
 
     const json: JSONObject = value as JSONObject;
 
+    const breakingChanges: Array<ReleaseBreakingChanges> =
+      NewerReleasesUtil.readReleaseBreakingChanges(
+        json["breakingChanges"],
+        MAX_BREAKING_RELEASES_SHOWN,
+      );
+
+    // Never fewer than the list holds.
+    const listedCount: number = breakingChanges.reduce(
+      (count: number, release: ReleaseBreakingChanges): number => {
+        return count + release.breakingChanges.length;
+      },
+      0,
+    );
+    const sentCount: unknown = json["breakingChangeCount"];
+
     const advisories: Array<AffectingAdvisory> = Array.isArray(
       json["advisories"],
     )
@@ -172,6 +216,19 @@ export default class UpdateStatusUtil {
       ),
       isUpdateAvailable: json["isUpdateAvailable"] === true,
       isMajorUpgrade: json["isMajorUpgrade"] === true,
+      breakingChanges: breakingChanges,
+      breakingChangeCount:
+        typeof sentCount === "number" &&
+        Number.isSafeInteger(sentCount) &&
+        sentCount > listedCount
+          ? sentCount
+          : listedCount,
+      areBreakingChangesKnown:
+        json["isUpdateAvailable"] === true &&
+        json["areBreakingChangesKnown"] === true,
+      newerReleaseSince: SecurityAdvisoryUtil.parseDate(
+        json["newerReleaseSince"],
+      ),
       recommendedVersion: VersionUtil.canonicalize(json["recommendedVersion"]),
       advisories: advisories,
       latestVersionCheckedAt: SecurityAdvisoryUtil.parseDate(
@@ -184,6 +241,9 @@ export default class UpdateStatusUtil {
         json["lastCheckAttemptedAt"],
       ),
       lastCheckFailure: parseUpdateCheckFailure(json["lastCheckFailure"]),
+      ...(json["channel"] === ReleaseChannel.Stable
+        ? { channel: ReleaseChannel.Stable }
+        : {}),
     };
   }
 
@@ -197,6 +257,17 @@ export default class UpdateStatusUtil {
       latestVersionPublishedAt: status.latestVersionPublishedAt,
       isUpdateAvailable: status.isUpdateAvailable,
       isMajorUpgrade: status.isMajorUpgrade,
+      breakingChanges: status.breakingChanges.map(
+        (release: ReleaseBreakingChanges): JSONObject => {
+          return {
+            version: release.version,
+            breakingChanges: release.breakingChanges,
+          };
+        },
+      ),
+      breakingChangeCount: status.breakingChangeCount,
+      areBreakingChangesKnown: status.areBreakingChangesKnown,
+      newerReleaseSince: status.newerReleaseSince,
       recommendedVersion: status.recommendedVersion,
       advisories: status.advisories.map(
         (advisory: AffectingAdvisory): JSONObject => {
@@ -216,6 +287,9 @@ export default class UpdateStatusUtil {
       advisoriesCheckedAt: status.advisoriesCheckedAt,
       lastCheckAttemptedAt: status.lastCheckAttemptedAt,
       lastCheckFailure: status.lastCheckFailure,
+      ...(status.channel === ReleaseChannel.Stable
+        ? { channel: ReleaseChannel.Stable }
+        : {}),
     };
   }
 

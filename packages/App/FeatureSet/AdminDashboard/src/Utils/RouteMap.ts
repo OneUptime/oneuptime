@@ -21,7 +21,9 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.HEALTH_PROCESSES]: new Route(`/admin/health/processes`),
   // InstallationHealth's version findings link here (INSTALLATION_HEALTH_ADMIN_PATHS).
   [PageMap.HEALTH_VERSIONS]: new Route(`/admin/health/versions`),
+  [PageMap.HEALTH_FLEET]: new Route(`/admin/health/fleet`),
   [PageMap.HEALTH_SCHEDULED_JOBS]: new Route(`/admin/health/scheduled-jobs`),
+  [PageMap.HEALTH_DELIVERY]: new Route(`/admin/health/delivery`),
   [PageMap.HEALTH_INSTANCE_LOGS]: new Route(`/admin/health/instance-logs`),
   [PageMap.HEALTH_POSTGRES]: new Route(`/admin/health/postgres`),
   [PageMap.HEALTH_CLICKHOUSE]: new Route(`/admin/health/clickhouse`),
@@ -109,6 +111,7 @@ const RouteMap: Dictionary<Route> = {
   ),
   [PageMap.SETTINGS_SSO]: new Route(`/admin/settings/sso`),
   [PageMap.SETTINGS_PRODUCTS]: new Route(`/admin/settings/products`),
+  [PageMap.SETTINGS_CONFIGURATION]: new Route(`/admin/settings/configuration`),
   // Where the server sends its people for help (#10864-#10866).
   [PageMap.SETTINGS_HELP_AND_SUPPORT]: new Route(
     `/admin/settings/help-and-support`,

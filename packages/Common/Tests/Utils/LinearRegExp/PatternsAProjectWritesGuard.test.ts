@@ -320,6 +320,12 @@ const LISTED: ReadonlyArray<ListedFile> = [
  */
 const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
   {
+    file: "packages/App/FeatureSet/Notification/Services/EmailEvents/EmailEventReader.ts",
+    count: 1,
+    builtFrom:
+      "the SMTP status code patterns the file writes (ENHANCED_CODE, REPLY_CODE), pattern literals of bounded quantifiers, run over what a mail service said of a bounce (#12950)",
+  },
+  {
     file: "packages/Common/Server/Utils/AI/Eval/Benchmark/BenchmarkScorer.ts",
     count: 1,
     builtFrom:

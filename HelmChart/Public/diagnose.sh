@@ -3374,10 +3374,11 @@ check_ingress() {
 # ---------------------------------------------------------------------------
 
 # Run with node inside the app pod. Prints one line a finding,
-# LEVEL|TITLE|WHAT IS WRONG|FIX|ID, ID OneUptime's own (#12821), then
-# UNCHECKED|CHECKS|WHY for each reason checks could not run that are no
-# finding of their own, UNCHECKED_CHECK|CHECK|TITLE|WHY for each of those
-# checks, for --json, and
+# LEVEL|TITLE|WHAT IS WRONG|FIX|ID, ID OneUptime's own (#12821), each
+# followed by its DETAIL|<line> lines (a newer release's breaking changes,
+# #12885), then UNCHECKED|CHECKS|WHY for each reason checks could not run
+# that are no finding of their own, UNCHECKED_CHECK|CHECK|TITLE|WHY for
+# each of those checks, for --json, and
 # UNCHECKED_COUNT|<could not run>|<ran> (#12759), VERSION|<version> and
 # PROOF|<a proof only this installation answers, for the address check
 # after it>; SKIP|WHY|FIX when the pod's key is one the app refuses, so
@@ -3427,7 +3428,7 @@ if (!isShippedSecretValue(secret)) {
       }
       const answer = await response.json();
       for (const finding of answer.findings || []) {
-        if (finding.level !== "fix" && finding.level !== "warn") {
+        if (finding.level !== "fix" && finding.level !== "warn" && finding.level !== "info") {
           continue;
         }
         if (chartFindingsSaid && String(finding.id || "").indexOf("chart-configuration-") === 0) {
@@ -3436,6 +3437,12 @@ if (!isShippedSecretValue(secret)) {
         // Its id, which --json names it by (#12821), then its guide when it has one (#12794).
         const guide = typeof finding.guidePath === "string" && finding.guidePath.indexOf("/") === 0 ? clean("https://oneuptime.com" + finding.guidePath) : "";
         console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence), clean(finding.id)].concat(guide ? [guide] : []).join("|"));
+        // The lines under it, as written: the breaking changes of a newer release (#12885).
+        for (const detail of Array.isArray(finding.details) ? finding.details : []) {
+          if (typeof detail === "string" && clean(detail)) {
+            console.log("DETAIL|" + clean(detail));
+          }
+        }
       }
       if (Array.isArray(answer.unchecked)) {
         const findingIds = (answer.findings || []).map((finding) => finding && finding.id);
@@ -3513,15 +3520,18 @@ SERVER_VERSION=""
 SERVER_UNCHECKED=()
 
 # Turns the script's lines into findings: fix is CRIT, warn is WARN, and a
-# check that could not run INFO (#12759).
+# check that could not run INFO (#12759). Info (#12885) is worth knowing and
+# nothing to fix: said after the rest, never a problem, and an INFO finding
+# with its id, a note in --json (#12821).
 report_server_findings() {
   local output="$1"
-  local line level title sentence fix id source guide found=0 checked=""
+  local line level title sentence fix id source guide found=0 checked="" last_level="" entry
   local unchecked=0 ran=0 unchecked_lines=""
+  local infos=()
 
   while IFS= read -r line; do
     case "$line" in
-      fix\|*|warn\|*)
+      fix\|*|warn\|*|info\|*)
         level="${line%%|*}"; line="${line#*|}"
         title="${line%%|*}"; line="${line#*|}"
         sentence="${line%%|*}"; line="${line#*|}"
@@ -3544,6 +3554,12 @@ report_server_findings() {
         case "$id" in
           products-*) source=host ;;
         esac
+        last_level="$level"
+        if [ "$level" = "info" ]; then
+          infos+=("INFO|$title: $sentence")
+          add_finding "INFO" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "$source"
+          continue
+        fi
         found=$((found+1))
         if [ "$level" = "fix" ]; then
           crit "$title: $sentence"
@@ -3551,6 +3567,14 @@ report_server_findings() {
         else
           warn "$title: $sentence"
           add_finding "WARN" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "$source"
+        fi
+        ;;
+      DETAIL\|*)
+        # Under the finding before it, as written.
+        if [ "$last_level" = "info" ]; then
+          infos+=("DETAIL|${line#DETAIL|}")
+        elif [ -n "$last_level" ]; then
+          note "        - ${line#DETAIL|}"
         fi
         ;;
       VERSION\|*)
@@ -3632,6 +3656,13 @@ EOF
         ;;
     esac
   fi
+
+  for entry in ${infos[@]+"${infos[@]}"}; do
+    case "$entry" in
+      INFO\|*) info "${entry#INFO|}" ;;
+      DETAIL\|*) note "        - ${entry#DETAIL|}" ;;
+    esac
+  done
 }
 
 # Seconds the app pod's own checks may take in all (#12760): the script

@@ -12,6 +12,7 @@ import {
   ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
 } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
 import { isOnCallPageLineReached } from "../../../Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import { getOnCallEscalationWaitInMinutesUntil } from "../../../Types/OnCallDutyPolicy/OnCallEscalationWait";
 import {
   ON_CALL_TEST_PAGE_WENT_THROUGH_EVERY_LEVEL_MESSAGE,
   isOnCallTestPage,
@@ -53,7 +54,7 @@ import {
  * MOVING AN ON-CALL POLICY'S RUN ON TO ITS NEXT ESCALATION RULE.
  *
  * A run pages its first escalation rule when it starts, then waits the
- * rule's "Escalate after" for somebody to acknowledge. Three things move it
+ * rule's "Escalate after" for somebody to acknowledge. Four things move it
  * on, and all of them come here, so a run moves on in one way only:
  *
  * - the worker (OnCallDutyPolicyExecutionLog:ExecutePendingExecutions),
@@ -61,7 +62,10 @@ import {
  * - the person being paged passing the page on (OnCallPagePassOn), straight
  *   away, when nobody else on the current rule is left to take it;
  * - the run itself, straight away, when the rule it starts with pages
- *   nobody (moveOnAtOnce): there is nobody to wait for.
+ *   nobody (moveOnAtOnce): there is nobody to wait for;
+ * - a provider's report that the last page of the rule that could have
+ *   reached anybody was not delivered (OnCallUndeliveredLevel, #12945),
+ *   straight away: nobody it paged can see it to acknowledge.
  *
  * Moving on is CLAIMED first: one atomic conditional UPDATE of the run
  * (claimEscalationAdvance), so a pass and a worker tick that land in the same
@@ -111,6 +115,18 @@ import {
  * another policy's - is not paged: the run moves on to its next level, as
  * it would have.
  *
+ * A LEVEL NONE OF WHOSE PAGES WAS DELIVERED (Types/OnCallDutyPolicy/
+ * OnCallUndeliveredLevel, #12945) moves on to its next level at once, and
+ * gets a line on the run's timeline saying why
+ * (ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE) - written after the claim,
+ * so once. That move pages the levels of the pass after it and no more: at
+ * the end of the pass - the level was the last, or the levels after it
+ * paged nobody - the run waits for the moment the level's own wait would
+ * have run out before the policy starts again or the run ends, as it would
+ * have. Going round again at once would page the same people again within
+ * a minute of the pages that just failed, and use up the policy's repeats
+ * in minutes.
+ *
  * WHAT IT PAGES IS TIMED FROM WHEN IT WAS DUE (OnCallSendLag,
  * notification.send.lag): the moment the wait ran out, for the worker's
  * move on, or now, for a person's. A level it moves on to at once, finding
@@ -144,6 +160,26 @@ export enum OnCallEscalationAdvanceKind {
    * hours: the run waits for its on-call hours to begin (#12654).
    */
   HeldForOnCallHours = "HeldForOnCallHours",
+  /*
+   * A level none of whose pages was delivered had no level after it in
+   * its pass: the run waits out the level's wait, as it would have
+   * (#12945).
+   */
+  WaitsOutLevel = "WaitsOutLevel",
+}
+
+/*
+ * The level a run moves on from because none of its pages was delivered
+ * (Types/OnCallDutyPolicy/OnCallUndeliveredLevel, #12945): the one the run
+ * is on.
+ */
+export interface OnCallNotDeliveredLevel {
+  ruleId: ObjectID;
+  /*
+   * When the level's own wait runs out: the run does not start its policy
+   * again, or end, before then.
+   */
+  waitEndsAt: Date;
 }
 
 export interface OnCallEscalationAdvanceRule {
@@ -208,6 +244,13 @@ const RUN_SELECT: Select<OnCallDutyPolicyExecutionLog> = {
   },
   onCallPolicyExecutionRepeatCount: true,
 };
+
+/*
+ * The same, for a level whose pages were not delivered, which moves its
+ * run on at once too (OnCallUndeliveredLevel).
+ */
+export const ON_CALL_RUN_MOVE_ON_SELECT: Select<OnCallDutyPolicyExecutionLog> =
+  RUN_SELECT;
 
 // What a run that could not be moved on at once says, when it says nothing.
 export const ON_CALL_POLICY_RUN_MOVE_ON_FAILED_MESSAGE: string =
@@ -329,6 +372,12 @@ export default class OnCallEscalationAdvance {
    * escalation, and from the moment it starts its policy again, a policy
    * repeat. Without it, the move on is due now: a person passing the page
    * on, a level with nobody to wait for.
+   *
+   * `notDeliveredLevel`: the rule the run is on reached nobody after all -
+   * none of its pages was delivered (OnCallUndeliveredLevel). Its line says
+   * so, and the run pages the levels after it in this pass, and no more: at
+   * the end of the pass it waits until the rule's own wait would have run
+   * out (WaitsOutLevel), and the worker goes on from there.
    */
   @CaptureSpan()
   public static async advance(data: {
@@ -337,6 +386,7 @@ export default class OnCallEscalationAdvance {
     isCurrentRuleEmpty?: boolean | undefined;
     toRuleId?: ObjectID | undefined;
     dueAt?: Date | undefined;
+    notDeliveredLevel?: OnCallNotDeliveredLevel | undefined;
   }): Promise<OnCallEscalationAdvanceResult> {
     const run: OnCallDutyPolicyExecutionLog = data.run;
     const runId: ObjectID = run.id!;
@@ -415,6 +465,7 @@ export default class OnCallEscalationAdvance {
         toRuleId: data.toRuleId,
         send: send,
         inFlight: inFlight,
+        notDeliveredLevel: data.notDeliveredLevel,
       });
     } catch (err) {
       /*
@@ -499,10 +550,14 @@ export default class OnCallEscalationAdvance {
     send: OnCallScheduledSend;
     // The move's latest claim in flight, for claimAgain to keep (issue #8515).
     inFlight?: { moveOn: OnCallMoveOnInFlight | null } | undefined;
+    // The rule the run is on, none of whose pages was delivered (#12945).
+    notDeliveredLevel?: OnCallNotDeliveredLevel | undefined;
   }): Promise<OnCallEscalationAdvanceResult> {
     const run: OnCallDutyPolicyExecutionLog = data.run;
     const runId: ObjectID = run.id!;
     const send: OnCallScheduledSend = data.send;
+    const notDeliveredLevel: OnCallNotDeliveredLevel | undefined =
+      data.notDeliveredLevel;
 
     // Who passed this run's page on: its later rules and repeats pass them over.
     const passedOnUserIds: Array<ObjectID> =
@@ -536,6 +591,32 @@ export default class OnCallEscalationAdvance {
     let hasPassReachedAnybody: boolean = !data.isCurrentRuleEmpty;
 
     for (let step: number = 0; step < MAX_RULES_IN_ONE_ADVANCE; step++) {
+      /*
+       * A move from a level none of whose pages was delivered, past levels
+       * after it that paged nobody, to the end of the pass: the run waits
+       * there until the undelivered level's own wait would have run out,
+       * and the worker starts the policy again, or ends the run, then - as
+       * it would have (#12945). Read before the claim, so none is kept.
+       */
+      if (
+        step > 0 &&
+        notDeliveredLevel &&
+        (await this.isEndOfPass({ run: run, place: place }))
+      ) {
+        await this.waitOutUntil({
+          run: run,
+          onRuleId: lastStarted?.rule?.id || notDeliveredLevel.ruleId,
+          until: notDeliveredLevel.waitEndsAt,
+        });
+
+        return (
+          lastStarted || {
+            kind: OnCallEscalationAdvanceKind.WaitsOutLevel,
+            pagedUserIds: [],
+          }
+        );
+      }
+
       /*
        * The rule just started paged nobody - or was deleted as the run moved
        * on to it: the run moves past it at once, claimed again, as any move
@@ -595,6 +676,15 @@ export default class OnCallEscalationAdvance {
           });
         }
 
+        // The level none of whose pages was delivered says so, before the next.
+        if (step === 0 && notDeliveredLevel) {
+          await this.recordLevelNotDelivered({
+            run: run,
+            levels: levels,
+            ruleId: notDeliveredLevel.ruleId,
+          });
+        }
+
         logger.debug(
           `Starting execution of the next escalation rule: ${nextRule.id}`,
         );
@@ -633,6 +723,23 @@ export default class OnCallEscalationAdvance {
           lastExecutedEscalationRuleOrder: lastStarted.rule!.order,
         };
         continue;
+      }
+
+      /*
+       * A level none of whose pages was delivered is the last of its pass
+       * after all - the policy's levels changed since it was looked at: the
+       * run waits out its wait, as it would have (#12945). The claim is given
+       * back, which puts the run back as it was; past a level that paged
+       * nobody, the wait is set to run out then instead.
+       */
+      if (notDeliveredLevel) {
+        return await this.waitOutLevelAtEndOfPass({
+          run: run,
+          step: step,
+          notDeliveredLevel: notDeliveredLevel,
+          inFlight: data.inFlight,
+          lastStarted: lastStarted,
+        });
       }
 
       logger.debug(
@@ -1088,7 +1195,7 @@ export default class OnCallEscalationAdvance {
    * their place, first to last (OnCallRunLevel reads where the run is
    * among them).
    */
-  private static async readLevels(
+  public static async readLevels(
     run: OnCallDutyPolicyExecutionLog,
   ): Promise<Array<OnCallDutyPolicyEscalationRule>> {
     const levels: Array<OnCallDutyPolicyEscalationRule> =
@@ -1174,6 +1281,164 @@ export default class OnCallEscalationAdvance {
     } catch (err) {
       logger.error(
         `Could not write the levels execution log ${data.run.id?.toString()} skipped for a later level picked to page.`,
+      );
+      logger.error(err as Error);
+    }
+  }
+
+  /*
+   * The line of a level none of whose pages was delivered, on the run's
+   * timeline, with the level's place and name now (#12945). A line that
+   * cannot be written is logged and left: the next level is paged
+   * regardless.
+   */
+  private static async recordLevelNotDelivered(data: {
+    run: OnCallDutyPolicyExecutionLog;
+    levels: Array<OnCallDutyPolicyEscalationRule>;
+    ruleId: ObjectID;
+  }): Promise<void> {
+    try {
+      const level: OnCallDutyPolicyEscalationRule | undefined =
+        data.levels.find((candidate: OnCallDutyPolicyEscalationRule) => {
+          return (
+            candidate.id?.toString().toLowerCase() ===
+            data.ruleId.toString().toLowerCase()
+          );
+        });
+
+      await OnCallDutyPolicyEscalationRuleService.recordLevelNotDelivered(
+        data.ruleId,
+        this.getPageContext(data.run),
+        level ? { order: level.order, name: level.name } : undefined,
+      );
+    } catch (err) {
+      logger.error(
+        `Could not write that no page of escalation rule ${data.ruleId.toString()} of execution log ${data.run.id?.toString()} was delivered.`,
+      );
+      logger.error(err as Error);
+    }
+  }
+
+  // Whether no level of the run's policy comes after `place` in this pass.
+  private static async isEndOfPass(data: {
+    run: OnCallDutyPolicyExecutionLog;
+    place: OnCallRunPlace;
+  }): Promise<boolean> {
+    const levels: Array<OnCallDutyPolicyEscalationRule> = await this.readLevels(
+      data.run,
+    );
+
+    return (
+      getOnCallRunLaterLevels({ run: data.place, levels: levels }).length === 0
+    );
+  }
+
+  /*
+   * A level none of whose pages was delivered turned out to be the last of
+   * its pass, once its move was claimed (#12945): nothing was paged yet, so
+   * the claim is given back, and the run waits out the level's wait as it
+   * was. Past levels that paged nobody, the run waits until that wait would
+   * have run out instead.
+   */
+  private static async waitOutLevelAtEndOfPass(data: {
+    run: OnCallDutyPolicyExecutionLog;
+    step: number;
+    notDeliveredLevel: OnCallNotDeliveredLevel;
+    inFlight?: { moveOn: OnCallMoveOnInFlight | null } | undefined;
+    lastStarted: OnCallEscalationAdvanceResult | null;
+  }): Promise<OnCallEscalationAdvanceResult> {
+    const result: OnCallEscalationAdvanceResult = data.lastStarted || {
+      kind: OnCallEscalationAdvanceKind.WaitsOutLevel,
+      pagedUserIds: [],
+    };
+
+    if (data.step === 0) {
+      if (data.inFlight?.moveOn) {
+        await this.giveBackMoveOn({
+          runId: data.run.id!,
+          moveOn: data.inFlight.moveOn,
+        });
+      }
+
+      return result;
+    }
+
+    await this.waitOutUntil({
+      run: data.run,
+      onRuleId: data.lastStarted?.rule?.id || data.notDeliveredLevel.ruleId,
+      until: data.notDeliveredLevel.waitEndsAt,
+    });
+
+    return result;
+  }
+
+  /*
+   * Keeps the run on the level it is on until `until` (#12945): the
+   * level's wait is set to run out then, counted in whole minutes from when
+   * the level started, as the worker counts it - never before. Only while
+   * the run is still paging, on that level, in the same pass: a run that
+   * ended meanwhile, or that somebody else moved on, is left as it is. A
+   * wait that cannot be written is logged and left: the run then waits the
+   * level's own wait.
+   */
+  private static async waitOutUntil(data: {
+    run: OnCallDutyPolicyExecutionLog;
+    onRuleId: ObjectID;
+    until: Date;
+  }): Promise<void> {
+    const runId: ObjectID = data.run.id!;
+
+    try {
+      const current: OnCallDutyPolicyExecutionLog | null =
+        await OnCallDutyPolicyExecutionLogService.findOneById({
+          id: runId,
+          select: {
+            status: true,
+            lastEscalationRuleExecutedAt: true,
+            lastExecutedEscalationRuleId: true,
+            onCallPolicyExecutionRepeatCount: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      if (
+        !current ||
+        current.status !== OnCallDutyPolicyStatus.Executing ||
+        !current.lastEscalationRuleExecutedAt ||
+        current.lastExecutedEscalationRuleId?.toString().toLowerCase() !==
+          data.onRuleId.toString().toLowerCase() ||
+        (current.onCallPolicyExecutionRepeatCount ?? null) !==
+          (data.run.onCallPolicyExecutionRepeatCount ?? null)
+      ) {
+        return;
+      }
+
+      const startedAt: Date = OneUptimeDate.fromString(
+        current.lastEscalationRuleExecutedAt,
+      );
+
+      const isWritten: boolean =
+        await OnCallDutyPolicyExecutionLogService.setEscalationWaitOfLevel({
+          executionLogId: runId,
+          lastEscalationRuleExecutedAt: startedAt,
+          executeNextEscalationRuleInMinutes:
+            getOnCallEscalationWaitInMinutesUntil({
+              startedAt: startedAt,
+              until: data.until,
+            }),
+        });
+
+      if (isWritten) {
+        logger.debug(
+          `Execution log ${runId.toString()} came to the end of its pass from a level none of whose pages was delivered; it waits until ${data.until.toISOString()} before it goes on.`,
+          { projectId: data.run.projectId?.toString() } as LogAttributes,
+        );
+      }
+    } catch (err) {
+      logger.error(
+        `Could not keep execution log ${runId.toString()} waiting until ${data.until.toISOString()}; it waits its level's own wait.`,
       );
       logger.error(err as Error);
     }

@@ -399,6 +399,49 @@ const EMAIL_NOT_SET_UP = {
   fixSentence: "Finish it on the Server setup page.",
 };
 
+// A newer release, as a server that reads the releases in between says it (#12885).
+const NEWER_RELEASE = {
+  current: "18.0.0",
+  latest: "18.4.0",
+  isUpdateAvailable: true,
+  isUpdateCheckDisabled: false,
+};
+
+const UPDATE_WITH_NOTHING_TO_READ = {
+  id: "update-available",
+  level: "info",
+  title: "Version",
+  words:
+    "This server runs OneUptime {{current}}. {{latest}} is out, and no release in between lists a breaking change.",
+  fix: "Back up, then update with npm run update.",
+  values: { current: "18.0.0", latest: "18.4.0" },
+  adminPath: null,
+  guidePath: "/docs/installation/upgrading",
+  sentence:
+    "This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+  fixSentence: "Back up, then update with npm run update.",
+};
+
+const UPDATE_WITH_BREAKING_CHANGES = {
+  ...UPDATE_WITH_NOTHING_TO_READ,
+  level: "warn",
+  words:
+    "This server runs OneUptime {{current}}. {{latest}} is out, with {{changes}} in between. Read them before you update.",
+  values: {
+    current: "18.0.0",
+    latest: "18.4.0",
+    changes: "2 breaking changes",
+  },
+  details: [
+    "18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+    "18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+    7,
+    "  ",
+  ],
+  sentence:
+    "This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+};
+
 const PROBES_NOT_REPORTING = {
   id: "setup-probes",
   level: "warn",
@@ -2753,10 +2796,119 @@ describe("what the server says of itself", () => {
   test("a row that is not a finding is left out", () => {
     expect(
       serverFindings(
-        ok([null, { level: "fix" }, { level: "info", sentence: "x" }]),
+        ok([null, { level: "fix" }, { level: "panic", sentence: "x" }]),
         null,
       ).map((entry) => entry.level),
     ).toEqual(["ok", "ok"]);
+  });
+
+  /*
+   * #12885: a newer release with nothing to read before taking it is
+   * worth knowing, never a warning - a note after the rest, and the passing
+   * line still says all is right. One whose releases in between list
+   * breaking changes is worth a look, with each under it as its notes
+   * title it.
+   */
+  test("a newer release with nothing to read first is a note after the rest, with no fix", () => {
+    const findings = serverFindings(
+      ok([UPDATE_WITH_NOTHING_TO_READ], { version: NEWER_RELEASE }),
+      "https://oneuptime.example.com",
+    );
+
+    // With the server's own id, its title and its guide (#12821, #12794).
+    expect(findings).toEqual([
+      finding(
+        "server-healthy",
+        "ok",
+        "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.",
+      ),
+      Object.assign(
+        finding(
+          { id: "update-available", component: "Version" },
+          "note",
+          "Version: This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+        ),
+        {
+          source: "server",
+          sentence:
+            "This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+          guide: "https://oneuptime.com/docs/installation/upgrading",
+        },
+      ),
+    ]);
+  });
+
+  test("breaking changes in between are worth a look, each under it as its notes title it", () => {
+    expect(
+      serverFindings(
+        ok([UPDATE_WITH_BREAKING_CHANGES], { version: NEWER_RELEASE }),
+        null,
+      ),
+    ).toEqual([
+      // Its guide is in its fix already, so it is not said twice (#12794).
+      Object.assign(
+        finding(
+          { id: "update-available", component: "Version" },
+          "warn",
+          "Version: This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+          "Back up, then update with npm run update. https://oneuptime.com/docs/installation/upgrading",
+          [
+            "- 18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+            "- 18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+          ],
+        ),
+        {
+          source: "server",
+          sentence:
+            "This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+        },
+      ),
+    ]);
+  });
+
+  // #12885: a newer release with nothing to read before taking it.
+  test("npm run doctor says a routine newer release as a note, counts it as nothing, and exits 0", async () => {
+    const answer = serverAnswer([UPDATE_WITH_NOTHING_TO_READ], {
+      version: NEWER_RELEASE,
+    });
+    const result = await runDoctor({
+      network: {
+        doctor: { status: 200, body: JSON.stringify(answer), json: answer },
+      },
+    });
+
+    expect(result.output).toBe(
+      [
+        "Checking this OneUptime:",
+        "  • Version: This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+        // Where updating is explained (#12794).
+        "      Guide: https://oneuptime.com/docs/installation/upgrading",
+        "",
+        "Everything looks right.",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("npm run doctor prints each breaking change in between under the warning", async () => {
+    const answer = serverAnswer([UPDATE_WITH_BREAKING_CHANGES], {
+      version: NEWER_RELEASE,
+    });
+    const result = await runDoctor({
+      network: {
+        doctor: { status: 200, body: JSON.stringify(answer), json: answer },
+      },
+    });
+
+    expect(result.output).toContain(
+      [
+        "  ! Version: This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+        "        - 18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+        "        - 18.1.0: Helm: The chart needs Helm 3.14 (#12300)",
+        "      Fix: Back up, then update with npm run update. https://oneuptime.com/docs/installation/upgrading",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
   });
 
   test("an update is not called the latest release", () => {
@@ -5894,6 +6046,10 @@ describe("the Docker Compose guide", () => {
     ),
     "utf8",
   );
+  // The English page's sections, in order: every copy has its own words for them, in the same places.
+  const englishSections = guide.split("\n").filter((line) => {
+    return line.startsWith("## ");
+  });
 
   test("every entry of its troubleshooting list is detected, partly, or not, with the reason", () => {
     const troubleshooting = guide.slice(
@@ -6039,10 +6195,14 @@ describe("the Docker Compose guide", () => {
       const headings = page.split("\n").filter((line) => {
         return line.startsWith("## ");
       });
-      // Check your installation, Troubleshooting, Next steps: the last three.
+      const checkAt = englishSections.indexOf("## Check your installation");
+      const troubleshootingAt = englishSections.indexOf("## Troubleshooting");
+
+      expect(headings).toHaveLength(englishSections.length);
+
       const check = page.slice(
-        page.indexOf(`\n${headings[headings.length - 3]}\n`),
-        page.indexOf(`\n${headings[headings.length - 2]}\n`),
+        page.indexOf(`\n${headings[checkAt]}\n`),
+        page.indexOf(`\n${headings[checkAt + 1]}\n`),
       );
 
       expect(check).toContain("```bash\nnpm run doctor\n```");
@@ -6063,7 +6223,7 @@ describe("the Docker Compose guide", () => {
       expect(check).toContain("`SERVER_PRODUCTS`");
       expect(
         page
-          .slice(page.indexOf(`\n${headings[headings.length - 2]}\n`))
+          .slice(page.indexOf(`\n${headings[troubleshootingAt]}\n`))
           .split("\n")[3],
       ).toContain("`npm run doctor`");
       // npm start runs it when a start fails, and "Maximum retries reached" names it first (#12806).

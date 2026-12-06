@@ -41,6 +41,35 @@
                 "https"
             ]
         },
+        "exposure": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "enum": [
+                "",
+                "loadBalancer",
+                "ingress",
+                "gateway",
+                "nodePort",
+                null
+            ],
+            "description": "How people reach OneUptime: loadBalancer (the gateway's own LoadBalancer Service), ingress (your ingress controller, through the chart's Ingress), gateway (your Gateway, through Gateway API routes) or nodePort (a port on every node). It turns the Ingress or the routes on, and sets the gateway Service's type and trustedProxyHops, unless those are set (templates/_exposure.tpl)."
+        },
+        "tls": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "enum": [
+                "",
+                "letsEncrypt",
+                "external",
+                "none",
+                null
+            ],
+            "description": "Where TLS ends: letsEncrypt (at the chart's gateway, with a certificate for host from Let's Encrypt), external (in front of OneUptime: your ingress controller, Gateway, load balancer or CDN) or none. It decides httpProtocol and ssl.provision, and the chart refuses a value of theirs set against it (templates/_exposure.tpl)."
+        },
         "gitops": {
             "type": [
                 "string",
@@ -1359,6 +1388,18 @@
                                 },
                                 "online": {
                                     "type": "boolean"
+                                },
+                                "reportToOneUptime": {
+                                    "type": "object",
+                                    "properties": {
+                                        "enabled": {
+                                            "type": "boolean"
+                                        },
+                                        "schedule": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "additionalProperties": false
                                 }
                             },
                             "additionalProperties": false
@@ -4721,6 +4762,19 @@
                         "string",
                         "null"
                     ]
+                },
+                "channel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "release",
+                        "stable",
+                        "",
+                        null
+                    ],
+                    "description": "The release channel the update check offers releases of: release (every release) or stable (the newest release that has been out a week with no fix release). Empty: the one image.tag names, stable for stable and enterprise-stable, else release."
                 }
             },
             "additionalProperties": false
@@ -6325,6 +6379,13 @@
                     "additionalProperties": false
                 },
                 "maxConnections": {
+                    "type": [
+                        "integer",
+                        "string",
+                        "null"
+                    ]
+                },
+                "volumeSize": {
                     "type": [
                         "integer",
                         "string",

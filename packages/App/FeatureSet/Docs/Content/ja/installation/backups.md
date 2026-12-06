@@ -22,9 +22,10 @@ flowchart TB
 
 - **一貫性。** PostgreSQL は単一のトランザクションでダンプされるため、ダンプは OneUptime が動き続けている間のある一時点のデータベースそのものです。ClickHouse は各テーブルを、そのパーツを読み取った時点の状態でバックアップします。
 - **送信先へ直接。** `pg_dump` の出力は書き込まれるそばからストレージへストリーミングされ、ClickHouse は自身のバックアップを直接ストレージに書き込みます。データの量にかかわらず、サーバーのディスクには何も書き込まれません。
-- **確認済み。** バックアップとして扱われる前に、`pg_restore` が送信先からダンプを読み戻し、ClickHouse が自身のバックアップについて残す記録も送信先で確認されます。ダンプの SHA-256 はバックアップと一緒に保存され、復元は何かを置き換える前にそれを確認します。失敗またはキャンセルされたバックアップは書き込んだものを削除するため、送信先には完全なバックアップだけが残ります。
+- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
 - **暗号化。** バックアップは HTTPS でストレージに送られます (`http://` のエンドポイントを入力した場合を除く)。Amazon S3、Google Cloud Storage、Azure Blob Storage、Cloudflare R2 は保存するものをすべて暗号化します。その他のストレージでは、バケットの保存時の暗号化を有効にしてください。送信先の認証情報は暗号化して保存され、二度と表示されません。
-- **一度に一つ。** インストール全体で、同時に実行されるバックアップまたは復元は一つだけです。ほかは順番を待ちます。
+- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
+- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
 
 各バックアップは、送信先のフォルダー (別のフォルダーを選ばない限り `oneuptime/backups/`) の中にある専用のフォルダーで、開始時刻 (UTC) にちなんだ名前が付きます。
 
@@ -161,6 +162,7 @@ Ceph、DigitalOcean Spaces、Hetzner Object Storage など、S3 API を備えた
 | **曜日** | 毎週のバックアップを実行する曜日。 |
 | **バックアップの保持期間 (日)** | 1 から 3650 日まで。変更しない限り 30 日です。 |
 | **ClickHouse もバックアップ** | オフにしない限りオンです。PostgreSQL は常にバックアップされます。 |
+| **Weekly restore drill** | Under **その他の項目**. Off unless you turn it on. See [Restore drills](#restore-drills). |
 
 各バックアップの後、**バックアップの保持期間 (日)** より前に開始されたバックアップが送信先と一覧から削除されます。ただし、成功した最新のバックアップは、どれほど古くても残ります。そのため、バックアップをオフにしても、ライセンスが失効しても、復元できるバックアップがなくなることはありません。
 
@@ -208,6 +210,25 @@ Ceph、DigitalOcean Spaces、Hetzner Object Storage など、S3 API を備えた
 OneUptime が保存する認証情報 (送信先のキーなど) は `ENCRYPTION_SECRET` で暗号化されています。復元の前に、バックアップを作成したときの `ENCRYPTION_SECRET` を設定してください。設定しないと、復元後にそれらの認証情報を読み取れません。
 :::
 
+## Restore drills
+
+A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **その他の項目** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+
+| Step | What happens |
+| --- | --- |
+| **バックアップを確認** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
+| **PostgreSQL を復元** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
+| **ClickHouse を復元** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
+| **後片付け** | The scratch databases are dropped. |
+
+The drill runs at the backups' time on their **曜日**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+
+A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+
+The status card shows how the last drill went, **Restore Drills** lists every drill, and **ステップを表示** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+
+A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+
 ## 新しいサーバーに移行する
 
 :::steps
@@ -230,7 +251,7 @@ Before the new server starts for the first time, give it the old installation's 
 
 ## バックアップが失敗したとき
 
-ステータスカードにエラーとともに **前回のバックアップは失敗しました** と表示され、**ステップを表示** で停止したステップとその理由を確認できます。また、すべてのマスター管理者にメールが届きます。バックアップの失敗が続く間、メールは 12 時間に一度までです。復元の失敗は必ずメールで通知されます。
+The status card says **前回のバックアップは失敗しました**, with the error, and **ステップを表示** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
 
 ## トラブルシューティング
 
@@ -243,7 +264,7 @@ ClickHouse は自身でストレージに接続します。OneUptime のネッ�
 :::
 
 :::details PostgreSQL の復元には一つの変更が必要
-復元ではデータベースを作成するため、OneUptime のデータベースユーザーにその権限が必要です。スーパーユーザーとして PostgreSQL で次を実行し (`oneuptime` の部分は自分の `DATABASE_USERNAME` に置き換えます)、もう一度復元してください。
+A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
 
 ```sql
 ALTER USER oneuptime CREATEDB;

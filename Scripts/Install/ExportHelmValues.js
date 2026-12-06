@@ -209,6 +209,21 @@ const asSize = (text) => {
   return { value: match[1] + unit };
 };
 
+/*
+ * A disk's size (POSTGRES_VOLUME_SIZE_BYTES, #12766): bytes, or a
+ * quantity such as 500G or 500Gi, which the chart reads as config.env
+ * does, so it is carried as it is written.
+ */
+const asDiskSize = (text) => {
+  if (/^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$/.test(text)) {
+    return { value: text };
+  }
+
+  return {
+    reason: `"${text}" is not a size the chart reads, such as 500G, 500Gi or a number of bytes`,
+  };
+};
+
 // The edition IS_ENTERPRISE_EDITION asks for, as the chart's image.type.
 const asEdition = (text) => {
   if (text === "true" || text === "false") {
@@ -317,6 +332,7 @@ const SETTINGS = {
   BACKUP_KEEP_DAYS: { reason: BACKUP_SETTING },
   BACKUP_SCHEDULE: { reason: BACKUP_SETTING },
   BACKUP_AT: { reason: BACKUP_SETTING },
+  BACKUP_VERIFY: { reason: BACKUP_SETTING },
   BACKUP_OFFSITE_DESTINATION: { reason: BACKUP_SETTING },
   BACKUP_OFFSITE_ENDPOINT: { reason: BACKUP_SETTING },
   BACKUP_OFFSITE_REGION: { reason: BACKUP_SETTING },
@@ -511,6 +527,15 @@ const SETTINGS = {
   POSTGRES_MAINTENANCE_WORK_MEM: { reason: POSTGRES_SERVER },
   POSTGRES_AUTOVACUUM_WORK_MEM: { reason: POSTGRES_SERVER },
   POSTGRES_AUTOVACUUM_MAX_WORKERS: { reason: POSTGRES_SERVER },
+  // The size of PostgreSQL's disk, for OneUptime Health (#12766).
+  POSTGRES_VOLUME_SIZE_BYTES: {
+    store: "postgres",
+    bundled: {
+      reason:
+        "the size of the disk Docker Compose's PostgreSQL keeps its data on: the chart tells OneUptime the size of its own PostgreSQL's volume, postgresql.primary.persistence.size",
+    },
+    external: { path: "externalPostgres.volumeSize", as: asDiskSize },
+  },
   // Read where DATABASE_HOST=pgbouncer, to find the PostgreSQL behind it.
   PGBOUNCER_BACKEND_HOST: {
     reason:
@@ -1690,6 +1715,13 @@ const describeExport = (result, output, configFile) => {
 const main = (argv) => {
   const configFile = process.env.ONEUPTIME_CONFIG_FILE || "config.env";
   const templateFile = path.join(__dirname, "..", "..", "config.example.env");
+  // OneUptime Cloud's settings, and those for developing and testing OneUptime: config.example.env leaves them out (#12851).
+  const cloudTemplateFile = path.join(
+    __dirname,
+    "..",
+    "..",
+    "config.cloud.example.env",
+  );
   const outputIndex = argv.indexOf("--output");
   const output = outputIndex === -1 ? DEFAULT_OUTPUT : argv[outputIndex + 1];
   const force = argv.indexOf("--force") !== -1;
@@ -1715,7 +1747,13 @@ const main = (argv) => {
 
   const result = exportHelmValues(
     readSettings(fs.readFileSync(configFile, "utf8")),
-    readSettings(fs.readFileSync(templateFile, "utf8")),
+    readSettings(
+      fs.readFileSync(templateFile, "utf8") +
+        "\n" +
+        (fs.existsSync(cloudTemplateFile)
+          ? fs.readFileSync(cloudTemplateFile, "utf8")
+          : ""),
+    ),
   );
   const yaml = HEADER.join("\n") + "\n" + toYaml(result.values, 0) + "\n";
 

@@ -52,6 +52,59 @@ its sign-in cookies on HTTPS:
 httpProtocol: https
 ```
 
+## Or have configure.sh write it
+
+`configure.sh` reads your cluster, asks what the Docker Compose installer
+asks, and writes a commented `values.yaml` for steps 1 and 2:
+
+```console
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+It asks for the address people open; how they reach OneUptime (the chart's
+own load balancer, your ingress controller, your Gateway, or a port on every
+node); where HTTPS ends (at the chart's gateway with a certificate from Let's
+Encrypt, at your ingress controller or Gateway, or nowhere); the size;
+databases of your own, if any; and whether a GitOps tool installs the chart.
+Each question offers the answer that suits the cluster it read.
+
+It reads the cluster of kubectl's current context, and changes nothing there:
+
+- the nodes, to see which cloud they run on and what `scale: auto` would
+  choose from them;
+- whether a `LoadBalancer` Service gets an address there: a cloud's load
+  balancers, MetalLB or Cilium;
+- the ingress classes, Gateways and cert-manager's ClusterIssuers;
+- the StorageClasses: when none is the default, it says so and offers those
+  there are;
+- the namespace's Pod Security level, and whether the cluster is OpenShift or
+  GKE Autopilot;
+- whether KEDA or CloudNativePG already runs there;
+- what the address resolves to.
+
+The values it writes say how people reach OneUptime and where TLS ends in
+one word each, `exposure` and `tls` (see
+[Exposure and TLS](configuration.md#exposure-and-tls)), with a comment on
+each setting. It checks them with `helm template`, then prints the
+`helm upgrade --install` command that installs OneUptime with them. It asks
+for no password and writes none to a file. Databases of your own, and a
+GitOps tool that renders the chart with `helm template`, need Secrets, and
+for those it writes `oneuptime-secrets.sh`, the `kubectl create secret`
+commands to run once before the first install.
+
+To run it without questions, in CI for instance, set `ONEUPTIME_HOST` and
+any other answer as a variable; `bash configure.sh --help` lists them:
+
+```console
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+It needs `kubectl` and `helm`, and bash 3.2 or later, the `/bin/bash` of
+macOS. Without a cluster it can reach, it writes the values from your answers
+alone.
+
 ## 2. Pick a storage class, if your cluster has no default
 
 The chart's PostgreSQL, ClickHouse and Valkey keep their data in volumes of
@@ -242,6 +295,17 @@ major version are usually safe. Always read the
 [Upgrade notes](upgrade-notes.md) before upgrading, since breaking changes are
 documented there, and before each major version
 [what it asks of you](upgrade-notes.md#major-versions).
+
+Breaking changes ship in minor releases too. At the end of its notes,
+`helm upgrade` lists the ones between the release the app ran and the one the
+upgrade brings, newest release first, each with the title its release notes
+give it, which says what to do. The list comes with the chart, so it needs no
+route to GitHub. To read it before anything changes, run the upgrade with
+`--dry-run=server` first:
+
+```console
+helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml --dry-run=server
+```
 
 ## Uninstalling
 

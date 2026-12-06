@@ -232,6 +232,29 @@ OneUptime 在啟動時讀取這些變數。如果其中有錯誤，例如不是�
 - 日誌從不保存郵件內容本身，因為密碼重設或登入連結會讓持有者直接進入。主旨中的連結會保存為 `[link]`。
 - 只有主管理員可以查看。每封郵件保留 30 天。
 
+## Read bounces and spam complaints
+
+A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+
+- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
+- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
+- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+
+To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+
+| Mail service | In the mail service | Save under **Edit Email Events** |
+| --- | --- | --- |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
+| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+
+An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+
 ## 在電子郵件或探測器停止時收到通知
 
 當伺服器的電子郵件停止運作、所有全域探測器都停止回報、某個全域探測器落後（其監測器的檢查或其網路裝置的輪詢頻率低於設定），或 App 副本不再把工作分派給探測器（連續幾分鐘對大多數探測器的工作請求回覆忙碌）時，OneUptime 會通知主管理員，恢復正常時再通知一次。探測器全是自訂探測器的伺服器也會收到關於 App 副本的通知。在同一頁面的 **故障通知** 卡片中選擇通知傳往何處：
@@ -248,6 +271,8 @@ OneUptime 在啟動時讀取這些變數。如果其中有錯誤，例如不是�
 已開啟的 [自訂通知管道](/docs/self-hosted/custom-notification-channels#當管道停止傳遞時) 停止傳遞呼叫時也會通知，包括 **管理員通知電子郵件** 在內，並在管道恢復傳遞時再通知一次。訊息會列出管道及原因（例如 HTTP 503），但絕不包含其 URL。
 
 全域 Runner 停止傳送心跳時，OneUptime 也會以相同方式通知他們。訊息會指出離線的是哪一個，或說明有幾個離線，以及運行手冊步驟是否仍會在另一個全域 Runner 上執行。全域 Runner 在 5 分鐘未傳送心跳後才算離線，OneUptime 本身停機的那幾分鐘絕不計入；它再次傳送心跳後就算恢復，最早在離線 6 分鐘後，因此反覆停止又啟動的 Runner 只會通知一次。請參閱 [全域 Runner 停止傳送心跳時](/docs/runbooks/agents#全域-runner-停止傳送心跳時)。
+
+全域探測器停止回報、而另一個仍在回報時，OneUptime 也會以相同方式通知他們，並在它們全部恢復回報時再通知一次。訊息會指出該探測器、說明它已有多久沒有回報，以及它的監測器中有多少個沒有其他探測器檢查。全域探測器在 3 分鐘未回報後才算停止，OneUptime 本身停機的那幾分鐘絕不計入；每個探測器在停止時通知一次，停止期間每天通知一次。沒有任何監測器使用、且停止超過 30 天的探測器完全不會通知。Admin Dashboard 中的 OneUptime 健康狀態會列出每一個探測器及其上次回報的時間，以您的時區和您的時鐘顯示。請參閱 [診斷已中斷的探測器](/docs/probe/custom-probe#診斷已中斷的探測器)。
 
 伺服器自身的簡訊、電話、推播通知、WhatsApp 和 Telegram 停止送出時也會通知，且絕不透過已停止的那一個。關於簡訊或電話的訊息會附上 Twilio 的錯誤代碼及其含義。
 

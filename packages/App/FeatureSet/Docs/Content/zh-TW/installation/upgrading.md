@@ -47,6 +47,8 @@ curl http://localhost/version
 
 說明在 [下表](#查找您的版本的說明) 中。升級前請先完成說明中要求的事項：有些步驟（例如重新命名 Helm 值）必須先做。
 
+次要版本也可能包含不相容的變更：[版本之間的不相容變更](#版本之間的不相容變更) 說明了 OneUptime 在哪裡列出您正在執行的版本與您要升級到的版本之間的不相容變更。
+
 ### 執行升級
 
 :::tabs
@@ -114,6 +116,18 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 | [9 → 10](#從-oneuptime-9-10-升級) | 無。 |
 | [8 → 9](#從-oneuptime-8-9-升級) | 使用 Helm 時，從您的 values 中移除 `oneuptimeIngress` 覆寫。 |
 | [7 → 8](#從-oneuptime-7-8-升級) | 使用 Helm 時，改用 Postgres、Redis 和 ClickHouse 的新 values 結構。請先備份。 |
+
+### 版本之間的不相容變更
+
+不只是主要版本，次要版本也可能包含不相容的變更。每個版本的版本資訊都會在「Breaking changes」下列出它們，每個標題都會說明該怎麼做。升級之前，請閱讀您正在執行的版本與您要升級到的版本之間的不相容變更。OneUptime 會列出它們，最新的版本在前：
+
+| 位置 | 時機 | 讀取來源 |
+| --- | --- | --- |
+| `npm run update` | 在它備份任何內容、拉取映像檔或移動此資料夾的檔案之前。在終端機上，它會詢問是否繼續，輸入 `n` 即可停止，且不會變更任何內容。終端機前沒有人時，它會繼續。 | 它要更新到的版本所附的清單 |
+| `helm upgrade` | 在 Helm 於升級結束時印出的說明中。以相同的 values 執行 `helm upgrade --dry-run=server`，會在任何內容變更之前印出它們。 | chart 所附的清單，從應用程式原本執行的版本起 |
+| 管理員儀表板中的版本標籤和 OneUptime 健康狀態 | 有較新的版本發布期間 | GitHub 上每個版本的版本資訊，由每日的 [更新檢查](/docs/self-hosted/update-checks) 讀取 |
+
+`npm run update` 和 `helm upgrade` 不需要能連到 GitHub。這些清單是新加入的：從不會印出它們的版本更新時，請在 [GitHub](https://github.com/OneUptime/oneuptime/releases) 上閱讀其間每個版本的版本資訊。
 
 ### 預設值已變更的設定
 
@@ -186,6 +200,44 @@ postgresql:
 #### 您自己的資料存放區
 
 外部的 PostgreSQL、ClickHouse 或 Valkey，也就是 OneUptime 連線使用、而非它自己的資料存放區（在 Helm 上為 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不會隨 OneUptime 一起移動版本。請執行表中最新幾列所指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.7.38.18` 或更新的 26.7，以及 Valkey 9.1，或者如 [如果您執行自己的快取](#如果您執行自己的快取) 所述的 Redis 或受控快取。當升級移動了內建的資料存放區時，請在升級之前先移動您自己的。
+
+#### 支援的版本
+
+OneUptime 健康狀態會將每個資料存放區回報的執行版本，與 OneUptime 可在其上執行的版本相比較，OneUptime 自己的資料存放區和您自己的都一樣：
+
+| 資料存放區 | OneUptime 可執行的最舊版本 | 經過測試的最新版本 | 新安裝執行的版本 |
+| --- | --- | --- | --- |
+| PostgreSQL | 15 | 17 | 17 |
+| ClickHouse | 26.7 | 26.7 | 26.7 |
+| Valkey | 7.2 | 9.1 | 9.1 |
+
+- 比最舊版本還舊的版本是需要修正的問題：OneUptime 健康狀態會指出它，以及 OneUptime 可執行的最舊版本。
+- 從某個版本生命週期結束（其專案停止修正它的那一天）的六個月前起，OneUptime 健康狀態就會發出警告，附上那一天以及應改用的版本，並在那一天之後繼續警告。依據 [PostgreSQL 的版本政策](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命週期於 2027 年 11 月 11 日結束，16 於 2028 年 11 月 9 日結束，17 於 2029 年 11 月 8 日結束。
+- 比經過測試的最新版本還新的版本值得留意，但不需要修正：就目前所知，OneUptime 能在其上運作。
+
+取代 Valkey 的 Redis 或受控快取不會回報 Valkey 版本，OneUptime 健康狀態也不會對它做任何說明。
+
+若要將 PostgreSQL 移到較新的主要版本（這需要傾印和還原）：
+
+- 在 Docker Compose 上，`npm run upgrade-postgres` 會將 OneUptime 自己的 PostgreSQL 從 15 移到 17，並保留舊資料，如 [將 PostgreSQL 移到較新的主要版本](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) 所述。新安裝從一開始就執行 17：`npm start` 會在 PostgreSQL 首次啟動之前，於 `config.env` 中設定 `POSTGRES_VERSION=17`。
+- 在 Kubernetes 上，對於已有資料的安裝，chart 自己的 PostgreSQL 會保持在 15，因為 PostgreSQL 17 無法在該資料上啟動。以 `postgresOperator.cnpg.migrateFrom: standalone` 將它移到執行 17 的 CloudNativePG 時，會透過傾印和還原來複製資料，因此也能跨越主要版本，如 [chart 的指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 所述。新安裝可以在首次啟動之前設定 `postgresql.image.tag: "17"`。
+- 您自己的 PostgreSQL 請依其提供者的說明移動。請先備份。
+
+### 發行通道
+
+OneUptime 經常發布新版本，而次要版本也可能包含不相容的變更。請選擇您的安裝要跟隨的通道：
+
+| 通道 | 執行的內容 | Docker Compose | Kubernetes |
+| --- | --- | --- | --- |
+| `release` | 每個版本，一發布就執行。這是預設值。 | `APP_TAG=release`，或 `enterprise-release` | 最新的 chart |
+| `stable` | 已發布一週且沒有修正版本的最新版本。更新較少，每次更新都經過驗證。 | `APP_TAG=stable`，或 `enterprise-stable` | 最新穩定版本的 chart，並設定 `updateCheck.channel: stable` |
+
+穩定通道每天一次移到已發布 7 天、且其主要和次要版本沒有任何修正版本的最新版本。它絕不會跳過主要版本，而且只有在本頁上該主要版本的說明指出您需要為它做什麼之後，才會移到新的主要版本。接著，該版本在 [GitHub](https://github.com/OneUptime/oneuptime/releases) 上的版本資訊會以「Stable channel」開頭，`stable` 分支以及映像檔的 `stable` 和 `enterprise-stable` 標籤都會指向它。`release` 仍是最新的版本，而固定的版本（例如 `APP_TAG=18.3.0`）則會保持不變。
+
+- 在 Docker Compose 上，請在 `config.env` 中設定 `APP_TAG=stable`，然後執行 `npm run update`。它會把此資料夾移到 `stable` 分支，並從此跟隨該分支，就像 `APP_TAG=release` 時跟隨 `release` 一樣。當正在執行的版本比最新的穩定版本還新時，它會在變更任何內容之前停止：請將 `APP_TAG` 設為正在執行的版本，直到穩定通道超過它為止。
+- 在 Kubernetes 上，請以 `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml` 升級到最新穩定版本的 chart（其版本號碼與該版本相同），並在您的 values 檔案中設定 `updateCheck.channel: stable`。
+
+在穩定通道上，[更新檢查](/docs/self-hosted/update-checks) 只會提供穩定版本，版本標籤和頁尾的標記也會說明此安裝跟隨穩定通道。
 
 ### 復原
 
