@@ -109,6 +109,7 @@ import {
   INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
   PostgresVolumeSource,
 } from "../../../Types/InstallationHealth/PostgresDisk";
+import { INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX } from "../../../Types/InstanceCapacity/PgBouncerPools";
 import fs from "fs";
 import {
   BackupScriptOffsiteOutcome,
@@ -2890,6 +2891,72 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
           }),
         ),
       ).toEqual([]);
+    });
+
+    // PgBouncer's pools hold PostgreSQL's count where large installs' sit (#12913).
+    test("behind PgBouncer, PostgreSQL connections are only something to fix, from 90%, with the pools' fix", () => {
+      const behindPgBouncer: (
+        totalConnections: number,
+        installKind?: ServerInstallKind,
+      ) => InstallationHealthFacts = (
+        totalConnections: number,
+        installKind: ServerInstallKind = ServerInstallKind.Unknown,
+      ): InstallationHealthFacts => {
+        return healthyFacts({
+          isBehindPgBouncer: true,
+          installKind: installKind,
+          postgresHealth: {
+            totalConnections: totalConnections,
+            maxConnections: 100,
+          },
+        });
+      };
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT - 1),
+        ),
+      ).toEqual([]);
+
+      const fix: InstallationHealthFinding = only(
+        behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT),
+      );
+
+      expect(fix.id).toBe(InstallationHealthFindingId.PostgresConnections);
+      expect(fix.level).toBe(InstallationHealthLevel.Fix);
+      expect(fix.sentence).toBe(
+        "PostgreSQL is using 90 of 100 connections (90%), risking connection refusal under load.",
+      );
+      expect(fix.fix).toBe(
+        INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.both,
+      );
+      expect(fix.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.postgres);
+
+      for (const installKind of [
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+      ] as const) {
+        expect(
+          only(behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT, installKind))
+            .fix,
+        ).toBe(
+          INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.byInstallKind[
+            installKind
+          ],
+        );
+      }
+
+      // It runs PgBouncer: never told to turn it on.
+      for (const installKind of [
+        ServerInstallKind.Unknown,
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+      ]) {
+        expect(
+          only(behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT, installKind))
+            .fixSentence,
+        ).not.toMatch(/enable pgbouncer|run pgbouncer|turn on pgbouncer/i);
+      }
     });
 
     // Of waits longer than 30 seconds, for a lock that is not advisory (#12780).

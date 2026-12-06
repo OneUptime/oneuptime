@@ -176,6 +176,7 @@ import {
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
 import { INSTALLATION_HEALTH_POSTGRES_WORDS } from "../../../Types/InstallationHealth/PostgresFindings";
 import { INSTALLATION_HEALTH_POSTGRES_DISK_SENTENCES } from "../../../Types/InstallationHealth/PostgresDisk";
+import { INSTALLATION_HEALTH_PGBOUNCER_SENTENCES } from "../../../Types/InstanceCapacity/PgBouncerPools";
 import { INSTALLATION_HEALTH_DATASTORE_ERROR_SENTENCES } from "../../../Types/InstallationHealth/DatastoreErrors";
 import {
   INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
@@ -1854,6 +1855,8 @@ const CARD_WORDS: Array<string> = [
   ...INSTALLATION_HEALTH_POSTGRES_WORDS,
   // And what PostgreSQL's disk and its slots say, and their fixes (#12766).
   ...INSTALLATION_HEALTH_POSTGRES_DISK_SENTENCES,
+  // And the PostgreSQL connections fix behind PgBouncer (#12913).
+  ...INSTALLATION_HEALTH_PGBOUNCER_SENTENCES,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,

@@ -41,6 +41,12 @@ import {
   POSTGRES_VOLUME_SETTINGS,
   PostgresVolumeSource,
 } from "../InstallationHealth/PostgresDisk";
+import {
+  InstanceCapacityPgBouncerReading,
+  isPgBouncerNearLimit,
+  PGBOUNCER_WAIT_CRITICAL_MS,
+  PGBOUNCER_WAIT_NEAR_LIMIT_MS,
+} from "./PgBouncerPools";
 
 /*
  * WHAT THIS SERVER IS ABOUT TO RUN OUT OF, AND THE ONE SETTING THAT GIVES
@@ -62,7 +68,9 @@ import {
  *   - PostgreSQL connections: every role's backends against what
  *     OneUptime's role can open - max_connections less the slots reserved
  *     for superusers (#12770) - past which PostgreSQL refuses every new
- *     connection.
+ *     connection. Behind PgBouncer (#12913, PgBouncerPools), PgBouncer's
+ *     pool instead: PostgreSQL's own count stops where the pool holds it,
+ *     while clients wait in PgBouncer for a connection.
  *   - PostgreSQL's disk (#12766): what its databases and WAL take of its
  *     volume, where the install tells its size (POSTGRES_VOLUME_SIZE_BYTES).
  *     When it fills, PostgreSQL refuses every write. Where the size is not
@@ -131,6 +139,8 @@ export enum InstanceCapacitySetting {
   Workers = "workers",
   TelemetryWriters = "telemetry-writers",
   PgBouncer = "pgbouncer",
+  // Behind PgBouncer (#12913): its pool's size, with PostgreSQL's max_connections.
+  PgBouncerPools = "pgbouncer-pools",
   /*
    * PostgreSQL's disk (#12766), by where its volume is: the chart's own
    * PostgreSQL, CloudNativePG's, or a disk an operator sized.
@@ -328,6 +338,12 @@ export interface InstanceCapacityFacts {
   queues: Array<InstanceCapacityQueueReading>;
   postgres: InstanceCapacityPostgresReading | null;
   /*
+   * PgBouncer's pools, where OneUptime reaches PostgreSQL through it
+   * (#12913): PostgreSQL connections is judged by them. Null: PgBouncer
+   * could not be read. Left out where PostgreSQL is reached directly.
+   */
+  pgbouncer?: InstanceCapacityPgBouncerReading | null | undefined;
+  /*
    * PostgreSQL's disk (#12766). Null: it could not be read. Left out by a
    * reader that does not ask: the check is Unknown.
    */
@@ -442,6 +458,8 @@ export interface InstanceCapacityResult {
   valkey?: InstanceCapacityValkeyDetail | undefined;
   queue?: InstanceCapacityQueueDetail | undefined;
   postgres?: InstanceCapacityPostgresDetail | undefined;
+  // Behind PgBouncer (#12913): its pools, in place of PostgreSQL's count.
+  pgbouncer?: InstanceCapacityPgBouncerReading | undefined;
   postgresDisk?: InstanceCapacityPostgresDiskDetail | undefined;
   clickhouseDisk?: InstanceCapacityClickhouseDiskDetail | undefined;
   probe?: InstanceCapacityProbeDetail | undefined;
@@ -549,6 +567,10 @@ export const INSTANCE_CAPACITY_MEASURES: {
   queueWaited: string;
   queueNoneWaiting: string;
   postgresUsage: string;
+  pgbouncerWaiting: string;
+  pgbouncerWaitingBriefly: string;
+  pgbouncerNoneWaiting: string;
+  pgbouncerPool: string;
   postgresDiskUsage: string;
   postgresDiskSizeNotTold: string;
   clickhouseDiskUsage: string;
@@ -571,6 +593,19 @@ export const INSTANCE_CAPACITY_MEASURES: {
   ),
   postgresUsage: translationKey(
     "PostgreSQL has {{percent}} of its connections in use: {{inUse}} of {{max}}.",
+  ),
+  // Behind PgBouncer (#12913): the clients waiting in its pool, and what it holds.
+  pgbouncerWaiting: translationKey(
+    "Clients wait in PgBouncer for a connection to PostgreSQL, the longest for {{waited}}.",
+  ),
+  pgbouncerWaitingBriefly: translationKey(
+    "Clients wait in PgBouncer for a connection to PostgreSQL, none of them yet for a second.",
+  ),
+  pgbouncerNoneWaiting: translationKey(
+    "No client waits in PgBouncer for a connection to PostgreSQL.",
+  ),
+  pgbouncerPool: translationKey(
+    "Its pool holds {{inUse}} of the {{poolSize}} connections it may open.",
   ),
   postgresDiskUsage: translationKey(
     "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.",
@@ -596,6 +631,8 @@ export const INSTANCE_CAPACITY_LIMITS: {
   nearLimit: string;
   probeNearLimit: string;
   valkeyRefuses: string;
+  pgbouncerNearLimit: string;
+  pgbouncerCritical: string;
   postgresDiskCritical: string;
   clickhouseDiskCritical: string;
   clickhouseDiskForecast: string;
@@ -608,6 +645,13 @@ export const INSTANCE_CAPACITY_LIMITS: {
   ),
   valkeyRefuses: translationKey(
     "Bulk telemetry is refused from {{refusePercent}}.",
+  ),
+  // Behind PgBouncer (#12913): how long a client waits in its pool.
+  pgbouncerNearLimit: translationKey(
+    "Near the limit once a client has waited {{nearLimit}} in PgBouncer, or clients wait at two reads a second apart; healthy again once none waits.",
+  ),
+  pgbouncerCritical: translationKey(
+    "Critical once one has waited {{critical}}: master admins are emailed again.",
   ),
   postgresDiskCritical: translationKey(
     "Critical from {{critical}}: master admins are emailed again.",
@@ -912,6 +956,47 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
     },
   },
   /*
+   * Behind PgBouncer (#12913): its pool binds, not max_connections alone,
+   * so its size together with what PostgreSQL allows, or a PostgreSQL
+   * that answers sooner. Never to turn PgBouncer on: it runs.
+   */
+  [InstanceCapacitySetting.PgBouncerPools]: {
+    template: translationKey(
+      "Give PgBouncer's pool more connections: raise {{poolSize}} and {{maxDbConnections}} together with PostgreSQL's {{maxConnections}} ({{composePoolSize}}, {{composeMaxDbConnections}} and {{composeMaxConnections}} in config.env on Docker Compose). Or give PostgreSQL more CPU, so each statement holds its connection for less time.",
+    ),
+    slots: {
+      poolSize: "pgbouncer.defaultPoolSize",
+      maxDbConnections: "pgbouncer.maxDbConnections",
+      maxConnections: "max_connections",
+      composePoolSize: "PGBOUNCER_DEFAULT_POOL_SIZE",
+      composeMaxDbConnections: "PGBOUNCER_MAX_DB_CONNECTIONS",
+      composeMaxConnections: "POSTGRES_MAX_CONNECTIONS",
+    },
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Give PgBouncer's pool more connections: raise {{poolSize}} and {{maxDbConnections}} in config.env together with {{maxConnections}}. Or give PostgreSQL more CPU, so each statement holds its connection for less time.",
+        ),
+        slots: {
+          poolSize: "PGBOUNCER_DEFAULT_POOL_SIZE",
+          maxDbConnections: "PGBOUNCER_MAX_DB_CONNECTIONS",
+          maxConnections: "POSTGRES_MAX_CONNECTIONS",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Give PgBouncer's pool more connections: raise {{poolSize}} and {{maxDbConnections}} together with PostgreSQL's {{maxConnections}}, and run {{upgrade}}. Or give PostgreSQL more CPU, so each statement holds its connection for less time.",
+        ),
+        slots: {
+          poolSize: "pgbouncer.defaultPoolSize",
+          maxDbConnections: "pgbouncer.maxDbConnections",
+          maxConnections: "max_connections",
+          upgrade: "helm upgrade",
+        },
+      },
+    },
+  },
+  /*
    * PostgreSQL's disk (#12766): the chart's own PostgreSQL and
    * CloudNativePG are Kubernetes' only, so on Docker Compose each names
    * config.env's size, as a disk an operator sized does there; a disk an
@@ -1079,6 +1164,7 @@ export default class InstanceCapacityUtil {
       }),
       InstanceCapacityUtil.evaluatePostgres({
         reading: data.facts.postgres,
+        pgbouncer: data.facts.pgbouncer,
         wasNearLimit: Boolean(
           before[InstanceCapacityCheck.PostgresConnections],
         ),
@@ -1353,11 +1439,23 @@ export default class InstanceCapacityUtil {
     };
   }
 
-  // PostgreSQL's connections in use, against what OneUptime's role can open.
+  /*
+   * PostgreSQL's connections in use, against what OneUptime's role can
+   * open; behind PgBouncer, its pools instead (evaluatePgBouncer, #12913).
+   */
   public static evaluatePostgres(data: {
     reading: InstanceCapacityPostgresReading | null;
+    // Left out where OneUptime reaches PostgreSQL directly.
+    pgbouncer?: InstanceCapacityPgBouncerReading | null | undefined;
     wasNearLimit: boolean;
   }): InstanceCapacityResult {
+    if (data.pgbouncer !== undefined) {
+      return InstanceCapacityUtil.evaluatePgBouncer({
+        reading: data.pgbouncer,
+        wasNearLimit: data.wasNearLimit,
+      });
+    }
+
     const base: InstanceCapacityResult = {
       check: InstanceCapacityCheck.PostgresConnections,
       state: InstanceCapacityState.Unknown,
@@ -1391,6 +1489,55 @@ export default class InstanceCapacityUtil {
         max: data.reading.max,
         percent: percent,
       },
+    };
+  }
+
+  /*
+   * PostgreSQL's connections behind PgBouncer (#12913): judged by its pool
+   * - the clients waiting in it for a connection, and how long - never by
+   * PostgreSQL's own count, which stops where the pool holds it. A pool
+   * that is full with no client waiting is healthy. Unknown while
+   * PgBouncer could not be read.
+   */
+  public static evaluatePgBouncer(data: {
+    reading: InstanceCapacityPgBouncerReading | null;
+    wasNearLimit: boolean;
+  }): InstanceCapacityResult {
+    const base: InstanceCapacityResult = {
+      check: InstanceCapacityCheck.PostgresConnections,
+      state: InstanceCapacityState.Unknown,
+      setting: InstanceCapacitySetting.PgBouncerPools,
+    };
+    const reading: InstanceCapacityPgBouncerReading | null = data.reading;
+
+    if (
+      !reading ||
+      !Array.isArray(reading.clientsWaiting) ||
+      reading.clientsWaiting.length === 0 ||
+      !isFiniteNumber(reading.maxWaitMs) ||
+      reading.maxWaitMs < 0
+    ) {
+      return base;
+    }
+
+    const pgbouncer: InstanceCapacityPgBouncerReading = {
+      clientsWaiting: reading.clientsWaiting.map((count: number): number => {
+        return readCount(count) ?? 0;
+      }),
+      maxWaitMs: reading.maxWaitMs,
+      serverConnections: readCount(reading.serverConnections),
+      poolSize: readCount(reading.poolSize),
+    };
+
+    return {
+      ...base,
+      state: isPgBouncerNearLimit({
+        reading: pgbouncer,
+        wasNearLimit: data.wasNearLimit,
+      })
+        ? InstanceCapacityState.NearLimit
+        : InstanceCapacityState.Healthy,
+      pgbouncer: pgbouncer,
     };
   }
 
@@ -1799,8 +1946,9 @@ export default class InstanceCapacityUtil {
 
   /*
    * The share a check is near its limit from, as a percent; none for a
-   * queue. ClickHouse's disk: the threshold its result was judged by, when
-   * it is handed one, else the default.
+   * queue, nor for PgBouncer's pools, judged by how long a client waits
+   * (#12913). ClickHouse's disk: the threshold its result was judged by,
+   * when it is handed one, else the default.
    */
   public static getNearLimitPercent(
     check: InstanceCapacityCheck,
@@ -1810,7 +1958,9 @@ export default class InstanceCapacityUtil {
       case InstanceCapacityCheck.ValkeyMemory:
         return VALKEY_MEMORY_NEAR_LIMIT_PERCENT;
       case InstanceCapacityCheck.PostgresConnections:
-        return POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT;
+        return result?.setting === InstanceCapacitySetting.PgBouncerPools
+          ? undefined
+          : POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT;
       case InstanceCapacityCheck.PostgresDisk:
         return POSTGRES_DISK_NEAR_LIMIT_PERCENT;
       case InstanceCapacityCheck.ClickhouseDisk:
@@ -1825,7 +1975,8 @@ export default class InstanceCapacityUtil {
   /*
    * Whether a result near its limit is critical in its email's badge:
    * Valkey already refusing bulk telemetry, PostgreSQL at
-   * POSTGRES_CONNECTIONS_CRITICAL_PERCENT, and ClickHouse's disk from
+   * POSTGRES_CONNECTIONS_CRITICAL_PERCENT (behind PgBouncer, a client
+   * waiting PGBOUNCER_WAIT_CRITICAL_MS), and ClickHouse's disk from
    * CLICKHOUSE_DISK_CRITICAL_PERCENT (getCriticalPercent).
    */
   public static isCritical(result: InstanceCapacityResult): boolean {
@@ -1861,6 +2012,11 @@ export default class InstanceCapacityUtil {
 
     if (result.postgres) {
       return result.postgres.percent >= POSTGRES_CONNECTIONS_CRITICAL_PERCENT;
+    }
+
+    // Behind PgBouncer (#12913): once a client has waited ten seconds.
+    if (result.pgbouncer) {
+      return result.pgbouncer.maxWaitMs >= PGBOUNCER_WAIT_CRITICAL_MS;
     }
 
     if (result.postgresDisk) {
@@ -2246,6 +2402,14 @@ export default class InstanceCapacityUtil {
       );
     }
 
+    // Behind PgBouncer (#12913): its pools, in place of PostgreSQL's count.
+    if (result.pgbouncer) {
+      return InstanceCapacityUtil.getPgBouncerMeasure(
+        result.pgbouncer,
+        translator,
+      );
+    }
+
     if (result.postgres) {
       return translator.translateTemplate(
         INSTANCE_CAPACITY_MEASURES.postgresUsage,
@@ -2350,6 +2514,56 @@ export default class InstanceCapacityUtil {
     return translator.translateTemplate(INSTANCE_CAPACITY_MEASURES.unknown);
   }
 
+  /*
+   * PgBouncer's pools (#12913): whether clients wait in them for a
+   * connection to PostgreSQL, the longest for how long, then what the pool
+   * holds of what it may open, where both were read.
+   */
+  private static getPgBouncerMeasure(
+    pgbouncer: InstanceCapacityPgBouncerReading,
+    translator: Translator,
+  ): string {
+    const isWaiting: boolean = pgbouncer.clientsWaiting.some(
+      (count: number): boolean => {
+        return count > 0;
+      },
+    );
+    const waiting: string =
+      pgbouncer.maxWaitMs >= PGBOUNCER_WAIT_NEAR_LIMIT_MS
+        ? translator.translateTemplate(
+            INSTANCE_CAPACITY_MEASURES.pgbouncerWaiting,
+            {
+              waited: InstanceCapacityUtil.formatDuration(
+                pgbouncer.maxWaitMs,
+                translator,
+              ),
+            },
+          )
+        : translator.translateTemplate(
+            isWaiting
+              ? INSTANCE_CAPACITY_MEASURES.pgbouncerWaitingBriefly
+              : INSTANCE_CAPACITY_MEASURES.pgbouncerNoneWaiting,
+          );
+
+    if (
+      pgbouncer.serverConnections === null ||
+      pgbouncer.poolSize === null ||
+      pgbouncer.poolSize <= 0
+    ) {
+      return waiting;
+    }
+
+    const pool: string = translator.translateTemplate(
+      INSTANCE_CAPACITY_MEASURES.pgbouncerPool,
+      {
+        inUse: translator.formatNumber(pgbouncer.serverConnections),
+        poolSize: translator.formatNumber(pgbouncer.poolSize),
+      },
+    );
+
+    return `${waiting} ${pool}`;
+  }
+
   private static getLimits(
     result: InstanceCapacityResult,
     translator: Translator,
@@ -2402,6 +2616,30 @@ export default class InstanceCapacityUtil {
         ];
       }
       case InstanceCapacityCheck.PostgresConnections:
+        // Behind PgBouncer (#12913): how long a client waits in its pool.
+        if (result.setting === InstanceCapacitySetting.PgBouncerPools) {
+          return [
+            translator.translateTemplate(
+              INSTANCE_CAPACITY_LIMITS.pgbouncerNearLimit,
+              {
+                nearLimit: InstanceCapacityUtil.formatDuration(
+                  PGBOUNCER_WAIT_NEAR_LIMIT_MS,
+                  translator,
+                ),
+              },
+            ),
+            translator.translateTemplate(
+              INSTANCE_CAPACITY_LIMITS.pgbouncerCritical,
+              {
+                critical: InstanceCapacityUtil.formatDuration(
+                  PGBOUNCER_WAIT_CRITICAL_MS,
+                  translator,
+                ),
+              },
+            ),
+          ];
+        }
+
         return [
           translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
             nearLimit: percent(POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT),
@@ -2694,6 +2932,33 @@ export default class InstanceCapacityUtil {
           inUse: inUse,
           max: max,
           percent: (inUse / max) * 100,
+        };
+      }
+    }
+
+    // Behind PgBouncer (#12913).
+    const pgbouncer: unknown = value["pgbouncer"];
+
+    if (isObject(pgbouncer) && Array.isArray(pgbouncer["clientsWaiting"])) {
+      const clientsWaiting: Array<number | null> = (
+        pgbouncer["clientsWaiting"] as Array<unknown>
+      ).map((count: unknown): number | null => {
+        return readCount(count);
+      });
+      const maxWaitMs: number | null = readCount(pgbouncer["maxWaitMs"]);
+
+      if (
+        clientsWaiting.length > 0 &&
+        clientsWaiting.every((count: number | null): boolean => {
+          return count !== null;
+        }) &&
+        maxWaitMs !== null
+      ) {
+        result.pgbouncer = {
+          clientsWaiting: clientsWaiting as Array<number>,
+          maxWaitMs: maxWaitMs,
+          serverConnections: readCount(pgbouncer["serverConnections"]),
+          poolSize: readCount(pgbouncer["poolSize"]),
         };
       }
     }

@@ -466,6 +466,72 @@ describe("a capacity check as the state machine takes it", () => {
     expect(critical!.isCritical).toBe(true);
   });
 
+  test("behind PgBouncer, clients waiting in its pool: the subject, the pool's setting, critical from ten seconds (#12913)", () => {
+    const waitingFor: (
+      maxWaitMs: number,
+    ) => InstanceHealthCheckResult | null = (
+      maxWaitMs: number,
+    ): InstanceHealthCheckResult | null => {
+      return evaluateWith(
+        healthyFacts({
+          installKind: ServerInstallKind.Kubernetes,
+          // PostgreSQL's own count, where the pools hold it.
+          postgres: { inUse: 360, max: 497 },
+          pgbouncer: {
+            clientsWaiting: [3, 5],
+            maxWaitMs: maxWaitMs,
+            serverConnections: 180,
+            poolSize: 180,
+          },
+        }),
+        InstanceCapacityCheck.PostgresConnections,
+      );
+    };
+    const near: InstanceHealthCheckResult | null = waitingFor(2500);
+    const critical: InstanceHealthCheckResult | null = waitingFor(12 * 1000);
+
+    expect(near!.isBreaching).toBe(true);
+    expect(near!.isCritical).toBe(false);
+    expect(near!.subject).toContain(
+      "ACTION REQUIRED: Statements wait in PgBouncer for a PostgreSQL connection (the longest for 3 seconds)",
+    );
+    expect(near!.breachMessage).toBe(
+      "PostgreSQL connections: near the limit. Clients wait in PgBouncer for a connection to PostgreSQL, the longest for 3 seconds. Its pool holds 180 of the 180 connections it may open.",
+    );
+    expect(near!.remediation).toBe(
+      "Give PgBouncer's pool more connections: raise pgbouncer.defaultPoolSize and pgbouncer.maxDbConnections together with PostgreSQL's max_connections, and run helm upgrade. Or give PostgreSQL more CPU, so each statement holds its connection for less time.",
+    );
+    // Judged by the wait, not by a share of a limit.
+    expect(near!.observedPercent).toBeUndefined();
+    expect(near!.thresholdPercent).toBeUndefined();
+    expect(critical!.isCritical).toBe(true);
+  });
+
+  test("behind PgBouncer, full pools with no client waiting are clear, and nothing says to turn PgBouncer on (#12913)", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        installKind: ServerInstallKind.DockerCompose,
+        postgres: { inUse: 200, max: 497 },
+        pgbouncer: {
+          clientsWaiting: [0, 0],
+          maxWaitMs: 0,
+          serverConnections: 200,
+          poolSize: 200,
+        },
+      }),
+      InstanceCapacityCheck.PostgresConnections,
+    );
+
+    expect(check!.isBreaching).toBe(false);
+    expect(check!.resolvedMessage).toBe(
+      "PostgreSQL connections: healthy again. No client waits in PgBouncer for a connection to PostgreSQL. Its pool holds 200 of the 200 connections it may open.",
+    );
+    expect(check!.remediation).toBe(
+      "Give PgBouncer's pool more connections: raise PGBOUNCER_DEFAULT_POOL_SIZE and PGBOUNCER_MAX_DB_CONNECTIONS in config.env together with POSTGRES_MAX_CONNECTIONS. Or give PostgreSQL more CPU, so each statement holds its connection for less time.",
+    );
+    expect(check!.remediation).not.toMatch(/turn on pgbouncer/i);
+  });
+
   test("PostgreSQL's disk near its limit, critical from 90%, and the setting where its volume is (#12766)", () => {
     const diskAt: (
       percent: number,

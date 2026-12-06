@@ -16,6 +16,7 @@ import {
   CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
   InstanceCapacityForecast,
 } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
+import { PGBOUNCER_WAIT_NEAR_LIMIT_MS } from "Common/Types/InstanceCapacity/PgBouncerPools";
 import { JSONObject } from "Common/Types/JSON";
 import { Translator } from "Common/Types/Translator";
 
@@ -72,6 +73,15 @@ export function getCapacitySubject(
   if (result.postgres) {
     return withHost(
       `ACTION REQUIRED: PostgreSQL is near its connection limit (${InstanceCapacityUtil.formatPercent(result.postgres.percent, translator)} in use)`,
+    );
+  }
+
+  // Behind PgBouncer (#12913): statements waiting in its pool.
+  if (result.pgbouncer) {
+    return withHost(
+      result.pgbouncer.maxWaitMs >= PGBOUNCER_WAIT_NEAR_LIMIT_MS
+        ? `ACTION REQUIRED: Statements wait in PgBouncer for a PostgreSQL connection (the longest for ${InstanceCapacityUtil.formatDuration(result.pgbouncer.maxWaitMs, translator)})`
+        : "ACTION REQUIRED: Statements wait in PgBouncer for a PostgreSQL connection",
     );
   }
 

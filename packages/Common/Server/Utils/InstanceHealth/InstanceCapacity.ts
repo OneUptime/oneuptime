@@ -39,6 +39,11 @@ import {
   InstallationHealthPostgresVolume,
   readPostgresVolume,
 } from "../../../Types/InstallationHealth/PostgresDisk";
+import { readPgBouncerPoolsReading } from "./PgBouncerPools";
+import {
+  InstanceCapacityPgBouncerReading,
+  isPostgresBehindPgBouncer,
+} from "../../../Types/InstanceCapacity/PgBouncerPools";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import { getClickhouseDiskScope } from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
 import {
@@ -72,7 +77,8 @@ import { readQueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
  *     of its prioritized set - and three fields of that job's hash, never
  *     its data, which for telemetry is the whole batch;
  *   - PostgreSQL: one aggregate over pg_stat_database and pg_settings
- *     (PostgresReadings);
+ *     (PostgresReadings); behind PgBouncer, SHOW POOLS twice a second
+ *     apart and SHOW DATABASES on its console (PgBouncerPools, #12913);
  *   - ClickHouse's disks: one read of system.disks on every replica
  *     (getClickhouseDiskSnapshots), and the ClickHouse page's settings
  *     for them from the server's one GlobalConfig row; and when each
@@ -474,6 +480,32 @@ export async function readPostgresDisk(
 }
 
 /*
+ * PgBouncer's pools, where OneUptime reaches PostgreSQL through it
+ * (#12913, PgBouncerPools): undefined where it does not, null when
+ * PgBouncer could not be read, or not within READ_TIMEOUT_MS.
+ */
+export async function readPgBouncer(
+  env: Record<string, string | undefined> = process.env,
+): Promise<InstanceCapacityPgBouncerReading | null | undefined> {
+  if (!isPostgresBehindPgBouncer(env)) {
+    return undefined;
+  }
+
+  try {
+    return await withReadTimeout(
+      "PgBouncer",
+      (): Promise<InstanceCapacityPgBouncerReading | null | undefined> => {
+        return readPgBouncerPoolsReading({ env: env });
+      },
+    );
+  } catch (err) {
+    logger.warn("InstanceCapacity: could not read PgBouncer's pools.");
+    logger.warn(err);
+    return null;
+  }
+}
+
+/*
  * ClickHouse's writable local disks, every shard's and replica's, or null
  * when ClickHouse could not be read: never an empty answer for a
  * ClickHouse that did not answer.
@@ -713,6 +745,7 @@ export async function readInstanceCapacityFacts(
     isTelemetryWriterShedding,
     clickhouseDiskForecastReads,
     postgresDisk,
+    pgbouncer,
   ]: [
     Array<InstanceCapacityValkeyReading>,
     Array<InstanceCapacityQueueReading>,
@@ -726,6 +759,7 @@ export async function readInstanceCapacityFacts(
     boolean,
     ClickhouseDiskForecastReads | null,
     InstanceCapacityPostgresDiskReading | null,
+    InstanceCapacityPgBouncerReading | null | undefined,
   ] = await Promise.all([
     readValkeyMemory(),
     readQueueWaits(nowMs),
@@ -736,12 +770,15 @@ export async function readInstanceCapacityFacts(
     readTelemetryWriterShedding(),
     readClickhouseDiskForecastReadsOrNone(nowMs),
     readPostgresDisk(),
+    readPgBouncer(),
   ]);
 
   return {
     valkey: valkey,
     queues: queues,
     postgres: postgres,
+    // Behind PgBouncer, its pools, which PostgreSQL connections is judged by (#12913).
+    ...(pgbouncer !== undefined ? { pgbouncer: pgbouncer } : {}),
     // PostgreSQL's disk, where the install tells its size (#12766).
     postgresDisk: postgresDisk,
     clickhouseDisks: clickhouseDisks

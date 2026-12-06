@@ -312,6 +312,28 @@ deployment:
   databaseMaxOpenConnections: 80
 ```
 
+## Statements waiting in PgBouncer
+
+With PgBouncer on (`pgbouncer.enabled`, or a scale profile from `medium` up),
+PostgreSQL sees only the connections PgBouncer's pool opens: on each PgBouncer,
+at most `pgbouncer.defaultPoolSize`, capped by `pgbouncer.maxDbConnections`.
+Once they are all in use, statements wait in PgBouncer and, after
+`pgbouncer.queryWaitTimeoutSeconds` (30 by default), are refused, while
+PostgreSQL's own count stays well below its `max_connections`.
+
+**Health > Capacity** reads PgBouncer's pool for this: **PostgreSQL
+connections** is near its limit once a statement has waited a second in
+PgBouncer, or statements wait at two reads a second apart, and the master
+admins get an email. A pool that is full with nothing waiting is healthy.
+Raise `pgbouncer.defaultPoolSize` and `pgbouncer.maxDbConnections` together
+with PostgreSQL's `max_connections`, keeping `pgbouncer.replicaCount` x
+`pgbouncer.maxDbConnections` below it, then run `helm upgrade`. Or give
+PostgreSQL more CPU, so each statement holds its connection for less time.
+
+Behind PgBouncer, **OneUptime Health** calls PostgreSQL's connections
+something to fix only from 90% of what OneUptime's role can open: below that,
+the pools are where they are meant to be.
+
 ## PostgreSQL's disk filling up
 
 Every incident, alert, monitor status change and on-call event is saved in

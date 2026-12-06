@@ -4391,6 +4391,11 @@ project's owners about its custom domains' certificates (#12983).
   {{- else }}
   value: {{ $.Values.externalPostgres.port | quote }}
   {{- end }}
+{{- /* Behind PgBouncer: Health > Capacity reads its pools (#12913, PgBouncerPools). */}}
+{{- if and $pgbouncerEnabled (not $.DirectPostgres) }}
+- name: DATABASE_POOLER
+  value: "pgbouncer"
+{{- end }}
 {{- if not $.DirectPostgres }}
 {{- if $cnpg.enabled }}
 {{- $cnpgReadReplica := $cnpg.readReplica | default dict }}

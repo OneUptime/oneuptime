@@ -251,6 +251,7 @@ import PostgresDiskUtil, {
   InstallationHealthPostgresIdleSlot,
   PostgresDiskVerdict,
 } from "./PostgresDisk";
+import { INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX } from "../InstanceCapacity/PgBouncerPools";
 import RealtimeConnectionErrorsUtil, {
   REALTIME_PATH,
   RealtimeConnectionErrorCounts,
@@ -3346,6 +3347,13 @@ export interface InstallationHealthFacts {
    */
   postgresPool?: InstallationHealthPostgresPool | null | undefined;
   /*
+   * Whether OneUptime reaches PostgreSQL through PgBouncer
+   * (isPostgresBehindPgBouncer, #12913): its pools then hold PostgreSQL's
+   * connections, and the PostgreSQL connections finding is theirs. Left
+   * out: directly.
+   */
+  isBehindPgBouncer?: boolean | undefined;
+  /*
    * The last write PostgreSQL refused for its full disk, while it is
    * remembered (PostgresDiskFullWrites, #12766). Left out by a reader that
    * does not read it, or while Valkey does not answer.
@@ -4094,6 +4102,45 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * PostgreSQL's connections behind PgBouncer (#12913): its pools hold
+   * them where large installs' sit, up to 75% of max_connections, so only
+   * a share that leaves PostgreSQL no room is something to fix, and its
+   * fix is the pools' (PgBouncerPools), never to turn PgBouncer on.
+   */
+  private static postgresConnectionsBehindPgBouncer(data: {
+    connections: { inUse: number; limit: number; percent: number };
+    installKind: ServerInstallKind | undefined;
+  }): InstallationHealthFinding | null {
+    if (data.connections.percent < POSTGRES_CONNECTIONS_FIX_PERCENT) {
+      return null;
+    }
+
+    const words: { title: string; words: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.PostgresConnections
+      ];
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.PostgresConnections,
+      level: InstallationHealthLevel.Fix,
+      title: words.title,
+      words: words.words,
+      fix: getInstallKindWords({
+        installKind: data.installKind,
+        both: INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.both,
+        byInstallKind:
+          INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.byInstallKind,
+      }),
+      values: {
+        active: String(Math.floor(data.connections.inUse)),
+        max: String(Math.floor(data.connections.limit)),
+        percent: String(Math.round(data.connections.percent)),
+      },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
+  }
+
   public static postgresHealthFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -4126,7 +4173,18 @@ export default class InstallationHealthUtil {
       max: pg.maxConnections,
     });
 
-    if (connections) {
+    if (connections && facts.isBehindPgBouncer) {
+      // Behind PgBouncer, its pools hold the count where they are meant to (#12913).
+      const behindPgBouncer: InstallationHealthFinding | null =
+        InstallationHealthUtil.postgresConnectionsBehindPgBouncer({
+          connections: connections,
+          installKind: facts.installKind,
+        });
+
+      if (behindPgBouncer) {
+        findings.push(behindPgBouncer);
+      }
+    } else if (connections) {
       const percent: number = connections.percent;
 
       if (percent >= POSTGRES_CONNECTIONS_WARN_PERCENT) {

@@ -9,6 +9,7 @@ import WorkerQueues from "../../../../Server/Infrastructure/WorkerQueues";
 import MonitorProbeService from "../../../../Server/Services/MonitorProbeService";
 import ProbeService from "../../../../Server/Services/ProbeService";
 import * as ClickhouseCapacity from "../../../../Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
+import * as PgBouncerPools from "../../../../Server/Utils/InstanceHealth/PgBouncerPools";
 import logger from "../../../../Server/Utils/Logger";
 import {
   getWaitingSinceMs,
@@ -17,6 +18,7 @@ import {
   readGlobalProbeBacklog,
   readInstanceCapacityFacts,
   readOldestWaitingMs,
+  readPgBouncer,
   readPostgresConnections,
   readPostgresDisk,
   readQueueWaits,
@@ -31,6 +33,7 @@ import {
   POSTGRES_WAL_SIZE_SQL,
 } from "../../../../Server/Utils/InstanceHealth/PostgresReadings";
 import { PostgresVolumeSource } from "../../../../Types/InstallationHealth/PostgresDisk";
+import { InstanceCapacityPgBouncerReading } from "../../../../Types/InstanceCapacity/PgBouncerPools";
 import {
   INSTANCE_CAPACITY_QUEUES,
   InstanceCapacityFacts,
@@ -616,6 +619,46 @@ describe("PostgreSQL's disk (#12766)", () => {
       }),
     } as never);
     expect(await readPostgresDisk(CHART_ENV)).toBeNull();
+  });
+});
+
+describe("PgBouncer's pools (#12913)", () => {
+  const READING: InstanceCapacityPgBouncerReading = {
+    clientsWaiting: [2, 3],
+    maxWaitMs: 1500,
+    serverConnections: 180,
+    poolSize: 180,
+  };
+
+  test("are read where OneUptime reaches PostgreSQL through PgBouncer", async () => {
+    const read: SpyInstance<typeof PgBouncerPools.readPgBouncerPoolsReading> =
+      jest
+        .spyOn(PgBouncerPools, "readPgBouncerPoolsReading")
+        .mockResolvedValue(READING);
+
+    expect(await readPgBouncer({ DATABASE_POOLER: "pgbouncer" })).toEqual(
+      READING,
+    );
+    expect(await readPgBouncer({ DATABASE_HOST: "pgbouncer" })).toEqual(
+      READING,
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test("are not asked where it reaches PostgreSQL directly", async () => {
+    const read: SpyInstance<typeof PgBouncerPools.readPgBouncerPoolsReading> =
+      jest.spyOn(PgBouncerPools, "readPgBouncerPoolsReading");
+
+    expect(await readPgBouncer({ DATABASE_HOST: "postgres" })).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("a PgBouncer that fails is null, never healthy", async () => {
+    jest
+      .spyOn(PgBouncerPools, "readPgBouncerPoolsReading")
+      .mockRejectedValue(new Error("connect ECONNREFUSED 10.0.0.7:6432"));
+
+    expect(await readPgBouncer({ DATABASE_POOLER: "pgbouncer" })).toBeNull();
   });
 });
 

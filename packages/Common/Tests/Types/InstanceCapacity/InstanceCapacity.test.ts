@@ -18,6 +18,7 @@ import InstanceCapacityUtil, {
   InstanceCapacityProbeReading,
   InstanceCapacityResult,
   InstanceCapacitySetting,
+  InstanceCapacitySettingSentence,
   InstanceCapacityState,
   InstanceCapacityValkey,
   InstanceCapacityWords,
@@ -36,6 +37,7 @@ import InstanceCapacityUtil, {
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { PostgresVolumeSource } from "../../../Types/InstallationHealth/PostgresDisk";
+import { InstanceCapacityPgBouncerReading } from "../../../Types/InstanceCapacity/PgBouncerPools";
 import {
   createTranslator,
   getTemplatePlaceholders,
@@ -821,6 +823,173 @@ describe("PostgreSQL connections", () => {
   test("is critical from 90%", () => {
     expect(InstanceCapacityUtil.isCritical(postgresAt(89, false))).toBe(false);
     expect(InstanceCapacityUtil.isCritical(postgresAt(90, false))).toBe(true);
+  });
+});
+
+describe("PostgreSQL's connections behind PgBouncer (#12913)", () => {
+  const behind: (
+    pgbouncer: InstanceCapacityPgBouncerReading | null,
+    wasNearLimit?: boolean,
+  ) => InstanceCapacityResult = (
+    pgbouncer: InstanceCapacityPgBouncerReading | null,
+    wasNearLimit: boolean = false,
+  ): InstanceCapacityResult => {
+    return InstanceCapacityUtil.evaluate({
+      // PostgreSQL's own count, where the pools hold it: 36% of 497.
+      facts: facts({ postgres: { inUse: 180, max: 497 }, pgbouncer }),
+      nearLimitBefore: {
+        [InstanceCapacityCheck.PostgresConnections]: wasNearLimit,
+      },
+    }).find((result: InstanceCapacityResult) => {
+      return result.check === InstanceCapacityCheck.PostgresConnections;
+    })!;
+  };
+  const pools: (
+    clientsWaiting: Array<number>,
+    maxWaitMs: number,
+  ) => InstanceCapacityPgBouncerReading = (
+    clientsWaiting: Array<number>,
+    maxWaitMs: number,
+  ): InstanceCapacityPgBouncerReading => {
+    return {
+      clientsWaiting,
+      maxWaitMs,
+      serverConnections: 180,
+      poolSize: 180,
+    };
+  };
+  const en: Translator = adminTranslator("en");
+
+  test("full pools with no client waiting are healthy, judged by PgBouncer's pool", () => {
+    const result: InstanceCapacityResult = behind(pools([0, 0], 0));
+
+    expect(result.state).toBe(InstanceCapacityState.Healthy);
+    expect(result.setting).toBe(InstanceCapacitySetting.PgBouncerPools);
+    expect(result.postgres).toBeUndefined();
+    expect(InstanceCapacityUtil.getWords(result, en).measure).toBe(
+      "No client waits in PgBouncer for a connection to PostgreSQL. Its pool holds 180 of the 180 connections it may open.",
+    );
+  });
+
+  test("a client that has waited a second is near the limit, and critical from ten", () => {
+    const near: InstanceCapacityResult = behind(pools([2, 4], 1500));
+
+    expect(near.state).toBe(InstanceCapacityState.NearLimit);
+    expect(InstanceCapacityUtil.isCritical(near)).toBe(false);
+    expect(
+      InstanceCapacityUtil.isCritical(behind(pools([2, 4], 10 * 1000))),
+    ).toBe(true);
+
+    const words: InstanceCapacityWords = InstanceCapacityUtil.getWords(
+      near,
+      en,
+    );
+
+    expect(words.title).toBe("PostgreSQL connections");
+    expect(words.measure).toBe(
+      "Clients wait in PgBouncer for a connection to PostgreSQL, the longest for 2\u00A0seconds. Its pool holds 180 of the 180 connections it may open.",
+    );
+    expect(words.limits).toEqual([
+      "Near the limit once a client has waited 1\u00A0second in PgBouncer, or clients wait at two reads a second apart; healthy again once none waits.",
+      "Critical once one has waited 10\u00A0seconds: master admins are emailed again.",
+    ]);
+    // Judged by the wait, not by a share of a limit.
+    expect(InstanceCapacityUtil.getObservedPercent(near)).toBeUndefined();
+    expect(
+      InstanceCapacityUtil.getNearLimitPercent(near.check, near),
+    ).toBeUndefined();
+  });
+
+  test("clients waiting at both reads are near, however briefly; once near, until none waits", () => {
+    const briefly: InstanceCapacityResult = behind(pools([1, 3], 200));
+
+    expect(briefly.state).toBe(InstanceCapacityState.NearLimit);
+    expect(InstanceCapacityUtil.getWords(briefly, en).measure).toBe(
+      "Clients wait in PgBouncer for a connection to PostgreSQL, none of them yet for a second. Its pool holds 180 of the 180 connections it may open.",
+    );
+    expect(behind(pools([0, 2], 200)).state).toBe(
+      InstanceCapacityState.Healthy,
+    );
+    expect(behind(pools([0, 2], 200), true).state).toBe(
+      InstanceCapacityState.NearLimit,
+    );
+    expect(behind(pools([0, 0], 0), true).state).toBe(
+      InstanceCapacityState.Healthy,
+    );
+  });
+
+  test("a PgBouncer that could not be read is Unknown, with PgBouncer's limits and setting still", () => {
+    const result: InstanceCapacityResult = behind(null);
+
+    expect(result.state).toBe(InstanceCapacityState.Unknown);
+    expect(result.setting).toBe(InstanceCapacitySetting.PgBouncerPools);
+    expect(InstanceCapacityUtil.getWords(result, en).limits[0]).toContain(
+      "in PgBouncer",
+    );
+  });
+
+  test("names PgBouncer's pool with max_connections, for each install, and never to turn PgBouncer on", () => {
+    expect(
+      InstanceCapacityUtil.getSettingSentence(
+        InstanceCapacitySetting.PgBouncerPools,
+        ServerInstallKind.Kubernetes,
+      ).slots,
+    ).toEqual({
+      poolSize: "pgbouncer.defaultPoolSize",
+      maxDbConnections: "pgbouncer.maxDbConnections",
+      maxConnections: "max_connections",
+      upgrade: "helm upgrade",
+    });
+    expect(
+      InstanceCapacityUtil.getSettingSentence(
+        InstanceCapacitySetting.PgBouncerPools,
+        ServerInstallKind.DockerCompose,
+      ).slots,
+    ).toEqual({
+      poolSize: "PGBOUNCER_DEFAULT_POOL_SIZE",
+      maxDbConnections: "PGBOUNCER_MAX_DB_CONNECTIONS",
+      maxConnections: "POSTGRES_MAX_CONNECTIONS",
+    });
+
+    for (const installKind of [
+      ServerInstallKind.Kubernetes,
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Unknown,
+    ]) {
+      const sentence: InstanceCapacitySettingSentence =
+        InstanceCapacityUtil.getSettingSentence(
+          InstanceCapacitySetting.PgBouncerPools,
+          installKind,
+        );
+
+      expect(sentence.template).not.toMatch(/turn on pgbouncer/i);
+      expect(Object.values(sentence.slots)).not.toContain(
+        "pgbouncer.enabled: true",
+      );
+      expect(Object.values(sentence.slots)).not.toContain(
+        "COMPOSE_PROFILES=pgbouncer",
+      );
+    }
+  });
+
+  test("reads back as it was sent", () => {
+    const result: InstanceCapacityResult = behind(pools([2, 4], 1500));
+
+    expect(
+      InstanceCapacityUtil.parseResult(JSON.parse(JSON.stringify(result))),
+    ).toEqual(result);
+  });
+
+  test("PostgreSQL reached directly keeps its own measure and advice", () => {
+    const direct: InstanceCapacityResult = InstanceCapacityUtil.evaluate({
+      facts: facts(),
+    }).find((result: InstanceCapacityResult) => {
+      return result.check === InstanceCapacityCheck.PostgresConnections;
+    })!;
+
+    expect(direct.setting).toBe(InstanceCapacitySetting.PgBouncer);
+    expect(direct.postgres).toEqual({ inUse: 20, max: 100, percent: 20 });
+    expect(direct.pgbouncer).toBeUndefined();
   });
 });
 
