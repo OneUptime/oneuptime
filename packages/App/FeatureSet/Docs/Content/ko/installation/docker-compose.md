@@ -461,7 +461,7 @@ Docker Compose는 서버 한 대에서 각 서비스를 하나씩 실행하므�
 | **방화벽** | 인터넷에는 포트 80과 443(그리고 SSH)만 열려 있습니다. OneUptime은 PostgreSQL의 포트 5400을 `127.0.0.1`에만 게시합니다. 직접 게시하는 다른 포트는 클라우드 공급자의 방화벽으로 닫으세요. `ufw` 규칙은 Docker가 게시하는 포트에 적용되지 않습니다. |
 | **부팅 시 시작** | Docker가 부팅할 때마다 시작되므로 재부팅 후에도 OneUptime이 다시 올라옵니다. systemd가 있는 서버에서는 `systemctl is-enabled docker`가 `enabled`를 출력합니다. 출력하지 않으면 `sudo systemctl enable docker`를 실행하세요. 설치 프로그램이 이 설정을 켜며, 꺼져 있으면 `npm start`와 `npm run doctor`가 알려 줍니다. |
 | **방문자 주소** | Admin Dashboard의 **OneUptime 상태** 페이지가 여러 사람이 한 주소에서 로그인한다고 알리지 않습니다. [방문자 주소](#방문자-주소)를 참고하세요. |
-| **백업** | PostgreSQL을 매일 백업하고 사본을 서버 밖으로 옮깁니다. [백업과 복원](#백업과-복원)을 참고하세요. 복원 훈련을 마쳤습니다. [재해 복구](/docs/installation/disaster-recovery#rehearse-a-restore)를 참고하세요. |
+| **백업** | PostgreSQL을 매일 백업하고 사본을 서버 밖으로 옮깁니다. [백업과 복원](#백업과-복원)을 참고하세요. 복원 훈련을 마쳤습니다. [재해 복구](/docs/installation/disaster-recovery#복원-미리-연습하기)를 참고하세요. |
 | **이메일** | OneUptime이 초대와 알림을 보낼 수 있도록 Admin Dashboard의 **설정 > 알림 > 이메일**에 메일 서버가 설정되어 있습니다. [SMTP](/docs/emails/smtp)를 참고하세요. |
 | **디스크** | 여유 공간을 지켜봅니다. ClickHouse는 보관하는 텔레메트리에 따라 커집니다([사이징 및 용량 계획](/docs/installation/sizing) 참고). 각 컨테이너의 로그는 최대 50 MB(회전 파일 3개)로 제한됩니다. Docker의 데이터 루트가 늘릴 여유가 있는 디스크에 있습니다. [OneUptime의 데이터를 전용 디스크에 두기](#oneuptime의-데이터를-전용-디스크에-두기)를 참고하세요. |
 | **업데이트** | OneUptime을 적어도 일주일에 한 번 업데이트합니다. 릴리스는 자주 나옵니다. [OneUptime 업데이트](#oneuptime-업데이트)를 참고하세요. |
