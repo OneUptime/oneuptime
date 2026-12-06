@@ -21,6 +21,7 @@ Docker Compose keeps each datastore in a Docker volume named after the project: 
 | Volume | What it holds | What losing it costs | How to recover | Does OneUptime tell you? |
 | --- | --- | --- | --- | --- |
 | `oneuptime_postgres` | Everything you set up: projects, monitors, incidents, on-call policies, status pages, users, uploaded files, and the server's own settings. | Everything. OneUptime starts again as a new server, with no accounts. | Restore the last backup with `npm run restore` (see [Back up and restore](/docs/installation/docker-compose)), or the Enterprise Edition's (see [Restore a backup](/docs/installation/backups#還原備份)). | No: it shows its sign-up page, as a new server does. While PostgreSQL does not answer, **OneUptime Health** lists **PostgreSQL** (`postgres`). |
+| `oneuptime_postgres-17` | PostgreSQL 17's data, once `npm run upgrade-postgres` has moved there everything `oneuptime_postgres` held: `config.env` then says `POSTGRES_VOLUME=postgres-17`. | Everything, as losing `oneuptime_postgres` would before the move. Until you remove `oneuptime_postgres`, it keeps the data from before the move, without what was written since. | Restore the last backup with `npm run restore`, as for `oneuptime_postgres`. | No, as for `oneuptime_postgres`. |
 | `oneuptime_clickhouse` | Logs, metrics, traces, exceptions and monitor logs, and ClickHouse Keeper's records of the tables, which ClickHouse needs to write to them. | The telemetry history. OneUptime creates empty tables when it starts, and keeps new telemetry from then on. | Restore a ClickHouse backup (see [Restore ClickHouse on the new server](/docs/installation/move#restore-clickhouse-on-the-new-server)), or start with empty tables. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). When its disk fills: **ClickHouse disk** (`clickhouse-disk`). |
 | `oneuptime_valkey` | Nothing, unless `VALKEY_APPEND_ONLY=yes`: then the jobs waiting to run, and what they read, such as telemetry already accepted but not yet saved. | Those jobs and that telemetry, as any restart of Valkey does without `VALKEY_APPEND_ONLY=yes`. | Nothing to restore. OneUptime fills its cache again, and its repeating jobs come back on their own. | No. While Valkey does not answer: **Valkey** (`valkey`). When it cannot write to the volume: **Valkey persistence** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | ClamAV's malware signatures, when `COMPOSE_PROFILES=clamav` runs it. | A new download of the signatures. Uploads are refused until ClamAV answers. | Nothing to restore: ClamAV downloads them when it starts. | No. |
@@ -82,7 +83,7 @@ Until a backup has been restored, you do not know that it can be. Restore one wh
 
 ### Rehearse on Docker Compose
 
-`npm run restore` restores into a database of another name while OneUptime keeps running on its own. Run it without `--with-clickhouse`, which would replace ClickHouse's tables.
+`npm run restore` restores into a database of another name while OneUptime keeps running on its own. Run it without `--with-clickhouse`, which would replace ClickHouse's tables. Between rehearsals, `npm run backup -- --verify`, or `BACKUP_VERIFY=weekly` in `config.env`, restores the dump into a scratch PostgreSQL and says whether it restores: see [Check that a backup restores](/docs/installation/docker-compose#check-that-a-backup-restores).
 
 :::steps
 #### Point the restore at a scratch database
@@ -122,7 +123,7 @@ Once a year, rehearse the loss of the whole server: on another server, follow [D
 
 ### Rehearse the Enterprise Edition's backups
 
-Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. A restored database also brings the backup settings of the install that made it, so the steps below keep the staging install away from your production backups.
+Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. A restored database also brings the backup settings of the install that made it, so the steps below keep the staging install away from your production backups. Between rehearsals, the weekly [restore drill](/docs/installation/backups#restore-drills) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
 
 :::steps
 #### Take a backup with the schedule off

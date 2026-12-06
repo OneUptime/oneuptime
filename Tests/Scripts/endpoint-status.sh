@@ -18,7 +18,10 @@
 # chart's test pod's https://<host>, must present a certificate curl trusts.
 #
 # ENDPOINT_STATUS_RETRIES sets how many times it asks, 15 seconds apart: 20
-# unless it says otherwise.
+# unless it says otherwise. ENDPOINT_STATUS_PROXY_PROTOCOL=true has curl open
+# each connection with the PROXY protocol (--haproxy-protocol), as a load
+# balancer in front does, for an ingress that takes only such connections
+# (INGRESS_PROXY_PROTOCOL=true, #12980).
 
 # Set the endpoint URL
 endpoint_url=$2
@@ -46,6 +49,10 @@ if [ -n "$resolve" ]; then
     if [ -n "$connected_to" ]; then
         where="$endpoint_url at $connected_to"
     fi
+fi
+
+if [ "${ENDPOINT_STATUS_PROXY_PROTOCOL-}" = "true" ]; then
+    curl_target+=(--haproxy-protocol)
 fi
 
 # 20 attempts, 15 seconds apart: five minutes for this endpoint to answer,

@@ -4,6 +4,7 @@ import BackupSetting from "../../../../Models/DatabaseModels/BackupSetting";
 import EnterpriseFeature from "../../../../Server/Enterprise/EnterpriseFeature";
 import BackupSettingService from "../../../../Server/Services/BackupSettingService";
 import EnterpriseBackupSchedule from "../../../../Server/Utils/Backup/EnterpriseBackupSchedule";
+import { BackupFrequency } from "../../../../Types/Backup/BackupSchedule";
 import ObjectID from "../../../../Types/ObjectID";
 import {
   installFakeEnterpriseModuleWithFeatures,
@@ -97,6 +98,61 @@ describe("whether the Enterprise Edition's scheduled backups are on", () => {
       query: {},
       select: { _id: true, isEnabled: true },
       props: { isRoot: true },
+    });
+  });
+});
+
+/*
+ * The schedule the setup checklist judges the last backup by (#12900): on
+ * or off, how often, when it runs next and whether the license lets it.
+ */
+describe("the schedule, as the setup checklist reads it", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    uninstallEnterpriseModule();
+  });
+
+  test("the Community Edition has none, and nothing is read", async () => {
+    uninstallEnterpriseModule();
+    const read: SpyInstance<typeof BackupSettingService.findOneBy> =
+      savedSetting(settingThat(true));
+
+    expect(await EnterpriseBackupSchedule.read()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("none until backups are set up", async () => {
+    installFakeEnterpriseModuleWithFeatures([EnterpriseFeature.Backups]);
+    savedSetting(null);
+
+    expect(await EnterpriseBackupSchedule.read()).toBeNull();
+  });
+
+  test("on, how often and when it runs next: a retry of a backup a restart cut short first", async () => {
+    installFakeEnterpriseModuleWithFeatures([EnterpriseFeature.Backups]);
+    const setting: BackupSetting = settingThat(undefined);
+    setting.frequency = BackupFrequency.Weekly;
+    setting.nextBackupAt = new Date("2026-11-15T02:00:00.000Z");
+    setting.retryBackupAt = new Date("2026-11-11T02:10:00.000Z");
+    savedSetting(setting);
+
+    expect(await EnterpriseBackupSchedule.read()).toEqual({
+      isEnabled: true,
+      frequency: BackupFrequency.Weekly,
+      nextBackupAt: "2026-11-11T02:10:00.000Z",
+      isLicensed: true,
+    });
+  });
+
+  test("turned off, and a license without backups, are said as they are", async () => {
+    installFakeEnterpriseModuleWithFeatures([]);
+    savedSetting(settingThat(false));
+
+    expect(await EnterpriseBackupSchedule.read()).toEqual({
+      isEnabled: false,
+      frequency: BackupFrequency.Daily,
+      nextBackupAt: null,
+      isLicensed: false,
     });
   });
 });

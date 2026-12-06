@@ -1050,7 +1050,7 @@ describe("what reached the phone", () => {
     return row as Array<string>;
   };
 
-  it("finds the four places a final status is recorded", () => {
+  it("finds the five places a final status is recorded", () => {
     expect(
       calls
         .map((call: DeliveryCall): string => {
@@ -1062,6 +1062,8 @@ describe("what reached the phone", () => {
         "App/FeatureSet/Notification/API/Call.ts",
         "App/FeatureSet/Notification/API/SMS.ts",
         "App/FeatureSet/Notification/API/WhatsApp.ts",
+        // What the server's mail service says of its emails later (#12950).
+        "App/FeatureSet/Notification/Services/EmailEvents/EmailEventRecorder.ts",
         "Common/Server/Services/ExpoPushReceiptService.ts",
       ].sort(),
     );
@@ -1101,7 +1103,6 @@ describe("what reached the phone", () => {
     expect(silent.sort()).toEqual(
       [
         "custom_channel",
-        "email",
         "mattermost",
         "microsoft_teams",
         "slack",
@@ -1110,7 +1111,7 @@ describe("what reached the phone", () => {
       ].sort(),
     );
     expect(section(heading)).toContain(
-      "- Email, Telegram, webhooks, chat and custom channels report no final status.",
+      "- Telegram, webhooks, chat and custom channels report no final status.",
     );
     // The gateway has no status callback: it is never a provider of one.
     expect(

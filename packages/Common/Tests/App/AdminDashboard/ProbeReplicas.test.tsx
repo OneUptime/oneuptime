@@ -61,6 +61,7 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import { JSONObject } from "../../../Types/JSON";
+import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 const EN_LOCALE: string = path.join(
   __dirname,
@@ -265,6 +266,14 @@ describe("Probe replicas", () => {
     expect(screen.getAllByTestId("probe-replica")).toHaveLength(2);
   });
 
+  test("a copy the answer says nothing more of draws no facts", async () => {
+    mockGet.mockResolvedValue(answer(FLEET));
+
+    await renderCard();
+
+    expect(screen.queryByTestId("global-probe-replica-facts")).toBeNull();
+  });
+
   test("links the probe replica health guide", async () => {
     mockGet.mockResolvedValue(answer(FLEET));
 
@@ -274,5 +283,197 @@ describe("Probe replicas", () => {
       "href",
       expect.stringContaining(ONEUPTIME_HEALTH_GUIDES.probeReplicaHealth),
     );
+  });
+});
+
+/*
+ * Under each copy, what it reported (#12956): its checks, browser checks
+ * and device polls of how many it may run at once, the results waiting and
+ * dropped, its longest stall, memory, ping and browser - the number a
+ * finding is about marked, red where results or checks were lost, amber
+ * otherwise. Its version and last report are the row's own, said once.
+ */
+describe("what each copy reported", () => {
+  // A copy that runs well: nothing waits, nothing dropped, it pings and runs a browser.
+  function facts(instanceId: string, data: JSONObject = {}): JSONObject {
+    return {
+      instanceId: instanceId,
+      hostname: instanceId,
+      version: "18.4.0",
+      reportedAt: "2026-12-04T10:00:00.000Z",
+      startedAt: "2026-12-04T08:00:00.000Z",
+      monitoringWorkers: 4,
+      monitorFetchLimit: 50,
+      monitorSlotsUsed: 12,
+      monitorSlotsTotal: 40,
+      syntheticSlotsUsed: 1,
+      syntheticSlotsTotal: 4,
+      syntheticWaiting: 0,
+      syntheticRefused: 0,
+      devicePollSlotsUsed: 0,
+      devicePollSlotsTotal: 0,
+      resultsQueued: 2,
+      resultsDropped: 0,
+      longestStallMs: 120,
+      rssBytes: 800 * 1000 * 1000,
+      heapUsedBytes: 250 * 1000 * 1000,
+      ping: "native",
+      pingError: null,
+      browserReady: true,
+      browserError: null,
+      devShmFreeBytes: 512 * 1000 * 1000,
+      issues: [],
+      ...data,
+    };
+  }
+
+  function copy(instanceId: string, data: JSONObject = {}): JSONObject {
+    const reported: JSONObject = facts(instanceId, data);
+
+    return {
+      instanceId: instanceId,
+      hostname: instanceId,
+      version: "18.4.0",
+      reportedAt: "2026-12-04T10:00:00.000Z",
+      issues: reported["issues"] as Array<string>,
+      facts: reported,
+    };
+  }
+
+  /*
+   * One copy runs well, one dropped 340 results and stalled for 4.2
+   * seconds, one has 12 synthetic checks waiting for a browser and pings
+   * over TCP port 80, one has no browser.
+   */
+  const REPORTED: JSONObject = {
+    checked: true,
+    probes: [
+      {
+        probeId: "p-1",
+        probeName: "US-East",
+        replicas: [
+          copy("probe-one-0"),
+          copy("probe-one-1", {
+            resultsQueued: 7,
+            resultsDropped: 340,
+            longestStallMs: 4200,
+            issues: ["batcher_drops", "high_event_loop_drift"],
+          }),
+          copy("probe-one-2", {
+            syntheticSlotsUsed: 4,
+            syntheticWaiting: 12,
+            ping: "fallback",
+            pingError: "socket: Operation not permitted",
+            issues: ["synthetic_saturated", "icmp_unavailable"],
+          }),
+          copy("probe-one-3", {
+            browserReady: false,
+            browserError: "Chromium is not installed",
+            devShmFreeBytes: 64 * 1000 * 1000,
+            issues: ["playwright_not_ready", "low_dev_shm"],
+          }),
+        ],
+      },
+    ],
+  };
+
+  // Each run of spaces as one plain space: a value keeps its unit with a no-break space.
+  const text: (element: HTMLElement) => string = (
+    element: HTMLElement,
+  ): string => {
+    return withoutIsolateMarks(element.textContent || "").replace(/\s+/g, " ");
+  };
+
+  // A fact of a copy, found by its hostname: its value, and how it is marked.
+  function factOf(
+    hostname: string,
+    fact: string,
+  ): { value: string; mark: string | undefined } {
+    const row: HTMLElement | undefined = screen
+      .getAllByTestId("probe-replica")
+      .find((element: HTMLElement): boolean => {
+        return text(element).startsWith(hostname);
+      });
+    const element: HTMLElement = within(row as HTMLElement).getByTestId(
+      `global-probe-replica-${fact}`,
+    );
+
+    return { value: text(element), mark: element.dataset["mark"] };
+  }
+
+  test("each copy says what it runs of how many it may, and what it holds", async () => {
+    mockGet.mockResolvedValue(answer(REPORTED));
+
+    await renderCard();
+
+    expect(screen.getAllByTestId("global-probe-replica-facts")).toHaveLength(4);
+    expect(factOf("probe-one-0", "checks")).toEqual({
+      value: "Checks12 of 40",
+      mark: "none",
+    });
+    expect(factOf("probe-one-0", "results-dropped")).toEqual({
+      value: "Results dropped0",
+      mark: "none",
+    });
+    expect(factOf("probe-one-1", "results-waiting")).toEqual({
+      value: "Results waiting to be sent7",
+      mark: "none",
+    });
+    expect(factOf("probe-one-0", "running-since").value).toContain(
+      "Running since",
+    );
+
+    // The row says its version and last report: the facts do not say them again.
+    const row: HTMLElement = screen.getAllByTestId("probe-replica")[0]!;
+
+    expect(within(row).getByTestId("probe-replica-version")).toHaveTextContent(
+      "Version 18.4.0",
+    );
+    expect(
+      within(row).queryByTestId("global-probe-replica-version"),
+    ).toBeNull();
+    expect(
+      within(row).queryByTestId("global-probe-replica-last-seen"),
+    ).toBeNull();
+  });
+
+  test("marks the number a finding is about: results dropped in red, a stall, checks waiting, ping and browser in amber", async () => {
+    mockGet.mockResolvedValue(answer(REPORTED));
+
+    await renderCard();
+
+    expect(factOf("probe-one-1", "results-dropped")).toEqual({
+      value: "Results dropped340Needs attention",
+      mark: "lost",
+    });
+    expect(factOf("probe-one-1", "longest-stall")).toEqual({
+      value: "Longest stall4.2 sNeeds attention",
+      mark: "trouble",
+    });
+    expect(factOf("probe-one-2", "browser-checks")).toEqual({
+      value: "Browser checks4 of 412 waitingNeeds attention",
+      mark: "trouble",
+    });
+    expect(factOf("probe-one-2", "ping")).toEqual({
+      value:
+        "PingOver TCP port 80 insteadsocket: Operation not permittedNeeds attention",
+      mark: "trouble",
+    });
+    expect(factOf("probe-one-3", "browser")).toEqual({
+      value:
+        "BrowserNot readyChromium is not installed64 MB free in /dev/shmNeeds attention",
+      mark: "trouble",
+    });
+
+    // What runs well is not marked.
+    expect(factOf("probe-one-2", "results-dropped").mark).toBe("none");
+    expect(factOf("probe-one-0", "longest-stall")).toEqual({
+      value: "Longest stall0.1 s",
+      mark: "none",
+    });
+    expect(factOf("probe-one-0", "ping")).toEqual({
+      value: "PingPings with ICMP",
+      mark: "none",
+    });
   });
 });

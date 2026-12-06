@@ -10,6 +10,10 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import WhatsAppMessage from "Common/Types/WhatsApp/WhatsAppMessage";
+import { readWhatsAppCode } from "Common/Types/WhatsApp/WhatsAppSendFailure";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import {
   WhatsAppTemplateId,
   WhatsAppTemplateIds,
@@ -199,7 +203,20 @@ export const WHATSAPP_LOG_STATUS_WEBHOOK_SELECT: Select<WhatsAppLog> = {
   status: true,
   userOnCallLogTimelineId: true,
   createdAt: true,
+  // For the projects OneUptime Health > Delivery counts.
+  projectId: true,
 };
+
+// Meta's code for why a message was not delivered: its first error's.
+function readFirstWhatsAppErrorCode(statusPayload: JSONObject): string | null {
+  const errors: unknown = statusPayload["errors"];
+
+  if (!Array.isArray(errors) || !errors[0] || typeof errors[0] !== "object") {
+    return null;
+  }
+
+  return readWhatsAppCode((errors[0] as JSONObject)["code"]);
+}
 
 /*
  * How many times a webhook writes its status when the log keeps changing
@@ -661,6 +678,12 @@ export const updateWhatsAppLogStatus: (
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         whatsAppLog.createdAt,
       ),
+      // Meta's error code, for OneUptime Health > Delivery.
+      reason: NotificationDeliveryReason.of(
+        NotificationDeliveryReasonSource.Meta,
+        readFirstWhatsAppErrorCode(statusPayload),
+      ),
+      projectId: whatsAppLog.projectId,
     });
 
     /*

@@ -232,6 +232,29 @@ Su un server self-hosted, **Impostazioni > Notifiche > E-mail** nell'Admin Dashb
 - Il log non conserva mai il messaggio stesso, perché un ripristino della password o un link di accesso fa entrare chiunque lo abbia. Un link nell'oggetto viene conservato come `[link]`.
 - Solo gli amministratori principali possono leggerlo. Ogni email viene conservata per 30 giorni.
 
+## Read bounces and spam complaints
+
+A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+
+- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
+- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
+- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+
+To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+
+| Mail service | In the mail service | Save under **Edit Email Events** |
+| --- | --- | --- |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
+| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+
+An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+
 ## Essere avvisati quando l'email o le sonde si fermano
 
 Quando l'email del server smette di funzionare, nessuna sonda globale invia più dati, una sonda globale resta indietro (i suoi monitor vengono controllati, o i suoi dispositivi di rete interrogati, meno spesso di quanto impostato) o le repliche App smettono di affidare il lavoro alle sonde (ne respingono la maggior parte delle richieste di lavoro per minuti), OneUptime avvisa gli amministratori principali, e ancora una volta quando tutto è a posto. Un server le cui sonde sono tutte personalizzate viene avvisato anche delle repliche App. Scegli dove nella scheda **Notifiche di interruzione** della stessa pagina:
@@ -248,6 +271,8 @@ Un messaggio sulle repliche App le nomina, dice da quanto tempo rifiutano il lav
 Viene segnalato anche un [canale di notifica personalizzato](/docs/self-hosted/custom-notification-channels#quando-un-canale-smette-di-consegnare) attivo che smette di consegnare gli avvisi, anche all'**E-mail di notifica admin**, e ancora una volta quando i canali tornano a consegnare. Il messaggio nomina il canale e il motivo, come HTTP 503, mai il suo URL.
 
 OneUptime li avvisa allo stesso modo anche quando un Runner globale smette di inviare heartbeat. Il messaggio nomina quello che è andato offline, o dice quanti ci sono andati, e se i passaggi dei runbook vengono ancora eseguiti su un altro Runner globale. Un Runner globale conta come offline quando non invia heartbeat da 5 minuti, mai per i minuti in cui OneUptime stesso era inattivo, e come tornato quando invia di nuovo un heartbeat, non prima di 6 minuti da quando è andato offline, così uno che continua a fermarsi e a ripartire viene segnalato una volta sola. Vedi [Quando un Runner globale smette di inviare heartbeat](/docs/runbooks/agents#quando-un-runner-globale-smette-di-inviare-heartbeat).
+
+OneUptime li avvisa allo stesso modo anche quando una sonda globale smette di inviare dati mentre un'altra continua a farlo, e ancora una volta quando tutte inviano di nuovo dati. Il messaggio nomina la sonda, dice da quanto tempo non invia dati e quanti dei suoi monitor non vengono controllati da nessun'altra sonda. Una sonda globale conta come ferma quando non invia dati da 3 minuti, mai per i minuti in cui OneUptime stesso era inattivo, e ciascuna viene nominata una volta quando si ferma, poi una volta al giorno finché resta ferma. Una sonda che nessun monitor usa e che si è fermata più di 30 giorni fa non viene segnalata affatto. Integrità di OneUptime nel Pannello amministratore le nomina una per una, con l'ultima volta in cui hanno inviato dati, nel tuo fuso orario e nel tuo formato dell'ora. Vedi [Diagnosticare una sonda disconnessa](/docs/probe/custom-probe#diagnosticare-una-sonda-disconnessa).
 
 Vengono segnalati anche gli SMS, le telefonate, le notifiche push, WhatsApp e Telegram del server quando smettono di partire, mai tramite quello che si è fermato. Un messaggio sugli SMS o sulle chiamate riporta il codice di errore di Twilio e cosa significa.
 

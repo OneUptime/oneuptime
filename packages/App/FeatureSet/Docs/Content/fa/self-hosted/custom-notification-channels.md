@@ -187,13 +187,13 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 نتیجهٔ هر تلاش در گزارش آنکال فرد ثبت می‌شود، با نام کانال و وضعیتی که سرویس شما پاسخ داد، و هرگز با URL. فراخوانی که تحویل نشود، سیاست آنکال را متوقف نمی‌کند: اگر کسی تأیید نکند، طبق معمول تشدید می‌شود. اگر سرویس شما تنها راه رسیدن به افراد است، یک قاعدهٔ ایمیل یا پیامک را پایین‌تر در قواعدتان نگه دارید.
 
-### When a Channel Stops Delivering
+### وقتی یک کانال دیگر نمی‌رساند
 
-On the **کانال‌های سفارشی** page, each channel's **وضعیت** says how its pages go. **ناموفق** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+در صفحهٔ **کانال‌های سفارشی**، **وضعیت** هر کانال می‌گوید فراخوان‌هایش چگونه می‌روند. **ناموفق** می‌گوید از کی دیگر نمی‌رسند، و چرا: وضعیتی که سرویس شما پاسخ داد، مانند HTTP 503، یا اینکه به‌موقع پاسخ نداد، اتصال را رد کرد، نام میزبانی دارد که پیدا نمی‌شود، یا یک گواهی TLS دارد که OneUptime آن را رد می‌کند. **کار می‌کند** می‌گوید آخرین بار کی فراخوانی رسید، و **آزموده‌نشده** که هنوز هیچ فراخوان یا آزمایشی از آن نگذشته است. هرگز نشانی URL را نمی‌گوید.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#باخبر-شدن-وقتی-ایمیل-یا-پرابها-از-کار-میافتند), and once more when the channels deliver again.
+تا وقتی کانالی که روشن است ناموفق است، سلامت OneUptime در داشبورد مدیریت آن را فهرست می‌کند، به‌عنوان چیزی که باید رفع شود اگر همه را فرامی‌خواند. مدیران ارشد با [اعلان‌های قطعی](/docs/emails/email-providers#باخبر-شدن-وقتی-ایمیل-یا-پرابها-از-کار-میافتند) خود باخبر می‌شوند، و یک بار دیگر وقتی کانال‌ها دوباره می‌رسانند.
 
-The next page or **ارسال آزمایشی** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+فراخوان یا **ارسال آزمایشی** بعدی که برسد آن را پاک می‌کند. ذخیرهٔ URL یا راز امضای دیگری کانال را دوباره **آزموده‌نشده** می‌کند.
 
 ## درخواست‌های آزمایشی
 

@@ -140,7 +140,7 @@ flowchart TB
 :::details میزبان بالاست، اما مانیتور آفلاین نشان می‌دهد
 میزبان، یا دیوارهٔ آتشی جلوی آن، به درخواست‌های اکوی ICMP از پراب پاسخ نمی‌دهد. بسیاری از سرورها و شبکه‌های ابری به‌طور پیش‌فرض ping را دور می‌ریزند. به درخواست‌های اکوی ICMP از پراب‌ها اجازه دهید، یا به‌جای آن یک سرویس روی میزبان را با یک [مانیتور پورت](/docs/monitor/port-monitor) پایش کنید. **مسیر شبکه در زمان خرابی**، روی بررسی ناموفق، نشان می‌دهد مسیر تا کجا رفت.
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+اگر نتیجهٔ بررسی **بررسی با** را نشان دهد، پراب نتوانسته پینگ بفرستد و به‌جای آن پورت TCP شمارهٔ `80` را بررسی کرده است، پس میزبانی که به پینگ پاسخ می‌دهد اما روی پورت `80` چیزی ندارد، مانند یک روتر، آفلاین خوانده می‌شود. مانیتور را روی پرابی اجرا کنید که می‌تواند پینگ بفرستد.
 :::
 
 :::details بررسی برای میزبان با "This probe could not resolve" شکست می‌خورد
@@ -150,7 +150,7 @@ If the check's result shows **Checked With**, the probe could not send pings and
 :::details اتلاف بسته و جیتر خالی‌اند
 پرابی که بررسی را اجرا کرد نمی‌تواند ping بفرستد، پس به‌جای آن پورت TCP شمارهٔ `80` را بررسی کرد که هیچ‌کدام را اندازه نمی‌گیرد. مانیتور را روی پرابی اجرا کنید که اجازهٔ فرستادن ICMP دارد.
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+نتیجهٔ بررسی این را زیر **بررسی با** می‌گوید، با دلیل پراب. برای اینکه پینگ‌های یک [پراب سفارشی](/docs/probe/custom-probe) را به آن برگردانید، به کانتینرش `CAP_NET_RAW` بدهید یا `net.ipv4.ping_group_range` را تنظیم کنید، سپس آن را دوباره راه‌اندازی کنید؛ جایی که شبکه‌اش ICMP را مسدود می‌کند، ICMP خروجی را از آن مجاز کنید. صفحهٔ پراب زیر **خودآزمایی‌ها** نشان می‌دهد که آیا می‌تواند پینگ بفرستد.
 :::
 
 ## گام‌های بعدی

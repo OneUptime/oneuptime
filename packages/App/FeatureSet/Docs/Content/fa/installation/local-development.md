@@ -66,7 +66,7 @@ npm run dev
 
 ### OneUptime را باز کنید
 
-Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. نخستین حساب، مدیر ارشد می‌شود و می‌تواند Admin Dashboard را در `http://localhost/admin` باز کند.
+پیوند ثبت‌نامی را که App هنگام راه‌اندازی در لاگ خود می‌نویسد، در خطی که با `Create the admin account at` شروع می‌شود، باز کنید و ثبت‌نام کنید. فقط پیوندی که توکن راه‌اندازی موجود در `config.env` را در خود دارد می‌تواند نخستین حساب را بسازد. نخستین حساب، مدیر ارشد می‌شود و می‌تواند داشبورد مدیریت را در `http://localhost/admin` باز کند.
 :::
 
 ## کار روی کد

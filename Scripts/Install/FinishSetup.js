@@ -23,7 +23,11 @@ const {
   serverFixOf,
   summaryOf,
 } = require("./Doctor");
-const { ingressRequestOf } = require("./FollowIngressPort");
+const {
+  PROXY_PROTOCOL_SETTING,
+  ingressRequestOf,
+  readsProxyProtocol,
+} = require("./FollowIngressPort");
 const { isIpAddress, provisionsSsl, splitHost } = require("./Preflight");
 const {
   isPlaceholderValue,
@@ -318,6 +322,7 @@ const adminFindingOf = (facts) => {
     typeof answer.json.isAwaitingFirstAccount !== "boolean"
   ) {
     return finding(
+      "admin-account-unknown",
       "warn",
       `Admin: Whether the server has its admin account could not be read (${answerOf(answer)}).`,
       "Run npm run doctor to see why.",
@@ -326,6 +331,7 @@ const adminFindingOf = (facts) => {
 
   if (!answer.json.isAwaitingFirstAccount) {
     return finding(
+      "admin-account-exists",
       "ok",
       "Admin: The server has its admin account.",
       null,
@@ -339,6 +345,7 @@ const adminFindingOf = (facts) => {
 
   if (facts.configuredAdmin) {
     return finding(
+      "admin-account-not-created",
       "fix",
       `Admin: OneUptime has not created the admin account ${facts.configuredAdmin}, which ${ADMIN_EMAIL_SETTING} in ${CONFIG_FILE} names.${facts.adminLogLines.length > 0 ? " The app said why:" : ""}`,
       `${facts.adminLogLines.length > 0 ? "Do what it says" : "Read why in the app's log (npm run logs --services=app)"}, then run npm start. Or ${createAdminAt(facts.setupLink)}.`,
@@ -347,6 +354,7 @@ const adminFindingOf = (facts) => {
   }
 
   return finding(
+    "admin-account-missing",
     "warn",
     "Admin: The server has no account yet.",
     `Create the admin account: ${createAdminAt(facts.setupLink)}, which becomes the admin.`,
@@ -363,11 +371,13 @@ const httpsFindingOf = (facts) => {
 
     return open
       ? finding(
+          "https-not-set-up",
           levelOf(open),
           `HTTPS: ${open.sentence}`,
           serverFixOf(open, facts.publicUrl),
         )
       : finding(
+          "https-not-set-up",
           "fix",
           `HTTPS: Not set up: HTTP_PROTOCOL=http in ${CONFIG_FILE}, so passwords and sessions cross the network unencrypted.`,
           `See ${HTTPS_GUIDE}`,
@@ -385,7 +395,11 @@ const httpsFindingOf = (facts) => {
 
     return said
       ? Object.assign({}, said, { message: `HTTPS: ${said.message}` })
-      : finding("ok", "HTTPS: People reach this server over HTTPS.");
+      : finding(
+          "https-reachable",
+          "ok",
+          "HTTPS: People reach this server over HTTPS.",
+        );
   }
 
   // Your own proxy's: what people get at HOST.
@@ -395,6 +409,7 @@ const httpsFindingOf = (facts) => {
 
     if (!presented || presented.error) {
       return finding(
+        "https-proxy-not-answering",
         "warn",
         `HTTPS: ${where} does not answer over HTTPS (${answerOf(presented)}). HTTP_PROTOCOL=https in ${CONFIG_FILE} says a proxy of your own ends HTTPS in front of OneUptime.`,
         `Set up the proxy for ${facts.tls.hostname}: ${PROXY_GUIDE}`,
@@ -403,6 +418,7 @@ const httpsFindingOf = (facts) => {
 
     if (!presented.authorized) {
       return finding(
+        "https-proxy-certificate-refused",
         "warn",
         `HTTPS: Browsers refuse the certificate ${where} presents (${presented.authorizationError || "not trusted"}).`,
         `Give the proxy a certificate for ${facts.tls.hostname}: ${PROXY_GUIDE}`,
@@ -412,6 +428,7 @@ const httpsFindingOf = (facts) => {
     const validTo = new Date(presented.validTo);
 
     return finding(
+      "https-proxy-certificate-valid",
       "ok",
       `HTTPS: The certificate for ${facts.tls.hostname}${presented.issuer ? `, from ${presented.issuer},` : ""} is valid${Number.isNaN(validTo.getTime()) ? "" : ` until ${validTo.toISOString().slice(0, 10)}`}.`,
     );
@@ -422,13 +439,18 @@ const httpsFindingOf = (facts) => {
 
   if (served) {
     return finding(
+      "tls-served-certificate",
       levelOf(served),
       `HTTPS: ${served.sentence}`,
       serverFixOf(served, facts.publicUrl),
     );
   }
 
-  return finding("ok", "HTTPS: People reach this server over HTTPS.");
+  return finding(
+    "https-reachable",
+    "ok",
+    "HTTPS: People reach this server over HTTPS.",
+  );
 };
 
 /*
@@ -451,6 +473,7 @@ const emailFindingOf = (facts) => {
 
   if (test.kind === "done") {
     return finding(
+      "email-set-up",
       "ok",
       "Email: Set up: OneUptime sends invitations, password resets and alerts by email.",
     );
@@ -462,6 +485,7 @@ const emailFindingOf = (facts) => {
 
     if (!said || !said.result) {
       return finding(
+        "test-email-not-sent",
         "fix",
         `Email: The test email to ${test.to} could not be sent: ${saidOf(answer)}.`,
         `Send one from ${facts.publicUrl}${SETUP_PAGE}, or run ${COMMAND} again.`,
@@ -473,6 +497,7 @@ const emailFindingOf = (facts) => {
 
     if (said.result === "accepted") {
       return finding(
+        "test-email-accepted",
         "ok",
         `Email: ${through} accepted a test email to ${to}. Check that it arrived, in the spam folder too.`,
       );
@@ -480,6 +505,7 @@ const emailFindingOf = (facts) => {
 
     if (said.result === "not-set-up") {
       return finding(
+        "email-not-set-up",
         "fix",
         `Email: Not set up${said.message ? `: ${said.message}` : ": OneUptime cannot send invitations, password resets or alerts by email."}`,
         `Set it up at ${settingsPage}, or with the GLOBAL_EMAIL_ settings in ${CONFIG_FILE} and npm start. Then run ${COMMAND} to send a test email.`,
@@ -487,6 +513,7 @@ const emailFindingOf = (facts) => {
     }
 
     return finding(
+      "test-email-refused",
       "fix",
       `Email: ${through} refused a test email to ${to}${said.message ? `: ${said.message}` : "."}`,
       `${correct}, then run ${COMMAND} to send another.`,
@@ -495,6 +522,7 @@ const emailFindingOf = (facts) => {
 
   if (test.kind === "not-signed-in") {
     return finding(
+      "test-email-sign-in-refused",
       open ? levelOf(open) : "warn",
       `Email: ${openSaid} No test email was sent: signing in as ${test.email} was refused: ${saidOf(test.answer)}.`,
       `Send one from ${facts.publicUrl}${SETUP_PAGE}.`,
@@ -503,6 +531,7 @@ const emailFindingOf = (facts) => {
 
   if (test.kind === "no-account") {
     return finding(
+      "test-email-no-admin-account",
       open ? levelOf(open) : "warn",
       `Email: ${openSaid}`,
       `Once the admin account exists, run ${COMMAND} again to send it a test email, or send one from ${facts.publicUrl}${SETUP_PAGE}.`,
@@ -511,6 +540,7 @@ const emailFindingOf = (facts) => {
 
   // No admin's password to sign in with.
   return finding(
+    "test-email-no-admin-password",
     open ? levelOf(open) : "warn",
     `Email: ${openSaid}`,
     open
@@ -526,6 +556,7 @@ const emailFindingOf = (facts) => {
 const probeFindingOf = (facts) => {
   if (!isSetupRead(facts.server)) {
     return finding(
+      "probe-unchecked",
       "warn",
       `Probe: Could not be checked (${unreadWhyOf(facts.server)}).`,
       "Run npm run doctor to see why.",
@@ -536,6 +567,7 @@ const probeFindingOf = (facts) => {
 
   if (open) {
     return finding(
+      "probe-not-reporting",
       levelOf(open),
       `Probe: ${open.sentence}`,
       `Run npm run doctor: it says why the bundled probe, probe-1, does not report. ${serverFixOf(open, facts.publicUrl)}`,
@@ -543,6 +575,7 @@ const probeFindingOf = (facts) => {
   }
 
   return finding(
+    "probe-reporting",
     "ok",
     "Probe: A global probe reports, or an admin marked probes as not needed.",
   );
@@ -571,6 +604,7 @@ const backupsFindingsOf = (facts) => {
   if (open && open.values && open.values.time) {
     return [
       finding(
+        "backup-failed-or-old",
         levelOf(open),
         `Backups: ${open.sentence}`,
         `Run npm run backup to see why. ${serverFixOf(open, facts.publicUrl)}`,
@@ -597,6 +631,7 @@ const backupsFindingsOf = (facts) => {
   if (said) {
     return [
       finding(
+        said.id || "backups-scheduled",
         said.level === "note" ? "note" : "ok",
         `Backups: ${said.message}`,
         null,
@@ -605,8 +640,17 @@ const backupsFindingsOf = (facts) => {
     ];
   }
 
+  let backupsId = "backups-unchecked";
+
+  if (open) {
+    backupsId = "backup-not-made";
+  } else if (isServerTold) {
+    backupsId = "backups-made";
+  }
+
   return [
     finding(
+      backupsId,
       open ? "warn" : "ok",
       isServerTold && !open
         ? "Backups: The server is backed up."
@@ -624,6 +668,7 @@ const signupsFindingsOf = (facts) => {
   return open
     ? [
         finding(
+          "sign-ups-open",
           levelOf(open),
           `Sign-ups: ${open.sentence}`,
           serverFixOf(open, facts.publicUrl),
@@ -760,6 +805,7 @@ const run = async (options) => {
   if (!fs.existsSync(configPath)) {
     say([
       finding(
+        "config-missing",
         "fix",
         `${CONFIG_FILE} is missing, so this folder holds no OneUptime to finish setting up.`,
         `Run ${COMMAND} in the oneuptime folder that npm start ran in.`,
@@ -771,13 +817,23 @@ const run = async (options) => {
   const unreadable = unreadableFindingOf(configPath, COMMAND);
 
   if (unreadable) {
-    say([finding("fix", unreadable.message, unreadable.fix)]);
+    say([
+      finding("config-unreadable", "fix", unreadable.message, unreadable.fix),
+    ]);
     return 1;
   }
 
   const settings = readSettings(fs.readFileSync(configPath, "utf8"));
   const publicUrl = publicUrlOf(settings) || "http://localhost";
-  const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
+  /*
+   * While the ingress takes the PROXY protocol (#12980), at 127.0.0.1:7848,
+   * where it takes this server's own requests without it, as npm run doctor
+   * asks it.
+   */
+  const ingress = ingressRequestOf(
+    settings.get("ONEUPTIME_HTTP_PORT"),
+    readsProxyProtocol(settings.get(PROXY_PROTOCOL_SETTING)),
+  );
   const ingressUrl = ingress ? ingress.url : "http://localhost";
   const ingressHost = ingress ? ingress.host : "localhost";
 
@@ -801,6 +857,7 @@ const run = async (options) => {
   if (!ready || ready.status !== 200) {
     say([
       finding(
+        "server-not-answering",
         "fix",
         `OneUptime does not answer at ${ingressUrl} (${answerOf(ready)}), so its setup could not be checked.`,
         `Run npm run doctor to see why, then ${COMMAND}.`,

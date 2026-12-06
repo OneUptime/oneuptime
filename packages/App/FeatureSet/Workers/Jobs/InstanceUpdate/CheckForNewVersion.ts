@@ -9,6 +9,7 @@ import {
   IsDevelopment,
   LatestReleaseCheckUrl,
   SecurityAdvisoriesCheckUrl,
+  UpdateChannel,
 } from "Common/Server/EnvironmentConfig";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import GitHubUpdateCheck, {
@@ -16,12 +17,19 @@ import GitHubUpdateCheck, {
   UpdateCheckResult,
 } from "Common/Server/Utils/UpdateCheck/GitHubUpdateCheck";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import PartialEntity from "Common/Types/Database/PartialEntity";
 import SecurityAdvisoryUtil, {
   SecurityAdvisory,
 } from "Common/Types/UpdateCheck/SecurityAdvisory";
+import NewerReleasesUtil, {
+  NewerReleases,
+} from "Common/Types/UpdateCheck/NewerReleases";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "Common/Types/UpdateCheck/ReleaseChannel";
 import UpdateCheckFailure from "Common/Types/UpdateCheck/UpdateCheckFailure";
 import VersionUtil from "Common/Utils/VersionUtil";
 import logger from "Common/Server/Utils/Logger";
@@ -32,10 +40,15 @@ import logger from "Common/Server/Utils/Logger";
  * Once a day this installation asks GitHub two public questions - which
  * OneUptime release is the latest, and which security advisories OneUptime
  * has published for OneUptime/oneuptime (GitHubUpdateCheck) - and keeps the
- * answers on GlobalConfig. Whether a newer release is out, or an advisory
+ * answers on GlobalConfig. While a newer release is out it also reads, once
+ * for each latest release, the releases above the version it runs, for the
+ * breaking changes their notes list (#12885), which the update notice and
+ * OneUptime Health name. Whether a newer release is out, or an advisory
  * affects the version this installation runs, is worked out from them on
  * the server (SecurityAdvisoryMatcher), so no browser ever calls GitHub and
- * nothing about the installation is sent. Master admins see the result in
+ * nothing about the installation is sent. On the stable channel
+ * (UPDATE_CHANNEL, #12895) the latest release is the newest one labelled
+ * stable, and what was read for the other channel is read again. Master admins see the result in
  * the Dashboard's and the Admin Dashboard's footers and, for an advisory, a
  * notice on the Admin Dashboard's first page; the owners are emailed once
  * about each advisory that affects the version (SecurityAdvisoryNotification).
@@ -43,10 +56,11 @@ import logger from "Common/Server/Utils/Logger";
  * What it never does:
  *
  *   - run when DISABLE_UPDATE_CHECK is set, for a build that reports no
- *     release version (nothing to compare), or ask about advisories on
- *     OneUptime Cloud (IsBillingEnabled), which is not told to upgrade
- *     itself - Cloud still reads the latest release, which its Enterprise
- *     licenses page compares customers' instances against;
+ *     release version (nothing to compare), or ask about advisories or the
+ *     releases in between on OneUptime Cloud (IsBillingEnabled), which is
+ *     not told to upgrade itself - Cloud still reads the latest release,
+ *     which its Enterprise licenses page compares customers' instances
+ *     against;
  *   - ask GitHub again within MIN_HOURS_BETWEEN_CHECKS of an answer, or
  *     within MIN_MINUTES_BETWEEN_ATTEMPTS of any try, so a worker that
  *     restarts in a loop, or GitHub's 60-an-hour limit, never turns into a
@@ -79,8 +93,11 @@ export const MIN_HOURS_BETWEEN_CHECKS: number = 12;
  */
 export const MIN_MINUTES_BETWEEN_ATTEMPTS: number = 60;
 
-// Two requests, ten pages at the most, a 15 second timeout each, and the emails.
-export const UPDATE_CHECK_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
+/*
+ * The latest release, ten pages of releases and ten of advisories at the
+ * most, a 15 second timeout each, and the emails.
+ */
+export const UPDATE_CHECK_TIMEOUT_IN_MS: number = 8 * 60 * 1000;
 
 // Outlives the job, as the lease must (InstanceHealthLock).
 export const UPDATE_CHECK_LEASE_TTL_IN_SECONDS: number = 10 * 60;
@@ -106,11 +123,13 @@ export async function runUpdateCheck(): Promise<void> {
     select: {
       latestReleaseVersion: true,
       latestReleaseCheckedAt: true,
+      latestReleaseChannel: true,
       securityAdvisories: true,
       securityAdvisoriesCheckedAt: true,
       securityAdvisoriesEmailed: true,
       updateCheckLastAttemptAt: true,
       adminNotificationEmail: true,
+      newerReleases: true,
     },
     props: {
       isRoot: true,
@@ -120,15 +139,24 @@ export async function runUpdateCheck(): Promise<void> {
   const isSelfHosted: boolean = !IsBillingEnabled;
   const now: Date = OneUptimeDate.getCurrentDate();
 
-  const isReleaseDue: boolean = hasPassed(
-    config?.latestReleaseCheckedAt
-      ? OneUptimeDate.addRemoveHours(
-          config.latestReleaseCheckedAt,
-          MIN_HOURS_BETWEEN_CHECKS,
-        )
-      : null,
-    now,
-  );
+  // The release channel the check follows, release or stable (#12895).
+  const channel: ReleaseChannel = ReleaseChannelUtil.getFollowed({
+    setting: UpdateChannel,
+    isSelfHosted: isSelfHosted,
+  });
+
+  // Due too when what is stored was read for the other channel.
+  const isReleaseDue: boolean =
+    ReleaseChannelUtil.fromStored(config?.latestReleaseChannel) !== channel ||
+    hasPassed(
+      config?.latestReleaseCheckedAt
+        ? OneUptimeDate.addRemoveHours(
+            config.latestReleaseCheckedAt,
+            MIN_HOURS_BETWEEN_CHECKS,
+          )
+        : null,
+      now,
+    );
 
   const areAdvisoriesDue: boolean =
     isSelfHosted &&
@@ -152,12 +180,37 @@ export async function runUpdateCheck(): Promise<void> {
     now,
   );
 
-  let latestVersion: string | null = config?.latestReleaseVersion || null;
+  let latestVersion: string | null = ReleaseChannelUtil.getLatestVersion({
+    followed: channel,
+    storedChannel: config?.latestReleaseChannel,
+    storedVersion: config?.latestReleaseVersion,
+  });
   let advisories: Array<SecurityAdvisory> = SecurityAdvisoryUtil.fromJSONArray(
     config?.securityAdvisories,
   );
 
-  if ((isReleaseDue || areAdvisoriesDue) && mayAskAgain) {
+  /*
+   * Self-hosted only, as the update notice is. A mirror whose address is
+   * not shaped as GitHub's has no list of releases to read.
+   */
+  const releasesUrl: URL | null = isSelfHosted
+    ? GitHubUpdateCheck.getReleasesUrl(LatestReleaseCheckUrl)
+    : null;
+
+  /*
+   * Due when what is stored was read for another range: nothing yet, a
+   * rollback, a newer latest release, or a read that failed after the
+   * latest release had answered.
+   */
+  const areReleasesDue: boolean =
+    Boolean(releasesUrl) &&
+    NewerReleasesUtil.isReadDue({
+      stored: config?.newerReleases,
+      current: AppVersion,
+      latest: latestVersion,
+    });
+
+  if ((isReleaseDue || areAdvisoriesDue || areReleasesDue) && mayAskAgain) {
     let failure: UpdateCheckFailure | null = null;
 
     const update: PartialEntity<GlobalConfig> = {
@@ -165,16 +218,32 @@ export async function runUpdateCheck(): Promise<void> {
     };
 
     if (isReleaseDue) {
-      const release: UpdateCheckResult<LatestRelease> =
-        await GitHubUpdateCheck.fetchLatestRelease(LatestReleaseCheckUrl);
+      const release: UpdateCheckResult<LatestRelease | null> =
+        await GitHubUpdateCheck.fetchChannelRelease({
+          channel: channel,
+          latestReleaseUrl: LatestReleaseCheckUrl,
+        });
 
       if (release.ok) {
-        latestVersion = release.value.version;
-        update.latestReleaseVersion = release.value.version;
+        // Null on the stable channel until a release is labelled stable.
+        latestVersion = release.value ? release.value.version : null;
+        update.latestReleaseVersion = release.value
+          ? release.value.version
+          : (null as unknown as string);
         update.latestReleaseCheckedAt = now;
 
-        if (release.value.publishedAt) {
+        if (release.value?.publishedAt) {
           update.latestReleasePublishedAt = release.value.publishedAt;
+        } else if (!release.value) {
+          update.latestReleasePublishedAt = null as unknown as Date;
+        }
+
+        // Kept wherever it is not the release channel's null.
+        if (
+          channel !== ReleaseChannel.Release ||
+          config?.latestReleaseChannel
+        ) {
+          update.latestReleaseChannel = channel;
         }
       } else {
         failure = release.failure;
@@ -182,6 +251,43 @@ export async function runUpdateCheck(): Promise<void> {
           `${UPDATE_CHECK_JOB_NAME}: Could not read the latest release (${release.failure}): ${release.detail}. Keeping the last one read.`,
         );
       }
+    }
+
+    /*
+     * After the latest release, which says whether any lie above, and not
+     * when GitHub has just failed to answer that.
+     */
+    if (
+      releasesUrl &&
+      !failure &&
+      NewerReleasesUtil.isReadDue({
+        stored: config?.newerReleases,
+        current: AppVersion,
+        latest: latestVersion,
+      })
+    ) {
+      const newer: UpdateCheckResult<NewerReleases> =
+        await GitHubUpdateCheck.fetchReleasesAbove(releasesUrl, AppVersion);
+
+      if (newer.ok) {
+        // A plain record, as the advisories below are.
+        (update as Record<string, unknown>)["newerReleases"] =
+          NewerReleasesUtil.toJSON(newer.value);
+      } else {
+        failure = newer.failure;
+        logger.debug(
+          `${UPDATE_CHECK_JOB_NAME}: Could not read the releases above ${AppVersion} (${newer.failure}): ${newer.detail}. Keeping the last ones read.`,
+        );
+      }
+    } else if (
+      config?.newerReleases &&
+      !VersionUtil.isUpdateAvailable({
+        currentVersion: AppVersion,
+        latestVersion: latestVersion,
+      })
+    ) {
+      // Up to date: no release lies above this version.
+      (update as Record<string, unknown>)["newerReleases"] = null;
     }
 
     if (areAdvisoriesDue) {
@@ -247,6 +353,7 @@ export async function runUpdateCheck(): Promise<void> {
     await notifyOwnersOfSecurityAdvisories({
       currentVersion: AppVersion,
       latestVersion: latestVersion,
+      isStableChannel: channel === ReleaseChannel.Stable,
       advisories: advisories,
       emailed: config?.securityAdvisoriesEmailed,
       adminNotificationEmail: config?.adminNotificationEmail,

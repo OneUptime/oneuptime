@@ -118,7 +118,7 @@ flowchart TB
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | دعوت‌نامه‌ها از یک پروژه به یک نشانی در هر بازه، به صفحه‌های وضعیت خصوصی و تیم‌های آن پروژه با هم. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | دعوت‌نامه‌ها به یک نشانی در هر بازه، از همه پروژه‌ها با هم. |
 
-نه `config.env` و نه مقادیر چارت Helm آن‌ها را منتقل نمی‌کنند: خودتان آن‌ها را به محیط کانتینر `app` بیفزایید، با `app.extraEnv`، یا `extraEnv` سراسری چارت، در چارت Helm، یا در یک `docker-compose.override.yml` برای Docker Compose. `TRUSTED_PROXY_HOPS` تعیین می‌کند محدودیت‌های هر شبکه کدام نشانی را بشمارند.
+در Docker Compose، آن‌ها را در `config.env` تنظیم کنید و `npm start` را دوباره اجرا کنید. مقادیر چارت Helm آن‌ها را منتقل نمی‌کنند: خودتان آن‌ها را به محیط کانتینر `app` بیفزایید، با `app.extraEnv`، یا `extraEnv` سراسری چارت. `TRUSTED_PROXY_HOPS` تعیین می‌کند محدودیت‌های هر شبکه کدام نشانی را بشمارند.
 
 ## اجازه دادن به مشترکان برای برگزیدن منابع و نوع رویداد
 
@@ -467,7 +467,7 @@ flowchart TB
 - **SMTP سفارشی** — گزینه **پیکربندی SMTP سفارشی** ایمیل مشترکان را به‌جای پیش‌فرض از راه کارساز نامه خودتان می‌فرستد.
 - **پیکربندی Twilio** — گزینه **پیکربندی Twilio** حساب Twilioای است که برای مشترکان پیامک به کار می‌رود.
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **وضعیت** column of its table, under **تنظیمات بیشتر** in **تنظیمات پروژه > اعلان‌ها > کانال‌های اعلان**, then says **ناموفق** and since when, with what the mail server or Twilio said under **جزئیات**; **سلامت پیکربندی** lists it under **فراخوان‌ها نمی‌رسند**; and the مالک پروژه get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+وقتی پیکربندی SMTP سفارشی یا پیکربندی Twilio یک صفحه دیگر نفرستد، برای نمونه چون گذرواژه یا Auth Token آن تغییر کرده است، پیام‌های مشترکانش نمی‌رسند. آنگاه ستون **وضعیت** جدول آن، زیر **تنظیمات بیشتر** در **تنظیمات پروژه ← اعلان‌ها ← کانال‌های اعلان**، **ناموفق** و زمان آغازش را نشان می‌دهد، و آنچه کارساز نامه یا Twilio گفته است زیر **جزئیات** می‌آید؛ **سلامت پیکربندی** آن را زیر **فراخوان‌ها نمی‌رسند** فهرست می‌کند؛ و مالکان پروژه هر بار که ناموفق شدنش آغاز شود یک ایمیل می‌گیرند. رد شدن یک نشانی یا شماره، پیکربندی را همان‌طور که هست باقی می‌گذارد. پیام بعدی که از راه آن فرستاده شود، یا ذخیرهٔ تنظیمات آن، این وضعیت را پاک می‌کند.
 
 اگر مشترک ایمیلی دارید، SMTP سفارشی زود انجام دادنش می‌ارزد: نامه‌ای که از دامنه خودتان می‌آید بسیار کمتر پالوده می‌شود، و مشتری‌ای که ساعت دو بامداد می‌خواندش بسیار بیشتر به آن اعتماد می‌کند.
 

@@ -36,6 +36,10 @@ const ENCRYPTED_FROM_THE_START: ReadonlyArray<string> = [
   "mailgunApiKey",
   "postmarkServerToken",
   "resendApiKey",
+  // What the mail service's events are signed with (#12950).
+  "mailgunWebhookSigningKey",
+  "postmarkWebhookPassword",
+  "resendWebhookSigningSecret",
 ];
 
 /*
@@ -87,6 +91,12 @@ const LEFT_AS_THEY_ARE: Readonly<Record<string, string>> = {
     "Names the Meta app; its app secret is the secret, and is encrypted.",
   telegramBotUsername:
     "The bot's public username, shown to people in the deep links they open; the bot token is the secret, and is encrypted.",
+  sendgridEventWebhookVerificationKey:
+    "A public key: SendGrid signs its events with the private key that goes with it, which never leaves SendGrid.",
+  postmarkWebhookUsername:
+    "Names who Postmark's webhooks sign in as; the password that goes with it is the secret, and is encrypted.",
+  amazonSesEventTopicArns:
+    "Names the Amazon SNS topics; AWS signs each message, and the server checks that signature.",
 };
 
 function typeOrmColumn(column: string): ColumnMetadataArgs | undefined {
