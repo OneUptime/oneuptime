@@ -1270,6 +1270,70 @@ describeWithBash("diagnose.sh reads them", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  /*
+   * Valkey's memory by OneUptime Health's one rule (HealthThresholds,
+   * #12768): worth a look from 70% of maxmemory, something to fix from
+   * 85%, where OneUptime refuses telemetry. When OneUptime answered its own
+   * checks, its valkey-memory finding says it, of every Valkey it uses.
+   */
+  const valkeyMemoryFindings = (usedPercent, serverAnswered) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-vkm-"));
+    const max = 1073741824;
+    const used = Math.ceil((max * usedPercent) / 100);
+
+    try {
+      const script = [
+        `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+        "NAMESPACE=oneuptime",
+        "RELEASE=oneuptime",
+        `SERVER_FINDINGS_ANSWERED=${serverAnswered ? "true" : "false"}`,
+        "first_ready_pod() {",
+        '  case "$1" in',
+        '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
+        '    *) printf "" ;;',
+        "  esac",
+        "}",
+        'secret_value() { printf ""; }',
+        "kc_exec() {",
+        '  local pod="$1"; shift',
+        '  case "$*" in',
+        '    *"--version") return 0 ;;',
+        `    *"INFO memory") printf "used_memory_human:${usedPercent}%%\\nused_memory:${used}\\nmaxmemory:${max}\\n" ;;`,
+        '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
+        "  esac",
+        "}",
+        "check_valkey",
+        'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+      ].join("\n");
+
+      const result = spawnSync("bash", ["--norc", "-c", script], {
+        cwd: directory,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME: directory },
+      });
+
+      expect(result.status).toBe(0);
+
+      return findingsOf(result.stdout);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  test("check_valkey: Valkey's memory is worth a look from 70%, and something to fix from 85% (#12768)", () => {
+    expect(valkeyMemoryFindings(69, false)).toEqual([]);
+    expect(valkeyMemoryFindings(75, false)).toEqual([
+      "WARN|valkey|Valkey memory at 75% of maxmemory|Raise valkey.master.resources.limits.memory and maxmemory in values.yaml.",
+    ]);
+    expect(valkeyMemoryFindings(86, false)).toEqual([
+      "CRIT|valkey|Valkey memory at 86% of maxmemory: from 85%, OneUptime refuses telemetry|Raise valkey.master.resources.limits.memory and maxmemory in values.yaml.",
+    ]);
+  });
+
+  test("check_valkey leaves Valkey's memory to OneUptime's own checks when they answered (#12768)", () => {
+    expect(valkeyMemoryFindings(86, true)).toEqual([]);
+  });
 });
 
 /*

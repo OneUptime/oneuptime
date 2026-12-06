@@ -269,6 +269,8 @@ describe("the capacity checks", () => {
     ).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
       "Bulk telemetry is refused from 85%.",
+      // Where OneUptime Health calls it something to fix (#12768).
+      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
     ]);
 
     const queues: HTMLElement = row(InstanceCapacityCheck.QueueBacklog);

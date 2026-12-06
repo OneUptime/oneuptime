@@ -237,6 +237,7 @@ import {
 import { getProbeReplicaDegradedFindings } from "./ProbeReplicaDegraded";
 import {
   INSTALLATION_HEALTH_QUEUE_WAITED_WORDS,
+  INSTALLATION_HEALTH_TELEMETRY_QUEUE_LOSING_WORDS,
   QueueBehind,
   QueueWaitReading,
   getQueueBacklogFix,
@@ -244,6 +245,17 @@ import {
   getQueuesWaitRead,
 } from "./QueueBacklog";
 import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
+import {
+  POSTGRES_CONNECTIONS_FIX_PERCENT,
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+  QUEUE_BACKLOG_COUNT_LIMIT,
+  TELEMETRY_BODY_LIFETIME_SECONDS,
+  VALKEY_MEMORY_FIX_PERCENT,
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+  isValkeyMemoryAtFixLine,
+  isValkeyRefusingTelemetry,
+} from "../InstanceHealth/HealthThresholds";
+import { INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT } from "./ValkeyFindings";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_POSTGRES_POOL_FIX,
@@ -1160,21 +1172,27 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON: InstallKindWo
   };
 
 /*
- * A queue with more jobs than this waiting is behind. BullMQ keeps the last
+ * A queue with more jobs than this waiting is behind, when how long its
+ * oldest job has waited could not be read (#12931). BullMQ keeps the last
  * 100 failed jobs of every queue, so a count of failed jobs says nothing
  * about now; a backlog that grows does.
  */
-export const QUEUE_BACKLOG_LIMIT: number = 1000;
+export const QUEUE_BACKLOG_LIMIT: number = QUEUE_BACKLOG_COUNT_LIMIT;
 
 /*
- * Day 2 Operations root-cause thresholds (#12025).
+ * Day 2 Operations root-cause thresholds (#12025). Valkey's memory and
+ * PostgreSQL's connections are judged by OneUptime Health's one rule
+ * (HealthThresholds, #12768): worth a look where Health > Capacity says
+ * near the limit, something to fix where things break.
  */
-export const VALKEY_MEMORY_WARN_PERCENT: number = 80;
-export const VALKEY_MEMORY_FIX_PERCENT: number = 90;
+export const VALKEY_MEMORY_WARN_PERCENT: number =
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT;
+export { VALKEY_MEMORY_FIX_PERCENT };
 export const VALKEY_REJECTED_CONNECTIONS_FIX_COUNT: number = 100;
 
-export const POSTGRES_CONNECTIONS_WARN_PERCENT: number = 75;
-export const POSTGRES_CONNECTIONS_FIX_PERCENT: number = 90;
+export const POSTGRES_CONNECTIONS_WARN_PERCENT: number =
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT;
+export { POSTGRES_CONNECTIONS_FIX_PERCENT };
 // Of waits longer than 30 seconds, for a lock that is not advisory (#12780).
 export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number =
   POSTGRES_LOCK_WAITS_FIX_COUNT;
@@ -3481,6 +3499,14 @@ export interface InstallationHealthFacts {
    */
   queueWaits?: Array<QueueWaitReading> | null | undefined;
   /*
+   * How long a telemetry batch's body waits in Valkey for its job
+   * (TELEMETRY_BODY_TTL_SECONDS, readTelemetryBodyLifetimeSeconds): a
+   * Telemetry queue whose oldest batch waited longer is losing telemetry,
+   * and its finding says so (#12768). Left out:
+   * TELEMETRY_BODY_LIFETIME_SECONDS.
+   */
+  telemetryBodyLifetimeSeconds?: number | undefined;
+  /*
    * Who runs the background jobs on this server, the app or workers apart
    * from it (readQueueJobsRunBy, #12931): the QueueBacklog finding's fix
    * names that one's setting. Left out: a fix that names neither.
@@ -4298,22 +4324,31 @@ export default class InstallationHealthUtil {
         (snapshot.usedMemoryInBytes / snapshot.maxMemoryInBytes) * 100;
       // As the processes that take telemetry decide it: at the line or above.
       const refusePercent: number = data.telemetryRefusePercent || 0;
-      const isRefusingTelemetry: boolean =
-        refusePercent > 0 &&
-        snapshot.usedMemoryInBytes >=
-          (snapshot.maxMemoryInBytes * refusePercent) / 100;
+      const isRefusingTelemetry: boolean = isValkeyRefusingTelemetry({
+        usedBytes: snapshot.usedMemoryInBytes,
+        maxBytes: snapshot.maxMemoryInBytes,
+        telemetryRefusePercent: refusePercent,
+      });
+      /*
+       * OneUptime Health's one rule (#12768): worth a look where Capacity
+       * says near the limit, something to fix where telemetry is refused.
+       */
+      const isFix: boolean = isValkeyMemoryAtFixLine({
+        usedBytes: snapshot.usedMemoryInBytes,
+        maxBytes: snapshot.maxMemoryInBytes,
+        telemetryRefusePercent: refusePercent,
+      });
 
-      if (percent >= VALKEY_MEMORY_WARN_PERCENT || isRefusingTelemetry) {
+      if (percent >= VALKEY_MEMORY_WARN_PERCENT || isFix) {
         const words: { title: string; words: string; fix: string } =
           INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory];
 
         findings.push(
           InstallationHealthUtil.finding({
             id: findingId(InstallationHealthFindingId.ValkeyMemory),
-            level:
-              percent >= VALKEY_MEMORY_FIX_PERCENT || isRefusingTelemetry
-                ? InstallationHealthLevel.Fix
-                : InstallationHealthLevel.Warn,
+            level: isFix
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
             title: words.title,
             words: isRefusingTelemetry
               ? VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS
@@ -4330,10 +4365,39 @@ export default class InstallationHealthUtil {
               ),
               ...(isRefusingTelemetry ? { limit: String(refusePercent) } : {}),
             },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+            // Where its limits, trend and setting are, on every edition (#12768).
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
           }),
         );
       }
+    } else if (
+      snapshot.maxMemoryInBytes === 0 &&
+      typeof snapshot.usedMemoryInBytes === "number" &&
+      Number.isFinite(snapshot.usedMemoryInBytes) &&
+      snapshot.usedMemoryInBytes > 0
+    ) {
+      /*
+       * No maxmemory, where INFO memory was read (a Valkey always uses
+       * some): near its limit on Capacity, so worth a look here (#12768).
+       */
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: findingId(InstallationHealthFindingId.ValkeyMemory),
+          level: InstallationHealthLevel.Warn,
+          title:
+            INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory]
+              .title,
+          words: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.words,
+          fix: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
+          values: {
+            instance: data.instance,
+            used: InstallationHealthUtil.formatBytes(
+              snapshot.usedMemoryInBytes,
+            ),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+        }),
+      );
     }
 
     if (
@@ -4550,7 +4614,8 @@ export default class InstallationHealthUtil {
               max: String(Math.floor(connections.limit)),
               percent: String(Math.round(percent)),
             },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+            // Where its limits, trend and setting are, on every edition (#12768).
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
             installKind: facts.installKind,
           }),
         );
@@ -7809,12 +7874,22 @@ export default class InstallationHealthUtil {
         return !unworked.has(reading.queue);
       }),
       counts: facts.queues,
+      // Past it, a Telemetry batch is lost (#12768).
+      telemetryBodyLifetimeSeconds: facts.telemetryBodyLifetimeSeconds,
     }).map((queue: QueueBehind): InstallationHealthFinding => {
       const waited: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
         queue.oldestWaitingMs,
       );
       const fix: { fix: string; values: Record<string, string> } = fixOf(
         queue.queue,
+      );
+      const waitedWords: { withCount: string; withoutCount: string } =
+        queue.isLosingTelemetry
+          ? INSTALLATION_HEALTH_TELEMETRY_QUEUE_LOSING_WORDS
+          : INSTALLATION_HEALTH_QUEUE_WAITED_WORDS;
+      const lifetime: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+        (facts.telemetryBodyLifetimeSeconds ||
+          TELEMETRY_BODY_LIFETIME_SECONDS) * 1000,
       );
 
       return InstallationHealthUtil.finding({
@@ -7825,8 +7900,8 @@ export default class InstallationHealthUtil {
         title: words.title,
         words:
           queue.waiting !== null
-            ? INSTALLATION_HEALTH_QUEUE_WAITED_WORDS.withCount
-            : INSTALLATION_HEALTH_QUEUE_WAITED_WORDS.withoutCount,
+            ? waitedWords.withCount
+            : waitedWords.withoutCount,
         fix: fix.fix,
         values: {
           queue: queue.queue,
@@ -7838,8 +7913,23 @@ export default class InstallationHealthUtil {
             count: waited.count,
             ...INSTALLATION_HEALTH_BEHIND_BY[waited.unit],
           },
+          ...(queue.isLosingTelemetry
+            ? {
+                lifetime: {
+                  count: lifetime.count,
+                  ...INSTALLATION_HEALTH_BEHIND_BY[lifetime.unit],
+                },
+              }
+            : {}),
         },
-        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+        /*
+         * How long jobs wait: the Background Queues page, or Capacity on
+         * the Community Edition, which has no such page (#12768).
+         */
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+        ),
         guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
       });
     });
@@ -7881,7 +7971,10 @@ export default class InstallationHealthUtil {
               queue: queue.name,
               ...fix.values,
             },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+            adminPath: InstallationHealthUtil.getQueuesAdminPath(
+              facts,
+              INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+            ),
             guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
           });
         },

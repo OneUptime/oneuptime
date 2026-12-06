@@ -2309,11 +2309,22 @@ check_valkey() {
   if [ -n "$max_bytes" ] && [ "$max_bytes" -gt 0 ] 2>/dev/null; then
     local pct=$(( used_bytes * 100 / max_bytes ))
     step "memory pct : ${pct}% of maxmemory"
-    if [ "$pct" -ge 85 ]; then
-      warn "Valkey memory at ${pct}% of maxmemory"
-      add_finding "WARN" "valkey-memory" "valkey" \
-        "Valkey memory at ${pct}% of maxmemory" \
-        "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+    # OneUptime Health's one rule (HealthThresholds, #12768): worth a look
+    # from 70%, something to fix from 85%, where OneUptime refuses
+    # telemetry. When OneUptime answered its own checks above, its
+    # valkey-memory finding says so, of every Valkey it uses.
+    if [ "$SERVER_FINDINGS_ANSWERED" != "true" ]; then
+      if [ "$pct" -ge 85 ]; then
+        crit "Valkey memory at ${pct}% of maxmemory"
+        add_finding "CRIT" "valkey-memory" "valkey" \
+          "Valkey memory at ${pct}% of maxmemory: from 85%, OneUptime refuses telemetry" \
+          "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+      elif [ "$pct" -ge 70 ]; then
+        warn "Valkey memory at ${pct}% of maxmemory"
+        add_finding "WARN" "valkey-memory" "valkey" \
+          "Valkey memory at ${pct}% of maxmemory" \
+          "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+      fi
     fi
   fi
   if [ -n "$evicted" ] && [ "$evicted" -gt 0 ] 2>/dev/null; then

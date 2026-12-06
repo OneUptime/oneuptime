@@ -48,6 +48,7 @@ import ServerSendingStatus, {
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
+import { readTelemetryIngestSheddingSettingsFromEnv } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import { ServerAlertCustomChannelsSignal } from "Common/Types/CustomNotificationChannel/CustomChannelAlerts";
 import { CustomChannelHealthFact } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import PartialEntity from "Common/Types/Database/PartialEntity";
@@ -456,7 +457,13 @@ const readValkeyPressure: () => Promise<ServerAlertValkeySignal | null> =
         getQueueRedisInfoSnapshot(),
       ]);
 
-      return ServerAlertsUtil.evaluateValkeyPressure({ primary, queue });
+      return ServerAlertsUtil.evaluateValkeyPressure({
+        primary,
+        queue,
+        // From the line ingest refuses telemetry at, as the doctor says (#12768).
+        telemetryRefusePercent:
+          readTelemetryIngestSheddingSettingsFromEnv().valkeyMemoryLimitPercent,
+      });
     } catch (err) {
       logger.warn(
         "Could not read Valkey health; master admins are told nothing of Valkey pressure this time.",

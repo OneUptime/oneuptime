@@ -1,0 +1,34 @@
+import { translationKey } from "../Translator";
+
+/*
+ * WHAT ONEUPTIME HEALTH SAYS OF VALKEY, BEYOND WHETHER IT ANSWERS.
+ *
+ * The words of the Valkey findings that are not their catalogue's
+ * (InstallationHealth's INSTALLATION_HEALTH_WORDS), and the rules that
+ * choose between them, which InstallationHealth's valkeyHealthFindings
+ * applies to what the doctor read of each Valkey (AdminHealth's
+ * toValkeyDoctorSnapshot):
+ *
+ *   - its memory, by OneUptime Health's one rule (HealthThresholds,
+ *     #12768), and a Valkey with no maxmemory, which Health > Capacity
+ *     calls near its limit too.
+ *
+ * Pure, with no Node or browser APIs.
+ */
+
+/*
+ * A Valkey with no maxmemory (#12768): Health > Capacity calls it near its
+ * limit, and so does the card. Nothing stops it growing until the kernel
+ * kills it for its server's memory, and it comes back empty.
+ */
+export const INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT: Readonly<{
+  words: string;
+  fix: string;
+}> = {
+  words: translationKey(
+    "{{instance}} has no memory limit (maxmemory): it uses {{used}}, and can grow until the server it runs on runs out of memory. Then it is killed, and every job queued in it is lost unless it keeps them on disk.",
+  ),
+  fix: translationKey(
+    "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey.",
+  ),
+};

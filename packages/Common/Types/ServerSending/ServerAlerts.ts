@@ -6,8 +6,12 @@ import {
   InstallationHealthProbeBehind,
   InstallationHealthValkeySnapshot,
   POSTGRES_CONNECTIONS_FIX_PERCENT,
-  VALKEY_MEMORY_FIX_PERCENT,
 } from "../InstallationHealth/InstallationHealth";
+import {
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+  isValkeyMemoryShareAtFixLine,
+} from "../InstanceHealth/HealthThresholds";
 import InstanceCapacityUtil, {
   CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT,
   InstanceCapacityClickhouseDiskReading,
@@ -512,18 +516,31 @@ export default class ServerAlertsUtil {
 
   /*
    * Evaluate primary and optional Queue Valkey snapshots for critical
-   * Day 2 pressure: wrong eviction policy (not noeviction), >=90% memory
-   * utilization, or evicted keys > 0. Returns null when neither Valkey
+   * Day 2 pressure: wrong eviction policy (not noeviction), memory where
+   * OneUptime Health calls it something to fix (HealthThresholds, #12768:
+   * VALKEY_MEMORY_FIX_PERCENT of maxmemory, or the line ingest refuses
+   * telemetry at, on the Valkey that holds the queue, when lower), or
+   * evicted keys > 0. Working again only once every Valkey is below
+   * VALKEY_MEMORY_NEAR_LIMIT_PERCENT, and null in between, so a Valkey that
+   * hovers at the line is told of once. Returns null when neither Valkey
    * snapshot was read.
    */
   public static evaluateValkeyPressure(data: {
     primary?: ServerAlertValkeySnapshot | null | undefined;
     queue?: ServerAlertValkeySnapshot | null | undefined;
+    /*
+     * The share of maxmemory at which ingest refuses telemetry
+     * (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT) on the Valkey that
+     * holds the queue: the Queue Valkey when it was read, else the
+     * primary. 0 or left out: refusing is off.
+     */
+    telemetryRefusePercent?: number | undefined;
   }): ServerAlertValkeySignal | null {
     const entries: Array<{
       instance: string;
       snapshot: ServerAlertValkeySnapshot;
     }> = [];
+    let isNearLimit: boolean = false;
 
     if (data.primary) {
       entries.push({ instance: "Valkey", snapshot: data.primary });
@@ -563,12 +580,27 @@ export default class ServerAlertsUtil {
             ? (usedBytes / maxBytes) * 100
             : null;
 
-      if (usedPercent !== null && usedPercent >= VALKEY_MEMORY_FIX_PERCENT) {
+      if (
+        isValkeyMemoryShareAtFixLine({
+          percent: usedPercent,
+          telemetryRefusePercent:
+            entry.snapshot === (data.queue || data.primary)
+              ? data.telemetryRefusePercent
+              : 0,
+        })
+      ) {
         return {
           isFailing: true,
           instance: entry.instance,
-          reason: `memory is at ${Math.round(usedPercent)}% of its limit`,
+          reason: `memory is at ${Math.round(usedPercent ?? 0)}% of its limit`,
         };
+      }
+
+      if (
+        usedPercent !== null &&
+        usedPercent >= VALKEY_MEMORY_NEAR_LIMIT_PERCENT
+      ) {
+        isNearLimit = true;
       }
 
       const evictedKeys: number = entry.snapshot.evictedKeys ?? 0;
@@ -582,12 +614,20 @@ export default class ServerAlertsUtil {
       }
     }
 
+    // Between the lines, what was last told stands (#12768).
+    if (isNearLimit) {
+      return null;
+    }
+
     return { isFailing: false };
   }
 
   /*
    * Evaluate PostgreSQL active vs max_connections against the critical Fix
-   * threshold (>=90%). Returns null when connection counts could not be read.
+   * threshold (>=90%, HealthThresholds' POSTGRES_CONNECTIONS_FIX_PERCENT).
+   * Working again only below POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT, and
+   * null in between, so a count that hovers at the line is told of once
+   * (#12768). Returns null when connection counts could not be read.
    */
   public static evaluatePostgresConnections(
     data:
@@ -602,12 +642,17 @@ export default class ServerAlertsUtil {
       return null;
     }
 
-    const utilizationPercent: number = Math.round(
-      (data.activeConnections / data.maxConnections) * 100,
-    );
+    // Judged unrounded, as the doctor and Capacity judge it (#12768).
+    const share: number = (data.activeConnections / data.maxConnections) * 100;
+    const utilizationPercent: number = Math.round(share);
+    const isFailing: boolean = share >= POSTGRES_CONNECTIONS_FIX_PERCENT;
+
+    if (!isFailing && share >= POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT) {
+      return null;
+    }
 
     return {
-      isFailing: utilizationPercent >= POSTGRES_CONNECTIONS_FIX_PERCENT,
+      isFailing: isFailing,
       activeConnections: data.activeConnections,
       maxConnections: data.maxConnections,
       utilizationPercent,

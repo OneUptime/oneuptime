@@ -193,6 +193,7 @@ import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInst
 import { getMigrateJob } from "Common/Server/Utils/ServerSetup/MigrateJob";
 import { readQueueWaits } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
 import { readQueueJobsRunBy } from "Common/Types/InstanceCapacity/QueueWait";
+import { readTelemetryBodyLifetimeSeconds } from "Common/Types/InstanceHealth/HealthThresholds";
 import { isPostgresBehindPgBouncer } from "Common/Types/InstanceCapacity/PgBouncerPools";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 import OpenedAddressUtil, {
@@ -3836,6 +3837,8 @@ export async function getInstallationHealthFacts(
     migrateJob: getMigrateJob(process.env),
     // The workers' setting is the app's or theirs, by who runs the jobs (#12931).
     queueJobsRunBy: readQueueJobsRunBy(process.env),
+    // Past it, a Telemetry batch waiting in the queue is lost (#12768).
+    telemetryBodyLifetimeSeconds: readTelemetryBodyLifetimeSeconds(process.env),
     // Behind PgBouncer, the connections finding is its pools' (#12913).
     isBehindPgBouncer: isPostgresBehindPgBouncer(process.env),
     /*

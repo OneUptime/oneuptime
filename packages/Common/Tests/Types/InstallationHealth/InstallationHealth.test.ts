@@ -51,6 +51,7 @@ import InstallationHealthUtil, {
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
+import { INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT } from "../../../Types/InstallationHealth/ValkeyFindings";
 import {
   ClickhouseInsertRefusalCode,
   ClickhouseReplicasState,
@@ -2822,7 +2823,15 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).toEqual([]);
     });
 
-    test("Valkey memory pressure warns at 80% and is a Fix at 90%", () => {
+    /*
+     * OneUptime Health's one rule (HealthThresholds, #12768): worth a look
+     * where Health > Capacity says near the limit (70%), something to fix
+     * where ingest refuses telemetry (85%). It was 80% and 90%.
+     */
+    test("Valkey memory pressure warns at 70% and is a Fix at 85%, linking to Capacity", () => {
+      expect(VALKEY_MEMORY_WARN_PERCENT).toBe(70);
+      expect(VALKEY_MEMORY_FIX_PERCENT).toBe(85);
+
       const warn: InstallationHealthFinding = only(
         healthyFacts({
           valkeyHealth: {
@@ -2834,6 +2843,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(warn.id).toBe(InstallationHealthFindingId.ValkeyMemory);
       expect(warn.level).toBe(InstallationHealthLevel.Warn);
       expect(warn.values["percent"]).toBe(String(VALKEY_MEMORY_WARN_PERCENT));
+      expect(warn.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.capacity);
 
       const fix: InstallationHealthFinding = only(
         healthyFacts({
@@ -2847,18 +2857,49 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(fix.level).toBe(InstallationHealthLevel.Fix);
       expect(fix.sentence).toContain("Queue Valkey");
 
-      // Under warn threshold or unset maxmemory: silent.
+      // Under the warn line: silent.
       expect(
         InstallationHealthUtil.evaluate(
           healthyFacts({
             valkeyHealth: {
-              usedMemoryInBytes: 79 * 1024 * 1024,
+              usedMemoryInBytes: 69 * 1024 * 1024,
               maxMemoryInBytes: 100 * 1024 * 1024,
             },
-            queueValkeyHealth: {
-              usedMemoryInBytes: 500 * 1024 * 1024,
-              maxMemoryInBytes: 0,
-            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    // Capacity calls it near its limit, so the card does too (#12768).
+    test("a Valkey with no maxmemory is worth a look, linking to Capacity", () => {
+      const noLimit: InstallationHealthFinding = only(
+        healthyFacts({
+          queueValkeyHealth: {
+            usedMemoryInBytes: 500 * 1024 * 1024,
+            maxMemoryInBytes: 0,
+            maxMemoryPolicy: "noeviction",
+          },
+        }),
+      );
+
+      expect(noLimit.id).toBe(
+        `${InstallationHealthFindingId.ValkeyMemory}-queue`,
+      );
+      expect(noLimit.level).toBe(InstallationHealthLevel.Warn);
+      expect(noLimit.words).toBe(
+        INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.words,
+      );
+      expect(noLimit.sentence).toBe(
+        `Queue Valkey has no memory limit (maxmemory): it uses ${InstallationHealthUtil.formatBytes(500 * 1024 * 1024)}, and can grow until the server it runs on runs out of memory. Then it is killed, and every job queued in it is lost unless it keeps them on disk.`,
+      );
+      expect(noLimit.fix).toBe(INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix);
+      expect(noLimit.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.capacity);
+
+      // INFO memory not read: nothing to say of it.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            valkeyHealth: { usedMemoryInBytes: 0, maxMemoryInBytes: 0 },
           }),
         ),
       ).toEqual([]);
@@ -2927,7 +2968,15 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
   });
 
   describe("PostgreSQL saturation & safety traps", () => {
-    test("PostgreSQL connections warn at 75% and are a Fix at 90%", () => {
+    /*
+     * OneUptime Health's one rule (HealthThresholds, #12768): worth a look
+     * where Health > Capacity says near the limit (80%; it was 75%), on
+     * the Capacity page, which shows it on every edition.
+     */
+    test("PostgreSQL connections warn at 80% and are a Fix at 90%", () => {
+      expect(POSTGRES_CONNECTIONS_WARN_PERCENT).toBe(80);
+      expect(POSTGRES_CONNECTIONS_FIX_PERCENT).toBe(90);
+
       const warn: InstallationHealthFinding = only(
         healthyFacts({
           postgresHealth: {
@@ -2938,7 +2987,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       );
       expect(warn.id).toBe(InstallationHealthFindingId.PostgresConnections);
       expect(warn.level).toBe(InstallationHealthLevel.Warn);
-      expect(warn.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.postgres);
+      expect(warn.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.capacity);
       expect(warn.fixSentence).toContain("PgBouncer");
 
       const fix: InstallationHealthFinding = only(
@@ -2954,7 +3003,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(
         InstallationHealthUtil.evaluate(
           healthyFacts({
-            postgresHealth: { totalConnections: 74, maxConnections: 100 },
+            postgresHealth: { totalConnections: 79, maxConnections: 100 },
           }),
         ),
       ).toEqual([]);
