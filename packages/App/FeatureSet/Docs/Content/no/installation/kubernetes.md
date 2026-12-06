@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-Rett det loggen nevner, og kjør deretter migreringene på nytt, slik [Kjør migreringene på nytt](/docs/installation/upgrading#run-the-migrations-again) viser.
+Rett det loggen nevner, og kjør deretter migreringene på nytt, slik [Kjør migreringene på nytt](/docs/installation/upgrading#kjør-migreringene-på-nytt) viser.
 
 ### Adressen åpnes ikke, eller sertifikatet er ikke klarert
 
