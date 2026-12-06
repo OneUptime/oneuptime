@@ -104,7 +104,8 @@ export interface NetworkPageFailureReason {
   domains: number;
 }
 
-export interface NetworkPageCustomDomains extends NetworkPageCustomDomainCounts {
+export interface NetworkPageCustomDomains
+  extends NetworkPageCustomDomainCounts {
   // Free certificates whose renewal keeps failing.
   failing: number;
   // Free certificates expired, or about to.
@@ -266,7 +267,9 @@ export const NETWORK_PAGE_WORDS: Readonly<{
   answered: translationKey("The address answered {{answer}}."),
   resolvesTo: translationKey("Resolves to {{addresses}}."),
   reaches: translationKey("{{address}} reaches this OneUptime."),
-  unreachable: translationKey("This server could not open {{address}} ({{answer}})."),
+  unreachable: translationKey(
+    "This server could not open {{address}} ({{answer}}).",
+  ),
   unreachableFix: translationKey(
     "If people can open it from elsewhere, nothing is wrong: some networks do not let a server reach its own public address. If they cannot, point HOST's DNS record at this server and open ports 80 and 443 in its firewall.",
   ),
@@ -280,7 +283,9 @@ export const NETWORK_PAGE_WORDS: Readonly<{
   reachedAsHttps: translationKey("Reached OneUptime as HTTPS."),
   webSocketOpened: translationKey("A WebSocket opened on /realtime/."),
   bodyGotThrough: translationKey("A request of {{size}} got through."),
-  grpcAnswered: translationKey("A gRPC call over HTTP/2 was answered by OneUptime."),
+  grpcAnswered: translationKey(
+    "A gRPC call over HTTP/2 was answered by OneUptime.",
+  ),
   hsts: translationKey("Strict-Transport-Security: {{value}}"),
   noHsts: translationKey(
     "No Strict-Transport-Security header: a browser that opens the address over http:// is not sent to https:// before it asks.",
@@ -307,7 +312,9 @@ export const NETWORK_PAGE_WORDS: Readonly<{
   sharedAddressesNone: translationKey(
     "No private address several people signed in from in the last {{days}} days.",
   ),
-  sharedAddressesNotRead: translationKey("Not read: the sign-ins could not be read."),
+  sharedAddressesNotRead: translationKey(
+    "Not read: the sign-ins could not be read.",
+  ),
   aroundTheProxy: translationKey(
     "Checked where OneUptime runs: npm run doctor on Docker Compose and diagnose.sh on Kubernetes say when its gateway can be opened without going through your proxy.",
   ),
@@ -526,7 +533,9 @@ export default class NetworkPageUtil {
       visitors: InstallationHealthUtil.runtimeConfigFindings(
         healthFacts,
       ).filter((finding: InstallationHealthFinding): boolean => {
-        return finding.id === InstallationHealthFindingId.SharedVisitorAddresses;
+        return (
+          finding.id === InstallationHealthFindingId.SharedVisitorAddresses
+        );
       }),
       customDomains: [
         ...tlsFindingsOf(false),
@@ -577,13 +586,14 @@ export default class NetworkPageUtil {
       ).length,
       expiring: issues.filter(
         (issue: InstallationHealthTlsCertificateIssue): boolean => {
-          return (
-            issue.status === "expired" || issue.status === "expiring_soon"
-          );
+          return issue.status === "expired" || issue.status === "expiring_soon";
         },
       ).length,
       uploadedExpiring: (facts.uploadedCertificatesExpiring || []).reduce(
-        (sum: number, project: InstallationHealthUploadedCertificates): number => {
+        (
+          sum: number,
+          project: InstallationHealthUploadedCertificates,
+        ): number => {
           return sum + project.domains.length;
         },
         0,
@@ -597,9 +607,14 @@ export default class NetworkPageUtil {
             return { cause: cause, domains: domains };
           },
         )
-        .sort((a: NetworkPageFailureReason, b: NetworkPageFailureReason): number => {
-          return b.domains - a.domains;
-        }),
+        .sort(
+          (
+            a: NetworkPageFailureReason,
+            b: NetworkPageFailureReason,
+          ): number => {
+            return b.domains - a.domains;
+          },
+        ),
     };
   }
 
@@ -652,7 +667,11 @@ export default class NetworkPageUtil {
   public static getAddressRows(page: NetworkPageAnswer): Array<NetworkPageRow> {
     const rows: Array<NetworkPageRow> = ADDRESS_STEP_TITLES.map(
       ([step, title]: [AddressCheckStep, string]): NetworkPageRow => {
-        return NetworkPageUtil.getStepRow({ page: page, step: step, title: title });
+        return NetworkPageUtil.getStepRow({
+          page: page,
+          step: step,
+          title: title,
+        });
       },
     );
 
@@ -672,7 +691,9 @@ export default class NetworkPageUtil {
     rows.push({
       key: "trusted-proxy-hops",
       title: NETWORK_PAGE_TITLES.trustedProxyHops,
-      state: visitors ? NetworkPageRowState.Info : NetworkPageRowState.NotChecked,
+      state: visitors
+        ? NetworkPageRowState.Info
+        : NetworkPageRowState.NotChecked,
       detail: visitors
         ? words(NETWORK_PAGE_WORDS.trustedProxyHops, {
             hops: String(visitors.trustedProxyHops),
@@ -742,44 +763,51 @@ export default class NetworkPageUtil {
    * reached and, when it failed, its finding: the names that did not
    * resolve share one.
    */
-  public static getOutboundRows(page: NetworkPageAnswer): Array<NetworkPageRow> {
+  public static getOutboundRows(
+    page: NetworkPageAnswer,
+  ): Array<NetworkPageRow> {
     if (!page.network) {
       return [];
     }
 
-    return page.network.hosts.map((host: NetworkCheckHostResult): NetworkPageRow => {
-      const failed: boolean = NetworkCheckUtil.isFailure(host.outcome);
-      const finding: InstallationHealthFinding | null = failed
-        ? page.findings.outbound.find(
-            (candidate: InstallationHealthFinding): boolean => {
-              return host.outcome === NetworkCheckOutcome.DnsFailed
-                ? candidate.id === InstallationHealthFindingId.NetworkDnsFailed
-                : candidate.id.endsWith(
-                    `-${host.service}-${host.host}-${host.port}`,
-                  );
-            },
-          ) || null
-        : null;
+    return page.network.hosts.map(
+      (host: NetworkCheckHostResult): NetworkPageRow => {
+        const failed: boolean = NetworkCheckUtil.isFailure(host.outcome);
+        const finding: InstallationHealthFinding | null = failed
+          ? page.findings.outbound.find(
+              (candidate: InstallationHealthFinding): boolean => {
+                return host.outcome === NetworkCheckOutcome.DnsFailed
+                  ? candidate.id ===
+                      InstallationHealthFindingId.NetworkDnsFailed
+                  : candidate.id.endsWith(
+                      `-${host.service}-${host.host}-${host.port}`,
+                    );
+              },
+            ) || null
+          : null;
 
-      return {
-        key: `${host.service}-${host.host}-${host.port}`,
-        title: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES[host.service],
-        state:
-          host.outcome === NetworkCheckOutcome.Reachable
-            ? NetworkPageRowState.Ok
-            : failed
-              ? NetworkPageRowState.Failed
-              : NetworkPageRowState.NotChecked,
-        detail: null,
-        target: `${host.host}:${host.port}`,
-        route: host.via
-          ? words(NETWORK_PAGE_WORDS.throughProxy, { proxy: host.via })
-          : words(NETWORK_PAGE_WORDS.direct),
-        latencyMs:
-          host.outcome === NetworkCheckOutcome.Reachable ? host.latencyMs : null,
-        finding: finding,
-      };
-    });
+        return {
+          key: `${host.service}-${host.host}-${host.port}`,
+          title: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES[host.service],
+          state:
+            host.outcome === NetworkCheckOutcome.Reachable
+              ? NetworkPageRowState.Ok
+              : failed
+                ? NetworkPageRowState.Failed
+                : NetworkPageRowState.NotChecked,
+          detail: null,
+          target: `${host.host}:${host.port}`,
+          route: host.via
+            ? words(NETWORK_PAGE_WORDS.throughProxy, { proxy: host.via })
+            : words(NETWORK_PAGE_WORDS.direct),
+          latencyMs:
+            host.outcome === NetworkCheckOutcome.Reachable
+              ? host.latencyMs
+              : null,
+          finding: finding,
+        };
+      },
+    );
   }
 
   /*
@@ -985,12 +1013,16 @@ export default class NetworkPageUtil {
   private static getCertificateRow(page: NetworkPageAnswer): NetworkPageRow {
     const served: ServedCertificateFact | null = page.servedCertificate;
     const finding: InstallationHealthFinding | null =
-      page.findings.address.find((candidate: InstallationHealthFinding): boolean => {
-        return (
-          candidate.id === InstallationHealthFindingId.TlsServedCertificate ||
-          candidate.id.startsWith(`${InstallationHealthFindingId.TlsCertificateExpiry}`)
-        );
-      }) || null;
+      page.findings.address.find(
+        (candidate: InstallationHealthFinding): boolean => {
+          return (
+            candidate.id === InstallationHealthFindingId.TlsServedCertificate ||
+            candidate.id.startsWith(
+              `${InstallationHealthFindingId.TlsCertificateExpiry}`,
+            )
+          );
+        },
+      ) || null;
     const isHttp: boolean = PLAIN_HTTP_ADDRESS.test(page.publicAddress || "");
     const row: NetworkPageRow = {
       key: "certificate",
@@ -1053,7 +1085,9 @@ export default class NetworkPageUtil {
     const checkedAt: string | null = readText(value["checkedAt"], 64);
 
     if (
-      !(Object.values(ServedCertificateState) as Array<string>).includes(state) ||
+      !(Object.values(ServedCertificateState) as Array<string>).includes(
+        state,
+      ) ||
       !address ||
       !checkedAt
     ) {

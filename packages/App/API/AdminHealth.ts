@@ -3432,12 +3432,14 @@ export const NETWORK_PAGE_READERS: NetworkPageReaders = {
   customDomainCounts: (): Promise<NetworkPageCustomDomainCounts | null> => {
     return CustomDomainCounts.read();
   },
-  tlsCertificateIssues: (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
-    return DEFAULT_INSTALLATION_HEALTH_READERS.tlsCertificateIssues!();
-  },
-  uploadedCertificatesExpiring: (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
-    return DEFAULT_INSTALLATION_HEALTH_READERS.uploadedCertificatesExpiring!();
-  },
+  tlsCertificateIssues:
+    (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
+      return DEFAULT_INSTALLATION_HEALTH_READERS.tlsCertificateIssues!();
+    },
+  uploadedCertificatesExpiring:
+    (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
+      return DEFAULT_INSTALLATION_HEALTH_READERS.uploadedCertificatesExpiring!();
+    },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.

@@ -852,7 +852,10 @@ describe("what reaches out, and how it is stopped", () => {
       "https://oneuptime.com/api/open-source-deployment/check-in";
 
     expectFileToSay(CHECK_IN_URL, `"${address}"`);
-    expectFileToSay(CHECK_IN_JOB, "url: URL.fromString(INSTANCE_CHECK_IN_URL),");
+    expectFileToSay(
+      CHECK_IN_JOB,
+      "url: URL.fromString(INSTANCE_CHECK_IN_URL),",
+    );
     expect(new URL(address).host).toBe(
       plainText(connection("instance-check-in").destination),
     );

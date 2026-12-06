@@ -488,9 +488,8 @@ describe("Your address", () => {
   });
 
   test("nothing checked in the last day: every row says so, and none is a failure", () => {
-    const rows: Array<NetworkPageRow> = NetworkPageUtil.getAddressRows(
-      pageOf(),
-    );
+    const rows: Array<NetworkPageRow> =
+      NetworkPageUtil.getAddressRows(pageOf());
 
     expect(rows.length).toBe(Object.values(AddressCheckStep).length + 1);
 
@@ -588,7 +587,11 @@ describe("Outbound", () => {
       values: {},
     });
     const named: (template: string) => string = (template: string): string => {
-      return template.split("{{host}}").join(ACME).split("{{port}}").join("443");
+      return template
+        .split("{{host}}")
+        .join(ACME)
+        .split("{{port}}")
+        .join("443");
     };
 
     expect(filled(acme.finding)).toEqual({
@@ -863,10 +866,9 @@ describe("what the page reads back", () => {
     expect(copied["kind"]).toBe("oneuptime-network-and-domains");
     expect(copied["readAt"]).toBe(READ_AT.toISOString());
     expect(JSON.stringify(copied)).toContain(
-      PROXY_FIXES[ProxyFixKind.WebSocket].byProxy[AddressCheckProxy.Nginx]!.replace(
-        /"/g,
-        '\\"',
-      ),
+      PROXY_FIXES[ProxyFixKind.WebSocket].byProxy[
+        AddressCheckProxy.Nginx
+      ]!.replace(/"/g, '\\"'),
     );
     expect(JSON.stringify(copied)).toContain(
       `OneUptime could not connect to ${ACME} on port 443`,

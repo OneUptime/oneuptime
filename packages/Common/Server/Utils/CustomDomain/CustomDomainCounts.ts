@@ -17,13 +17,14 @@ import PositiveNumber from "../../../Types/PositiveNumber";
  */
 
 // What each count asks of a domain's row.
-const QUERIES: Readonly<Record<keyof NetworkPageCustomDomainCounts, object>> =
-  {
-    total: {},
-    verified: { isCnameVerified: true },
-    issued: { isSslProvisioned: true, isCustomCertificate: false },
-    uploaded: { isCustomCertificate: true },
-  };
+const QUERIES: Readonly<
+  Record<keyof NetworkPageCustomDomainCounts, Record<string, boolean>>
+> = {
+  total: {},
+  verified: { isCnameVerified: true },
+  issued: { isSslProvisioned: true, isCustomCertificate: false },
+  uploaded: { isCustomCertificate: true },
+};
 
 // The services of the domains of each kind of page, as countBy takes them.
 interface DomainCounter {
@@ -49,19 +50,20 @@ export default class CustomDomainCounts {
       keys.map(
         async (key: keyof NetworkPageCustomDomainCounts): Promise<number> => {
           const perKind: Array<PositiveNumber> = await Promise.all(
-            COUNTERS.map(
-              (counter: DomainCounter): Promise<PositiveNumber> => {
-                return counter.countBy({
-                  query: QUERIES[key] as never,
-                  props: { isRoot: true },
-                });
-              },
-            ),
+            COUNTERS.map((counter: DomainCounter): Promise<PositiveNumber> => {
+              return counter.countBy({
+                query: QUERIES[key] as never,
+                props: { isRoot: true },
+              });
+            }),
           );
 
-          return perKind.reduce((sum: number, count: PositiveNumber): number => {
-            return sum + count.toNumber();
-          }, 0);
+          return perKind.reduce(
+            (sum: number, count: PositiveNumber): number => {
+              return sum + count.toNumber();
+            },
+            0,
+          );
         },
       ),
     );

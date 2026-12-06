@@ -239,7 +239,10 @@ export default class NetworkCheckTargets {
     );
 
     targets.push(
-      NetworkCheckUtil.getTargetOfUrl(NetworkCheckService.Push, settings.pushUrl),
+      NetworkCheckUtil.getTargetOfUrl(
+        NetworkCheckService.Push,
+        settings.pushUrl,
+      ),
     );
 
     return NetworkCheckUtil.withoutRepeats(

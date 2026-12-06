@@ -317,9 +317,10 @@ describe("opening the page", () => {
     expect((mockPost.mock.calls[0]?.[0] as { data: unknown }).data).toEqual({
       address: true,
     });
-    expect(
-      screen.getByTestId("network-row-address-websocket"),
-    ).toHaveAttribute("data-state", "failed");
+    expect(screen.getByTestId("network-row-address-websocket")).toHaveAttribute(
+      "data-state",
+      "failed",
+    );
   });
 
   test("a page that cannot be read says so, in the server's words", async () => {
@@ -351,9 +352,10 @@ describe("what failed, with its fix", () => {
     expect(screen.getByTestId("network-proxy")).toHaveTextContent(
       "In front of OneUptime: Nginx",
     );
-    expect(
-      screen.getByTestId("network-row-address-reach"),
-    ).toHaveAttribute("data-state", "ok");
+    expect(screen.getByTestId("network-row-address-reach")).toHaveAttribute(
+      "data-state",
+      "ok",
+    );
   });
 
   test("Let's Encrypt blocked turns its Outbound row red, naming the host, the route and the fix", async () => {
@@ -438,9 +440,10 @@ describe("the buttons", () => {
     await flush();
 
     expect(document.body.textContent).toContain("connect ECONNREFUSED");
-    expect(
-      screen.getByTestId("network-row-address-websocket"),
-    ).toHaveAttribute("data-state", "failed");
+    expect(screen.getByTestId("network-row-address-websocket")).toHaveAttribute(
+      "data-state",
+      "failed",
+    );
   });
 
   test("Copy for support copies the whole page, each finding with its sentence and fix", async () => {
@@ -498,8 +501,7 @@ describe("the page", () => {
 
     expect(network).toHaveAttribute("href", "/admin/health/network");
     expect(
-      fleet.compareDocumentPosition(network) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      fleet.compareDocumentPosition(network) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
@@ -548,9 +550,9 @@ describe("the page", () => {
           key,
           has: "string",
         });
-        expect(
-          getTemplatePlaceholders(strings[key] as string).sort(),
-        ).toEqual(getTemplatePlaceholders(key).sort());
+        expect(getTemplatePlaceholders(strings[key] as string).sort()).toEqual(
+          getTemplatePlaceholders(key).sort(),
+        );
       }
     }
   });

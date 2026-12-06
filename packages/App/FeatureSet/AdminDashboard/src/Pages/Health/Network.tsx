@@ -3,7 +3,10 @@ import RouteMap from "../../Utils/RouteMap";
 import HealthPage from "./HealthPage";
 import { formatHealthDateTime } from "./HealthTime";
 import { FindingList, FindingRow } from "./InstallationHealthSummary";
-import { NETWORK_CHECK_API_ROUTE, NETWORK_CHECK_COPY } from "./NetworkCheckCard";
+import {
+  NETWORK_CHECK_API_ROUTE,
+  NETWORK_CHECK_COPY,
+} from "./NetworkCheckCard";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -87,10 +90,7 @@ export const NETWORK_PAGE_COPY: {
   reasons: string;
   outboundTitle: string;
   outboundDescription: string;
-  counts: Record<
-    keyof Omit<NetworkPageCustomDomains, "reasons">,
-    string
-  >;
+  counts: Record<keyof Omit<NetworkPageCustomDomains, "reasons">, string>;
   states: Record<NetworkPageRowState, string>;
 } = {
   title: translationKey("Network & domains"),
@@ -146,16 +146,17 @@ export const NETWORK_PAGE_COPY: {
 };
 
 // The order the counts are shown in.
-const COUNT_KEYS: ReadonlyArray<keyof Omit<NetworkPageCustomDomains, "reasons">> =
-  [
-    "total",
-    "verified",
-    "issued",
-    "uploaded",
-    "failing",
-    "expiring",
-    "uploadedExpiring",
-  ];
+const COUNT_KEYS: ReadonlyArray<
+  keyof Omit<NetworkPageCustomDomains, "reasons">
+> = [
+  "total",
+  "verified",
+  "issued",
+  "uploaded",
+  "failing",
+  "expiring",
+  "uploadedExpiring",
+];
 
 // The counts that are a problem when not zero.
 const PROBLEM_COUNTS: ReadonlyArray<string> = [
@@ -429,9 +430,9 @@ const VisitorsCard: FunctionComponent<{ page: NetworkPageAnswer }> = (props: {
   );
 };
 
-const CustomDomainsCard: FunctionComponent<{ page: NetworkPageAnswer }> = (props: {
+const CustomDomainsCard: FunctionComponent<{
   page: NetworkPageAnswer;
-}): ReactElement => {
+}> = (props: { page: NetworkPageAnswer }): ReactElement => {
   const translator: Translator = useTranslator();
   const domains: NetworkPageCustomDomains | null = props.page.customDomains;
 
@@ -480,7 +481,10 @@ const CustomDomainsCard: FunctionComponent<{ page: NetworkPageAnswer }> = (props
           </dl>
         )}
         {domains && domains.reasons.length > 0 ? (
-          <div className="space-y-1" data-testid="network-custom-domains-reasons">
+          <div
+            className="space-y-1"
+            data-testid="network-custom-domains-reasons"
+          >
             <p className="text-sm font-medium text-gray-900">
               {translator.translateText(NETWORK_PAGE_COPY.reasons)}
             </p>

@@ -275,17 +275,18 @@ const asksForAddressCheck: (req: ExpressRequest) => boolean = (
  * logged and leaves the page reading the last one, so the Network check's
  * answer still comes.
  */
-const runAddressCheckForPage: () => Promise<AddressCheckResult | undefined> =
-  async (): Promise<AddressCheckResult | undefined> => {
-    try {
-      return await runAddressCheck();
-    } catch (err) {
-      logger.error("Network & domains could not run the address check.");
-      logger.error(err);
+const runAddressCheckForPage: () => Promise<
+  AddressCheckResult | undefined
+> = async (): Promise<AddressCheckResult | undefined> => {
+  try {
+    return await runAddressCheck();
+  } catch (err) {
+    logger.error("Network & domains could not run the address check.");
+    logger.error(err);
 
-      return undefined;
-    }
-  };
+    return undefined;
+  }
+};
 
 /*
  * { result, page }: what the Network check found, or null when none ran in
