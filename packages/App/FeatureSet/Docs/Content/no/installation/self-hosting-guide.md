@@ -93,20 +93,20 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+For heller å avslutte TLS i en egen ingress-kontroller holder du `ssl.provision` av, setter `httpProtocol: https`, og setter `ingress.enabled: true` med kontrollerens `ingress.className`. Chartet gjør da gatewayens Service intern og setter `trustedProxyHops`, så OneUptime ser hver besøkendes egen adresse.
 :::
 
-**Det virket når** `https://oneuptime.example.com` åpner uten sertifikatadvarsel. Det første sertifikatet kommer som regel i løpet av noen minutter. Prøver du OneUptime på `localhost`? Hopp over dette trinnet: et sertifikat krever et domenenavn.
+**Det virket når** `https://oneuptime.example.com` åpner uten sertifikatadvarsel. Det første sertifikatet kommer som regel i løpet av noen minutter. Prøver du OneUptime på `localhost`? Hopp over dette trinnet: et sertifikat krever et domenenavn. Fra da av sjekker OneUptime-tilstand i Admin Dashboard sertifikatet folk får på denne adressen, uansett hvem som serverer det, og sender e-post til hovedadministratorene når nettlesere avviser det eller det snart utløper. En server som ikke kan åpne sin egen adresse, bak hairpin-NAT eller split-DNS, sier at den ikke kunne sjekke: En monitor av typen SSL-sertifikat på adressen, i et hvilket som helst prosjekt, følger da med på sertifikatet utenfra i stedet.
 
 ## Opprett administratorkontoen
 
-Open the sign-up link that holds your server's setup token, and sign up. Den første kontoen på en ny server blir hovedadministratoren, som kan åpne Admin Dashboard på `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+Åpne registreringslenken som inneholder serverens oppsettstoken, og registrer deg. Den første kontoen på en ny server blir hovedadministratoren, som kan åpne Admin Dashboard på `/admin`. Bare den lenken kan opprette den: En registrering uten tokenet avvises. Med Docker Compose skriver `npm start` ut lenken så snart OneUptime er oppe, og `npm run status-check` skriver den ut igjen. Med Helm-chartet skriver `helm install` ut kommandoen som leser den. For å la OneUptime opprette kontoen når den starter i stedet, se [Docker Compose](/docs/installation/docker-compose) eller [Kubernetes og Helm](/docs/installation/kubernetes).
 
 **Det virket når** `/admin` åpner Admin Dashboard. Så lenge e-post, HTTPS eller valget om registrering fortsatt står åpent, åpner det på **Gjør ferdig oppsettet av denne serveren**.
 
 ## Gjør ferdig oppsettet av serveren
 
-Siden **Serveroppsett** i Admin Dashboard, på `/admin/setup`, viser hva en ny server trenger, det viktigste først. E-post, HTTPS og hvem som kan registrere seg, er påkrevd. Tofaktorautentisering for hver hovedadministrator, SMS og anrop, en global sonde, sikkerhetskopier og oppdateringssjekker anbefales: hver hovedadministrator slår på tofaktorautentisering i sin egen profil i Dashboard, og frem til da nevner sjekklisten og siden OneUptime-tilstand dem som ikke har gjort det ennå. Hvert punkt har en knapp som åpner stedet der det stilles inn, og `npm start` slutter med å skrive ut adressen til denne siden.
+Siden **Serveroppsett** i Admin Dashboard, på `/admin/setup`, viser hva en ny server trenger, det viktigste først. E-post, HTTPS og hvem som kan registrere seg, er påkrevd. Tofaktorautentisering for hver hovedadministrator, SMS og anrop, en global sonde, sikkerhetskopier og oppdateringssjekker anbefales: hver hovedadministrator slår på tofaktorautentisering i sin egen profil i Dashboard, og frem til da nevner sjekklisten og siden OneUptime-tilstand dem som ikke har gjort det ennå. Hvert punkt har en knapp som åpner stedet der det stilles inn, og `npm start` slutter med å skrive ut adressen til denne siden. Én gang om dagen, og innen fem minutter etter at innstillingene deres er lagret, spør OneUptime leverandørene av e-post, SMS og anrop, WhatsApp og Telegram om de fortsatt godtar påloggingsinformasjonen til denne serveren, uten å sende noe. Denne siden, og innstillingssidene for WhatsApp og Telegram, sier når de sist ble sjekket, og en kanal der leverandøren avviste dem, vises som feilende, med leverandørens egne ord, slik den gjør i OneUptime-tilstand.
 
 :::steps
 ### Sett opp e-post
@@ -145,7 +145,7 @@ Den sjekker hver container, `config.env`, at `HOST` når denne serveren, sertifi
 Kjør chartets diagnoseskript mot klyngen din, slik [chartets feilsøkingsveiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) viser. Det bare leser, og slutter med et sammendrag av det det fant, det verste først.
 :::
 
-**Det virket når** doctor slutter med **Everything looks right.** og avslutter med `0`. Den avslutter med `1` når noe må rettes, og med `2` når den ikke kunne kjøre sjekkene sine. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**Det virket når** doctor slutter med **Everything looks right.** og avslutter med `0`. Den avslutter med `1` når noe må rettes, og med `2` når den ikke kunne kjøre sjekkene sine. På Kubernetes avslutter diagnoseskriptet på samme måte: med `0` når sammendraget ikke har noe `CRITICAL`-funn og hver sjekk kjørte, `1` når noe må rettes, og `2` når det ikke kunne kjøre en sjekk, som sammendraget viser under `COULD NOT CHECK`.
 
 ## Overvåk noe og bli varslet
 
