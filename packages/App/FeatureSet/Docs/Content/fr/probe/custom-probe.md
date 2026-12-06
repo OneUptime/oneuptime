@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **Le plan Growth, sur OneUptime Cloud.** La création d'une sonde l'exige. Une installation auto-hébergée n'a pas de limites de plan.
 - **L'autorisation de créer des sondes.** Les Propriétaires du projet, Administrateurs du projet et Membres du projet l'ont, ainsi que toute personne dont le rôle permet de créer des sondes.
-- **Une machine dans le réseau à surveiller.** Elle a besoin de Docker, de Docker Compose ou de Kubernetes, d'une route vers les services que la sonde vérifiera, et d'un accès HTTPS sortant vers `ONEUPTIME_URL`. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
+- **Une machine dans le réseau à surveiller.** Elle a besoin de Docker, de Docker Compose ou de Kubernetes, d'une route vers les services que la sonde vérifiera, et d'un accès HTTPS sortant vers `ONEUPTIME_URL`. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#quand-une-sonde-perd-son-accès-à-internet).
 
 ## Installer une sonde
 
@@ -40,7 +40,7 @@ sequenceDiagram
 
 Ouvrez **Moniteurs → Paramètres → Sondes** et cliquez sur **Créer : Sonde**. Donnez-lui un **Nom** et une **Description** : les deux sont obligatoires. **Plus de champs** contient le **Logo de la sonde**, **Ajouter aux nouveaux moniteurs**, qui fait démarrer chaque nouveau moniteur avec cette sonde sélectionnée, et les **Étiquettes**.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+Sur un OneUptime auto-hébergé, un administrateur principal peut plutôt créer une sonde globale, que chaque projet peut utiliser, dans l'Admin Dashboard sous **Paramètres > Sondes globales**. Là, **Ajouter aux nouveaux moniteurs**, sous **Plus de champs**, est activé au départ : les nouveaux moniteurs démarrent avec la sonde sélectionnée, sauf dans un projet qui a désactivé **Ajouter les sondes globales aux nouveaux moniteurs** sur cette page. Pour mettre la sonde sur les moniteurs qui existent déjà, choisissez **Ajouter aux moniteurs existants** dans son menu, qui indique combien de moniteurs cela représente avant d'ajouter la sonde. Elle l'ajoute à chaque moniteur qu'une sonde vérifie, mais pas dans ces projets, ni à un moniteur créé pour un équipement réseau, qui garde la sonde de son équipement. Un moniteur dont quelqu'un a retiré la sonde la retrouve.
 
 ### Copier son ID et sa clé
 
@@ -180,7 +180,7 @@ Les moniteurs que les sondes ne vérifient pas (Manuel, Requête entrante, E-mai
 
 Une sonde exécute la version de l'image depuis laquelle elle a été lancée. Pour la mettre à jour, relancez-la avec le même ID et la même clé de sonde depuis l'image de la version qu'exécute OneUptime, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. L'image `oneuptime/probe:release` est toujours la version la plus récente, qui peut être plus récente qu'un OneUptime auto-hébergé.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+Une sonde d'un serveur qui suit le canal stable peut plutôt exécuter `oneuptime/probe:stable`, la version stable la plus récente : voir [Canaux de version](/docs/installation/upgrading#release-channels).
 
 :::tabs
 @tab Docker
@@ -430,7 +430,7 @@ La sonde lit ses réglages dans son environnement au démarrage : modifiez-en un
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | Mémoire, en mégaoctets, dans laquelle cette sonde conserve les listes de révocation de certificats (CRL), minimum 1. Chaque CRL est conservée jusqu'à la prochaine mise à jour de son émetteur, une heure au plus, puis n'est téléchargée à nouveau que si elle a changé. Si les CRL utilisées par vos moniteurs ne tiennent pas, la sonde en télécharge certaines avant leur échéance et journalise un avertissement au plus une fois par heure. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Nombre d'appareils réseau que la sonde interroge à la fois. Augmentez-le pour une sonde qui interroge de nombreux appareils. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Nombre maximal de traceroutes que la sonde lance à la fois après des vérifications de moniteurs réseau en échec, de 1 à 64. |
-| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Réglez sur `false` pour signaler chaque vérification en échec d'une adresse publique pendant que la sonde a perdu l'accès à Internet qu'elle avait, au lieu de retenir son résultat jusqu'au retour de la sonde. Voir [Quand une sonde perd son accès à Internet](#when-a-probe-loses-its-internet-access). |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Réglez sur `false` pour signaler chaque vérification en échec d'une adresse publique pendant que la sonde a perdu l'accès à Internet qu'elle avait, au lieu de retenir son résultat jusqu'au retour de la sonde. Voir [Quand une sonde perd son accès à Internet](#quand-une-sonde-perd-son-accès-à-internet). |
 
 Les limites dans lesquelles tourne un moniteur synthétique (combien tournent à la fois, leur mémoire et leur disque) figurent sur la page [Surveillance synthétique](/docs/monitor/synthetic-monitor).
 

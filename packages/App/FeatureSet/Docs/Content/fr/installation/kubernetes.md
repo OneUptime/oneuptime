@@ -6,8 +6,8 @@ Faites tourner OneUptime sur votre propre cluster Kubernetes avec le chart Helm.
 - [Installer le chart](#installer-le-chart): Un fichier de valeurs et deux commandes.
 - [Sauvegarder vos données](#sauvegarder-vos-données): PostgreSQL et ClickHouse, vers un stockage hors du cluster.
 - [Garder vos clés](#garder-vos-clés): Ce sans quoi vos sauvegardes sont illisibles.
-- [Surveiller OneUptime de l'extérieur](#watch-oneuptime-from-outside): Être prévenu quand il s'arrête, depuis un autre endroit.
-- [Dépannage](#troubleshooting): diagnose.sh, les journaux des pods, Santé OneUptime, et ce qu'il faut vérifier d'abord.
+- [Surveiller OneUptime de l'extérieur](#surveiller-oneuptime-de-lextérieur): Être prévenu quand il s'arrête, depuis un autre endroit.
+- [Dépannage](#dépannage): diagnose.sh, les journaux des pods, Santé OneUptime, et ce qu'il faut vérifier d'abord.
 :::
 
 ## Installer le chart
@@ -89,19 +89,19 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Ce planning sauvegarde PostgreSQL chaque jour à 03:00. CloudNativePG ne supprime pas les anciens instantanés de volume : supprimez vous-même ceux dont vous n'avez plus besoin. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+Ce planning sauvegarde PostgreSQL chaque jour à 03:00. CloudNativePG ne supprime pas les anciens instantanés de volume : supprimez vous-même ceux dont vous n'avez plus besoin. [Reprise après sinistre](/docs/installation/disaster-recovery) indique ce que chaque méthode peut perdre, et comment répéter une restauration.
 
 ### Informer OneUptime de vos sauvegardes
 
-OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+OneUptime ne voit vos instantanés que s'ils le lui disent. Faites exécuter cette commande par votre outil de sauvegarde à la fin de chaque sauvegarde, avec `failed` à la place de `succeeded` pour une sauvegarde qui a échoué :
 
 ```bash
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
 ```
 
-The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+La commande s'exécute dans le pod app de OneUptime, qui détient la clé du cluster, et indique à OneUptime qu'une sauvegarde vient de se terminer. Exécutez-la partout où `kubectl` atteint votre cluster.
 
-The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+La commande peut aussi indiquer la taille de la sauvegarde, avec `--size-bytes`, et quand elle s'est terminée, avec `--finished-at`, par exemple `--finished-at 2026-12-04T03:00:00Z`. Sans `--finished-at`, OneUptime retient l'heure à laquelle la commande s'exécute.
 
 L'élément Sauvegardes de la page **Configuration du serveur** de l'Admin Dashboard montre alors quand la dernière sauvegarde s'est terminée. Il le dit quand la dernière a échoué, et il montre vos sauvegardes comme périmées quand aucune ne s'est terminée depuis 7 jours.
 
@@ -136,14 +136,14 @@ spec:
                 onError: Continue
 ```
 
-With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+Avec tout autre outil, terminez le script qui exécute vos sauvegardes par la commande, pour qu'une sauvegarde échouée le signale aussi :
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
 ```
 
-If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
+Si vos sauvegardes ne peuvent pas exécuter la commande, cliquez plutôt sur **Ce serveur est sauvegardé** dans l'élément Sauvegardes, et OneUptime vous croit sur parole.
 
 ## Garder vos clés
 
@@ -158,7 +158,7 @@ encryptionSecret: <random string>
 
 OneUptime prévient ses administrateurs principaux quand son e-mail, ses sondes ou ses bases de données tombent en panne, mais il les prévient de l'intérieur. Quand le cluster, PostgreSQL, Valkey ou les pods des workers s'arrêtent, rien à l'intérieur ne peut prévenir qui que ce soit. Surveillez-le donc aussi depuis un autre endroit : depuis OneUptime Cloud, depuis un second OneUptime, ou depuis n'importe quel service de surveillance de disponibilité.
 
-Envoyez un heartbeat : une requête que OneUptime envoie chaque minute tant qu'il va bien, c'est-à-dire tant que PostgreSQL, ClickHouse et Valkey répondent et qu'un serveur prend ses tâches en arrière-plan. Sur OneUptime Cloud ou un autre OneUptime, [créez un moniteur Requête entrante](/docs/monitor/incoming-request-monitor#creating-an-incoming-request-monitor) qui passe hors ligne quand aucune requête n'arrive, comme dans [Alerter quand les appels cessent](/docs/monitor/incoming-request-monitor#mark-as-offline-if-no-heartbeat-in-10-minutes-a-dead-mans-switch). Placez son URL de heartbeat dans `values.yaml`, puis appliquez la modification :
+Envoyez un heartbeat : une requête que OneUptime envoie chaque minute tant qu'il va bien, c'est-à-dire tant que PostgreSQL, ClickHouse et Valkey répondent et qu'un serveur prend ses tâches en arrière-plan. Sur OneUptime Cloud ou un autre OneUptime, [créez un moniteur Requête entrante](/docs/monitor/incoming-request-monitor#créer-un-moniteur-de-requêtes-entrantes) qui passe hors ligne quand aucune requête n'arrive, comme dans [Alerter quand les appels cessent](/docs/monitor/incoming-request-monitor#marquer-hors-ligne-sil-ny-a-pas-de-heartbeat-en-10-minutes-un-interrupteur-de-lhomme-mort). Placez son URL de heartbeat dans `values.yaml`, puis appliquez la modification :
 
 ```yaml title="values.yaml"
 selfMonitoring:
@@ -175,7 +175,7 @@ Pointez aussi un moniteur HTTP sur `https://<host>/status/health`. Il répond `2
 
 ## Dépannage
 
-Commencez par [`diagnose.sh`](#check-your-installation), sur un ordinateur dont le `kubectl` joint le cluster. Il vérifie les pods, les bases de données, les volumes, l'ingress et l'adresse que l'on ouvre, puis affiche ce que OneUptime dit qui ne va pas chez lui, chaque point avec sa correction et un lien vers son guide :
+Commencez par [`diagnose.sh`](#vérifier-votre-installation), sur un ordinateur dont le `kubectl` joint le cluster. Il vérifie les pods, les bases de données, les volumes, l'ingress et l'adresse que l'on ouvre, puis affiche ce que OneUptime dit qui ne va pas chez lui, chaque point avec sa correction et un lien vers son guide :
 
 ```bash
 bash diagnose.sh
@@ -217,7 +217,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending :** aucun nœud n'a le CPU ou la mémoire que demande le pod, ou sa demande de volume n'est pas liée. `kubectl describe pod` dit lequel.
-- **Running, mais pas prêt :** à son démarrage, chaque pod de l'application, des workers, du telemetry writer et de l'ingestion attend que PostgreSQL, Valkey et ClickHouse répondent, pour que Kubernetes ne le redémarre pas. Son journal dit lequel il attend et pourquoi, comme un mot de passe que la base de données refuse. Corrigez dans vos valeurs Helm ce que nomme la ligne, puis exécutez `helm upgrade`. Après une mise à niveau, les nouveaux pods attendent aussi les migrations de la version : voir [Le Job migrate a échoué](#the-migrate-job-failed).
+- **Running, mais pas prêt :** à son démarrage, chaque pod de l'application, des workers, du telemetry writer et de l'ingestion attend que PostgreSQL, Valkey et ClickHouse répondent, pour que Kubernetes ne le redémarre pas. Son journal dit lequel il attend et pourquoi, comme un mot de passe que la base de données refuse. Corrigez dans vos valeurs Helm ce que nomme la ligne, puis exécutez `helm upgrade`. Après une mise à niveau, les nouveaux pods attendent aussi les migrations de la version : voir [Le Job migrate a échoué](#le-job-migrate-a-échoué).
 - **CrashLoopBackOff :** le journal de l'exécution d'avant le dernier redémarrage dit pourquoi il s'est arrêté, et `diagnose.sh` nomme le conteneur, comment sa dernière exécution s'est terminée et la première ligne d'erreur du journal de cette exécution. `OOMKilled` dans `kubectl describe pod` signifie qu'il lui faut plus de mémoire : augmentez `resources.limits.memory` dans sa section de vos valeurs Helm, puis exécutez `helm upgrade`.
 - **ImagePullBackOff :** le cluster ne peut pas tirer l'image. Vérifiez que ses nœuds joignent le registre.
 
@@ -247,7 +247,7 @@ kubectl get ingress,service
 kubectl describe certificate -A
 ```
 
-Avec votre propre contrôleur d'ingress (`ingress.enabled`), vérifiez que l'Ingress a une adresse et que son hôte est votre `host`. Avec cert-manager, `kubectl describe certificate` dit pourquoi un certificat n'a pas été émis ou renouvelé. [Activer HTTPS](/docs/installation/self-hosting-guide#turn-on-https) couvre chaque méthode.
+Avec votre propre contrôleur d'ingress (`ingress.enabled`), vérifiez que l'Ingress a une adresse et que son hôte est votre `host`. Avec cert-manager, `kubectl describe certificate` dit pourquoi un certificat n'a pas été émis ou renouvelé. [Activer HTTPS](/docs/installation/self-hosting-guide#activer-https) couvre chaque méthode.
 
 ### Un volume est plein
 
@@ -268,7 +268,7 @@ kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[Quand aucun serveur ne traite les files d'attente](/docs/self-hosted/architecture#when-no-server-works-the-queues) dit comment les faire reprendre.
+[Quand aucun serveur ne traite les files d'attente](/docs/self-hosted/architecture#quand-aucun-serveur-ne-traite-les-files-dattente) dit comment les faire reprendre.
 
 ### Les mises à jour en direct n'atteignent pas le navigateur
 
