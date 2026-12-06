@@ -49,6 +49,14 @@ import {
   ServerAlertTestAnswer,
   ServerAlertToldRow,
 } from "../../Types/ServerSending/ServerAlertsAnswer";
+import {
+  SERVER_ALERT_DESTINATIONS_REMOVE_ROUTE,
+  SERVER_ALERT_DESTINATIONS_ROUTE,
+  SERVER_ALERT_DESTINATIONS_TEST_ROUTE,
+  ServerAlertDestination,
+  ServerAlertDestinationTestResult,
+} from "../../Types/ServerSending/ServerAlertDestinations";
+import ServerAlertLinks from "../Utils/ServerAlerts/ServerAlertLinks";
 import UserService from "../Services/UserService";
 import User from "../../Models/DatabaseModels/User";
 import ServerSetupChecklistUtil, {
@@ -72,6 +80,7 @@ import Select from "../Types/Database/Select";
 import {
   AppVersion,
   DisableUpdateCheck,
+  Host,
   IsBillingEnabled,
 } from "../EnvironmentConfig";
 import ProjectCallVoice from "../../Types/Call/ProjectCallVoice";
@@ -685,6 +694,115 @@ export default class GlobalConfigAPI extends BaseAPI<
     );
 
     /*
+     * The Outage Notifications card's alert destinations (#12789,
+     * ServerAlertDestinationStore): GET the rows - never a secret, a key,
+     * or more of an address than a log keeps - POST { destination } to add
+     * one once it is checked, POST .../remove { id } to remove one, and
+     * POST .../test { id } to send one a test, answering whether it took
+     * it and what was said when not. A signed-in master admin only. The
+     * senders are read when asked for: they bring Slack's and Teams' SDKs.
+     */
+    this.router.get(
+      SERVER_ALERT_DESTINATIONS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const { default: ServerAlertDestinationStore } = await import(
+            "../Utils/ServerAlerts/ServerAlertDestinationStore"
+          );
+
+          return await GlobalConfigAPI.sendServerAlertDestinations(
+            req,
+            res,
+            await ServerAlertDestinationStore.read(),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      SERVER_ALERT_DESTINATIONS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const { default: ServerAlertDestinationStore } = await import(
+            "../Utils/ServerAlerts/ServerAlertDestinationStore"
+          );
+
+          return await GlobalConfigAPI.sendServerAlertDestinations(
+            req,
+            res,
+            await ServerAlertDestinationStore.add(
+              (req.body as JSONObject | undefined)?.["destination"],
+            ),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      SERVER_ALERT_DESTINATIONS_REMOVE_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const { default: ServerAlertDestinationStore } = await import(
+            "../Utils/ServerAlerts/ServerAlertDestinationStore"
+          );
+
+          return await GlobalConfigAPI.sendServerAlertDestinations(
+            req,
+            res,
+            await ServerAlertDestinationStore.remove(
+              GlobalConfigAPI.readDestinationId(req),
+            ),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      SERVER_ALERT_DESTINATIONS_TEST_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const [
+            { default: ServerAlertDestinationStore },
+            { default: ServerAlertDestinationSender },
+          ] = await Promise.all([
+            import("../Utils/ServerAlerts/ServerAlertDestinationStore"),
+            import("../Utils/ServerAlerts/ServerAlertDestinationSender"),
+          ]);
+
+          const destination: ServerAlertDestination =
+            await ServerAlertDestinationStore.find(
+              GlobalConfigAPI.readDestinationId(req),
+            );
+
+          const result: ServerAlertDestinationTestResult =
+            await ServerAlertDestinationSender.sendTest({
+              destination: destination,
+              server: Host || "OneUptime",
+              links: ServerAlertLinks.getDestinationLinks(),
+              now: new Date(),
+            });
+
+          return Response.sendJsonObjectResponse(req, res, {
+            took: result.took,
+            said: result.said,
+          });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
      * GET /global-config/server-products - Admin Dashboard > Settings >
      * Products (#6815): what is off on this server and why, the preset the
      * switches match, and where they come from (Types/Product/
@@ -1281,6 +1399,38 @@ export default class GlobalConfigAPI extends BaseAPI<
     }
 
     return new ObjectID(session.session.userId.toString());
+  }
+
+  // The alert destination a request names (#12789): its `id`, or a refusal.
+  public static readDestinationId(req: ExpressRequest): string {
+    const id: unknown = (req.body as JSONObject | undefined)?.["id"];
+
+    if (typeof id !== "string" || !id.trim()) {
+      throw new BadDataException("Name the alert destination by its id.");
+    }
+
+    return id.trim();
+  }
+
+  // The alert destinations' rows (#12789): never a secret, a key or a whole address.
+  public static async sendServerAlertDestinations(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    destinations: Array<ServerAlertDestination>,
+  ): Promise<void> {
+    const { default: ServerAlertDestinationStore } = await import(
+      "../Utils/ServerAlerts/ServerAlertDestinationStore"
+    );
+
+    return Response.sendJsonObjectResponse(
+      req,
+      res,
+      JSON.parse(
+        JSON.stringify({
+          destinations: await ServerAlertDestinationStore.toRows(destinations),
+        }),
+      ) as JSONObject,
+    );
   }
 
   /*

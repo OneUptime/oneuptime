@@ -5,6 +5,7 @@ import { InstallationHealthHistoryPeriod } from "Common/Types/InstallationHealth
 import FindingAlertsUtil, {
   FindingAlertChange,
   FindingAlertItem,
+  FindingAlertMessage,
   FindingAlertPlan,
   FindingAlertState,
 } from "Common/Types/ServerSending/FindingAlerts";
@@ -37,6 +38,8 @@ export type SendFindingMessage = (data: {
   channel: ServerAlertChannel;
   message: ServerAlertMessage;
   text: { title: string; body: string };
+  // The findings it tells, each an event of the alert destinations' (#12789).
+  findings: FindingAlertMessage;
 }) => Promise<boolean>;
 
 export const tellFindings: (data: {
@@ -122,7 +125,9 @@ export const tellFindings: (data: {
       }
 
       try {
-        if (await data.send({ channel, message, text })) {
+        if (
+          await data.send({ channel, message, text, findings: findingMessage })
+        ) {
           sentThrough.push(channel);
         }
       } catch (err) {

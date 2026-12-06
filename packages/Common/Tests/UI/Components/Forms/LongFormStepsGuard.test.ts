@@ -280,6 +280,16 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     reason:
       "The installation's Telegram bot: the token and username @BotFather gives together, then how the bot's messages arrive - Poll Telegram for Messages, or a webhook whose secret token shows only while polling is off. Three rows when the bot polls; as two steps, one setup the guide above walks in one go would split across a Next.",
   },
+  /*
+   * #12789: where outage notifications also go. A destination's kind
+   * decides what it is sent with, and only that kind's rows are shown.
+   */
+  {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx",
+    form: "BasicFormModal: server-alert-destination-add",
+    reason:
+      "Adding an alert destination to outage notifications: its kind, a name, then only what that kind is sent with - a webhook's URL and shared secret, a Slack or Teams address, a PagerDuty or Opsgenie key and its region, another OneUptime's URL and API key, or a project on this server and an on-call policy. Five rows at most, copied from one integration's setup page; as steps, Add would come a Next away from the address just pasted.",
+  },
   {
     file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Projects/View/Users.tsx",
     form: "ModelFormModal: Invite New User",

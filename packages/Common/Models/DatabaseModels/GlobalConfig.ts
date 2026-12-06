@@ -1679,6 +1679,32 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public serverAlertState?: JSONObject = undefined;
 
+  /*
+   * Where those alerts go beside the master admins (#12789, Types/
+   * ServerSending/ServerAlertDestinations): webhooks, Slack, Microsoft
+   * Teams, PagerDuty, Opsgenie and OneUptime projects, with the secrets
+   * and keys each is sent with. Stored encrypted as a whole, as every
+   * credential column of this row is, and written only by the routes that
+   * check each (ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Server Alert Destinations",
+    description:
+      "Where OneUptime sends its alerts about this server beside the master admins: webhooks, Slack, Microsoft Teams, PagerDuty, Opsgenie and OneUptime projects.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public serverAlertDestinations?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

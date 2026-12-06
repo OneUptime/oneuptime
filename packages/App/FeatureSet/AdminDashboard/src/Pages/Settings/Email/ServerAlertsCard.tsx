@@ -149,6 +149,7 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertChannel.Push]: translationKey("Push to master admins' devices"),
     [ServerAlertChannel.SMS]: translationKey("SMS to the number above"),
     [ServerAlertChannel.Email]: translationKey("Admin Notification Email"),
+    [ServerAlertChannel.Destinations]: translationKey("Alert Destinations"),
     [ServerAlertChannel.MasterAdmins]: translationKey(
       "Master admins' own email, sent to you alone for the test",
     ),
@@ -219,6 +220,7 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertChannel.Push]: translationKey("Push"),
     [ServerAlertChannel.SMS]: translationKey("SMS"),
     [ServerAlertChannel.Email]: translationKey("Admin Notification Email"),
+    [ServerAlertChannel.Destinations]: translationKey("Alert Destinations"),
     [ServerAlertChannel.MasterAdmins]: translationKey(
       "Master admins' own email",
     ),

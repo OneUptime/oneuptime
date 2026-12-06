@@ -31,6 +31,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import IconProp from "Common/Types/Icon/IconProp";
 import EmailProviderSettingsCard from "./EmailProviderSettingsCard";
 import ServerAlertsCard from "./ServerAlertsCard";
+import ServerAlertDestinationsCard from "./ServerAlertDestinationsCard";
 import ServerEmailLogCard from "./ServerEmailLogCard";
 import ServerEmailEnvironmentCard, {
   ServerEmailEnvironmentLoadingCard,
@@ -737,6 +738,12 @@ const Settings: FunctionComponent = (): ReactElement => {
        * Notification Email, which is told about everything but email.
        */}
       <ServerAlertsCard />
+
+      {/*
+       * Where the same notifications go beside the master admins (#12789):
+       * a webhook, Slack, Teams, PagerDuty, Opsgenie or a OneUptime project.
+       */}
+      <ServerAlertDestinationsCard />
 
       {/*
        * What the server sent, and what it failed to send, through these

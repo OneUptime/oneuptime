@@ -159,6 +159,16 @@ export interface FindingAlertItem {
   since: string;
   // When it cleared; null while it is open.
   clearedAt: string | null;
+  /*
+   * What an alert destination is sent of it (#12789): the finding's ID,
+   * its level, what to do, the Admin Dashboard page it is fixed on and
+   * its guide. Left out of an item read before they were kept.
+   */
+  findingId?: string | undefined;
+  level?: InstallationHealthLevel | undefined;
+  fix?: string | undefined;
+  adminPath?: string | null | undefined;
+  guidePath?: string | null | undefined;
 }
 
 export interface FindingAlertMessage {
@@ -592,6 +602,11 @@ export default class FindingAlertsUtil {
       openedAt: data.period.openedAt,
       since: data.since,
       clearedAt: data.clearedAt || null,
+      findingId: data.period.finding.id,
+      level: data.period.level,
+      fix: data.period.finding.fixSentence || "",
+      adminPath: data.period.finding.adminPath || null,
+      guidePath: data.period.finding.guidePath || null,
     };
   }
 }
