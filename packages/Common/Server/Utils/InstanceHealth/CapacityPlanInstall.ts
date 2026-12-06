@@ -3,7 +3,10 @@ import {
   parseEnumEnvVar,
   parseNumberEnvVar,
 } from "../EnvParse";
-import { HELM_RELEASE_NAME_ENVIRONMENT_KEY } from "../ServerSetup/MigrateJob";
+import {
+  HELM_RELEASE_NAME_ENVIRONMENT_KEY,
+  readKubernetesName,
+} from "../ServerSetup/MigrateJob";
 import { getServerInstallKind } from "../ServerSetup/ServerInstallKind";
 import WorkerQueues from "../../Infrastructure/WorkerQueues";
 import {
@@ -52,23 +55,16 @@ import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupCheckli
 // What the chart says of a release with no scale profile: its stock defaults.
 export const HELM_NO_SCALE_PROFILE: string = "none";
 
-// A release or namespace name as Kubernetes allows it.
-const KUBERNETES_NAME: RegExp = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
-
 // A chart version as Helm writes one (SemVer 2).
 const CHART_VERSION: RegExp =
   /^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
-const readMatching: (
+const readChartVersion: (value: string | undefined) => string | null = (
   value: string | undefined,
-  pattern: RegExp,
-) => string | null = (
-  value: string | undefined,
-  pattern: RegExp,
 ): string | null => {
-  const text: string = (value || "").trim();
+  const version: string = (value || "").trim();
 
-  return pattern.test(text) ? text : null;
+  return CHART_VERSION.test(version) ? version : null;
 };
 
 // The host name of a URL, in lower case; "" for none.
@@ -120,15 +116,9 @@ export const readCapacityPlanHelmInstall: (
       { env: env },
     ),
     profile: readScaleProfileName(profile),
-    release: readMatching(
-      env[HELM_RELEASE_NAME_ENVIRONMENT_KEY],
-      KUBERNETES_NAME,
-    ),
-    namespace: readMatching(env["POD_NAMESPACE"], KUBERNETES_NAME),
-    chartVersion: readMatching(
-      env["ONEUPTIME_HELM_CHART_VERSION"],
-      CHART_VERSION,
-    ),
+    release: readKubernetesName(env[HELM_RELEASE_NAME_ENVIRONMENT_KEY]),
+    namespace: readKubernetesName(env["POD_NAMESPACE"]),
+    chartVersion: readChartVersion(env["ONEUPTIME_HELM_CHART_VERSION"]),
     clickhouseVolumeSetting: volumeSetting || null,
     clickhouseVolumeSize: volumeSetting && volumeSize ? volumeSize : null,
     clickhouseShards: parseNumberEnvVar("ONEUPTIME_CLICKHOUSE_SHARDS", 1, {
