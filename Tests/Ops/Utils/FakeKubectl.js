@@ -692,11 +692,9 @@ const healthyCluster = (options) => {
       [`${namespace}/${release}-valkey`]: { "valkey-password": "vk-password" },
     },
     refused: [],
+    // Every pod's: kubectl top -l picks of them as kubectl does.
     top: {
       pods: pods
-        .filter((entry) => {
-          return entry.metadata.labels.appname === "oneuptime";
-        })
         .map((entry) => {
           return `${entry.metadata.name}   50m   300Mi\n`;
         })
@@ -975,11 +973,12 @@ const summaryOf = (report) => {
  * "host" (this machine's tools, the default) or "busybox". options.image:
  * run it in that Docker image instead, replaying the answers of a run here
  * with the same arguments, made first. options.kubectl: false runs it with
- * no kubectl on its PATH. options.helm: a helm on its PATH that answers
- * every call with { stdout, stderr, status }; or, given { values }, one
- * that answers helm get values with that YAML, or given { error }, one that
- * fails it so, as diagnose.sh --bundle asks (fakeHelm); left out, it has no
- * helm. Returns { status, stdout, stderr, report, calls, findings, curl,
+ * no kubectl on its PATH. options.without: tools of TOOLS left off its
+ * PATH, as on a computer without them. options.helm: a helm on its PATH
+ * that answers every call with { stdout, stderr, status }; or, given
+ * { values }, one that answers helm get values with that YAML, or given
+ * { error }, one that fails it so, as diagnose.sh --bundle asks
+ * (fakeHelm); left out, it has no helm. Returns { status, stdout, stderr, report, calls, findings, curl,
  * helm (what helm was asked, a call a line), unanswered, archives }, and
  * for an image `here`, the run here (the image has no helm), and the
  * image's archives.
@@ -997,6 +996,10 @@ const runDiagnose = (cluster, args, options) => {
     const busybox = given.userland === "busybox" ? which("busybox") : "";
 
     for (const tool of TOOLS) {
+      if ((given.without || []).indexOf(tool) !== -1) {
+        continue;
+      }
+
       if (tool === "bash" || !busybox) {
         const found = which(tool);
 

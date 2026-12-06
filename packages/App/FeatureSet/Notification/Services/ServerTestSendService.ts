@@ -4,10 +4,7 @@ import SmsService from "./SmsService";
 import ServerTestSmsDelivery, {
   TwilioAcceptedSms,
 } from "../Utils/ServerTestSmsDelivery";
-import {
-  VapidPrivateKey,
-  VapidPublicKey,
-} from "Common/Server/EnvironmentConfig";
+import VapidKeys from "Common/Server/Utils/VapidKeys";
 import PushNotificationService from "Common/Server/Services/PushNotificationService";
 import UserPushService from "Common/Server/Services/UserPushService";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
@@ -386,10 +383,11 @@ export default class ServerTestSendService {
       };
     }
 
-    // A browser takes a push signed with the server's VAPID keys alone.
-    const canPushToBrowsers: boolean = Boolean(
-      VapidPublicKey && VapidPrivateKey,
-    );
+    /*
+     * A browser takes a push signed with the server's VAPID keys alone: the
+     * environment's, or the installation's own (VapidKeys, #12843).
+     */
+    const canPushToBrowsers: boolean = VapidKeys.isSetUp();
     const reachable: Array<ServerTestPushDevice> = devices.filter(
       (device: ServerTestPushDevice): boolean => {
         return canPushToBrowsers || device.deviceType !== PushDeviceType.Web;

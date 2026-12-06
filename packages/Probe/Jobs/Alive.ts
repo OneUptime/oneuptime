@@ -1,17 +1,24 @@
 import {
   HOSTNAME,
   HasRegisterProbeKey,
+  ONEUPTIME_BASE_URL,
   PROBE_HOST_IP_ADDRESSES,
   PROBE_INGEST_URL,
 } from "../Config";
 import Register from "../Services/Register";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeClockCheck from "../Utils/ProbeClockCheck";
+import ProbeSelfMonitoring from "../Utils/ProbeSelfMonitoring";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_1M_MAX_MS,
 } from "../Utils/ProbeCronJitter";
 import ProbePendingWorkGate from "../Utils/ProbePendingWorkGate";
 import ProbeReadiness from "../Utils/ProbeReadiness";
-import { collectProbeReplicaDiagnostics } from "../Utils/ProbeReplicaDiagnosticsCollector";
+import ProbeRecentProblems from "../Utils/ProbeRecentProblems";
+import {
+  collectProbeReplicaDiagnostics,
+  getProbeInstanceId,
+} from "../Utils/ProbeReplicaDiagnosticsCollector";
 import { listInterfaceAddresses } from "../Utils/PacketCapture/NetworkInterfaces";
 import URL from "Common/Types/API/URL";
 import API from "Common/Utils/API";
@@ -109,6 +116,20 @@ export function readLogLinesForCheckIn(
   return CheckInLogLineSender.read(HOSTNAME);
 }
 
+/*
+ * What went wrong on this probe since the last check-in OneUptime answered
+ * (#12964): the warnings and errors it logged, the times it could not reach
+ * OneUptime and where its requests stalled, and the settings it started
+ * with (Utils/ProbeRecentProblems), for its page. Nothing when there is
+ * nothing new, or PROBE_SEND_RECENT_LOGS is false.
+ */
+export function readRecentProblemsForCheckIn(): JSONObject {
+  return ProbeRecentProblems.readForCheckIn({
+    instanceId: getProbeInstanceId(),
+    hostname: HOSTNAME,
+  });
+}
+
 // Exported for tests: one heartbeat tick, exactly as the cron runs it.
 export async function checkAliveAndReport(): Promise<void> {
   if (isAliveCheckInProgress) {
@@ -142,6 +163,8 @@ export async function checkAliveAndReport(): Promise<void> {
       "/alive",
     );
 
+    const sentAtMs: number = Date.now();
+
     const result: HTTPResponse<JSONObject> = await API.post({
       url: aliveUrl,
       data: {
@@ -149,11 +172,21 @@ export async function checkAliveAndReport(): Promise<void> {
         ...readInterfaceAddressesForCheckIn(),
         ...readDiagnosticsForCheckIn(),
         ...readLogLinesForCheckIn(),
+        ...readRecentProblemsForCheckIn(),
       },
       options: ProbeAPIRequest.getDefaultRequestOptions(aliveUrl),
     });
 
+    // Whether this probe's clock agrees with OneUptime's (#12967).
+    ProbeClockCheck.check({
+      headers: result.headers,
+      sentAtMs: sentAtMs,
+      answeredAtMs: Date.now(),
+    });
+
     if (result.isSuccess()) {
+      // What it carried is sent: the next check-in carries what is newer.
+      ProbeRecentProblems.markCheckInAnswered();
       ProbePendingWorkGate.updateFromAliveResponse(result.data);
       /*
        * The level to log at, as the server says now (#12835): one a master
@@ -162,6 +195,14 @@ export async function checkAliveAndReport(): Promise<void> {
       applyRaisedLogLevel(readRaisedLogLevelFromAnswer(result.data));
       // The server has the log lines it carried: the next sends newer ones.
       CheckInLogLineSender.markSent();
+      /*
+       * Whether to send this probe's own telemetry to the project that
+       * watches OneUptime, as the server says now (#12833).
+       */
+      ProbeSelfMonitoring.applyAliveAnswer({
+        answer: result.data,
+        baseUrl: ONEUPTIME_BASE_URL.toString(),
+      });
       ProbeReadiness.markAliveSuccess();
       logger.debug("Probe update sent to server successfully.");
     } else {

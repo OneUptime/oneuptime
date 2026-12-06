@@ -674,4 +674,45 @@ describe("npm run doctor -- --bundle", () => {
       { url: `http://localhost${SUPPORT_BUNDLE_PATH}`, method: "POST" },
     ]);
   });
+
+  /*
+   * The archive holds the report the doctor prints, as report.txt, and
+   * --json and --quiet print none: the pair is refused, as --fix is with
+   * them (#12821), before anything is checked, asked or written - never an
+   * archive without its report, or a --json run that silently writes none.
+   */
+  test.each([["--json"], ["--quiet"]])(
+    "--bundle does not run with %s: it says why, checks nothing and writes no archive",
+    async (flag) => {
+      const result = await runDoctor({
+        argv: ["--bundle", flag],
+        appStopped: false,
+      });
+      const why = `--bundle puts the report it prints in the archive it writes, so it does not run with ${flag}.`;
+      const instead =
+        "Run npm run doctor -- --bundle on its own, and attach the archive it writes.";
+
+      expect(result.code).toBe(2);
+      expect(result.archives).toEqual([]);
+      expect(result.calls).toEqual([]);
+      expect(result.requests).toEqual([]);
+
+      if (flag === "--json") {
+        const report = JSON.parse(result.output);
+
+        expect(report.exitCode).toBe(2);
+        expect(report.findings).toEqual([
+          expect.objectContaining({
+            id: "doctor-option-invalid",
+            level: "fix",
+            title: why,
+            fix: instead,
+          }),
+        ]);
+      } else {
+        expect(result.output).toContain(why);
+        expect(result.output).toContain(instead);
+      }
+    },
+  );
 });

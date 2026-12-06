@@ -224,7 +224,6 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/queues",
   "/queues/Worker/failed-jobs",
   "/redis",
-  "/logs",
   "/clickhouse-cluster",
   "/clickhouse-telemetry-ingestion",
   "/clickhouse-telemetry-ingestion-by-project",
@@ -232,11 +231,15 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/postgres-activity",
 ];
 
-// Served by core on every edition, behind this module's router.
+/*
+ * Served by core on every edition, behind this module's router: the
+ * diagnostic logs (/logs) among them since #12830.
+ */
 const COMMUNITY_ROUTES: Array<string> = [
   "/clickhouse-capacity",
   "/doctor",
   "/instance-health-logs",
+  "/logs",
   "/migrations",
   "/support-bundle",
 ];
@@ -1726,13 +1729,24 @@ describe("Diagnostic Logs read as the page's filters ask", () => {
     );
   });
 
-  test("a locked install answers 402 whatever the query asks", async () => {
+  /*
+   * Diagnostic Logs is every edition's since #12830, served by core behind
+   * this module's router (COMMUNITY_ROUTES): a locked install, which #12827
+   * first answered 402, reads the lines as the filters ask too.
+   */
+  test("a locked install reads them as the filters ask too", async () => {
     enter(LOCKED_STATES[0]!);
+
+    const read: SpyInstance<typeof FleetLogStream.read> = jest
+      .spyOn(FleetLogStream, "read")
+      .mockResolvedValue(fleetAnswer);
 
     const result: HttpResult = await get(
       "/logs?part=application&search=1a2b3c4d",
     );
 
-    expect(result.status).toBe(402);
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body)).toEqual(["application"]);
+    expect(read.mock.calls[0]![0]).toMatchObject({ search: "1a2b3c4d" });
   });
 });

@@ -200,7 +200,6 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/queues",
   "/queues/Worker/failed-jobs",
   "/redis",
-  "/logs",
   "/clickhouse-cluster",
   "/clickhouse-telemetry-ingestion",
   "/clickhouse-telemetry-ingestion-by-project",
@@ -209,7 +208,8 @@ const ENTERPRISE_ROUTES: Array<string> = [
 ];
 
 /*
- * Available on every edition. /visitor-addresses (where people sign in
+ * Available on every edition. /logs (the diagnostic logs, #12830) too: the
+ * support bundle every edition downloads carries the same lines. /visitor-addresses (where people sign in
  * from) takes a master admin's session only, never the master API key, so
  * the API reference does not list it (VisitorAddressesRoute.test.ts); so
  * does /scheduled-jobs (each scheduled job's last run, #12929,
@@ -222,20 +222,33 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * receiving, and the telemetry it lost, #12761) takes a master admin's
  * session only, as /capacity does. /network (what the last Network check
  * found, #12778) takes a master admin's session only too, and answers a
- * POST that runs one (AdminHealthNetwork.test.ts). So do /processes (the
- * server's processes and their boots, #12763) and /running-processes
- * (every running OneUptime process, #12796: AdminHealthProcesses.test.ts).
+ * POST that runs one (AdminHealthNetwork.test.ts). /clickhouse-mutations
+ * (ClickHouse's unfinished and failed mutations and its merges) and
+ * /probe-replicas (each copy of each probe), where the mutation, insert
+ * and probe findings send the admin (#12791), take a master admin's
+ * session only too. So do /postgres-lock-waits (each query waiting on a
+ * lock, with the statements' text, as /postgres-activity) and
+ * /queue-failures (why each queue's jobs failed), where the lock-wait and
+ * backlog findings send the admin on every edition (#12785). So do
+ * /processes (the server's processes and their boots, #12763) and
+ * /running-processes (every running OneUptime process, #12796:
+ * AdminHealthProcesses.test.ts).
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
   "/clickhouse-capacity",
+  "/clickhouse-mutations",
   "/doctor",
   "/findings-history",
   "/instance-health-logs",
   "/job-failures",
+  "/logs",
   "/migrations",
   "/network",
+  "/postgres-lock-waits",
+  "/probe-replicas",
   "/processes",
+  "/queue-failures",
   "/receiving",
   "/running-processes",
   "/scheduled-jobs",
@@ -700,7 +713,7 @@ describe("the live OneUptime Health dashboards are not part of core", () => {
     };
 
     for (const path of HEALTH_DASHBOARD_PATHS) {
-      if (path === "/logs") {
+      if (path === "/overview") {
         continue;
       }
 
@@ -728,7 +741,7 @@ describe("the live OneUptime Health dashboards are not part of core", () => {
 
     expect(findFallbackProblems(router).sort()).toEqual(
       [
-        "/logs: no GET route",
+        "/overview: no GET route",
         "/postgres-activity: wrong middleware",
         "/redis: 3 handlers, not 2",
       ].sort(),
@@ -846,6 +859,42 @@ describe("the Community routes answer on every edition", () => {
     expect(InstanceHealthLogService.findBy).toHaveBeenCalledTimes(1);
   });
 
+  /*
+   * The diagnostic logs (#12830): the application's lines and each
+   * datastore's, on the Community Edition, where they were an upsell while
+   * the support bundle carried the same.
+   */
+  test("the diagnostic logs are read on the Community Edition, with a tab's worth for each source", async () => {
+    const result: HttpResult = await get("/logs");
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body)).toEqual(
+      expect.arrayContaining([
+        "application",
+        "postgres",
+        "clickhouse",
+        "redis",
+      ]),
+    );
+  });
+
+  // Who may read them is as before: a master admin, or the master API key.
+  test("the diagnostic logs take a master admin or the master API key, nobody else", () => {
+    const layer: RouteLayer | undefined = routeLayers().find(
+      (candidate: RouteLayer): boolean => {
+        return (
+          candidate.route?.path === "/logs" &&
+          Boolean(candidate.route?.methods["get"])
+        );
+      },
+    );
+
+    expect(layer?.route?.stack[0]?.handle).toBe(
+      MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+    );
+    expect(HEALTH_DASHBOARD_PATHS).not.toContain("/logs");
+  });
+
   test("what the server is about to run out of is reported on the Community Edition, and says Unknown - never healthy - while its datastores are away", async () => {
     const result: HttpResult = await get("/capacity");
 
@@ -874,6 +923,45 @@ describe("the Community routes answer on every edition", () => {
     expect(result.body["checked"]).toBe(false);
     expect(result.body["addresses"]).toEqual([]);
     expect(result.body["windowDays"]).toBe(30);
+  });
+
+  /*
+   * PostgreSQL's lock waits (#12785), where the lock-wait finding sends
+   * the admin on every edition. Each statement's text can hold the values
+   * of rows: a master admin's session only, as /postgres-activity, never
+   * the master API key.
+   */
+  test("PostgreSQL's lock waits are read on the Community Edition, for a master admin's session only", async () => {
+    const result: HttpResult = await get("/postgres-lock-waits");
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ checked: false, waits: [] });
+
+    const layer: RouteLayer | undefined = routeLayers().find(
+      (candidate: RouteLayer): boolean => {
+        return (
+          candidate.route?.path === "/postgres-lock-waits" &&
+          Boolean(candidate.route?.methods["get"])
+        );
+      },
+    );
+
+    expect(layer?.route?.stack[0]?.handle).toBe(
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+    );
+  });
+
+  // Why jobs failed (#12785), where the backlog finding sends the admin.
+  test("why jobs failed is read on the Community Edition, and claims nothing while Valkey is away", async () => {
+    const result: HttpResult = await get("/queue-failures");
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      checked: false,
+      queues: [],
+      unreadQueues: [],
+    });
+    expect(Queue.getQueueStats).not.toHaveBeenCalled();
   });
 });
 
@@ -1242,7 +1330,8 @@ describe("the master admin API reference matches the routes", () => {
       "/postgres-cluster": true,
       "/redis": true,
       "/instance-health-logs": false,
-      "/logs": true,
+      // The diagnostic logs, every edition's (#12830).
+      "/logs": false,
       "/migrations": false,
       "/support-bundle": false,
     });

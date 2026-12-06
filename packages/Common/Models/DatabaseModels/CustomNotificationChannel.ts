@@ -221,7 +221,6 @@ class CustomNotificationChannel extends BaseModel {
     update: [],
   })
   @TableColumn({
-    volatile: true,
     required: false,
     type: TableColumnType.JSON,
     canReadOnRelationQuery: false,

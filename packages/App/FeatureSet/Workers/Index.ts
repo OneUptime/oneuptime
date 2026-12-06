@@ -287,6 +287,14 @@ import "./Jobs/Runbook/TimeoutStuckExecutions";
 import "./Jobs/Runbook/StartScheduledRuns";
 
 /*
+ * Queues again, every five minutes, a run left Scheduled whose job in the
+ * Runbook queue was lost - Valkey restarted and kept nothing - and fails one
+ * lost too often or for a day, so no run holds its runbook's schedule up for
+ * good. A run whose job still waits is left alone.
+ */
+import "./Jobs/Runbook/RequeueLostScheduledRuns";
+
+/*
  * Status page subscriber notifications are sent inside a single queue job
  * too. This fails the ones a dead Worker left In progress, so a notification
  * can never hang in "being sent" and can always be retried.
@@ -644,8 +652,9 @@ import "./Jobs/OnCallPolicy/DeleteOldTimeLogs";
 import "./Jobs/InstanceUpdate/CheckForNewVersion";
 
 /*
- * Tells master admins, through another channel, when the server's email or
- * its global probes stop working, and when they work again (#6879).
+ * Tells master admins, through another channel, when something on the
+ * server stops working - its email, its probes, its backups and the rest
+ * of Types/ServerSending/ServerAlerts - and when it works again (#6879).
  */
 import "./Jobs/ServerAlerts/TellMasterAdmins";
 import { startServerAlertsStandby } from "./Jobs/ServerAlerts/ServerAlertsStandby";

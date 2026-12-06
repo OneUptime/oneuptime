@@ -367,39 +367,36 @@ describe("ErrorExplanation", () => {
 /*
  * "Open the matching log lines" (#12827): OneUptime Health > Diagnostic
  * Logs, searching every OneUptime process's warnings and errors for the
- * request the reference names. Diagnostic Logs is the Enterprise
- * Edition's, so the Community Edition's master admin is never sent to an
- * upgrade notice.
+ * request the reference names. Diagnostic Logs is every edition's since
+ * #12830, so the Community Edition's master admin is sent there too: it
+ * was an upgrade notice when the link was first drawn on the Enterprise
+ * Edition alone.
  */
 describe("the matching log lines of an error's reference", () => {
-  test("a master admin of a self-hosted Enterprise server opens them, by the reference", () => {
-    isMasterAdmin = true;
-    isEnterpriseEdition = true;
+  test.each([true, false])(
+    "a master admin of a self-hosted server opens them, by the reference, on either edition (Enterprise=%s)",
+    (isEnterprise: boolean) => {
+      isMasterAdmin = true;
+      isEnterpriseEdition = isEnterprise;
 
-    render(<ErrorExplanation message={WITH_REFERENCE} />);
+      render(<ErrorExplanation message={WITH_REFERENCE} />);
 
-    const link: HTMLElement = screen.getByTestId("error-open-log-lines");
+      const link: HTMLElement = screen.getByTestId("error-open-log-lines");
 
-    expect(link).toHaveTextContent(UnexplainedErrorWords.openMatchingLogLines);
-    expect(link).toHaveAttribute(
-      "href",
-      expect.stringContaining(`/admin/health/logs?reference=${REFERENCE}`),
-    );
-    // OneUptime Health stays beside it, set apart: two actions, not one sentence.
-    expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
-    expect(screen.getByTestId("error-where-to-look")).toHaveTextContent(
-      `${UnexplainedErrorWords.openMatchingLogLines} · ${UnexplainedErrorWords.openHealth}`,
-    );
-  });
-
-  test("never on the Community Edition, whose Diagnostic Logs is an upgrade notice", () => {
-    isMasterAdmin = true;
-
-    render(<ErrorExplanation message={WITH_REFERENCE} />);
-
-    expect(screen.queryByTestId("error-open-log-lines")).toBeNull();
-    expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
-  });
+      expect(link).toHaveTextContent(
+        UnexplainedErrorWords.openMatchingLogLines,
+      );
+      expect(link).toHaveAttribute(
+        "href",
+        expect.stringContaining(`/admin/health/logs?reference=${REFERENCE}`),
+      );
+      // OneUptime Health stays beside it, set apart: two actions, not one sentence.
+      expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
+      expect(screen.getByTestId("error-where-to-look")).toHaveTextContent(
+        `${UnexplainedErrorWords.openMatchingLogLines} · ${UnexplainedErrorWords.openHealth}`,
+      );
+    },
+  );
 
   test("never for a member, on OneUptime Cloud, or for an error without a reference", () => {
     isEnterpriseEdition = true;

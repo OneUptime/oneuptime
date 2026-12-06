@@ -50,12 +50,14 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * container, and diagnose.sh's second pod script, #12797), `npm run
  * backup`'s report to the backup run's, and the ingress's certificate fetch
  * (packages/Nginx/CertificateFetch.js, #12140) to the certificates'
- * (CLUSTER_KEY_ROUTE_TOOL_CALLERS); ClusterKeyGuard holds how each writes
- * that request. Here each runs as it runs on a server, with this machine's
- * node - the doctor as `npm start` ends, in a folder with a config.env, the
- * scripts diagnose.sh hands the app pod and the doctor the app's container
- * with their environment, helm test's with its pod's, and the certificate
- * fetch with the ingress's - against a
+ * (CLUSTER_KEY_ROUTE_TOOL_CALLERS), as the quickstart's doctor presents its
+ * server-secrets volume's to the doctor's (#12818); ClusterKeyGuard holds
+ * how each writes that request. Here each runs as it runs on a server, with
+ * this machine's node - the doctor as `npm start` ends, in a folder with a
+ * config.env, the scripts diagnose.sh hands the app pod and the doctor the
+ * app's container with their environment, helm test's with its pod's, the
+ * quickstart's doctor with the key file init-secrets writes, and the
+ * certificate fetch with the ingress's - against a
  * server that answers each route as the app's check decides:
  * ClusterKeyAuthorization.isAcceptedClusterKey, in a fresh copy of the
  * product loaded with the ONEUPTIME_SECRET the app runs with. So the way the
@@ -93,11 +95,14 @@ const HELM_TEST_TOOL: string = "HelmChart/Public/oneuptime/files/helm-test.js";
 const BACKUP_TOOL: string = "Scripts/Install/BackupScriptRun.js";
 // The ingress asking the app for the TLS certificates nginx serves (#12140).
 const INGRESS_TOOL: string = "packages/Nginx/CertificateFetch.js";
+// compose.quickstart.yml's doctor service (#12818).
+const QUICKSTART_DOCTOR_TOOL: string = "Scripts/Install/QuickstartDoctor.js";
 
 // The path each tool's route is at on the app.
 const TOOL_PATHS: Record<string, string> = {
   [DOCTOR_TOOL]: "/api/admin/health/doctor",
   [APP_CONTAINER_DOCTOR_TOOL]: "/api/admin/health/doctor",
+  [QUICKSTART_DOCTOR_TOOL]: "/api/admin/health/doctor",
   [DIAGNOSE_TOOL]: "/api/admin/health/doctor",
   [DIAGNOSE_BUNDLE_TOOL]: "/api/admin/health/support-bundle",
   [SUPPORT_BUNDLE_TOOL]: "/api/admin/health/support-bundle",
@@ -491,6 +496,54 @@ const TOOL_RUNS: Record<string, ToolRun> = {
     },
     printed: `  ${"bundle.json".padEnd(18)} OneUptime's support bundle`,
     asks: ["/api/admin/health/doctor", "/api/admin/health/support-bundle"],
+  },
+  [QUICKSTART_DOCTOR_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      const directory: string = fs.mkdtempSync(
+        path.join(os.tmpdir(), "quickstart-doctor-key-"),
+      );
+
+      try {
+        // As init-secrets writes it to the server-secrets volume: the key alone.
+        fs.writeFileSync(path.join(directory, "ONEUPTIME_SECRET"), key);
+
+        // The app reads that file with "$(cat ...)", which keeps it as it is.
+        startApp(key);
+
+        /*
+         * The doctor service, at the app's name on the quickstart's network:
+         * here this server. No datastore answers and it has no Docker
+         * socket, so it finds things to fix: --exit-zero, as runProgram
+         * takes only a run that exits 0.
+         */
+        return await runProgram(
+          process.execPath,
+          [path.join(REPOSITORY_ROOT, QUICKSTART_DOCTOR_TOOL), "--exit-zero"],
+          {
+            env: {
+              SERVER_APP_HOSTNAME: "127.0.0.1",
+              APP_PORT: String(port),
+              DOCTOR_SECRETS_FOLDER: directory,
+              DOCTOR_DOCKER_SOCKET: path.join(directory, "docker.sock"),
+              DATABASE_HOST: "127.0.0.1",
+              DATABASE_PORT: "1",
+              VALKEY_HOST: "127.0.0.1",
+              VALKEY_PORT: "1",
+              CLICKHOUSE_HOST: "127.0.0.1",
+              CLICKHOUSE_PORT: "1",
+            },
+          },
+        );
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    printed: "✗ Email: Not set up yet: OneUptime cannot send invitations.",
+    asks: ["/api/admin/health/doctor"],
   },
   [BACKUP_TOOL]: {
     run: async (

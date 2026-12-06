@@ -3,7 +3,7 @@ import IsolatedText from "../IsolatedText/IsolatedText";
 import Link from "../Link/Link";
 import ErrorReference from "./ErrorReference";
 import WhereToLookWords from "./WhereToLookWords";
-import { BILLING_ENABLED, IS_ENTERPRISE_EDITION } from "../../Config";
+import { BILLING_ENABLED } from "../../Config";
 import NewVersion, {
   NewVersionAudience,
 } from "../../Utils/NewVersion/NewVersion";
@@ -122,13 +122,12 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
 
   /*
    * The lines every OneUptime process logged for this request, in
-   * OneUptime Health > Diagnostic Logs (#12827): the Enterprise Edition's,
-   * so never a link to an upgrade notice on the Community Edition. On
-   * OneUptime Health too, whose own requests fail with a reference.
+   * OneUptime Health > Diagnostic Logs (#12827), which every edition has
+   * (#12830). On OneUptime Health too, whose own requests fail with a
+   * reference.
    */
   const logLinesReference: string | null =
     !BILLING_ENABLED &&
-    IS_ENTERPRISE_EDITION &&
     !isVisitor &&
     isMasterAdmin &&
     error.kind === UnexplainedErrorKind.ServerWithReference &&

@@ -2039,13 +2039,13 @@ describe("the installation's own tools present the key to their own routes alone
    * is one the app refuses from every caller, nor do `helm test` and the
    * doctor's scripts inside the app's container - for its checks and for
    * the support bundle (#12797) - nor does the ingress's certificate fetch,
-   * which copies the certificates from the database instead (#12140). None
-   * can import EnvironmentConfig, so each script keeps a copy of
-   * isShippedSecretValue: run here beside the original, over the values
-   * this repository ships and keys an operator chooses, so the copies never
-   * drift apart from it.
+   * which copies the certificates from the database instead (#12140), nor
+   * the quickstart's doctor (#12818). None can import EnvironmentConfig, so
+   * each script keeps a copy of isShippedSecretValue: run here beside the
+   * original, over the values this repository ships and keys an operator
+   * chooses, so the copies never drift apart from it.
    */
-  test("diagnose.sh's pod scripts, helm test, the doctor's scripts in the app's container and the ingress's certificate fetch hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
+  test("diagnose.sh's pod scripts, helm test, the doctor's scripts in the app's container, the quickstart's doctor and the ingress's certificate fetch hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
     const placeholders: Array<string> = textOf("config.example.env")
       .split("\n")
       .filter((line: string): boolean => {
@@ -2094,6 +2094,7 @@ describe("the installation's own tools present the key to their own routes alone
       "HelmChart/Public/oneuptime/files/helm-test.js",
       "Scripts/Install/DoctorInAppContainer.js",
       "Scripts/Install/SupportBundleInAppContainer.js",
+      "Scripts/Install/QuickstartDoctor.js",
       "packages/Nginx/CertificateFetch.js",
     ]);
 

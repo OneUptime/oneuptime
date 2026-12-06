@@ -48,9 +48,12 @@ const READ_OUTSIDE_CONTAINERS = [
   "ONEUPTIME_ALLOW_MAJOR_SKIP",
   "ONEUPTIME_CONFIG_FILE",
   "ONEUPTIME_KEEP_OLD_DEFAULTS",
+  "ONEUPTIME_KEEP_OLD_IMAGES",
   "ONEUPTIME_RUN_BACKUP",
   "ONEUPTIME_SETUP_TOKEN",
+  "ONEUPTIME_SETUP_WAIT_SECONDS",
   "ONEUPTIME_SKIP_BACKUP",
+  "ONEUPTIME_SKIP_DISK_CHECK",
   "ONEUPTIME_SKIP_PREFLIGHT",
   "ONEUPTIME_TIERS_ON_OTHER_HOSTS",
   "ONEUPTIME_UPDATE_TO",
@@ -468,7 +471,12 @@ const settingNameFindings = (settings, known) => {
     if (kind !== null && !closest) {
       findings.push(
         Object.assign(
-          { level: "warn", name: name },
+          {
+            id: "setting-not-passed",
+            component: name,
+            level: "warn",
+            name: name,
+          },
           NOT_PASSED_SAYS[kind](name),
         ),
       );
@@ -476,6 +484,8 @@ const settingNameFindings = (settings, known) => {
     }
 
     findings.push({
+      id: "setting-unknown",
+      component: name,
       level: "warn",
       name: name,
       message: closest

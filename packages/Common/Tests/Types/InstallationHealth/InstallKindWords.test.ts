@@ -141,7 +141,8 @@ function facts(
 /*
  * The findings whose fix differs by install, each by its id: a migration
  * that failed, and then one still running, on a server whose chart runs
- * them in its migrate Job (#12889).
+ * them in its migrate Job (#12889), and ClickHouse's disk nearly full
+ * (#12783, #12845).
  */
 function fixesOn(
   installKind: ServerInstallKind | undefined,
@@ -160,6 +161,9 @@ function fixesOn(
         installKind: installKind,
         migrations: migrations,
         migrateJob: { release: "ou", namespace: "oneuptime" },
+        clickhouseDisks: [
+          { name: "default", freeInBytes: 5e9, totalInBytes: 100e9 },
+        ],
       }),
     )) {
       fixes[finding.id] = finding.fixSentence;
@@ -355,8 +359,9 @@ describe("OneUptime Health's fixes", () => {
     expect(fixes[InstallationHealthFindingId.UpdateAvailable]).toContain(
       "helm upgrade",
     );
+    // The chart sets trustedProxyHops: the address is kept on the way in (#12792).
     expect(fixes[InstallationHealthFindingId.SharedVisitorAddresses]).toContain(
-      "trustedProxyHops",
+      "nginx.service.externalTrafficPolicy: Local in your Helm values",
     );
     expect(
       fixes[`${InstallationHealthFindingId.GlobalProbeBehind}-probe-one`],

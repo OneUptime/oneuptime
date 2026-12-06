@@ -211,19 +211,21 @@ export const CLUSTER_KEY_ROUTE_CALLERS: Array<ClusterKeyRouteCaller> = [
  * The installation's own tools that present the cluster key (#6826): scripts
  * an operator runs on the server, which read the key from the installation's
  * own configuration - config.env on a Docker Compose host, the app's
- * container or pod's environment, the file ONEUPTIME_SECRET_FILE names - and
- * ask the app at an address of that server alone, never at HOST, so the key
- * never leaves it. They call four routes: the doctor's POST (`npm run
- * doctor` at the ingress and inside the app's container, diagnose.sh inside
- * the app pod, `helm test` at the release's own Service), the support
- * bundle's POST, for the archive `npm run doctor -- --bundle` and
- * `diagnose.sh --bundle` write (#12797, asked where the doctor's is), the
- * one `npm run backup` tells the server it ran with (#7026), and the one
- * the ingress's certificate fetch asks for the TLS certificates nginx
- * serves (#12140), at the app's address where the ingress proxies to it.
- * ClusterKeyGuard holds each to how it is listed here, and fails on any
- * other file outside the product's own code that names the key's header. A
- * tool with two scripts that present the key is listed once for each.
+ * container or pod's environment, the file ONEUPTIME_SECRET_FILE names, the
+ * quickstart's server-secrets volume - and ask the app at an address of
+ * that server alone, never at HOST, so the key never leaves it. They call
+ * four routes: the doctor's POST (`npm run doctor` at the ingress and
+ * inside the app's container, diagnose.sh inside the app pod, `helm test`
+ * at the release's own Service, the quickstart's doctor at the app's name
+ * on its network), the support bundle's POST, for the archive `npm run
+ * doctor -- --bundle` and `diagnose.sh --bundle` write (#12797, asked where
+ * the doctor's is), the one `npm run backup` tells the server it ran with
+ * (#7026), and the one the ingress's certificate fetch asks for the TLS
+ * certificates nginx serves (#12140), at the app's address where the
+ * ingress proxies to it. ClusterKeyGuard holds each to how it is listed
+ * here, and fails on any other file outside the product's own code that
+ * names the key's header. A tool with two scripts that present the key is
+ * listed once for each.
  */
 export interface ClusterKeyRouteToolCaller {
   route: {
@@ -276,8 +278,9 @@ export interface ClusterKeyRouteToolCaller {
    * `if (... && !<check>(<the key>))`. The scripts on a Docker Compose host
    * share ReplacePlaceholderSecrets' isPlaceholderValue; the scripts that run
    * inside the app's container or pod, or in helm test's pod, which cannot
-   * import anything of the repository's, and the ingress's certificate
-   * fetch, which runs without Common, keep their own copy of
+   * import anything of the repository's, the ingress's certificate fetch,
+   * which runs without Common, and the quickstart's doctor, on an image
+   * with no ReplacePlaceholderSecrets, keep their own copy of
    * EnvironmentConfig.isShippedSecretValue, declared as `checkDeclaration`
    * says, and ClusterKeyGuard runs each copy and the original over the same
    * values.
@@ -378,7 +381,12 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       checkDeclaration:
         'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
     },
-    // `npm run doctor`: the ingress on this host, with the key in its config.env.
+    /*
+     * `npm run doctor`: the ingress on this host, with the key in its
+     * config.env. `npm run finish-setup` (FinishSetup.js, #12847) asks with
+     * this same request, Doctor.js's askTheServer, and does not name the
+     * key's header itself.
+     */
     {
       route: DOCTOR_ROUTE,
       tool: "Scripts/Install/Doctor.js",
@@ -458,6 +466,31 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       address: ['const port = process.env.PORT || "3002";'],
       path: "/api/admin/health/support-bundle",
       key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
+    },
+    /*
+     * The quickstart's doctor (#12818): compose.quickstart.yml's doctor
+     * service, on the app's image, with the key init-secrets wrote to the
+     * quickstart's server-secrets volume, at the app's name on the
+     * quickstart's own network. The image has no ReplacePlaceholderSecrets,
+     * so it keeps its own copy of the check, as the certificate fetch does.
+     */
+    {
+      route: DOCTOR_ROUTE,
+      tool: "Scripts/Install/QuickstartDoctor.js",
+      script: null,
+      calls: "doctorUrl",
+      address: [
+        'const appHost = process.env.SERVER_APP_HOSTNAME || "app";',
+        'const appPort = process.env.APP_PORT || "3002";',
+        'const doctorUrl = "http://" + appHost + ":" + appPort + "/api/admin/health/doctor";',
+      ],
+      path: "/api/admin/health/doctor",
+      key: 'secretOf("ONEUPTIME_SECRET")',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
       check: "isShippedSecretValue",

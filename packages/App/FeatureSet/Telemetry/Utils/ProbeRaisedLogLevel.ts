@@ -54,7 +54,14 @@ export default class ProbeRaisedLogLevel {
     isGlobalByProbeId.clear();
   }
 
-  // Whether `probeId` is a global probe: read once, then remembered.
+  /*
+   * Whether a probe is a global probe, read once for each probe in this
+   * process. Also what decides whether a probe's /alive is told to send its
+   * own telemetry to the project that watches OneUptime
+   * (ProbeSelfMonitoring, #12833), and whether the warnings and errors it
+   * sends are kept and it is listed as a running process
+   * (ProbeCheckInLogLines, #12827; ProbeCheckInProcess, #12796).
+   */
   public static async isGlobalProbe(probeId: ObjectID): Promise<boolean> {
     const key: string = probeId.toString();
     const known: boolean | undefined = isGlobalByProbeId.get(key);

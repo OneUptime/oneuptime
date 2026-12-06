@@ -105,15 +105,38 @@ const VALUES = [
 const WORKER = "oneuptime-worker-6d9c7b8f5-6x9q";
 
 /*
+ * A log's lines as { time, text }, as the fake kubectl takes a log - its
+ * text, or its lines, each its text or { time, text } - those without a
+ * time logged at `time` (FakeKubectlBin's logEntriesOf logs them a minute
+ * before each run asks, so two runs would not print the same times).
+ */
+const linesLoggedAt = (log, time) => {
+  const lines = Array.isArray(log) ? log.slice() : log.split("\n");
+
+  if (!Array.isArray(log) && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+
+  return lines.map((line) => {
+    return typeof line === "string"
+      ? { time: time, text: line }
+      : { time: line.time || time, text: line.text };
+  });
+};
+
+/*
  * A release whose worker crash-loops, its last run's log naming the
  * secrets, and whose app answers with its bundle, which quotes one; the
  * Secrets hold the others. `patternsAlone`: the logs and the bundle name a
  * secret only where a setting names it or a pattern finds it, for a run
  * that reads neither the Secrets nor the Helm values. `bundleQuotes`: the
  * secret the bundle quotes, the Helm values' SMTP password unless given.
+ * `loggedAt`: when each of its pods logged each line, which kubectl logs
+ * --timestamps prints before it; a minute before, unless given.
  */
 const releaseInTrouble = (options) => {
   const given = options || {};
+  const loggedAt = given.loggedAt || F.ago(F.MINUTE);
   const cluster = F.healthyCluster();
   const app = F.podOf(cluster, "oneuptime-app-");
   const environment = [
@@ -174,11 +197,26 @@ const releaseInTrouble = (options) => {
       : condition;
   });
   cluster.logs[`${WORKER}/oneuptime-worker:previous`] = given.patternsAlone
-    ? `Error: connect postgres://postgres:${SECRETS.postgres}@oneuptime-postgresql:5432/oneuptimedb\nVALKEY_PASSWORD=${SECRETS.valkey} refused\n`
-    : `Error: connect postgres://postgres:${SECRETS.postgres}@oneuptime-postgresql:5432/oneuptimedb\nkey was ${SECRETS.oneuptimeSecret}\nAuthorization: Bearer abc.def.ghi\n`;
+    ? [
+        `Error: connect postgres://postgres:${SECRETS.postgres}@oneuptime-postgresql:5432/oneuptimedb`,
+        `VALKEY_PASSWORD=${SECRETS.valkey} refused`,
+      ]
+    : [
+        `Error: connect postgres://postgres:${SECRETS.postgres}@oneuptime-postgresql:5432/oneuptimedb`,
+        `key was ${SECRETS.oneuptimeSecret}`,
+        "Authorization: Bearer abc.def.ghi",
+      ];
   cluster.logs[`${WORKER}/oneuptime-worker`] = given.patternsAlone
-    ? "starting\n"
-    : `starting with ENCRYPTION_SECRET=${SECRETS.encryptionSecret}\nclickhouse said ${SECRETS.clickhouse}\n`;
+    ? ["starting"]
+    : [
+        `starting with ENCRYPTION_SECRET=${SECRETS.encryptionSecret}`,
+        `clickhouse said ${SECRETS.clickhouse}`,
+      ];
+
+  for (const key of Object.keys(cluster.logs)) {
+    cluster.logs[key] = linesLoggedAt(cluster.logs[key], loggedAt);
+  }
+
   cluster.events.push(
     F.event({
       name: WORKER,
@@ -434,7 +472,8 @@ describe("./diagnose.sh --bundle", () => {
   };
 
   test("a release whose worker crash-loops: its describe, the events and its previous log, every container's log, the Helm values and the app's environment redacted, the versions, and OneUptime's own bundle", () => {
-    const result = F.runDiagnose(releaseInTrouble(), ["--bundle"], {
+    const loggedAt = F.ago(F.MINUTE);
+    const result = F.runDiagnose(releaseInTrouble({ loggedAt }), ["--bundle"], {
       helm: { values: VALUES },
     });
     const files = expectTheArchiveOfARelease(result);
@@ -457,9 +496,10 @@ describe("./diagnose.sh --bundle", () => {
     expect(files[`containers/${WORKER}.oneuptime-worker.previous.log`]).toBe(
       [
         `$ kubectl logs ${WORKER} -c oneuptime-worker --previous --tail=1000 --timestamps`,
-        "Error: connect postgres://postgres:***REDACTED***@oneuptime-postgresql:5432/oneuptimedb",
-        `key was ${REDACTED}`,
-        "Authorization: Bearer ***REDACTED***",
+        // Each line after its time, as kubectl logs --timestamps prints it.
+        `${loggedAt} Error: connect postgres://postgres:***REDACTED***@oneuptime-postgresql:5432/oneuptimedb`,
+        `${loggedAt} key was ${REDACTED}`,
+        `${loggedAt} Authorization: Bearer ***REDACTED***`,
         "",
       ].join("\n"),
     );
@@ -533,10 +573,12 @@ describe("./diagnose.sh --bundle", () => {
   });
 
   (BUSYBOX ? test : test.skip)("with BusyBox's tools, the same archive", () => {
-    const here = F.runDiagnose(releaseInTrouble(), ["--bundle"], {
+    // Both releases logged their lines at the same time.
+    const loggedAt = F.ago(F.MINUTE);
+    const here = F.runDiagnose(releaseInTrouble({ loggedAt }), ["--bundle"], {
       helm: { values: VALUES },
     });
-    const result = F.runDiagnose(releaseInTrouble(), ["--bundle"], {
+    const result = F.runDiagnose(releaseInTrouble({ loggedAt }), ["--bundle"], {
       helm: { values: VALUES },
       userland: "busybox",
     });
@@ -718,6 +760,61 @@ describe("./diagnose.sh --bundle", () => {
       "Or run this again with --bundle, and attach the one archive it writes",
     );
   });
+
+  /*
+   * An archive it cannot write is a check that could not run: said, and
+   * the run exits 2 when nothing is critical, as npm run doctor -- --bundle
+   * does. Its finding has its own stable id, before its component and its
+   * words, as every finding's (#12821).
+   */
+  test.each([["tar"], ["gzip"]])(
+    "on a computer without %s: it says the archive could not be written, writes none, and a healthy release exits 2",
+    (tool) => {
+      const result = F.runDiagnose(F.healthyCluster(), ["--bundle"], {
+        without: [tool],
+      });
+
+      expect(result.status).toBe(2);
+      expect(result.stdout).toContain(
+        "SKIP  The support bundle could not be written: this computer has no tar or no gzip",
+      );
+      expect(result.archives).toEqual([]);
+      expect(DIAGNOSE_TEXT).toContain(
+        'add_finding "SKIP" "support-bundle-not-written" "bundle" "The support bundle could not be written: $1" \\\n    "Run this again with --bundle from a folder you can write to, with tar and gzip on the PATH."\n',
+      );
+    },
+  );
+
+  /*
+   * The archive holds the report diagnose.sh prints, as report.txt, and
+   * --json and --quiet print none (#12821): the pair is refused before the
+   * cluster is asked anything, in either order, as npm run doctor refuses
+   * it - never an archive without its report, or a --json run that
+   * silently writes none.
+   */
+  test.each([["--json"], ["--quiet"]])(
+    "it does not run with %s: it says why, asks the cluster nothing and writes no archive",
+    (flag) => {
+      for (const args of [
+        ["--bundle", flag],
+        [flag, "--bundle"],
+      ]) {
+        const result = F.runDiagnose(releaseInTrouble(), args);
+
+        expect({ args, status: result.status }).toEqual({ args, status: 2 });
+        expect(result.stderr).toContain(
+          `--bundle puts the report it prints in the archive it writes, so it does not run with ${flag}.`,
+        );
+        expect(result.stderr).toContain(
+          "--bundle on its own, and attach the archive it writes.",
+        );
+        expect(result.stdout).toBe("");
+        expect(result.report).toBe("");
+        expect(result.calls).toBe("");
+        expect(result.archives).toEqual([]);
+      }
+    },
+  );
 });
 
 /*

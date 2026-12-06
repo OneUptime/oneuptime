@@ -2,6 +2,9 @@ import BootStatus from "../../../Server/Utils/BootStatus";
 import DatastoreWait, {
   Datastore,
 } from "../../../Server/Infrastructure/DatastoreWait";
+import MigrationProgressLog, {
+  MigrationKind,
+} from "../../../Server/Utils/Database/MigrationProgressLog";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
 import ProcessLiveness from "../../../Server/Utils/ProcessLiveness";
@@ -183,6 +186,61 @@ describe("BootStatus over HTTP", () => {
       since: expect.any(String),
     });
     expect(Number.isNaN(Date.parse(body["since"] as string))).toBe(false);
+  });
+
+  /*
+   * #12924: the schema migrations run inside the PostgreSQL connect, before
+   * the App is ready. An upgrade's may take minutes: /status/ready says
+   * which one runs and for how long, not that it waits for PostgreSQL.
+   */
+  test("/status/ready names the migration being applied and how long it has run, not the PostgreSQL connect it runs in", async () => {
+    // The connect the migrations run in: it does not end while they run.
+    void DatastoreWait.connect({
+      datastore: Datastore.Postgres,
+      target: "postgres:5432",
+      attempt: (): Promise<void> => {
+        return new Promise<void>(() => {});
+      },
+    });
+
+    let nowMs: number = Date.parse("2026-12-04T10:00:00.000Z");
+    const progress: MigrationProgressLog = new MigrationProgressLog({
+      kind: MigrationKind.Schema,
+      total: 12,
+      now: (): number => {
+        return nowMs;
+      },
+    });
+
+    try {
+      progress.started({ name: "AddFooIndex1809230000000", index: 3 });
+      nowMs += 4 * 60 * 1000 + 30 * 1000;
+
+      const result: HttpResult = await send(port, "GET", "/status/ready");
+
+      expect(result.status).toBe(503);
+      expect(result.headers["retry-after"]).toBe("5");
+      expect(JSON.parse(result.body)).toEqual({
+        error:
+          "Applying schema migration AddFooIndex1809230000000 (3 of 12), 4m30s so far. The app is ready once its migrations are done: restarting it rolls this one back, and the next start runs it again.",
+        waitingFor: null,
+        phase: "migrating",
+        migration: "AddFooIndex1809230000000",
+        since: "2026-12-04T10:00:00.000Z",
+      });
+
+      // Done: what it waits for next, here the rest of the connect.
+      progress.finished("AddFooIndex1809230000000");
+
+      const after: Record<string, unknown> = JSON.parse(
+        (await send(port, "GET", "/status/ready")).body,
+      );
+
+      expect(after["waitingFor"]).toBe(Datastore.Postgres);
+      expect(after["phase"]).toBeUndefined();
+    } finally {
+      progress.stop();
+    }
   });
 
   test("/status/ready answers 503 'starting' between the datastores", async () => {

@@ -224,16 +224,31 @@ test("a finished recurring scan resumes live progress when its next run becomes 
 }: {
   page: Page;
 }) => {
-  await openPage(page);
+  /*
+   * The page reads the scans on the timer every poll of the Dashboard
+   * shares (#12692), whose wait is its ten seconds give or take a tenth: 9
+   * to 11. So the clock is faked before the page starts that timer and
+   * stopped once the page is up (P below): only the steps here move it,
+   * each long enough for a read wherever the jitter puts it, and short of
+   * the next run where it must be.
+   */
   await page.clock.install();
+  await openPage(page);
+  await page.clock.pauseAt(
+    await page.evaluate((): number => {
+      return Date.now() + 1000;
+    }),
+  );
   await page.evaluate((): void => {
     const fixture: FixtureControl = (
       window as unknown as { __discoveryFixture: FixtureControl }
     ).__discoveryFixture;
     fixture.complete();
+    // Its next run is due at P + 30 seconds.
     fixture.scheduleAgain();
   });
-  await page.clock.runFor(10001);
+  // The next read, by P + 11, finds it finished.
+  await page.clock.runFor(11000);
   await expect(
     page.getByText("Scan results up to date", { exact: true }),
   ).toBeVisible();
@@ -241,7 +256,8 @@ test("a finished recurring scan resumes live progress when its next run becomes 
     return (window as unknown as { __discoveryFixture: FixtureControl })
       .__discoveryFixture.requests.length;
   });
-  await page.clock.runFor(10000);
+  // To P + 26: the timer goes off at least once more, and reads nothing.
+  await page.clock.runFor(15000);
   expect(
     await page.evaluate((): number => {
       return (window as unknown as { __discoveryFixture: FixtureControl })
@@ -253,7 +269,8 @@ test("a finished recurring scan resumes live progress when its next run becomes 
       window as unknown as { __discoveryFixture: FixtureControl }
     ).__discoveryFixture.startAgain();
   });
-  await page.clock.runFor(10001);
+  // To P + 41: the first read once the run is due finds it started.
+  await page.clock.runFor(15000);
   const active: Locator = page
     .getByRole("row")
     .filter({ hasText: "Switch Discovery — WBHQ" });
