@@ -303,6 +303,10 @@ import NetworkCheckUtil, {
   NetworkCheckService,
 } from "./NetworkCheck";
 import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
+import {
+  InstallationHealthAction,
+  parseInstallationHealthAction,
+} from "./InstallationHealthActions";
 import UpdateAvailableHealthUtil, {
   INSTALLATION_HEALTH_BREAKING_CHANGES,
   INSTALLATION_HEALTH_UPDATE_WORDS,
@@ -3404,6 +3408,12 @@ export interface InstallationHealthFinding {
    * from before them.
    */
   links?: Array<InstallationHealthLink> | undefined;
+  /*
+   * The fix OneUptime applies itself, when a master admin presses it
+   * (#12802, InstallationHealthActions): offered by the server that serves
+   * the Admin Dashboard, where it can run it. Left out when there is none.
+   */
+  action?: InstallationHealthAction | undefined;
   // `words` and `fix` filled, for a terminal.
   sentence: string;
   fixSentence: string | null;
@@ -4193,6 +4203,7 @@ export default class InstallationHealthUtil {
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
     links?: Array<InstallationHealthLink> | undefined;
+    action?: InstallationHealthAction | undefined;
   }): InstallationHealthFinding {
     const values: Record<string, string> = { ...(data.values || {}) };
 
@@ -4235,6 +4246,10 @@ export default class InstallationHealthUtil {
 
     if (data.links && data.links.length > 0) {
       finding.links = data.links;
+    }
+
+    if (data.action) {
+      finding.action = data.action;
     }
 
     return finding;
@@ -9987,6 +10002,7 @@ export default class InstallationHealthUtil {
           adminPath: InstallationHealthUtil.readPath(row["adminPath"]),
           guidePath: InstallationHealthUtil.readPath(row["guidePath"]),
           links: InstallationHealthUtil.readLinks(row["links"]),
+          action: parseInstallationHealthAction(row["action"]),
         }),
       );
     }
