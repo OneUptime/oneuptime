@@ -47,7 +47,7 @@ Maak een back-up van PostgreSQL, en van ClickHouse als u de telemetrie daarin no
 
 U vindt ze in de [tabel hieronder](#de-notities-voor-uw-versie-vinden). Doe wat ze vragen voordat u upgradet: sommige stappen, zoals het hernoemen van Helm-waarden, moeten eerst gebeuren.
 
-Minor releases carry breaking changes too: [Breaking changes between releases](#breaking-changes-between-releases) says where OneUptime lists the ones between the release you run and the one you are moving to.
+Ook minor releases kunnen incompatibele wijzigingen bevatten: [Incompatibele wijzigingen tussen releases](#incompatibele-wijzigingen-tussen-releases) zegt waar OneUptime de wijzigingen opsomt tussen de release die u draait en de release waarnaar u overstapt.
 
 ### Voer de upgrade uit
 
@@ -117,17 +117,17 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 | [8 → 9](#upgraden-van-oneuptime-8-9) | Met Helm de overrides van `oneuptimeIngress` uit uw waarden verwijderen. |
 | [7 → 8](#upgraden-van-oneuptime-7-8) | Met Helm overstappen op de nieuwe waardenstructuur voor Postgres, Redis en ClickHouse. Eerst een back-up maken. |
 
-### Breaking changes between releases
+### Incompatibele wijzigingen tussen releases
 
-A minor release can carry breaking changes too, not only a major version. Each release's notes list them under Breaking changes, and each title says what to do. Before you upgrade, read the ones between the release you run and the one you are moving to. OneUptime lists them, newest release first:
+Ook een minor release kan incompatibele wijzigingen bevatten, niet alleen een hoofdversie. De release notes van elke release noemen ze onder Breaking changes, en elke titel zegt wat u moet doen. Lees vóór een upgrade de wijzigingen tussen de release die u draait en de release waarnaar u overstapt. OneUptime somt ze op, de nieuwste release eerst:
 
-| Where | When | Read from |
+| Waar | Wanneer | Gelezen uit |
 | --- | --- | --- |
-| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |
-| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |
-| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |
+| `npm run update` | Voordat het een back-up maakt, een image ophaalt of de bestanden in deze map bijwerkt. In een terminal vraagt het of het verder moet gaan, en `n` stopt het zonder dat er iets is gewijzigd. Zit er niemand aan de terminal, dan gaat het verder. | De lijst die de release waarnaar het bijwerkt, meelevert |
+| `helm upgrade` | In de notities die Helm aan het einde van de upgrade toont. `helm upgrade --dry-run=server` met dezelfde waarden toont ze voordat er iets verandert. | De lijst die de chart meelevert, vanaf de release die de app draaide |
+| Het editielabel en OneUptime-gezondheid, in het Admin-dashboard | Zolang er een nieuwere release uit is | De release notes van elke release op GitHub, zoals de dagelijkse [updatecontrole](/docs/self-hosted/update-checks) ze leest |
 
-`npm run update` and `helm upgrade` need no route to GitHub. These lists are new: when you update from a release that does not print them, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` en `helm upgrade` hebben geen route naar GitHub nodig. Deze lijsten zijn nieuw: werkt u bij vanaf een release die ze niet toont, lees dan de release notes van elke release daartussen op [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Instellingen waarvan de standaardwaarde is gewijzigd
 
@@ -201,43 +201,43 @@ Met CloudNativePG noemt `SHOW server_version;` in `psql` op de primary van het c
 
 Een externe PostgreSQL, ClickHouse of Valkey, waarmee OneUptime verbinding maakt in plaats van met de eigen (`externalPostgres`, `externalClickhouse` en `externalValkey` bij Helm), gaat niet mee met OneUptime. Draai de versies die de nieuwste rijen van de tabel noemen: PostgreSQL 15 of nieuwer, ClickHouse `26.7.38.18` of een latere 26.7, en Valkey 9.1, of een Redis of een beheerde cache zoals [Als u uw eigen cache draait](#als-u-uw-eigen-cache-draait) beschrijft. Verplaatst een upgrade een meegeleverde datastore, verplaats de uwe dan vóór de upgrade.
 
-#### Supported versions
+#### Ondersteunde versies
 
-OneUptime Health compares the version each datastore says it runs with the versions OneUptime runs on, for OneUptime's own datastores and yours alike:
+OneUptime-gezondheid vergelijkt de versie die elke datastore zegt te draaien met de versies waarop OneUptime draait, voor de eigen datastores van OneUptime en de uwe:
 
-| Datastore | Oldest OneUptime runs on | Newest tested | A new install runs |
+| Datastore | Oudste waarop OneUptime draait | Nieuwste geteste | Een nieuwe installatie draait |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
 | ClickHouse | 26.7 | 26.7 | 26.7 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
-- A version older than the oldest is something to fix: OneUptime Health names it and the oldest one OneUptime runs on.
-- From six months before a version's end of life, the day its project stops fixing it, OneUptime Health warns, with that day and the version to move to, and it warns after that day too. PostgreSQL 15 reaches its end of life on 11 November 2027, 16 on 9 November 2028 and 17 on 8 November 2029, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) says.
-- A version newer than the newest tested is worth knowing, nothing to fix: OneUptime works on it as far as anyone knows.
+- Een versie die ouder is dan de oudste, is iets om op te lossen: OneUptime-gezondheid noemt haar en de oudste waarop OneUptime draait.
+- Vanaf zes maanden vóór het einde van de levensduur van een versie, de dag waarop het project er geen oplossingen meer voor uitbrengt, waarschuwt OneUptime-gezondheid, met die dag en de versie om naartoe te gaan, en ook na die dag blijft het waarschuwen. PostgreSQL 15 bereikt het einde van zijn levensduur op 11 november 2027, 16 op 9 november 2028 en 17 op 8 november 2029, zoals het [versiebeleid van PostgreSQL](https://www.postgresql.org/support/versioning/) zegt.
+- Een versie die nieuwer is dan de nieuwste geteste, is goed om te weten, niets om op te lossen: OneUptime werkt erop, voor zover bekend.
 
-A Redis or a managed cache in Valkey's place says no Valkey version, and OneUptime Health says nothing of it.
+Een Redis of een beheerde cache in plaats van Valkey meldt geen Valkey-versie, en OneUptime-gezondheid zegt er niets over.
 
-To move PostgreSQL to a newer major version, which takes a dump and a restore:
+Om PostgreSQL naar een nieuwere hoofdversie te verplaatsen, wat een dump en een terugzetting vraagt:
 
-- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
-- On Kubernetes, the chart's own PostgreSQL stays on 15 for an install that has data, as PostgreSQL 17 does not start on it. Moving it to CloudNativePG, which runs 17, with `postgresOperator.cnpg.migrateFrom: standalone` copies it with a dump and a restore, so across major versions too, as [the chart's guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) describes. A new install can set `postgresql.image.tag: "17"` before its first start.
-- A PostgreSQL of your own moves as its provider describes. Back up first.
+- Bij Docker Compose verplaatst `npm run upgrade-postgres` de eigen PostgreSQL van OneUptime van 15 naar 17 en bewaart het de oude gegevens, zoals [PostgreSQL naar een nieuwere hoofdversie verplaatsen](/docs/installation/docker-compose#postgresql-naar-een-nieuwere-hoofdversie-verplaatsen) beschrijft. Een nieuwe installatie draait meteen 17: `npm start` zet `POSTGRES_VERSION=17` in `config.env` voordat PostgreSQL voor het eerst start.
+- Bij Kubernetes blijft de eigen PostgreSQL van de chart op 15 voor een installatie met gegevens, omdat PostgreSQL 17 daarop niet start. Hem verplaatsen naar CloudNativePG, dat 17 draait, met `postgresOperator.cnpg.migrateFrom: standalone` kopieert hem met een dump en een terugzetting, dus ook over hoofdversies heen, zoals [de handleiding van de chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) beschrijft. Een nieuwe installatie kan `postgresql.image.tag: "17"` instellen vóór haar eerste start.
+- Een eigen PostgreSQL verplaatst u zoals de leverancier ervan beschrijft. Maak eerst een back-up.
 
-### Release channels
+### Releasekanalen
 
-OneUptime releases often, and a minor release can carry breaking changes. Pick the channel your install follows:
+OneUptime brengt vaak releases uit, en een minor release kan incompatibele wijzigingen bevatten. Kies het kanaal dat uw installatie volgt:
 
-| Channel | What it runs | Docker Compose | Kubernetes |
+| Kanaal | Wat het draait | Docker Compose | Kubernetes |
 | --- | --- | --- | --- |
-| `release` | Every release, as soon as it is out. The default. | `APP_TAG=release`, or `enterprise-release` | The newest chart |
-| `stable` | The newest release that has been out for a week with no fix release. Fewer updates, each one proven. | `APP_TAG=stable`, or `enterprise-stable` | The chart of the newest stable release, with `updateCheck.channel: stable` |
+| `release` | Elke release, zodra die uit is. De standaard. | `APP_TAG=release`, of `enterprise-release` | De nieuwste chart |
+| `stable` | De nieuwste release die al een week uit is zonder herstelrelease. Minder updates, elk ervan beproefd. | `APP_TAG=stable`, of `enterprise-stable` | De chart van de nieuwste stabiele release, met `updateCheck.channel: stable` |
 
-Once a day, the stable channel moves to the newest release that has been out for 7 days with no fix release of its major and minor version. It never skips a major version, and it moves to a new major version only once that version's notes on this page say what you need to do for it. That release's notes on [GitHub](https://github.com/OneUptime/oneuptime/releases) then begin with "Stable channel", and the `stable` branch and the images' `stable` and `enterprise-stable` tags point at it. `release` stays the newest release, and a pinned version, such as `APP_TAG=18.3.0`, stays where it is.
+Eén keer per dag gaat het stabiele kanaal naar de nieuwste release die al 7 dagen uit is zonder herstelrelease van haar hoofd- en minorversie. Het slaat nooit een hoofdversie over, en het gaat pas naar een nieuwe hoofdversie zodra de notities van die versie op deze pagina zeggen wat u ervoor moet doen. De release notes van die release op [GitHub](https://github.com/OneUptime/oneuptime/releases) beginnen dan met "Stable channel", en de branch `stable` en de tags `stable` en `enterprise-stable` van de images wijzen ernaar. `release` blijft de nieuwste release, en een vastgezette versie, zoals `APP_TAG=18.3.0`, blijft waar ze is.
 
-- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`. When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.
-- On Kubernetes, upgrade to the chart of the newest stable release, whose version is the release's, with `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, and set `updateCheck.channel: stable` in your values file.
+- Stel bij Docker Compose `APP_TAG=stable` in `config.env` in en voer daarna `npm run update` uit. Het zet deze map op de branch `stable` en volgt die vanaf dan, zoals het `release` volgt met `APP_TAG=release`. Is de release die draait nieuwer dan de nieuwste stabiele release, dan stopt het voordat het iets wijzigt: zet `APP_TAG` op de release die draait, totdat het stabiele kanaal haar inhaalt.
+- Upgrade bij Kubernetes naar de chart van de nieuwste stabiele release, waarvan de versie die van de release is, met `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, en stel `updateCheck.channel: stable` in uw waardenbestand in.
 
-On the stable channel, the [update check](/docs/self-hosted/update-checks) offers stable releases only, and the edition label and the footer's pill say the installation follows the stable channel.
+Op het stabiele kanaal biedt de [updatecontrole](/docs/self-hosted/update-checks) alleen stabiele releases aan, en zeggen het editielabel en het label in de voettekst dat de installatie het stabiele kanaal volgt.
 
 ### Terugdraaien
 
