@@ -285,16 +285,16 @@ Til udvikling beskriver Twilios [vejledning i test af webhooks](https://www.twil
 
 Et vellykket testopkald alene beviser ikke, at callbacks kan nås.
 
-### When a project's configuration stops sending
+### Når et projekts konfiguration holder op med at sende
 
-SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+SMS og opkald til et projekts medlemmer går gennem dets standardkonfiguration og falder aldrig tilbage til installationens fælles konto, så en konfiguration, hvis Twilio-konto afviser dem, f.eks. efter at dens **Auth Token** er blevet roteret, eller kontoen er blevet suspenderet, stopper dem. OneUptime holder styr på, hvordan de beskeder, der blev sendt gennem hver projektkonfiguration, gik, og siger, når den holder op med at virke:
 
-- The **Status** column of the **Twilio-konfiguration** table says **Fejler**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **Detaljer**. Only a **Projektejer**, a **Projektadministrator**, or someone with **Read Call and SMS** in a custom role sees the column.
-- **Opsætningens tilstand** lists the configuration under **Tilkald når ikke frem**, and **Open Twilio Config** opens its table.
-- The Projektejer get one email each time it starts failing.
-- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+- Kolonnen **Status** i tabellen **Twilio-konfiguration** siger **Fejler**, siden hvornår, og hvad der stoppede: SMS, opkald eller begge. For en Twilio-fejl, OneUptime kender, siger den, hvad fejlen betyder, og hvad du skal gøre, og Twilios egne ord og fejlkode står under **Detaljer**. Kun en **Projektejer**, en **Projektadministrator** eller en person med **Read Call and SMS** i en brugerdefineret rolle ser kolonnen.
+- **Opsætningens tilstand** viser konfigurationen under **Tilkald når ikke frem**, og **Åbn Twilio-konfiguration** åbner dens tabel.
+- Projektejerne får én e-mail, hver gang den begynder at fejle.
+- De paneler, der siger, om tilkald kan nå projektets medlemmer via SMS eller opkald, f.eks. den guidede opsætning af vagter, siger, at de ikke kan, også på OneUptime Cloud.
 
-A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+En afvisning af én modtager, f.eks. et nummer, der ikke findes (Twilio-fejl 21211), siger intet om konfigurationen og lader den være, som den er. At Twilio beder om at sætte tempoet ned, en fejl hos Twilio eller slet intet svar fra Twilio markerer den først som fejlende, når det har varet i 15 minutter. Den næste SMS eller det næste opkald, der sendes gennem den, også en test, rydder alt dette, og det gør det også at gemme dens konto, Auth Token, numre, eller hvad den bruges til.
 
 ## 5. Bekræft teammedlemmers telefonnumre
 
