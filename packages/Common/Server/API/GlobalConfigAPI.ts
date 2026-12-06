@@ -235,7 +235,10 @@ export default class GlobalConfigAPI extends BaseAPI<
      * email, SMS, calls and push notifications (ServerSendingStatus): each
      * channel's state, since when it fails and why, what its settings are
      * missing, and whether the server's global probes report. The banner in
-     * the Dashboard and the Admin Dashboard reads it.
+     * the Dashboard and the Admin Dashboard reads it. With what OneUptime
+     * Health's latest check found (#12790): how many things to fix and to
+     * watch, and the first to fix, for the banner, the navigation's count
+     * and where /admin lands.
      *
      * Master admins only: why a mail server refuses mail, and that a server
      * is not finished, are its admins' business. Anybody else reads only
@@ -248,11 +251,19 @@ export default class GlobalConfigAPI extends BaseAPI<
         try {
           const answer: ServerSendingStatusAnswer =
             await ServerSendingStatus.getAnswer();
+          const { readInstallationHealthCounts } = await import(
+            "../Utils/InstanceHealth/InstallationHealthCounts"
+          );
 
           return Response.sendJsonObjectResponse(
             req,
             res,
-            JSON.parse(JSON.stringify(answer)) as JSONObject,
+            JSON.parse(
+              JSON.stringify({
+                ...answer,
+                health: await readInstallationHealthCounts(),
+              }),
+            ) as JSONObject,
           );
         } catch (err) {
           return next(err);

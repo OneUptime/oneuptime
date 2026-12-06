@@ -7,7 +7,10 @@ import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
 import { INSTALLATION_HEALTH_ADMIN_PATHS } from "../../../Types/InstallationHealth/InstallationHealth";
 import { getFindingAlertPath } from "../../../Types/InstallationHealth/InstallationHealthFindingLink";
-import { FindingAlertItem } from "../../../Types/ServerSending/FindingAlerts";
+import {
+  FindingAlertItem,
+  FindingAlertMessage,
+} from "../../../Types/ServerSending/FindingAlerts";
 import { ServerAlertDestinationLinks } from "../../../Types/ServerSending/ServerAlertDestinationEvents";
 
 /*
@@ -39,6 +42,28 @@ export default class ServerAlertLinks {
 
   public static getHealthUrl(): string {
     return ServerAlertLinks.getUrl(ServerAlertLinks.getHealthPath());
+  }
+
+  /*
+   * OneUptime Health's address for an SMS, a push or an email to say
+   * (#12790); undefined on a server with no HOST, whose words then say
+   * where it is instead.
+   */
+  public static getHealthUrlForText(): string | undefined {
+    return Host ? ServerAlertLinks.getHealthUrl() : undefined;
+  }
+
+  /*
+   * Where a push about findings opens (#12790): the finding's own page
+   * when it tells of one, else OneUptime Health's overview.
+   */
+  public static getFindingsPath(message: FindingAlertMessage): string {
+    const only: FindingAlertItem | undefined =
+      message.items.length === 1 ? message.items[0] : undefined;
+
+    return only
+      ? ServerAlertLinks.getFindingPath(only)
+      : ServerAlertLinks.getHealthPath();
   }
 
   // The page a finding's title links, or OneUptime Health's overview.

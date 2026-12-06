@@ -78,6 +78,7 @@ jest.mock("../../../Server/Middleware/MasterAdminAuthorization", () => {
 import GlobalConfigAPI from "../../../Server/API/GlobalConfigAPI";
 import TeamMemberAPI from "../../../Server/API/TeamMemberAPI";
 import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import ProbeService from "../../../Server/Services/ProbeService";
 import InvitationLink from "../../../Server/Utils/InvitationLink";
 import { ExpressRouter } from "../../../Server/Utils/Express";
@@ -384,6 +385,78 @@ describe("GET /global-config/sending-status", () => {
 
     // What the server remembers, never its settings: no password, no username.
     expect(JSON.stringify(result.body)).not.toContain(`"${SECRET}"`);
+  });
+
+  /*
+   * With what OneUptime Health's latest check found (#12790), from the
+   * answer the Workers keep: how many to fix and to watch, and the first.
+   */
+  test("tells a master admin what OneUptime Health's latest check found", async () => {
+    answerWith({ ...EMAIL_SET_UP });
+
+    jest
+      .spyOn(ProbeService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+
+    const finding: (id: string, level: string, title: string) => JSONObject = (
+      id: string,
+      level: string,
+      title: string,
+    ): JSONObject => {
+      return {
+        id: id,
+        level: level,
+        title: title,
+        words: title,
+        fix: null,
+        values: {},
+        adminPath: null,
+        guidePath: null,
+        sentence: title,
+        fixSentence: null,
+      };
+    };
+
+    const read: jest.SpyInstance = jest
+      .spyOn(GlobalCache, "getString")
+      .mockResolvedValue(
+        JSON.stringify({
+          findings: [
+            finding("valkey-memory", "warn", "Valkey memory"),
+            finding("migration-failed", "fix", "Migrations"),
+          ],
+          checked: [],
+          version: {
+            current: "18.1.0",
+            latest: null,
+            isUpdateAvailable: false,
+            isUpdateCheckDisabled: false,
+          },
+          products: null,
+          addressProof: null,
+          checkedAt: new Date().toISOString(),
+        }),
+      );
+
+    const result: HttpResult = await send({
+      port: port,
+      method: "GET",
+      path: "/api/global-config/sending-status",
+      isMasterAdmin: true,
+    });
+
+    expect(result.status).toBe(200);
+    expect(read).toHaveBeenCalledWith(
+      "instance-health",
+      "latest-doctor-answer",
+    );
+    expect(
+      ServerSendingStatusUtil.parseAnswer(result.body)?.health,
+    ).toMatchObject({
+      fixCount: 1,
+      warnCount: 1,
+      worstTitle: "Migrations",
+    });
   });
 });
 

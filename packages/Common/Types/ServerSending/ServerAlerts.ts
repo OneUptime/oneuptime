@@ -35,6 +35,7 @@ import ServerChannelAlerts, {
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnersOutage,
 } from "../Runner/GlobalRunnerHeartbeats";
+import { SERVER_ALERT_SEE_WHY } from "./ServerAlertSeeWhy";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -268,9 +269,10 @@ export const SERVER_ALERT_REMINDER_MS: number = 24 * 60 * 60 * 1000;
 
 /*
  * Where a probe behind is explained, and its fix: the finding OneUptime
- * Health lists for it. Short, so the message fits in one SMS.
+ * Health lists for it. Short, so the message fits in one SMS. The job puts
+ * OneUptime Health's address in its place (ServerAlertSeeWhy, #12790).
  */
-const BEHIND_SEE_WHY: string = "See OneUptime Health in the Admin Dashboard.";
+const BEHIND_SEE_WHY: string = SERVER_ALERT_SEE_WHY;
 
 // The replicas a message about refused probe work names; the rest are counted.
 const REFUSING_REPLICAS_NAMED: number = 2;

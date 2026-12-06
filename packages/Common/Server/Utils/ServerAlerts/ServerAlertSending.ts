@@ -2,6 +2,7 @@ import MailService from "../../Services/MailService";
 import PushNotificationService from "../../Services/PushNotificationService";
 import SmsService from "../../Services/SmsService";
 import PushNotificationUtil from "../PushNotificationUtil";
+import ServerAlertLinks from "./ServerAlertLinks";
 import MasterAdminRecipients, {
   MasterAdminDevices,
   MasterAdminRecipient,
@@ -71,6 +72,12 @@ export default class ServerAlertSending {
     title: string;
     body: string;
     tag: string;
+    /*
+     * The page it opens, a path of this server (#12790): OneUptime
+     * Health, or the page of the finding it tells of. Left out, OneUptime
+     * Health.
+     */
+    clickAction?: string | undefined;
   }): Promise<ServerAlertSendOutcome> {
     const masterAdmins: Array<MasterAdminRecipient> =
       await MasterAdminRecipients.readMasterAdmins();
@@ -85,7 +92,7 @@ export default class ServerAlertSending {
       PushNotificationUtil.createGenericNotification({
         title: data.title,
         body: data.body,
-        clickAction: "/admin",
+        clickAction: data.clickAction || ServerAlertLinks.getHealthPath(),
         tag: data.tag,
         requireInteraction: false,
       });

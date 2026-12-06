@@ -22,6 +22,7 @@ import {
   ADMIN_CALL_AND_SMS_SETTINGS_ROUTE,
   ADMIN_EMAIL_SETTINGS_ROUTE,
   ADMIN_GLOBAL_PROBES_ROUTE,
+  ADMIN_HEALTH_ROUTE,
   ADMIN_PUSH_SETTINGS_ROUTE,
 } from "../../Utils/ServerEmail";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -142,9 +143,10 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     <div>
       {/*
        * A master admin is told, on every page, while the server cannot send
-       * email, its SMS, calls or push fail (#12938), or its global probes
-       * have stopped reporting - and where to fix it, in the Admin
-       * Dashboard. Nobody else sees it.
+       * email, its SMS, calls or push fail (#12938), its global probes
+       * have stopped reporting, or OneUptime Health finds something to fix
+       * (#12790) - and where to fix it, in the Admin Dashboard. Nobody else
+       * sees it.
        */}
       <ServerSendingTopAlert
         emailSettingsLink={URL.fromString(
@@ -159,6 +161,9 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         pushSettingsLink={URL.fromString(
           ADMIN_DASHBOARD_URL.toString(),
         ).addRoute(ADMIN_PUSH_SETTINGS_ROUTE)}
+        healthLink={URL.fromString(ADMIN_DASHBOARD_URL.toString()).addRoute(
+          ADMIN_HEALTH_ROUTE,
+        )}
         emailLogsLink={
           props.selectedProject?.id
             ? RouteUtil.populateRouteParams(

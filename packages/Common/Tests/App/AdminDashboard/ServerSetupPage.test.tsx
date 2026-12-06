@@ -116,7 +116,11 @@ import SetupPage, {
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Setup/Index";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import Email from "../../../Types/Email";
-import { ServerSendingChannel } from "../../../Types/ServerSending/ServerSendingStatus";
+import {
+  ServerHealthFindingCounts,
+  ServerSendingChannel,
+} from "../../../Types/ServerSending/ServerSendingStatus";
+import ServerSendingStatusLoader from "../../../UI/Utils/ServerSending";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckId,
   ServerSetupChecklistAnswer,
@@ -231,6 +235,14 @@ afterEach(() => {
 });
 
 describe("where /admin lands", () => {
+  /*
+   * Init reads the sending status beside the checklist, for what OneUptime
+   * Health found to fix (#12790): nothing, unless a test says otherwise.
+   */
+  beforeEach(() => {
+    jest.spyOn(ServerSendingStatusLoader, "load").mockResolvedValue(null);
+  });
+
   test("Server setup while a required check is open", () => {
     expect(getInitialPage(answerWithOpen([ServerSetupCheckId.Email]))).toBe(
       PageMap.SERVER_SETUP,
@@ -279,6 +291,53 @@ describe("where /admin lands", () => {
 
     expect(load).not.toHaveBeenCalled();
     expect(String(navigate.mock.calls[0]![0])).toBe("/admin/users");
+  });
+
+  /*
+   * Once the server is set up, while the Workers' latest check finds
+   * something to fix, OneUptime Health (#12790): a failed migration or an
+   * expired certificate is the first thing a master admin sees.
+   */
+  const TO_FIX: ServerHealthFindingCounts = {
+    fixCount: 2,
+    warnCount: 1,
+    worstTitle: "Migrations",
+    checkedAt: "2026-12-05T10:00:00.000Z",
+  };
+
+  test("OneUptime Health once set up, while something is to fix", () => {
+    expect(getInitialPage(answerWithOpen([]), TO_FIX)).toBe(PageMap.HEALTH);
+    expect(getInitialPage(null, TO_FIX)).toBe(PageMap.HEALTH);
+    expect(
+      getInitialPage(answerWithOpen([ServerSetupCheckId.Email]), TO_FIX),
+    ).toBe(PageMap.SERVER_SETUP);
+    expect(
+      getInitialPage(answerWithOpen([]), {
+        ...TO_FIX,
+        fixCount: 0,
+        warnCount: 3,
+      }),
+    ).toBe(PageMap.USERS);
+    expect(getInitialPage(answerWithOpen([]), null)).toBe(PageMap.USERS);
+  });
+
+  test("Init reads OneUptime Health's counts with the sending status, and goes there", async () => {
+    jest
+      .spyOn(ServerSetupChecklistLoader, "load")
+      .mockResolvedValue(answerWithOpen([]));
+    jest.spyOn(ServerSendingStatusLoader, "load").mockResolvedValue({
+      channels: [],
+      globalProbes: null,
+      health: TO_FIX,
+    });
+    const navigate: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {});
+
+    render(<Init />);
+    await flush();
+
+    expect(String(navigate.mock.calls[0]![0])).toBe("/admin/health");
   });
 
   test("Init opens Users when the checklist cannot be read", async () => {

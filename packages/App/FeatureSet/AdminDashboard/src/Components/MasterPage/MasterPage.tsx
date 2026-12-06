@@ -6,6 +6,7 @@ import ServerSendingTopAlert from "Common/UI/Components/ServerSending/ServerSend
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
+import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement } from "react";
 
 export interface ComponentProps {
@@ -15,6 +16,10 @@ export interface ComponentProps {
 const DashboardMasterPage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const healthRoute: Route = RouteUtil.populateRouteParams(
+    RouteMap[PageMap.HEALTH] as Route,
+  );
+
   return (
     <div>
       {/*
@@ -23,7 +28,8 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
        * (#9041). A banner here is only for what a master admin must act on:
        * while the server cannot send email, its SMS, calls or push fail
        * (#12938), or its global probes have all stopped reporting, what is
-       * not happening and where to fix it.
+       * not happening and where to fix it; and while OneUptime Health finds
+       * something to fix (#12790), on every page but OneUptime Health's own.
        */}
       <ServerSendingTopAlert
         emailSettingsLink={RouteUtil.populateRouteParams(
@@ -38,6 +44,9 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         pushSettingsLink={RouteUtil.populateRouteParams(
           RouteMap[PageMap.SETTINGS_PUSH_NOTIFICATIONS] as Route,
         )}
+        healthLink={
+          Navigation.isStartWith(healthRoute) ? undefined : healthRoute
+        }
       />
       <MasterPage
         footer={<Footer />}

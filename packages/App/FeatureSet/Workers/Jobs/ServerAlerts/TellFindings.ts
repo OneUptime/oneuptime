@@ -15,6 +15,7 @@ import {
   ServerAlertSettings,
 } from "Common/Types/ServerSending/ServerAlerts";
 import { ServerSendingStatusAnswer } from "Common/Types/ServerSending/ServerSendingStatus";
+import { linkServerAlertSeeWhy } from "Common/Types/ServerSending/ServerAlertSeeWhy";
 
 /*
  * TELLING MASTER ADMINS WHAT ONEUPTIME HEALTH FINDS TO FIX (#12788).
@@ -48,6 +49,8 @@ export const tellFindings: (data: {
   answer: ServerSendingStatusAnswer;
   settings: ServerAlertSettings;
   serverName: string;
+  // OneUptime Health's address, for the words to give (#12790).
+  healthUrl?: string | undefined;
   now: Date;
   // Through one channel, as the job sends every message.
   send: SendFindingMessage;
@@ -56,6 +59,7 @@ export const tellFindings: (data: {
   answer: ServerSendingStatusAnswer;
   settings: ServerAlertSettings;
   serverName: string;
+  healthUrl?: string | undefined;
   now: Date;
   send: SendFindingMessage;
 }): Promise<FindingsTold> => {
@@ -89,11 +93,14 @@ export const tellFindings: (data: {
   for (const findingMessage of plan.messages) {
     const message: ServerAlertMessage =
       FindingAlertsUtil.toServerAlertMessage(findingMessage);
-    const text: { title: string; body: string } = FindingAlertsUtil.getText({
-      message: findingMessage,
-      serverName: data.serverName,
-      now: data.now,
-    });
+    const text: { title: string; body: string } = linkServerAlertSeeWhy(
+      FindingAlertsUtil.getText({
+        message: findingMessage,
+        serverName: data.serverName,
+        now: data.now,
+      }),
+      data.healthUrl,
+    );
     const sentThrough: Array<ServerAlertChannel> = [];
 
     for (const channel of message.channels) {

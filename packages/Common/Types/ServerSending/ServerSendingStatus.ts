@@ -268,10 +268,30 @@ export interface ServerGlobalProbesStatus {
   reporting: number;
 }
 
+/*
+ * What OneUptime Health found in the Workers' latest check (#12790): how
+ * many things to fix and to watch, and the title of the first to fix - for
+ * the banner on a master admin's pages, the count on the navigation's
+ * OneUptime Health and where /admin lands.
+ */
+export interface ServerHealthFindingCounts {
+  fixCount: number;
+  warnCount: number;
+  // In English, as OneUptime Health titles it; null with nothing to fix.
+  worstTitle: string | null;
+  // When it was checked.
+  checkedAt: string;
+}
+
 // The body of GET /global-config/sending-status (master admins only).
 export interface ServerSendingStatusAnswer {
   channels: Array<ServerChannelStatus>;
   globalProbes: ServerGlobalProbesStatus | null;
+  /*
+   * OneUptime Health's latest check (#12790). Null when no check of the
+   * last 15 minutes is kept; left out by a server older than it.
+   */
+  health?: ServerHealthFindingCounts | null | undefined;
 }
 
 /*
@@ -1062,6 +1082,8 @@ export default class ServerSendingStatusUtil {
     }
 
     const probes: unknown = value["globalProbes"];
+    const health: ServerHealthFindingCounts | null =
+      ServerSendingStatusUtil.parseHealth(value["health"]);
 
     return {
       channels: channels,
@@ -1074,7 +1096,40 @@ export default class ServerSendingStatusUtil {
             ),
           }
         : null,
+      ...(health ? { health: health } : {}),
     };
+  }
+
+  // OneUptime Health's counts as the server sent them, or null (#12790).
+  public static parseHealth(value: unknown): ServerHealthFindingCounts | null {
+    if (!isObject(value)) {
+      return null;
+    }
+
+    const checkedAt: string | null = readDate(value["checkedAt"]);
+
+    if (!checkedAt) {
+      return null;
+    }
+
+    return {
+      fixCount: readCount(value["fixCount"]),
+      warnCount: readCount(value["warnCount"]),
+      worstTitle: readText(value["worstTitle"]),
+      checkedAt: checkedAt,
+    };
+  }
+
+  /*
+   * What OneUptime Health finds to fix (#12790): its counts while there is
+   * something to fix, else null.
+   */
+  public static getHealthToFix(
+    answer: ServerSendingStatusAnswer | null,
+  ): ServerHealthFindingCounts | null {
+    const health: ServerHealthFindingCounts | null | undefined = answer?.health;
+
+    return health && health.fixCount > 0 ? health : null;
   }
 
   public static getChannel(

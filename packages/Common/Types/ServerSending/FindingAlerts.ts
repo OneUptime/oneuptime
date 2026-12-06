@@ -12,6 +12,7 @@ import ServerAlertsUtil, {
   ServerAlertSettings,
   ServerAlertSubject,
 } from "./ServerAlerts";
+import { SERVER_ALERT_SEE_WHY } from "./ServerAlertSeeWhy";
 import { forHowLong } from "./ServerChannelAlerts";
 import { ServerSendingStatusAnswer } from "./ServerSendingStatus";
 
@@ -223,7 +224,8 @@ const getNames: (items: Array<FindingAlertItem>) => string = (
     : named[0] || "";
 };
 
-const SEE_WHY: string = "See OneUptime Health in the Admin Dashboard.";
+// The job puts OneUptime Health's address in its place (#12790).
+const SEE_WHY: string = SERVER_ALERT_SEE_WHY;
 
 export default class FindingAlertsUtil {
   /*

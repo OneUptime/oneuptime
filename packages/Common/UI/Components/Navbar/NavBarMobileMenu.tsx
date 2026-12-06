@@ -273,11 +273,31 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
 
   /*
    * A product's quiet marks, as the desktop menu's card draws them (#6814):
-   * the plan that can use it, or "Not set up".
+   * the plan that can use it, or "Not set up". First, what needs someone
+   * in it (#12790): OneUptime Health's findings to fix or to watch.
    */
   const productMarks: (item: MoreMenuItem) => ReactNode = (
     item: MoreMenuItem,
   ): ReactNode => {
+    if (item.attention && item.attention.count > 0) {
+      return (
+        <span
+          data-testid="navbar-mobile-attention"
+          data-tone={item.attention.tone}
+          className={`ml-2 flex-shrink-0 rounded-full px-1.5 text-xs font-semibold leading-4 ring-1 ring-inset ${
+            item.attention.tone === "danger"
+              ? "bg-red-50 text-red-700 ring-red-200"
+              : "bg-amber-50 text-amber-800 ring-amber-200"
+          }`}
+        >
+          <span aria-hidden="true">
+            {translator.formatNumber(item.attention.count)}
+          </span>
+          <span className="sr-only">{item.attention.label}</span>
+        </span>
+      );
+    }
+
     if (item.neededPlan) {
       return (
         <span

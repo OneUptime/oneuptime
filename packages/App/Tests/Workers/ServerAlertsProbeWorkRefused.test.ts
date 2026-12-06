@@ -279,7 +279,7 @@ describe("the master admins' job through the outage", () => {
       "2026-11-27T16:25:00.000Z email",
     ]);
     expect(sent[0]!.text).toBe(
-      "2 App replicas of oneuptime.acme.io have answered most probe requests for work busy for 4 minutes: oneuptime-app-7f9c5d8b4-x2kqp:1 and oneuptime-app-7f9c5d8b4-hm2zs:1. They refused at least 5 probes their work: their monitors are checked late, or not at all. See OneUptime Health in the Admin Dashboard.",
+      "2 App replicas of oneuptime.acme.io have answered most probe requests for work busy for 4 minutes: oneuptime-app-7f9c5d8b4-x2kqp:1 and oneuptime-app-7f9c5d8b4-hm2zs:1. They refused at least 5 probes their work: their monitors are checked late, or not at all. See OneUptime Health: http://oneuptime.acme.io/admin/health",
     );
     expect(sent[3]!.text).toBe(
       "App replicas of oneuptime.acme.io hand probes their work again: none answers most probe requests busy.",

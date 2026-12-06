@@ -41,6 +41,7 @@ import ServerAlertReachReader from "Common/Server/Utils/ServerAlerts/ServerAlert
 import ServerAlertSending from "Common/Server/Utils/ServerAlerts/ServerAlertSending";
 import ServerAlertDestinationSender from "Common/Server/Utils/ServerAlerts/ServerAlertDestinationSender";
 import ServerAlertLinks from "Common/Server/Utils/ServerAlerts/ServerAlertLinks";
+import { linkServerAlertSeeWhy } from "Common/Types/ServerSending/ServerAlertSeeWhy";
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
@@ -170,6 +171,8 @@ export interface ServerAlertSenders {
     title: string;
     body: string;
     tag: string;
+    // The page it opens (#12790).
+    clickAction?: string | undefined;
   }) => Promise<boolean>;
   sms: (data: { to: Phone; text: string }) => Promise<boolean>;
   email: (data: { to: Email; title: string; body: string }) => Promise<boolean>;
@@ -191,6 +194,7 @@ export const SERVER_ALERT_SENDERS: ServerAlertSenders = {
     title: string;
     body: string;
     tag: string;
+    clickAction?: string | undefined;
   }): Promise<boolean> => {
     return (await ServerAlertSending.push(data)).took;
   },
@@ -292,6 +296,10 @@ const sendThrough: (data: {
         title: data.text.title,
         body: data.text.body,
         tag: `server-alert-${data.message.subject}`,
+        // OneUptime Health, or the page of the one finding it tells of (#12790).
+        clickAction: data.findings
+          ? ServerAlertLinks.getFindingsPath(data.findings)
+          : ServerAlertLinks.getHealthPath(),
       });
     case ServerAlertChannel.SMS:
       return data.settings.smsNumber
@@ -842,17 +850,23 @@ export const tellMasterAdmins: (options?: {
   let state: ServerAlertState = plan.state;
   let hasStateChanged: boolean = plan.hasStateChanged;
 
+  // Where the words say to look, by its address (#12790).
+  const healthUrl: string | undefined = ServerAlertLinks.getHealthUrlForText();
+
   for (const message of plan.messages) {
-    const text: { title: string; body: string } = ServerAlertsUtil.getText({
-      message: message,
-      serverName: Host || "OneUptime",
-      probes: answer.globalProbes,
-      globalProbesBehind: globalProbesBehind,
-      probeWorkRefusals: probeWorkRefusals,
-      clusterSignals: clusterSignals,
-      now: now,
-      answer: answer,
-    });
+    const text: { title: string; body: string } = linkServerAlertSeeWhy(
+      ServerAlertsUtil.getText({
+        message: message,
+        serverName: Host || "OneUptime",
+        probes: answer.globalProbes,
+        globalProbesBehind: globalProbesBehind,
+        probeWorkRefusals: probeWorkRefusals,
+        clusterSignals: clusterSignals,
+        now: now,
+        answer: answer,
+      }),
+      healthUrl,
+    );
 
     const sentThrough: Array<ServerAlertChannel> = [];
 
@@ -914,6 +928,7 @@ export const tellMasterAdmins: (options?: {
     answer: answer,
     settings: settings,
     serverName: Host || "OneUptime",
+    healthUrl: healthUrl,
     now: now,
     send: async (data: {
       channel: ServerAlertChannel;

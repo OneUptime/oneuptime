@@ -69178,5 +69178,10 @@
   "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.": "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.",
   "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.": "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.",
   "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}._one": "This run's job in OneUptime's queue was lost before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again at {{time}}.",
-  "Self Monitoring": "Self Monitoring"
+  "Self Monitoring": "Self Monitoring",
+  "OneUptime Health: {{count}} things need fixing": "OneUptime Health: {{count}} things need fixing",
+  "OneUptime Health: {{count}} things need fixing_one": "OneUptime Health: {{count}} thing needs fixing",
+  "{{title}} and {{count}} others.": "{{title}} and {{count}} others.",
+  "{{title}} and {{count}} others._one": "{{title}} and {{count}} other.",
+  "{{title}}.": "{{title}}."
 }
