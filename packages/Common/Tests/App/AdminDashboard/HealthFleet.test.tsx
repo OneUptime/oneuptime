@@ -144,7 +144,6 @@ function fleet(): InstallationFleet {
         },
         autoscaler: ProbeAutoscaler.Keda,
         maxReplicas: 10,
-        replicas: [],
       },
       {
         id: TOKYO,
@@ -162,7 +161,6 @@ function fleet(): InstallationFleet {
         load: null,
         autoscaler: null,
         maxReplicas: null,
-        replicas: [],
       },
     ],
     globalRunners: [

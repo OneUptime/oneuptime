@@ -238,9 +238,10 @@ OneUptime читает переменные при запуске. Если ка
 
 - **Push на устройства главных администраторов** отправляет push-уведомление на каждое устройство, на котором главный администратор вошёл в приложение OneUptime. Оно включено, пока вы его не выключите.
 - **Отправлять SMS на этот номер** отправляет SMS через собственные настройки SMS сервера.
-- Об отказе зондов узнаёт и **Email уведомлений администратора**.
+- The **Admin Notification Email** hears about everything but email itself.
+- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-Сообщение никогда не идёт через канал, который перестал работать, поэтому сообщение о почте никогда не приходит по почте, и никогда — через канал, по которому сервер сейчас не может отправлять. Сообщается только об изменении, не чаще раза в час для каждого, и участники проектов никогда не получают уведомлений.
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
 
 Сообщение об App-репликах называет их, говорит, как долго они отказывают зондам в работе и скольким зондам. О том, что работа снова раздаётся, сообщается только тогда, когда полчаса ни одна реплика не отказывала, поэтому о реплике, которая то останавливается, то снова работает, сообщается один раз. Состояние OneUptime в панели администратора показывает их в разделе **Раздача работы зондам** с временем начала в вашем часовом поясе и в вашем формате времени.
 
@@ -248,7 +249,13 @@ A [custom notification channel](/docs/self-hosted/custom-notification-channels#w
 
 OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is told of once while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#диагностика-отключённого-зонда).
+OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#диагностика-отключённого-зонда).
+
+The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+
+Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
 ## Устранение неполадок
 

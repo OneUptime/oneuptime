@@ -27,6 +27,7 @@ import {
   serializeForMetadata,
 } from "App/FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
 import { getLatestInstanceHealthLog } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
+import InstanceHealthToldElsewhere from "Common/Server/Utils/InstanceHealth/InstanceHealthToldElsewhere";
 import {
   getQueueRedisHealthSnapshot,
   getRedisHealthSnapshot,
@@ -594,6 +595,12 @@ export async function evaluateRedisHealth(): Promise<void> {
     isEnabled: settings.memoryNotificationEnabled,
     latestLog: memoryLog,
     check: memoryCheck,
+    // Not again where the always-on capacity email told it (#12788).
+    isToldElsewhere: (): Promise<boolean> => {
+      return InstanceHealthToldElsewhere.isToldElsewhere(
+        InstanceHealthLogEventType.RedisMemoryNotification,
+      );
+    },
   });
 
   await evaluateInstanceHealthNotification({

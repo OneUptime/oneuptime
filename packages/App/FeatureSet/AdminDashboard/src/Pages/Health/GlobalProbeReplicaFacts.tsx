@@ -12,18 +12,18 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
- * WHAT ONE REPLICA OF A GLOBAL PROBE REPORTED, ON HEALTH > GLOBAL PROBES
- * (#12956; Common/Types/Probe/ProbeReplicaFacts says what, and why).
+ * WHAT ONE REPLICA OF A PROBE REPORTED, UNDER ITS ROW OF THE PROBE REPLICAS
+ * CARD ON HEALTH > GLOBAL PROBES (#12956, #12791;
+ * Common/Types/Probe/ProbeReplicaFacts says what, and why).
  *
  * Each fact is its name, then its value, as Health > Processes draws a
  * process's. A fact OneUptime Health finds trouble in is marked - amber,
  * red where checks or results were lost - so the replica a finding names
- * shows the number the finding is about.
+ * shows the number the finding is about. Its version and last report are
+ * the row's own (ProbeReplicas), so they are not said again here.
  */
 
 export const GLOBAL_PROBE_REPLICA_FACTS_COPY: {
-  version: string;
-  lastSeen: string;
   runningSince: string;
   checks: string;
   browserChecks: string;
@@ -45,8 +45,6 @@ export const GLOBAL_PROBE_REPLICA_FACTS_COPY: {
   devShmFree: string;
   needsAttention: string;
 } = {
-  version: translationKey("Version"),
-  lastSeen: translationKey("Last seen"),
   runningSince: translationKey("Running since"),
   checks: translationKey("Checks"),
   browserChecks: translationKey("Browser checks"),
@@ -141,18 +139,6 @@ export const getGlobalProbeReplicaFacts: (
     ProbeReplicaIssueKind.InvertedBatching,
   );
   const all: Array<GlobalProbeReplicaFact | null> = [
-    {
-      id: "version",
-      label: GLOBAL_PROBE_REPLICA_FACTS_COPY.version,
-      lines: facts.version ? [facts.version] : [],
-      mark: GlobalProbeReplicaFactMark.None,
-    },
-    {
-      id: "last-seen",
-      label: GLOBAL_PROBE_REPLICA_FACTS_COPY.lastSeen,
-      lines: facts.reportedAt ? [formatHealthDateTime(facts.reportedAt)] : [],
-      mark: GlobalProbeReplicaFactMark.None,
-    },
     {
       id: "running-since",
       label: GLOBAL_PROBE_REPLICA_FACTS_COPY.runningSince,

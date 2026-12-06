@@ -8,7 +8,7 @@
 #
 # docker-compose.yml builds this image the first time the `powerstore` profile
 # starts, and again only when its image tag changes: the tag is the pinned
-# release and this file's revision (1.0.3-2), so change it with any change
+# release and this file's revision (1.0.3-3), so change it with any change
 # here. The exporter's config, which holds the PowerStore user's password, is
 # never part of the image: the compose service writes it from .env to a tmpfs
 # when the container starts.
@@ -16,7 +16,7 @@
 # Move this pin only together with a new recording of the exporter's output
 # (packages/Common/Tests/Fixtures/DellPowerStoreExporter, see its README): the
 # release, its SHA-256 and the image tag in docker-compose.yml move together.
-FROM quay.io/prometheus/busybox-linux-amd64:latest@sha256:c3982a04522fae873993cba7f39564c064cdb594bfa334e4c682506741f97a59
+FROM quay.io/prometheus/busybox-linux-amd64:latest@sha256:90846aa48dcde0ec101606526c5347d9d81d5bbb1c993c49428ead0156f0bd27
 
 # powerstore-metrics-exporter_v1.0.3: commit 564df4d, 5 February 2026. Dell
 # publishes the binary's SHA-1 beside it

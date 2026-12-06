@@ -204,6 +204,61 @@ describe("Self-Checks on a custom probe's page", () => {
     expect(text).toContain(PROBE_SELF_CHECKS_COPY.icmpNoFallback);
   });
 
+  test("a probe whose clock is 2 minutes behind OneUptime's says how far, what that breaks and the fix (#12967)", async () => {
+    answer = new HTTPResponse<JSONObject>(
+      200,
+      { replicas: [replica({ clockSkewMs: 2 * 60 * 1000 })] },
+      {},
+    );
+
+    await drawSelfChecks();
+
+    const clock: string = withoutIsolateMarks(
+      screen.getByTestId(`${PROBE_SELF_CHECKS_TEST_ID}-clock`).textContent ||
+        "",
+    );
+
+    expect(clock).toContain("Clock");
+    expect(clock).toMatch(/Behind by 2\sminutes/);
+    expect(clock).toContain(PROBE_SELF_CHECKS_COPY.clockFailingWords);
+    expect(clock).toContain(PROBE_SELF_CHECKS_COPY.clockFix);
+  });
+
+  test("a clock ahead says so, and one that agrees reads In Sync", async () => {
+    const clockText: () => string = (): string => {
+      return withoutIsolateMarks(
+        screen.getByTestId(`${PROBE_SELF_CHECKS_TEST_ID}-clock`).textContent ||
+          "",
+      );
+    };
+
+    answer = new HTTPResponse<JSONObject>(
+      200,
+      { replicas: [replica({ clockSkewMs: -45 * 1000 })] },
+      {},
+    );
+    await drawSelfChecks();
+    expect(clockText()).toMatch(/Ahead by 45\sseconds/);
+    cleanup();
+
+    answer = new HTTPResponse<JSONObject>(
+      200,
+      { replicas: [replica({ clockSkewMs: 1200 })] },
+      {},
+    );
+    await drawSelfChecks();
+    expect(clockText()).toContain(PROBE_SELF_CHECKS_COPY.clockPassing);
+    expect(clockText()).not.toContain(PROBE_SELF_CHECKS_COPY.clockFix);
+  });
+
+  test("a clock not compared yet is left out", async () => {
+    await drawSelfChecks();
+
+    expect(
+      screen.queryByTestId(`${PROBE_SELF_CHECKS_TEST_ID}-clock`),
+    ).toBeNull();
+  });
+
   test("with no replica reported, or no answer, says it was not reported", async () => {
     answer = new HTTPResponse<JSONObject>(200, { replicas: [] }, {});
     expect(await drawSelfChecks()).toBe(PROBE_SELF_CHECKS_COPY.notReported);

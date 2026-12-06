@@ -238,9 +238,10 @@ OneUptime은 시작할 때 변수를 읽습니다. 숫자가 아닌 포트나 �
 
 - **마스터 관리자 기기로 푸시** 는 마스터 관리자가 OneUptime 앱에 로그인한 모든 기기로 푸시 알림을 보냅니다. 끄기 전까지 켜져 있습니다.
 - **이 번호로 SMS 보내기** 는 서버 자체 SMS 설정으로 SMS를 보냅니다.
-- 프로브에 대해서는 **관리자 알림 이메일** 에도 알립니다.
+- The **Admin Notification Email** hears about everything but email itself.
+- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-알림은 멈춘 채널로는 절대 가지 않습니다. 그래서 이메일에 대한 알림은 이메일로 가지 않고, 서버가 지금 보낼 수 없는 채널로도 가지 않습니다. 변화만 알리며 각각 최대 한 시간에 한 번이고, 프로젝트 멤버에게는 알리지 않습니다.
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
 
 App 레플리카에 대한 알림은 레플리카의 이름, 프로브에 작업을 넘기지 않은 지 얼마나 되었는지, 몇 개의 프로브에 넘기지 않았는지를 알려 줍니다. 다시 작업을 나눠 준다는 알림은 30분 동안 어떤 레플리카도 작업을 거절하지 않았을 때만 보내므로, 멈췄다 다시 시작하기를 되풀이하는 레플리카는 한 번만 알립니다. 관리자 대시보드의 OneUptime 상태는 그 레플리카들을 **프로브 작업 분배**에 시작된 시각과 함께, 사용자의 시간대와 시간 형식으로 보여 줍니다.
 
@@ -248,7 +249,13 @@ A [custom notification channel](/docs/self-hosted/custom-notification-channels#w
 
 OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is told of once while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#연결이-끊긴-프로브-진단).
+OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#연결이-끊긴-프로브-진단).
+
+The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+
+Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
 ## 문제 해결
 

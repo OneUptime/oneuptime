@@ -85,6 +85,9 @@ const NOTICES: Record<string, NoticeEntry> = {
     { count: 1, why: WHY.nothingHappened },
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/CallAndSmsGatewayCard.tsx":
     { count: 1, why: WHY.testRun },
+  // Send Test on the Outage Notifications card: what each way did (#12787).
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard.tsx":
+    { count: 1, why: WHY.testRun },
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Probes/Index.tsx":
     { count: 1, why: WHY.copy },
   "packages/App/FeatureSet/Dashboard/src/Components/AILogs/LlmLogsTable.tsx": {

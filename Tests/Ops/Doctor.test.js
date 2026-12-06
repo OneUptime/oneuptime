@@ -51,6 +51,7 @@ const {
   publicUrlOf,
   ingressFindings,
   serverFixOf,
+  serverGuideOf,
   serverFindings,
   productsFindings,
   addressFindings,
@@ -78,6 +79,7 @@ const {
   FREE_DISK_FIX,
 } = require("../../Scripts/Install/DoctorInContainers");
 const { installModulesRequiredBy } = require("./Utils/InstallModules");
+const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const ROOT_PACKAGE = JSON.parse(
@@ -652,6 +654,7 @@ describe("config.env", () => {
 
       expect(findings).toEqual([
         finding(
+          "provision-ssl-invalid",
           "warn",
           `PROVISION_SSL in config.env is ${value}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
         ),
@@ -689,6 +692,7 @@ describe("config.env", () => {
       ),
     ).toEqual([
       finding(
+        "host-invalid",
         "fix",
         "HOST in config.env is 2001:db8::1, an IPv6 address without the brackets a web address needs around one, so no browser can open OneUptime at it. Write HOST=[2001:db8::1].",
       ),
@@ -715,6 +719,7 @@ describe("config.env", () => {
       ),
     ).toEqual([
       finding(
+        "host-invalid",
         "fix",
         'HOST in config.env is oneuptime,example.com, which is not a domain name: a domain name has the letters a to z, digits, hyphens and dots only, and "," is none of them.',
       ),
@@ -790,6 +795,7 @@ describe("config.env", () => {
     expect(findings).toEqual([
       Object.assign(
         finding(
+          "database-password-placeholder",
           "warn",
           "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships, which everybody knows.",
           "Change it in PostgreSQL and in config.env together: https://oneuptime.com/docs/installation/docker-compose#change-the-database-password",
@@ -806,11 +812,9 @@ describe("config.env", () => {
    * finding (withoutFindingsSaid), so one thing is said once.
    */
   test("the placeholders say OneUptime Health's findings on the same secrets in their place", () => {
-    const secrets = configFindings(readSettings(TEMPLATE), {}).find(
-      (entry) => {
-        return entry.message.indexOf("GLOBAL_PROBE_1_KEY") !== -1;
-      },
-    );
+    const secrets = configFindings(readSettings(TEMPLATE), {}).find((entry) => {
+      return entry.message.indexOf("GLOBAL_PROBE_1_KEY") !== -1;
+    });
 
     expect(secrets.covers).toEqual([
       "shipped-probe-key",
@@ -850,6 +854,7 @@ describe("config.env", () => {
 
     expect(findings).toEqual([
       finding(
+        "shipped-encryption-secret",
         "warn",
         "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
         "On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. On an install that already stores credentials, rotate it with npm run rotate-encryption-secret: changing the value alone makes stored credentials unreadable. https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret",
@@ -1067,7 +1072,11 @@ describe("the services", () => {
     );
 
     expect(findings).toEqual([
-      finding("ok", `Every service is running: ${SERVICES.join(", ")}.`),
+      finding(
+        "services-running",
+        "ok",
+        `Every service is running: ${SERVICES.join(", ")}.`,
+      ),
     ]);
   });
 
@@ -1080,6 +1089,7 @@ describe("the services", () => {
 
     expect(findings).toEqual([
       finding(
+        { id: "service-no-container", component: "probe-1" },
         "fix",
         "The probe-1 service is not running: it has no container.",
         "Run npm start to start every service.",
@@ -1129,6 +1139,7 @@ describe("the services", () => {
 
     expect(findings).toEqual([
       finding(
+        { id: "service-starting", component: "clickhouse" },
         "warn",
         "The clickhouse service is still starting.",
         "Wait a minute, then run npm run doctor again.",
@@ -1951,7 +1962,7 @@ describe("--logs: each error's time, a window, and the lines of a reference (#12
 describe("OneUptime at the ingress", () => {
   test("ready is one passing line", () => {
     expect(ingressFindings("http://localhost", { status: 200 })).toEqual([
-      finding("ok", "OneUptime answers at http://localhost."),
+      finding("ingress-ready", "ok", "OneUptime answers at http://localhost."),
     ]);
   });
 
@@ -2456,10 +2467,15 @@ describe("what the server says of itself", () => {
   test("a healthy server: datastores, migrations, queues and setup in one passing line, and the version", () => {
     expect(serverFindings(ok([]), "https://oneuptime.example.com")).toEqual([
       finding(
+        "server-healthy",
         "ok",
         "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.",
       ),
-      finding("ok", "OneUptime 14.0.108, the latest release."),
+      finding(
+        "version-current",
+        "ok",
+        "OneUptime 14.0.108, the latest release.",
+      ),
     ]);
   });
 
@@ -2473,14 +2489,20 @@ describe("what the server says of itself", () => {
   test("the queues are moving only where the server read who works them", () => {
     const unread = [
       finding(
+        "server-healthy",
         "ok",
         "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up.",
       ),
       finding(
+        "queue-workers-unchecked",
         "note",
         "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check.",
       ),
-      finding("ok", "OneUptime 14.0.108, the latest release."),
+      finding(
+        "version-current",
+        "ok",
+        "OneUptime 14.0.108, the latest release.",
+      ),
     ];
 
     expect(
@@ -2601,13 +2623,23 @@ describe("what the server says of itself", () => {
       "https://oneuptime.example.com",
     );
 
+    // With the server's own id, and its title as what it is about, for --json (#12821).
     expect(findings[0]).toEqual(
-      finding(
-        "fix",
-        "Email: Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
-        "Set it up at https://oneuptime.example.com/admin/settings/smtp",
+      Object.assign(
+        finding(
+          { id: "setup-email", component: "Email" },
+          "fix",
+          "Email: Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
+          "Set it up at https://oneuptime.example.com/admin/settings/smtp",
+        ),
+        {
+          source: "server",
+          sentence:
+            "Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
+        },
       ),
     );
+    expect(findings[1].id).toBe("setup-probes");
     expect(findings[1].level).toBe("warn");
     expect(findings[1].fix).toBe(
       "Set it up at https://oneuptime.example.com/admin/settings/probes",
@@ -2661,6 +2693,61 @@ describe("what the server says of itself", () => {
     expect(
       serverFixOf({ id: "postgres", fixSentence: "Check it." }, null),
     ).toBe("Check it.");
+  });
+
+  /*
+   * Every finding links its guide (#12794): the docs section that says how
+   * to confirm and fix it, with the commands for Docker Compose and
+   * Kubernetes. Under the fix, on a line of its own, unless the fix line
+   * ends with it already.
+   */
+  test("a finding's guide is printed under its fix, once", () => {
+    const GUIDE =
+      "https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk";
+    const [onAPage] = serverFindings(
+      ok([
+        {
+          id: "clickhouse-disk",
+          level: "warn",
+          title: "ClickHouse disk",
+          sentence: "ClickHouse's disk default has 9 GB free of 100 GB.",
+          fixSentence: "Give the disk more space.",
+          adminPath: "/admin/health/clickhouse",
+          guidePath: "/docs/self-hosted/oneuptime-health#clickhouse-disk",
+        },
+      ]),
+      "http://203.0.113.7",
+    );
+
+    expect(serverGuideOf({ guidePath: null }, "Check it.")).toBe(null);
+    expect(onAPage.guide).toBe(GUIDE);
+    expect(linesOf(onAPage)).toEqual([
+      "  ! ClickHouse disk: ClickHouse's disk default has 9 GB free of 100 GB.",
+      "      Fix: Give the disk more space. http://203.0.113.7/admin/health/clickhouse",
+      `      Guide: ${GUIDE}`,
+    ]);
+
+    // A fix that names no page ends with the guide: it is not said twice.
+    const [inTheFix] = serverFindings(
+      ok([
+        {
+          id: "update-available",
+          level: "warn",
+          title: "Version",
+          sentence: "This server runs OneUptime 14.0.100. 14.0.108 is out.",
+          fixSentence: "Back up, then update with npm run update.",
+          adminPath: null,
+          guidePath: "/docs/installation/upgrading",
+        },
+      ]),
+      null,
+    );
+
+    expect(inTheFix.guide).toBeUndefined();
+    expect(linesOf(inTheFix)).toEqual([
+      "  ! Version: This server runs OneUptime 14.0.100. 14.0.108 is out.",
+      "      Fix: Back up, then update with npm run update. https://oneuptime.com/docs/installation/upgrading",
+    ]);
   });
 
   test("a row that is not a finding is left out", () => {
@@ -2801,13 +2888,18 @@ describe("the products switched off on the server", () => {
 
   test("every product on is one passing line", () => {
     expect(productsFindings(products(), PUBLIC_URL)).toEqual([
-      finding("ok", "Products: every product is switched on."),
+      finding(
+        "products-all-on",
+        "ok",
+        "Products: every product is switched on.",
+      ),
     ]);
   });
 
   test("a preset an admin saved: its name, how many are on, and where to change it", () => {
     expect(productsFindings(MONITORING_ONLY, PUBLIC_URL)).toEqual([
       finding(
+        "products-switched-off",
         "note",
         "Products: Monitoring and status pages (5 of 44 on), set in the Admin Dashboard at https://oneuptime.example.com/admin/settings/products.",
       ),
@@ -2871,8 +2963,13 @@ describe("the products switched off on the server", () => {
     );
 
     expect(found).toEqual([
-      finding("ok", "Products: every product is switched on."),
       finding(
+        "products-all-on",
+        "ok",
+        "Products: every product is switched on.",
+      ),
+      finding(
+        "products-unknown-names",
         "warn",
         "SERVER_PRODUCTS in config.env names what OneUptime does not know, so it left them out: monitor, statuspages.",
         "Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See https://oneuptime.com/docs/installation/docker-compose#run-only-what-you-need",
@@ -2908,8 +3005,13 @@ describe("the products switched off on the server", () => {
         PUBLIC_URL,
       ),
     ).toEqual([
-      finding("ok", "Products: every product is switched on."),
       finding(
+        "products-all-on",
+        "ok",
+        "Products: every product is switched on.",
+      ),
+      finding(
+        "telemetry-ingestion-stopped",
         "note",
         "Telemetry ingestion is stopped (DISABLE_TELEMETRY_INGESTION=true), so Logs, Metrics, Traces, Profiles and Exceptions are off for every project.",
       ),
@@ -2926,6 +3028,7 @@ describe("the products switched off on the server", () => {
 
     expect(found[1]).toEqual(
       finding(
+        "telemetry-ingestion-unneeded",
         "note",
         "Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: set DISABLE_TELEMETRY_INGESTION=true in config.env, then run npm start.",
       ),
@@ -3061,7 +3164,11 @@ describe("HOST, from outside the containers", () => {
     expect(
       addressFindings("https://oneuptime.example.com", { status: 200 }),
     ).toEqual([
-      finding("ok", "https://oneuptime.example.com reaches this OneUptime."),
+      finding(
+        "address-reaches",
+        "ok",
+        "https://oneuptime.example.com reaches this OneUptime.",
+      ),
     ]);
   });
 
@@ -3109,6 +3216,7 @@ describe("a proxy in front of OneUptime", () => {
       ),
     ).toEqual([
       finding(
+        "proxy-passes-host",
         "ok",
         "Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.",
       ),
@@ -3241,6 +3349,7 @@ describe("a proxy in front of OneUptime", () => {
       ),
     ).toEqual([
       finding(
+        "proxy-passes-host",
         "ok",
         "Requests to http://oneuptime.example.com reach OneUptime with their host name.",
       ),
@@ -3271,6 +3380,7 @@ describe("the certificate, when PROVISION_SSL is on", () => {
       certificateFindings("oneuptime.example.com", VALID_CERTIFICATE, NOW, []),
     ).toEqual([
       finding(
+        "certificate-valid",
         "ok",
         "The certificate for oneuptime.example.com, from Let's Encrypt, is valid until 2027-02-10.",
       ),
@@ -3606,6 +3716,7 @@ describe("HTTP/2 turned off for HOST (#9973)", () => {
 
       expect(found).toEqual([
         reminder(
+          "http2-off",
           REMINDER.replace("NGINX_HTTP2=off in", `NGINX_HTTP2=${written} in`),
         ),
       ]);
@@ -3704,6 +3815,7 @@ describe("HTTP/2 turned off for HOST (#9973)", () => {
         ]),
       ).toEqual([
         finding(
+          "http2-setting-unknown",
           "warn",
           `NGINX_HTTP2 in config.env is ${value}, which the ingress reads as neither on nor off, so HTTP/2 stays on for oneuptime.example.com.`,
           "To turn it off, set NGINX_HTTP2=off, then run npm start. To keep it on, set NGINX_HTTP2=on.",
@@ -3718,7 +3830,7 @@ describe("HTTP/2 turned off for HOST (#9973)", () => {
         settingsOf(healthyConfig(["NGINX_HTTP2=off"]).split("\n")),
         {},
       ),
-    ).toEqual([reminder(REMINDER)]);
+    ).toEqual([reminder("http2-off", REMINDER)]);
   });
 
   test("config.example.env ships it on, so a new install is reminded of nothing", () => {
@@ -3926,7 +4038,7 @@ describe("HTTP/2 turned off for HOST (#9973)", () => {
 describe("disk", () => {
   test("plenty free is a passing line", () => {
     expect(diskFindings(200 * 1000 * 1000 * 1000, "/var/lib/docker")).toEqual([
-      finding("ok", "200 GB free for Docker's images and data."),
+      finding("disk-ok", "ok", "200 GB free for Docker's images and data."),
     ]);
   });
 
@@ -3940,30 +4052,30 @@ describe("disk", () => {
     expect(short.level).toBe("warn");
     expect(full.level).toBe("fix");
     expect(full.message).toContain("is nearly full");
-    expect(full.fix).toContain("docker system prune");
+    expect(full.fix).toContain("npm run cleanup");
   });
 
   /*
    * #12825: `docker system prune` without -a removes only the images no tag
    * names, so earlier OneUptime versions' images, which fill the disk after
-   * updates, stayed. The fix names commands that remove every image no
-   * container uses, and never a volume.
+   * updates, stayed. #12845: with -a it, and docker image prune -a, remove
+   * every other project's unused images too. The fix is npm run cleanup,
+   * which removes the images of earlier OneUptime releases no container
+   * uses, and never a volume.
    */
-  test("nearly full: the fix removes the images no container uses, not only untagged ones, and never a volume", () => {
+  test("nearly full: the fix removes the images of earlier releases no container uses, of this install alone, and never a volume", () => {
     const full = diskFindings(
       MINIMUM_FREE_DISK_TO_RUN_BYTES - 1,
       "/var/lib/docker",
     )[0];
-    const commands = full.fix.match(/docker [a-z]+ prune[^,:.]*/g);
 
-    expect(commands).toEqual([
-      "docker image prune -a --filter until=168h removes the images no container uses that are more than a week old",
-      "docker system prune -a removes every image",
-    ]);
     expect(full.fix).toContain(
-      "Neither removes a volume, where OneUptime keeps its data: never add --volumes.",
+      "npm run cleanup removes the images of earlier OneUptime releases that no container uses, and nothing of another project on this server.",
     );
-    expect(full.fix.split("--volumes").length - 1).toBe(1);
+    expect(full.fix).not.toContain("prune");
+    expect(full.fix).toContain(
+      "Never remove a volume: OneUptime keeps its data in its volumes.",
+    );
   });
 
   test("a disk it cannot measure says nothing", () => {
@@ -3977,13 +4089,16 @@ describe("disk", () => {
       diskFindings(60 * gigabytes, "/var/lib/docker", 400 * gigabytes),
     ).toEqual([
       finding(
+        "disk-share-low",
         "warn",
         `Only 60 GB free at /var/lib/docker, 15% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
       ),
     ]);
     expect(
       diskFindings(80 * gigabytes, "/var/lib/docker", 400 * gigabytes),
-    ).toEqual([finding("ok", "80 GB free for Docker's images and data.")]);
+    ).toEqual([
+      finding("disk-ok", "ok", "80 GB free for Docker's images and data."),
+    ]);
   });
 
   test("npm run doctor reads the size of the disk with what is free on it (#12919)", async () => {
@@ -4905,8 +5020,10 @@ describe("when a step of npm start fails (#12806)", () => {
     expect(steps[steps.length - 1]).toBe(
       "node ./Scripts/Install/Doctor.js --after-start",
     );
-    // npm run update ends with npm start, so its start runs the doctor too.
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    // npm run update runs npm start, so its start runs the doctor too.
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
     for (const [name, command] of Object.entries(ROOT_PACKAGE.scripts)) {
       expect({
         name,
@@ -5846,7 +5963,7 @@ describe("the Docker Compose guide", () => {
       "Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on",
     );
     expect(check).toContain(
-      "the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.",
+      "the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.",
     );
     // Each error's time, the window and a reference's lines (#12824).
     expect(check).toContain(
@@ -6547,6 +6664,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
 
     expect(found).toEqual([
       finding(
+        "encryption-secret-mismatch",
         "fix",
         "ENCRYPTION_SECRET in config.env is not the key this database was encrypted with, so app, worker stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
         "Set ENCRYPTION_SECRET in config.env back to the value it had when the data was written (your config.env backup or your secret store), then run npm start. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
@@ -6566,6 +6684,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       ),
     ).toEqual([
       finding(
+        "encryption-secret-mismatch",
         "fix",
         "ENCRYPTION_SECRET, read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE in config.env), is not the key this database was encrypted with, so app stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
         "Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
@@ -7620,5 +7739,333 @@ describe("a name in config.env that reaches no part of OneUptime (#12878)", () =
     const result = await runDoctor({ files: CHECKOUT });
 
     expect(result.output).not.toContain("is not a setting OneUptime reads");
+  });
+});
+
+/*
+ * --json and --quiet (#12821): the run as one JSON document, of the shape
+ * Scripts/Install/DoctorReport.schema.json gives, each finding with its
+ * stable id and the server's with their own; or, with --quiet, nothing on
+ * a healthy install. Either way the exit code is the one the run ends with
+ * without them.
+ */
+describe("npm run doctor -- --json and --quiet (#12821)", () => {
+  // The server of the issue in the whole run's tests: HOST at localhost, no email, a stopped probe.
+  const issuesServer = () => {
+    const answer = serverAnswer([EMAIL_NOT_SET_UP, PROBES_NOT_REPORTING]);
+
+    return {
+      config: healthyConfig(["HOST=localhost", "PROVISION_SSL=true"]),
+      docker: {
+        containers: SERVICES.map((service) => {
+          return service === "probe-1"
+            ? running(service, { State: "exited", ExitCode: 1 })
+            : running(service);
+        }),
+        logs: {
+          "probe-1": "probe-1-1  | Error: cannot reach http://localhost:8080\n",
+        },
+      },
+      network: {
+        doctor: { status: 200, json: answer, body: JSON.stringify(answer) },
+      },
+    };
+  };
+
+  // A healthy server whose check of who works the queues could not run.
+  const uncheckedServer = () => {
+    const answer = serverAnswer([], {
+      checked: ["postgres", "clickhouse", "valkey"],
+      unchecked: [
+        {
+          check: "queue-workers",
+          title: "Queue workers",
+          sentence: UNLISTED_CONNECTIONS,
+        },
+      ],
+    });
+
+    return { network: { doctor: { status: 200, json: answer } } };
+  };
+
+  // The run with --json, its report held to the schema, and the code of the run without it.
+  const reportOfRun = async (options) => {
+    const given = options || {};
+    const plain = await runDoctor(given);
+    const result = await runDoctor(
+      Object.assign({}, given, {
+        argv: ["--json"].concat(given.argv || []),
+      }),
+    );
+    const report = JSON.parse(result.output);
+
+    expect(reportProblemsOf(report)).toEqual([]);
+    expect(result.code).toBe(plain.code);
+    expect(report.exitCode).toBe(result.code);
+
+    return { report: report, code: result.code, result: result };
+  };
+
+  const idsOf = (report) => {
+    return report.findings.map((entry) => {
+      return entry.id;
+    });
+  };
+
+  test("on a healthy server: one JSON document, what passed with its id, and exit 0", async () => {
+    const { report, code, result } = await reportOfRun();
+
+    expect(code).toBe(0);
+    expect(report).toEqual(
+      expect.objectContaining({
+        schemaVersion: 1,
+        tool: "npm-run-doctor",
+        version: "14.0.108",
+        checkedAt: NOW.toISOString(),
+        skipped: [],
+        summary: "Everything looks right.",
+        exitCode: 0,
+      }),
+    );
+    expect(report.target).toEqual({
+      kind: "docker-compose",
+      context: null,
+      namespace: null,
+      release: null,
+      folder: result.cwd,
+      host: "oneuptime.example.com",
+    });
+    expect(
+      report.findings.filter((entry) => {
+        return entry.level !== "ok";
+      }),
+    ).toEqual([]);
+    expect(idsOf(report)).toEqual(
+      expect.arrayContaining([
+        "docker-ok",
+        "services-running",
+        "disk-ok",
+        "ingress-ready",
+        "server-healthy",
+        "version-current",
+        "address-reaches",
+        "certificate-valid",
+      ]),
+    );
+  });
+
+  test("on the server of the issue: exit 1, the server's findings with their own ids, and this host's with theirs", async () => {
+    const { report, code } = await reportOfRun(issuesServer());
+
+    expect(code).toBe(1);
+    expect(
+      report.findings.filter((entry) => {
+        return entry.source === "server";
+      }),
+    ).toEqual([
+      {
+        id: "setup-email",
+        level: "fix",
+        source: "server",
+        component: "Email",
+        title: EMAIL_NOT_SET_UP.sentence,
+        fix: "Set it up at https://localhost/admin/settings/smtp",
+        details: [],
+      },
+      {
+        id: "setup-probes",
+        level: "warn",
+        source: "server",
+        component: "Probes",
+        title: PROBES_NOT_REPORTING.sentence,
+        fix: "Set it up at https://localhost/admin/settings/probes",
+        details: [],
+      },
+    ]);
+    expect(
+      report.findings.filter((entry) => {
+        return entry.id === "service-stopped";
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        level: "fix",
+        source: "host",
+        component: "probe-1",
+        details: expect.arrayContaining([
+          expect.stringContaining("Error: cannot reach http://localhost:8080"),
+        ]),
+      }),
+    ]);
+    expect(idsOf(report)).toContain("host-loopback");
+    expect(report.target.host).toBe("localhost");
+    expect(report.summary).toMatch(
+      /^\d+ things to fix, and \d+ worth a look\.$/,
+    );
+  });
+
+  test("the server asked inside the app's container is reported the same way", async () => {
+    const { report } = await reportOfRun({
+      network: { ready: { error: "ECONNREFUSED" } },
+      docker: {
+        exec: { app: appAnswered(200, serverAnswer([EMAIL_NOT_SET_UP])) },
+      },
+    });
+
+    expect(report.version).toBe("14.0.108");
+    expect(idsOf(report)).toEqual(
+      expect.arrayContaining(["ingress-not-ready", "setup-email"]),
+    );
+  });
+
+  test("checks of the server's that could not run are skipped, each with its id, and it never says everything looks right", async () => {
+    const { report, code } = await reportOfRun(uncheckedServer());
+
+    expect(code).toBe(0);
+    expect(report.skipped).toEqual([
+      {
+        id: "queue-workers",
+        source: "server",
+        component: "Queue workers",
+        title: UNLISTED_CONNECTIONS,
+        fix: null,
+      },
+    ]);
+    expect(idsOf(report)).not.toContain("server-checks-not-run");
+    expect(report.summary).toBe(
+      "Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
+    );
+  });
+
+  test.each([
+    [
+      "a --since it cannot read",
+      { argv: ["--since", "soon"] },
+      2,
+      "doctor-option-invalid",
+    ],
+    [
+      "--reference with no reference",
+      { argv: ["--reference"] },
+      2,
+      "doctor-option-invalid",
+    ],
+    ["no config.env", { config: null }, 1, "config-missing"],
+  ])(
+    "a run that stops at its start, on %s, is one document too, with the code it stops with",
+    async (_label, options, exitCode, id) => {
+      const { report } = await reportOfRun(options);
+
+      expect(report.exitCode).toBe(exitCode);
+      expect(idsOf(report)).toEqual([id]);
+      expect(report.version).toBeNull();
+    },
+  );
+
+  test.each([["--json"], ["--quiet"]])(
+    "--fix does not run with %s: it asks before each fix it makes",
+    async (flag) => {
+      const result = await runDoctor({ argv: ["--fix", flag, "--yes"] });
+
+      expect(result.code).toBe(2);
+      expect(result.docker.calls).toEqual([]);
+      expect(result.files["config.env"]).toBe(healthyConfig());
+      expect(
+        flag === "--json"
+          ? JSON.parse(result.output).findings[0].title
+          : result.output,
+      ).toContain(
+        `--fix asks before each fix it makes, and says what it changed, so it does not run with ${flag}.`,
+      );
+    },
+  );
+
+  test("--quiet prints nothing on a healthy server, and exits 0", async () => {
+    const result = await runDoctor({ argv: ["--quiet"] });
+
+    expect(result.output).toBe("");
+    expect(result.code).toBe(0);
+  });
+
+  test("--quiet on the server of the issue: what needs attention and the summary, nothing that passed, and exit 1", async () => {
+    const plain = await runDoctor(issuesServer());
+    const result = await runDoctor(
+      Object.assign(issuesServer(), { argv: ["--quiet"] }),
+    );
+    const lines = result.output.split("\n");
+    const summary = plain.output.split("\n").find((line) => {
+      return /things to fix/.test(line);
+    });
+
+    expect(plain.code).toBe(1);
+    expect(result.code).toBe(1);
+    expect(lines[0]).toBe("What needs attention on this server:");
+    expect(result.output).toContain("Email: Not set up yet");
+    expect(result.output).toContain(
+      "The probe-1 service stopped (exit code 1).",
+    );
+    expect(result.output).not.toContain("Checking this OneUptime:");
+    expect(result.output).not.toContain("✓");
+    expect(lines[lines.length - 1]).toBe(summary);
+  });
+
+  test("--quiet while a check of the server's could not run says so: not all is well", async () => {
+    const result = await runDoctor(
+      Object.assign(uncheckedServer(), { argv: ["--quiet"] }),
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      [
+        "What needs attention on this server:",
+        `  • Queue workers: ${UNLISTED_CONNECTIONS}`,
+        "",
+        "Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
+      ].join("\n"),
+    );
+  });
+
+  test("every finding of a run has its id: healthy, broken, and in trouble everywhere", async () => {
+    const seen = new Set();
+
+    for (const options of [
+      {},
+      issuesServer(),
+      uncheckedServer(),
+      { config: TEMPLATE },
+      { docker: { dockerFails: true } },
+      { docker: { free: 500 * 1000 * 1000 } },
+      { network: { ready: { error: "ECONNREFUSED" } } },
+      {
+        config: healthyConfig(["NGINX_HTTP2=off", "LOG_LEVEL=ERROR"]),
+        certificate: { error: "ECONNREFUSED" },
+      },
+      // A Docker that does not start at boot, and one it cannot tell of (#12846).
+      ...[
+        "ActiveState=active\nUnitFileState=disabled\n",
+        "ActiveState=inactive\nUnitFileState=\n",
+      ].map((dockerUnit) => {
+        return {
+          docker: { dockerName: "server-1", dockerUnit: dockerUnit },
+          host: { platform: "linux", hostname: "server-1", systemd: true },
+        };
+      }),
+    ]) {
+      const result = await runDoctor(
+        Object.assign({}, options, { argv: ["--json"] }),
+      );
+      const report = JSON.parse(result.output);
+
+      expect(reportProblemsOf(report)).toEqual([]);
+      expect(idsOf(report)).not.toContain("unidentified");
+
+      for (const id of idsOf(report)) {
+        seen.add(id);
+      }
+    }
+
+    expect(seen.size).toBeGreaterThan(25);
+    expect(Array.from(seen)).toEqual(
+      expect.arrayContaining(["docker-boot-disabled", "docker-boot-unknown"]),
+    );
   });
 });

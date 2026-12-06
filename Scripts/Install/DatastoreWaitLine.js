@@ -92,6 +92,7 @@ const datastoreWaitFindingOf = (service, lines, level, finding) => {
     : `Wait a minute, then run npm run doctor again. ${wait.datastore}'s own log: npm run logs --services=${datastoreService}.`;
 
   return finding(
+    { id: "service-waiting-for-datastore", component: service },
     level,
     `The ${service} service is waiting for ${wait.datastore} at ${wait.address}: ${wait.cause}. Its last lines:`,
     fix,

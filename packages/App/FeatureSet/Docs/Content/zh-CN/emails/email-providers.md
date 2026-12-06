@@ -238,9 +238,10 @@ OneUptime 在启动时读取这些变量。如果其中有错误，例如不是�
 
 - **推送到主管理员的设备** 会向主管理员登录了 OneUptime 应用的每台设备发送推送通知。在你关闭之前它一直开启。
 - **发送短信到此号码** 会通过服务器自身的短信设置发送短信。
-- 探测器的情况也会通知 **管理员通知电子邮件**。
+- The **Admin Notification Email** hears about everything but email itself.
+- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-通知绝不会通过已停止的渠道发送，因此关于邮件的通知绝不会通过邮件发送，也不会通过服务器当前无法发送的渠道发送。只通知变化，每项每小时最多一次，并且从不通知项目成员。
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
 
 关于 App 副本的通知会列出它们的名称，说明它们拒绝向探测器分派工作已有多久，以及涉及多少个探测器。只有在半小时内没有任何副本拒绝时，才会通知它们重新分派工作，因此反复停止又恢复的副本只会通知一次。管理员仪表板中的 OneUptime 健康状况会在 **探测器工作分派** 下列出它们，并按你的时区和时间格式显示开始时间。
 
@@ -248,7 +249,13 @@ A [custom notification channel](/docs/self-hosted/custom-notification-channels#w
 
 OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is told of once while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#诊断已断开的探测器).
+OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#诊断已断开的探测器).
+
+The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+
+Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
 ## 故障排查
 

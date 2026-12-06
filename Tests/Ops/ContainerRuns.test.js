@@ -208,6 +208,8 @@ describe("a running container that restarted in the last day", () => {
 
     expect(findings).toEqual([
       {
+        id: "service-restarted",
+        component: "app",
         level: "warn",
         message:
           "The app service restarted 3 times: it last started 12 minutes ago, after it was killed for running out of memory (exit code 137). Its last lines before that:",
@@ -353,6 +355,8 @@ describe("a container close to its memory limit", () => {
   test(`above ${MEMORY_WARN_PERCENT}% of its limit: a warning with the setting that sizes it`, () => {
     expect(memoryOf(93.52, 2 * GIB)).toEqual([
       {
+        id: "service-memory-near-limit",
+        component: "probe-1",
         level: "warn",
         message:
           "The probe-1 service uses 94% of its 2 GiB memory limit, so it is close to being killed for memory.",
@@ -562,6 +566,7 @@ describe("asked of Docker", () => {
       ),
     ).toEqual([
       {
+        id: "container-runs-unchecked",
         level: "note",
         message:
           "Whether a service restarted, runs close to its memory limit, or runs another release, could not be read (docker inspect: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?).",
@@ -717,6 +722,7 @@ describe("the images OneUptime's services run", () => {
       ),
     ).toEqual([
       {
+        id: "images-differ",
         level: "warn",
         message:
           "OneUptime's services run different releases: app and ingress run 18.4.0; probe-1 runs 18.3.2. What each runs:",
@@ -955,6 +961,7 @@ describe("the images OneUptime's services run", () => {
     ]);
     expect(findings).toEqual([
       {
+        id: "images-differ",
         level: "warn",
         message:
           "OneUptime's services run different releases: app and ingress run 18.4.0; probe-1 runs 18.3.2. Compose would start probe-1 and ingress on another image now, so they still run the one from before. What each runs:",

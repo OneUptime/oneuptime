@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **在 OneUptime Cloud 上需要 Growth 套餐。** 创建探测器需要它。自托管安装没有套餐限制。
 - **创建探测器的权限。** 项目所有者、项目管理员和项目成员拥有此权限，角色允许创建探测器的任何人也有。
-- **要监控的网络中的一台机器。** 它需要 Docker、Docker Compose 或 Kubernetes，一条通往探测器要检查的服务的路由，以及到 `ONEUPTIME_URL` 的出站 HTTPS。
+- **要监控的网络中的一台机器。** 它需要 Docker、Docker Compose 或 Kubernetes，一条通往探测器要检查的服务的路由，以及到 `ONEUPTIME_URL` 的出站 HTTPS。 Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
 
 ## 安装探测器
 
@@ -81,6 +81,12 @@ services:
 
 然后用 `docker compose up -d` 启动它。
 @tab Kubernetes
+Put the probe's key in a Secret first, so that the Deployment does not hold it:
+
+```bash
+kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
+```
+
 ```yaml title="oneuptime-probe.yaml"
 apiVersion: apps/v1
 kind: Deployment
@@ -95,12 +101,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -109,6 +119,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 
 然后用 `kubectl apply -f oneuptime-probe.yaml` 应用它。
@@ -129,6 +155,8 @@ Each setup starts the probe again after it crashes and after its host restarts: 
 Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
 
 不使用主机网络时，例如上面的 Kubernetes Deployment，或 Docker 的桥接网络，探测器的检查会从主机自身的地址离开机器，而探测器在容器内看不到这个地址。`PROBE_HOST_IP_ADDRESSES` 把这个地址告诉它，使 [安全事件](/docs/telemetry/security-events) 能把探测器的轮询、发现和监控检查认作它自己的工作。Kubernetes Deployment 从 `status.hostIPs` 设置它，其中包含双栈节点的两个地址；在早于 1.29 的 Kubernetes 上，请使用 `status.hostIP`。在 Docker 桥接网络上，请自行提供主机的地址，例如 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`。
+
+The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
 
 ### 检查它是否连接
 
@@ -192,13 +220,14 @@ A probe on a later release than OneUptime, such as one started from `oneuptime/p
 
 ## 探测器上报时发送的内容
 
-探测器的每个请求都带有它的 ID 和密钥、它运行的版本以及它能做什么，并且每分钟上报一次它用来识别自己的地址。除了检查结果，不会发送关于您网络的任何其他内容。
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | 字段 | 发送时机 | OneUptime 如何使用 |
 | --- | --- | --- |
 | `probeVersion` | 每个请求 | 保存探测器运行的版本。它的页面和 **自定义探测器** 会在它比 OneUptime 旧时显示出来，并在它落后一个主版本时通知其所有者一次。 |
 | `probeCapabilities` | 每个请求 | 只把探测器能做的工作交给它。需要更新的探测器才能运行的检查会失败，并附一句提示更新探测器。 |
 | `probeInterfaceAddresses` | 每分钟一次 | 保存探测器网络接口上的地址，以及 `PROBE_HOST_IP_ADDRESSES` 提供给它的地址。[安全事件](/docs/telemetry/security-events) 据此在您的网络流中识别探测器自身的轮询、发现和监控检查，封禁列表也从不封禁这些地址。环回、链路本地和组播地址不会保留。 |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime 还会保存探测器上报时所用的地址，即 OneUptime 看到的地址：如果您的网络有 NAT，就是 NAT 的地址。探测器的页面会在 **探测器状态** 下，以 **上报地址** 和 **接口地址** 向能读取该探测器的人显示这两项，尚未上报过的探测器则两项都不显示。
 
@@ -261,12 +290,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -281,6 +314,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 :::
 
@@ -290,7 +339,7 @@ spec:
 - **监视器的 HTTP 检查** ：Website、API、外部状态页、Custom Code、SSL 证书、合成和域名监视器。SSL 证书和合成监视器使用 `HTTPS_PROXY_URL`，只设置了 `HTTP_PROXY_URL` 时则使用它。
 - **不包括其他检查。** Ping、Port、DNS、SNMP 等非 HTTP 的检查直接连接。
 
-`NO_PROXY` 的条目可以是主机名（`api.internal`）、以点或 `*.` 开头表示其下所有名称的域名（`.internal.example.com`）、它们加上 `:port` 的形式，或表示全部的 `*`。不读取 IP 范围：请逐个列出地址。小写的 `http_proxy`、`https_proxy` 和 `no_proxy`，以及 `HTTP_PROXY` 和 `HTTPS_PROXY`，同样有效。
+A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
 
 ## 监控 IPv6 目标
 
@@ -379,6 +428,7 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | 此探测器保存证书吊销列表（CRL）所用的内存，单位为 MB，最小值为 1。每个 CRL 会保存到其颁发机构的下一次更新，最长 1 小时，之后只有在它有变化时才会重新下载。如果你的监视器使用的 CRL 放不下，探测器会提前重新下载其中一些，并且每小时最多记录一次警告日志。 |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 探测器同时轮询的网络设备数量。轮询设备很多的探测器可以调高它。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 探测器在网络监视器检查失败后同时运行路由追踪的最大数量，范围为 1 到 64。 |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
 
 合成监视器运行时的限制（同时运行的数量、内存和磁盘）见 [合成监控](/docs/monitor/synthetic-monitor) 页面。
 
@@ -396,6 +446,7 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 探测器在单次批量请求中发送给 OneUptime 的最大网络设备轮询结果数，范围 1 到 100。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 探测器发送未满批次网络设备轮询结果前的最长等待时间（毫秒），范围 0 到 10000。 |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 繁忙时探测器在内存中缓存的最大未发送网络设备轮询结果数，范围 1 到 20000。 |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#探测器上报时发送的内容). |
 
 ### 网络发现
 
@@ -448,10 +499,12 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 当探测器发往 OneUptime 的请求不再成功时，探测器会被标记为 `Disconnected`。探测器的日志会说明每个失败请求卡在哪里，因此很少需要猜测。
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### 阅读启动时打印的环境信息块
 
-每个探测器启动时都会打印一个 JSON 块，包含它使用的 OneUptime 地址、请求期限、代理设置、继承的 DNS 解析器、Node 和操作系统版本，以及是否关闭了 TLS 验证。报告问题时请附上这个块。
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### 找到失败报告
 
@@ -500,6 +553,17 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 - 把它的一部分设备移到另一个探测器。
 
 在它的设备轮询滞后期间，它的页面会显示它每分钟轮询多少台设备、要按设置的频率轮询每台设备需要轮询多少台，以及要跟上进度应把 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 设为多少、运行多少个副本。它的所有者收到的通知也会说明同样的内容。对于自托管 OneUptime 自己运行的探测器，管理员仪表板中的 OneUptime 健康状况会说明应设置什么。
+
+### When a probe loses its internet access
+
+A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+
+- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
+- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+
+Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+
+When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
 
 ### 其他问题
 

@@ -32,6 +32,7 @@ export enum InstallScriptName {
   CephAgent = "ceph-agent",
   Cli = "cli",
   DatabaseAgent = "database-agent",
+  Diagnose = "diagnose",
   DockerAgent = "docker-agent",
   DockerSwarmAgent = "docker-swarm-agent",
   HostAiAgent = "host-ai-agent",
@@ -74,6 +75,9 @@ export const INSTALL_SCRIPT_FILE: string = "install.sh";
 
 // The diagnostic script of the agents that have one, in their folder.
 export const TROUBLESHOOT_SCRIPT_FILE: string = "troubleshoot.sh";
+
+// The diagnostic script of a Helm install of OneUptime itself, beside its chart.
+export const DIAGNOSE_SCRIPT_FILE: string = "diagnose.sh";
 
 export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
   /*
@@ -137,6 +141,21 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
       "systemd/oneuptime-database-agent.service",
       TROUBLESHOOT_SCRIPT_FILE,
     ],
+  },
+  /*
+   * Not an agent: what checks a Helm install of OneUptime, as npm run
+   * doctor checks Docker Compose (the chart's docs/troubleshooting.md), with
+   * the reader's kubectl (#12817). Served so the script is the release's
+   * own: helm install's notes and the docs download it from the OneUptime
+   * it checks, and from OneUptime Cloud, the latest, while that one does
+   * not answer. It downloads nothing from here.
+   */
+  {
+    name: InstallScriptName.Diagnose,
+    title: "Helm install diagnostics",
+    sourceDirectory: "HelmChart/Public",
+    script: DIAGNOSE_SCRIPT_FILE,
+    files: [DIAGNOSE_SCRIPT_FILE],
   },
   /*
    * The Docker and Podman agents' scripts download nothing: they start the

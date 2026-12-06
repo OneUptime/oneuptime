@@ -5,18 +5,17 @@ import GlobalSsoService from "../../Services/GlobalSsoService";
 import LlmProviderService from "../../Services/LlmProviderService";
 import UserService from "../../Services/UserService";
 import EnterpriseEdition from "../../Enterprise/EnterpriseEdition";
-import {
-  DisableUpdateCheck,
-  HttpProtocol,
-  VapidPrivateKey,
-  VapidPublicKey,
-} from "../../EnvironmentConfig";
+import { DisableUpdateCheck, HttpProtocol } from "../../EnvironmentConfig";
 import { SERVER_CHANNEL_SETUP_SELECT } from "../ServerSending/ServerChannelSetup";
+import VapidKeys from "../VapidKeys";
 import {
   getServerTwilioCallVoice,
   getServerTwilioProjectCallVoices,
 } from "../ServerTwilioConfig";
 import { getServerInstallKind } from "./ServerInstallKind";
+import ServerAlertReachReader, {
+  SERVER_ALERT_SETTINGS_SELECT,
+} from "../ServerAlerts/ServerAlertReachReader";
 import ServedCertificate from "../InstanceHealth/ServedCertificate";
 import { toServerEmailSettings } from "../ServerEmailSettings";
 import ServerSendingStatus from "../ServerSending/ServerSendingStatus";
@@ -55,6 +54,7 @@ import {
   SERVED_CERTIFICATE_FAILING_STATES,
   ServedCertificateFact,
 } from "../../../Types/InstallationHealth/ServedCertificate";
+import { ServerAlertReach } from "../../../Types/ServerSending/ServerAlertReach";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckId,
   ServerSetupCheckResult,
@@ -75,7 +75,8 @@ import ServerSetupChecklistUtil, {
  * Enterprise Edition's, and the last run `npm run backup` told the server of
  * (GlobalConfig.backupScriptLastRun, #7026) - how the server was installed
  * (ServerInstallKind, #9378), VAPID keys, the Slack and Microsoft Teams apps
- * the server runs with (WorkspaceAppHealthStatus, #12944), the global LLM
+ * the server runs with (WorkspaceAppHealthStatus, #12944), whom outage
+ * notifications reach (ServerAlertReachReader, #12787), the global LLM
  * providers and single sign-on, and what admins chose
  * (GlobalConfig.serverSetupChoices).
  *
@@ -96,6 +97,8 @@ export const SERVER_SETUP_CONFIG_SELECT: Select<GlobalConfig> = {
   backupScriptLastRun: true,
   slackAppHealth: true,
   microsoftTeamsAppHealth: true,
+  // Where outage notifications go (#12787).
+  ...SERVER_ALERT_SETTINGS_SELECT,
 };
 
 /*
@@ -359,6 +362,7 @@ export default class ServerSetupChecklist {
       hasAiProvider,
       hasSingleSignOn,
       servedCertificate,
+      outageNotifications,
     ] = await Promise.all([
       ServerSetupChecklist.orDefault<ServerGlobalProbesStatus | null>(
         () => {
@@ -399,6 +403,18 @@ export default class ServerSetupChecklist {
         },
         null,
         "the certificate people get at HOST",
+        unreadable,
+      ),
+      // Whom outage notifications reach (#12787): null, not checked, when unread.
+      ServerSetupChecklist.orDefault<ServerAlertReach | null>(
+        () => {
+          return ServerAlertReachReader.read({
+            config: config,
+            channels: statuses,
+          });
+        },
+        null,
+        "who outage notifications reach",
         unreadable,
       ),
     ]);
@@ -446,7 +462,9 @@ export default class ServerSetupChecklist {
       lastScriptBackup: readBackupScriptRun(config?.backupScriptLastRun),
       hasScheduledBackups: EnterpriseEdition.isLoaded(),
       installKind: getServerInstallKind(process.env),
-      isBrowserPushSetUp: Boolean(VapidPublicKey && VapidPrivateKey),
+      outageNotifications: outageNotifications,
+      // Both VAPID keys, or neither and the installation's own pair (#12843).
+      isBrowserPushSetUp: VapidKeys.isSetUp(),
       push: statusOf(ServerSendingChannel.Push),
       // The Slack and Microsoft Teams apps the server runs with (#12944).
       workspaceApps: WorkspaceAppHealthStatus.getStatusesFrom(config),

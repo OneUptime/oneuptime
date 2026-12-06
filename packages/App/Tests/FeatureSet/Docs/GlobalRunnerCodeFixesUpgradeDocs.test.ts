@@ -614,7 +614,7 @@ describe("the shared Runner is gone from Docker Compose", () => {
       "scripts"
     ] as JSONObject;
 
-    expect(String(scripts["update"])).toMatch(/&& npm run start$/);
+    expect(String(scripts["update"]).split(" && ")).toContain("npm run start");
     expect(String(scripts["start"])).toContain(
       "docker compose up --remove-orphans -d",
     );

@@ -19,18 +19,27 @@ import {
   DisconnectedGlobalProbe,
   GlobalProbesDisconnected,
 } from "../../../Types/Probe/GlobalProbesDisconnected";
+import {
+  InstallationHealthFindingId,
+  InstallationHealthLevel,
+} from "../../../Types/InstallationHealth/InstallationHealth";
+import { getInstallationHealthFindingKind } from "../../../Types/InstallationHealth/InstallationHealthHistory";
+import FindingAlertsUtil from "../../../Types/ServerSending/FindingAlerts";
 import { describe, expect, test } from "@jest/globals";
 
 /*
  * MASTER ADMINS ARE TOLD WHEN A GLOBAL PROBE STOPS REPORTING WHILE ANOTHER
  * STILL REPORTS (#12953).
  *
- * By the rules of every subject - only a change, the first look only
- * noted, at most once an hour, through push, SMS and the Admin
- * Notification Email - and each probe told of once: the one that stops is
- * named, another that stops while it is down is named too, and all of them
- * reporting again is told once. While none reports, the existing "No
- * global probe is reporting" says it, and this says nothing.
+ * By the rules of every subject - a change, one already failing at the
+ * first look (#12787), and a reminder a day on while it fails (#12788), at
+ * most once an hour, through push, SMS and the Admin Notification Email -
+ * and each probe told of once: the one that stops is named, another that
+ * stops while it is down is named too, and all of them reporting again is
+ * told once. While none reports, the existing "No global probe is
+ * reporting" says it, and this says nothing. OneUptime Health's finding
+ * of it is told here alone, never again as one of its findings
+ * (FindingAlerts).
  */
 
 const MINUTE: number = 60 * 1000;
@@ -375,19 +384,140 @@ describe("Probe-2 stops while Probe-1 reports", () => {
     expect(look.messages[0]!.about).toEqual([PROBE_3]);
   });
 
-  test("the first look while one is stopped notes it, as if it were told", () => {
-    const look: {
+  /*
+   * The first look tells what fails already, once, as it does of every
+   * subject since #12787 (getFirstLook): a server upgraded while a global
+   * probe was down says so, naming it, and not again while it stays down.
+   */
+  test("the first look while one is stopped tells it once, naming it", () => {
+    let look: {
       state: ServerAlertState;
       messages: Array<ServerAlertMessage>;
     } = lookAt({}, probes([PROBE_2]), NOW);
 
-    expect(look.messages).toEqual([]);
+    expect(look.messages).toEqual([
+      {
+        subject: ServerAlertSubject.GlobalProbesDisconnected,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+        about: [PROBE_2],
+      },
+    ]);
     expect(subjectState(look.state)).toEqual({
       told: ServerAlertCondition.Failing,
-      toldAt: null,
-      triedAt: null,
+      toldAt: NOW.toISOString(),
+      triedAt: NOW.toISOString(),
       about: [PROBE_2],
+      since: NOW.toISOString(),
     });
+
+    look = lookAt(look.state, probes([PROBE_2]), minutesFromNow(90));
+    expect(look.messages).toEqual([]);
+  });
+
+  test("still stopped a day after its message: told once more, naming it, with for how long", () => {
+    let look: { state: ServerAlertState; messages: Array<ServerAlertMessage> } =
+      lookAt({}, probes([]), minutesFromNow(-60));
+
+    look = lookAt(look.state, probes([PROBE_2, PROBE_3]), NOW);
+    expect(look.messages[0]!.about).toEqual([PROBE_2, PROBE_3]);
+
+    // Probe-3 is back; Probe-2 is not, a day on.
+    const aDayOn: Date = minutesFromNow(24 * 60);
+
+    look = lookAt(look.state, probes([PROBE_2]), aDayOn);
+    expect(look.messages).toEqual([
+      {
+        subject: ServerAlertSubject.GlobalProbesDisconnected,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+        isReminder: true,
+        since: NOW.toISOString(),
+        about: [PROBE_2],
+      },
+    ]);
+    expect(subjectState(look.state)).toEqual({
+      told: ServerAlertCondition.Failing,
+      toldAt: aDayOn.toISOString(),
+      triedAt: aDayOn.toISOString(),
+      about: [PROBE_2],
+      since: NOW.toISOString(),
+    });
+
+    const text: { title: string; body: string } = ServerAlertsUtil.getText({
+      message: look.messages[0]!,
+      serverName: "oneuptime.example.test",
+      probes: { total: 3, reporting: 2 },
+      clusterSignals: { globalProbesDisconnected: probes([PROBE_2]) },
+      now: aDayOn,
+    });
+
+    // Hours until two days, as every reminder says (forHowLong).
+    expect(text.title).toBe(
+      "Still, after 24 hours: Global probe Probe-2 of oneuptime.example.test stopped reporting",
+    );
+    expect(
+      text.body.startsWith("Still, after 24 hours: Global probe Probe-2"),
+    ).toBe(true);
+
+    // Not again the next hour; once more the day after.
+    look = lookAt(look.state, probes([PROBE_2]), minutesFromNow(25 * 60));
+    expect(look.messages).toEqual([]);
+
+    look = lookAt(look.state, probes([PROBE_2]), minutesFromNow(48 * 60));
+    expect(
+      look.messages.map((message: ServerAlertMessage): string => {
+        return `${message.isReminder} ${message.since} ${(message.about || []).join(",")}`;
+      }),
+    ).toEqual([`true ${NOW.toISOString()} ${PROBE_2}`]);
+  });
+
+  test("a probe that stops while another was told of a day ago is a change, not a reminder", () => {
+    let look: { state: ServerAlertState; messages: Array<ServerAlertMessage> } =
+      lookAt({}, probes([]), minutesFromNow(-60));
+
+    look = lookAt(look.state, probes([PROBE_2]), NOW);
+
+    look = lookAt(
+      look.state,
+      probes([PROBE_2, PROBE_3]),
+      minutesFromNow(24 * 60),
+    );
+    expect(look.messages).toEqual([
+      {
+        subject: ServerAlertSubject.GlobalProbesDisconnected,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+        about: [PROBE_3],
+      },
+    ]);
+    // Told since Probe-2 stopped: a reminder says for how long it all lasts.
+    expect(subjectState(look.state).since).toBe(NOW.toISOString());
+    expect(subjectState(look.state).about).toEqual([PROBE_2, PROBE_3]);
+  });
+
+  test("OneUptime Health's finding of it is not told again among the findings", () => {
+    const key: string = `${InstallationHealthFindingId.GlobalProbeDisconnected}-${PROBE_2}`;
+
+    expect(
+      FindingAlertsUtil.isToldOf({
+        findingKey: key,
+        kind: getInstallationHealthFindingKind(key),
+        level: InstallationHealthLevel.Fix,
+      }),
+    ).toBe(false);
   });
 
   test("while every global probe is stopped, nothing more is said of the one that stopped first", () => {

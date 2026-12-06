@@ -1,6 +1,7 @@
 import CustomChannelAlerts, {
   ServerAlertCustomChannelsSignal,
 } from "../CustomNotificationChannel/CustomChannelAlerts";
+import BackupAlerts, { ServerAlertBackupsSignal } from "./BackupAlerts";
 import {
   InstallationHealthProbeBehind,
   InstallationHealthValkeySnapshot,
@@ -32,6 +33,9 @@ import GlobalProbesDisconnectedUtil, {
   GlobalProbesDisconnected,
   GlobalProbesStoppedNotice,
 } from "../Probe/GlobalProbesDisconnected";
+import ServerChannelAlerts, {
+  ServerAlertExtendedChannel,
+} from "./ServerChannelAlerts";
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnersOutage,
 } from "../Runner/GlobalRunnerHeartbeats";
@@ -43,15 +47,18 @@ import ServerSendingStatusUtil, {
 } from "./ServerSendingStatus";
 
 /*
- * TELLING MASTER ADMINS, THROUGH ANOTHER CHANNEL, WHEN THE SERVER'S EMAIL OR
- * ITS GLOBAL PROBES STOP WORKING (#6879).
+ * TELLING MASTER ADMINS, THROUGH ANOTHER CHANNEL, WHEN SOMETHING ON THE
+ * SERVER STOPS WORKING: ITS EMAIL, ITS GLOBAL PROBES, AND EACH OF THE
+ * THINGS BELOW (#6879, #12788).
  *
  * The banner says "Email is failing" or "No global probe is reporting" to a
  * master admin who opens the product. Nobody was told while nobody looked:
  * the server's notices to its admins go by email, so they stop exactly when
  * email does. So a worker job (Workers/Jobs/ServerAlerts) reads where the
  * server stands (ServerSendingStatus) every few minutes, and tells the
- * master admins when one of four things changes:
+ * master admins when one of these things changes - each a subject
+ * (ServerAlertSubject) with a sentence of its own on the card where master
+ * admins choose where they go (ServerAlertsCard, #12804):
  *
  *   - email:          working -> failing, and failing -> working again;
  *   - global probes:  some reporting -> none, and none -> some again;
@@ -64,7 +71,8 @@ import ServerSendingStatusUtil, {
  *     while another still reports, naming it, and all reporting again
  *     (Types/Probe/GlobalProbesDisconnected). Each probe is told of once
  *     (ServerAlertSubjectState.about): another that stops while one is
- *     down is told of too, one that flaps is not told of again. Said while
+ *     down is told of too, one that flaps is not told of again, and those
+ *     still stopped are named in the reminder a day on (#12788). Said while
  *     another reports only: while none does, the line above says more.
  *   - global Runners (#12963): none offline -> one that has not heartbeated
  *     for the alive window, and none offline again, from the marks Workers
@@ -93,28 +101,53 @@ import ServerSendingStatusUtil, {
  *     one whose pages fail, and back (CustomChannelAlerts). A custom
  *     channel is often how a page reaches a phone at all, and its failures
  *     went to the server's log alone.
+ *   - SMS, calls, push, WhatsApp and Telegram (#12938): each of the
+ *     server's own channels that pages people, working -> failing, and
+ *     back (ServerChannelAlerts), with for how long and, for SMS and
+ *     calls, Twilio's error code and what it means.
+ *   - backups (#12788): backed up -> the last backup failed, or none for
+ *     a week, and back (BackupAlerts), as the server setup checklist's
+ *     Backups step says it. Never set up says nothing.
+ *   - what OneUptime Health finds to fix (#12788): each finding nothing
+ *     above tells, once it opens, once a day while it stays and once it
+ *     clears (FindingAlerts, read by the job from the findings' record).
  *
  * Through what, as master admins chose on Settings > Emails: a push to the
- * master admins' own devices, an SMS to the number they gave, and - for the
- * probes and their work only - the Admin Notification Email. Never through the channel it
- * is about (email is never told by email), never through one the server
+ * master admins' own devices, an SMS to the number they gave, the Admin
+ * Notification Email, and - only when none of those took it - each master
+ * admin's own email (#12787). Never through the channel it
+ * is about (email is never told by email, SMS never by SMS, push never by
+ * push), never through one the server
  * cannot send through right now, and never to anyone but the master admins:
  * no project member is ever paged.
  *
- * Only a change is told, and at most one message about a thing an hour
+ * Only a change is told (and a reminder, below), and at most one message about a thing an hour
  * (SERVER_ALERT_MIN_INTERVAL_MS): a change while that hour runs waits for
  * it, and is said then only if it still holds, so email that flaps says
  * what it last settled on, once. The first look at a thing - a new server,
- * or the first run after an upgrade - only notes where it stands. A change
+ * or the first run after an upgrade - notes where it stands, and tells one
+ * already failing once (#12787; getFirstLook). A change
  * no channel can carry is not told, nothing is thrown, and it goes out once
- * a channel can carry it. What was last told is kept on the server
- * (GlobalConfig.serverAlertState), written only when it changes.
+ * a channel can carry it. A thing master admins were told stopped, and
+ * that fails still, is told again a day after it was last told
+ * (SERVER_ALERT_REMINDER_MS, #12788), with for how long. What was last
+ * told is kept on the server (GlobalConfig.serverAlertState), written only
+ * when it changes.
  *
  * Pure: the job, its tests and the Admin Dashboard read the same rules.
  */
 
 export enum ServerAlertSubject {
   Email = "email",
+  /*
+   * The server's own SMS, calls and push, which page people at night, and
+   * its WhatsApp and Telegram (#12938, ServerChannelAlerts).
+   */
+  SMS = "sms",
+  Call = "call",
+  Push = "push",
+  WhatsApp = "whatsapp",
+  Telegram = "telegram",
   // A custom notification channel that stops delivering pages (#12943).
   CustomChannels = "customChannels",
   GlobalProbes = "globalProbes",
@@ -138,6 +171,13 @@ export enum ServerAlertSubject {
   ClickhouseBackpressure = "clickhouseBackpressure",
   // ClickHouse's disk almost full: critical on Health > Capacity (#12783).
   ClickhouseDisk = "clickhouseDisk",
+  // The last backup failed, or none for a week (#12788, BackupAlerts).
+  Backups = "backups",
+  /*
+   * What OneUptime Health finds to fix that nothing above tells (#12788):
+   * told finding by finding (FindingAlerts), never by getCondition.
+   */
+  HealthFindings = "healthFindings",
 }
 
 export interface ServerAlertValkeySnapshot
@@ -200,6 +240,10 @@ export interface ServerAlertClusterSignals {
     | undefined;
   // The custom notification channels that are on, and how their pages go (#12943).
   customChannels?: ServerAlertCustomChannelsSignal | null | undefined;
+  // Where WhatsApp and Telegram stand (#12938).
+  extendedChannels?: Array<ServerAlertExtendedChannel> | null | undefined;
+  // Where the server's backups stand (#12788, BackupAlerts.evaluate).
+  backups?: ServerAlertBackupsSignal | null | undefined;
   clickhouseDisk?: ServerAlertClickhouseDiskSignal | null | undefined;
 }
 
@@ -212,10 +256,22 @@ export enum ServerAlertChannel {
   Push = "push",
   SMS = "sms",
   Email = "email",
+  /*
+   * Each master admin's own email (#12787): tried last, and only when
+   * nothing master admins chose took the message.
+   */
+  MasterAdmins = "masterAdmins",
 }
 
 // At most one message about a thing in this long.
 export const SERVER_ALERT_MIN_INTERVAL_MS: number = 60 * 60 * 1000;
+
+/*
+ * A thing that still fails is told again this long after it was last told
+ * (#12788), as OneUptime Health's findings are (FindingAlerts): one
+ * message when it stops, one a day while it stays, one when it works.
+ */
+export const SERVER_ALERT_REMINDER_MS: number = 24 * 60 * 60 * 1000;
 
 /*
  * Where a probe behind is explained, and its fix: the finding OneUptime
@@ -255,6 +311,11 @@ export interface ServerAlertSubjectState {
    * out for every other thing.
    */
   about?: Array<string> | undefined;
+  /*
+   * While it fails: when master admins were first told it stopped, so a
+   * reminder says for how long (#12788). Left out otherwise.
+   */
+  since?: string | undefined;
 }
 
 export type ServerAlertState = {
@@ -266,6 +327,12 @@ export interface ServerAlertSettings {
   smsNumber: string | null;
   isPushOn: boolean;
   adminNotificationEmail: string | null;
+  /*
+   * Whether each master admin's own email carries what nothing they chose
+   * can (#12787): on wherever anything goes, off on OneUptime Cloud until
+   * its operator chooses. Left out: off.
+   */
+  isMasterAdminsFallbackOn?: boolean | undefined;
 }
 
 /*
@@ -295,7 +362,12 @@ export const getServerAlertSettings: (data: {
   isBillingEnabled: boolean;
 }): ServerAlertSettings => {
   if (data.isBillingEnabled && data.isPushOn !== true && !data.smsNumber) {
-    return { smsNumber: null, isPushOn: false, adminNotificationEmail: null };
+    return {
+      smsNumber: null,
+      isPushOn: false,
+      adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: false,
+    };
   }
 
   return {
@@ -305,6 +377,7 @@ export const getServerAlertSettings: (data: {
         ? isServerAlertPushOnByDefault(data.isBillingEnabled)
         : data.isPushOn,
     adminNotificationEmail: data.adminNotificationEmail || null,
+    isMasterAdminsFallbackOn: true,
   };
 };
 
@@ -318,6 +391,12 @@ export interface ServerAlertMessage {
    * global probes that stopped since the last message, or those back.
    */
   about?: Array<string> | undefined;
+  /*
+   * That it still fails, a day after master admins were told (#12788),
+   * and since when they were first told; left out for a change.
+   */
+  isReminder?: boolean | undefined;
+  since?: string | undefined;
 }
 
 export interface ServerAlertPlan {
@@ -329,6 +408,11 @@ export interface ServerAlertPlan {
 
 const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.Email,
+  ServerAlertSubject.SMS,
+  ServerAlertSubject.Call,
+  ServerAlertSubject.Push,
+  ServerAlertSubject.WhatsApp,
+  ServerAlertSubject.Telegram,
   ServerAlertSubject.CustomChannels,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
@@ -340,6 +424,8 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.PostgresConnections,
   ServerAlertSubject.ClickhouseBackpressure,
   ServerAlertSubject.ClickhouseDisk,
+  ServerAlertSubject.Backups,
+  ServerAlertSubject.HealthFindings,
 ];
 
 // The server's own channel each alert channel goes out through.
@@ -349,6 +435,7 @@ const SENDING_CHANNEL_OF: {
   [ServerAlertChannel.Push]: ServerSendingChannel.Push,
   [ServerAlertChannel.SMS]: ServerSendingChannel.SMS,
   [ServerAlertChannel.Email]: ServerSendingChannel.Email,
+  [ServerAlertChannel.MasterAdmins]: ServerSendingChannel.Email,
 };
 
 const readTime: (value: unknown) => string | null = (
@@ -377,6 +464,7 @@ const readSubjectState: (value: unknown) => ServerAlertSubjectState | null = (
   }
 
   const about: unknown = json["about"];
+  const since: string | null = readTime(json["since"]);
 
   return {
     told: json["told"] as ServerAlertCondition,
@@ -389,6 +477,10 @@ const readSubjectState: (value: unknown) => ServerAlertSubjectState | null = (
             return typeof id === "string";
           }),
         }
+      : {}),
+    // Kept only while it fails, and only when it was kept (#12788).
+    ...(since && json["told"] === ServerAlertCondition.Failing
+      ? { since: since }
       : {}),
   };
 };
@@ -634,6 +726,23 @@ export default class ServerAlertsUtil {
     probeWorkRefusals?: ProbeWorkRefusals | null,
     clusterSignals?: ServerAlertClusterSignals | null,
   ): ServerAlertCondition | null {
+    // SMS, calls, push, WhatsApp and Telegram (#12938).
+    if (ServerChannelAlerts.isChannelSubject(subject)) {
+      const isFailing: boolean | null = ServerChannelAlerts.isFailing({
+        subject: subject,
+        answer: answer,
+        extendedChannels: clusterSignals?.extendedChannels,
+      });
+
+      if (isFailing === null) {
+        return null;
+      }
+
+      return isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
     if (subject === ServerAlertSubject.BackgroundWork) {
       if (!clusterSignals?.backgroundWork) {
         return null;
@@ -672,6 +781,21 @@ export default class ServerAlertsUtil {
       return clusterSignals.clickhouseBackpressure.isFailing
         ? ServerAlertCondition.Failing
         : ServerAlertCondition.Working;
+    }
+
+    if (subject === ServerAlertSubject.Backups) {
+      if (!clusterSignals?.backups) {
+        return null;
+      }
+
+      return clusterSignals.backups.isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
+    // Told finding by finding (FindingAlerts): nothing to say here.
+    if (subject === ServerAlertSubject.HealthFindings) {
+      return null;
     }
 
     if (subject === ServerAlertSubject.CustomChannels) {
@@ -785,7 +909,8 @@ export default class ServerAlertsUtil {
   /*
    * The channels a message about the thing may go through: those master
    * admins chose, that the server can send through now - never email for
-   * email, and email only to the Admin Notification Email.
+   * email, SMS for SMS or push for push (#12938), and email only to the
+   * Admin Notification Email.
    */
   public static getChannels(
     subject: ServerAlertSubject,
@@ -806,11 +931,30 @@ export default class ServerAlertsUtil {
       chosen.push(ServerAlertChannel.Email);
     }
 
+    /*
+     * Last, each master admin's own email (#12787): the job sends through
+     * it only when nothing before it took the message - a push that found
+     * no device, an SMS refused. Never about email.
+     */
+    if (
+      settings.isMasterAdminsFallbackOn === true &&
+      subject !== ServerAlertSubject.Email
+    ) {
+      chosen.push(ServerAlertChannel.MasterAdmins);
+    }
+
     return chosen.filter((channel: ServerAlertChannel): boolean => {
       // Never the channel the message is about.
       if (
         subject === ServerAlertSubject.Email &&
         channel === ServerAlertChannel.Email
+      ) {
+        return false;
+      }
+
+      if (
+        ServerChannelAlerts.getSendingChannel(subject) ===
+        SENDING_CHANNEL_OF[channel]
       ) {
         return false;
       }
@@ -856,32 +1000,32 @@ export default class ServerAlertsUtil {
         continue;
       }
 
-      const told: ServerAlertSubjectState | undefined = state[subject];
+      let told: ServerAlertSubjectState | undefined = state[subject];
 
-      // The first look only notes where it stands.
+      // The first look notes where it stands, and tells one that fails (#12787).
       if (!told) {
-        const first: GlobalProbesStoppedNotice | null =
-          ServerAlertsUtil.getNotice(subject, undefined, data.clusterSignals);
-
-        state[subject] = {
-          told: condition,
-          toldAt: null,
-          triedAt: null,
-          // The global probes stopped, as if they were told of (#12953).
-          ...(first?.tell ? { about: first.tell } : {}),
-        };
+        told = ServerAlertsUtil.getFirstLook(subject, condition);
+        state[subject] = told;
         hasStateChanged = true;
-        continue;
       }
 
       /*
        * A thing told of one by one (#12953): a global probe that stopped
        * since the last message is a change too, and those named that are
        * gone since are kept no more - when none named is back, it is over
-       * without a word.
+       * without a word. Those stopped at the first look are told of, as
+       * anything failing then is (getFirstLook).
        */
       const notice: GlobalProbesStoppedNotice | null =
         ServerAlertsUtil.getNotice(subject, told, data.clusterSignals);
+
+      /*
+       * Failing still, a day after it was told: told once more (#12788) -
+       * unless a global probe stopped since, which is a change (#12953).
+       */
+      const isReminder: boolean =
+        !notice?.tell &&
+        ServerAlertsUtil.isReminderDue(told, condition, data.now);
 
       if (notice) {
         const kept: ServerAlertSubjectState =
@@ -899,10 +1043,10 @@ export default class ServerAlertsUtil {
           hasStateChanged = true;
         }
 
-        if (!notice.tell) {
+        if (!notice.tell && !isReminder) {
           continue;
         }
-      } else if (told.told === condition) {
+      } else if (told.told === condition && !isReminder) {
         continue;
       }
 
@@ -921,15 +1065,53 @@ export default class ServerAlertsUtil {
         continue;
       }
 
-      messages.push({
-        subject,
-        condition,
-        channels,
-        ...(notice?.tell ? { about: notice.tell } : {}),
-      });
+      messages.push(
+        isReminder
+          ? {
+              subject,
+              condition,
+              channels,
+              isReminder: true,
+              since: told.since || told.toldAt || undefined,
+              // The global probes still stopped, named again (#12953).
+              ...(notice ? { about: notice.keep } : {}),
+            }
+          : {
+              subject,
+              condition,
+              channels,
+              ...(notice?.tell ? { about: notice.tell } : {}),
+            },
+      );
     }
 
     return { messages, state, hasStateChanged };
+  }
+
+  /*
+   * What the first look at a thing notes - a new server, or the first run
+   * after an upgrade that brought the thing. Where it stands, as before;
+   * but one that is failing already is noted as working, so it is told
+   * once, as any change is (#12787): a server that was broken when it was
+   * upgraded says so. When nothing can carry it, it waits for a channel,
+   * and when nothing took it, it is tried again an hour later. The
+   * server's own SMS, calls, push, WhatsApp and Telegram only note it
+   * (#12938): a token wrong from the first send is the verified install's
+   * to catch (#12847), and Server Setup says it to whoever sets them up.
+   */
+  public static getFirstLook(
+    subject: ServerAlertSubject,
+    condition: ServerAlertCondition,
+  ): ServerAlertSubjectState {
+    const isToldNow: boolean =
+      condition === ServerAlertCondition.Failing &&
+      !ServerChannelAlerts.isChannelSubject(subject);
+
+    return {
+      told: isToldNow ? ServerAlertCondition.Working : condition,
+      toldAt: null,
+      triedAt: null,
+    };
   }
 
   /*
@@ -956,7 +1138,10 @@ export default class ServerAlertsUtil {
     });
   }
 
-  // Whether two states of a thing say the same, the probes they named included.
+  /*
+   * Whether two states of a thing say the same, the probes they named and
+   * since when it fails (#12788) included.
+   */
   private static isSameState(
     a: ServerAlertSubjectState,
     b: ServerAlertSubjectState,
@@ -965,6 +1150,7 @@ export default class ServerAlertsUtil {
       a.told === b.told &&
       a.toldAt === b.toldAt &&
       a.triedAt === b.triedAt &&
+      a.since === b.since &&
       Array.isArray(a.about) === Array.isArray(b.about) &&
       (a.about || []).join(",") === (b.about || []).join(",")
     );
@@ -981,8 +1167,35 @@ export default class ServerAlertsUtil {
   }
 
   /*
+   * Whether a thing that was told it stopped, and fails still, is told
+   * again (#12788): a day after it was last told. Never for one the first
+   * look only noted failing - nobody was told of it, so nothing reminds.
+   */
+  public static isReminderDue(
+    told: ServerAlertSubjectState,
+    condition: ServerAlertCondition,
+    now: Date,
+  ): boolean {
+    if (
+      condition !== ServerAlertCondition.Failing ||
+      told.told !== ServerAlertCondition.Failing ||
+      !told.toldAt
+    ) {
+      return false;
+    }
+
+    const toldAt: number = Date.parse(told.toldAt);
+
+    return (
+      !Number.isNaN(toldAt) &&
+      now.getTime() - toldAt >= SERVER_ALERT_REMINDER_MS
+    );
+  }
+
+  /*
    * The state once a message was tried: told, when any channel carried it;
    * else only tried, so it is tried again an hour later at the soonest.
+   * While it fails, when master admins were first told is kept (#12788).
    */
   public static afterSending(data: {
     state: ServerAlertState;
@@ -993,6 +1206,20 @@ export default class ServerAlertsUtil {
     const now: string = data.now.toISOString();
     const previous: ServerAlertSubjectState | undefined =
       data.state[data.message.subject];
+
+    if (data.sentThrough.length === 0) {
+      return {
+        ...data.state,
+        [data.message.subject]: {
+          told: previous?.told || data.message.condition,
+          toldAt: previous?.toldAt || null,
+          triedAt: now,
+          // The global probes named before, named later (#12953).
+          ...(previous?.about ? { about: previous.about } : {}),
+          ...(previous?.since ? { since: previous.since } : {}),
+        },
+      };
+    }
 
     // Told failing, every global probe named so far (#12953).
     const about: Array<string> | undefined = data.message.about;
@@ -1008,22 +1235,23 @@ export default class ServerAlertsUtil {
           ]
         : null;
 
+    // A reminder keeps when it was first told; a thing that stops starts now.
+    const since: string | undefined =
+      data.message.condition !== ServerAlertCondition.Failing
+        ? undefined
+        : previous?.told === ServerAlertCondition.Failing
+          ? previous.since || previous.toldAt || now
+          : now;
+
     return {
       ...data.state,
-      [data.message.subject]:
-        data.sentThrough.length > 0
-          ? {
-              told: data.message.condition,
-              toldAt: now,
-              triedAt: now,
-              ...(named ? { about: named } : {}),
-            }
-          : {
-              told: previous?.told || data.message.condition,
-              toldAt: previous?.toldAt || null,
-              triedAt: now,
-              ...(previous?.about ? { about: previous.about } : {}),
-            },
+      [data.message.subject]: {
+        told: data.message.condition,
+        toldAt: now,
+        triedAt: now,
+        ...(named ? { about: named } : {}),
+        ...(since ? { since: since } : {}),
+      },
     };
   }
 
@@ -1044,8 +1272,34 @@ export default class ServerAlertsUtil {
     clusterSignals?: ServerAlertClusterSignals | null;
     // When it is said: how long they have refused is counted to it.
     now?: Date | undefined;
+    // Where the server stands, for the words of SMS, calls and push (#12938).
+    answer?: ServerSendingStatusAnswer | undefined;
   }): { title: string; body: string } {
     const server: string = data.serverName;
+
+    // Still failing, a day on (#12788): the change's words, said again.
+    if (data.message.isReminder) {
+      return ServerAlertsUtil.getReminderText({
+        text: ServerAlertsUtil.getText({
+          ...data,
+          message: { ...data.message, isReminder: false },
+        }),
+        since: data.message.since,
+        now: data.now || new Date(),
+      });
+    }
+
+    // SMS, calls, push, WhatsApp and Telegram (#12938).
+    if (ServerChannelAlerts.isChannelSubject(data.message.subject)) {
+      return ServerChannelAlerts.getText({
+        subject: data.message.subject,
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        answer: data.answer || { channels: [], globalProbes: data.probes },
+        extendedChannels: data.clusterSignals?.extendedChannels,
+        now: data.now || new Date(),
+      });
+    }
 
     if (data.message.subject === ServerAlertSubject.BackgroundWork) {
       return ServerAlertsUtil.getBackgroundWorkText({
@@ -1080,6 +1334,32 @@ export default class ServerAlertsUtil {
         : {
             title: `ClickHouse on ${server} is accepting telemetry inserts again`,
             body: `ClickHouse on ${server} is accepting telemetry inserts again and ingestion has resumed.`,
+          };
+    }
+
+    if (data.message.subject === ServerAlertSubject.Backups) {
+      return BackupAlerts.getText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        signal: data.clusterSignals?.backups || null,
+        now: data.now || new Date(),
+      });
+    }
+
+    /*
+     * Said finding by finding, in OneUptime Health's words
+     * (FindingAlertsUtil.getText): these stand in only for a message that
+     * names none.
+     */
+    if (data.message.subject === ServerAlertSubject.HealthFindings) {
+      return data.message.condition === ServerAlertCondition.Failing
+        ? {
+            title: `To fix on ${server}`,
+            body: `OneUptime Health finds something to fix on ${server}. ${BEHIND_SEE_WHY}`,
+          }
+        : {
+            title: `No longer to fix on ${server}`,
+            body: `OneUptime Health no longer finds what it told of on ${server}.`,
           };
     }
 
@@ -1159,6 +1439,28 @@ export default class ServerAlertsUtil {
           title: `Global probes of ${server} report again`,
           body: `Global probes of ${server} report again: ${reporting} of ${total}.`,
         };
+  }
+
+  /*
+   * A reminder's words (#12788): the change's own, after how long it has
+   * failed since master admins were first told - how long, never since
+   * what time (see forHowLong) - in the title, and in the body, which an
+   * SMS carries alone.
+   */
+  public static getReminderText(data: {
+    text: { title: string; body: string };
+    since: string | null | undefined;
+    now: Date;
+  }): { title: string; body: string } {
+    const since: number = data.since ? Date.parse(data.since) : NaN;
+    const still: string = Number.isNaN(since)
+      ? "Still"
+      : `Still, after ${forHowLong(data.now.getTime() - since)}`;
+
+    return {
+      title: `${still}: ${data.text.title}`,
+      body: `${still}: ${data.text.body}`,
+    };
   }
 
   /*

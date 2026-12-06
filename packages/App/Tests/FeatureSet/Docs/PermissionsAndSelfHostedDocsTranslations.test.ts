@@ -262,6 +262,12 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
     "View failures": "View failures",
     "Retry All": "Retry All",
     "Discard All": "Discard All",
+    /*
+     * The card of Health > Global Probes that lists each replica of each
+     * probe (#12791), and what each reported (#12956), a flat English key
+     * of the Admin locales.
+     */
+    "Probe replicas": "Probe replicas",
   },
 };
 

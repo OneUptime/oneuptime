@@ -22,7 +22,7 @@ const ENTERPRISE_OVERVIEW_URL: string =
   "https://oneuptime.com/enterprise/overview";
 
 export const ENTERPRISE_HEALTH_NOTE_DESCRIPTION: string = translationKey(
-  "Live PostgreSQL, ClickHouse cluster and Valkey health, background queues, diagnostic logs, telemetry ingestion and the query console are part of the OneUptime Enterprise Edition.",
+  "Live PostgreSQL, ClickHouse cluster and Valkey health, background queues, telemetry ingestion and the query console are part of the OneUptime Enterprise Edition.",
 );
 
 export const ENTERPRISE_HEALTH_NOTE_LINK: string = translationKey(
@@ -30,16 +30,16 @@ export const ENTERPRISE_HEALTH_NOTE_LINK: string = translationKey(
 );
 
 export const EVERY_EDITION_HEALTH_NOTE: string = translationKey(
-  "ClickHouse capacity, the instance log, Global Probes, Migrations and the Support Bundle work on the Community Edition too — find them in the menu on the left.",
+  "ClickHouse capacity, the instance log, Diagnostic Logs, Global Probes, Migrations and the Support Bundle work on the Community Edition too — find them in the menu on the left.",
 );
 
 /*
  * Shared "this is an Enterprise feature" screen for the OneUptime Health pages
  * whose content is an Enterprise feature (live datastore health, background
- * queues, diagnostic logs, telemetry ingestion, the query console). Keeping
- * the benefits list in one place keeps every gated page consistent. The note
- * reminds Community operators that the Community tools (ClickHouse capacity
- * and pruning, the instance log, probes, migrations, the support bundle)
+ * queues, telemetry ingestion, the query console). Keeping the benefits list
+ * in one place keeps every gated page consistent. The note reminds Community
+ * operators that the Community tools (ClickHouse capacity and pruning, the
+ * instance log, the diagnostic logs, probes, migrations, the support bundle)
  * remain reachable from the side menu, so no Health page is a dead-end
  * paywall for them.
  */
@@ -74,9 +74,9 @@ const EnterpriseHealthUpgrade: FunctionComponent<ComponentProps> = (
           },
           {
             icon: IconProp.List,
-            title: "Diagnostics & logs",
-            subtitle:
-              "Datastore diagnostics, job backlogs and recent logs in one place.",
+            // The recent logs are every edition's (#12830).
+            title: "Diagnostics",
+            subtitle: "Datastore diagnostics and job backlogs in one place.",
           },
         ]}
       />

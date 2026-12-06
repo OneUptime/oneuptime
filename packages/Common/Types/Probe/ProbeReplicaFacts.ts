@@ -6,21 +6,22 @@ import {
 import ProbeReportedVersionUtil from "./ProbeReportedVersion";
 
 /*
- * WHAT ONE REPLICA OF A GLOBAL PROBE REPORTED, AS HEALTH > GLOBAL PROBES
- * SHOWS IT (#12956).
+ * WHAT ONE REPLICA OF A PROBE REPORTED, AS HEALTH > GLOBAL PROBES SHOWS IT
+ * (#12956).
  *
  * Every replica of a probe reports how it runs with each /alive
  * (ProbeReplicaDiagnostics, kept for 5 minutes), and OneUptime Health
  * turns that into findings: results dropped, synthetic checks or device
  * polls waiting, stalls, ping or the browser not working. The findings
  * send the master admin to Health > Global Probes, which showed none of
- * it. Its Replicas card now lists each replica of each global probe with
- * what it reported: its release and since when it runs, how many checks,
- * synthetic checks and device polls it runs at once of how many it may,
- * the results it holds and dropped, its longest stall, its memory, and
- * whether it can ping and run a browser - with the trouble OneUptime
- * Health finds in each (issues, from evaluateProbeReplicaDiagnostics), so
- * the page marks the number a finding is about.
+ * it. Its Probe replicas card (#12791, ProbeReplicaRow.facts) now says,
+ * under each replica's row (which gives its release and last report), what
+ * it reported: since when it runs, how many checks, synthetic checks and
+ * device polls it runs at once of how many it may, the results it holds
+ * and dropped, its longest stall, its memory, and whether it can ping and
+ * run a browser - with the trouble OneUptime Health finds in each (issues,
+ * from evaluateProbeReplicaDiagnostics), so the page marks the number a
+ * finding is about.
  *
  * Pure, with no Node or browser APIs.
  */

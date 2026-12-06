@@ -3,7 +3,7 @@
     {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2027-01-01",
-      "reason": "minimatch has no fixed release in the line its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x release (9.0.9) is still affected (checked on 2026-12-04). The affected copy is the one glob 10.5.0 asks for (^9.0.4), the glob that jest 30.4's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and typeorm 0.3 ask for (^10.5.0); 11 is a new major that glob 10 does not take. Its globparts amplification needs a glob pattern somebody else writes. The root package is private repository tooling (lint, install and docs scripts) that no image installs: jest matches patterns from this repository's own configuration, and typeorm's glob loads entities and migrations only when they are given as path strings. The copy eslint and its plugins use (3.1.5) is outside the advisory's range, and typescript-eslint's (11.0.9) has the fix."
+      "reason": "minimatch has no fixed release in the line its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x release (9.0.9) is still affected (checked on 2026-12-04). The affected copy is the one glob 10.5.0 asks for (^9.0.4), the glob that jest 30.4's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and typeorm 0.3 ask for (^10.5.0); 11 is a new major that glob 10 does not take. Its globparts amplification needs a glob pattern somebody else writes. The root package is private repository tooling (lint, install and docs scripts) that no image installs: jest matches patterns from this repository's own configuration, and typeorm's glob loads entities and migrations only when they are given as path strings. The copy eslint and its plugins use (3.1.5) is outside the advisory's range, and typescript-eslint's (11.0.10) has the fix."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -14,6 +14,11 @@
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2027-01-01",
       "reason": "glob has no fixed release in the line its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04). The affected copy, 10.5.0, is the one jest 30.4's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and typeorm 0.3 ask for (^10.5.0), and the fixed releases are new majors that neither takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. The root package is private repository tooling (lint, install and docs scripts) that no image installs: jest walks this repository's own paths, and typeorm walks only for entities and migrations given as path strings. test-exclude's copy (7.2.3) is outside the advisory's range."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x, 10.x and 13.x releases (7.2.3, 10.5.0, 13.0.7) are still affected (checked on 2026-12-05). The affected copies are the 10.5.0 that jest 30.4's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and typeorm 0.3 ask for (^10.5.0), and the 7.2.3 that test-exclude 6 asks for (^7.1.4) under jest's coverage (babel-plugin-istanbul 7); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. The root package is private repository tooling (lint, install and docs scripts) that no image installs: jest walks this repository's own paths, and typeorm's glob loads entities and migrations only when they are given as path strings."
     }
   ],
   "Scripts/TerraformProvider": [
@@ -36,6 +41,11 @@
       "advisory": "GHSA-qxr8-q827-836c",
       "expires": "2026-12-29",
       "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 10.x and 13.x releases (10.5.0, 13.0.7) are still affected (checked on 2026-12-05). The affected copies are the 13.0.7 that jest 30.5.2, the latest, asks for across @jest/reporters, jest-config and jest-runtime (^13.0.6), and the 10.5.0 that test-exclude 7 asks for (^10.4.1) under jest's coverage (babel-plugin-istanbul 8); test-exclude 8.0.0, the latest, asks for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "Scripts/CrossplaneProvider": [
@@ -58,6 +68,11 @@
       "advisory": "GHSA-qxr8-q827-836c",
       "expires": "2026-12-29",
       "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 10.x and 13.x releases (10.5.0, 13.0.7) are still affected (checked on 2026-12-05). The affected copies are the 13.0.7 that jest 30.5.2, the latest, asks for across @jest/reporters, jest-config and jest-runtime (^13.0.6), and the 10.5.0 that test-exclude 7 asks for (^10.4.1) under jest's coverage (babel-plugin-istanbul 8); test-exclude 8.0.0, the latest, asks for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "Tests/Ops": [
@@ -80,6 +95,11 @@
       "advisory": "GHSA-qxr8-q827-836c",
       "expires": "2026-12-29",
       "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 10.x and 13.x releases (10.5.0, 13.0.7) are still affected (checked on 2026-12-05). The affected copies are the 13.0.7 that jest 30.5.2, the latest, asks for across @jest/reporters, jest-config and jest-runtime (^13.0.6), and the 10.5.0 that test-exclude 7 asks for (^10.4.1) under jest's coverage (babel-plugin-istanbul 8); test-exclude 8.0.0, the latest, asks for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "packages/App": [
@@ -92,6 +112,11 @@
       "advisory": "GHSA-c859-jr93-m5j4",
       "expires": "2026-12-29",
       "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 28's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and its rimraf 3 ask for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "packages/App/FeatureSet/Accounts": [
@@ -138,6 +163,11 @@
       "advisory": "GHSA-qxr8-q827-836c",
       "expires": "2026-12-29",
       "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 10.x and 13.x releases (10.5.0, 13.0.7) are still affected (checked on 2026-12-05). The affected copies are the 13.0.7 that jest 30.5.2, the latest, asks for across @jest/reporters, jest-config and jest-runtime (^13.0.6), and the 10.5.0 that test-exclude 7 asks for (^10.4.1) under jest's coverage (babel-plugin-istanbul 8); test-exclude 8.0.0, the latest, asks for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "packages/App/FeatureSet/Dashboard": [
@@ -191,6 +221,11 @@
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2027-01-01",
       "reason": "glob has no fixed release in the line its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04); archiver-utils asks for ^10.0.0, in its latest release (5.0.2) too, and typeorm 0.3 for ^10.5.0. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. A production install has it only through archiver-utils, whose glob runs for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm, whose glob loads entities and migrations given as path strings, while Common gives TypeORM classes: neither walk ever runs. jest's glob here (7.2.3) is outside the advisory's range."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x and 10.x releases (7.2.3, 10.5.0) are still affected (checked on 2026-12-05); archiver-utils asks for ^10.0.0, in its latest release (5.0.2) too, typeorm 0.3 for ^10.5.0, jest 28 and its rimraf 3 for ^7.1.3 and test-exclude 6 for ^7.1.4, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. A production install has it only through archiver-utils, whose glob runs for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm, whose glob loads entities and migrations given as path strings, while Common gives TypeORM classes: neither walk ever runs. jest's copy (7.2.3) is development tooling that walks this repository's own paths."
     }
   ],
   "packages/Home": [
@@ -203,18 +238,28 @@
       "advisory": "GHSA-c859-jr93-m5j4",
       "expires": "2026-12-29",
       "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 28's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and its rimraf 3 ask for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "packages/MobileApp": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2027-01-01",
-      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); @expo/fingerprint asks for ^10.2.6, in its latest release (0.22.0) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is @expo/fingerprint's: Expo's build tooling, which runs on a developer's or the CI machine with this repository's own app config and is not part of the app's bundle. Expo's glob (14.0.6) uses minimatch 11.0.8, which has the fix, and jest's copies (3.1.5) are outside the advisory's range."
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); @expo/fingerprint asks for ^10.2.6, in its latest release (0.22.0) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is @expo/fingerprint's: Expo's build tooling, which runs on a developer's or the CI machine with this repository's own app config and is not part of the app's bundle. Expo's glob (14.0.6) uses minimatch 11.0.10, which has the fix, and jest's copies (3.1.5) are outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
       "expires": "2026-12-29",
-      "reason": "minimatch has no fixed release in the 10.x line @expo/fingerprint asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); @expo/fingerprint 0.20.17 (and even 0.22.0, the latest) asks for minimatch ^10.2.6, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) comes through Expo's build tooling (@expo/fingerprint, while glob 14.0.6 already uses fixed 11.0.8 and jest uses unaffected 3.1.5), which runs on a developer's or the CI machine against this repository's own app config and is not part of the app's bundle."
+      "reason": "minimatch has no fixed release in the 10.x line @expo/fingerprint asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); @expo/fingerprint 0.20.17 (and even 0.22.0, the latest) asks for minimatch ^10.2.6, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) comes through Expo's build tooling (@expo/fingerprint, while glob 14.0.6 already uses fixed 11.0.10 and jest uses unaffected 3.1.5), which runs on a developer's or the CI machine against this repository's own app config and is not part of the app's bundle."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copies, 7.2.3, are jest 29's own (@jest/reporters, jest-config and jest-runtime ask for ^7.1.3) and test-exclude 6's (^7.1.4), which babel-plugin-istanbul brings to jest's coverage through jest-expo and React Native's jest preset; the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. They are test tooling, which runs on a developer's or the CI machine with this repository's own paths and is not part of the app's bundle. Expo's glob (14.0.6) has the fix."
     }
   ],
   "packages/Probe": [
@@ -227,6 +272,11 @@
       "advisory": "GHSA-c859-jr93-m5j4",
       "expires": "2026-12-29",
       "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 28's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and its rimraf 3 ask for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "packages/Runner": [
@@ -239,6 +289,11 @@
       "advisory": "GHSA-c859-jr93-m5j4",
       "expires": "2026-12-29",
       "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 28's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and its rimraf 3 ask for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "packages/TestServer": [
@@ -251,6 +306,32 @@
       "advisory": "GHSA-c859-jr93-m5j4",
       "expires": "2026-12-29",
       "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
+    },
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 28's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and its rimraf 3 ask for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
+    }
+  ],
+  "ee": [
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 28's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and its rimraf 3 ask for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
+    }
+  ],
+  "packages/CLI": [
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 29's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) asks for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
+    }
+  ],
+  "packages/App/FeatureSet/MobileRecorder": [
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one react-native 0.81.5 and its codegen ask for (^7.1.1), with jest 29's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and the rimraf 3 under React Native's dev middleware (^7.1.3), and test-exclude 6 under jest's coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here every affected copy is only reachable through devDependencies - React Native, which the app that installs the recorder brings, and jest - so no production install has it, and they walk only this repository's own paths."
     }
   ]
 }

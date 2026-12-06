@@ -2,7 +2,6 @@ import { describe, expect, test } from "@jest/globals";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_ADMIN_PATHS,
   INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS,
-  INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthFacts,
@@ -10,6 +9,7 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import {
   DisconnectedGlobalProbe,
   GlobalProbesDisconnected,
@@ -107,7 +107,7 @@ describe("a global probe that stopped reporting while another still reports", ()
       ].fix,
       times: { time: STOPPED_AT },
       adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.globalProbes,
-      guidePath: INSTALLATION_HEALTH_GUIDES.probeDisconnected,
+      guidePath: ONEUPTIME_HEALTH_GUIDES.globalProbeDisconnected,
     });
     expect(findings[0]!.sentence).toBe(
       "Global probe Probe-2 has not reported since 2026-12-04 11:54 UTC. 12 monitors are checked by no other probe, and 3 monitors are checked from fewer probes than set.",
@@ -131,9 +131,19 @@ describe("a global probe that stopped reporting while another still reports", ()
     expect(INSTALLATION_HEALTH_ADMIN_PATHS.globalProbes).toBe(
       "/admin/settings/probes",
     );
-    expect(INSTALLATION_HEALTH_GUIDES.probeDisconnected).toBe(
-      "/docs/probe/custom-probe#diagnosing-a-disconnected-probe",
+    /*
+     * Its guide is its entry's, a section of the OneUptime Health page with
+     * the commands for Docker Compose and Kubernetes (#12794), which
+     * InstallationHealthGuides.test.ts holds to the docs.
+     */
+    expect(ONEUPTIME_HEALTH_GUIDES.globalProbeDisconnected).toBe(
+      "/docs/self-hosted/oneuptime-health#a-global-probe-stopped-reporting",
     );
+    expect(
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.GlobalProbeDisconnected
+      ].guide,
+    ).toBe(ONEUPTIME_HEALTH_GUIDES.globalProbeDisconnected);
   });
 
   test("only monitors no other probe checks: something to fix, and only that is said", () => {

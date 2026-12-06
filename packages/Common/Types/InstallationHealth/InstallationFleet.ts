@@ -1,13 +1,9 @@
 import { ProbeAutoscaler, ProbeHelmDeployment } from "../Probe/ProbeDeployment";
 import {
   ProbeReplicaDiagnostics,
-  ProbeReplicaIssue,
   evaluateProbeReplicaDiagnostics,
   getProbeHelmDeployment,
 } from "../Probe/ProbeReplicaDiagnostics";
-import ProbeReplicaFactsUtil, {
-  ProbeReplicaFacts,
-} from "../Probe/ProbeReplicaFacts";
 import {
   GlobalRunnerHeartbeat,
   GlobalRunnerHeartbeats,
@@ -40,9 +36,6 @@ import {
  *   - on each row, the findings of OneUptime Health that name it
  *     (getFindingsOf).
  *
- * Health > Global Probes reads it too, for each replica of each global
- * probe and what it reported (#12956).
- *
  * Pure, with no Node or browser APIs.
  */
 
@@ -74,13 +67,6 @@ export interface FleetProbeReplicas {
    */
   autoscaler: ProbeAutoscaler | null;
   maxReplicas: number | null;
-  /*
-   * Every replica the server keeps a report of, for 5 minutes
-   * (ProbeReplicaDiagnosticsStore) - the ones OneUptime Health's findings
-   * judge - with what each reported and the trouble found in it, as
-   * Health > Global Probes lists them (#12956).
-   */
-  replicas: Array<ProbeReplicaFacts>;
 }
 
 // A global probe, as the Fleet page lists it.
@@ -259,8 +245,7 @@ export default class InstallationFleetUtil {
    * A global probe's replicas as the Fleet page counts them: the ones that
    * report now, how many of them are in trouble (as OneUptime Health's
    * findings judge them, evaluateProbeReplicaDiagnostics), what they do,
-   * added up, and the autoscaler the Helm chart runs them with - then
-   * every replica the server keeps, with what it reported (#12956).
+   * added up, and the autoscaler the Helm chart runs them with.
    */
   public static getProbeReplicas(
     replicas: ReadonlyArray<ProbeReplicaDiagnostics>,
@@ -268,11 +253,6 @@ export default class InstallationFleetUtil {
   ): FleetProbeReplicas {
     const reporting: Array<ProbeReplicaDiagnostics> =
       InstallationFleetUtil.getReportingReplicas(replicas, now);
-    // What OneUptime Health's findings find in them, all of them as they judge them.
-    const issues: Array<ProbeReplicaIssue> =
-      replicas.length > 0
-        ? evaluateProbeReplicaDiagnostics(replicas).issues
-        : [];
     const deployment: {
       helm: ProbeHelmDeployment | null;
       running: number;
@@ -298,11 +278,6 @@ export default class InstallationFleetUtil {
         helm && helm.autoscaler !== ProbeAutoscaler.None
           ? helm.maxReplicas
           : null,
-      replicas: replicas.map(
-        (replica: ProbeReplicaDiagnostics): ProbeReplicaFacts => {
-          return ProbeReplicaFactsUtil.getFacts(replica, issues);
-        },
-      ),
     };
   }
 
@@ -390,13 +365,6 @@ export default class InstallationFleetUtil {
                 ? (autoscaler as ProbeAutoscaler)
                 : null,
             maxReplicas: maxReplicas > 0 ? maxReplicas : null,
-            replicas:
-              readList<ProbeReplicaFacts>(
-                item["replicas"],
-                (replica: JSONRecord): ProbeReplicaFacts | null => {
-                  return ProbeReplicaFactsUtil.readFacts(replica);
-                },
-              ) || [],
           };
         },
       ),

@@ -2019,16 +2019,18 @@ twilio:
 ## Web push notifications
 
 Browsers receive OneUptime's notifications through Web Push, signed with a
-VAPID key pair. Generate one once with `npx web-push generate-vapid-keys` and
-keep it: browsers that subscribed with one key pair stop receiving pushes when
-it changes. See
+VAPID key pair. There is nothing to generate: with `vapid.publicKey` and
+`vapid.privateKey` both empty, OneUptime makes a pair of its own on its first
+start and keeps it in Postgres, the private key encrypted, across restarts and
+upgrades. To use a pair of your own, set both, and keep it: browsers that
+subscribed with one key pair stop receiving pushes when it changes. See
 [Push Notifications](https://oneuptime.com/docs/self-hosted/push-notifications).
 
 | Parameter                            | Description                                                                      | Default                        |
 |--------------------------------------|----------------------------------------------------------------------------------|--------------------------------|
-| `vapid.publicKey`                    | The public half of the key pair (`VAPID_PUBLIC_KEY`). Every browser is given it. | `nil`                          |
+| `vapid.publicKey`                    | The public half of the key pair (`VAPID_PUBLIC_KEY`). Every browser is given it. Empty, with `vapid.privateKey` and `vapid.existingSecret` empty too: the pair OneUptime made. | `nil` |
 | `vapid.privateKey`                   | The private half (`VAPID_PRIVATE_KEY`), which signs every web push. Leave it empty when you use `vapid.existingSecret`. | `nil` |
-| `vapid.subject`                      | A contact address the browser push services can reach you on (`VAPID_SUBJECT`).  | `mailto:support@oneuptime.com` |
+| `vapid.subject`                      | A contact address the browser push services can reach you on (`VAPID_SUBJECT`): an `https://` address, or `mailto:` and an email address. Empty means `https://` and `host`. | `""` |
 | `vapid.existingSecret.name`          | Read the private key from a Secret you manage instead of `vapid.privateKey`.     | `nil`                          |
 | `vapid.existingSecret.privateKeyKey` | The key of that Secret that holds the private key.                               | `privateKey`                   |
 

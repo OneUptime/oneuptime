@@ -33,7 +33,6 @@ import { ProbeAutoscaler } from "Common/Types/Probe/ProbeDeployment";
 import {
   ProbeFleetDiagnosticsSummary,
   ProbeReplicaDiagnostics,
-  ProbeReplicaIssueKind,
   evaluateProbeReplicaDiagnostics,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
@@ -196,13 +195,10 @@ beforeEach(() => {
       diagnosticsOf(FRANKFURT, [
         replica({ instanceId: "a" }),
         replica({ instanceId: "b", monitorBatcherDroppedCount: 12 }),
-        /*
-         * Stopped four minutes ago: no longer one of the replicas that
-         * report, though the server keeps its report for 5 minutes.
-         */
+        // Stopped ten minutes ago: no longer one of its replicas.
         replica({
           instanceId: "c",
-          reportedAt: new Date(Date.now() - 4 * 60 * 1000).toISOString(),
+          reportedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
         }),
       ]),
     );
@@ -260,25 +256,6 @@ describe("the fleet", () => {
         },
         autoscaler: ProbeAutoscaler.Keda,
         maxReplicas: 10,
-        // Each replica kept, with what it reported, as Health > Global Probes lists it (#12956).
-        replicas: [
-          expect.objectContaining({
-            instanceId: "a",
-            hostname: "frankfurt-a",
-            version: "18.4.0",
-            monitorSlotsUsed: 20,
-            monitorSlotsTotal: 40,
-            resultsDropped: 0,
-            issues: [],
-          }),
-          expect.objectContaining({
-            instanceId: "b",
-            hostname: "frankfurt-b",
-            resultsDropped: 12,
-            issues: [ProbeReplicaIssueKind.BatcherDrops],
-          }),
-          expect.objectContaining({ instanceId: "c", issues: [] }),
-        ],
       },
       {
         id: TOKYO,
@@ -296,7 +273,6 @@ describe("the fleet", () => {
         load: null,
         autoscaler: null,
         maxReplicas: null,
-        replicas: [],
       },
     ]);
 

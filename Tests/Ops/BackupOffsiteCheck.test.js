@@ -101,6 +101,7 @@ describe("npm run doctor and BACKUP_OFFSITE_DESTINATION (#12899)", () => {
 
     expect(checked.findings).toEqual([
       {
+        id: "backup-offsite-ok",
         level: "ok",
         message:
           "Backups are copied off this server: npm run backup wrote, read, listed and deleted a test file at s3://my-bucket/oneuptime.",
@@ -121,6 +122,7 @@ describe("npm run doctor and BACKUP_OFFSITE_DESTINATION (#12899)", () => {
 
     expect(checked.findings).toEqual([
       {
+        id: "backup-offsite-failing",
         level: "warn",
         message:
           "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION: each backup stays on this server only, and each run ends with an error.",

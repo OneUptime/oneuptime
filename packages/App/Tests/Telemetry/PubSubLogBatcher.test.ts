@@ -703,7 +703,20 @@ describe("a batch's job, through the real queue producer", () => {
 
     expect(now.length).toBeGreaterThanOrEqual(3);
 
-    const read: Array<JSONObject> = [];
+    /*
+     * Each batch is queued as soon as it is cut, without waiting on the one
+     * before (as MqttMetricsBatcher's are), and the producer codes and
+     * stores a body before it adds the job: zstd on libuv's threadpool, so a
+     * later batch's job can be added first. A job holds a run of pushes in
+     * the order they came; the jobs are read in the order of the pushes they
+     * hold.
+     */
+    const positionOf: Map<string, number> = new Map(
+      resources.map((resource: JSONObject, index: number) => {
+        return [JSON.stringify(resource), index];
+      }),
+    );
+    const batches: Array<{ first: number; held: Array<JSONObject> }> = [];
 
     for (const job of now) {
       expect(comparable(job)).toEqual({
@@ -714,10 +727,27 @@ describe("a batch's job, through the real queue producer", () => {
         PUBSUB_BATCH_MAX_BYTES,
       );
 
-      read.push(
-        ...((await readAsTheWorker(job))["resourceLogs"] as Array<JSONObject>),
-      );
+      const held: Array<JSONObject> = (await readAsTheWorker(job))[
+        "resourceLogs"
+      ] as Array<JSONObject>;
+      const first: number | undefined = positionOf.get(JSON.stringify(held[0]));
+
+      expect(first).toBeDefined();
+      batches.push({ first: first!, held: held });
     }
+
+    const read: Array<JSONObject> = batches
+      .sort(
+        (
+          a: { first: number; held: Array<JSONObject> },
+          b: { first: number; held: Array<JSONObject> },
+        ) => {
+          return a.first - b.first;
+        },
+      )
+      .flatMap((batch: { first: number; held: Array<JSONObject> }) => {
+        return batch.held;
+      });
 
     expect(read).toEqual(
       (await readAsTheWorker(before))["resourceLogs"] as Array<JSONObject>,

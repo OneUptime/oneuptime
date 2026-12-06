@@ -1,22 +1,32 @@
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
-import { Green, Yellow } from "Common/Types/BrandColors";
+import { Gray500, Green, Yellow } from "Common/Types/BrandColors";
+import OneUptimeDate from "Common/Types/Date";
+import {
+  ClockSkewAmount,
+  ClockSkewUnit,
+} from "Common/Types/InstallationHealth/ClockSkew";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import ProbeClockSkewUtil from "Common/Types/Probe/ProbeClockSkew";
 import ProbeSelfChecksUtil, {
   PROBE_SELF_CHECKS_ROUTE,
   ProbeBrowserSelfCheck,
+  ProbeClockSelfCheck,
   ProbeIcmpSelfCheck,
+  ProbeInternetAccessSelfCheck,
   ProbeSelfCheckState,
   ProbeSelfChecks,
 } from "Common/Types/Probe/ProbeSelfChecks";
+import { PROBE_EGRESS_UNKNOWN_ERROR } from "Common/Types/Probe/ProbeEgress";
 import { translationKey } from "Common/Types/Translator";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { PluralTemplate, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -41,6 +51,17 @@ import React, {
  *     means for its ping monitors, and the fix OneUptime Health gives;
  *   - Synthetic Browser: Ready, or Not Ready with the probe's own reason,
  *     and in both cases the free space it reported in /dev/shm;
+ *   - Clock: In Sync, or how far behind or ahead of OneUptime's it was
+ *     when it checked in, past 30 seconds, what that breaks and the fix
+ *     (#12967, Types/Probe/ProbeClockSkew) - left out until OneUptime has
+ *     compared it, for five minutes after an upgrade;
+ *   - Internet Access: Connected; Lost, with when and why, what it holds
+ *     meanwhile and the fix; or Not Reached, for a probe that has not
+ *     reached the internet since it started and reports every failed check
+ *     (#12957, Types/Probe/ProbeEgress) - left out until it has asked;
+ *   - Other Probes, only when it failed most of its checks of monitors
+ *     other probes saw up in the last ten minutes (#12957,
+ *     Types/Probe/ProbeDisagreement);
  *   - on how many of its replicas, when only some fail;
  *   - Not Reported when no replica reported in the last five minutes.
  */
@@ -69,11 +90,26 @@ export const PROBE_SELF_CHECKS_COPY: {
   browserFailingWords: string;
   browserFix: string;
   devShmFree: string;
+  clockTitle: string;
+  clockPassing: string;
+  clockFailingWords: string;
+  clockFix: string;
+  internetTitle: string;
+  internetPassing: string;
+  internetFailing: string;
+  internetNotReached: string;
+  internetNotReachedWords: string;
+  internetLostAt: string;
+  internetNotHolding: string;
+  internetFix: string;
+  otherProbesTitle: string;
+  otherProbesFailing: string;
+  otherProbesFix: string;
   onSomeReplicas: string;
 } = {
   title: translationKey("Self-Checks"),
   description: translationKey(
-    "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use.",
+    "What this probe found when it last tested itself, and what to do about any check that fails.",
   ),
   notReported: translationKey(
     "Not reported in the last five minutes. A probe reports its self-checks each time it checks in; one that is out of date does not.",
@@ -100,7 +136,97 @@ export const PROBE_SELF_CHECKS_COPY: {
     "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
   ),
   devShmFree: translationKey("/dev/shm: {{size}} free."),
+  clockTitle: translationKey("Clock"),
+  clockPassing: translationKey("In Sync"),
+  clockFailingWords: translationKey(
+    "One-time codes this probe makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
+  ),
+  clockFix: translationKey(
+    "Turn on NTP (chrony, systemd-timesyncd) on the probe's host.",
+  ),
+  internetTitle: translationKey("Internet Access"),
+  internetPassing: translationKey("Connected"),
+  internetFailing: translationKey("Lost"),
+  internetNotReached: translationKey("Not Reached"),
+  internetNotReachedWords: translationKey(
+    "This probe has not reached the internet since it started, so it reports every failed check as it is, as an air-gapped probe should.",
+  ),
+  internetLostAt: translationKey("Lost at {{time}}: {{error}}"),
+  internetNotHolding: translationKey(
+    "Its checks of public addresses fail until it is back, and their monitors read as down (PROBE_HOLD_RESULTS_WHEN_OFFLINE=false).",
+  ),
+  internetFix: translationKey(
+    "Restore the probe's way out to the internet: its firewall rules, proxy (HTTP_PROXY, HTTPS_PROXY), DNS resolver and NAT gateway.",
+  ),
+  otherProbesTitle: translationKey("Other Probes"),
+  otherProbesFailing: translationKey("Disagree"),
+  otherProbesFix: translationKey(
+    "Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses.",
+  ),
   onSomeReplicas: translationKey("On {{failing}} of its {{total}} replicas."),
+};
+
+/*
+ * What a probe that lost its internet access holds meanwhile (#12957): the
+ * monitors of public addresses whose failed checks it does not report.
+ */
+export const PROBE_INTERNET_HELD_MONITORS: PluralTemplate = {
+  one: "Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{count}} monitor so far. Its checks of private addresses are still judged.",
+  other:
+    "Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{count}} monitors so far. Its checks of private addresses are still judged.",
+};
+
+/*
+ * A probe that failed most of its checks of monitors other probes saw up in
+ * the last ten minutes (#12957), as OneUptime Health says it.
+ */
+export const PROBE_OTHER_PROBES_DISAGREE: PluralTemplate = {
+  one: "This probe failed {{percent}}% of its checks of {{count}} monitor in the last 10 minutes while other probes saw the same monitors up.",
+  other:
+    "This probe failed {{percent}}% of its checks of {{count}} monitors in the last 10 minutes while other probes saw the same monitors up.",
+};
+
+/*
+ * How far off OneUptime's a probe's clock is, as its Clock self-check's
+ * status: "Behind by 2 minutes", in the unit ProbeClockSkewUtil.getAmount
+ * picks, as OneUptime Health says it.
+ */
+export const PROBE_CLOCK_BEHIND_BY: Record<ClockSkewUnit, PluralTemplate> = {
+  second: {
+    one: "Behind by {{count}} second",
+    other: "Behind by {{count}} seconds",
+  },
+  minute: {
+    one: "Behind by {{count}} minute",
+    other: "Behind by {{count}} minutes",
+  },
+  hour: {
+    one: "Behind by {{count}} hour",
+    other: "Behind by {{count}} hours",
+  },
+  day: {
+    one: "Behind by {{count}} day",
+    other: "Behind by {{count}} days",
+  },
+};
+
+export const PROBE_CLOCK_AHEAD_BY: Record<ClockSkewUnit, PluralTemplate> = {
+  second: {
+    one: "Ahead by {{count}} second",
+    other: "Ahead by {{count}} seconds",
+  },
+  minute: {
+    one: "Ahead by {{count}} minute",
+    other: "Ahead by {{count}} minutes",
+  },
+  hour: {
+    one: "Ahead by {{count}} hour",
+    other: "Ahead by {{count}} hours",
+  },
+  day: {
+    one: "Ahead by {{count}} day",
+    other: "Ahead by {{count}} days",
+  },
 };
 
 // /dev/shm as the probe measures it: "64 MiB".
@@ -173,6 +299,9 @@ const ProbeSelfChecksElement: FunctionComponent<ComponentProps> = (
   const icmp: ProbeIcmpSelfCheck = ProbeSelfChecksUtil.getIcmp(selfChecks);
   const browser: ProbeBrowserSelfCheck =
     ProbeSelfChecksUtil.getBrowser(selfChecks);
+  const clock: ProbeClockSelfCheck = ProbeSelfChecksUtil.getClock(selfChecks);
+  const internet: ProbeInternetAccessSelfCheck =
+    ProbeSelfChecksUtil.getInternetAccess(selfChecks);
 
   if (icmp.state === ProbeSelfCheckState.NotReported) {
     return (
@@ -205,6 +334,24 @@ const ProbeSelfChecksElement: FunctionComponent<ComponentProps> = (
           total: check.replicaCount,
         })}
       </p>
+    );
+  };
+
+  // How far off it is, as its status: "Behind by 2 minutes".
+  const getClockStatus: () => string = (): string => {
+    if (!clock.verdict) {
+      return "";
+    }
+
+    const amount: ClockSkewAmount = ProbeClockSkewUtil.getAmount(
+      clock.verdict.skewMs,
+    );
+
+    return translator.translatePlural(
+      (clock.verdict.isProbeAhead
+        ? PROBE_CLOCK_AHEAD_BY
+        : PROBE_CLOCK_BEHIND_BY)[amount.unit],
+      amount.count,
     );
   };
 
@@ -316,6 +463,146 @@ const ProbeSelfChecksElement: FunctionComponent<ComponentProps> = (
           <></>
         )}
       </div>
+
+      {clock.state === ProbeSelfCheckState.NotReported ? (
+        <></>
+      ) : (
+        <div
+          className="space-y-1"
+          data-testid={`${PROBE_SELF_CHECKS_TEST_ID}-clock`}
+        >
+          <p className="text-sm font-medium text-gray-900">
+            {translator.translateText(PROBE_SELF_CHECKS_COPY.clockTitle)}
+          </p>
+          {clock.state === ProbeSelfCheckState.Failing ? (
+            <>
+              <Statusbubble
+                text={getClockStatus()}
+                // Already in the reader's language.
+                isUserContent={true}
+                color={Yellow}
+                shouldAnimate={false}
+              />
+              {onSomeReplicas(clock)}
+              <p className="text-sm text-gray-700">
+                {translator.translateText(
+                  PROBE_SELF_CHECKS_COPY.clockFailingWords,
+                )}
+              </p>
+              <p className="text-sm text-gray-700">
+                {translator.translateText(PROBE_SELF_CHECKS_COPY.clockFix)}
+              </p>
+            </>
+          ) : (
+            <Statusbubble
+              text={PROBE_SELF_CHECKS_COPY.clockPassing}
+              color={Green}
+              shouldAnimate={false}
+            />
+          )}
+        </div>
+      )}
+
+      {internet.state === ProbeSelfCheckState.NotReported ? (
+        <></>
+      ) : (
+        <div
+          className="space-y-1"
+          data-testid={`${PROBE_SELF_CHECKS_TEST_ID}-internet`}
+        >
+          <p className="text-sm font-medium text-gray-900">
+            {translator.translateText(PROBE_SELF_CHECKS_COPY.internetTitle)}
+          </p>
+          {internet.state === ProbeSelfCheckState.Failing && internet.loss ? (
+            <>
+              <Statusbubble
+                text={PROBE_SELF_CHECKS_COPY.internetFailing}
+                color={Yellow}
+                shouldAnimate={false}
+              />
+              {onSomeReplicas(internet)}
+              <p
+                className="break-words text-sm text-gray-700"
+                dir="auto"
+                data-testid={`${PROBE_SELF_CHECKS_TEST_ID}-internet-lost`}
+              >
+                {translator.translateTemplate(
+                  PROBE_SELF_CHECKS_COPY.internetLostAt,
+                  {
+                    time: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                      internet.loss.lostAt,
+                    ),
+                    // What the last reference site answered the probe.
+                    error: errorInSentence(
+                      internet.loss.error || PROBE_EGRESS_UNKNOWN_ERROR,
+                    ),
+                  },
+                )}
+              </p>
+              <p className="text-sm text-gray-700">
+                {internet.loss.holdsResults
+                  ? translator.translatePlural(
+                      PROBE_INTERNET_HELD_MONITORS,
+                      internet.loss.heldMonitorCount,
+                    )
+                  : translator.translateText(
+                      PROBE_SELF_CHECKS_COPY.internetNotHolding,
+                    )}
+              </p>
+              <p className="text-sm text-gray-700">
+                {translator.translateText(PROBE_SELF_CHECKS_COPY.internetFix)}
+              </p>
+            </>
+          ) : internet.hasReached ? (
+            <Statusbubble
+              text={PROBE_SELF_CHECKS_COPY.internetPassing}
+              color={Green}
+              shouldAnimate={false}
+            />
+          ) : (
+            <>
+              <Statusbubble
+                text={PROBE_SELF_CHECKS_COPY.internetNotReached}
+                color={Gray500}
+                shouldAnimate={false}
+              />
+              <p className="text-sm text-gray-700">
+                {translator.translateText(
+                  PROBE_SELF_CHECKS_COPY.internetNotReachedWords,
+                )}
+              </p>
+            </>
+          )}
+        </div>
+      )}
+
+      {selfChecks.disagreement ? (
+        <div
+          className="space-y-1"
+          data-testid={`${PROBE_SELF_CHECKS_TEST_ID}-other-probes`}
+        >
+          <p className="text-sm font-medium text-gray-900">
+            {translator.translateText(PROBE_SELF_CHECKS_COPY.otherProbesTitle)}
+          </p>
+          <Statusbubble
+            text={PROBE_SELF_CHECKS_COPY.otherProbesFailing}
+            color={Yellow}
+            shouldAnimate={false}
+          />
+          <p className="text-sm text-gray-700">
+            {translator.translatePlural(
+              PROBE_OTHER_PROBES_DISAGREE,
+              selfChecks.disagreement.monitorCount,
+              { percent: selfChecks.disagreement.failedPercent },
+            )}
+          </p>
+          <p className="text-sm text-gray-700">
+            {translator.translateText(PROBE_SELF_CHECKS_COPY.otherProbesFix)}
+          </p>
+        </div>
+      ) : (
+        <></>
+      )}
     </div>
   );
 };
