@@ -423,7 +423,7 @@ Apri `https://oneuptime.example.com`. Dovresti vedere la pagina di accesso di On
 
 ## Inviare OTLP su gRPC
 
-L'ingress accetta OTLP su gRPC senza TLS sulla porta 4317 del server, quella predefinita di OpenTelemetry, dove `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` la pubblica. Punta un exporter a `oneuptime.example.com:4317` con TLS disattivato, e invia la tua chiave di ingestione nell'intestazione `x-oneuptime-token`. In un OpenTelemetry Collector:
+L'ingress accetta OTLP su gRPC senza TLS sulla porta 4317 del server, quella predefinita di OpenTelemetry, dove `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` la pubblica. Punta un exporter a `oneuptime.example.com:4317` con TLS disattivato, e invia la tua chiave di acquisizione nell'intestazione `x-oneuptime-token`. In un OpenTelemetry Collector:
 
 ```yaml title="otel-collector-config.yaml"
 exporters:
@@ -435,7 +435,7 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-Senza TLS, chiunque si trovi sulla rete tra l'exporter e OneUptime può leggere la chiave di ingestione e la telemetria, quindi usa la porta 4317 su una rete di cui ti fidi. Su internet, invia gRPC su TLS: alla porta 443 quando OneUptime ottiene il proprio certificato (`PROVISION_SSL=true`), oppure attraverso il tuo proxy.
+Senza TLS, chiunque si trovi sulla rete tra l'exporter e OneUptime può leggere la chiave di acquisizione e la telemetria, quindi usa la porta 4317 su una rete di cui ti fidi. Su internet, invia gRPC su TLS: alla porta 443 quando OneUptime ottiene il proprio certificato (`PROVISION_SSL=true`), oppure attraverso il tuo proxy.
 
 ### Attraverso il tuo proxy
 
