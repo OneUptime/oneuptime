@@ -575,7 +575,7 @@ Når denne serveren bare når internett gjennom en proxy, trenger tre deler av O
 
 | Hva som når internett | Hvor proxyen angis |
 | --- | --- |
-| OneUptimes app og globale Runner, og workeren, den kritiske workeren og telemetry writeren i skalerings-overlegget: e-post- og SMS-leverandører, Slack, Microsoft Teams, webhooks, AI-leverandører og Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` og `NO_PROXY` i `config.env` |
+| OneUptimes app og globale Runner, og workeren, den kritiske workeren og telemetry writeren i skalerings-overlegget: e-post- og SMS-leverandører, Slack, Microsoft Teams, webhooks, LLM-leverandører og Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` og `NO_PROXY` i `config.env` |
 | Sonden, for nettstedene den overvåker | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` og `GLOBAL_PROBE_1_NO_PROXY` i `config.env` |
 | Docker, når den henter OneUptimes images | Docker-daemonens egen proxy |
 
@@ -663,7 +663,7 @@ npm start
 `npm start` sjekker filen først. Den stopper når filen mangler eller ikke inneholder noe sertifikat, og sier hvor mange sertifikatutstedere OneUptime stoler på.
 :::
 
-Docker Compose monterer filen, skrivebeskyttet, i appen, ingressen, sondene og den globale Runneren, og i workeren, den kritiske workeren og telemetry writeren i skalerings-overlegget. Hver av dem stoler på den i tillegg til de offentlige sertifikatutstederne: for e-post, single sign-on, webhooks, AI-leverandører, Let's Encrypt og alle monitorer. Når de starter, gir sondene den også til nettleserne til syntetiske monitorer. Den [frittstående hurtigstarten](#frittstående-hurtigstart-ingen-kloning-ingen-nodejs) monterer ingen slik fil: For å stole på en egen sertifikatutsteder kjører du OneUptime med installasjonsprogrammet.
+Docker Compose monterer filen, skrivebeskyttet, i appen, ingressen, sondene og den globale Runneren, og i workeren, den kritiske workeren og telemetry writeren i skalerings-overlegget. Hver av dem stoler på den i tillegg til de offentlige sertifikatutstederne: for e-post, single sign-on, webhooks, LLM-leverandører, Let's Encrypt og alle monitorer. Når de starter, gir sondene den også til nettleserne til syntetiske monitorer. Den [frittstående hurtigstarten](#frittstående-hurtigstart-ingen-kloning-ingen-nodejs) monterer ingen slik fil: For å stole på en egen sertifikatutsteder kjører du OneUptime med installasjonsprogrammet.
 
 Hver container leser filen når den starter. Når du har endret innholdet i filen, starter du OneUptime på nytt:
 
@@ -691,7 +691,7 @@ Docker Compose kjører én kopi av hver tjeneste på én server, noe som passer 
 | **Brannmur** | Bare port 80 og 443 (og SSH) er åpne mot internett. OneUptime publiserer PostgreSQLs port 5400 bare på `127.0.0.1`. Lukk alle andre porter du publiserer, med skyleverandørens brannmur: `ufw`-regler gjelder ikke porter som Docker publiserer. |
 | **Start ved oppstart** | Docker starter ved hver oppstart, så OneUptime kommer tilbake etter en omstart. På en server med systemd skriver `systemctl is-enabled docker` ut `enabled`; gjør den ikke det, kjører du `sudo systemctl enable docker`. Installasjonsprogrammet slår dette på, og `npm start` og `npm run doctor` sier fra når det er av. |
 | **Besøkendes adresser** | Siden **OneUptime-tilstand** i Admin Dashboard sier ikke fra om at flere personer logger på fra den samme adressen. Se [Besøkendes adresser](#besøkendes-adresser). |
-| **Sikkerhetskopier** | PostgreSQL sikkerhetskopieres hver dag, og kopiene forlater serveren. Se [Sikkerhetskopiering og gjenoppretting](#sikkerhetskopiering-og-gjenoppretting). En gjenoppretting er øvd: se [Katastrofegjenoppretting](/docs/installation/disaster-recovery#rehearse-a-restore). |
+| **Sikkerhetskopier** | PostgreSQL sikkerhetskopieres hver dag, og kopiene forlater serveren. Se [Sikkerhetskopiering og gjenoppretting](#sikkerhetskopiering-og-gjenoppretting). En gjenoppretting er øvd: se [Katastrofegjenoppretting](/docs/installation/disaster-recovery#øv-på-en-gjenoppretting). |
 | **E-post** | En e-postserver er satt opp under **Innstillinger > Varslinger > E-poster** i Admin Dashboard, slik at OneUptime kan sende invitasjoner og varslinger. Se [SMTP](/docs/emails/smtp). |
 | **Disk** | Ledig plass overvåkes. ClickHouse vokser med telemetrien du beholder (se [Dimensjonering og kapasitetsplanlegging](/docs/installation/sizing)); loggen til hver container er begrenset til 50 MB (3 roterte filer). Dockers datamappe ligger på en disk med plass til å vokse: se [Legg OneUptimes data på en egen disk](#legg-oneuptimes-data-på-en-egen-disk). |
 | **Oppdateringer** | OneUptime oppdateres minst én gang i uken. Det kommer ofte nye releaser. Se [Oppdater OneUptime](#oppdater-oneuptime). |
