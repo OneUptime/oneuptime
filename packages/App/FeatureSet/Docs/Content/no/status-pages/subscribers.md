@@ -118,7 +118,7 @@ På en selvdriftet installasjon endrer disse miljøvariablene i OneUptime-appen 
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitasjoner fra ett prosjekt til én adresse per tidsvindu, til prosjektets private statussider og team til sammen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitasjoner til én adresse per tidsvindu, fra alle prosjekter til sammen. |
 
-Verken `config.env` eller Helm-chartets verdier sender dem videre: legg dem selv til i miljøet til containeren `app`, med `app.extraEnv`, eller den felles `extraEnv` for hele chartet, i Helm-chartet, eller i en `docker-compose.override.yml` for Docker Compose. `TRUSTED_PROXY_HOPS` bestemmer hvilken adresse grensene per nettverk teller.
+På Docker Compose setter du dem i `config.env` og kjører `npm start` på nytt. Helm-chartets verdier sender dem ikke videre: Legg dem selv til i miljøet til containeren `app`, med `app.extraEnv`, eller den felles `extraEnv` for hele chartet. `TRUSTED_PROXY_HOPS` bestemmer hvilken adresse grensene per nettverk teller.
 
 ## La abonnentene velge ressurser og hendelsestyper
 

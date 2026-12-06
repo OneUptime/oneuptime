@@ -102,7 +102,7 @@ Hvis du lastet opp appmanifestet før disse tillatelsene fantes, laster du det n
 > [!IMPORTANT]
 > Kopier hemmelighetens **Value**, ikke **Secret ID**. Verdien er den lengste strengen.
 
-Note when the secret expires, and create the next one before then: an expired secret stops the bot posting in every project. OneUptime Health says so within a day, see [When OneUptime Health says the Microsoft Teams app does not work](#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work).
+Noter når hemmeligheten utløper, og opprett den neste før det: En utløpt hemmelighet hindrer boten i å poste i alle prosjekter. OneUptime-tilstand sier fra om det innen et døgn, se [Når OneUptime-tilstand sier at Microsoft Teams-appen ikke fungerer](#når-oneuptime-tilstand-sier-at-microsoft-teams-appen-ikke-fungerer).
 
 ### Trinn 4: Opprett en Bot Service
 
@@ -393,21 +393,21 @@ To eller flere OneUptime-prosjekter er koblet til den samme Microsoft 365-organi
 
 **Last ned app-manifest-zip** nekter å bygge en pakke når `MICROSOFT_TEAMS_APP_CLIENT_ID` ikke er en GUID, fordi Teams krever en for app- og bot-ID-en. Kopier **Application (client) ID** på nytt fra oversiktssiden til app-registreringen, sett den, og ta i bruk konfigurasjonen.
 
-### When OneUptime Health says the Microsoft Teams app does not work
+### Når OneUptime-tilstand sier at Microsoft Teams-appen ikke fungerer
 
-Before it posts for any project, the bot signs in to Microsoft Entra ID with `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` and `MICROSOFT_TEAMS_APP_TENANT_ID`. When Entra refuses that sign-in, every project's Teams posts fail at once. OneUptime notices at the first post that fails, and checks the app itself once a day, and once an hour while it fails, so **OneUptime-tilstand** and **Serveroppsett** in the Admin Dashboard say so within a day even when nothing is posted. `npm run doctor` prints the same finding, with Entra's code.
+Før boten poster for et prosjekt, logger den inn i Microsoft Entra ID med `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` og `MICROSOFT_TEAMS_APP_TENANT_ID`. Når Entra avviser den påloggingen, feiler Teams-innleggene i alle prosjekter samtidig. OneUptime merker det ved det første innlegget som feiler, og sjekker selve appen én gang i døgnet, og én gang i timen mens den feiler, så **OneUptime-tilstand** og **Serveroppsett** i Admin Dashboard sier fra om det innen et døgn, også når ingenting blir postet. `npm run doctor` skriver ut det samme funnet, med Entras kode.
 
-| Entra's code | What it means | What to do |
+| Entras kode | Hva den betyr | Hva du gjør |
 | --- | --- | --- |
-| `AADSTS7000222` | The client secret has expired. | In the app registration, open **Certificates & secrets** and create a new client secret, as in [Step 3](#trinn-3-opprett-en-klienthemmelighet). Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to its **Value** and apply the configuration, as in [Step 6](#trinn-6-konfigurer-miljøvariablene-til-oneuptime). |
-| `AADSTS7000215` | The secret is not one of the app's: often its **Secret ID** was copied instead of its **Value**. | Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to the secret's **Value**. |
-| `AADSTS700016` | The tenant has no app with this client ID. | Set `MICROSOFT_TEAMS_APP_CLIENT_ID` to the **Application (client) ID** and `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID**, both from the app's **Overview**. |
-| `AADSTS90002` or `AADSTS900023` | Entra knows no tenant by that ID. | Set `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID** on the app's **Overview**. |
-| `AADSTS7000112` | The app is disabled. | Under **Enterprise applications**, open the app's **Properties** and set **Enabled for users to sign-in?** to Yes. |
+| `AADSTS7000222` | Klienthemmeligheten er utløpt. | Åpne **Certificates & secrets** i app-registreringen, og opprett en ny klienthemmelighet, som i [Trinn 3](#trinn-3-opprett-en-klienthemmelighet). Sett `MICROSOFT_TEAMS_APP_CLIENT_SECRET` til dens **Value**, og ta i bruk konfigurasjonen, som i [Trinn 6](#trinn-6-konfigurer-miljøvariablene-til-oneuptime). |
+| `AADSTS7000215` | Hemmeligheten er ikke en av appens: Ofte ble dens **Secret ID** kopiert i stedet for dens **Value**. | Sett `MICROSOFT_TEAMS_APP_CLIENT_SECRET` til hemmelighetens **Value**. |
+| `AADSTS700016` | Leietakeren har ingen app med denne klient-ID-en. | Sett `MICROSOFT_TEAMS_APP_CLIENT_ID` til **Application (client) ID** og `MICROSOFT_TEAMS_APP_TENANT_ID` til **Directory (tenant) ID**, begge fra appens **Overview**. |
+| `AADSTS90002` eller `AADSTS900023` | Entra kjenner ingen leietaker med den ID-en. | Sett `MICROSOFT_TEAMS_APP_TENANT_ID` til **Directory (tenant) ID** på appens **Overview**. |
+| `AADSTS7000112` | Appen er deaktivert. | Under **Enterprise applications** åpner du appens **Properties** og setter **Enabled for users to sign-in?** til Yes. |
 
-Any other code is shown with Entra's own first sentence. The finding clears at the next sign-in that works: the next post, or the next hourly check.
+Enhver annen kode vises med Entras egen første setning. Funnet forsvinner ved den neste påloggingen som virker: det neste innlegget, eller den neste sjekken hver time.
 
-When Server Setup says OneUptime could not check the Microsoft Teams app, no answer came from Entra: the outbound proxy or the network refused the request, or Entra was unavailable. That says nothing about the credentials. Check that the server can reach `login.microsoftonline.com` (`login.microsoftonline.us` in a US Government cloud), through the outbound proxy when it has one: the bot asks for its tokens on the proxy's route.
+Når Serveroppsett sier at OneUptime ikke kunne sjekke Microsoft Teams-appen, kom det ikke noe svar fra Entra: Den utgående proxyen eller nettverket avviste forespørselen, eller Entra var utilgjengelig. Det sier ingenting om legitimasjonen. Sjekk at serveren når `login.microsoftonline.com` (`login.microsoftonline.us` i en US Government-sky), gjennom den utgående proxyen når den har en: Boten ber om tokenene sine via proxyens rute.
 
 ### Tilkoblingen ble ikke fullført
 
