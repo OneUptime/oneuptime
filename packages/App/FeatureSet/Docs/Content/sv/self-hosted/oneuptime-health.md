@@ -913,7 +913,7 @@ En egen proxy kan skicka vidare varje besökares adress, men OneUptime kan bara 
 
 :::tabs
 @tab Docker Compose
-Utan en egen proxy är det Docker: den lämnar över alla som kommer över IPv6 till OneUptime från en och samma adress. Slå på IPv6 för OneUptimes nätverk, så som [Besökarnas adresser](/docs/installation/docker-compose#visitor-addresses) visar.
+Utan en egen proxy är det Docker: den lämnar över alla som kommer över IPv6 till OneUptime från en och samma adress. Slå på IPv6 för OneUptimes nätverk, så som [Besökarnas adresser](/docs/installation/docker-compose#besökarnas-adresser) visar.
 
 Bakom en egen proxy på den här servern publicerar du OneUptimes portar bara på loopback-adressen, så att besökare bara når den via proxyn. Räkna sedan in proxyn:
 
@@ -923,7 +923,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` räknar in din proxy och OneUptimes ingress: lägg till en för varje ytterligare proxy som lägger till i `X-Forwarded-For`, till exempel ett CDN. Kör sedan `npm start`. Med proxyn på en annan maskin låter du bara proxyn nå portarna 80 och 443, med din brandvägg. [Använd din egen omvända proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) har varje steg. En lastbalanserare som själv avslutar varje anslutning, till exempel DigitalOceans eller Hetzners, lägger inte till någon `X-Forwarded-For`: låt den skicka PROXY-protokollet, och sätt `INGRESS_PROXY_PROTOCOL=true` med dess adresser i `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, så som [Bakom en lastbalanserare som skickar PROXY-protokollet](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) visar.
+`TRUSTED_PROXY_HOPS=2` räknar in din proxy och OneUptimes ingress: lägg till en för varje ytterligare proxy som lägger till i `X-Forwarded-For`, till exempel ett CDN. Kör sedan `npm start`. Med proxyn på en annan maskin låter du bara proxyn nå portarna 80 och 443, med din brandvägg. [Använd din egen omvända proxy](/docs/installation/docker-compose#använd-din-egen-omvända-proxy) har varje steg. En lastbalanserare som själv avslutar varje anslutning, till exempel DigitalOceans eller Hetzners, lägger inte till någon `X-Forwarded-For`: låt den skicka PROXY-protokollet, och sätt `INGRESS_PROXY_PROTOCOL=true` med dess adresser i `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, så som [Bakom en lastbalanserare som skickar PROXY-protokollet](/docs/installation/docker-compose#bakom-en-lastbalanserare-som-skickar-proxy-protokollet) visar.
 @tab Kubernetes
 Med chartets gateway-Service som `LoadBalancer` eller `NodePort` behåller du varje besökares adress på vägen till gatewayen. Ställ in detta i dina Helm-värden, och kör sedan `helm upgrade`:
 
@@ -944,7 +944,7 @@ Sidor uppdateras av sig själva via en anslutning till `/realtime/socket`. En pr
 
 :::tabs
 @tab Docker Compose
-Din proxy måste skicka vidare huvudena `Upgrade` och `Connection` för `/realtime/socket`, och hålla anslutningar öppna längre än en minut. [Konfigurera proxyn](/docs/installation/docker-compose#configure-the-proxy) har inställningarna för Caddy, NGINX och Traefik.
+Din proxy måste skicka vidare huvudena `Upgrade` och `Connection` för `/realtime/socket`, och hålla anslutningar öppna längre än en minut. [Konfigurera proxyn](/docs/installation/docker-compose#konfigurera-proxyn) har inställningarna för Caddy, NGINX och Traefik.
 @tab Kubernetes
 OneUptimes gateway skickar vidare WebSockets. Bakom din egen ingress-controller höjer du dess tidsgränser för läsning och sändning till över en minut, och låter den skicka vidare WebSockets: se [Liveuppdateringar når inte webbläsaren](/docs/installation/kubernetes#liveuppdateringar-når-inte-webbläsaren).
 :::
@@ -972,7 +972,7 @@ Peka domänens DNS-post på klustrets lastbalanserare, och låt Let's Encrypt n�
 
 ### TLS-certifikatverifiering
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` stänger av certifikatkontrollen för varje HTTPS-anslutning som OneUptime gör, så vem som helst i nätverket kan läsa och ändra det den skickar. Lita i stället på den certifikatutfärdare som ditt nätverk använder, med en enda inställning: [Lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) har varje steg.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` stänger av certifikatkontrollen för varje HTTPS-anslutning som OneUptime gör, så vem som helst i nätverket kan läsa och ändra det den skickar. Lita i stället på den certifikatutfärdare som ditt nätverk använder, med en enda inställning: [Lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#lita-på-din-egen-certifikatutfärdare) har varje steg.
 
 :::tabs
 @tab Docker Compose
@@ -1003,7 +1003,7 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 Det sista kommandot listar certifikaten i CA-paketet: varje certifikats utgångsdatum, sedan dess subjekt; med `ssl.trustedCaBundle.pem` lägger du själv in dem i `ca.pem`; med en annan nyckel än `ca.crt` anger du den i stället för `ca\.crt`. Lägg dina certifikatutfärdares certifikat i CA-paketet som PEM, förnyade inräknade. Kör sedan `helm upgrade`, och starta om OneUptimes poddar när CA-paketet är en egen ConfigMap eller Secret: de läser det när de startar.
 :::
 
-[Lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) har varje steg.
+[Lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#lita-på-din-egen-certifikatutfärdare) har varje steg.
 
 ### Certifikat för anpassade domäner
 
@@ -1231,7 +1231,7 @@ Läs också `kubectl logs deploy/my-oneuptime-worker` med `worker.enabled`.
 
 ### Studsad e-post och spamklagomål
 
-Serverns egen e-posttjänst rapporterade att för många av de e-postmeddelanden som servern skickade under de senaste 24 timmarna studsade permanent, eller markerades som spam: se [Läs studsar och spamklagomål](/docs/emails/email-providers#read-bounces-and-spam-complaints). E-posttjänster granskar ett konto vars andel studsar når 5 % eller vars andel klagomål passerar 0,1 %, och Amazon SES kan pausa ett vid 10 % eller 0,5 %: då misslyckas varje e-postmeddelande som servern skickar. Båda andelarna finns på kortet **Studsar och spamklagomål**, under **Inställningar > Notifieringar > E-post** i administratörspanelen.
+Serverns egen e-posttjänst rapporterade att för många av de e-postmeddelanden som servern skickade under de senaste 24 timmarna studsade permanent, eller markerades som spam: se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål). E-posttjänster granskar ett konto vars andel studsar når 5 % eller vars andel klagomål passerar 0,1 %, och Amazon SES kan pausa ett vid 10 % eller 0,5 %: då misslyckas varje e-postmeddelande som servern skickar. Båda andelarna finns på kortet **Studsar och spamklagomål**, under **Inställningar > Notifieringar > E-post** i administratörspanelen.
 
 - Studsar: **Adresser som e-postservern avvisade**, på samma sida, listar varje adress som studsade, och varje projekts **E-postlogg** markerar de e-postmeddelanden som gjorde det. Ta bort de adresserna från statussidors prenumeranter och aviseringsmetoder.
 - Spamklagomål: skicka e-post från statussidor bara till prenumeranter som har bett om det, och håll avregistreringen ett klick bort.
@@ -1270,17 +1270,17 @@ De här fynden länkar till guiden som täcker dem, för Docker Compose och Kube
 
 | Fynd | Guide |
 | --- | --- |
-| Databasmigreringar som misslyckades eller fortfarande körs, och en uppgradering som stannade | [Kör migreringarna igen](/docs/installation/upgrading#run-the-migrations-again) |
+| Databasmigreringar som misslyckades eller fortfarande körs, och en uppgradering som stannade | [Kör migreringarna igen](/docs/installation/upgrading#kör-migreringarna-igen) |
 | Bakgrundsjobb, köarbetare, schemalagda jobb och OneUptimes egna kontroller | [När ingen server arbetar med köerna](/docs/self-hosted/architecture#när-ingen-server-arbetar-med-köerna) |
 | Bakgrundsjobb som fortsätter att misslyckas | [När bakgrundsjobb fortsätter att misslyckas](/docs/self-hosted/architecture#när-bakgrundsjobb-fortsätter-att-misslyckas) |
 | Schemalagda jobb som inte körs, fortsätter att misslyckas eller hoppas över | [När ett schemalagt jobb stannar eller fortsätter att misslyckas](/docs/self-hosted/architecture#när-ett-schemalagt-jobb-stannar-eller-fortsätter-att-misslyckas) |
 | Omstarter av processer, minne, händelseloop och saknade processer | [När en process startar om gång på gång](/docs/self-hosted/architecture#när-en-process-startar-om-gång-på-gång) |
 | Blandade versioner, inställningar som skiljer sig mellan poddar, och en global sonds version | [När delar av OneUptime kör olika versioner eller inställningar](/docs/self-hosted/architecture#när-delar-av-oneuptime-kör-olika-versioner-eller-inställningar) |
-| Globala Runners | [När en global Runner slutar skicka heartbeats](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
+| Globala Runners | [När en global Runner slutar skicka heartbeats](/docs/runbooks/agents#när-en-global-runner-slutar-skicka-heartbeats) |
 | Avvisade ClickHouse-infogningar, skrivskyddade tabeller, Keeper och distribuerade infogningar | [När ClickHouse avvisar telemetri](/docs/self-hosted/clickhouse-disk#när-clickhouse-avvisar-telemetri) |
 | Telemetri som passerat sin lagringstid | [Telemetri som passerat sin lagringstid](/docs/self-hosted/clickhouse-disk#telemetri-som-passerat-sin-lagringstid) |
 | ClickHouse-disk som enligt prognosen blir full | [När den blir full](/docs/self-hosted/clickhouse-disk#när-den-blir-full) |
-| Heartbeat | [Övervaka OneUptime utifrån](/docs/installation/docker-compose#watch-oneuptime-from-outside), på [Kubernetes](/docs/installation/kubernetes#övervaka-oneuptime-utifrån) |
+| Heartbeat | [Övervaka OneUptime utifrån](/docs/installation/docker-compose#övervaka-oneuptime-utifrån), på [Kubernetes](/docs/installation/kubernetes#övervaka-oneuptime-utifrån) |
 | Tar inte emot, och förlorad telemetri | [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) |
 | Globala sonder som ligger efter, och schemaläggning av sonder | [En sond ligger efter](/docs/probe/custom-probe#en-sond-ligger-efter) |
 | Adress, och certifikatet som folk får där | [Slå på HTTPS](/docs/installation/self-hosting-guide#slå-på-https) |
@@ -1293,6 +1293,6 @@ De här fynden länkar till guiden som täcker dem, för Docker Compose och Kube
 | Avvisade återanrop från Twilio | [Konfigurera nätverksåtkomst](/docs/self-hosted/twilio-integration#3-konfigurera-nätverksåtkomst) |
 | Återanrop från Twilio som inte når den här servern | [Publicera återanrop från en privat installation](/docs/self-hosted/twilio-integration#publicera-återanrop-från-en-privat-installation) |
 | Helm-chartet, på Kubernetes | [Vad diagrammet varnar för](/docs/installation/kubernetes#vad-diagrammet-varnar-för) |
-| Skrivningar av telemetri | [Inställningar vars standardvärde har ändrats](/docs/installation/upgrading#settings-whose-default-changed) |
+| Skrivningar av telemetri | [Inställningar vars standardvärde har ändrats](/docs/installation/upgrading#inställningar-vars-standard-ändrades) |
 | Version, en pågående uppgradering, och en databas som en nyare version har migrerat | [Uppgradering](/docs/installation/upgrading) |
-| Versioner av datalager: äldre än OneUptime kan köras på, vid slutet av sin livslängd, eller nyare än OneUptime är testad på | [Versioner av datalager](/docs/installation/upgrading#datastore-versions) |
+| Versioner av datalager: äldre än OneUptime kan köras på, vid slutet av sin livslängd, eller nyare än OneUptime är testad på | [Versioner av datalager](/docs/installation/upgrading#datalagrens-versioner) |

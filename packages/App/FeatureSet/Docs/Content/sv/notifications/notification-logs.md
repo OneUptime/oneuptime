@@ -101,7 +101,7 @@ Telegram rapporterar inget efter att det tagit emot ett meddelande, så **Skicka
 
 De här flikarna visar **Framgång** eller **Fel**, och ett e-postmeddelande kan visa mer, som nedan. **Framgång** betyder att e-postservern tog emot e-postmeddelandet, push-tjänsten tog emot aviseringen, webhookens adress svarade att den tagit emot begäran, eller arbetsytan gjorde det som efterfrågades, och en push-avisering går till **Fel** om push-tjänsten senare rapporterar att den inte levererades.
 
-Där servern läser sin e-posttjänsts studsar och spamklagomål (se [Läs studsar och spamklagomål](/docs/emails/email-providers#read-bounces-and-spam-complaints)) går ett e-postmeddelande som skickats via serverns egna inställningar vidare från **Framgång**: till **Levererade** när mottagarens e-postserver tar emot det, till **Studsat** om den servern avvisade det för gott, eller till **Markerat som spam** om mottagaren markerade det så. Annars, och för ett e-postmeddelande som skickats via ditt projekts egen e-postserver, är **Framgång** dess sista status.
+Där servern läser sin e-posttjänsts studsar och spamklagomål (se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål)) går ett e-postmeddelande som skickats via serverns egna inställningar vidare från **Framgång**: till **Levererade** när mottagarens e-postserver tar emot det, till **Studsat** om den servern avvisade det för gott, eller till **Markerat som spam** om mottagaren markerade det så. Annars, och för ett e-postmeddelande som skickats via ditt projekts egen e-postserver, är **Framgång** dess sista status.
 
 **Visa statusmeddelande** visar varför ett meddelande är **Fel** eller **Studsat**, så som **Orsak** gör på fliken **Arbetsyta**.
 

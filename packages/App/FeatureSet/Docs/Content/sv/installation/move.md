@@ -34,7 +34,7 @@ Kör varje kommando i mappen `oneuptime` på den server som steget nämner.
 :::steps
 ### Kopiera config.env till den nya servern
 
-Klona release-grenen på den nya servern, som [Installera OneUptime](/docs/installation/docker-compose#install-oneuptime) gör, och kopiera den gamla serverns `config.env` till den nya mappen. Ange din gamla servers adress och mapp i stället för `you@old-server:oneuptime`:
+Klona release-grenen på den nya servern, som [Installera OneUptime](/docs/installation/docker-compose#installera-oneuptime) gör, och kopiera den gamla serverns `config.env` till den nya mappen. Ange din gamla servers adress och mapp i stället för `you@old-server:oneuptime`:
 
 ```bash
 git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
@@ -46,7 +46,7 @@ Kör inte `npm start` än: den första starten skapar databaserna, med lösenord
 
 ### Uppdatera den gamla servern
 
-Uppdatera den gamla servern till den senaste versionen, som [Uppdatera OneUptime](/docs/installation/docker-compose#update-oneuptime) beskriver, så att båda kör samma version:
+Uppdatera den gamla servern till den senaste versionen, som [Uppdatera OneUptime](/docs/installation/docker-compose#uppdatera-oneuptime) beskriver, så att båda kör samma version:
 
 ```bash
 git checkout release
@@ -117,7 +117,7 @@ npm run restore -- --no-safety-backup ./db-<date>T<time>Z-v<version>.backup
 npm start
 ```
 
-`npm run restore` kontrollerar att `ENCRYPTION_SECRET` är nyckeln som säkerhetskopian krypterades med, och avbryter om den inte är det. Den återställer säkerhetskopian till en ny databas, uppdaterar den till den här versionen och sätter den i den tomma databasens ställe. `--no-safety-backup` hoppar över en säkerhetskopia av den tomma databasen. OneUptime kördes inte, så återställningen lämnar starten åt `npm start`, som slutar med **OneUptime is up!** Se [Säkerhetskopiera och återställ](/docs/installation/docker-compose#back-up-and-restore) för vad återställningen gör i varje steg.
+`npm run restore` kontrollerar att `ENCRYPTION_SECRET` är nyckeln som säkerhetskopian krypterades med, och avbryter om den inte är det. Den återställer säkerhetskopian till en ny databas, uppdaterar den till den här versionen och sätter den i den tomma databasens ställe. `--no-safety-backup` hoppar över en säkerhetskopia av den tomma databasen. OneUptime kördes inte, så återställningen lämnar starten åt `npm start`, som slutar med **OneUptime is up!** Se [Säkerhetskopiera och återställ](/docs/installation/docker-compose#säkerhetskopiera-och-återställ) för vad återställningen gör i varje steg.
 
 ### Kontrollera den nya servern
 

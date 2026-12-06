@@ -180,7 +180,7 @@ Monitorer som sonder inte kontrollerar (Manuell, Inkommande förfrågan, Inkomma
 
 En sond kör versionen i den avbildning den startades från. För att uppdatera den startar du den igen med samma sond-ID och nyckel från avbildningen för den version OneUptime kör, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. Avbildningen `oneuptime/probe:release` är alltid den senaste versionen, som kan vara nyare än en självhostad OneUptime.
 
-En sond till en server som följer den stabila kanalen kan i stället köra `oneuptime/probe:stable`, den senaste stabila versionen: se [Versionskanaler](/docs/installation/upgrading#release-channels).
+En sond till en server som följer den stabila kanalen kan i stället köra `oneuptime/probe:stable`, den senaste stabila versionen: se [Versionskanaler](/docs/installation/upgrading#versionskanaler).
 
 :::tabs
 @tab Docker

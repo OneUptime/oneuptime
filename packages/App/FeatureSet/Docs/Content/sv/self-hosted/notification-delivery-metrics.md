@@ -133,7 +133,7 @@ Statusar kommer bara där leverantören kan rapportera dem:
 - SMS och samtal: via Twilio, när Twilio kan nå din server på dess `HOST` (se [Twilio-integration](/docs/self-hosted/twilio-integration#3-konfigurera-nätverksåtkomst)). SMS- och samtalsgatewayen rapporterar inga.
 - WhatsApp: när Metas webhook är inställd för din installation.
 - Push: från Expos kvitton, som OneUptime läser ungefär 15 minuter efter pushen, även via push-reläet. Installationen som skickade pushen räknar den.
-- E-post: för ett e-postmeddelande som skickats via serverns egna inställningar, när servern läser sin e-posttjänsts händelser (se [Läs studsar och spamklagomål](/docs/emails/email-providers#read-bounces-and-spam-complaints)).
+- E-post: för ett e-postmeddelande som skickats via serverns egna inställningar, när servern läser sin e-posttjänsts händelser (se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål)).
 - Telegram, webhooks, chatt och anpassade kanaler rapporterar ingen slutlig status.
 
 ## Så tidsmäts ett larm
