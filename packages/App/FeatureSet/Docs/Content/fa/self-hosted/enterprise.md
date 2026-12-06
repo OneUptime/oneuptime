@@ -47,15 +47,15 @@ flowchart TB
 | فهرست‌های IP مجاز برای صفحه‌های وضعیت، داشبوردهای عمومی و فرم‌ها | خیر | بله | طرح Scale و بالاتر |
 | کنترل‌های دسترسی صفحهٔ وضعیت: اینکه خوانندگان یک صفحهٔ وضعیت خصوصی چه مدت وارد بمانند، و چه کسی بتواند مشترک شود | خیر | بله | طرح Scale و بالاتر |
 | پنهان کردن «Powered by OneUptime» در صفحه‌های وضعیت | خیر | بله | طرح Scale و بالاتر |
-| Admin **Health** dashboards: instance overview, background queues, PostgreSQL, Valkey, ClickHouse cluster and telemetry ingestion | No | Yes | Not applicable |
+| داشبوردهای **Health** در بخش مدیریت: نمای کلی نمونه، صف‌های پس‌زمینه، PostgreSQL، ‏Valkey، خوشهٔ ClickHouse و دریافت تله‌متری | خیر | بله | کاربرد ندارد |
 | **Query Console** در بخش مدیریت | خیر | بله | در دسترس نیست |
 | هشدارهای سلامت PostgreSQL و Valkey ‏(Redis) | خیر | بله | کاربرد ندارد |
 | [پشتیبان‌گیری](/docs/installation/backups) از PostgreSQL و ClickHouse در فضای ذخیره‌سازی خودتان، طبق زمان‌بندی، همراه با بازیابی | خیر | بله | کاربرد ندارد |
 | [کانال‌های اعلان سفارشی](/docs/self-hosted/custom-notification-channels): فراخواندن افراد از راه سرویس خودتان، مانند برنامهٔ شرکتتان | خیر | بله | کاربرد ندارد |
 | [مدت نشست](/docs/self-hosted/session-length): افراد چه مدت وارد شده باقی می‌مانند، و بدون استفاده از OneUptime چه مدت | خیر | بله | کاربرد ندارد |
 | نمای ظرفیت ClickHouse، هشدارهای ظرفیت و پاک‌سازی خودکار دیسک | بله | بله | کاربرد ندارد |
-| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | بله | بله | کاربرد ندارد |
-| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | بله | بله | کاربرد ندارد |
+| سلامت OneUptime: آنچه به توجه نیاز دارد، ظرفیت با هشدارهای ایمیلی، اعلان‌های قطعی و لاگ سلامت | بله | بله | کاربرد ندارد |
+| وضعیت مهاجرت، بستهٔ پشتیبانی، لاگ‌های عیب‌یابی، پراب‌های سراسری، انتظارهای قفل در PostgreSQL، اینکه چرا کارهای پس‌زمینه ناموفق شدند، آنچه نیاز به توجه داشت و چه وقت، و آنچه روی سرور تغییر کرد، در داشبورد مدیریت | بله | بله | کاربرد ندارد |
 | مدیریت پروانهٔ Enterprise، صندلی‌ها و نمونه‌ها | خیر | بله | کاربرد ندارد |
 
 ورود یکپارچه در هر دو نسخه «Require SSO to sign in» را برای پروژه‌ها، صفحه‌های وضعیت خصوصی و کل نمونه در بر دارد.
