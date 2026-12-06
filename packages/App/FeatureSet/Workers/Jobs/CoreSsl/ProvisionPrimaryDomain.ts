@@ -4,11 +4,13 @@ import {
   Host,
   ProvisionSsl,
   IsDevelopment,
+  ServesOwnHostCertificate,
 } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
 import Domain from "Common/Types/Domain";
 import AcmeCertificateService from "Common/Server/Services/AcmeCertificateService";
 import GreenlockUtil from "Common/Server/Utils/Greenlock/Greenlock";
+import CertificateLifetime from "Common/Server/Utils/Greenlock/CertificateLifetime";
 import HostAddressUtil from "Common/Utils/HostAddressUtil";
 import { CertificateOrderReason } from "Common/Server/Utils/Greenlock/CertificateOrderBudget";
 import { CertificateOrderOutcome } from "Common/Server/Utils/Greenlock/CertificateOrderOutcome";
@@ -35,6 +37,18 @@ RunCron(
   async () => {
     if (!ProvisionSsl) {
       logger.debug(`${JOB_NAME}: provisioning disabled. Skipping execution.`);
+      return;
+    }
+
+    /*
+     * Your own certificate for HOST (SSL_CERTIFICATE_FILE, #12971): the
+     * ingress serves it, so none is ordered from Let's Encrypt, even beside
+     * PROVISION_SSL=true, which npm start and the Helm chart refuse.
+     */
+    if (ServesOwnHostCertificate) {
+      logger.debug(
+        `${JOB_NAME}: HOST is served with your own certificate (SSL_CERTIFICATE_FILE). Not ordering one from Let's Encrypt.`,
+      );
       return;
     }
 
@@ -69,6 +83,7 @@ RunCron(
           select: {
             _id: true,
             expiresAt: true,
+            issuedAt: true,
           },
           props: {
             isRoot: true,
@@ -76,9 +91,19 @@ RunCron(
         });
 
       if (existingCertificate?.expiresAt) {
-        const renewalCheckDate: Date = OneUptimeDate.addRemoveDurationInDays(
-          OneUptimeDate.getCurrentDate(),
-          30,
+        /*
+         * With 30 days left, or a third of its life for a certificate that
+         * lives less than 90 days: an ACME server of your own may issue
+         * HOST's for a day (step-ca's default, #12984), which would
+         * otherwise be ordered again every hour.
+         */
+        const renewalCheckDate: Date = new Date(
+          OneUptimeDate.getCurrentDate().getTime() +
+            CertificateLifetime.leadTimeInMs({
+              leadTimeInMs: 30 * 24 * 60 * 60 * 1000,
+              issuedAt: existingCertificate.issuedAt,
+              expiresAt: existingCertificate.expiresAt,
+            }),
         );
 
         if (existingCertificate.expiresAt > renewalCheckDate) {

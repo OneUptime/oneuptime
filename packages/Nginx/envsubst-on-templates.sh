@@ -36,7 +36,7 @@ ensure_placeholder_certificate() {
     return 1
   fi
 
-  echo "$ME: Generating temporary self-signed certificate for '$domain' while awaiting ACME provisioning."
+  echo "$ME: Generating temporary self-signed certificate for '$domain' ${PLACEHOLDER_REASON}."
 
   tmp_dir=$(mktemp -d)
   if [ ! -d "$tmp_dir" ]; then
@@ -215,7 +215,19 @@ export NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES="${NGINX_PROXY_PROTOCOL_TRUSTED_D
 # once for each address and port: the template writes them on the
 # default_server listen of 7849, of 7850 and of the OTLP over gRPC port, 4317
 # (#12977), so the primary's own listen on 7850 below carries none.
-if [ -n "${PROVISION_SSL}" ]; then
+#
+# HOST's TLS server serves ServerCerts/<HOST's name>.crt and .key: the
+# certificate Let's Encrypt issues with PROVISION_SSL, or your own with
+# SSL_CERTIFICATE_FILE (HostCertificate.js, #12971), which run.sh and the
+# certificate sidecar copy there. Until one is there, a temporary self-signed
+# certificate is.
+OWN_CERTIFICATE_FILE=$(printf '%s' "${SSL_CERTIFICATE_FILE:-}" | tr -d '[:space:]')
+if [ -n "${OWN_CERTIFICATE_FILE}" ]; then
+  PLACEHOLDER_REASON="until your own certificate (SSL_CERTIFICATE_FILE) can be served: the ingress's log says why it cannot"
+else
+  PLACEHOLDER_REASON="while awaiting ACME provisioning"
+fi
+if [ -n "${PROVISION_SSL}" ] || [ -n "${OWN_CERTIFICATE_FILE}" ]; then
   if [ -n "${SERVER_CERT_PATH}" ] && [ -n "${SERVER_CERT_KEY_PATH}" ]; then
     if ensure_placeholder_certificate "${SERVER_CERT_PATH}" "${SERVER_CERT_KEY_PATH}" "${PRIMARY_DOMAIN_LOWER}"; then
       export PROVISION_SSL_LISTEN_DIRECTIVE="    listen ${NGINX_LISTEN_ADDRESS}7850 ssl;"

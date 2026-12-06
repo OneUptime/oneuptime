@@ -33,7 +33,10 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
-const { installModulesRequiredBy } = require("./Utils/InstallModules");
+const {
+  installModulesRequiredBy,
+  copyInstallModule,
+} = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/CheckIngressPorts.js";
@@ -569,10 +572,7 @@ describe("npm start runs it", () => {
       for (const file of installModulesRequiredBy(
         fs.readdirSync(path.join(directory, "Scripts", "Install")),
       )) {
-        fs.copyFileSync(
-          path.join(REPO_ROOT, "Scripts", "Install", file),
-          path.join(directory, "Scripts", "Install", file),
-        );
+        copyInstallModule(directory, file);
       }
       fs.writeFileSync(
         path.join(directory, "config.env"),

@@ -67,6 +67,17 @@ spec:
         - name: server-certs
           emptyDir:
             sizeLimit: "1Gi"
+        {{- with include "oneuptime.ownCertificate.secret" $ }}
+        # Your own certificate for host (ssl.certificate.existingSecret,
+        # #12971): the whole Secret, so the kubelet updates its files when it
+        # changes, and the gateway serves the new ones within a minute or two.
+        # Optional: without it the gateway serves a temporary certificate and
+        # says why, rather than keep everyone out (templates/_own-certificate.tpl).
+        - name: host-certificate
+          secret:
+            secretName: {{ . | quote }}
+            optional: true
+        {{- end }}
         - name: cache
           emptyDir:
             sizeLimit: "1Gi"
@@ -198,6 +209,11 @@ spec:
               mountPath: /etc/nginx/certs/StatusPageCerts
             - name: server-certs
               mountPath: /etc/nginx/certs/ServerCerts
+            {{- if include "oneuptime.ownCertificate.secret" $ }}
+            - name: host-certificate
+              mountPath: {{ include "oneuptime.ownCertificate.mountPath" $ }}
+              readOnly: true
+            {{- end }}
             - name: cache
               mountPath: /var/cache/nginx
             - name: conf
@@ -225,6 +241,13 @@ spec:
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
             {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
             {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- if include "oneuptime.ownCertificate.secret" $ }}
+            # The private key of your own certificate for host, from the
+            # Secret mounted above; SSL_CERTIFICATE_FILE names the
+            # certificate in every pod (#12971).
+            - name: SSL_CERTIFICATE_KEY_FILE
+              value: {{ printf "%s/tls.key" (include "oneuptime.ownCertificate.mountPath" $) | quote }}
             {{- end }}
             - name: NGINX_LISTEN_ADDRESS
               value: {{ $.Values.nginx.listenAddress | quote }}

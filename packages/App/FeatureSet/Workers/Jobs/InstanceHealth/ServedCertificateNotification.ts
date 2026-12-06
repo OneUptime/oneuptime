@@ -54,6 +54,32 @@ const WHAT_TO_DO: Record<ServedCertificateState, string> = {
 };
 
 /*
+ * The same, when the ingress serves your own certificate for HOST
+ * (SSL_CERTIFICATE_FILE, #12971): its temporary one means yours cannot be
+ * served, and a renewed one goes where its files or Secret are.
+ */
+const OWN_CERTIFICATE_RENEWAL: string =
+  "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name (Docker Compose), or in the Secret ssl.certificate.existingSecret names (Kubernetes): the ingress serves them within a minute or two, with no restart.";
+
+const OWN_CERTIFICATE_WHAT_IT_IS: Partial<
+  Record<ServedCertificateState, string>
+> = {
+  [ServedCertificateState.Placeholder]:
+    "a temporary certificate: the ingress cannot serve your own certificate",
+};
+
+const OWN_CERTIFICATE_WHAT_TO_DO: Partial<
+  Record<ServedCertificateState, string>
+> = {
+  [ServedCertificateState.Placeholder]:
+    "The ingress's log says why, as npm run doctor (Docker Compose) and diagnose.sh (Kubernetes) do: a key that is not the certificate's, a certificate that does not cover HOST or has expired, or a file it cannot read.",
+  [ServedCertificateState.Untrusted]:
+    "Put your certificate, followed by its whole chain, in the file SSL_CERTIFICATE_FILE names (Docker Compose) or the Secret ssl.certificate.existingSecret names (Kubernetes). If your own certificate authority issued it, have OneUptime trust that authority too: TRUSTED_CA_CERTIFICATES_FILE, or ssl.trustedCaBundle.",
+  [ServedCertificateState.Expired]: OWN_CERTIFICATE_RENEWAL,
+  [ServedCertificateState.ExpiringSoon]: OWN_CERTIFICATE_RENEWAL,
+};
+
+/*
  * The state machine's input for what was read: breaching, clear, or null
  * when nothing can be said now (not read, could not be opened, or the
  * first certificate is still being ordered).
@@ -81,10 +107,16 @@ export function toServedCertificateCheckResult(data: {
 
   const isBreaching: boolean = fact.state !== ServedCertificateState.Ok;
   const url: string = `https://${fact.address}`;
+  const whatItIs: string =
+    (fact.isOwnCertificate && OWN_CERTIFICATE_WHAT_IT_IS[fact.state]) ||
+    WHAT_IT_IS[fact.state];
+  const whatToDo: string =
+    (fact.isOwnCertificate && OWN_CERTIFICATE_WHAT_TO_DO[fact.state]) ||
+    WHAT_TO_DO[fact.state];
 
   const details: Array<{ title: string; text: string }> = [
     { title: "Address: ", text: url },
-    { title: "Served: ", text: WHAT_IT_IS[fact.state] },
+    { title: "Served: ", text: whatItIs },
   ];
 
   if (fact.issuer) {
@@ -112,14 +144,14 @@ export function toServedCertificateCheckResult(data: {
   return {
     isBreaching: isBreaching,
     isCritical: fact.state !== ServedCertificateState.ExpiringSoon,
-    subject: `People who open ${url} get ${WHAT_IT_IS[fact.state]}`,
+    subject: `People who open ${url} get ${whatItIs}`,
     badgeText:
       fact.state === ServedCertificateState.ExpiringSoon
         ? "Certificate expiring"
         : "Certificate refused",
     details: details,
-    remediation: WHAT_TO_DO[fact.state],
-    breachMessage: `The certificate people get at ${url} needs attention: ${WHAT_IT_IS[fact.state]}.`,
+    remediation: whatToDo,
+    breachMessage: `The certificate people get at ${url} needs attention: ${whatItIs}.`,
     resolvedMessage: `The certificate people get at ${url} is valid again.`,
     metadata: {
       state: fact.state,

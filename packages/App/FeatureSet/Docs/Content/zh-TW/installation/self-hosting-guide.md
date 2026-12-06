@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 已經在用反向代理，例如 Caddy、Nginx 或負載平衡器？維持 `PROVISION_SSL=false`，設定 `HTTP_PROTOCOL=https` 和 `TRUSTED_PROXY_HOPS=2`，並參閱[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理)。
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 在 `values.yaml` 中設定這些值，然後套用它們：
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 若要改在你自己的 Ingress 控制器終止 TLS，請保持 `ssl.provision` 關閉，設定 `httpProtocol: https`，並設定 `ingress.enabled: true` 以及你的控制器的 `ingress.className`。這時 chart 會把其閘道的 Service 設為僅限內部，並設定 `trustedProxyHops`，讓 OneUptime 看見每位訪客自己的位址。
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **已生效的標誌：** `https://oneuptime.example.com` 開啟時沒有憑證警告。第一張憑證通常幾分鐘內就會到位。在 `localhost` 上試用 OneUptime？跳過這一步：憑證需要網域名稱。從那時起，Admin Dashboard 中的 OneUptime 健康狀態會檢查人們在這個位址取得的憑證（無論由誰提供），並在瀏覽器拒絕它或它即將到期時以電子郵件通知主要管理員。無法開啟自身位址的伺服器（位於 hairpin NAT 或分割 DNS 之後）會顯示它無法檢查：這時可在任何專案中為該位址建立 SSL 憑證監測器，改從外部監看憑證。

@@ -37,7 +37,11 @@
  * Two sets, at the times the database sidecar's three jobs copy them:
  *   - the primary host's certificate, every minute, when PROVISION_SSL is
  *     true. nginx is configured for it and reloaded when it changes, as
- *     NginxConfigurator does;
+ *     NginxConfigurator does. When SSL_CERTIFICATE_FILE and
+ *     SSL_CERTIFICATE_KEY_FILE are set, it is your own certificate for HOST,
+ *     copied from those files instead, and the app is never asked for one
+ *     (HostCertificate.js, #12971): a pair that cannot be served is said
+ *     once, until it changes, and nginx keeps serving what it has;
  *   - the custom domains' certificates, every fifteen minutes (every minute
  *     in development): each domain's uploaded certificate where its owner
  *     uploaded one, and its Let's Encrypt certificate otherwise. nginx reads
@@ -70,6 +74,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
+const HostCertificate = require("./HostCertificate");
 
 // run.sh starts the database sidecar instead when this exits with it.
 const FALL_BACK_EXIT_STATUS = 78;
@@ -647,6 +652,99 @@ async function copySet(state, set) {
   };
 }
 
+/*
+ * Your own certificate for HOST (HostCertificate.js, #12971), copied into
+ * ServerCerts from the files SSL_CERTIFICATE_FILE and
+ * SSL_CERTIFICATE_KEY_FILE name, in place of the one the app has from
+ * Let's Encrypt: nginx is configured for it and reloaded when it changes,
+ * as for that one. A pair that cannot be served is not copied, and is said
+ * once, until what is wrong with it changes: nginx keeps serving what it
+ * has, the pair copied before or the ingress's temporary certificate.
+ */
+async function copyOwnCertificate(state) {
+  const read = state.readOwnCertificate(new Date(state.now()));
+
+  if (!read) {
+    return { certificates: 0, filesWritten: 0 };
+  }
+
+  if (!read.certificatePem || !read.keyPem) {
+    const where = HostCertificate.whereOf(state.env);
+    const problem = read.findings
+      .filter((entry) => {
+        return entry.level !== "ok";
+      })
+      .map((entry) => {
+        const fix = HostCertificate.fixOf(entry.id, where);
+
+        return fix ? `${entry.message} ${fix}` : entry.message;
+      })
+      .join(" ");
+
+    if (problem !== state.ownCertificateProblem) {
+      state.ownCertificateProblem = problem;
+      state.logError(
+        `Not serving your own certificate for HOST: ${problem} Until it can be served, HOST keeps the certificate it has, and the files are read again every minute.`,
+      );
+    }
+
+    return { certificates: 0, filesWritten: 0 };
+  }
+
+  state.ownCertificateProblem = null;
+
+  const directory = path.join(
+    state.certificatesDirectory,
+    FOLDERS[PRIMARY_HOST],
+  );
+
+  await fs.promises.mkdir(directory, { recursive: true });
+
+  const wroteCertificate = await writeFileIfChanged(
+    state,
+    path.join(directory, `${read.hostname}.crt`),
+    read.certificatePem,
+    false,
+  );
+  const wroteKey = await writeFileIfChanged(
+    state,
+    path.join(directory, `${read.hostname}.key`),
+    read.keyPem,
+    true,
+  );
+  const filesWritten = (wroteCertificate ? 1 : 0) + (wroteKey ? 1 : 0);
+
+  state.primaryHostname = read.hostname;
+
+  if (filesWritten > 0) {
+    for (const entry of read.findings) {
+      if (entry.level === "warn") {
+        state.logError(
+          `${entry.message} ${HostCertificate.fixOf(entry.id, HostCertificate.whereOf(state.env))}`,
+        );
+      } else {
+        state.log(entry.message);
+      }
+    }
+  }
+
+  try {
+    await configurePrimaryHost(
+      state,
+      read.hostname,
+      filesWritten > 0 || state.primaryReloadPending,
+    );
+    state.primaryReloadPending = false;
+  } catch (error) {
+    state.primaryReloadPending = true;
+    state.logError(
+      `Could not configure nginx for your own certificate of ${read.hostname}: ${messageOf(error)}. Trying again in a minute.`,
+    );
+  }
+
+  return { certificates: 1, filesWritten: filesWritten };
+}
+
 function describe(sets) {
   const descriptions = sets.map((set) => {
     return DESCRIPTIONS[set];
@@ -804,6 +902,14 @@ function createState(overrides) {
     pidFile: process.env.NGINX_PID_FILE || "/var/run/nginx.pid",
     passwdPath: "/etc/passwd",
     provisionSsl: process.env.PROVISION_SSL === "true",
+    // SSL_CERTIFICATE_FILE or SSL_CERTIFICATE_KEY_FILE is set (HostCertificate.js).
+    ownCertificate: HostCertificate.settingsOf(process.env) !== null,
+    env: process.env,
+    readOwnCertificate: (now) => {
+      return HostCertificate.readInIngress({ env: process.env, now: now });
+    },
+    // What was last said about your own certificate, until it can be served.
+    ownCertificateProblem: null,
     now: Date.now,
     log: log,
     logError: logError,
@@ -837,6 +943,25 @@ async function keepCopying(state, set) {
   for (;;) {
     if (state.firstCopyStartedAt === null) {
       state.firstCopyStartedAt = state.now();
+    }
+
+    /*
+     * Your own certificate for HOST, from its files: ready once they have
+     * been read, whatever they hold, as a pair that cannot be served is
+     * said in the log, and the ingress serves everything else meanwhile.
+     */
+    if (set === PRIMARY_HOST && state.ownCertificate) {
+      try {
+        await copyOwnCertificate(state);
+      } catch (error) {
+        state.logError(
+          `Could not copy your own certificate for HOST to disk: ${messageOf(error)}. Trying again in a minute.`,
+        );
+      }
+
+      markCopied(state, set);
+      await state.sleep(INTERVALS_MS[set]);
+      continue;
     }
 
     if (set === PRIMARY_HOST && !state.provisionSsl) {
@@ -900,6 +1025,22 @@ async function copyOnce(state) {
   let status = 0;
 
   for (const set of SETS) {
+    if (set === PRIMARY_HOST && state.ownCertificate) {
+      try {
+        const copied = await copyOwnCertificate(state);
+
+        if (copied.certificates === 0) {
+          status = 1;
+        }
+      } catch (error) {
+        state.logError(
+          `Could not copy your own certificate for HOST: ${messageOf(error)}.`,
+        );
+        status = 1;
+      }
+      continue;
+    }
+
     if (set === PRIMARY_HOST && !state.provisionSsl) {
       state.log(`Not copying ${DESCRIPTIONS[set]}: PROVISION_SSL is not true.`);
       continue;
@@ -993,6 +1134,7 @@ module.exports = {
   Refused,
   certificatesUrl,
   copyOnce,
+  copyOwnCertificate,
   copySet,
   createState,
   isShippedSecretValue,

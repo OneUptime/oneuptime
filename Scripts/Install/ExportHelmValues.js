@@ -84,6 +84,8 @@ const OUTBOUND_PROXY =
   "the outbound proxy of this server's containers: on Kubernetes, set outboundProxy.httpsProxy, outboundProxy.httpProxy and outboundProxy.noProxy, or HTTPS_PROXY and HTTP_PROXY from a Secret in extraEnv to keep a password out of the pods' specs (\"Behind an outbound proxy\" in the chart's docs/configuration.md)";
 const TRUSTED_CA_FILE =
   'a file on this server: give the chart the certificates it holds in ssl.trustedCaBundle.pem, or in a ConfigMap or Secret of yours (ssl.trustedCaBundle.existingConfigMap or existingSecret), as "Trust your own certificate authority" in the chart\'s docs/configuration.md says';
+const OWN_CERTIFICATE_FILE =
+  'a file on this server: give the chart the certificate and its key in a kubernetes.io/tls Secret of yours (kubectl create secret tls), and name it in ssl.certificate.existingSecret, as "Use your own certificate" in the chart\'s docs/configuration.md says';
 const PROBE_RECEIVER =
   "a port probe-1 takes syslog, flow records or SNMP traps on, on this server's network: the chart's probes take them inside their pods, where a Service of yours decides how they are reached";
 const OWN_VALKEY = "the chart's Valkey has its own";
@@ -277,6 +279,8 @@ const asEditionOfTag = (text) => {
 const SETTINGS = {
   HOST: { path: "host", always: true },
   PROVISION_SSL: { path: "ssl.provision", as: asBoolean },
+  SSL_CERTIFICATE_FILE: { reason: OWN_CERTIFICATE_FILE },
+  SSL_CERTIFICATE_KEY_FILE: { reason: OWN_CERTIFICATE_FILE },
   HTTP_PROTOCOL: { path: "httpProtocol", always: true },
   HSTS_MAX_AGE_SECONDS: { extraEnv: true },
   LETS_ENCRYPT_NOTIFICATION_EMAIL: { path: "letsEncrypt.email" },
@@ -926,6 +930,23 @@ const SETTINGS = {
   PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: {
     path: "probes.one.allowPrivateNetworkMonitors",
     as: asBoolean,
+  },
+  // Another ACME server, and HOST's name proved over DNS (#12984).
+  ACME_DIRECTORY_URL: { path: "ssl.acme.directoryUrl" },
+  ACME_EAB_KID: { path: "ssl.acme.externalAccountBinding.keyId" },
+  ACME_EAB_HMAC_KEY: { path: "ssl.acme.externalAccountBinding.hmacKey" },
+  ACME_DNS_PROVIDER: { path: "ssl.acme.dns01.provider" },
+  ACME_DNS_CLOUDFLARE_API_TOKEN: {
+    path: "ssl.acme.dns01.cloudflare.apiToken",
+  },
+  ACME_DNS_ROUTE53_ACCESS_KEY_ID: {
+    path: "ssl.acme.dns01.route53.accessKeyId",
+  },
+  ACME_DNS_ROUTE53_SECRET_ACCESS_KEY: {
+    path: "ssl.acme.dns01.route53.secretAccessKey",
+  },
+  ACME_DNS_ROUTE53_HOSTED_ZONE_ID: {
+    path: "ssl.acme.dns01.route53.hostedZoneId",
   },
   // clamav is the ClamAV Docker Compose runs (COMPOSE_PROFILES=clamav): the
   // chart runs its own. Any other host is a clamd of your own.

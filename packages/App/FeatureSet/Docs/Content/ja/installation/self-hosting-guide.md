@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Caddy、Nginx、ロードバランサーなどのリバースプロキシをすでに使っている場合は、`PROVISION_SSL=false` のままにし、`HTTP_PROTOCOL=https` と `TRUSTED_PROXY_HOPS=2` を設定して、[独自のリバースプロキシを使う](/docs/installation/docker-compose#独自のリバースプロキシを使う)を参照してください。
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 `values.yaml` に次の値を設定してから適用します:
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 代わりに独自の Ingress コントローラーで TLS を終端するには、`ssl.provision` をオフのままにし、`httpProtocol: https` を設定して、コントローラーの `ingress.className` とともに `ingress.enabled: true` を設定します。するとチャートはゲートウェイの Service を内部向けにし、`trustedProxyHops` を設定するため、OneUptime は各訪問者自身のアドレスを認識できます。
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **うまくいったかどうか:** `https://oneuptime.example.com` が証明書の警告なしに開けば完了です。最初の証明書は通常数分以内に届きます。`localhost` で OneUptime を試している場合は、この手順を飛ばしてください。証明書にはドメイン名が必要です。以降は、Admin Dashboard の OneUptime のヘルスが、誰が配信しているかにかかわらず、このアドレスで利用者が受け取る証明書をチェックし、ブラウザーが拒否したときや有効期限が近づいたときにマスター管理者にメールを送ります。ヘアピン NAT やスプリット DNS の背後にあって自身のアドレスを開けないサーバーでは、チェックできなかったと表示されます。その場合は、任意のプロジェクトでそのアドレスに SSL 証明書モニターを作成すると、代わりに外部から証明書を監視できます。

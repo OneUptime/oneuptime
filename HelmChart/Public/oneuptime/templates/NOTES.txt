@@ -255,6 +255,20 @@ certificate authority signed, give it in ssl.trustedCaBundle and set
 ssl.skipVerification to false. Details:
 https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority
 {{- end }}
+{{- /*
+  Your own certificate for host (ssl.certificate.existingSecret, #12971):
+  what is wrong with the Secret itself, read from the cluster
+  (templates/_own-certificate.tpl). Whether its key is the certificate's and
+  the certificate covers host, the gateway's log and diagnose.sh say.
+*/ -}}
+{{- with include "oneuptime.ownCertificate.notes" . }}
+
+ACTION REQUIRED -- {{ . }}
+
+The gateway checks that the key is the certificate's and that the certificate
+covers {{ $.Values.host }}: its log, and diagnose.sh, say when it does not. Details:
+https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate
+{{- end }}
 {{- if include "oneuptime.altinity.operatorInstalled" . }}
 {{- if eq (include "oneuptime.altinityOperator.password" .) (include "oneuptime.altinityOperator.shippedPassword" .) }}
 
@@ -713,7 +727,8 @@ To keep things as they are, set nginx.service.externalTrafficPolicy=Cluster.
   (tests/notes-nginx-http2_test.yaml).
 */}}
 {{- $http2Host := trim (toString (default "" .Values.host)) }}
-{{- $gatewayProvisionsSsl := eq (include "oneuptime.ssl.provision" .) "true" }}
+{{- /* Let's Encrypt's certificate for host, or your own (#12971): either way the gateway serves host over HTTPS. */}}
+{{- $gatewayProvisionsSsl := or (eq (include "oneuptime.ssl.provision" .) "true") (include "oneuptime.ownCertificate.secret" .) }}
 {{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) (or $gatewayProvisionsSsl .Values.nginx.ports.otlpGrpc) $http2Host (eq (toString .Values.nginx.http2) "false") }}
 {{- if hasPrefix "[" $http2Host }}
 {{- $http2Host = regexReplaceAll `^(\[[^\]]*\]).*$` $http2Host "${1}" }}

@@ -245,6 +245,8 @@ const REDIS_LIMITS: Array<string> = [
   "packages/Common/Server/Utils/RateLimit/PublicMessageRateLimit.ts",
   "packages/Common/Server/Utils/RateLimit/WrongKeyLimit.ts",
   "ee/Server/LicenseServer/LicenseServerRateLimit.ts",
+  // A proxy's question whether to order a domain's certificate (#12981).
+  "packages/App/API/CustomDomainAllowed.ts",
 ];
 
 /*

@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Draait u al een reverse proxy, zoals Caddy, Nginx of een load balancer? Houd `PROVISION_SSL=false`, zet `HTTP_PROTOCOL=https` en `TRUSTED_PROXY_HOPS=2`, en lees [Uw eigen reverse proxy gebruiken](/docs/installation/docker-compose#uw-eigen-reverse-proxy-gebruiken).
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 Zet deze waarden in `values.yaml` en pas ze daarna toe:
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 Wilt u TLS liever beëindigen bij een eigen ingress-controller, laat dan `ssl.provision` uit, stel `httpProtocol: https` in, en stel `ingress.enabled: true` in met de `ingress.className` van uw controller. De chart maakt de Service van zijn gateway dan intern en stelt `trustedProxyHops` in, zodat OneUptime het eigen adres van elke bezoeker ziet.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Het is gelukt als** `https://oneuptime.example.com` opent zonder certificaatwaarschuwing. Het eerste certificaat komt meestal binnen een paar minuten. Probeert u OneUptime op `localhost`? Sla deze stap over: een certificaat vraagt een domeinnaam. Vanaf dan controleert OneUptime-gezondheid in het Admin Dashboard het certificaat dat mensen op dit adres krijgen, wie het ook aanbiedt, en mailt het de hoofdbeheerders wanneer browsers het weigeren of wanneer het bijna verloopt. Een server die zijn eigen adres niet kan openen, achter hairpin-NAT of split DNS, zegt dat hij het niet kon controleren: een SSL-certificaatmonitor op het adres, in welk project ook, bewaakt het certificaat dan van buitenaf.

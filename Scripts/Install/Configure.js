@@ -174,7 +174,16 @@ const changesOf = (settings, answers) => {
   }
 
   if (answers.https !== undefined) {
-    Object.assign(wanted, HTTPS_MODES[answers.https]);
+    /*
+     * The way people connect, kept, keeps its settings. Your own
+     * certificate for HOST (SSL_CERTIFICATE_FILE, #12971) reads as "proxy":
+     * a proxy's TRUSTED_PROXY_HOPS=2, with no proxy in front, would let
+     * visitors choose the address OneUptime sees. A TRUSTED_PROXY_HOPS
+     * raised for a second proxy stays too.
+     */
+    if (answers.https !== httpsModeOf(settings)) {
+      Object.assign(wanted, HTTPS_MODES[answers.https]);
+    }
 
     if (answers.https === "letsencrypt" && answers.email) {
       wanted.LETS_ENCRYPT_NOTIFICATION_EMAIL = answers.email;

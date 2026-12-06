@@ -50,6 +50,12 @@ export interface ServedCertificateFact {
   reason?: string | undefined;
   // When it was read, as an ISO date.
   checkedAt: string;
+  /*
+   * The ingress serves your own certificate for HOST (SSL_CERTIFICATE_FILE,
+   * #12971): it is renewed where its files or Secret are, and the ingress's
+   * temporary one means it cannot be served.
+   */
+  isOwnCertificate?: boolean | undefined;
 }
 
 // The states that mean browsers refuse it, or are about to.

@@ -38,6 +38,7 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
+const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = path.join(REPO_ROOT, "HelmChart", "AirGap", "install.sh");
@@ -194,6 +195,8 @@ const writeReleases = () => {
     path.join(origin, "Scripts", "Install"),
     { recursive: true },
   );
+  // And what they require from outside it, as a release's files hold it.
+  copyModulesOutsideInstall(origin);
 
   for (const version of RELEASES) {
     fs.writeFileSync(
