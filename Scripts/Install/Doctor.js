@@ -2909,8 +2909,8 @@ const run = async (options) => {
   const publicUrl = hostIsAnAddress ? publicUrlOf(settings) : null;
   const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
   let addressProof = null;
-  // The app's answer to its checks, for --bundle's doctor.json.
-  let serverAnswer = null;
+  // The app's answer to its checks, whole - its status and JSON - for --bundle's doctor.json.
+  let bundleAnswer = null;
   // Whether the Enterprise Edition's scheduled backups are on (#12897); undefined when not asked.
   let areScheduledBackupsOn;
 
@@ -2927,7 +2927,7 @@ const run = async (options) => {
     });
 
     add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
-    serverAnswer = answer;
+    bundleAnswer = answer;
 
     if (answer && answer.status === 200 && answer.json) {
       addressProof = answer.json.addressProof || null;
@@ -2948,7 +2948,7 @@ const run = async (options) => {
     const inside =
       runningServices.indexOf(APP_SERVICE) !== -1 ? askTheApp(runInCwd) : null;
 
-    serverAnswer = inside;
+    bundleAnswer = inside;
 
     if (inside && inside.status === 200 && inside.json) {
       add(serverFindings(inside, publicUrl));
@@ -3172,7 +3172,7 @@ const run = async (options) => {
       dockerWorks: dockerWorks,
       serviceNames: serviceNames,
       runningServices: runningServices,
-      serverAnswer: serverAnswer,
+      serverAnswer: bundleAnswer,
       said: said,
       now: now,
       log: log,
