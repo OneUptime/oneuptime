@@ -520,6 +520,9 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Own metrics",
     // Docker starts at every boot (#12846): the production checklist's row.
     "Start at boot",
+    // Custom domains behind your own proxy (#12981): the table's rows.
+    "Who orders a domain's certificate",
+    "HOST's certificate",
   ],
   [SIZING]: [
     "little CPU and memory",
