@@ -109,7 +109,8 @@ describe("the bundled global Runner in Docker Compose", () => {
     expect(service).toBeDefined();
     expect(top.services["global-runner"]).toEqual(
       expect.objectContaining({
-        image: "oneuptime/runner:${APP_TAG}",
+        image:
+          "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:${APP_TAG}",
         extends: {
           file: "./docker-compose.base.yml",
           service: "global-runner",

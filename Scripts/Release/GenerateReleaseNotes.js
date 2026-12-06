@@ -894,6 +894,10 @@ function readYamlValues(text) {
   return root;
 }
 
+// What the compose files write in front of an image's name since #12978:
+// IMAGE_REGISTRY's registry, or nothing. The image is the same either way.
+const COMPOSE_REGISTRY_PREFIX = "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}";
+
 // An image as a compose file or the chart names it, else null.
 function imageAt(values, keys) {
   const found = keys.reduce((node, key) => {
@@ -901,7 +905,7 @@ function imageAt(values, keys) {
   }, values);
 
   if (typeof found === "string") {
-    return found || null;
+    return found.split(COMPOSE_REGISTRY_PREFIX).join("") || null;
   }
   // The chart names the repository and the tag apart; its templates join them.
   if (found && typeof found === "object" && found.repository) {

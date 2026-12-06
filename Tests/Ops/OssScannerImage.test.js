@@ -36,6 +36,9 @@ const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
@@ -570,7 +573,7 @@ describe("the image is built on the versions the repository runs", () => {
     const services = composeServices("docker-compose.base.yml");
 
     expect(`${clickhouse.name}:${clickhouse.tag}`).toBe(
-      services.clickhouse.image,
+      withoutRegistryPrefix(services.clickhouse.image),
     );
   });
 
@@ -597,7 +600,9 @@ describe("the image is built on the versions the repository runs", () => {
 
   test("Postgres is the major docker-compose.base.yml runs, everywhere the image names it", () => {
     const composeMajor = /^postgres:(?<major>\d+)/.exec(
-      composeServices("docker-compose.base.yml").postgres.image,
+      withoutRegistryPrefix(
+        composeServices("docker-compose.base.yml").postgres.image,
+      ),
     ).groups.major;
     const majors = [
       ...DOCKERFILE_TEXT.matchAll(/postgresql-(\d+)|pg_\w+ (\d+) main/g),

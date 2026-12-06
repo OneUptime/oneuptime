@@ -1317,6 +1317,52 @@ describe("HOST's name is a domain name", () => {
   });
 });
 
+describe("IMAGE_REGISTRY, the registry every image comes from (#12978)", () => {
+  const withRegistry = (value) => {
+    return TEMPLATE.replace(
+      "\nIMAGE_REGISTRY=\n",
+      `\nIMAGE_REGISTRY=${value}\n`,
+    );
+  };
+
+  test("config.example.env ships it empty: Docker Hub, as before", () => {
+    expect(TEMPLATE).toContain("\nIMAGE_REGISTRY=\n");
+  });
+
+  test("a web address stops the start before Compose refuses every image's name, and says the line to write", async () => {
+    const result = await runWith({
+      config: withRegistry("https://registry.example.com/"),
+    });
+
+    expect(result.code).toBe(1);
+    expect(
+      result.lines.filter((line) => {
+        return line.startsWith("  ✗ ") || line.includes("IMAGE_REGISTRY");
+      }),
+    ).toEqual([
+      "  ✗ IMAGE_REGISTRY in config.env is https://registry.example.com/. Write the registry alone, without https://, as images name it: IMAGE_REGISTRY=registry.example.com. https://oneuptime.com/docs/installation/air-gapped#use-your-own-registry",
+    ]);
+    expect(result.lines.slice(-2)[0]).toContain("OneUptime did not start.");
+    // config.env is the person's to change.
+    expect(result.config).toContain(
+      "\nIMAGE_REGISTRY=https://registry.example.com/\n",
+    );
+  });
+
+  test("a registry, with a port and a path, starts with nothing said", async () => {
+    const result = await runWith({
+      config: withRegistry("registry.example.com:5000/oneuptime"),
+    });
+
+    expect(result.code).toBe(0);
+    expect(
+      result.lines.filter((line) => {
+        return line.includes("IMAGE_REGISTRY");
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("Docker and Docker Compose", () => {
   test.each([
     [
@@ -3504,6 +3550,7 @@ describe("run as a script", () => {
       "ComposeFiles.js",
       "DataDisk.js",
       "LowRamProfile.js",
+      "ImageRegistry.js",
       "EditConfig.js",
       "ConfigSettings.js",
       "MergeEnvTemplate.js",

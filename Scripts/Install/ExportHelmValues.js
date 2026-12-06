@@ -307,6 +307,8 @@ const SETTINGS = {
   },
   APP_TAG: { path: "image.type", as: asEditionOfTag },
   IS_ENTERPRISE_EDITION: { path: "image.type", as: asEdition },
+  // The same registry, with the images under the same names (#12978).
+  IMAGE_REGISTRY: { path: "global.imageRegistry" },
   DATABASE_PUBLISHED_PORT: { reason: COMPOSE_PORT },
   DATABASE_BACKUP_DIRECTORY: { reason: BACKUP_SETTING },
   DATABASE_BACKUP_HOST: { reason: BACKUP_SETTING },

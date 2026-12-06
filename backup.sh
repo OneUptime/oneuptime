@@ -206,7 +206,8 @@ echo "Starting backup...."
 # leaves them out, so what it restores belongs to the user OneUptime connects as.
 #
 # The postgres:15 image matches docker-compose.base.yml's PostgreSQL 15 server
-# so pg_dump never fails on a major-version mismatch. The password rides in
+# so pg_dump never fails on a major-version mismatch, and comes from
+# IMAGE_REGISTRY when config.env names one, as Compose's does. The password rides in
 # PGPASSWORD via `-e PGPASSWORD` (never in argv or --dbname) so special
 # characters work without URL-encoding and `ps` never exposes credentials.
 #
@@ -227,7 +228,7 @@ if [ "$SCHEDULED" = "true" ]; then
     backup_database_says() {
         PGPASSWORD="$DATABASE_BACKUP_PASSWORD" docker run --net=host --rm \
             -e PGPASSWORD \
-            postgres:15 /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
+            "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
             --no-align --tuples-only --command="$1" 2>/dev/null
     }
 
@@ -261,7 +262,7 @@ if [ -z "$BACKUP_REFUSED" ]; then
     PGPASSWORD="$DATABASE_BACKUP_PASSWORD" docker run --net=host --rm \
         -e PGPASSWORD \
         --volume="$BACKUP_FOLDER:/var/lib/postgresql/data" \
-        postgres:15 /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" --file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME" || BACKUP_STATUS=$?
+        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" --file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME" || BACKUP_STATUS=$?
 fi
 
 # After a good dump, the ones made more than BACKUP_KEEP_DAYS days before it

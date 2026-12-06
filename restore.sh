@@ -353,7 +353,7 @@ restore_psql() {
     PGPASSWORD="$DATABASE_RESTORE_PASSWORD" docker run --net=host --rm \
         -e PGPASSWORD \
         --add-host=host.docker.internal:127.0.0.1 \
-        postgres:15 /usr/bin/psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
+        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
         --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$database" \
         "${commands[@]}"
 }
@@ -533,7 +533,7 @@ restore_step "Checking the backup"
 
 if ! docker run --rm \
     --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-    postgres:15 /usr/bin/pg_restore --list "/var/lib/postgresql/data/$DUMP_NAME" > /dev/null; then
+    "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_restore --list "/var/lib/postgresql/data/$DUMP_NAME" > /dev/null; then
     restore_fail "pg_restore cannot read $DUMP_PATH: it is no dump backup.sh made (pg_dump --format=custom), or it is damaged."
 fi
 
@@ -569,7 +569,7 @@ if command -v node >/dev/null 2>&1; then
         set +o pipefail
         docker run --rm \
             --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-            postgres:15 /usr/bin/pg_restore --data-only \
+            "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_restore --data-only \
             --table=InstanceEncryptionKeyCheck \
             --table=GlobalConfig \
             --table=ProjectSMTPConfig \
@@ -830,7 +830,7 @@ if [ "$SAFETY_BACKUP" = "true" ]; then
         -e PGPASSWORD \
         --add-host=host.docker.internal:127.0.0.1 \
         --volume="$BACKUPS_FOLDER:/var/lib/postgresql/data" \
-        postgres:15 /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$DATABASE_RESTORE_NAME" --file="/var/lib/postgresql/data/$SAFETY_NAME.partial" || SAFETY_STATUS=$?
+        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$DATABASE_RESTORE_NAME" --file="/var/lib/postgresql/data/$SAFETY_NAME.partial" || SAFETY_STATUS=$?
 
     if [ "$SAFETY_STATUS" -ne 0 ] || [ ! -s "$BACKUPS_FOLDER/$SAFETY_NAME.partial" ] || ! mv -f "$BACKUPS_FOLDER/$SAFETY_NAME.partial" "$BACKUPS_FOLDER/$SAFETY_NAME"; then
         restore_fail "pg_dump did not save the current database (it exited with $SAFETY_STATUS)."
@@ -858,7 +858,7 @@ PGPASSWORD="$DATABASE_RESTORE_PASSWORD" docker run --net=host --rm \
     -e PGPASSWORD \
     --add-host=host.docker.internal:127.0.0.1 \
     --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-    postgres:15 /usr/bin/pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error ${RESTORE_OWNER:+"--role=$RESTORE_OWNER"} --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$RESTORED_DATABASE" "/var/lib/postgresql/data/$DUMP_NAME" || RESTORE_STATUS=$?
+    "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error ${RESTORE_OWNER:+"--role=$RESTORE_OWNER"} --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$RESTORED_DATABASE" "/var/lib/postgresql/data/$DUMP_NAME" || RESTORE_STATUS=$?
 
 if [ "$RESTORE_STATUS" -ne 0 ]; then
     restore_fail "pg_restore exited with $RESTORE_STATUS: its error is above." "$RESTORE_STATUS"

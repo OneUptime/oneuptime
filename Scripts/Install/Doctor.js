@@ -66,6 +66,7 @@ const {
   resourceFindings,
   splitHost,
 } = require("./Preflight");
+const { imageRegistryFindings } = require("./ImageRegistry");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { diskAt } = require("./DataDisk");
@@ -690,13 +691,16 @@ const sslConfigFindings = (settings) => {
 /*
  * Pure: config.env's settings in, what to say about them out. Preflight's
  * checks of HOST, HTTP_PROTOCOL and PROVISION_SSL and of the ingress's
- * ports, every generated secret that still holds config.example.env's
+ * ports, IMAGE_REGISTRY's, every generated secret that still holds config.example.env's
  * placeholder, Let's Encrypt account/contact configuration, and HTTP/2
  * turned off for HOST.
  */
 const configFindings = (settings, interfaces) => {
   const findings = fromPreflight(
-    pickedPortFindings(settings).concat(hostFindings(settings, interfaces)),
+    pickedPortFindings(settings).concat(
+      hostFindings(settings, interfaces),
+      imageRegistryFindings(settings),
+    ),
   ).concat(sslConfigFindings(settings));
 
   // One OneUptime reads from a file instead (NAME_FILE) is the file's, whatever config.env holds.

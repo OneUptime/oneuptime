@@ -698,6 +698,7 @@ const OWN_VALUES = {
   HTTP_PROTOCOL: "https",
   LETS_ENCRYPT_NOTIFICATION_EMAIL: "ops@example.com",
   APP_TAG: "enterprise-release",
+  IMAGE_REGISTRY: "registry.example.com:5000/mirror",
   STATUS_PAGE_CNAME_RECORD: "status-cname.example.com",
   DASHBOARD_CNAME_RECORD: "dashboard-cname.example.com",
   // The chart writes letsencrypt for letsEncrypt.enabled, and "true" unless false.
@@ -829,6 +830,8 @@ function sampleConfig(external) {
 const WHERE = {
   GLOBAL_PROBE_1_KEY: { env: "PROBE_KEY", workload: "probe-one" },
   APP_TAG: { env: "IS_ENTERPRISE_EDITION", value: "true" },
+  // In front of every image, as the compose files put it (#12978).
+  IMAGE_REGISTRY: { text: (value) => `image: ${value}/oneuptime/app:` },
   DISABLE_TELEMETRY_FOR_APP: { env: "DISABLE_TELEMETRY", workload: "app" },
   DISABLE_TELEMETRY_FOR_TEST_SERVER: {
     env: "DISABLE_TELEMETRY",

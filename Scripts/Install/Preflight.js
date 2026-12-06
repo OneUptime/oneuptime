@@ -47,6 +47,7 @@ const {
   isUndecided,
   offerLowRamProfile,
 } = require("./LowRamProfile");
+const { imageRegistryFindings } = require("./ImageRegistry");
 
 /*
  * WHY
@@ -1971,6 +1972,8 @@ const run = async (options) => {
   if (settings.size > 0) {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
+    // The registry the images come from instead of Docker Hub (ImageRegistry.js).
+    report(imageRegistryFindings(settings));
     report(sslFindings(settings));
     // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
     report(

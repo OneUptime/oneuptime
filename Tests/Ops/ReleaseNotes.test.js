@@ -63,6 +63,9 @@ const {
   sortChanges,
   startSentence,
 } = require("../../Scripts/Release/GenerateReleaseNotes");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.join(__dirname, "..", "..");
 const SCRIPT = path.join(
@@ -1514,15 +1517,15 @@ describe("the datastores a release runs (#12892)", () => {
 
       // None is missing: a path no file has any more would compare nothing,
       // release after release, and the notes would never say a datastore
-      // moved.
+      // moved. The compose files' without the IMAGE_REGISTRY in front (#12978).
       expect(datastoreImagesIn(TODAY)).toEqual([
-        compose.services.clickhouse.image,
+        withoutRegistryPrefix(compose.services.clickhouse.image),
         joined(chart.clickhouse.image),
         joined(chart.clickhouseOperator.altinity.image),
-        compose.services.postgres.image,
+        withoutRegistryPrefix(compose.services.postgres.image),
         joined(chart.postgresql.image),
         chart.postgresOperator.cnpg.imageName,
-        compose.services.valkey.image,
+        withoutRegistryPrefix(compose.services.valkey.image),
         joined(chart.valkey.image),
       ]);
       expect(datastoreImagesIn(TODAY)).not.toContain(null);

@@ -138,7 +138,7 @@ services:
   worker:
     profiles:
       - worker
-    image: oneuptime/app:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -182,7 +182,7 @@ services:
   critical-worker:
     profiles:
       - critical-worker
-    image: oneuptime/app:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -222,7 +222,7 @@ services:
   telemetry-writer:
     profiles:
       - telemetry-writer
-    image: oneuptime/app:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -262,7 +262,7 @@ services:
   pgbouncer:
     profiles:
       - pgbouncer
-    image: edoburu/pgbouncer:v1.26.1-p0
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}edoburu/pgbouncer:v1.26.1-p0
     restart: always
     stop_grace_period: 30s
     networks:

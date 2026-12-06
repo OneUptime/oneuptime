@@ -827,7 +827,7 @@ services:
   # alias), so a config.env written before the rename, still saying
   # REDIS_HOST=redis, resolves with no edits.
   valkey:
-    image: valkey/valkey:9.1-alpine
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine
     restart: always
     stop_grace_period: 60s
     networks:
@@ -895,7 +895,7 @@ services:
   # downloads its signatures when it starts, into its own volume, and keeps
   # them up to date; until it answers, uploads are refused.
   clamav:
-    image: clamav/clamav:1.4
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clamav/clamav:1.4
     profiles:
       - clamav
     restart: always
@@ -923,7 +923,7 @@ services:
     # British Columbia still falls back to UTC-8 on 2026-11-01 (#9999); an
     # install that pulled "26.7" before 26.7.13 kept them. 26.7.38.18 carries
     # 2026e. The Time Zone Data workflow says when a newer patch is needed.
-    image: clickhouse/clickhouse-server:26.7.38.18
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7.38.18
     restart: always
     stop_grace_period: 60s
     environment:
@@ -993,7 +993,7 @@ services:
         max-file: "3"
 
   postgres:
-    image: postgres:15
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15
     restart: always
     stop_grace_period: 60s
     # Docker defaults /dev/shm to 64 MB, which causes parallel hash joins/sorts
