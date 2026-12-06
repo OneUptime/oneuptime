@@ -190,7 +190,7 @@ OneUptime выполняет в этих очередях около 280 зап�
 | `oneuptime.com` | Онлайн-активация лицензии Enterprise | [Редакция Enterprise](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Сертификаты, которые OneUptime заказывает сам: для адреса вашей установки при `PROVISION_SSL=true` (`ssl.provision` в чарте Helm) и для собственных доменов страниц статуса | [Сертификаты страниц статуса](/docs/status-pages/branding-and-domains#ssl-сертификаты) |
 | Обновления сигнатур ClamAV с `database.clamav.net` | Проверка присланных файлов на вредоносные программы, когда вы включите ClamAV, поставляемый с OneUptime | [Проверка на вредоносные программы](/docs/forms/sharing-and-security#проверка-на-вредоносные-программы) |
-| Заданный вами URL сигнала доступности, например URL монитора входящих запросов в OneUptime Cloud | Сообщить кому-то вне OneUptime, когда останавливаются он сам, его базы данных или его воркеры | [Следите за OneUptime снаружи](/docs/installation/docker-compose#watch-oneuptime-from-outside) |
+| Заданный вами URL сигнала доступности, например URL монитора входящих запросов в OneUptime Cloud | Сообщить кому-то вне OneUptime, когда останавливаются он сам, его базы данных или его воркеры | [Наблюдение за OneUptime извне](/docs/installation/docker-compose#наблюдение-за-oneuptime-извне) |
 
 Соединениям в обратную сторону — SendGrid доставляет входящую почту, Slack и Microsoft Teams делают обратные вызовы — нужно, чтобы ingress был доступен из интернета. Какие частные адреса могут достигать приложение и зонды, решаете вы: см. [Доступ к частной сети](/docs/self-hosted/private-network-access).
 
