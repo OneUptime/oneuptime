@@ -40,7 +40,7 @@ sequenceDiagram
 
 **モニター → 設定 → プローブ** を開き、 **プローブを作成** をクリックします。 **名前** と **説明** を入力します。どちらも必須です。 **その他の項目** には **プローブロゴ** 、すべての新しいモニターでこのプローブが最初から選択されるようにする **新しいモニターに追加** 、そして **ラベル** があります。
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+セルフホストの OneUptime では、代わりにマスター管理者が、すべてのプロジェクトで使えるグローバルプローブを、管理者ダッシュボードの **設定 > グローバルプローブ** で作成できます。そこでは、 **その他の項目** にある **新しいモニターに追加** が最初からオンになっています: このページで **新しいモニターにグローバルプローブを追加** をオフにしたプロジェクトを除き、新しいモニターはこのプローブが選択された状態で始まります。既存のモニターにプローブを加えるには、プローブのメニューで **既存のモニターに追加** を選びます。プローブを加える前に、対象となるモニターの数が表示されます。プローブがチェックするすべてのモニターに加えますが、それらのプロジェクトのモニターと、ネットワークデバイス用に作られたモニター (デバイスのプローブを使い続けます) には加えません。誰かがプローブを外したモニターにも、もう一度加わります。
 
 ### ID とキーをコピーする
 
@@ -180,7 +180,7 @@ Kubernetes の Deployment では `enableServiceLinks: false` も設定します�
 
 プローブは、起動したイメージのリリースを実行します。更新するには、同じプローブ ID とキーで、OneUptime が動かしているリリースのイメージ `oneuptime/probe:{{PROBE_IMAGE_TAG}}` からもう一度起動します。`oneuptime/probe:release` イメージは常に最新のリリースで、セルフホストの OneUptime より新しいことがあります。
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+stable チャネルに従うサーバーのプローブは、代わりに最新の stable リリースである `oneuptime/probe:stable` を実行できます: [リリースチャネル](/docs/installation/upgrading#リリースチャネル) を参照してください。
 
 :::tabs
 @tab Docker
