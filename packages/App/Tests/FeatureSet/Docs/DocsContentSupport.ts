@@ -1,5 +1,6 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
+import { REFERENCE_MARKER } from "Common/Server/Config/SettingFiles";
 import { DOCS_CONTAINER_NAMES } from "Common/Server/Types/MarkdownDocsExtensions";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
 import fs from "fs";
@@ -42,6 +43,21 @@ export const navPagesOf: (nav: Array<NavGroup>) => Array<string> = (
 };
 
 export const NAV_PAGES: Array<string> = navPagesOf(DocsNav);
+
+/*
+ * A page's own words: the whole page, but for the settings reference only
+ * its opening. The rows below REFERENCE_MARKER are what npm run
+ * generate-settings writes from the list of settings, in English in every
+ * language, so a rule for how a translation words a thing does not read
+ * them.
+ */
+export const writtenText: (markdown: string) => string = (
+  markdown: string,
+): string => {
+  const at: number = markdown.indexOf(REFERENCE_MARKER);
+
+  return at === -1 ? markdown : markdown.slice(0, at);
+};
 
 const pagesCache: Map<string, Array<string>> = new Map();
 
