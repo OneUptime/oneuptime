@@ -3,26 +3,26 @@
 En gång om dagen frågar en självhostad OneUptime GitHub om en nyare version har kommit, och om ett säkerhetsmeddelande som OneUptime har publicerat berör den version du kör. När ett säkerhetsmeddelande gör det uppmanas dina huvudadministratörer att uppgradera. Den här sidan beskriver vad kontrollen skickar, vad du ser och hur du stänger av den.
 
 :::cards
-- [Vad kontrollen skickar](#vad-kontrollen-skickar): Three public questions, and nothing about your installation.
+- [Vad kontrollen skickar](#vad-kontrollen-skickar): Tre offentliga frågor, och inget om din installation.
 - [Vad du ser](#vad-du-ser): Sidfoten, administratörspanelen och ett e-postmeddelande per säkerhetsmeddelande.
 - [Stäng av den](#stäng-av-den): För ett nätverk utan internetåtkomst, eller för att använda en spegel.
 :::
 
 ## Vad kontrollen skickar
 
-The worker sends these requests to GitHub's API (`api.github.com`), without a token:
+Workern skickar de här begärandena till GitHubs API (`api.github.com`), utan token:
 
 | Begäran | Vad den frågar efter |
 | --- | --- |
 | `GET /repos/OneUptime/oneuptime/releases/latest` | Vilken OneUptime-version som är den senaste |
-| `GET /repos/OneUptime/oneuptime/releases` | Only while a newer release is out, and once for each latest release: the releases newer than the one you run, and the breaking changes each one's release notes list |
+| `GET /repos/OneUptime/oneuptime/releases` | Bara medan en nyare version finns ute, och en gång för varje senaste version: versionerna som är nyare än den du kör, och de inkompatibla ändringar som var och ens versionsanteckningar listar |
 | `GET /repos/OneUptime/oneuptime/security-advisories?state=published` | Vilka säkerhetsmeddelanden OneUptime har publicerat, vilka versioner vart och ett berör och vilken version som åtgärdar det |
 
 Inget om din installation finns med i dem: inte versionen du kör, inte dess adress och inget om dina användare, projekt eller övervakningsdata. GitHub ser din servers offentliga IP-adress, som vid alla begäranden, och en `User-Agent` som namnger OneUptime. Huruvida ett säkerhetsmeddelande berör din version avgörs på din server, och ingen webbläsare anropar GitHub.
 
-GitHub lists the releases newest first, 100 to a page, and the check reads the list until it reaches the version you run, at most 1,000 releases. Which releases lie between yours and the latest, and what their release notes list, is worked out on your server too.
+GitHub listar versionerna med den nyaste först, 100 per sida, och kontrollen läser listan tills den når den version du kör, högst 1 000 versioner. Vilka versioner som ligger mellan din och den senaste, och vad deras versionsanteckningar listar, avgörs också på din server.
 
-On the stable channel, `APP_TAG=stable` with Docker Compose or `updateCheck.channel: stable` with Kubernetes, the check reads the list of releases for the latest release instead, every time: the newest release whose notes say it is a stable release. See [Upgrading](/docs/installation/upgrading) for the channels.
+På den stabila kanalen, `APP_TAG=stable` med Docker Compose eller `updateCheck.channel: stable` med Kubernetes, läser kontrollen i stället listan över versioner för att hitta den senaste versionen, varje gång: den nyaste versionen vars anteckningar säger att den är en stabil version. Se [Uppgradering](/docs/installation/upgrading) om kanalerna.
 
 Kontrollen körs när workern startar och därefter en gång om dagen. Den frågar GitHub igen högst var 12:e timme, och högst en gång i timmen efter en begäran som misslyckades.
 
@@ -31,9 +31,9 @@ Kontrollen körs när workern startar och därefter en gång om dagen. Den fråg
 Bara huvudadministratörer får veta det. Det är de som kan uppgradera, och att berätta för någon annan att servern kör en version med ett känt säkerhetsproblem skulle peka ut en server som saknar säkerhetsuppdateringar.
 
 - En nyare version lägger till **Uppdatering tillgänglig** i sidfoten i Dashboarden och i administratörspanelen. Den öppnar uppgraderingsguiden.
-  - When the releases between the version you run and the newer one list breaking changes, the pill's tooltip says how many, and the edition label lists each one, newest release first, as its release notes title it. Minor releases carry breaking changes too, and each title says what to do.
-  - OneUptime Health in the Admin Dashboard names the newer release and those breaking changes. It warns while there are any, while an advisory affects your version, while it cannot tell what lies in between, or once a newer release has been out for more than 30 days. Otherwise it notes the release, without a warning.
-  - On the stable channel, the newer release is the newest stable release. The pill's tooltip says the installation follows the stable channel, and the edition label says so too, with or without a newer release.
+  - När versionerna mellan den du kör och den nyare listar inkompatibla ändringar säger märkets verktygstips hur många, och utgåveetiketten listar var och en, nyaste versionen först, med den titel som versionsanteckningarna ger den. Även mindre versioner har inkompatibla ändringar, och varje titel säger vad du ska göra.
+  - OneUptime-hälsa i administratörspanelen nämner den nyare versionen och de inkompatibla ändringarna. Den varnar medan det finns några, medan ett säkerhetsmeddelande berör din version, medan den inte kan avgöra vad som ligger däremellan, eller när en nyare version har funnits ute i mer än 30 dagar. Annars noterar den versionen, utan varning.
+  - På den stabila kanalen är den nyare versionen den nyaste stabila versionen. Märkets verktygstips säger att installationen följer den stabila kanalen, och det gör utgåveetiketten också, med eller utan en nyare version.
 - Ett publicerat säkerhetsmeddelande som berör den version du kör lägger i stället till **Säkerhetsuppdatering** där, i rött.
 - Administratörspanelens första sida listar då varje säkerhetsmeddelande: dess allvarlighetsgrad, vilka versioner det berör, vilken version som åtgärdar det och en länk till det på GitHub. Den visar också när kontrollen senast läste säkerhetsmeddelandena, och varför den senaste kontrollen misslyckades, om den gjorde det.
 - Dina huvudadministratörer och adressen under Admin-notifierings-e-post (**Inställningar** > **E-post** i administratörspanelen) får ett e-postmeddelande om varje säkerhetsmeddelande som berör din version, och aldrig ett andra.
@@ -64,9 +64,9 @@ Om du i stället vill kontrollera mot en spegel i ditt nätverk pekar du kontrol
 | `updateCheck.url` | `LATEST_RELEASE_CHECK_URL` | `https://api.github.com/repos/OneUptime/oneuptime/releases/latest` |
 | `updateCheck.securityAdvisoriesUrl` | `SECURITY_ADVISORIES_CHECK_URL` | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` |
 
-The check reads the list of releases at the latest release's address without its `/latest`. A mirror whose address does not end in `/releases/latest` has no list to read: nothing then names the breaking changes in between, and OneUptime Health warns of each newer release, as it cannot tell which ones are routine.
+Kontrollen läser listan över versioner på den senaste versionens adress utan dess `/latest`. En spegel vars adress inte slutar på `/releases/latest` har ingen lista att läsa: då nämner ingenting de inkompatibla ändringarna däremellan, och OneUptime-hälsa varnar för varje nyare version, eftersom den inte kan avgöra vilka som är rutin.
 
-On the stable channel, the check finds the newest stable release in that list: a mirror with no list has no stable release to offer, and the Admin Dashboard says the answer is not GitHub's.
+På den stabila kanalen hittar kontrollen den nyaste stabila versionen i den listan: en spegel utan lista har ingen stabil version att erbjuda, och administratörspanelen säger att svaret inte är GitHubs.
 
 ## När GitHub inte går att nå
 

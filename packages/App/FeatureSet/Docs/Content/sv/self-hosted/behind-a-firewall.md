@@ -82,7 +82,7 @@ Larm och bekräftelser behöver ingenting inkommande. Meta postar leverans- och 
 
 ### E-post
 
-Att skicka e-post behöver ingenting inkommande. För att läsa studsar och skräppostanmälningar postar serverns e-posttjänst dem till `POST /api/notification/email/events/<mail service>`, till exempel `/api/notification/email/events/sendgrid`; utan dem står ett e-postmeddelande som studsade efter att e-posttjänsten tog emot det kvar som **Framgång** i E-postloggen. Varje e-posttjänst signerar sina händelser, och OneUptime avvisar varje händelse som inte är signerad med det du sparade: se [Läs studsar och skräppostanmälningar](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Att skicka e-post behöver ingenting inkommande. För att läsa studsar och spamklagomål postar serverns e-posttjänst dem till `POST /api/notification/email/events/<mail service>`, till exempel `/api/notification/email/events/sendgrid`; utan dem står ett e-postmeddelande som studsade efter att e-posttjänsten tog emot det kvar som **Framgång** i E-postloggen. Varje e-posttjänst signerar sina händelser, och OneUptime avvisar varje händelse som inte är signerad med det du sparade: se [Läs studsar och spamklagomål](/docs/emails/email-providers#read-bounces-and-spam-complaints).
 
 ### Slack och Microsoft Teams
 

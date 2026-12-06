@@ -373,7 +373,7 @@ För kontinuerlig profilering skickar de flesta profilerare i stället till den 
 
 OneUptime erbjuder OTLP/gRPC på samma värd som webbappen, på port 443 över TLS. Sätt `OTEL_EXPORTER_OTLP_PROTOCOL` till `grpc` och `OTEL_EXPORTER_OTLP_ENDPOINT` till `https://oneuptime.com:443`, och skicka samma header `x-oneuptime-token`. I en collector använder du exportören `otlp` med `endpoint: oneuptime.com:443` och samma `headers`.
 
-I en installation i egen drift når gRPC bara OneUptime över HTTPS: En okrypterad HTTP-anslutning (h2c) nekas. Om din instans levereras över vanlig HTTP, använd OTLP/HTTP.
+En installation i egen drift tar emot OTLP/gRPC över TLS på port 443 när den själv levererar HTTPS, och utan TLS på port 4317, OpenTelemetrys standard: sätt `OTEL_EXPORTER_OTLP_ENDPOINT` till `http://your-oneuptime-host:4317`, vars `http://` stänger av TLS, eller sätt `tls.insecure: true` i en collectors `otlp`-exportör. På port 443 nekas en okrypterad HTTP-anslutning (h2c). På Docker Compose publicerar `ONEUPTIME_OTLP_GRPC_PORT` port 4317 (se [Skicka OTLP över gRPC](/docs/installation/docker-compose#send-otlp-over-grpc)), och på Kubernetes gör Helm-diagrammets `nginx.ports.otlpGrpc` det.
 
 Två av en nyckels inställningar gäller bara OTLP/HTTP: dess **Gräns för förfrågningar per minut** och dess **Fäst tjänstnamn**. Data som skickas över gRPC behåller det `service.name` de skickades med och räknas inte mot gränsen.
 
@@ -390,7 +390,7 @@ OneUptime svarar på en export så fort data står i kö, och data visas några 
 | `415` | — | `Content-Encoding` stöds inte. | Använd `gzip`, `deflate` eller `zstd`, eller ingen komprimering. |
 | `422` | `PERMISSION_DENIED` | Nyckeln är inaktiverad, eller så är det en webbläsarnyckel som används utanför sina tillåtna origins. | Aktivera nyckeln igen, eller skicka med en servernyckel. |
 | `429` | `RESOURCE_EXHAUSTED` | Nyckelns **Gräns för förfrågningar per minut** är nådd. | Först ingenting: Exportörer försöker igen efter tiden i `Retry-After`. Höj gränsen om det fortsätter. |
-| `503` | `UNAVAILABLE` | OneUptime startar, eller så är intagskön otillgänglig. | Ingenting: OTLP-exportörer försöker själva igen vid `503`. |
+| `503` | `UNAVAILABLE` | OneUptime startar, eller så är intagskön otillgänglig. | Ingenting: OTLP-exportörer försöker själva igen vid `503`, efter `Retry-After`-tiden (5 sekunder). |
 
 `401`, `402`, `413`, `415` och `422` är permanenta fel för OTLP-exportörer: Exportören kastar batchen och loggar felet i stället för att försöka igen.
 
