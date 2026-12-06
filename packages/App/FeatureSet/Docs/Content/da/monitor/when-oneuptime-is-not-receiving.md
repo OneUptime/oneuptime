@@ -54,6 +54,8 @@ env:
 
 OneUptime begynder at føre denne registrering, når du opgraderer til en version, der har den; tid før det bedømmes som altid. Så længe ingen proces registrerer, at den modtager, behandles tiden siden den seneste registrering som et hul i højst en time; derefter tæller stilhed igen, så en registrering, der ikke længere skrives, ikke længe kan skjule et nedbrud af dine ressourcer. Registreringer gemmes i 400 dage, og når OneUptime ikke kan læse dem, bedømmer den stilhed, som om den havde modtaget hele tiden.
 
+OneUptime registrerer også telemetri, den tog imod og derefter mistede, og hvorfor: ClickHouse afviste den, indtil OneUptime gav op, den ventede i køen længere, end OneUptime beholder den, køens Valkey mistede det, den havde, eller projektets scrub-regler kunne ikke læses. Den tid udelades ligesom resten. OneUptime-tilstand i Admin Dashboard viser begge registreringer for den seneste uge, hver gang med hvornår den startede og sluttede, hvor længe den varede, og hvorfor. Dens liste over det, der kræver opmærksomhed, `npm run doctor` og `diagnose.sh` nævner hver af dem i et døgn efter, og supportpakken indeholder den seneste måned af begge.
+
 ## Næste trin
 
 :::cards
