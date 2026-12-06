@@ -205,15 +205,15 @@ Una restauración se ejecuta paso a paso, y la página muestra cada uno:
 OneUptime sigue funcionando con los datos actuales hasta el cambio, y nada de lo que usa cambia antes. Una restauración que falla o se cancela antes del cambio deja todo como estaba, y una que falla durante el cambio vuelve a poner lo que había apartado. La telemetría que llega mientras se restaura ClickHouse no se almacena. Después de restaurar PostgreSQL, es posible que se cierre tu sesión: inicia sesión con una cuenta que esté en la copia.
 
 :::details La restauración dice que la copia se hizo con otro ENCRYPTION_SECRET
-Las credenciales que guarda OneUptime, como la clave de un destino, están cifradas con `ENCRYPTION_SECRET`. Configura el `ENCRYPTION_SECRET` con el que se hizo la copia antes de restaurar, o esas credenciales no se podrán leer después.
+Las credenciales que guarda OneUptime, como la clave de un destino, están cifradas con `ENCRYPTION_SECRET`. Configura el `ENCRYPTION_SECRET` con el que se hizo la copia antes de restaurar, o esas credenciales no se podrán leer después, los inicios de sesión con contraseña fallarán y puede que OneUptime no vuelva a arrancar hasta que lo hagas. Para restaurarla de todos modos, marca la casilla que lo indica en el diálogo de restauración.
 :::
 
 ## Mudarse a un servidor nuevo
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### Definir primero ENCRYPTION_SECRET
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+Antes de que el servidor nuevo arranque por primera vez, dale el `ENCRYPTION_SECRET` de la instalación antigua y sus demás claves: en `config.env` en Docker Compose, en los valores del chart en Kubernetes, como explica [Trasladar OneUptime](/docs/installation/move). Una copia se restaura en cualquiera de los dos, así que esto también traslada una instalación de Docker Compose al chart de Helm. Sin el `ENCRYPTION_SECRET` antiguo, las credenciales que contiene la copia no se pueden leer, los inicios de sesión con contraseña fallan y puede que OneUptime no arranque con los datos restaurados.
 
 ### Instalar OneUptime en el servidor nuevo
 
@@ -260,5 +260,5 @@ Después de cambiar de destino, las copias hechas en el anterior siguen en la li
 - [Edición Enterprise](/docs/self-hosted/enterprise): Licencias y lo que añade la Edición Enterprise.
 - [Actualización](/docs/installation/upgrading): Haz una copia antes de cada actualización.
 - [Docker Compose](/docs/installation/docker-compose): Ejecuta OneUptime en un solo servidor.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [Recuperación ante desastres](/docs/installation/disaster-recovery): Lo que puede perder cada copia, y cómo ensayar una restauración.
 :::
