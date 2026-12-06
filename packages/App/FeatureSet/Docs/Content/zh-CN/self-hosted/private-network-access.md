@@ -144,9 +144,9 @@ outboundConnections:
 
 在出站代理之后，通过 HTTP 进行的连接会像 Webhook 一样经过代理：通过 HTTP 读取的数据源和安全事件连接、威胁情报源、LLM 提供商、OAuth 令牌 URL、OIDC 单点登录、外部日历、MCP 服务器、备份、自定义域名验证、Runbook HTTP 步骤以及 Grafana OnCall 导入，都会使用 `HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY` 中设置的代理，无论它是用地址还是用主机名指定的。用户名或密码中含有 URL 保留的字符（例如 `@`、`:` 或 `%`）时，要用百分号编码书写，例如密码 `p@ss` 写作 `http://user:p%40ss@proxy.internal:3128`，OneUptime 会用解码后的值登录。OneUptime 仍会先检查地址，也从不跟随重定向，但解析名称并建立连接的是代理，因此请在代理本身拒绝链路本地目标，尤其是 `169.254.169.254`。服务器自己发给其合作服务的请求也会经过代理：通过 Amazon SES、Mailgun、Postmark、Resend、SendGrid 和 Microsoft Graph 发送的邮件，通过 Twilio 发送的短信和电话，发往移动应用和浏览器的推送通知，使用 Google 和 Microsoft 登录，Zoom、Google Meet 和 Microsoft Teams 会议，Google SecOps，云市场，以及用于服务器自身 AWS 角色的 AWS STS。Microsoft Teams 机器人也会经过代理：获取用来核验 Teams 每条消息的密钥时、从 Microsoft 获取令牌时，以及发送回复时。代理拒绝请求时，错误会说明这一点，并附上代理的应答（未接受用户名和密码时为 `407`），但从不说出代理本身。`NO_PROXY` 中的主机会被直接连接；对于 OneUptime 会检查地址的连接，会连到它检查过的地址：请把你的内部主机列在那里，可以写名称、`.corp.example` 这样的后缀，或 `10.0.0.0/8` 这样的地址范围。Twilio 自己的客户端只读取 `HTTP_PROXY`：只设置了它时，短信和电话仍会经过它，服务器会记录一次日志，说明其他 HTTPS 请求是直接发出的。EC2 实例元数据服务以及 ECS 和 EKS Pod Identity 的凭据端点向服务器提供它自己的 AWS 凭据，它们只应答本机，因此始终直接访问它们。数据库和 SMTP 连接以及 Git 服务器始终直接连接，不经过代理。
 
-## Behind an outbound proxy
+## 位于出站代理之后
 
-Set the proxy in one place:
+在一个地方设置代理：
 
 :::tabs
 @tab Docker Compose
@@ -164,15 +164,15 @@ outboundProxy:
 ```
 :::
 
-On Docker Compose, the app and the global Runner take them, and so do the worker, the critical worker and the telemetry writer of the scale overlay. The probe takes `GLOBAL_PROBE_1_HTTPS_PROXY_URL` and the settings beside it, and the Docker daemon a proxy of its own: see [Behind an outbound proxy](/docs/installation/docker-compose#behind-an-outbound-proxy). Run `npm start` after you change them. On Kubernetes, the chart sets them on every pod that runs OneUptime's code, the global Runner and the probes included: see [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in the chart's reference.
+在 Docker Compose 上，app 和全局 Runner 会使用这些设置，scale 覆盖文件中的 worker、critical worker 和遥测写入器也会使用。探测器使用 `GLOBAL_PROBE_1_HTTPS_PROXY_URL` 及其旁边的设置，Docker 守护进程则使用它自己的代理：请参阅[位于出站代理之后](/docs/installation/docker-compose#behind-an-outbound-proxy)。修改后运行 `npm start`。在 Kubernetes 上，chart 会在每个运行 OneUptime 代码的 Pod 上设置它们，包括全局 Runner 和探测器：请参阅 chart 参考中的 [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy)。
 
-OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
+无论 `NO_PROXY` 怎么写，OneUptime 自己的服务始终直接访问，因此不必把它们列在那里。它们是 `SERVER_APP_HOSTNAME`、`SERVER_HOME_HOSTNAME`、`DATABASE_HOST`、`CLICKHOUSE_HOST`、`VALKEY_HOST` 和 `TELEMETRY_WRITER_URL` 指定的主机，以及每个 Kubernetes Service：以 `.svc` 或 `.svc.cluster.local` 结尾的名称（集群使用其他域名时，为 `.svc.` 加上该域名）。本机（`localhost`、`127.0.0.1` 和 `::1`）也会直接访问，除非代理就运行在本机上。请把你的其他内部主机列在 `NO_PROXY` 中，例如 Webhook 或 Runbook HTTP 步骤调用的 API。
 
-To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
+要查看服务器使用的设置，请在 Admin Dashboard 中打开支持包。其中的 `outboundProxy` 会按主机和端口指明代理，从不包含其用户名或密码，并列出无论 `NO_PROXY` 怎么写都会直接访问的主机。
 
-## Trust your own certificate authority
+## 信任你自己的证书颁发机构
 
-OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+如果服务器的证书由你自己的证书颁发机构签发，OneUptime 会拒绝它，直到信任该机构为止：例如内部 Webhook、SMTP 中继、SSO 提供商、探测器监控的站点，或检查 TLS 的代理。用一项设置把该机构的 PEM 格式证书交给它：
 
 :::tabs
 @tab Docker Compose
@@ -188,9 +188,9 @@ ssl:
 ```
 :::
 
-On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+在 Docker Compose 上，该文件位于服务器上，Docker Compose 会把它挂载到每个运行 OneUptime 代码的容器中：请参阅[信任你自己的证书颁发机构](/docs/installation/docker-compose#trust-your-own-certificate-authority)。设置后运行 `npm start`。在 Kubernetes 上，chart 会把该 ConfigMap（或 `existingSecret` 指定的 Secret）挂载到每个运行 OneUptime 代码的 Pod 中，包括全局 Runner 和探测器。也可以改用 `pem` 直接提供证书本身：请参阅 chart 参考中的 [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority)。无论哪种方式，OneUptime 除了公共证书颁发机构之外还会信任你的证书颁发机构，合成监视器的浏览器也是如此。
 
-`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+`config.env` 中的 `NODE_EXTRA_CA_CERTS` 不会传到任何容器。用 `NODE_TLS_REJECT_UNAUTHORIZED=0` 或 chart 的 `ssl.skipVerification` 关闭证书检查，会让网络上的任何人都能读取和篡改 OneUptime 发送的内容。Admin Dashboard 中的 **OneUptime 健康状况** 会标记这一点，并指出适用于你的安装的上述设置。
 
 ## 探测器和监视器
 
@@ -221,14 +221,14 @@ probes:
 
 有一个例外。使用 `REGISTER_PROBE_KEY` 自行注册、且自身环境中有 `BILLING_ENABLED=true` 的探测器（即开放注册的托管产品中的全局探测器，任何人都可以注册，所有项目共享全局探测器）即使打开了开关也只访问公网，并会在启动时记录一条警告，说明它忽略了该开关。Docker Compose 和 Helm chart 自带的探测器会自动获得实例的 `BILLING_ENABLED`；请把它也提供给你为这类实例运行的其他任何 `REGISTER_PROBE_KEY` 探测器。探测器没有其他办法知道自己是全局探测器，因此在管理员仪表板中创建、并以 `PROBE_ID` 和 `PROBE_KEY` 运行的全局探测器，会像私有探测器一样遵循开关：如果项目之间不应共享该探测器的网络，就不要在那里打开它。私有探测器在任何实例上都遵循开关。
 
-每个探测器在启动时都会记录其生效的私有网络策略：私有网络监控是开启还是关闭，以及原因。被忽略的值，以及开关向所有项目开放的全局探测器，会在任何 `LOG_LEVEL` 下以警告形式记录。常规的开启或关闭日志行，以及在 `privateNetworkMonitors` 下记录同一决定的 "Probe environment" JSON，会在 `LOG_LEVEL=INFO`（Helm chart 的默认值）下记录；Docker Compose 默认使用 `LOG_LEVEL=ERROR`，因此要在那里看到它们，请设置 `LOG_LEVEL=INFO`。如果你刚修改过的探测器上的监视器仍被拒绝，请先查看这份日志。
+每个探测器在启动时都会记录其生效的私有网络策略：私有网络监控是开启还是关闭，以及原因。被忽略的值，以及开关向所有项目开放的全局探测器，会在任何 `LOG_LEVEL` 下以警告形式记录。常规的开启或关闭日志行，以及在 `privateNetworkMonitors` 下记录同一决定的 "Probe environment" JSON，会在 `LOG_LEVEL=INFO`（Docker Compose 和 Helm chart 的默认值）下记录。在采用该默认值之前安装的 Docker Compose 可能仍以 `LOG_LEVEL=ERROR` 运行，不会输出它们：要在那里看到它们，请设置 `LOG_LEVEL=INFO`。如果你刚修改过的探测器上的监视器仍被拒绝，请先查看这份日志。
 
 打开开关**不会**开放环回、链路本地或云元数据端点。它们在每个探测器上都保持拒绝，这对运行在不属于监视器作者的网络中的探测器最为重要。
 
 > [!WARNING]
 > 对于你代表其他人运营的探测器，请保持关闭。
 
-Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#通过代理连接).
+位于出站代理之后时（`HTTPS_PROXY_URL`、`HTTP_PROXY_URL`），探测器会通过代理发送其监视器的 HTTP 请求，`NO_PROXY` 指定的主机除外，而网络之外的代理通常无法访问私有地址。请像为服务器列出这些主机那样，把它们列在探测器的 `NO_PROXY` 中：按名称、按 `.corp.example` 这样的后缀，或按 `10.0.0.0/8` 这样的地址范围。地址范围匹配的是 URL 中包含该范围内地址的监视器，而不是解析到该范围内的主机名。探测器上的每个监视器都以同样的方式读取这份列表：请参阅[通过代理连接](/docs/probe/custom-probe#通过代理连接)。
 
 ## 验证是否生效
 
