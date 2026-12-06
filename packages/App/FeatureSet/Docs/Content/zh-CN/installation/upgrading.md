@@ -15,7 +15,7 @@
 
 - **一次只升级一个主要版本**（例如 6 → 7 → 8）。不要跳过任何主要版本。
 - **次要版本和补丁版本可以随意跳过**（例如 8.1 → 8.4），只要遵循它们的发行说明即可。
-- **每次升级前都要备份**，并[确认你能够恢复它](/docs/installation/disaster-recovery#rehearse-a-restore)。
+- **每次升级前都要备份**，并[确认你能够恢复它](/docs/installation/disaster-recovery#演练恢复)。
 
 ```mermaid title="一次一个主要版本"
 flowchart TB
