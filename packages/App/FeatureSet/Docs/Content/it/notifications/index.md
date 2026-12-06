@@ -69,7 +69,7 @@ Ogni metodo che verificate in seguito riceve le stesse regole: una regola per og
 
 | Sezione | Cosa controlla |
 | --- | --- |
-| **So we can reach you** | Avete un metodo, ogni metodo aggiunto è verificato, e almeno uno è su un canale che il progetto ha attivato |
+| **So we can reach you** | Avete un metodo, ogni metodo aggiunto è verificato, almeno uno è su un canale che il progetto ha attivato, e nessuno è un numero le cui ultime notifiche non sono state consegnate |
 | **How you want to be paged** | Ogni gravità ha una regola, su ciascuna delle quattro schede delle **Come contattarmi** |
 | **Staying informed** | Venite a sapere quando inizia un turno, e dietro ogni canale attivato nelle **Impostazioni notifiche** c'è un metodo verificato |
 | **Nice to have** | Un numero per le chiamate in entrata, i vostri account Slack e Microsoft Teams, un link al calendario e i vostri campi del profilo |
@@ -82,12 +82,12 @@ Ogni metodo che verificate in seguito riceve le stesse regole: una regola per og
 | --- | --- |
 | **È tutto pronto** | Le chiamate vi raggiungono, e non resta nulla da fare |
 | **Alcune cose devono ancora essere configurate** | Una gravità non ha una regola, o un passaggio non è ancora fatto |
-| **Per ora niente può raggiungerti** | Nessuno dei vostri metodi è utilizzabile: nessuno è verificato, oppure ogni metodo verificato è su un canale che questo progetto ha disattivato |
+| **Per ora niente può raggiungerti** | Nessuno dei vostri metodi è utilizzabile: nessuno è verificato, oppure ogni metodo verificato è su un canale che questo progetto ha disattivato o è un numero le cui ultime notifiche non sono state consegnate |
 | **Sei configurato e al momento non sei di reperibilità** | Tutto è pronto per il giorno in cui una politica vi nominerà |
 
 Finché resta un passaggio, le **Impostazioni utente** si aprono su questo elenco, e su **Metodi di notifica** quando non resta più nulla di essenziale. Un link a un'altra pagina delle **Impostazioni utente** apre comunque quella pagina.
 
-Quando siete in una politica di reperibilità e la vostra configurazione non è finita, la campanella in alto in ogni pagina mostra **Completa la configurazione delle tue notifiche**, e perché: nulla può raggiungervi, una gravità non ha una regola, o il vostro progetto chiede un metodo telefonico che non avete verificato. Apre questo elenco, oppure **Come contattarmi** per il telefono. **Nascondi per una settimana** la nasconde in questo browser, e sparisce da sola appena la vostra configurazione è finita.
+Quando siete in una politica di reperibilità e la vostra configurazione non è finita, la campanella in alto in ogni pagina mostra **Completa la configurazione delle tue notifiche**, e perché: le vostre ultime notifiche non sono state consegnate, nulla può raggiungervi, una gravità non ha una regola, o il vostro progetto chiede un metodo telefonico che non avete verificato. Apre questo elenco, oppure **Come contattarmi** per il telefono. **Nascondi per una settimana** la nasconde in questo browser, e sparisce da sola appena la vostra configurazione è finita.
 
 ## Quando nessuna regola corrisponde
 

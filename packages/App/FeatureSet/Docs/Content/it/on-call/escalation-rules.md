@@ -88,6 +88,15 @@ Un incidente, un avviso o un episodio creato già riconosciuto o risolto — reg
 
 Un livello che non ha nessuno da avvisare quando viene raggiunto viene superato subito: il livello successivo viene avvisato immediatamente, senza attendere. È un livello senza destinatari, e uno i cui destinatari in quel momento non lasciano nessuno da avvisare: un team senza membri, una pianificazione in cui nessuno è reperibile, o persone assenti senza un sostituto, che hanno lasciato il progetto o che non sono raggiungibili in alcun modo. Quando nessun livello ha qualcuno da avvisare, la policy si ferma subito e non si ripete.
 
+Viene superato subito anche un livello di cui nessun avviso è stato consegnato. Quando l'operatore telefonico o il servizio di notifiche push segnala che ogni avviso inviato da un livello è fallito (un SMS non recapitato, una chiamata non riuscita, una notifica push che il telefono non ha mai ricevuto) e alle persone che ha avvisato non resta niente da inviare, il livello successivo viene avvisato immediatamente, senza attendere la fine dell'attesa del livello. Il feed dell'incidente o dell'avviso lo indica. Il livello attende come prima quando uno qualsiasi dei suoi avvisi può ancora raggiungere qualcuno:
+
+- un avviso il cui esito non è ancora stato segnalato, o che è ancora in fase di invio;
+- un'e-mail accettata dal server di posta: OneUptime non può sapere se è arrivata, quindi la considera consegnata;
+- una chiamata che ha squillato ma a cui nessuno ha risposto: ha raggiunto il telefono;
+- una persona le cui regole hanno ancora qualcosa da inviare, come una chiamata dopo 5 minuti, o una notifica che si ripete fino alla conferma.
+
+Un avviso inviato di nuovo dopo un errore non è considerato fallito finché non fallisce il suo ultimo tentativo. L'ultimo livello della policy attende sempre la fine della sua attesa prima che la policy ricominci o si fermi, così un telefono spento non viene avvisato di nuovo entro un minuto. Gli avvisi si fermano come sempre appena l'incidente o l'avviso viene confermato o risolto.
+
 Per ripetere una policy, fai clic su **Modifica** nella scheda **Criterio di ripetizione**, scegli **Ricomincia da Level 1** e imposta **Quante volte ancora?**.
 
 ### Il riepilogo dell'escalation
