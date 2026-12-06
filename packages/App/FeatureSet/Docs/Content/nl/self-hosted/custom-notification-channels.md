@@ -187,13 +187,13 @@ Een verzoek telt als afgeleverd wanneer uw dienst binnen 10 seconden antwoordt m
 
 De uitkomst van elke poging staat in het bereikbaarheidslogboek van de persoon, met de naam van het kanaal en de status waarmee uw dienst antwoordde, nooit de URL. Een oproep die niet wordt afgeleverd, stopt het bereikbaarheidsbeleid niet: als niemand bevestigt, escaleert het zoals gewoonlijk. Houd verderop in uw regels een e-mail- of sms-regel als uw dienst de enige manier is om mensen te bereiken.
 
-### When a Channel Stops Delivering
+### Wanneer een kanaal niet meer aflevert
 
-On the **Aangepaste kanalen** page, each channel's **Status** says how its pages go. **Mislukt** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+Op de pagina **Aangepaste kanalen** zegt de **Status** van elk kanaal hoe de oproepen erdoor gaan. **Mislukt** zegt sinds wanneer ze niet meer aankomen, en waarom: de status waarmee uw dienst antwoordde, zoals HTTP 503, of dat hij niet op tijd antwoordde, de verbinding weigerde, een hostnaam heeft die niet wordt gevonden, of een TLS-certificaat dat OneUptime weigert. **Werkt** zegt wanneer er voor het laatst een oproep aankwam, en **Niet getest** dat er nog geen oproep of test doorheen is gegaan. De URL wordt nooit genoemd.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#bericht-krijgen-als-e-mail-of-de-sondes-stoppen), and once more when the channels deliver again.
+Zolang een kanaal dat aan staat mislukt, noemt OneUptime-gezondheid in het Admin Dashboard het, als iets om op te lossen wanneer het kanaal iedereen oproept. Hoofdbeheerders horen het via hun [Storingsmeldingen](/docs/emails/email-providers#bericht-krijgen-als-e-mail-of-de-sondes-stoppen), en nog eens wanneer de kanalen weer afleveren.
 
-The next page or **Test verzenden** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+De volgende oproep of **Test verzenden** die aankomt, wist dit. Een andere URL of een ander ondertekeningsgeheim opslaan maakt het kanaal weer **Niet getest**.
 
 ## Testverzoeken
 

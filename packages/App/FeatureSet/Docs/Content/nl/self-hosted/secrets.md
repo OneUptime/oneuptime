@@ -1,60 +1,60 @@
-# Secrets
+# Geheimen
 
-A self-hosted OneUptime keeps its stored credentials encrypted with one key, `ENCRYPTION_SECRET`. Keep a copy of it with your backups: a backup restored without it reads every credential it holds as empty. This page lists every secret an installation has, what it protects, what changing it breaks, and how to change it.
+Een zelf gehoste OneUptime bewaart zijn opgeslagen inloggegevens versleuteld met één sleutel, `ENCRYPTION_SECRET`. Bewaar er een kopie van bij uw back-ups: een back-up die zonder die sleutel wordt teruggezet, leest alle inloggegevens die hij bevat als leeg. Deze pagina somt elk geheim van een installatie op, wat het beschermt, wat het wijzigen ervan kapotmaakt en hoe u het wijzigt.
 
 :::cards
-- [ENCRYPTION_SECRET](#encryption_secret): What it protects, and where it is set.
-- [How OneUptime checks it](#how-oneuptime-checks-it): A known text in the database, read at every start.
-- [When it does not match](#when-encryption_secret-does-not-match-the-database): Set it back to the value the data was written with.
-- [Rotate ENCRYPTION_SECRET](#rotate-encryption_secret): One command on Docker Compose, a Job on Kubernetes.
-- [The other secrets](#the-other-secrets): The cluster key, probe and runner keys, datastore passwords, VAPID and Let's Encrypt keys.
+- [ENCRYPTION_SECRET](#encryption_secret): Wat hij beschermt, en waar hij wordt ingesteld.
+- [Hoe OneUptime hem controleert](#hoe-oneuptime-hem-controleert): Een bekende tekst in de database, gelezen bij elke start.
+- [Wanneer hij niet overeenkomt](#wanneer-encryption_secret-niet-overeenkomt-met-de-database): Zet hem terug op de waarde waarmee de gegevens zijn geschreven.
+- [ENCRYPTION_SECRET roteren](#encryption_secret-roteren): Eén opdracht bij Docker Compose, een Job bij Kubernetes.
+- [De andere geheimen](#de-andere-geheimen): De clustersleutel, sonde- en runner-sleutels, wachtwoorden van datastores, VAPID- en Let's Encrypt-sleutels.
 :::
 
 ## ENCRYPTION_SECRET
 
-`ENCRYPTION_SECRET` encrypts every credential OneUptime stores: the server's SMTP, Twilio and email provider settings, single sign-on client secrets, monitor secrets, workflow variables, integration tokens and the private keys of the certificates OneUptime gets from Let's Encrypt. It is also the key of every password hash, and of the hash every API, probe, runner, agent and ingestion key is looked up by.
+`ENCRYPTION_SECRET` versleutelt alle inloggegevens die OneUptime opslaat: de instellingen voor SMTP, Twilio en e-mailproviders van de server, clientgeheimen voor single sign-on, geheimen van monitors, workflowvariabelen, tokens van integraties en de privésleutels van de certificaten die OneUptime van Let's Encrypt krijgt. Het is ook de sleutel van elke wachtwoordhash, en van de hash waarmee elke API-, sonde-, runner-, agent- en ingestiesleutel wordt opgezocht.
 
-| Install | Where it is set |
+| Installatie | Waar hij wordt ingesteld |
 | --- | --- |
-| Docker Compose | `ENCRYPTION_SECRET` in `config.env`. `npm start` gives it a random value on a new install. |
-| Kubernetes | `encryptionSecret` in your Helm values, or the `encryption-secret` key of the `<release>-secrets` Secret the chart makes, or `externalSecrets.encryptionSecret` for a Secret of your own. |
+| Docker Compose | `ENCRYPTION_SECRET` in `config.env`. `npm start` geeft hem een willekeurige waarde bij een nieuwe installatie. |
+| Kubernetes | `encryptionSecret` in uw Helm-waarden, of de sleutel `encryption-secret` van het Secret `<release>-secrets` dat de chart maakt, of `externalSecrets.encryptionSecret` voor een eigen Secret. |
 
-Never change it by editing the value alone on an installation that stores credentials: every one of them then reads as empty. [Rotate it](#rotate-encryption_secret) instead.
+Wijzig hem nooit door alleen de waarde aan te passen op een installatie die inloggegevens opslaat: die lezen dan allemaal als leeg. [Roteer hem](#encryption_secret-roteren) in plaats daarvan.
 
-## How OneUptime checks it
+## Hoe OneUptime hem controleert
 
-The database keeps a known text, encrypted with `ENCRYPTION_SECRET` the first time OneUptime starts. Every start reads it, with one decryption:
+De database bewaart een bekende tekst, versleuteld met `ENCRYPTION_SECRET` de eerste keer dat OneUptime start. Elke start leest die, met één ontsleuteling:
 
-- **It decrypts**: nothing to say.
-- **It does not**: OneUptime does not start, so nothing is written with the wrong key. Its log says why, on one line at any `LOG_LEVEL` but `OFF`, and so do `npm run doctor` and `diagnose.sh`.
+- **Het ontsleutelen lukt**: niets te melden.
+- **Het lukt niet**: OneUptime start niet, zodat er niets met de verkeerde sleutel wordt geschreven. Het log zegt waarom, op één regel bij elk `LOG_LEVEL` behalve `OFF`, en dat doen `npm run doctor` en `diagnose.sh` ook.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+Een installatie die een release van vóór deze controle draaide, heeft nog geen bekende tekst. Haar eerste start leest in plaats daarvan een steekproef van de inloggegevens die ze opslaat, en schrijft de bekende tekst pas wanneer die allemaal met `ENCRYPTION_SECRET` te ontsleutelen zijn. Is dat niet zo, dan zeggen de pagina **Gezondheid** van het Admin Dashboard en het log dat `ENCRYPTION_SECRET` niet de sleutel is, en start OneUptime toch.
 
-`npm run restore` checks a backup the same way before it changes anything, and the Enterprise Edition's restore asks you to tick a box before it restores a backup made with another `ENCRYPTION_SECRET`.
+`npm run restore` controleert een back-up op dezelfde manier voordat het iets wijzigt, en het terugzetten van de Enterprise Edition vraagt u een vakje aan te vinken voordat het een back-up terugzet die met een andere `ENCRYPTION_SECRET` is gemaakt.
 
-## When ENCRYPTION_SECRET does not match the database
+## Wanneer ENCRYPTION_SECRET niet overeenkomt met de database
 
-OneUptime says:
+OneUptime zegt:
 
 > ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
 
-This happens when `ENCRYPTION_SECRET` changed after the data was written: a move to a new server with a new `config.env`, a backup restored onto another installation, a Helm reinstall that made a new `<release>-secrets` Secret, or a typo.
+Dit gebeurt wanneer `ENCRYPTION_SECRET` is gewijzigd nadat de gegevens zijn geschreven: een verhuizing naar een nieuwe server met een nieuwe `config.env`, een back-up die op een andere installatie is teruggezet, een Helm-herinstallatie die een nieuw Secret `<release>-secrets` maakte, of een typefout.
 
 :::steps
-### Find the value the data was written with
+### De waarde vinden waarmee de gegevens zijn geschreven
 
-Look in your backup of `config.env`, in your secret store, or in the Secret of the release that wrote the data:
+Kijk in uw back-up van `config.env`, in uw geheimenopslag, of in het Secret van de release die de gegevens schreef:
 
 ```bash
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
-### Set ENCRYPTION_SECRET back to it
+### ENCRYPTION_SECRET daarop terugzetten
 
-With Docker Compose, put it in `config.env` and run `npm start`. With Kubernetes, set `encryptionSecret` (or the Secret you give the chart) to it and run `helm upgrade`.
+Zet hem bij Docker Compose in `config.env` en voer `npm start` uit. Stel bij Kubernetes `encryptionSecret` (of het Secret dat u de chart geeft) daarop in en voer `helm upgrade` uit.
 :::
 
-Without that value, the stored credentials cannot be read back. To start OneUptime with the key it has anyway, set `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: in `config.env` with Docker Compose, or in the chart's `extraEnv` with Kubernetes:
+Zonder die waarde zijn de opgeslagen inloggegevens niet terug te lezen. Om OneUptime toch te starten met de sleutel die het heeft, stelt u `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` in: in `config.env` bij Docker Compose, of in de `extraEnv` van de chart bij Kubernetes:
 
 ```yaml title="values.yaml"
 extraEnv:
@@ -62,60 +62,60 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime then starts, says on every start that the key does not match, and encrypts what it writes from then on with the key it has. Enter each stored credential again, and make new API, probe and ingestion keys. Take the setting out once `ENCRYPTION_SECRET` is right: a mix of values under two keys is harder to recover than either.
+OneUptime start dan, zegt bij elke start dat de sleutel niet overeenkomt, en versleutelt wat het vanaf dan schrijft met de sleutel die het heeft. Voer alle opgeslagen inloggegevens opnieuw in, en maak nieuwe API-, sonde- en ingestiesleutels. Haal de instelling weg zodra `ENCRYPTION_SECRET` klopt: een mengeling van waarden onder twee sleutels is moeilijker te herstellen dan elk van beide.
 
-## Rotate ENCRYPTION_SECRET
+## ENCRYPTION_SECRET roteren
 
-Rotate `ENCRYPTION_SECRET` when it is still the placeholder `config.example.env` ships, or when it may have leaked. A rotation runs OneUptime with the new key as `ENCRYPTION_SECRET` and the old one as `ENCRYPTION_SECRET_PREVIOUS`, then encrypts every stored value again with the new key:
+Roteer `ENCRYPTION_SECRET` wanneer het nog de placeholder is die `config.example.env` meelevert, of wanneer het mogelijk is uitgelekt. Een rotatie draait OneUptime met de nieuwe sleutel als `ENCRYPTION_SECRET` en de oude als `ENCRYPTION_SECRET_PREVIOUS`, en versleutelt daarna elke opgeslagen waarde opnieuw met de nieuwe sleutel:
 
-- While `ENCRYPTION_SECRET_PREVIOUS` is set, OneUptime reads what either key encrypted and writes with the new one only, so it keeps running throughout, and a pod restarted meanwhile reads everything.
-- Each stored credential is decrypted with the key that wrote it and encrypted again, table by table, in small batches. The lookup hashes of probe, runner, agent, ingestion, monitor and workflow keys are made again from the keys themselves, so those keep working.
-- Passwords, API keys, the master API key, SCIM bearer tokens and blocklist feed secrets are kept only as a hash of the key, never as their text, so they cannot be re-encrypted. While `ENCRYPTION_SECRET_PREVIOUS` is set, each still works, and is hashed again with the new key the first time it is used.
-- Every user is signed out, because sign-in tokens are signed with `ENCRYPTION_SECRET`, and every two-factor backup code stops working: users sign in again and make new backup codes. Password reset and verification links already sent stop working too.
-- Exceptions, security detections and the episodes that private incidents and alerts open are grouped by fingerprints made with `ENCRYPTION_SECRET`: those that arrive after the rotation start new groups instead of joining the ones from before. A search for an end user's session replays finds only the sessions recorded after it.
-- Backups made before the rotation restore only with the old key. Keep it with them.
+- Zolang `ENCRYPTION_SECRET_PREVIOUS` is ingesteld, leest OneUptime wat een van beide sleutels heeft versleuteld en schrijft het alleen met de nieuwe, zodat het de hele tijd blijft draaien, en een pod die intussen opnieuw start, alles leest.
+- Alle opgeslagen inloggegevens worden ontsleuteld met de sleutel die ze schreef en opnieuw versleuteld, tabel voor tabel, in kleine batches. De opzoekhashes van sonde-, runner-, agent-, ingestie-, monitor- en workflowsleutels worden opnieuw gemaakt uit de sleutels zelf, zodat die blijven werken.
+- Wachtwoorden, API-sleutels, de master API-sleutel, SCIM-bearer-tokens en geheimen van blokkeerlijstfeeds worden alleen als hash van de sleutel bewaard, nooit als tekst, dus ze kunnen niet opnieuw worden versleuteld. Zolang `ENCRYPTION_SECRET_PREVIOUS` is ingesteld, werkt elk ervan nog, en wordt het de eerste keer dat het wordt gebruikt opnieuw gehasht met de nieuwe sleutel.
+- Elke gebruiker wordt afgemeld, omdat aanmeldtokens met `ENCRYPTION_SECRET` zijn ondertekend, en elke back-upcode voor tweefactorauthenticatie werkt niet meer: gebruikers melden zich opnieuw aan en maken nieuwe back-upcodes. Links om een wachtwoord opnieuw in te stellen en verificatielinks die al zijn verstuurd, werken ook niet meer.
+- Uitzonderingen, beveiligingsdetecties en de episodes die privé-incidenten en -waarschuwingen openen, worden gegroepeerd op vingerafdrukken die met `ENCRYPTION_SECRET` zijn gemaakt: wat na de rotatie binnenkomt, begint nieuwe groepen in plaats van zich bij die van ervoor te voegen. Een zoekopdracht naar de sessieherhalingen van een eindgebruiker vindt alleen de sessies die daarna zijn opgenomen.
+- Back-ups die vóór de rotatie zijn gemaakt, zijn alleen met de oude sleutel terug te zetten. Bewaar die erbij.
 
-A dry run changes nothing: it counts the rows that hold encrypted values, checks that a sample of them decrypts with the old key, and lists the API keys and SCIM tokens not hashed again yet, and how many users have not signed in since. A rotation that stops part way, for any reason, is run again the same way, and carries on: what it already re-encrypted reads with the new key and is left as it is.
+Een proefrun wijzigt niets: hij telt de rijen met versleutelde waarden, controleert of een steekproef ervan met de oude sleutel te ontsleutelen is, en somt de API-sleutels en SCIM-tokens op die nog niet opnieuw zijn gehasht, en hoeveel gebruikers zich sindsdien niet hebben aangemeld. Een rotatie die halverwege stopt, om welke reden ook, draait u op dezelfde manier opnieuw, en ze gaat verder: wat al opnieuw is versleuteld, leest met de nieuwe sleutel en blijft zoals het is.
 
 :::tabs
 @tab Docker Compose
 :::steps
-### See what a rotation does
+### Bekijken wat een rotatie doet
 
-From the folder OneUptime was installed in:
+Vanuit de map waarin OneUptime is geïnstalleerd:
 
 ```bash
 npm run rotate-encryption-secret
 ```
 
-It stops, without changing anything, when `ENCRYPTION_SECRET` is not the key the database was encrypted with.
+Het stopt, zonder iets te wijzigen, wanneer `ENCRYPTION_SECRET` niet de sleutel is waarmee de database is versleuteld.
 
-### Rotate with one command
+### Roteren met één opdracht
 
 ```bash
 npm run rotate-encryption-secret -- --apply
 ```
 
-It asks before it starts. It then copies `config.env` beside it, gives `ENCRYPTION_SECRET` a new random value and `ENCRYPTION_SECRET_PREVIOUS` the old one, restarts OneUptime with both, and encrypts every stored value again with the new key.
+Het vraagt om bevestiging voordat het begint. Daarna kopieert het `config.env` ernaast, geeft het `ENCRYPTION_SECRET` een nieuwe willekeurige waarde en `ENCRYPTION_SECRET_PREVIOUS` de oude, start het OneUptime met beide opnieuw, en versleutelt het elke opgeslagen waarde opnieuw met de nieuwe sleutel.
 
-### Take the old key out of config.env
+### De oude sleutel uit config.env halen
 
-Run `npm run rotate-encryption-secret` again from time to time. Once it lists no API key or SCIM token left to hash again, or you have made new ones for those it lists, take `ENCRYPTION_SECRET_PREVIOUS` out of `config.env` and run `npm start`. A user who had not signed in by then signs in after resetting their password. Until the rotation has finished, OneUptime does not start without the old key: put it back and run the rotation again.
+Voer `npm run rotate-encryption-secret` af en toe opnieuw uit. Zodra het geen API-sleutel of SCIM-token meer noemt die opnieuw moet worden gehasht, of u nieuwe hebt gemaakt voor de sleutels die het noemt, haalt u `ENCRYPTION_SECRET_PREVIOUS` uit `config.env` en voert u `npm start` uit. Een gebruiker die zich tot dan niet had aangemeld, meldt zich aan nadat hij zijn wachtwoord opnieuw heeft ingesteld. Zolang de rotatie niet klaar is, start OneUptime niet zonder de oude sleutel: zet die terug en draai de rotatie opnieuw.
 :::
 @tab Kubernetes
 :::steps
-### Keep the old key in a Secret
+### De oude sleutel in een Secret bewaren
 
-Copy the value the release runs with into a Secret of its own. With the chart's own Secret:
+Kopieer de waarde waarmee de release draait naar een eigen Secret. Met het eigen Secret van de chart:
 
 ```bash
 kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace> \
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
-### Run the pods with both keys
+### De pods met beide sleutels draaien
 
-Set the new key (`encryptionSecret`, or the Secret `externalSecrets.encryptionSecret` names), name the old one, and upgrade:
+Stel de nieuwe sleutel in (`encryptionSecret`, of het Secret dat `externalSecrets.encryptionSecret` noemt), noem de oude, en upgrade:
 
 ```yaml title="values.yaml"
 encryptionSecret: <the new key, from openssl rand -hex 32>
@@ -126,50 +126,50 @@ encryptionSecretRotation:
       passwordKey: encryption-secret
 ```
 
-Wait for every pod to run the new release: a pod that still runs with only the old key writes values the rotation has to find again.
+Wacht tot elke pod de nieuwe release draait: een pod die nog met alleen de oude sleutel draait, schrijft waarden die de rotatie opnieuw moet vinden.
 
-### Run the rotation Job
+### De rotatie-Job draaien
 
-Upgrade once more with `encryptionSecretRotation.runJob: true`. The `<release>-rotate-encryption-secret-<revision>` Job encrypts every stored value again with the new key. Its log says what it did, and lists the API keys and SCIM tokens not hashed again yet:
+Upgrade nog een keer met `encryptionSecretRotation.runJob: true`. De Job `<release>-rotate-encryption-secret-<revision>` versleutelt elke opgeslagen waarde opnieuw met de nieuwe sleutel. Zijn log zegt wat hij deed, en somt de API-sleutels en SCIM-tokens op die nog niet opnieuw zijn gehasht:
 
 ```bash
 kubectl logs job/<release>-rotate-encryption-secret-<revision> -n <namespace>
 ```
 
-When it fails, upgrade again to run it again: it carries on.
+Mislukt hij, upgrade dan opnieuw om hem opnieuw te draaien: hij gaat verder.
 
-### Take the old key out of the release
+### De oude sleutel uit de release halen
 
-Once the Job's log, or a later run of it, lists no API key or SCIM token left to hash again, set `runJob` back to `false`, empty `encryptionSecretRotation.previousSecret`, and upgrade. Until the rotation has finished, the pods do not start without the old key.
+Zodra het log van de Job, of van een latere run ervan, geen API-sleutel of SCIM-token meer noemt die opnieuw moet worden gehasht, zet u `runJob` terug op `false`, maakt u `encryptionSecretRotation.previousSecret` leeg en upgradet u. Zolang de rotatie niet klaar is, starten de pods niet zonder de oude sleutel.
 :::
 :::
 
-## The other secrets
+## De andere geheimen
 
-None of these encrypts what OneUptime stores, so each can be changed with the setting alone, at the cost given.
+Geen van deze versleutelt wat OneUptime opslaat, dus elk ervan kan worden gewijzigd met alleen de instelling, tegen de genoemde prijs.
 
-While `ONEUPTIME_SECRET` or `REGISTER_PROBE_KEY` is unset or still a value the OneUptime repository ships, or a datastore password still holds one, the **OneUptime Health** page of the Admin Dashboard says so, naming the setting and never its value.
+Zolang `ONEUPTIME_SECRET` of `REGISTER_PROBE_KEY` niet is ingesteld of nog een waarde is die de OneUptime-repository meelevert, of een wachtwoord van een datastore er nog een bevat, zegt de pagina **OneUptime-gezondheid** van het Admin Dashboard dat, met de naam van de instelling en nooit de waarde ervan.
 
 ### ONEUPTIME_SECRET
 
-The cluster key OneUptime's own services present to each other. On Docker Compose, set a new value in `config.env` and run `npm start`, which recreates every container with it. On Kubernetes, set `oneuptimeSecret` (or `externalSecrets.oneuptimeSecret`) and upgrade: until every pod runs the new release, calls between an old pod and a new one are refused.
+De clustersleutel die de eigen services van OneUptime aan elkaar tonen. Stel bij Docker Compose een nieuwe waarde in `config.env` in en voer `npm start` uit, dat elke container ermee opnieuw maakt. Stel bij Kubernetes `oneuptimeSecret` (of `externalSecrets.oneuptimeSecret`) in en upgrade: totdat elke pod de nieuwe release draait, worden aanroepen tussen een oude en een nieuwe pod geweigerd.
 
 ### REGISTER_PROBE_KEY
 
-What a probe presents to register as a global probe. Probes already registered keep working. A probe you run outside the installation registers with the new value from then on: set it there too. On Docker Compose, set it in `config.env` and run `npm start`; on Kubernetes, set `registerProbeKey` (or `externalSecrets.registerProbeKey`) and upgrade.
+Wat een sonde toont om zich als globale sonde te registreren. Sondes die al geregistreerd zijn, blijven werken. Een sonde die u buiten de installatie draait, registreert zich vanaf dan met de nieuwe waarde: stel die daar ook in. Stel hem bij Docker Compose in `config.env` in en voer `npm start` uit; stel bij Kubernetes `registerProbeKey` (of `externalSecrets.registerProbeKey`) in en upgrade.
 
-### Probe and runner keys
+### Sonde- en runner-sleutels
 
-The bundled global probes and Runner present `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` and `GLOBAL_RUNNER_KEY`, and register again with them at every start: set a new value in `config.env` and run `npm start`, with no gap in monitoring. A probe or Runner added to a project has a key OneUptime made: the **Reset Probe Key** button on the probe's page, or the **Reset Runner Key** button on the Runner's page, makes a new one, which you then give the probe or Runner. Rotating `ENCRYPTION_SECRET` keeps every one of these keys working.
+De meegeleverde globale sondes en Runner tonen `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` en `GLOBAL_RUNNER_KEY`, en registreren zich daarmee opnieuw bij elke start: stel een nieuwe waarde in `config.env` in en voer `npm start` uit, zonder onderbreking van de monitoring. Een sonde of Runner die aan een project is toegevoegd, heeft een sleutel die OneUptime heeft gemaakt: de knop **Sondesleutel opnieuw instellen** op de pagina van de sonde, of de knop **Runbook-agentsleutel opnieuw instellen** op de pagina van de Runner, maakt een nieuwe, die u daarna aan de sonde of Runner geeft. Het roteren van `ENCRYPTION_SECRET` houdt al deze sleutels werkend.
 
-### Datastore passwords
+### Wachtwoorden van datastores
 
-`DATABASE_PASSWORD` is PostgreSQL's, and PostgreSQL takes it only when it creates its database: change the password in PostgreSQL first (`ALTER USER`), then set the same value in `config.env` and run `npm start`. The ClickHouse and Valkey that Docker Compose runs take `CLICKHOUSE_PASSWORD` and `VALKEY_PASSWORD` at every start, so a new value in `config.env` and `npm start` is enough, and ClickHouse keeps its data. A datastore OneUptime does not run takes a new password where it is managed first, then in OneUptime's settings or your Helm values.
+`DATABASE_PASSWORD` is dat van PostgreSQL, en PostgreSQL neemt het alleen over wanneer het zijn database aanmaakt: wijzig het wachtwoord eerst in PostgreSQL (`ALTER USER`), stel daarna dezelfde waarde in `config.env` in en voer `npm start` uit. De ClickHouse en Valkey die Docker Compose draait, nemen `CLICKHOUSE_PASSWORD` en `VALKEY_PASSWORD` bij elke start over, dus een nieuwe waarde in `config.env` en `npm start` is genoeg, en ClickHouse houdt zijn gegevens. Een datastore die OneUptime niet zelf draait, krijgt een nieuw wachtwoord eerst waar die wordt beheerd, en daarna in de instellingen van OneUptime of in uw Helm-waarden.
 
-### VAPID keys
+### VAPID-sleutels
 
-`VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (the chart's `vapid` values) sign browser push notifications. A new pair stops every browser subscribed with the old one: users turn browser notifications on again. Set both together, then run `npm start` or upgrade.
+`VAPID_PUBLIC_KEY` en `VAPID_PRIVATE_KEY` (de `vapid`-waarden van de chart) ondertekenen pushmeldingen in de browser. Een nieuw paar stopt elke browser die met het oude paar is geabonneerd: gebruikers zetten browsermeldingen opnieuw aan. Stel beide samen in en voer daarna `npm start` uit of upgrade.
 
-### Let's Encrypt account key
+### Let's Encrypt-accountsleutel
 
-`LETS_ENCRYPT_ACCOUNT_KEY` (the chart's `letsEncrypt.accountKey`, or `letsEncrypt.existingSecret`) is the account OneUptime orders certificates for custom domains with. Left empty, OneUptime makes one and stores it encrypted with `ENCRYPTION_SECRET`. A new key is a new account: certificates already issued keep working, and renewals are ordered with the new account.
+`LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` van de chart, of `letsEncrypt.existingSecret`) is het account waarmee OneUptime certificaten voor aangepaste domeinen bestelt. Blijft het leeg, dan maakt OneUptime er een en slaat het dat versleuteld met `ENCRYPTION_SECRET` op. Een nieuwe sleutel is een nieuw account: certificaten die al zijn uitgegeven, blijven werken, en verlengingen worden met het nieuwe account besteld.

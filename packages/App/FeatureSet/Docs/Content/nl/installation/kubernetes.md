@@ -7,12 +7,12 @@ Draai OneUptime op uw eigen Kubernetes-cluster met de Helm-chart. Uw OneUptime-s
 - [Een back-up van uw gegevens maken](#een-back-up-van-uw-gegevens-maken): PostgreSQL en ClickHouse, naar opslag buiten het cluster.
 - [Uw sleutels bewaren](#uw-sleutels-bewaren): Waarzonder uw back-ups niet te lezen zijn.
 - [OneUptime van buitenaf bewaken](#oneuptime-van-buitenaf-bewaken): Hoor van elders wanneer het stopt.
-- [Troubleshooting](#troubleshooting): diagnose.sh, the pods' logs, OneUptime Health, and what to check first.
+- [Problemen oplossen](#problemen-oplossen): diagnose.sh, de logs van de pods, OneUptime-gezondheid, en wat u eerst controleert.
 :::
 
 ## De chart installeren
 
-Maak een `values.yaml` met de domeinnaam of het IP-adres dat men gaat gebruiken, zonder `http://`:
+Maak een `values.yaml` met de domeinnaam of het IP-adres dat men gaat gebruiken, zonder `http://`, en de grootte waarop het moet draaien:
 
 ```yaml title="values.yaml"
 host: oneuptime.example.com
@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` sizes every pod and volume. `small` runs one pod of each service, for one team or a trial. `medium` runs two of each, with autoscaling, for production. With `scale: auto`, the chart chooses between the two from your cluster's nodes. [Sizing](/docs/installation/sizing) says how much telemetry each keeps. Without `scale`, each service runs one pod with little CPU and memory, and the install notes say what that leaves out.
+`scale` bepaalt de grootte van elke pod en elk volume. `small` draait één pod van elke service, voor één team of een proefperiode. `medium` draait er twee van elk, met autoscaling, voor productie. Met `scale: auto` kiest de chart tussen die twee op basis van de nodes van uw cluster. [Sizing en capaciteitsplanning](/docs/installation/sizing) zegt hoeveel telemetrie elk bewaart. Zonder `scale` draait elke service één pod met weinig CPU en geheugen, en de installatienotities zeggen wat daardoor ontbreekt.
 
 Installeer daarna de chart:
 
@@ -57,16 +57,16 @@ firstAdmin:
 
 Zodra de server een account heeft, wordt geen van beide nog gebruikt en kunt u die Secret verwijderen. Wilt u registratie vanaf de eerste start uit hebben, zodat alleen mensen die voor een project zijn uitgenodigd een account kunnen aanmaken, zet dan ook `disableSignup: true`. OneUptime leest dit één keer, zolang de server nieuw is: daarna beslist **Registratie toestaan** onder **Instellingen > Authenticatie** in het Admin Dashboard.
 
-### Check your installation
+### Uw installatie controleren
 
-When something does not work, run `diagnose.sh` on a computer whose `kubectl` reaches the cluster. It checks a Helm install as the doctor checks Docker Compose: every pod and why one does not start, an upgrade that is stuck, PostgreSQL, ClickHouse and Valkey, what OneUptime says is wrong with itself, the address people open and its certificate, and the ingress. It only reads, and it ends with what it found, worst first, each with its fix. Every OneUptime serves the script of its own release:
+Werkt er iets niet, voer dan `diagnose.sh` uit op een computer waarvan `kubectl` het cluster bereikt. Het controleert een Helm-installatie zoals de doctor Docker Compose controleert: elke pod en waarom er een niet start, een upgrade die vastzit, PostgreSQL, ClickHouse en Valkey, wat er volgens OneUptime zelf met OneUptime mis is, het adres dat mensen openen en het certificaat ervan, en de ingress. Het leest alleen, en eindigt met wat het vond, het ernstigste eerst, elk met de oplossing. Elke OneUptime serveert het script van zijn eigen versie:
 
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-It finds the release and its namespace itself; name them with `--namespace` and `--release` when it cannot. While OneUptime does not answer, download the script from `https://oneuptime.com/install/diagnose`, the latest release's, which checks earlier releases too. It exits with `1` when something needs fixing, and with `2` when it could not run a check.
+Het vindt de release en de namespace ervan zelf; noem ze met `--namespace` en `--release` als dat niet lukt. Zolang OneUptime niet antwoordt, downloadt u het script van `https://oneuptime.com/install/diagnose`, dat van de nieuwste versie, dat ook eerdere versies controleert. Het eindigt met `1` als er iets moet worden opgelost, en met `2` als het een controle niet kon uitvoeren.
 
 ## Een back-up van uw gegevens maken
 
@@ -89,19 +89,19 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Met dit schema wordt er elke dag om 03:00 een back-up van PostgreSQL gemaakt. CloudNativePG verwijdert oude volume-snapshots niet, dus verwijder zelf de snapshots die u niet meer nodig hebt. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+Met dit schema wordt er elke dag om 03:00 een back-up van PostgreSQL gemaakt. CloudNativePG verwijdert oude volume-snapshots niet, dus verwijder zelf de snapshots die u niet meer nodig hebt. [Noodherstel](/docs/installation/disaster-recovery) zegt hoeveel elke manier kan verliezen, en hoe u terugzetten oefent.
 
 ### OneUptime over uw back-ups vertellen
 
-OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+OneUptime kan uw snapshots niet zien, tenzij ze het vertellen. Laat uw back-uptool deze opdracht uitvoeren telkens wanneer een back-up klaar is, met `failed` in plaats van `succeeded` voor een back-up die mislukte:
 
 ```bash
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
 ```
 
-The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+De opdracht draait in de app-pod van OneUptime, die de clustersleutel heeft, en vertelt OneUptime dat er zojuist een back-up klaar is. Voer haar uit waar `kubectl` uw cluster bereikt.
 
-The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+De opdracht kan ook zeggen hoe groot de back-up was, met `--size-bytes`, en wanneer hij klaar was, met `--finished-at`, zoals `--finished-at 2026-12-04T03:00:00Z`. Zonder `--finished-at` neemt OneUptime het tijdstip waarop de opdracht draait.
 
 Het onderdeel Back-ups op de pagina **Serverinstelling** van het Admin Dashboard toont dan wanneer de laatste back-up klaar was. Het zegt het als de laatste mislukte, en toont uw back-ups als verouderd als er 7 dagen lang geen klaar is gekomen.
 
@@ -136,14 +136,14 @@ spec:
                 onError: Continue
 ```
 
-With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+Sluit met elk ander hulpmiddel het script dat uw back-ups uitvoert af met de opdracht, zodat ook een mislukte back-up dat zegt:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
 ```
 
-If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
+Kunnen uw back-ups de opdracht niet uitvoeren, klik dan in plaats daarvan op **Van deze server wordt een back-up gemaakt** bij het onderdeel Back-ups, en OneUptime gelooft u op uw woord.
 
 ## Uw sleutels bewaren
 
@@ -173,42 +173,42 @@ Elk verzoek is een POST van de OneUptime-versie, en verder niets. Bovenaan **One
 
 Richt daarnaast een HTTP-monitor op `https://<host>/status/health`. Die antwoordt `200` zolang niets op **OneUptime-gezondheid** moet worden opgelost, en `503` zolang er wel iets is, of zolang OneUptime het niet kan zeggen. Hij vraagt niet om aanmelden, dus zegt hij niet meer dan `ok`, `degraded` of `unknown`. `/status/database`, `/status/global-cache` en `/status/analytics-database` antwoorden `200` zolang PostgreSQL, Valkey en ClickHouse dat doen.
 
-## Troubleshooting
+## Problemen oplossen
 
-Start with [`diagnose.sh`](#check-your-installation), on a computer whose `kubectl` reaches the cluster. It checks the pods, the databases, the volumes, the ingress and the address people open, then prints what OneUptime says is wrong with itself, each with its fix and a link to its guide:
+Begin met [`diagnose.sh`](#uw-installatie-controleren), op een computer waarvan `kubectl` het cluster bereikt. Het controleert de pods, de databases, de volumes, de ingress en het adres dat mensen openen, en drukt daarna af wat er volgens OneUptime zelf met OneUptime mis is, elk met de oplossing en een link naar de handleiding ervan:
 
 ```bash
 bash diagnose.sh
 ```
 
-The Admin Dashboard lists the same findings at the top of **OneUptime Health**, and [OneUptime Health](/docs/self-hosted/oneuptime-health) explains each one, with the commands that confirm and fix it. `helm test my-oneuptime --logs` asks OneUptime for them from inside the cluster, with nothing to download.
+Het Admin Dashboard toont dezelfde bevindingen bovenaan **OneUptime-gezondheid**, en [OneUptime-gezondheid](/docs/self-hosted/oneuptime-health) legt elk ervan uit, met de opdrachten die het bevestigen en oplossen. `helm test my-oneuptime --logs` vraagt OneUptime er vanuit het cluster om, zonder iets te downloaden.
 
-To see the errors each of OneUptime's pods logged in the last hour too, each line with its pod and its time, add `--logs`. `--since` reads further back, and `--component` reads one component's pods, such as nginx's:
+Om ook de fouten te zien die elk van de pods van OneUptime het afgelopen uur heeft gelogd, elke regel met de pod en het tijdstip ervan, voegt u `--logs` toe. `--since` leest verder terug, en `--component` leest de pods van één onderdeel, zoals die van nginx:
 
 ```bash
 bash diagnose.sh --logs
 bash diagnose.sh --logs --since 6h --component nginx
 ```
 
-It reads every replica and every container, init containers too, and for a container that restarted, the run before the restart, whose log says why it stopped. Each component shows its last 10 errors and how many there were. Without the script, `kubectl` reads the same logs, as every pod of OneUptime carries the label `appname=oneuptime`:
+Het leest elke replica en elke container, ook init-containers, en voor een container die opnieuw is gestart de run vóór de herstart, waarvan het log zegt waarom hij stopte. Elk onderdeel toont zijn laatste 10 fouten en hoeveel het er waren. Zonder het script leest `kubectl` dezelfde logs, want elke pod van OneUptime heeft het label `appname=oneuptime`:
 
 ```bash
 kubectl logs -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
 ```
 
-With a label, `kubectl logs` reads only the last 10 lines of each log unless `--tail=-1` says otherwise, and stops at the first pod still starting unless `--ignore-errors` says otherwise.
+Met een label leest `kubectl logs` alleen de laatste 10 regels van elk log, tenzij `--tail=-1` iets anders zegt, en stopt het bij de eerste pod die nog start, tenzij `--ignore-errors` iets anders zegt.
 
-### What the chart warns about
+### Waarvoor de chart waarschuwt
 
-`helm install` and `helm upgrade` end with the chart's warnings about your values: incoming email that is refused, settings that no longer reach the cache, a second way in around your ingress controller, autoscaling that cannot work, and more. They scroll away in a CI log, and Argo CD and Flux never show them. The chart also renders them into the ConfigMap `<release>-chart-findings`, which the app pods mount: **OneUptime Health** lists each warning with its fix, and `diagnose.sh` prints them before anything else.
+`helm install` en `helm upgrade` eindigen met de waarschuwingen van de chart over uw waarden: inkomende e-mail die wordt geweigerd, instellingen die de cache niet meer bereiken, een tweede ingang langs uw ingress-controller, autoscaling die niet kan werken, en meer. In een CI-log scrollen ze weg, en Argo CD en Flux tonen ze nooit. De chart schrijft ze daarom ook in de ConfigMap `<release>-chart-findings`, die de app-pods koppelen: **OneUptime-gezondheid** noemt elke waarschuwing met de oplossing, en `diagnose.sh` drukt ze af vóór al het andere.
 
 ```bash
 kubectl get configmap my-oneuptime-chart-findings -o yaml
 ```
 
-Change the value each warning names in your Helm values and run `helm upgrade`, or sync the application in Argo CD: a warning is gone once the chart renders without it. When **OneUptime Health** says it could not read them, run `helm upgrade` or sync again, so the chart writes the ConfigMap again.
+Wijzig de waarde die elke waarschuwing noemt in uw Helm-waarden en voer `helm upgrade` uit, of synchroniseer de applicatie in Argo CD: een waarschuwing verdwijnt zodra de chart zonder haar wordt gerenderd. Zegt **OneUptime-gezondheid** dat het ze niet kon lezen, voer dan opnieuw `helm upgrade` uit of synchroniseer opnieuw, zodat de chart de ConfigMap opnieuw schrijft.
 
-### Pods are not ready
+### Pods zijn niet gereed
 
 ```bash
 kubectl get pods
@@ -216,40 +216,40 @@ kubectl describe pod <pod>
 kubectl logs <pod> --previous --tail=200
 ```
 
-- **Pending:** no node has the CPU or memory the pod asks for, or its volume claim is not bound. `kubectl describe pod` says which.
-- **Running, but not ready:** as it starts, each pod of the app, the workers, the telemetry writer and ingest waits until PostgreSQL, Valkey and ClickHouse answer, so Kubernetes does not restart it. Its log says which one it waits for and why, such as a password the database refuses. Fix what the line names in your Helm values, then run `helm upgrade`. After an upgrade, the new pods also wait for the release's migrations: see [The migrate Job failed](#the-migrate-job-failed).
-- **CrashLoopBackOff:** the log of the run before the last restart says why it stopped, and `diagnose.sh` names the container, how its last run ended and the first error line of that run's log. `OOMKilled` in `kubectl describe pod` means it needs more memory: raise `resources.limits.memory` in its section of your Helm values, then run `helm upgrade`.
-- **ImagePullBackOff:** the cluster cannot pull the image. Check that its nodes reach the registry.
+- **Pending:** geen node heeft de CPU of het geheugen dat de pod vraagt, of de volumeclaim ervan is niet gebonden. `kubectl describe pod` zegt welke van beide.
+- **Running, maar niet gereed:** bij het starten wacht elke pod van de app, de workers, de telemetrie-writer en ingest tot PostgreSQL, Valkey en ClickHouse antwoorden, zodat Kubernetes hem niet opnieuw start. Het log ervan zegt op welke hij wacht en waarom, zoals een wachtwoord dat de database weigert. Los op wat de regel noemt in uw Helm-waarden en voer daarna `helm upgrade` uit. Na een upgrade wachten de nieuwe pods ook op de migraties van de versie: zie [De migrate-Job is mislukt](#de-migrate-job-is-mislukt).
+- **CrashLoopBackOff:** het log van de run vóór de laatste herstart zegt waarom hij stopte, en `diagnose.sh` noemt de container, hoe de laatste run ervan eindigde en de eerste foutregel uit het log van die run. `OOMKilled` in `kubectl describe pod` betekent dat hij meer geheugen nodig heeft: verhoog `resources.limits.memory` in zijn sectie van uw Helm-waarden en voer daarna `helm upgrade` uit.
+- **ImagePullBackOff:** het cluster kan de image niet ophalen. Controleer of de nodes ervan het register bereiken.
 
-What the app's pods wait for, in their log:
+Waarop de pods van de app wachten, in hun log:
 
 ```bash
 kubectl logs deployment/my-oneuptime-app | grep "Waiting for"
 ```
 
-### The migrate Job failed
+### De migrate-Job is mislukt
 
-With the chart's default `migrate.hook: false`, `helm upgrade` returns at once: the migrate Job applies the new release's database migrations in the background, and the new pods wait for them, not ready, while the old pods keep serving. With `migrate.hook: true`, `helm upgrade` waits for the Job, and fails when it fails. `diagnose.sh` says when the Job failed, with the end of its log, or has run for more than 15 minutes. Read its log:
+Met de standaardwaarde `migrate.hook: false` van de chart is `helm upgrade` meteen klaar: de migrate-Job past de databasemigraties van de nieuwe versie op de achtergrond toe, en de nieuwe pods wachten erop, niet gereed, terwijl de oude pods blijven serveren. Met `migrate.hook: true` wacht `helm upgrade` op de Job, en mislukt het wanneer die mislukt. `diagnose.sh` zegt wanneer de Job is mislukt, met het einde van zijn log, of langer dan 15 minuten heeft gedraaid. Lees zijn log:
 
 ```bash
 kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-Fix what the log names, then run the migrations again, as [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) shows.
+Los op wat het log noemt en voer daarna de migraties opnieuw uit, zoals [De migraties opnieuw uitvoeren](/docs/installation/upgrading#de-migraties-opnieuw-uitvoeren) laat zien.
 
-### The address does not open, or its certificate is not trusted
+### Het adres opent niet, of het certificaat wordt niet vertrouwd
 
-`diagnose.sh` asks the address people open, from inside the cluster and from your computer, and says what it found. Then look at what stands in front of OneUptime:
+`diagnose.sh` vraagt het adres op dat mensen openen, vanuit het cluster en vanaf uw computer, en zegt wat het vond. Kijk daarna naar wat er vóór OneUptime staat:
 
 ```bash
 kubectl get ingress,service
 kubectl describe certificate -A
 ```
 
-With your own ingress controller (`ingress.enabled`), check that the Ingress has an address and that its host is your `host`. With cert-manager, `kubectl describe certificate` says why a certificate was not issued or renewed. [Turn on HTTPS](/docs/installation/self-hosting-guide#turn-on-https) covers each way.
+Controleer met uw eigen ingress-controller (`ingress.enabled`) of de Ingress een adres heeft en of de host ervan uw `host` is. Met cert-manager zegt `kubectl describe certificate` waarom een certificaat niet is uitgegeven of verlengd. [HTTPS inschakelen](/docs/installation/self-hosting-guide#https-inschakelen) beschrijft elke manier.
 
-### A volume is full
+### Een volume is vol
 
 ```bash
 kubectl get pvc
@@ -257,28 +257,28 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- df -h /var/lib/clickhouse
 ```
 
-Raise the volume's size in your Helm values, `postgresql.primary.persistence.size` or `clickhouse.persistence.size`, then run `helm upgrade`: the chart grows the claim in place when its storage class allows it. Automatic pruning, on the **ClickHouse** page of OneUptime Health, keeps ClickHouse's disk from filling.
+Verhoog de grootte van het volume in uw Helm-waarden, `postgresql.primary.persistence.size` of `clickhouse.persistence.size`, en voer daarna `helm upgrade` uit: de chart vergroot de claim ter plekke wanneer de storage class dat toestaat. Automatisch opschonen, op de pagina **ClickHouse** van OneUptime-gezondheid, voorkomt dat de schijf van ClickHouse volloopt.
 
-### Background jobs do not run
+### Achtergrondtaken draaien niet
 
-The `app` pods run the background jobs, unless `worker.enabled` moves them to `my-oneuptime-worker` pods. While no pod takes a queue's jobs, paging and notifications wait:
+De `app`-pods draaien de achtergrondtaken, tenzij `worker.enabled` ze naar `my-oneuptime-worker`-pods verplaatst. Zolang geen pod de taken van een wachtrij oppakt, wachten oproepen en meldingen:
 
 ```bash
 kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[When no server works the queues](/docs/self-hosted/architecture#when-no-server-works-the-queues) says how to have them taken again.
+[Wanneer geen server de wachtrijen afwerkt](/docs/self-hosted/architecture#wanneer-geen-server-de-wachtrijen-afwerkt) zegt hoe u ze weer laat oppakken.
 
-### Live updates do not reach the browser
+### Live-updates bereiken de browser niet
 
-Pages update on their own through a WebSocket to `/realtime/socket`, or by long-polling where a WebSocket cannot open. The chart's gateway passes both on, and keeps each page's long-polling requests on one app pod. Behind your own ingress controller, check that:
+Pagina's worden vanzelf bijgewerkt via een WebSocket naar `/realtime/socket`, of door long-polling waar een WebSocket niet kan openen. De gateway van de chart geeft beide door, en houdt de long-polling-verzoeken van elke pagina op één app-pod. Controleer achter uw eigen ingress-controller of:
 
-- the Ingress points at the gateway, as it does unless you set `ingress.serviceName`;
-- the controller passes the `Upgrade` and `Connection` headers on: ingress-nginx and Traefik do by default;
-- the controller keeps a connection open for longer than a minute. With `ingress.className: nginx` the chart sets 300-second timeouts. For another controller, set its read and send timeouts above 60 seconds in `ingress.annotations`, then run `helm upgrade`.
+- de Ingress naar de gateway wijst, zoals hij doet tenzij u `ingress.serviceName` instelt;
+- de controller de headers `Upgrade` en `Connection` doorgeeft: ingress-nginx en Traefik doen dat standaard;
+- de controller een verbinding langer dan een minuut openhoudt. Met `ingress.className: nginx` stelt de chart time-outs van 300 seconden in. Stel voor een andere controller de lees- en verzendtime-outs ervan in `ingress.annotations` hoger in dan 60 seconden en voer daarna `helm upgrade` uit.
 
-The top of **OneUptime Health** tests live updates from your browser, and says what stopped them.
+Bovenaan **OneUptime-gezondheid** worden live-updates vanuit uw browser getest, en staat wat ze tegenhield.
 
 ## Volgende stappen
 
@@ -286,5 +286,5 @@ The top of **OneUptime Health** tests live updates from your browser, and says w
 - [Handleiding zelf hosten](/docs/installation/self-hosting-guide): Van een leeg cluster naar een server die u oproept.
 - [Upgraden](/docs/installation/upgrading): Maak een back-up vóór elke upgrade.
 - [Back-ups](/docs/installation/backups): De geplande back-ups van de Enterprise Edition.
-- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
+- [OneUptime verhuizen](/docs/installation/move): Vanuit Docker Compose of een ander cluster, met uw gegevens en uw sleutels.
 :::
