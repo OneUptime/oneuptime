@@ -4001,6 +4001,17 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
     expect(run.backups).toContain(dump);
   });
 
+  test("--verify on an install that runs PostgreSQL 17: restored into postgres:17, the version that dumped it, as pg_restore reads no dump of a newer major version (#12893)", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      extraConfig: ["POSTGRES_VERSION=17"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(scratchCalls(run)[0]).toMatch(/ postgres:17$/);
+    expect(reportedCheck(run)).toEqual(["--verified=ok", "--verify-seconds=0"]);
+  });
+
   test("a dump that does not restore: said, OneUptime told, the run ends with an error, and the dump and nothing else is kept", () => {
     const run = runScript(BACKUP_PATH, {
       args: ["--verify"],
