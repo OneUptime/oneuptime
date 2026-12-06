@@ -173,14 +173,14 @@ probes:
 
 예외가 하나 있습니다. `REGISTER_PROBE_KEY`로 스스로 등록하고 자체 환경에 `BILLING_ENABLED=true`가 있는 프로브, 즉 누구나 가입할 수 있고 모든 프로젝트가 글로벌 프로브를 공유하는 공개 가입형 호스팅 제품의 글로벌 프로브는 스위치가 켜져 있어도 공개 전용으로 남으며, 스위치를 무시한다는 시작 경고를 로그에 남깁니다. Docker Compose와 Helm 차트에 번들로 포함된 프로브는 인스턴스의 `BILLING_ENABLED`를 자동으로 받습니다. 그러한 인스턴스를 위해 실행하는 다른 `REGISTER_PROBE_KEY` 프로브에도 이를 전달하세요. 프로브는 다른 방법으로는 자신이 글로벌인지 알 수 없으므로, 관리자 대시보드에서 만들고 `PROBE_ID`와 `PROBE_KEY`로 실행하는 글로벌 프로브는 프라이빗 프로브처럼 스위치를 따릅니다. 프로젝트끼리 그 프로브의 네트워크를 공유해서는 안 된다면 그곳에서 켜지 마세요. 프라이빗 프로브는 어떤 인스턴스에서든 스위치를 따릅니다.
 
-모든 프로브는 시작할 때 적용되는 프라이빗 네트워크 정책, 즉 프라이빗 네트워크 모니터링이 켜져 있는지 꺼져 있는지와 그 이유를 로그에 남깁니다. 무시되는 값과, 스위치가 모든 프로젝트에 열어 주는 글로벌 프로브는 어떤 `LOG_LEVEL`에서든 경고로 기록됩니다. 일상적인 켜짐/꺼짐 줄과, 같은 결정을 `privateNetworkMonitors` 아래에 기록하는 "Probe environment" JSON은 Helm 차트의 기본값인 `LOG_LEVEL=INFO`에서 기록됩니다. Docker Compose는 `LOG_LEVEL=ERROR`로 제공되므로, 그곳에서 보려면 `LOG_LEVEL=INFO`를 설정하세요. 방금 변경한 프로브의 모니터가 여전히 거부된다면 그 로그부터 확인하세요.
+모든 프로브는 시작할 때 적용되는 프라이빗 네트워크 정책, 즉 프라이빗 네트워크 모니터링이 켜져 있는지 꺼져 있는지와 그 이유를 로그에 남깁니다. 무시되는 값과, 스위치가 모든 프로젝트에 열어 주는 글로벌 프로브는 어떤 `LOG_LEVEL`에서든 경고로 기록됩니다. 일상적인 켜짐/꺼짐 줄과, 같은 결정을 `privateNetworkMonitors` 아래에 기록하는 "Probe environment" JSON은 Docker Compose와 Helm 차트의 기본값인 `LOG_LEVEL=INFO`에서 기록됩니다. 이 기본값이 생기기 전에 만든 Docker Compose 설치는 아직 `LOG_LEVEL=ERROR`로 실행 중일 수 있으며, 그러면 이 줄이 출력되지 않으므로 `LOG_LEVEL=INFO`를 설정해야 볼 수 있습니다. 방금 변경한 프로브의 모니터가 여전히 거부된다면 그 로그부터 확인하세요.
 
 스위치를 켜도 루프백, 링크 로컬, 클라우드 메타데이터 엔드포인트는 열리지 **않습니다**. 이들은 모든 프로브에서 계속 거부되며, 이는 모니터 작성자가 소유하지 않은 네트워크에서 실행되는 프로브에 가장 중요합니다.
 
 > [!WARNING]
 > 다른 사람을 대신해 운영하는 프로브에서는 꺼 두세요.
 
-Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#프록시를-통해-연결).
+아웃바운드 프록시(`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) 뒤에 있는 프로브는 `NO_PROXY`에 지정된 호스트를 제외한 모니터의 HTTP 요청을 프록시를 통해 보내며, 네트워크 밖의 프록시는 보통 프라이빗 주소에 연결할 수 없습니다. 서버에 지정하는 것처럼 그 호스트들을 프로브의 `NO_PROXY`에 나열하세요: 이름으로, `.corp.example` 같은 접미사로, 또는 `10.0.0.0/8` 같은 주소 범위로 지정합니다. 주소 범위는 URL에 그 범위의 주소가 들어 있는 모니터와 일치하며, 그 범위의 주소로 확인되는 호스트 이름과는 일치하지 않습니다. 프로브의 모든 모니터가 이 목록을 같은 방식으로 읽습니다. [프록시를 통해 연결](/docs/probe/custom-probe#프록시를-통해-연결)을 참조하세요.
 
 ## 작동 확인
 
