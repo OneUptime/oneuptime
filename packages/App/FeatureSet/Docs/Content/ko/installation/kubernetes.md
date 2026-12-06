@@ -268,7 +268,7 @@ kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[어떤 서버도 큐를 처리하지 않을 때](/docs/self-hosted/architecture#when-no-server-works-the-queues)에 작업을 다시 가져가게 하는 방법이 나와 있습니다.
+[어떤 서버도 큐를 처리하지 않을 때](/docs/self-hosted/architecture#어떤-서버도-큐를-처리하지-않을-때)에 작업을 다시 가져가게 하는 방법이 나와 있습니다.
 
 ### 실시간 업데이트가 브라우저에 도달하지 않음
 
