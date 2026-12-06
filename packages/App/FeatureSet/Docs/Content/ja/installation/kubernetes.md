@@ -7,12 +7,12 @@ Helm チャートを使って、自分の Kubernetes クラスターで OneUptim
 - [データをバックアップする](#データをバックアップする): PostgreSQL と ClickHouse を、クラスターの外のストレージへ。
 - [キーを保管する](#キーを保管する): これがないとバックアップを読めないもの。
 - [OneUptime を外から見守る](#oneuptime-を外から見守る): 止まったときに、別の場所から気づけます。
-- [Troubleshooting](#troubleshooting): diagnose.sh, the pods' logs, OneUptime Health, and what to check first.
+- [トラブルシューティング](#トラブルシューティング): diagnose.sh、Pod のログ、OneUptime のヘルス、最初に確認すること。
 :::
 
 ## チャートをインストールする
 
-利用者が使うドメイン名または IP アドレスを `http://` なしで書いた `values.yaml` を作成します:
+利用者が使うドメイン名または IP アドレスを `http://` なしで書き、動かす規模を指定した `values.yaml` を作成します:
 
 ```yaml title="values.yaml"
 host: oneuptime.example.com
@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` sizes every pod and volume. `small` runs one pod of each service, for one team or a trial. `medium` runs two of each, with autoscaling, for production. With `scale: auto`, the chart chooses between the two from your cluster's nodes. [Sizing](/docs/installation/sizing) says how much telemetry each keeps. Without `scale`, each service runs one pod with little CPU and memory, and the install notes say what that leaves out.
+`scale` はすべての Pod とボリュームの大きさを決めます。`small` は各サービスの Pod を一つずつ動かし、一つのチームや試用向けです。`medium` は各サービスを二つずつ、オートスケーリング付きで動かし、本番向けです。`scale: auto` では、チャートがクラスターのノードを見て二つのうちどちらかを選びます。それぞれが保持できるテレメトリの量は [サイジング](/docs/installation/sizing) にあります。`scale` がない場合、各サービスは CPU とメモリの少ない Pod を一つ動かし、インストール時のメモに、それで足りないものが表示されます。
 
 次にチャートをインストールします:
 
@@ -57,16 +57,16 @@ firstAdmin:
 
 サーバーにアカウントができると、どちらも使われなくなり、その Secret は削除できます。最初の起動からサインアップをオフにして、プロジェクトに招待された人だけがアカウントを作成できるようにするには、`disableSignup: true` も設定します。OneUptime がこれを読むのはサーバーが新しいうちの 1 回だけです: その後は Admin Dashboard の **設定 > 認証** にある **サインアップを許可** で決まります。
 
-### Check your installation
+### インストールを確認する
 
-When something does not work, run `diagnose.sh` on a computer whose `kubectl` reaches the cluster. It checks a Helm install as the doctor checks Docker Compose: every pod and why one does not start, an upgrade that is stuck, PostgreSQL, ClickHouse and Valkey, what OneUptime says is wrong with itself, the address people open and its certificate, and the ingress. It only reads, and it ends with what it found, worst first, each with its fix. Every OneUptime serves the script of its own release:
+うまく動かないときは、`kubectl` がクラスターに届くコンピューターで `diagnose.sh` を実行します。doctor が Docker Compose をチェックするのと同じように、Helm のインストールをチェックします。すべての Pod と起動しない理由、止まっているアップグレード、PostgreSQL、ClickHouse、Valkey、OneUptime が自身について問題だとしているもの、利用者が開くアドレスとその証明書、Ingress です。読み取るだけで、最後に見つかったものを重大な順に、それぞれの直し方とともに表示します。どの OneUptime も、自身のリリースのスクリプトを配信しています:
 
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-It finds the release and its namespace itself; name them with `--namespace` and `--release` when it cannot. While OneUptime does not answer, download the script from `https://oneuptime.com/install/diagnose`, the latest release's, which checks earlier releases too. It exits with `1` when something needs fixing, and with `2` when it could not run a check.
+リリースとその namespace は自動で見つけます。見つけられないときは `--namespace` と `--release` で指定してください。OneUptime が応答しない間は、`https://oneuptime.com/install/diagnose` から最新リリースのスクリプトをダウンロードしてください。以前のリリースもチェックできます。直すべきものがあれば `1` で、チェックを実行できなかった場合は `2` で終了します。
 
 ## データをバックアップする
 
@@ -89,19 +89,19 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-このスケジュールでは、PostgreSQL が毎日 03:00 にバックアップされます。CloudNativePG は古いボリュームスナップショットを削除しないため、不要になったものは自分で削除してください。 [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+このスケジュールでは、PostgreSQL が毎日 03:00 にバックアップされます。CloudNativePG は古いボリュームスナップショットを削除しないため、不要になったものは自分で削除してください。 [災害復旧](/docs/installation/disaster-recovery) に、それぞれの方法で失われうるデータの量と、復元のリハーサルの方法があります。
 
 ### バックアップを OneUptime に知らせる
 
-OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+スナップショットは、知らせない限り OneUptime からは見えません。バックアップが終わるたびに、バックアップツールにこのコマンドを実行させてください。失敗したバックアップでは、`succeeded` の代わりに `failed` を使います:
 
 ```bash
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
 ```
 
-The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+このコマンドはクラスターのキーを持つ OneUptime の app Pod で実行され、ちょうどバックアップが終わったことを OneUptime に知らせます。`kubectl` がクラスターに届く場所ならどこでも実行できます。
 
-The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+このコマンドでは、`--size-bytes` でバックアップの大きさを、`--finished-at` で終わった時刻を伝えることもできます。たとえば `--finished-at 2026-12-04T03:00:00Z` です。`--finished-at` がない場合、OneUptime はコマンドを実行した時刻を使います。
 
 すると Admin Dashboard の **サーバーの設定** ページにあるバックアップの項目に、最後のバックアップが終わった時刻が表示されます。最後のバックアップが失敗したときはそう表示し、7 日間どのバックアップも終わっていないときはバックアップを古いものとして表示します。
 
@@ -136,14 +136,14 @@ spec:
                 onError: Continue
 ```
 
-With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+ほかのツールでは、失敗したバックアップもそう伝わるよう、バックアップを実行するスクリプトの最後にこのコマンドを置きます:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
 ```
 
-If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
+バックアップでこのコマンドを実行できない場合は、代わりにバックアップの項目で **このサーバーはバックアップされています** をクリックすると、OneUptime はその申告を受け入れます。
 
 ## キーを保管する
 
@@ -173,42 +173,42 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 あわせて、HTTP モニターを `https://<host>/status/health` に向けてください。**OneUptime のヘルス** に直すべきものがなければ `200` を、あれば、または OneUptime が判断できなければ `503` を返します。サインインは不要なので、伝えるのは `ok`、`degraded`、`unknown` だけです。`/status/database`、`/status/global-cache`、`/status/analytics-database` は、PostgreSQL、Valkey、ClickHouse が応答していれば `200` を返します。
 
-## Troubleshooting
+## トラブルシューティング
 
-Start with [`diagnose.sh`](#check-your-installation), on a computer whose `kubectl` reaches the cluster. It checks the pods, the databases, the volumes, the ingress and the address people open, then prints what OneUptime says is wrong with itself, each with its fix and a link to its guide:
+まず、`kubectl` がクラスターに届くコンピューターで [`diagnose.sh`](#インストールを確認する) を実行します。Pod、データベース、ボリューム、Ingress、利用者が開くアドレスをチェックしてから、OneUptime が自身について問題だとしているものを、それぞれの直し方とガイドへのリンクとともに表示します:
 
 ```bash
 bash diagnose.sh
 ```
 
-The Admin Dashboard lists the same findings at the top of **OneUptime Health**, and [OneUptime Health](/docs/self-hosted/oneuptime-health) explains each one, with the commands that confirm and fix it. `helm test my-oneuptime --logs` asks OneUptime for them from inside the cluster, with nothing to download.
+Admin Dashboard の **OneUptime のヘルス** の上部にも同じ検出事項が一覧表示され、 [OneUptime のヘルス](/docs/self-hosted/oneuptime-health) では、それぞれについて、確認して直すコマンドとともに説明しています。`helm test my-oneuptime --logs` を使うと、何もダウンロードせずに、クラスターの中から OneUptime にそれらを問い合わせます。
 
-To see the errors each of OneUptime's pods logged in the last hour too, each line with its pod and its time, add `--logs`. `--since` reads further back, and `--component` reads one component's pods, such as nginx's:
+OneUptime の各 Pod が過去一時間に記録したエラーも、Pod と時刻付きで一行ずつ見るには、`--logs` を追加します。`--since` でさらに前まで読み、`--component` で nginx のような一つのコンポーネントの Pod を読みます:
 
 ```bash
 bash diagnose.sh --logs
 bash diagnose.sh --logs --since 6h --component nginx
 ```
 
-It reads every replica and every container, init containers too, and for a container that restarted, the run before the restart, whose log says why it stopped. Each component shows its last 10 errors and how many there were. Without the script, `kubectl` reads the same logs, as every pod of OneUptime carries the label `appname=oneuptime`:
+すべてのレプリカとすべてのコンテナー（init コンテナーも含む）を読み、再起動したコンテナーでは再起動前の実行のログも読みます。そこに停止した理由があります。各コンポーネントについて、直近 10 件のエラーとその件数が表示されます。スクリプトを使わなくても、OneUptime のすべての Pod には `appname=oneuptime` ラベルが付いているため、`kubectl` で同じログを読めます:
 
 ```bash
 kubectl logs -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
 ```
 
-With a label, `kubectl logs` reads only the last 10 lines of each log unless `--tail=-1` says otherwise, and stops at the first pod still starting unless `--ignore-errors` says otherwise.
+ラベルを指定すると、`kubectl logs` は `--tail=-1` を指定しない限り各ログの最後の 10 行だけを読み、`--ignore-errors` を指定しない限り、まだ起動中の最初の Pod で止まります。
 
-### What the chart warns about
+### チャートの警告
 
-`helm install` and `helm upgrade` end with the chart's warnings about your values: incoming email that is refused, settings that no longer reach the cache, a second way in around your ingress controller, autoscaling that cannot work, and more. They scroll away in a CI log, and Argo CD and Flux never show them. The chart also renders them into the ConfigMap `<release>-chart-findings`, which the app pods mount: **OneUptime Health** lists each warning with its fix, and `diagnose.sh` prints them before anything else.
+`helm install` と `helm upgrade` の最後には、values についてのチャートの警告が表示されます。拒否される受信メール、キャッシュに届かなくなった設定、Ingress コントローラーを迂回するもう一つの入り口、機能しないオートスケーリングなどです。これらは CI のログでは流れてしまい、Argo CD や Flux では表示されません。チャートはこれらを app Pod がマウントする ConfigMap `<release>-chart-findings` にも書き出します。 **OneUptime のヘルス** は各警告を直し方とともに一覧表示し、`diagnose.sh` は何よりも先にそれらを表示します。
 
 ```bash
 kubectl get configmap my-oneuptime-chart-findings -o yaml
 ```
 
-Change the value each warning names in your Helm values and run `helm upgrade`, or sync the application in Argo CD: a warning is gone once the chart renders without it. When **OneUptime Health** says it could not read them, run `helm upgrade` or sync again, so the chart writes the ConfigMap again.
+警告が示す値を Helm の values で変更して `helm upgrade` を実行するか、Argo CD でアプリケーションを同期します。チャートが警告なしでレンダリングされると、その警告は消えます。 **OneUptime のヘルス** がそれらを読み取れなかったと表示する場合は、チャートが ConfigMap をもう一度書き込むよう、`helm upgrade` または同期をもう一度実行してください。
 
-### Pods are not ready
+### Pod が準備完了にならない
 
 ```bash
 kubectl get pods
@@ -216,40 +216,40 @@ kubectl describe pod <pod>
 kubectl logs <pod> --previous --tail=200
 ```
 
-- **Pending:** no node has the CPU or memory the pod asks for, or its volume claim is not bound. `kubectl describe pod` says which.
-- **Running, but not ready:** as it starts, each pod of the app, the workers, the telemetry writer and ingest waits until PostgreSQL, Valkey and ClickHouse answer, so Kubernetes does not restart it. Its log says which one it waits for and why, such as a password the database refuses. Fix what the line names in your Helm values, then run `helm upgrade`. After an upgrade, the new pods also wait for the release's migrations: see [The migrate Job failed](#the-migrate-job-failed).
-- **CrashLoopBackOff:** the log of the run before the last restart says why it stopped, and `diagnose.sh` names the container, how its last run ended and the first error line of that run's log. `OOMKilled` in `kubectl describe pod` means it needs more memory: raise `resources.limits.memory` in its section of your Helm values, then run `helm upgrade`.
-- **ImagePullBackOff:** the cluster cannot pull the image. Check that its nodes reach the registry.
+- **Pending:** Pod が要求する CPU やメモリのあるノードがないか、ボリュームクレームがバインドされていません。どちらかは `kubectl describe pod` でわかります。
+- **Running だが準備完了ではない:** app、ワーカー、テレメトリライター、取り込みの各 Pod は、起動時に PostgreSQL、Valkey、ClickHouse が応答するまで待つため、Kubernetes に再起動されません。ログに、どれを待っているかとその理由（データベースが拒否するパスワードなど）が示されます。その行が示すものを Helm の values で直してから、`helm upgrade` を実行します。アップグレード後は、新しい Pod がリリースのマイグレーションも待ちます。 [migrate Job が失敗した](#migrate-job-が失敗した) を参照してください。
+- **CrashLoopBackOff:** 最後の再起動前の実行のログに停止した理由があり、`diagnose.sh` はコンテナー、最後の実行がどう終わったか、その実行のログの最初のエラー行を示します。`kubectl describe pod` の `OOMKilled` は、メモリが足りないことを意味します。Helm の values のそのセクションで `resources.limits.memory` を上げてから、`helm upgrade` を実行します。
+- **ImagePullBackOff:** クラスターがイメージをプルできません。ノードがレジストリに届くことを確認してください。
 
-What the app's pods wait for, in their log:
+app の Pod がログで示す待機対象:
 
 ```bash
 kubectl logs deployment/my-oneuptime-app | grep "Waiting for"
 ```
 
-### The migrate Job failed
+### migrate Job が失敗した
 
-With the chart's default `migrate.hook: false`, `helm upgrade` returns at once: the migrate Job applies the new release's database migrations in the background, and the new pods wait for them, not ready, while the old pods keep serving. With `migrate.hook: true`, `helm upgrade` waits for the Job, and fails when it fails. `diagnose.sh` says when the Job failed, with the end of its log, or has run for more than 15 minutes. Read its log:
+チャートのデフォルトの `migrate.hook: false` では、`helm upgrade` はすぐに戻ります。migrate Job が新しいリリースのデータベースマイグレーションをバックグラウンドで適用し、新しい Pod は準備完了にならずにそれを待ち、その間は古い Pod が配信を続けます。`migrate.hook: true` では、`helm upgrade` は Job を待ち、Job が失敗すると失敗します。`diagnose.sh` は、Job が失敗したとき（ログの末尾とともに）や、15 分を超えて実行されているときにそう表示します。ログを読んでください:
 
 ```bash
 kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-Fix what the log names, then run the migrations again, as [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) shows.
+ログが示すものを直してから、 [マイグレーションをもう一度実行する](/docs/installation/upgrading#run-the-migrations-again) のとおりにマイグレーションをもう一度実行します。
 
-### The address does not open, or its certificate is not trusted
+### アドレスが開かない、または証明書が信頼されない
 
-`diagnose.sh` asks the address people open, from inside the cluster and from your computer, and says what it found. Then look at what stands in front of OneUptime:
+`diagnose.sh` は、利用者が開くアドレスにクラスターの中と自分のコンピューターから問い合わせ、見つかったものを表示します。次に、OneUptime の前にあるものを確認します:
 
 ```bash
 kubectl get ingress,service
 kubectl describe certificate -A
 ```
 
-With your own ingress controller (`ingress.enabled`), check that the Ingress has an address and that its host is your `host`. With cert-manager, `kubectl describe certificate` says why a certificate was not issued or renewed. [Turn on HTTPS](/docs/installation/self-hosting-guide#turn-on-https) covers each way.
+独自の Ingress コントローラー（`ingress.enabled`）では、Ingress にアドレスがあり、そのホストが `host` であることを確認します。cert-manager では、`kubectl describe certificate` で証明書が発行または更新されなかった理由がわかります。それぞれの方法は [HTTPS を有効にする](/docs/installation/self-hosting-guide#https-を有効にする) で説明しています。
 
-### A volume is full
+### ボリュームがいっぱいになった
 
 ```bash
 kubectl get pvc
@@ -257,28 +257,28 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- df -h /var/lib/clickhouse
 ```
 
-Raise the volume's size in your Helm values, `postgresql.primary.persistence.size` or `clickhouse.persistence.size`, then run `helm upgrade`: the chart grows the claim in place when its storage class allows it. Automatic pruning, on the **ClickHouse** page of OneUptime Health, keeps ClickHouse's disk from filling.
+Helm の values でボリュームのサイズ（`postgresql.primary.persistence.size` または `clickhouse.persistence.size`）を上げてから、`helm upgrade` を実行します。ストレージクラスが許す場合、チャートはクレームをその場で拡張します。OneUptime のヘルスの **ClickHouse** ページにある自動整理で、ClickHouse のディスクがいっぱいになるのを防げます。
 
-### Background jobs do not run
+### バックグラウンドジョブが実行されない
 
-The `app` pods run the background jobs, unless `worker.enabled` moves them to `my-oneuptime-worker` pods. While no pod takes a queue's jobs, paging and notifications wait:
+`worker.enabled` でバックグラウンドジョブを `my-oneuptime-worker` Pod に移さない限り、`app` Pod がバックグラウンドジョブを実行します。どの Pod もキューのジョブを処理しない間は、呼び出しと通知は待たされます:
 
 ```bash
 kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[When no server works the queues](/docs/self-hosted/architecture#when-no-server-works-the-queues) says how to have them taken again.
+[どのサーバーもキューを処理しないとき](/docs/self-hosted/architecture#when-no-server-works-the-queues) に、再び処理させる方法があります。
 
-### Live updates do not reach the browser
+### ライブ更新がブラウザーに届かない
 
-Pages update on their own through a WebSocket to `/realtime/socket`, or by long-polling where a WebSocket cannot open. The chart's gateway passes both on, and keeps each page's long-polling requests on one app pod. Behind your own ingress controller, check that:
+ページは `/realtime/socket` への WebSocket で、または WebSocket を開けない場合はロングポーリングで、自動的に更新されます。チャートのゲートウェイはどちらも通し、各ページのロングポーリングのリクエストを同じ app Pod に送り続けます。独自の Ingress コントローラーの背後では、次を確認してください:
 
-- the Ingress points at the gateway, as it does unless you set `ingress.serviceName`;
-- the controller passes the `Upgrade` and `Connection` headers on: ingress-nginx and Traefik do by default;
-- the controller keeps a connection open for longer than a minute. With `ingress.className: nginx` the chart sets 300-second timeouts. For another controller, set its read and send timeouts above 60 seconds in `ingress.annotations`, then run `helm upgrade`.
+- `ingress.serviceName` を設定しない限りそうなるように、Ingress がゲートウェイを指していること。
+- コントローラーが `Upgrade` と `Connection` ヘッダーを渡すこと。ingress-nginx と Traefik はデフォルトで渡します。
+- コントローラーが接続を一分より長く開いておくこと。`ingress.className: nginx` では、チャートが 300 秒のタイムアウトを設定します。ほかのコントローラーでは、`ingress.annotations` で読み取りと送信のタイムアウトを 60 秒より長く設定してから、`helm upgrade` を実行します。
 
-The top of **OneUptime Health** tests live updates from your browser, and says what stopped them.
+**OneUptime のヘルス** の上部で、ブラウザーからライブ更新がテストされ、何がそれを止めたかが表示されます。
 
 ## 次のステップ
 
@@ -286,5 +286,5 @@ The top of **OneUptime Health** tests live updates from your browser, and says w
 - [セルフホスティングガイド](/docs/installation/self-hosting-guide): 空のクラスターから、呼び出しを送れるサーバーまで。
 - [アップグレード](/docs/installation/upgrading): アップグレードの前には必ずバックアップを取ります。
 - [バックアップ](/docs/installation/backups): エンタープライズ版のスケジュールバックアップ。
-- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
+- [OneUptime の移行](/docs/installation/move): Docker Compose や別のクラスターから、データとキーを持って移行します。
 :::
