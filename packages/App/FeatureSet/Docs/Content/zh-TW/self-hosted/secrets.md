@@ -1,60 +1,60 @@
-# Secrets
+# 密鑰
 
-A self-hosted OneUptime keeps its stored credentials encrypted with one key, `ENCRYPTION_SECRET`. Keep a copy of it with your backups: a backup restored without it reads every credential it holds as empty. This page lists every secret an installation has, what it protects, what changing it breaks, and how to change it.
+自行託管的 OneUptime 會用一把金鑰 `ENCRYPTION_SECRET` 加密它儲存的認證資訊。請把它的副本和備份放在一起：沒有它就還原的備份，會把其中的每一項認證資訊都讀成空白。本頁列出安裝擁有的每一項密鑰、它保護什麼、變更它會造成什麼問題，以及如何變更它。
 
 :::cards
-- [ENCRYPTION_SECRET](#encryption_secret): What it protects, and where it is set.
-- [How OneUptime checks it](#how-oneuptime-checks-it): A known text in the database, read at every start.
-- [When it does not match](#when-encryption_secret-does-not-match-the-database): Set it back to the value the data was written with.
-- [Rotate ENCRYPTION_SECRET](#rotate-encryption_secret): One command on Docker Compose, a Job on Kubernetes.
-- [The other secrets](#the-other-secrets): The cluster key, probe and runner keys, datastore passwords, VAPID and Let's Encrypt keys.
+- [ENCRYPTION_SECRET](#encryption_secret): 它保護什麼，以及在哪裡設定。
+- [OneUptime 如何檢查它](#oneuptime-如何檢查它): 資料庫中的一段已知文字，每次啟動時讀取。
+- [當它不符時](#當-encryption_secret-與資料庫不符時): 把它設回寫入資料時所用的值。
+- [輪替 ENCRYPTION_SECRET](#輪替-encryption_secret): 在 Docker Compose 上用一個指令，在 Kubernetes 上用一個 Job。
+- [其他密鑰](#其他密鑰): 叢集金鑰、探測器和 Runner 金鑰、資料存放區密碼、VAPID 和 Let's Encrypt 金鑰。
 :::
 
 ## ENCRYPTION_SECRET
 
-`ENCRYPTION_SECRET` encrypts every credential OneUptime stores: the server's SMTP, Twilio and email provider settings, single sign-on client secrets, monitor secrets, workflow variables, integration tokens and the private keys of the certificates OneUptime gets from Let's Encrypt. It is also the key of every password hash, and of the hash every API, probe, runner, agent and ingestion key is looked up by.
+`ENCRYPTION_SECRET` 會加密 OneUptime 儲存的每一項認證資訊：伺服器的 SMTP、Twilio 和電子郵件供應商設定、單一登入的用戶端密碼、監控密鑰、工作流程變數、整合權杖，以及 OneUptime 從 Let's Encrypt 取得之憑證的私密金鑰。它也是每個密碼雜湊的金鑰，以及用來查詢每個 API、探測器、Runner、代理程式和擷取金鑰之雜湊的金鑰。
 
-| Install | Where it is set |
+| 安裝方式 | 設定位置 |
 | --- | --- |
-| Docker Compose | `ENCRYPTION_SECRET` in `config.env`. `npm start` gives it a random value on a new install. |
-| Kubernetes | `encryptionSecret` in your Helm values, or the `encryption-secret` key of the `<release>-secrets` Secret the chart makes, or `externalSecrets.encryptionSecret` for a Secret of your own. |
+| Docker Compose | `config.env` 中的 `ENCRYPTION_SECRET`。`npm start` 會在新安裝上為它設定一個隨機值。 |
+| Kubernetes | Helm values 中的 `encryptionSecret`、chart 建立的 `<release>-secrets` Secret 中的 `encryption-secret` 鍵，或用於你自己 Secret 的 `externalSecrets.encryptionSecret`。 |
 
-Never change it by editing the value alone on an installation that stores credentials: every one of them then reads as empty. [Rotate it](#rotate-encryption_secret) instead.
+在儲存了認證資訊的安裝上，絕不要只編輯這個值來變更它：那樣的話，每一項認證資訊都會被讀成空白。請改為[輪替它](#輪替-encryption_secret)。
 
-## How OneUptime checks it
+## OneUptime 如何檢查它
 
-The database keeps a known text, encrypted with `ENCRYPTION_SECRET` the first time OneUptime starts. Every start reads it, with one decryption:
+資料庫保存一段已知文字，在 OneUptime 第一次啟動時以 `ENCRYPTION_SECRET` 加密。每次啟動都會以一次解密讀取它：
 
-- **It decrypts**: nothing to say.
-- **It does not**: OneUptime does not start, so nothing is written with the wrong key. Its log says why, on one line at any `LOG_LEVEL` but `OFF`, and so do `npm run doctor` and `diagnose.sh`.
+- **能解密**：沒有任何訊息。
+- **無法解密**：OneUptime 不會啟動，因此不會用錯誤的金鑰寫入任何東西。它的日誌會用一行說明原因（`LOG_LEVEL` 為 `OFF` 以外的任何值時都會），`npm run doctor` 和 `diagnose.sh` 也會說明。
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+在這項檢查出現之前執行過某個版本的安裝，還沒有已知文字。它第一次啟動時會改為讀取它所儲存之認證資訊的樣本，並且只有在每一項都能以 `ENCRYPTION_SECRET` 解密時，才寫入已知文字。如果不能，Admin Dashboard 的 **健康狀態** 頁面和日誌會說明 `ENCRYPTION_SECRET` 不是正確的金鑰，而 OneUptime 仍會啟動。
 
-`npm run restore` checks a backup the same way before it changes anything, and the Enterprise Edition's restore asks you to tick a box before it restores a backup made with another `ENCRYPTION_SECRET`.
+`npm run restore` 會在做出任何變更之前以相同方式檢查備份，而 Enterprise Edition 的還原在還原以另一個 `ENCRYPTION_SECRET` 建立的備份之前，會要求你勾選一個方塊。
 
-## When ENCRYPTION_SECRET does not match the database
+## 當 ENCRYPTION_SECRET 與資料庫不符時
 
-OneUptime says:
+OneUptime 會顯示：
 
 > ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
 
-This happens when `ENCRYPTION_SECRET` changed after the data was written: a move to a new server with a new `config.env`, a backup restored onto another installation, a Helm reinstall that made a new `<release>-secrets` Secret, or a typo.
+當 `ENCRYPTION_SECRET` 在資料寫入之後被變更時，就會發生這種情況：搬移到使用新 `config.env` 的新伺服器、把備份還原到另一個安裝上、重新安裝 Helm 而建立了新的 `<release>-secrets` Secret，或是打錯字。
 
 :::steps
-### Find the value the data was written with
+### 找出寫入資料時所用的值
 
-Look in your backup of `config.env`, in your secret store, or in the Secret of the release that wrote the data:
+請在你的 `config.env` 備份、你的密鑰儲存庫，或寫入資料之發行的 Secret 中尋找：
 
 ```bash
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
-### Set ENCRYPTION_SECRET back to it
+### 將 ENCRYPTION_SECRET 設回該值
 
-With Docker Compose, put it in `config.env` and run `npm start`. With Kubernetes, set `encryptionSecret` (or the Secret you give the chart) to it and run `helm upgrade`.
+使用 Docker Compose 時，把它放進 `config.env` 並執行 `npm start`。使用 Kubernetes 時，把 `encryptionSecret`（或你提供給 chart 的 Secret）設為該值，然後執行 `helm upgrade`。
 :::
 
-Without that value, the stored credentials cannot be read back. To start OneUptime with the key it has anyway, set `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: in `config.env` with Docker Compose, or in the chart's `extraEnv` with Kubernetes:
+沒有那個值，就無法讀回已儲存的認證資訊。若仍要用現有的金鑰啟動 OneUptime，請設定 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`：使用 Docker Compose 時設定在 `config.env` 中，使用 Kubernetes 時設定在 chart 的 `extraEnv` 中：
 
 ```yaml title="values.yaml"
 extraEnv:
@@ -62,60 +62,60 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime then starts, says on every start that the key does not match, and encrypts what it writes from then on with the key it has. Enter each stored credential again, and make new API, probe and ingestion keys. Take the setting out once `ENCRYPTION_SECRET` is right: a mix of values under two keys is harder to recover than either.
+OneUptime 便會啟動，每次啟動時都說明金鑰不符，並從此以現有的金鑰加密它寫入的內容。請重新輸入每一項已儲存的認證資訊，並建立新的 API、探測器和擷取金鑰。`ENCRYPTION_SECRET` 正確之後，請移除這項設定：以兩把金鑰加密的混合值，比任何一把金鑰單獨加密的值都更難復原。
 
-## Rotate ENCRYPTION_SECRET
+## 輪替 ENCRYPTION_SECRET
 
-Rotate `ENCRYPTION_SECRET` when it is still the placeholder `config.example.env` ships, or when it may have leaked. A rotation runs OneUptime with the new key as `ENCRYPTION_SECRET` and the old one as `ENCRYPTION_SECRET_PREVIOUS`, then encrypts every stored value again with the new key:
+當 `ENCRYPTION_SECRET` 仍是 `config.example.env` 隨附的預留位置，或可能已外洩時，請輪替它。輪替會以新金鑰作為 `ENCRYPTION_SECRET`、舊金鑰作為 `ENCRYPTION_SECRET_PREVIOUS` 執行 OneUptime，然後以新金鑰重新加密每個已儲存的值：
 
-- While `ENCRYPTION_SECRET_PREVIOUS` is set, OneUptime reads what either key encrypted and writes with the new one only, so it keeps running throughout, and a pod restarted meanwhile reads everything.
-- Each stored credential is decrypted with the key that wrote it and encrypted again, table by table, in small batches. The lookup hashes of probe, runner, agent, ingestion, monitor and workflow keys are made again from the keys themselves, so those keep working.
-- Passwords, API keys, the master API key, SCIM bearer tokens and blocklist feed secrets are kept only as a hash of the key, never as their text, so they cannot be re-encrypted. While `ENCRYPTION_SECRET_PREVIOUS` is set, each still works, and is hashed again with the new key the first time it is used.
-- Every user is signed out, because sign-in tokens are signed with `ENCRYPTION_SECRET`, and every two-factor backup code stops working: users sign in again and make new backup codes. Password reset and verification links already sent stop working too.
-- Exceptions, security detections and the episodes that private incidents and alerts open are grouped by fingerprints made with `ENCRYPTION_SECRET`: those that arrive after the rotation start new groups instead of joining the ones from before. A search for an end user's session replays finds only the sessions recorded after it.
-- Backups made before the rotation restore only with the old key. Keep it with them.
+- 設定了 `ENCRYPTION_SECRET_PREVIOUS` 期間，OneUptime 能讀取任一把金鑰加密的內容，但只以新金鑰寫入，因此它會全程持續執行，而期間重新啟動的 Pod 也能讀取所有內容。
+- 每一項已儲存的認證資訊都會以寫入它的金鑰解密，再重新加密，逐一資料表、分成小批次進行。探測器、Runner、代理程式、擷取、監測器和工作流程金鑰的查詢雜湊，會從金鑰本身重新產生，因此這些金鑰會繼續運作。
+- 密碼、API 金鑰、主 API 金鑰、SCIM 持有人權杖和封鎖清單來源的密鑰只以金鑰的雜湊保存，絕不保存其文字，因此無法重新加密。設定了 `ENCRYPTION_SECRET_PREVIOUS` 期間，它們仍然有效，並會在第一次使用時以新金鑰重新雜湊。
+- 每個使用者都會被登出，因為登入權杖是以 `ENCRYPTION_SECRET` 簽署的，而且每個雙重驗證備用代碼都會失效：使用者需要重新登入並建立新的備用代碼。已寄出的密碼重設和驗證連結也會失效。
+- 例外、安全偵測，以及私人事件和警示所開啟的片段，是依以 `ENCRYPTION_SECRET` 產生的指紋分組的：輪替之後才到達的項目會開始新的群組，而不會併入之前的群組。搜尋某位終端使用者的工作階段重播時，只會找到輪替之後錄製的工作階段。
+- 輪替之前建立的備份只能以舊金鑰還原。請把舊金鑰和這些備份保存在一起。
 
-A dry run changes nothing: it counts the rows that hold encrypted values, checks that a sample of them decrypts with the old key, and lists the API keys and SCIM tokens not hashed again yet, and how many users have not signed in since. A rotation that stops part way, for any reason, is run again the same way, and carries on: what it already re-encrypted reads with the new key and is left as it is.
+試執行不會變更任何東西：它會計算含有加密值的資料列數、檢查其中的樣本能否以舊金鑰解密，並列出尚未重新雜湊的 API 金鑰和 SCIM 權杖，以及有多少使用者自那之後尚未登入。因任何原因中途停止的輪替，都以相同方式再次執行，它會接續進行：已重新加密的內容能以新金鑰讀取，並保持原樣。
 
 :::tabs
 @tab Docker Compose
 :::steps
-### See what a rotation does
+### 查看輪替會做什麼
 
-From the folder OneUptime was installed in:
+在安裝 OneUptime 的資料夾中：
 
 ```bash
 npm run rotate-encryption-secret
 ```
 
-It stops, without changing anything, when `ENCRYPTION_SECRET` is not the key the database was encrypted with.
+當 `ENCRYPTION_SECRET` 不是加密資料庫所用的金鑰時，它會停止，不做任何變更。
 
-### Rotate with one command
+### 用一個指令輪替
 
 ```bash
 npm run rotate-encryption-secret -- --apply
 ```
 
-It asks before it starts. It then copies `config.env` beside it, gives `ENCRYPTION_SECRET` a new random value and `ENCRYPTION_SECRET_PREVIOUS` the old one, restarts OneUptime with both, and encrypts every stored value again with the new key.
+它在開始之前會先詢問。接著它會在 `config.env` 旁邊複製一份，給 `ENCRYPTION_SECRET` 一個新的隨機值，把舊值給 `ENCRYPTION_SECRET_PREVIOUS`，以兩者重新啟動 OneUptime，並以新金鑰重新加密每個已儲存的值。
 
-### Take the old key out of config.env
+### 從 config.env 移除舊金鑰
 
-Run `npm run rotate-encryption-secret` again from time to time. Once it lists no API key or SCIM token left to hash again, or you have made new ones for those it lists, take `ENCRYPTION_SECRET_PREVIOUS` out of `config.env` and run `npm start`. A user who had not signed in by then signs in after resetting their password. Until the rotation has finished, OneUptime does not start without the old key: put it back and run the rotation again.
+不時再次執行 `npm run rotate-encryption-secret`。當它不再列出任何需要重新雜湊的 API 金鑰或 SCIM 權杖，或你已為它列出的項目建立了新的金鑰和權杖之後，請從 `config.env` 中移除 `ENCRYPTION_SECRET_PREVIOUS`，然後執行 `npm start`。到那時仍未登入的使用者，需要重設密碼後才能登入。在輪替完成之前，沒有舊金鑰時 OneUptime 不會啟動：請把它放回去，然後再次執行輪替。
 :::
 @tab Kubernetes
 :::steps
-### Keep the old key in a Secret
+### 把舊金鑰保存在 Secret 中
 
-Copy the value the release runs with into a Secret of its own. With the chart's own Secret:
+把發行目前使用的值複製到一個專屬的 Secret 中。使用 chart 自己的 Secret 時：
 
 ```bash
 kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace> \
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
-### Run the pods with both keys
+### 讓 Pod 同時以兩把金鑰執行
 
-Set the new key (`encryptionSecret`, or the Secret `externalSecrets.encryptionSecret` names), name the old one, and upgrade:
+設定新金鑰（`encryptionSecret`，或 `externalSecrets.encryptionSecret` 指定的 Secret），指定舊金鑰，然後升級：
 
 ```yaml title="values.yaml"
 encryptionSecret: <the new key, from openssl rand -hex 32>
@@ -126,50 +126,50 @@ encryptionSecretRotation:
       passwordKey: encryption-secret
 ```
 
-Wait for every pod to run the new release: a pod that still runs with only the old key writes values the rotation has to find again.
+等待每個 Pod 都執行新的發行：仍只以舊金鑰執行的 Pod 寫入的值，輪替必須再次找出來。
 
-### Run the rotation Job
+### 執行輪替 Job
 
-Upgrade once more with `encryptionSecretRotation.runJob: true`. The `<release>-rotate-encryption-secret-<revision>` Job encrypts every stored value again with the new key. Its log says what it did, and lists the API keys and SCIM tokens not hashed again yet:
+以 `encryptionSecretRotation.runJob: true` 再升級一次。`<release>-rotate-encryption-secret-<revision>` Job 會以新金鑰重新加密每個已儲存的值。它的日誌會說明它做了什麼，並列出尚未重新雜湊的 API 金鑰和 SCIM 權杖：
 
 ```bash
 kubectl logs job/<release>-rotate-encryption-secret-<revision> -n <namespace>
 ```
 
-When it fails, upgrade again to run it again: it carries on.
+如果它失敗，請再次升級以重新執行它：它會接續進行。
 
-### Take the old key out of the release
+### 從發行中移除舊金鑰
 
-Once the Job's log, or a later run of it, lists no API key or SCIM token left to hash again, set `runJob` back to `false`, empty `encryptionSecretRotation.previousSecret`, and upgrade. Until the rotation has finished, the pods do not start without the old key.
+當 Job 的日誌（或之後再次執行的日誌）不再列出任何需要重新雜湊的 API 金鑰或 SCIM 權杖時，請把 `runJob` 設回 `false`，清空 `encryptionSecretRotation.previousSecret`，然後升級。在輪替完成之前，沒有舊金鑰時 Pod 不會啟動。
 :::
 :::
 
-## The other secrets
+## 其他密鑰
 
-None of these encrypts what OneUptime stores, so each can be changed with the setting alone, at the cost given.
+這些密鑰都不會加密 OneUptime 儲存的內容，因此每一個都可以只透過設定來變更，代價如下所述。
 
-While `ONEUPTIME_SECRET` or `REGISTER_PROBE_KEY` is unset or still a value the OneUptime repository ships, or a datastore password still holds one, the **OneUptime Health** page of the Admin Dashboard says so, naming the setting and never its value.
+當 `ONEUPTIME_SECRET` 或 `REGISTER_PROBE_KEY` 未設定，或仍是 OneUptime 儲存庫隨附的值，或某個資料存放區密碼仍是這樣的值時，Admin Dashboard 的 **OneUptime 健康狀態** 頁面會提示，並指出該設定，但絕不顯示其值。
 
 ### ONEUPTIME_SECRET
 
-The cluster key OneUptime's own services present to each other. On Docker Compose, set a new value in `config.env` and run `npm start`, which recreates every container with it. On Kubernetes, set `oneuptimeSecret` (or `externalSecrets.oneuptimeSecret`) and upgrade: until every pod runs the new release, calls between an old pod and a new one are refused.
+OneUptime 自己的服務彼此出示的叢集金鑰。在 Docker Compose 上，請在 `config.env` 中設定新值並執行 `npm start`，它會以新值重新建立每個容器。在 Kubernetes 上，請設定 `oneuptimeSecret`（或 `externalSecrets.oneuptimeSecret`）並升級：在每個 Pod 都執行新的發行之前，舊 Pod 與新 Pod 之間的呼叫會被拒絕。
 
 ### REGISTER_PROBE_KEY
 
-What a probe presents to register as a global probe. Probes already registered keep working. A probe you run outside the installation registers with the new value from then on: set it there too. On Docker Compose, set it in `config.env` and run `npm start`; on Kubernetes, set `registerProbeKey` (or `externalSecrets.registerProbeKey`) and upgrade.
+探測器註冊為全域探測器時出示的金鑰。已註冊的探測器會繼續運作。你在安裝之外執行的探測器，從此以後會以新值註冊：請在那裡也設定它。在 Docker Compose 上，請在 `config.env` 中設定它並執行 `npm start`；在 Kubernetes 上，請設定 `registerProbeKey`（或 `externalSecrets.registerProbeKey`）並升級。
 
-### Probe and runner keys
+### 探測器和 Runner 金鑰
 
-The bundled global probes and Runner present `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` and `GLOBAL_RUNNER_KEY`, and register again with them at every start: set a new value in `config.env` and run `npm start`, with no gap in monitoring. A probe or Runner added to a project has a key OneUptime made: the **Reset Probe Key** button on the probe's page, or the **Reset Runner Key** button on the Runner's page, makes a new one, which you then give the probe or Runner. Rotating `ENCRYPTION_SECRET` keeps every one of these keys working.
+隨附的全域探測器和 Runner 會出示 `GLOBAL_PROBE_1_KEY`、`GLOBAL_PROBE_2_KEY` 和 `GLOBAL_RUNNER_KEY`，並在每次啟動時以它們重新註冊：在 `config.env` 中設定新值並執行 `npm start`，監控不會中斷。新增到專案的探測器或 Runner 擁有 OneUptime 產生的金鑰：探測器頁面上的 **重設探測器金鑰** 按鈕，或 Runner 頁面上的 **重設 Runner 金鑰** 按鈕，會產生新的金鑰，再由你提供給探測器或 Runner。輪替 `ENCRYPTION_SECRET` 會讓這些金鑰全都繼續有效。
 
-### Datastore passwords
+### 資料存放區密碼
 
-`DATABASE_PASSWORD` is PostgreSQL's, and PostgreSQL takes it only when it creates its database: change the password in PostgreSQL first (`ALTER USER`), then set the same value in `config.env` and run `npm start`. The ClickHouse and Valkey that Docker Compose runs take `CLICKHOUSE_PASSWORD` and `VALKEY_PASSWORD` at every start, so a new value in `config.env` and `npm start` is enough, and ClickHouse keeps its data. A datastore OneUptime does not run takes a new password where it is managed first, then in OneUptime's settings or your Helm values.
+`DATABASE_PASSWORD` 是 PostgreSQL 的密碼，而 PostgreSQL 只在建立資料庫時採用它：請先在 PostgreSQL 中變更密碼（`ALTER USER`），然後在 `config.env` 中設定相同的值並執行 `npm start`。Docker Compose 執行的 ClickHouse 和 Valkey 在每次啟動時都會採用 `CLICKHOUSE_PASSWORD` 和 `VALKEY_PASSWORD`，因此只要在 `config.env` 中設定新值並執行 `npm start` 即可，ClickHouse 也會保留它的資料。不是由 OneUptime 執行的資料存放區，請先在管理它的地方設定新密碼，再設定到 OneUptime 的設定或你的 Helm values 中。
 
-### VAPID keys
+### VAPID 金鑰
 
-`VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (the chart's `vapid` values) sign browser push notifications. A new pair stops every browser subscribed with the old one: users turn browser notifications on again. Set both together, then run `npm start` or upgrade.
+`VAPID_PUBLIC_KEY` 和 `VAPID_PRIVATE_KEY`（chart 的 `vapid` 值）用於簽署瀏覽器推播通知。新的一組金鑰會讓以舊金鑰訂閱的每個瀏覽器都停止接收：使用者需要重新開啟瀏覽器通知。請同時設定兩者，然後執行 `npm start` 或升級。
 
-### Let's Encrypt account key
+### Let's Encrypt 帳戶金鑰
 
-`LETS_ENCRYPT_ACCOUNT_KEY` (the chart's `letsEncrypt.accountKey`, or `letsEncrypt.existingSecret`) is the account OneUptime orders certificates for custom domains with. Left empty, OneUptime makes one and stores it encrypted with `ENCRYPTION_SECRET`. A new key is a new account: certificates already issued keep working, and renewals are ordered with the new account.
+`LETS_ENCRYPT_ACCOUNT_KEY`（chart 的 `letsEncrypt.accountKey` 或 `letsEncrypt.existingSecret`）是 OneUptime 為自訂網域申請憑證時所用的帳戶。留空時，OneUptime 會自行建立一個，並以 `ENCRYPTION_SECRET` 加密儲存。新的金鑰就是新的帳戶：已簽發的憑證會繼續有效，而續約會以新帳戶申請。
