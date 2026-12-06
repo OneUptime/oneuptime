@@ -2,7 +2,6 @@
   "sameAsEnglish": [
     "{{count}} node",
     "{{count}} product",
-    "{{count}} project",
-    "{{count}} query"
+    "{{count}} project"
   ]
 }
