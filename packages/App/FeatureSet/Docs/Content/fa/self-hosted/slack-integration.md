@@ -20,7 +20,7 @@ sequenceDiagram
     participant B as مرورگر شما
     participant O as OneUptime
     participant S as Slack
-    B->>O: Connect with Slack
+    B->>O: اتصال به Slack
     O-->>B: هدایت به Slack
     B->>S: اجازه دادن به برنامه
     S-->>B: هدایت به /api/slack/auth
@@ -149,7 +149,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 | رویدادها | اشاره‌ها، پیام‌ها، واکنش‌ها و سنجاق‌ها، برای نمونه ذخیرهٔ یک پیام به‌عنوان یادداشت | `POST /api/slack/events` |
 | زبانهٔ **Home** برنامه | شیفت‌های آنکال شما و حوادث و هشدارهای باز، با دکمه‌هایی برای اعلام حادثه، زمان‌بندی تعمیر و نگهداری، فراخواندن کسی و دیدن اینکه چه کسی آنکال است | `POST /api/slack/events` و `POST /api/slack/interactive` |
 | پیام خوشامد در هر کانالی که برنامه به آن اضافه می‌شود | چطور از OneUptime AI سؤال بپرسید، و قاعدهٔ اعلان را کجا اضافه کنید | `POST /api/slack/events` |
-| Hearing that the app was uninstalled | The project's Slack card says **کار نمی‌کند** at once, and the مالک پروژه and مدیر پروژه are emailed | `POST /api/slack/events` |
+| باخبر شدن از حذف نصب برنامه | کارت Slack پروژه بی‌درنگ **کار نمی‌کند** را نشان می‌دهد و به مالکان پروژه و مدیران پروژه ایمیل فرستاده می‌شود | `POST /api/slack/events` |
 
 ### تصویرها در پیام‌ها
 
@@ -173,7 +173,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 برنامه‌ای که برای کل یک سازمان در Slack Enterprise Grid نصب شده هم به همین به‌روزرسانی نیاز دارد تا بفهمد چه زمانی یک مدیر OneUptime را به یکی از فضاهای کاری سازمان می‌افزاید یا از آن حذف می‌کند. به‌روزرسانی برنامه را مشترک رویدادهای `team_access_granted` و `team_access_revoked` می‌کند، و OneUptime آنگاه فضاهای کاری را بی‌درنگ دوباره می‌خواند. تا آن زمان، آن‌ها را وقتی لازم باشند و آخرین بار بیش از 10 دقیقه پیش خوانده شده باشند، یا وقتی کسی در کارت **فضاهای کاری Slack** روی **تازه‌سازی** کلیک کند، دوباره می‌خواند. هیچ scope تازه‌ای اضافه نمی‌کند، پس لازم نیست چیزی دوباره متصل شود.
 
-An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **کار نمی‌کند**, and the مالک پروژه and مدیر پروژه are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
+برنامه‌ای که پیش از آنکه OneUptime از حذف نصب خود برنامه باخبر شود ساخته شده هم به همین به‌روزرسانی نیاز دارد تا آن را بی‌درنگ بگوید. به‌روزرسانی برنامه را مشترک رویدادهای `app_uninstalled` و `tokens_revoked` می‌کند: وقتی برنامه از یک فضای کاری حذف نصب شود، یا توکن ربات آن باطل شود، کارت Slack هر پروژه‌ای که به آن وصل است **کار نمی‌کند** را نشان می‌دهد و به مالکان پروژه و مدیران پروژه ایمیل فرستاده می‌شود. تا آن زمان، OneUptime نخستین بار که Slack انتشار پیامی را رد کند از آن باخبر می‌شود. هیچ scope تازه‌ای اضافه نمی‌کند، پس لازم نیست چیزی دوباره متصل شود.
 
 ## دسترسی شبکه برای استقرارهای خودمیزبان
 
@@ -253,17 +253,17 @@ Slack انتظار تأیید سریع دارد، از جمله [پاسخ ظرف
 | **"Slack روی این سرور OneUptime راه‌اندازی نشده است."** | `SLACK_APP_CLIENT_ID` و `SLACK_APP_CLIENT_SECRET` را تنظیم کنید ([متغیرهای محیطی](#متغیرهای-محیطی) را ببینید) و OneUptime را دوباره راه‌اندازی کنید. |
 | **"OneUptime نتوانست اتصال را کامل کند. لطفاً دوباره تلاش کنید."** | Slack با خطا پاسخ داد، یا هنگام کامل کردن، یک درخواست یا یک نوشتن ناموفق بود. لاگ سرور OneUptime می‌گوید کدام. دوباره تلاش کنید؛ اگر تکرار شد، لاگ و تنظیمات برنامهٔ Slack را بررسی کنید. |
 
-### When OneUptime Health says the Slack app does not work
+### وقتی سلامت OneUptime می‌گوید برنامهٔ Slack کار نمی‌کند
 
-The Slack app's settings are the server's, so when they stop working, Slack stops working in every project at once. OneUptime checks them as Slack is used, and **سلامت OneUptime** and **راه‌اندازی سرور** in the Admin Dashboard say what is wrong, with the fix. `npm run doctor` prints the same finding.
+تنظیمات برنامهٔ Slack متعلق به سرور است، پس وقتی از کار بیفتند، Slack هم‌زمان در همهٔ پروژه‌ها از کار می‌افتد. OneUptime هنگام استفاده از Slack آن‌ها را بررسی می‌کند، و **سلامت OneUptime** و **راه‌اندازی سرور** در داشبورد مدیریت می‌گویند چه چیزی ایراد دارد، همراه با راه‌حل. `npm run doctor` همان یافته را چاپ می‌کند.
 
-| OneUptime Health says | What to do |
+| سلامت OneUptime می‌گوید | چه باید کرد |
 | --- | --- |
-| OneUptime has refused Slack's requests: their signature does not match `SLACK_APP_SIGNING_SECRET` | Slack's requests have been refused for 10 minutes or more, and none was accepted since, so buttons, slash commands and events do nothing. Copy the **Signing Secret** from the app's **Basic Information** page again, set `SLACK_APP_SIGNING_SECRET`, and [apply the configuration](#پیکربندی-را-اعمال-کنید). The finding clears at the next request from Slack that matches. |
-| Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
-| The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#متغیرهای-محیطی). |
+| OneUptime درخواست‌های Slack را رد کرده است: امضای آن‌ها با `SLACK_APP_SIGNING_SECRET` جور نیست | درخواست‌های Slack ۱۰ دقیقه یا بیشتر است که رد می‌شوند و از آن زمان هیچ‌کدام پذیرفته نشده است، پس دکمه‌ها، فرمان‌های اسلش و رویدادها کاری انجام نمی‌دهند. **Signing Secret** را دوباره از صفحهٔ **Basic Information** برنامه کپی کنید، `SLACK_APP_SIGNING_SECRET` را تنظیم کنید و [پیکربندی را اعمال کنید](#پیکربندی-را-اعمال-کنید). این یافته با درخواست بعدی Slack که امضایش جور باشد پاک می‌شود. |
+| Slack شناسه کلاینت یا راز اپلیکیشن Slack را رد کرده است | Slack به یک اتصال با `invalid_client_id` یا `bad_client_secret` پاسخ داد، پس هیچ پروژه‌ای نمی‌تواند Slack را وصل کند و هیچ‌کس نمی‌تواند با آن وارد شود. **Client ID** و **Client Secret** را دوباره کپی کنید (اگر راز را از نو ساخته‌اید، راز تازه را)، `SLACK_APP_CLIENT_ID` و `SLACK_APP_CLIENT_SECRET` را تنظیم کنید و پیکربندی را اعمال کنید. این یافته با اتصال بعدی که کامل شود پاک می‌شود. |
+| اپلیکیشن Slack فقط تا حدی راه‌اندازی شده است | برخی از این سه تنظیم مقدار گرفته‌اند و برخی نه. هر سه را همان‌طور که در [متغیرهای محیطی](#متغیرهای-محیطی) آمده است تنظیم کنید. |
 
-Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
+تا وقتی Slack درخواستی، مانند فشردن یک دکمه، به سرور نفرستد، راه‌اندازی سرور می‌گوید برنامه هنوز بررسی نشده است، و تغییر تنظیمات آن بررسی را از نو آغاز می‌کند. درخواستی با امضای ناموجود، بدساخت یا کهنه مانند گذشته رد می‌شود و هرگز شمرده نمی‌شود.
 
 ### مشکلات دیگر
 
