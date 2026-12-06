@@ -68,6 +68,16 @@ bash diagnose.sh
 
 Es findet das Release und seinen Namespace selbst; nennen Sie sie mit `--namespace` und `--release`, wenn es das nicht kann. Solange OneUptime nicht antwortet, laden Sie das Skript von `https://oneuptime.com/install/diagnose` herunter, das des neuesten Releases, das auch frühere Releases prüft. Es endet mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn es eine Prüfung nicht ausführen konnte.
 
+### Check it without bash
+
+On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+
+```bash
+oneuptime doctor --kubernetes
+```
+
+It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+
 ## Ihre Daten sichern
 
 OneUptime legt seine Daten auf den Persistent Volumes des Clusters ab: PostgreSQL enthält Ihre Projekte, Monitore, Vorfälle, Statusseiten und Benutzer, ClickHouse Ihre Logs, Traces und Metriken. Sichern Sie beide in Speicher außerhalb des Clusters, auf eine dieser Arten:

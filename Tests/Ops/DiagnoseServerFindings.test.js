@@ -24,6 +24,29 @@ const DIAGNOSE = path.join(REPO_ROOT, "HelmChart/Public/diagnose.sh");
 const SOURCE = fs.readFileSync(DIAGNOSE, "utf8");
 const SECRET = "k".repeat(64);
 
+/*
+ * The doctors' one renderer of the app's answer (#12819), whose copy the
+ * pod script holds: what it says of an answer, in diagnose.sh's words, is
+ * what the script prints.
+ */
+const {
+  kubernetesWordsOf,
+  serverFindings,
+} = require("../../Scripts/Install/ServerFindings");
+
+// The renderer's one finding of an answer that has no findings of the app's, as the HOST line the script prints.
+const hostLineOf = (response, answerSeconds) => {
+  const [entry] = serverFindings(
+    response,
+    "",
+    kubernetesWordsOf({ doctor: "this script", answerSeconds: answerSeconds }),
+  );
+
+  return ["HOST", entry.level, entry.id, "", entry.message, entry.fix].join(
+    "|",
+  );
+};
+
 // The node script diagnose.sh hands the app pod.
 const podScript = () => {
   const match = /SERVER_FINDINGS_SCRIPT='([\s\S]*?)'\n/.exec(SOURCE);
@@ -287,11 +310,14 @@ describe("the script the app pod runs", () => {
   );
 
   /*
-   * A finding's guide (#12794), the docs section that says how to confirm
-   * and fix it: a field after its id (#12821), on oneuptime.com. A finding
-   * without one, or from an app older than its guides, ends at its id.
+   * Where a finding is fixed (#12819), as every doctor says it: its page of
+   * the Admin Dashboard, at the HOST the pod runs with, else its guide
+   * (#12794), the docs section that says how to confirm and fix it, on
+   * oneuptime.com. A guide the fix does not end with is a field after its
+   * id (#12821). A finding without either, or from an app older than its
+   * guides, ends at its id.
    */
-  test("a finding with a guide prints it after its id", async () => {
+  test("a finding's fix says where to make it, its Admin Dashboard page or else its guide, and a guide it does not end with follows its id", async () => {
     const original = ANSWER.findings;
     ANSWER.findings = [
       {
@@ -311,32 +337,76 @@ describe("the script the app pod runs", () => {
         fixSentence: "Check that Valkey is running.",
         guidePath: "https://elsewhere.example.com/",
       },
+      {
+        id: "setup-email",
+        level: "fix",
+        title: "Email",
+        sentence: "Not set up yet: OneUptime cannot send invitations.",
+        fixSentence: "Finish it on the Server setup page.",
+        adminPath: "/admin/settings/email",
+        guidePath: "/docs/self-hosted/email",
+      },
     ];
 
     try {
       const output = await runNode(podScript(), {
         PORT: String(port),
         ONEUPTIME_SECRET: SECRET,
+        HOST: "oneuptime.example.com",
+        HTTP_PROTOCOL: "https",
       });
 
-      expect(output.trim().split("\n").slice(0, 2)).toEqual([
-        "warn|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space.|clickhouse-disk|https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+      expect(output.trim().split("\n").slice(0, 3)).toEqual([
+        "warn|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space. https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk|clickhouse-disk",
         "fix|Valkey|Valkey does not answer.|Check that Valkey is running.|valkey",
+        "fix|Email|Not set up yet: OneUptime cannot send invitations.|Set it up at https://oneuptime.example.com/admin/settings/email|setup-email|https://oneuptime.com/docs/self-hosted/email",
       ]);
     } finally {
       ANSWER.findings = original;
     }
   });
 
-  test("an app that refuses says why", async () => {
-    status = 400;
+  /*
+   * #12819: what the app answered other than its findings is said as every
+   * doctor says it (ServerFindings.js), in diagnose.sh's words, each with
+   * its id: a key it refuses, an app too old to answer (HTTP 404), and an
+   * answer that cannot be read.
+   */
+  test.each([
+    [400, "server-key-refused"],
+    [401, "server-key-refused"],
+    [404, "server-too-old"],
+    [500, "server-answer-unreadable"],
+  ])(
+    "an app that answers HTTP %i is said as every doctor says it, %s",
+    async (answered, id) => {
+      status = answered;
+
+      const output = await runNode(podScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: "wrong",
+      });
+
+      expect(output.trim()).toBe(hostLineOf({ status: answered }));
+      expect(output.trim().split("|").slice(0, 3)).toEqual([
+        "HOST",
+        "warn",
+        id,
+      ]);
+    },
+  );
+
+  test("an app too old to answer says to upgrade it with helm upgrade, never that it answered HTTP 404", async () => {
+    status = 404;
 
     const output = await runNode(podScript(), {
       PORT: String(port),
-      ONEUPTIME_SECRET: "wrong",
+      ONEUPTIME_SECRET: SECRET,
     });
 
-    expect(output.trim()).toBe("ERROR|the app answered HTTP 400");
+    expect(output.trim()).toBe(
+      "HOST|warn|server-too-old||This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.|Upgrade OneUptime to the latest chart with helm upgrade, then run this script again.",
+    );
   });
 
   test.each([301, 302, 303, 307, 308])(
@@ -349,25 +419,43 @@ describe("the script the app pod runs", () => {
         ONEUPTIME_SECRET: SECRET,
       });
 
-      expect(output.trim()).toBe(`ERROR|the app answered HTTP ${redirect}`);
+      expect(output.trim()).toBe(hostLineOf({ status: redirect }));
+      expect(output.trim()).toContain(`(HTTP ${redirect})`);
       expect(seen.length).toBe(1);
       expect(seenElsewhere).toEqual([]);
     },
   );
 
   test("an app that does not answer says so", async () => {
+    // A port nothing listens on any more.
+    const closed = http.createServer();
+
+    await new Promise((resolve) => {
+      closed.listen(0, "127.0.0.1", resolve);
+    });
+
+    const closedPort = closed.address().port;
+
+    await new Promise((resolve) => {
+      closed.close(resolve);
+    });
+
     const output = await runNode(podScript(), {
-      PORT: "1",
+      PORT: String(closedPort),
       ONEUPTIME_SECRET: SECRET,
     });
 
-    expect(output.trim().startsWith("ERROR|")).toBe(true);
+    // Something to fix, as every doctor says it (#12760, #12819).
+    expect(output.trim()).toBe(hostLineOf({ error: "ECONNREFUSED" }));
+    expect(output.trim()).toContain(
+      "HOST|fix|server-not-answering||OneUptime did not answer its own health check (connection refused)",
+    );
   });
 
   /*
    * #12760: an app that takes the question and does not answer - a
    * datastore that hangs, an app older than its own deadlines - is given up
-   * on after 20 seconds, said as the ERROR line. Here a module node loads
+   * on after 20 seconds, something to fix. Here a module node loads
    * first makes those 20 seconds 50 ms, and notes what the script asked for.
    */
   test("an app that takes the question but does not answer within 20 seconds is said so", async () => {
@@ -408,8 +496,9 @@ describe("the script the app pod runs", () => {
       });
 
       expect(output.trim()).toBe(
-        "ERROR|the app did not answer within 20 seconds; a datastore may be hanging",
+        "HOST|fix|server-not-answering||OneUptime did not answer its own health check within 20 seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200. Then run this script again.",
       );
+      expect(output.trim()).toBe(hostLineOf({ error: "ETIMEDOUT" }));
       expect(fs.readFileSync(asked, "utf8").trim()).toBe("20000");
     } finally {
       for (const socket of sockets) {
@@ -643,9 +732,11 @@ describe("the script the app pod runs", () => {
         "UNCHECKED_CHECK|migrations|Database migrations|Could not be checked, as PostgreSQL does not answer.",
         "UNCHECKED_CHECK|version|Version|Could not be checked, as PostgreSQL does not answer.",
         "UNCHECKED_CHECK|queue-workers|Queue workers|Could not be checked: Valkey did not list its connections.",
-        "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
-        "UNCHECKED|Queue workers|Could not be checked: Valkey did not list its connections.",
-        "UNCHECKED_COUNT|5|4",
+        // With the fix every doctor gives (#12819).
+        "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+        "UNCHECKED|Queue workers|Could not be checked: Valkey did not list its connections.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+        // The three that are no finding of their own, of the four that ran.
+        "UNCHECKED_COUNT|3|4",
         ...ANSWER_LINES.slice(3),
       ]);
     } finally {
@@ -1089,15 +1180,45 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(result.stdout).not.toContain("the queues are moving");
   });
 
-  test("an app that could not say is a warning with the command that shows its log", () => {
+  /*
+   * #12819: the doctor's own findings on the app's answer - it did not
+   * answer, is too old to, refused the key - are said as the script made
+   * them, with the renderer's level and id, and nothing passes.
+   */
+  test("the doctor's own findings on the answer are said as the script made them, something to fix critical, with their ids", () => {
     const result = runCheck(
       "oneuptime-app-abc",
-      "ERROR|the app answered HTTP 400\n",
+      [hostLineOf({ error: "ECONNREFUSED" }), hostLineOf({ status: 401 })].join(
+        "\n",
+      ),
+      [
+        'for i in "${!FINDINGS[@]}"; do echo "ID ${FINDING_IDS[$i]}|${FINDING_SOURCES[$i]}"; done',
+      ],
     );
+    const [notAnswering, refused] = [
+      { error: "ECONNREFUSED" },
+      { status: 401 },
+    ].map((response) => {
+      return serverFindings(
+        response,
+        "",
+        kubernetesWordsOf({ doctor: "this script" }),
+      )[0];
+    });
 
     expect(findingsOf(result.stdout)).toEqual([
-      "WARN|app|OneUptime could not say how its databases, migrations and setup are (the app answered HTTP 400)|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+      `CRIT|app|${notAnswering.message}|${notAnswering.fix}`,
+      `WARN|app|${refused.message}|${refused.fix}`,
     ]);
+    expect(
+      result.stdout.split("\n").filter((line) => {
+        return line.startsWith("ID ");
+      }),
+    ).toEqual(["ID server-not-answering|host", "ID server-key-refused|host"]);
+    expect(result.stdout).toContain(
+      "CRIT  OneUptime did not answer its own health check (connection refused)",
+    );
+    expect(result.stdout).not.toContain("OK    PostgreSQL");
   });
 
   /*
@@ -1165,7 +1286,7 @@ describeWithBash("diagnose.sh reads them", () => {
     }
   });
 
-  test("an app pod whose script does not end in time is a warning that it did not answer, and nothing passes", () => {
+  test("an app pod whose script does not end in time is critical, that it did not answer, as every doctor says it, and nothing passes", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-slow-"));
 
     try {
@@ -1179,9 +1300,18 @@ describeWithBash("diagnose.sh reads them", () => {
       ]);
 
       expect(Date.now() - startedAt).toBeLessThan(10000);
+      // In the renderer's words, which the script stopped could not say (#12819).
+      const [stopped] = serverFindings(
+        { error: "ETIMEDOUT" },
+        "",
+        kubernetesWordsOf({ doctor: "this script", answerSeconds: 2 }),
+      );
+
       expect(findingsOf(result.stdout)).toEqual([
-        "WARN|app|OneUptime could not say how its databases, migrations and setup are (the app pod did not answer within 2 seconds)|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+        `CRIT|app|${stopped.message}|${stopped.fix}`,
       ]);
+      expect(stopped.id).toBe("server-not-answering");
+      expect(stopped.level).toBe("fix");
       expect(result.stdout).not.toContain("Could not run node");
       expect(result.stdout).not.toContain("OK    PostgreSQL");
     } finally {
@@ -1191,9 +1321,9 @@ describeWithBash("diagnose.sh reads them", () => {
 
   test("the app pod's script is run under SERVER_FINDINGS_TIMEOUT, 30 seconds", () => {
     expect(SOURCE).toContain("\nSERVER_FINDINGS_TIMEOUT=30\n");
-    // With whether the chart's findings were said already (#12860).
+    // With whether the chart's findings were said already (#12860), and the namespace and release its fixes name (#12819).
     expect(SOURCE).toContain(
-      'output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID")',
+      'output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID" "$NAMESPACE" "$RELEASE")',
     );
   });
 
@@ -1707,7 +1837,7 @@ describeWithBash(
         "CRIT  inboundEmail.domain is set, but inboundEmail.webhookSecret is empty",
       );
       // OneUptime's own checks then leave out the app's copy.
-      expect(result.execArgs.endsWith(" 1")).toBe(true);
+      expect(result.execArgs.endsWith(" 1 oneuptime oneuptime")).toBe(true);
     });
 
     test("none is one passing line, and the app's copy is still left out", () => {
@@ -1717,7 +1847,7 @@ describeWithBash(
       expect(result.stdout).toContain(
         "OK    The chart found nothing wrong with your values when it last rendered them",
       );
-      expect(result.execArgs.endsWith(" 1")).toBe(true);
+      expect(result.execArgs.endsWith(" 1 oneuptime oneuptime")).toBe(true);
     });
 
     test("a ConfigMap it cannot read is said, never taken for nothing wrong, and the app's copy is kept", () => {
@@ -1728,7 +1858,7 @@ describeWithBash(
         "info  No oneuptime-chart-findings ConfigMap could be read: the chart is from before it (the next helm upgrade adds it), or you may not read ConfigMaps in oneuptime.",
       );
       expect(result.stdout).not.toContain("The chart found nothing wrong");
-      expect(result.execArgs.endsWith(" 0")).toBe(true);
+      expect(result.execArgs.endsWith(" 0 oneuptime oneuptime")).toBe(true);
     });
   },
 );

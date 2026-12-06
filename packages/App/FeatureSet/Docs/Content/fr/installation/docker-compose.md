@@ -1060,6 +1060,59 @@ sudo resize2fs /dev/nvme0n1p1
 
 Pour XFS, agrandissez plutôt le système de fichiers avec `sudo xfs_growfs` et son point de montage, comme `sudo xfs_growfs /`. Un disque sans partitions n'a besoin que de l'agrandissement de son système de fichiers. Avec LVM, agrandissez la partition, puis le volume physique et le volume logique avec son système de fichiers, comme `sudo pvresize /dev/sda2` et `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`. `growpart` est fourni par le paquet `cloud-guest-utils` (`cloud-utils-growpart` sur les systèmes basés sur RHEL).
 
+## Run everyday operations
+
+`./oneuptime`, in the folder OneUptime is installed in, runs the everyday operations of a Docker Compose installation. Each one acts on this installation's Compose project only: no command stops or removes the containers, images or volumes of anything else on the server.
+
+```bash
+./oneuptime start              # start OneUptime with config.env
+./oneuptime stop               # stop it, and keep its data
+./oneuptime restart worker     # restart one service
+./oneuptime status             # its containers, then what needs attention
+./oneuptime logs app           # the last 100 lines of the app's log
+./oneuptime logs app -f        # and follow it
+./oneuptime doctor             # check the installation
+./oneuptime update             # update to the latest release
+./oneuptime backup             # back up its data
+./oneuptime help               # every command
+```
+
+`logs`, `ps`, `stop` and `restart` need only Docker, so they work on a server without Node.js or npm. The other commands run the same scripts as `npm start`, `npm run update` and the rest, with Node.js and without npm, except `upgrade`, which needs npm as `npm run upgrade` does. The npm scripts still work. Give `npm run logs` the service after `--`, as in `npm run logs -- app`: npm warns that `--services=app` will stop working. When `./oneuptime doctor` runs the doctor, its fixes name `./oneuptime` commands.
+
+### Change the address, HTTPS or products
+
+The installer asks for the address people open OneUptime at, how they connect over HTTPS and which products it runs, but only on a new server. `./oneuptime configure` asks the same questions on an installation you already have. Each question shows the current value from `config.env`, which you keep by pressing Enter. It changes only the settings you changed, then starts OneUptime with them. Docker Compose recreates only the containers whose settings changed.
+
+```bash
+./oneuptime configure
+```
+
+To give the answers without being asked, as in a script:
+
+```bash
+./oneuptime configure --host oneuptime.example.com --https letsencrypt --email ops@example.com --products everything
+```
+
+`--https` takes `http`, `letsencrypt` or `proxy` (your own reverse proxy). `--products` takes `everything`, `monitoring-and-status-pages` or `incident-response`. Add `--no-restart` to change `config.env` without starting OneUptime.
+
+To read or change one setting, then start OneUptime with it:
+
+```bash
+./oneuptime config get HOST
+./oneuptime config set SERVER_PRODUCTS monitoring-and-status-pages
+./oneuptime start
+```
+
+`config set` says which services read the setting, which `./oneuptime start` recreates with it. It refuses a name that no part of OneUptime reads, and names the setting you probably meant.
+
+### Start OneUptime when the server boots
+
+```bash
+./oneuptime enable-boot
+```
+
+This makes systemd start Docker when the server boots. Docker then starts OneUptime's containers again.
+
 ## Mettre à jour OneUptime
 
 Sauvegardez d'abord, puis lancez :

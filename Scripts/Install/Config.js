@@ -52,6 +52,10 @@ const {
 } = require("./SettingValues");
 const { configFindings, finding, linesOf, summaryOf } = require("./Doctor");
 const { diskAt } = require("./DataDisk");
+// One setting changed as by hand, and the commands of ./oneuptime (#12840).
+const { setSetting } = require("./EditConfig");
+const { operatorLogOf } = require("./OneUptimeCommand");
+const { servicesUsingOf } = require("./DoctorFixes");
 // "a", "a and b", "a, b and c": the workloads a name or a value is in.
 const { listed: listedAll } = require("./StartOutput");
 
@@ -69,6 +73,8 @@ const USAGE = [
   "  npm run config -- check --file <path>   check another config.env",
   "  npm run config -- check --kubernetes [--namespace <name>] [--context <name>]",
   "                                          check what the Helm chart gave OneUptime's containers",
+  "  npm run config -- get <NAME>            print a setting of config.env",
+  "  npm run config -- set <NAME> <value>    change a setting of config.env",
 ].join("\n");
 
 // The value given after an option: --namespace oneuptime or --namespace=oneuptime.
@@ -310,8 +316,8 @@ const kubernetesFindings = (containers, registry) => {
   return inOrder(findings);
 };
 
-const defaultRunCommand = (command, args) => {
-  return spawnSync(command, args, { encoding: "utf8" });
+const defaultRunCommand = (command, args, options) => {
+  return spawnSync(command, args, Object.assign({ encoding: "utf8" }, options));
 };
 
 // The directory Docker keeps its data in, ClickHouse's among it; null when Docker does not say.
@@ -442,14 +448,157 @@ const checkConfigFile = (argv, given, log) => {
   return exitCodeOf(findings);
 };
 
+/*
+ * npm run config -- get <NAME> and set <NAME> <value> (#12840): one setting
+ * of config.env, read as WithConfig.sh reads it, the line that sets it
+ * last, or changed as an operator would by hand (EditConfig.js): its
+ * comments and order stay. A name no part of OneUptime reads is refused,
+ * with the one probably meant. A change applies once OneUptime starts with
+ * it, which recreates the containers whose settings changed.
+ */
+const configContentsOf = (given, log) => {
+  const cwd = given.cwd || process.cwd();
+
+  try {
+    return fs.readFileSync(path.resolve(cwd, CONFIG_FILE), "utf8");
+  } catch (error) {
+    log(
+      `There is no ${CONFIG_FILE} in ${cwd}. Run this in the folder OneUptime is installed in.`,
+    );
+    return null;
+  }
+};
+
+const getConfigSetting = (argv, given, log) => {
+  const name = argv[1];
+  const contents = name ? configContentsOf(given, log) : null;
+
+  if (!name) {
+    log(USAGE);
+    return 2;
+  }
+
+  if (contents === null) {
+    return 2;
+  }
+
+  const settings = readSettings(contents);
+
+  if (!settings.has(name)) {
+    log(`${name} is not set in ${CONFIG_FILE}, so OneUptime uses its default.`);
+    return 1;
+  }
+
+  log(settings.get(name));
+  return 0;
+};
+
+/*
+ * The services npm start recreates for the setting set changed: those whose
+ * environment sets it, or whose definition holds its new value, in what
+ * `docker compose config` renders with config.env, as the doctor's --fix
+ * finds them (DoctorFixes.js). None when Docker Compose cannot say.
+ */
+const servicesReadingOf = (change, settings, given) => {
+  const runCommand = given.runCommand || defaultRunCommand;
+  const rendered = runCommand(
+    "sh",
+    [
+      path.join(__dirname, "WithConfig.sh"),
+      "docker",
+      "compose",
+      "config",
+      "--format",
+      "json",
+    ],
+    { cwd: given.cwd || process.cwd(), timeout: 60000 },
+  );
+
+  if (!rendered || rendered.error || rendered.status !== 0) {
+    return [];
+  }
+
+  return servicesUsingOf(rendered.stdout, [change], settings);
+};
+
+const setConfigSetting = (argv, given, log) => {
+  const cwd = given.cwd || process.cwd();
+  const name = argv[1];
+  const value = argv[2];
+
+  if (!name || value === undefined || argv.length > 3) {
+    log(USAGE);
+    return 2;
+  }
+
+  const contents = configContentsOf(given, log);
+
+  if (contents === null) {
+    return 2;
+  }
+
+  const settings = readSettings(contents);
+  const known = knownSettingNames(cwd, settings);
+
+  if (known && !known.has(name)) {
+    const meant = closestName(name, known);
+
+    log(
+      `No part of OneUptime reads a setting named ${name}${meant ? `: you probably mean ${meant}` : ""}, so ${CONFIG_FILE} is unchanged. Every setting: ${REFERENCE_URL}`,
+    );
+    return 2;
+  }
+
+  if (/[\r\n]/.test(value)) {
+    log(
+      `A value of ${CONFIG_FILE} is one line, so ${name} is unchanged: give it without a line break.`,
+    );
+    return 2;
+  }
+
+  if (settings.get(name) === value) {
+    log(`${name} is ${value} in ${CONFIG_FILE} already.`);
+    return 0;
+  }
+
+  const changed = setSetting(contents, name, value);
+
+  fs.writeFileSync(path.resolve(cwd, CONFIG_FILE), changed);
+
+  const services = servicesReadingOf(
+    { key: name, value: value },
+    readSettings(changed),
+    given,
+  );
+  const one = services.length === 1;
+
+  log(
+    services.length > 0
+      ? `${name}=${value} in ${CONFIG_FILE}. It applies once OneUptime starts with it: run npm start, which recreates the ${listedAll(services)} ${one ? "service" : "services"}, as ${one ? "it reads" : "they read"} it.`
+      : `${name}=${value} in ${CONFIG_FILE}. It applies once OneUptime starts with it: run npm start, which recreates the containers whose settings changed.`,
+  );
+  return 0;
+};
+
 const run = (argvGiven, givenOptions) => {
   const argv = argvGiven || process.argv.slice(2);
   const given = givenOptions || {};
-  const log =
+  // The commands it names are ./oneuptime's when ./oneuptime runs it (#12840).
+  const log = operatorLogOf(
     given.log ||
-    ((text) => {
-      console.log(text);
-    });
+      ((text) => {
+        console.log(text);
+      }),
+    given.env || process.env,
+  );
+
+  if (argv[0] === "get") {
+    return getConfigSetting(argv, given, log);
+  }
+
+  if (argv[0] === "set") {
+    return setConfigSetting(argv, given, log);
+  }
 
   if (argv[0] !== "check") {
     log(USAGE);

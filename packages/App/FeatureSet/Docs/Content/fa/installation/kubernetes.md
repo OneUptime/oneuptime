@@ -68,6 +68,16 @@ bash diagnose.sh
 
 این اسکریپت release و فضای نام آن را خودش پیدا می‌کند؛ وقتی نمی‌تواند، آن‌ها را با `--namespace` و `--release` نام ببرید. تا وقتی OneUptime پاسخ نمی‌دهد، اسکریپت را از `https://oneuptime.com/install/diagnose` دانلود کنید، که اسکریپت آخرین نسخه است و نسخه‌های پیشین را هم بررسی می‌کند. وقتی چیزی نیاز به رفع دارد با کد `1` تمام می‌شود، و وقتی نتوانسته است بررسی‌ای را اجرا کند با کد `2`.
 
+### Check it without bash
+
+On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+
+```bash
+oneuptime doctor --kubernetes
+```
+
+It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+
 ## از داده‌هایتان پشتیبان بگیرید
 
 OneUptime داده‌هایش را روی حجم‌های پایدار خوشه نگه می‌دارد: PostgreSQL پروژه‌ها، مانیتورها، رخدادها، صفحه‌های وضعیت و کاربران شما را دارد، و ClickHouse لاگ‌ها، ردگیری‌ها و متریک‌های شما را. از هر دو، به یکی از این روش‌ها، در فضای ذخیره‌سازی بیرون از خوشه پشتیبان بگیرید:
