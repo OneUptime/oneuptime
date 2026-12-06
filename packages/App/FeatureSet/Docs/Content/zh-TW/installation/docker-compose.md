@@ -582,7 +582,7 @@ ClickHouse 把遙測資料保存在 Docker 磁碟區 `oneuptime_clickhouse` 中�
 - **小型執行個體**：傳入 `--with-clickhouse`（執行 `npm run backup -- --with-clickhouse`，或在 `config.env` 中設定 `BACKUP_CLICKHOUSE=true`），將每個 ClickHouse 資料表匯出到 `Backups/clickhouse-<date>T<time>Z-v<version>/`。
 - **大量遙測資料（原生 `BACKUP DATABASE`）**：在 `config.env` 中將 `CLICKHOUSE_BACKUP_DESTINATION` 設為 ClickHouse 寫入備份的位置，然後執行 `npm run backup -- --clickhouse-native-backup`（或設定 `CLICKHOUSE_NATIVE_BACKUP=true`）。`File('clickhouse-{BACKUP}/')` 無需任何設定，會把備份存放在 `oneuptime_clickhouse` 磁碟區中；`S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` 會把備份存放在伺服器之外。ClickHouse 以壓縮形式寫入備份，資料列不經過指令碼。
 
-`--with-clickhouse` 只把每個存有資料列的資料表儲存一次，不儲存建立在其上的資料表和檢視，這些由 OneUptime 自行重新建立。資料列以未壓縮的形式寫入，資料夾空間不足時會拒絕執行。兩種方式都不會儲存 Security Events 的地址保管庫和使用者保管庫，它們只在 30 天內記錄某個地址或使用者是誰。
+`--with-clickhouse` 只把每個存有資料列的資料表儲存一次，不儲存建立在其上的資料表和檢視，這些由 OneUptime 自行重新建立。資料列以未壓縮的形式寫入，資料夾空間不足時會拒絕執行。兩種方式都不會儲存安全事件的位址保管庫和使用者保管庫，它們只在 30 天內記錄某個位址或使用者是誰。
 
 在原生備份的目標中，`{BACKUP}` 會替換為傾印的名稱，因此每個備份都有自己的位置：ClickHouse 不會覆寫任何備份，所以含有 `{DAY}` 的目標會在一個月後、當天的備份已經存在時失敗。`File(...)` 備份需要 ClickHouse 磁碟上有可用空間，空間不足時會拒絕執行；它會隨傾印一起刪除。S3 中的備份會一直保留，直到儲存貯體本身的生命週期規則將其刪除。金鑰絕不會出現在命令列上，也不會出現在備份的輸出中。
 
