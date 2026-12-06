@@ -1,25 +1,25 @@
-# OneUptime Health
+# OneUptime 健康狀態
 
-OneUptime checks itself every 5 minutes: its databases, its background jobs, its probes, its address and its settings. What needs attention is listed at the top of **OneUptime Health** in the Admin Dashboard, worst first. On the server, `npm run doctor` on Docker Compose, and `helm test` and `diagnose.sh` on Kubernetes, print the same findings. Each finding links to its section on this page, or to the guide that covers it in full.
+OneUptime 每 5 分鐘檢查一次自己：它的資料庫、它的背景工作、它的探測器、它的位址和它的設定。需要注意的項目會列在 Admin Dashboard 的 **OneUptime 健康狀態** 頂端，最嚴重的排在最前面。在伺服器上，Docker Compose 的 `npm run doctor`，以及 Kubernetes 的 `helm test` 和 `diagnose.sh`，會印出相同的發現。每個發現都會連結到本頁中它的章節，或完整說明它的指南。
 
 :::cards
-- [Before you start](#before-you-start): Where the findings are listed, and the commands this page uses.
-- [Datastores that do not answer](#datastores-that-do-not-answer): PostgreSQL, ClickHouse and Valkey.
-- [PostgreSQL health](#postgresql-health): Connections, OneUptime's pool, lock waits, long transactions, table bloat, transaction ID age, the disk and replication slots, the read replica, a pooler and PostgreSQL's TLS certificate.
-- [Valkey health](#valkey-health): Its eviction policy, memory, connections and saving to disk.
-- [ClickHouse health](#clickhouse-health): Refused inserts, mutations, parts, its disk and its schema.
-- [Telemetry and clocks](#telemetry-and-clocks): Refused telemetry, and clocks that disagree.
-- [Probes](#probes): Batching, pings, the synthetic browser and replicas.
-- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS and custom domains' certificates.
-- [Settings, license and messaging](#settings-license-and-messaging): Environment variables, startup migrations, master admins' two-factor authentication, the Enterprise license, messaging and custom channels, and Slack and Microsoft Teams.
+- [開始之前](#開始之前): 發現列在哪裡，以及本頁使用的指令。
+- [沒有回應的資料存放區](#沒有回應的資料存放區): PostgreSQL、ClickHouse 和 Valkey。
+- [PostgreSQL 健康狀態](#postgresql-健康狀態): 連線、OneUptime 的連線集區、鎖定等待、長時間交易、資料表膨脹、交易 ID 年齡、磁碟和複寫槽、唯讀複本、連線集區工具，以及 PostgreSQL 的 TLS 憑證。
+- [Valkey 健康狀態](#valkey-健康狀態): 它的淘汰策略、記憶體、連線，以及寫入磁碟。
+- [ClickHouse 健康狀態](#clickhouse-健康狀態): 被拒絕的寫入、mutation、parts、它的磁碟和它的結構描述。
+- [遙測與時鐘](#遙測與時鐘): 被拒絕的遙測資料，以及不一致的時鐘。
+- [探測器](#探測器): 批次處理、Ping、合成瀏覽器和副本。
+- [位址與憑證](#位址與憑證): 訪客位址、即時更新、TLS 和自訂網域的憑證。
+- [設定、授權與訊息傳遞](#設定授權與訊息傳遞): 環境變數、啟動時的移轉、主要管理員的雙重驗證、Enterprise 授權、訊息傳遞與自訂管道，以及 Slack 和 Microsoft Teams。
 - [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
-- [Checks that could not run](#checks-that-could-not-run): When OneUptime could not read what it checks.
-- [Findings with a guide of their own](#findings-with-a-guide-of-their-own): Migrations and upgrades, background and scheduled jobs, processes and releases, ClickHouse's refused inserts and retention, the secrets, the heartbeat, the network, Twilio's callbacks and updates.
+- [無法執行的檢查](#無法執行的檢查): OneUptime 無法讀取它要檢查的內容時。
+- [有專屬指南的發現](#有專屬指南的發現): 移轉與升級、背景和排程工作、處理程序和版本、ClickHouse 被拒絕的寫入和保留期、密鑰、心跳、網路、Twilio 的回呼，以及更新。
 :::
 
-## Before you start
+## 開始之前
 
-Commands for Docker Compose run on the server, in the folder OneUptime was installed in. Commands for Kubernetes use the release name `my-oneuptime`, as in [Kubernetes and Helm](/docs/installation/kubernetes): put yours in its place, and add `-n <namespace>` to each when OneUptime does not run in kubectl's current namespace. They reach the PostgreSQL, ClickHouse and Valkey that come with OneUptime. If you run your own, run the same queries with your own client.
+Docker Compose 的指令在伺服器上、OneUptime 的安裝資料夾中執行。Kubernetes 的指令使用發行名稱 `my-oneuptime`，與 [Kubernetes 和 Helm](/docs/installation/kubernetes) 相同：請換成你的名稱，並在 OneUptime 不在 kubectl 目前的命名空間中執行時，為每個指令加上 `-n <namespace>`。它們連線到 OneUptime 隨附的 PostgreSQL、ClickHouse 和 Valkey。如果你執行自己的資料存放區，請用你自己的用戶端執行相同的查詢。
 
 :::tabs
 @tab Docker Compose
@@ -41,20 +41,20 @@ kubectl get pods
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-`diagnose.sh` prints the same, and checks the pods, the volumes and the ingress too: see [Troubleshooting](/docs/installation/kubernetes).
+`diagnose.sh` 會印出相同的內容，並且也會檢查 Pod、磁碟區和 ingress：請參閱 [疑難排解](/docs/installation/kubernetes#疑難排解)。
 :::
 
-## Datastores that do not answer
+## 沒有回應的資料存放區
 
-### PostgreSQL does not answer
+### PostgreSQL 沒有回應
 
-PostgreSQL holds projects, monitors, incidents, status pages and users. While it does not answer, OneUptime cannot read or save anything. The usual causes, most likely first: its container or pod stopped or keeps restarting, its disk is full, the password OneUptime connects with is not PostgreSQL's, it ran out of memory, or every connection is taken.
+PostgreSQL 保存專案、監測器、事件、狀態頁面和使用者。在它沒有回應期間，OneUptime 無法讀取或儲存任何東西。常見的原因（最可能的排在前面）：它的容器或 Pod 已停止或不斷重新啟動、它的磁碟已滿、OneUptime 連線時使用的密碼不是 PostgreSQL 的密碼、它的記憶體不足，或每條連線都已被占用。
 
-When the finding says PostgreSQL's disk is full, see [PostgreSQL disk](#postgresql-disk). When it says OneUptime's pool is full while PostgreSQL answers, PostgreSQL runs: see [PostgreSQL connection pool](#postgresql-connection-pool).
+當發現指出 PostgreSQL 的磁碟已滿時，請參閱 [PostgreSQL 磁碟](#postgresql-磁碟)。當它指出 PostgreSQL 有回應但 OneUptime 的連線集區已滿時，表示 PostgreSQL 正在執行：請參閱 [PostgreSQL 連線集區](#postgresql-連線集區)。
 
 :::tabs
 @tab Docker Compose
-See whether it runs, and read why it stopped:
+查看它是否在執行，並閱讀它停止的原因：
 
 ```bash
 npm run ps
@@ -62,9 +62,9 @@ npm run logs --services=postgres
 df -h
 ```
 
-A full disk: free space on the server, then run `npm start`. `password authentication failed` in the log: set `DATABASE_PASSWORD` in `config.env` back to the password PostgreSQL was created with, then run `npm start`. Otherwise run `npm start` to start it again.
+磁碟已滿：釋出伺服器上的空間，然後執行 `npm start`。日誌中出現 `password authentication failed`：把 `config.env` 中的 `DATABASE_PASSWORD` 設回建立 PostgreSQL 時所用的密碼，然後執行 `npm start`。其他情況下，執行 `npm start` 重新啟動它。
 @tab Kubernetes
-See whether it runs, and read why it stopped:
+查看它是否在執行，並閱讀它停止的原因：
 
 ```bash
 kubectl get pod my-oneuptime-postgresql-0
@@ -73,12 +73,12 @@ kubectl logs my-oneuptime-postgresql-0 -c postgresql --previous --tail=200
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresql/data
 ```
 
-`OOMKilled` in `kubectl describe`: raise `postgresql.primary.resources.limits.memory` in your Helm values. A full disk: raise `postgresql.primary.persistence.size`. Then run `helm upgrade`. With your own PostgreSQL (`externalPostgres`), check that it runs and that this cluster can reach it.
+`kubectl describe` 中出現 `OOMKilled`：在你的 Helm values 中調高 `postgresql.primary.resources.limits.memory`。磁碟已滿：調高 `postgresql.primary.persistence.size`。然後執行 `helm upgrade`。使用你自己的 PostgreSQL（`externalPostgres`）時，請確認它在執行，且這個叢集能連線到它。
 :::
 
-### ClickHouse does not answer
+### ClickHouse 沒有回應
 
-ClickHouse holds logs, metrics, traces and monitor results. While it does not answer, none of them is saved. The usual causes: its container or pod stopped, its disk is full, or it ran out of memory.
+ClickHouse 保存日誌、指標、追蹤和監測器結果。在它沒有回應期間，這些都不會被儲存。常見的原因：它的容器或 Pod 已停止、它的磁碟已滿，或它的記憶體不足。
 
 :::tabs
 @tab Docker Compose
@@ -88,7 +88,7 @@ npm run logs --services=clickhouse
 df -h
 ```
 
-A full disk: free space on the server, and turn on automatic pruning on the **ClickHouse** page of OneUptime Health, then run `npm start`.
+磁碟已滿：釋出伺服器上的空間，並在 OneUptime 健康狀態的 **ClickHouse** 頁面上開啟自動清除，然後執行 `npm start`。
 @tab Kubernetes
 ```bash
 kubectl get pod my-oneuptime-clickhouse-shard0-0
@@ -96,12 +96,12 @@ kubectl describe pod my-oneuptime-clickhouse-shard0-0
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=200
 ```
 
-`OOMKilled` in `kubectl describe`: raise `clickhouse.resources.limits.memory`. A full disk: raise `clickhouse.persistence.size`. Then run `helm upgrade`.
+`kubectl describe` 中出現 `OOMKilled`：調高 `clickhouse.resources.limits.memory`。磁碟已滿：調高 `clickhouse.persistence.size`。然後執行 `helm upgrade`。
 :::
 
-### Valkey does not answer
+### Valkey 沒有回應
 
-Valkey holds the background job queues and the live updates. While it does not answer, background jobs and live updates stop. When the queues run on a Valkey of their own (`VALKEY_QUEUE_HOST`, or `valkey.queue.enabled` in the Helm values), the finding says **Queue Valkey**, and telemetry ingestion and probe updates stop too. The usual causes: its container or pod stopped, it ran out of memory, or the password OneUptime connects with is not Valkey's.
+Valkey 保存背景工作佇列和即時更新。在它沒有回應期間，背景工作和即時更新都會停止。當佇列在專屬的 Valkey 上執行時（`VALKEY_QUEUE_HOST`，或 Helm values 中的 `valkey.queue.enabled`），發現會顯示 **佇列 Valkey**，而遙測擷取和探測器更新也會停止。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
 
 :::tabs
 @tab Docker Compose
@@ -111,7 +111,7 @@ npm run logs --services=valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-The last command answers `PONG` when Valkey works. Run `npm start` to start it again. With your own Valkey, check that `VALKEY_HOST` and `VALKEY_QUEUE_HOST` in `config.env` name it, and that the server can reach it.
+Valkey 正常運作時，最後一個指令會回應 `PONG`。執行 `npm start` 重新啟動它。使用你自己的 Valkey 時，請確認 `config.env` 中的 `VALKEY_HOST` 和 `VALKEY_QUEUE_HOST` 指向它，且伺服器能連線到它。
 @tab Kubernetes
 ```bash
 kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
@@ -119,85 +119,85 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-There is a `my-oneuptime-valkey-queue-0` pod only with `valkey.queue.enabled`. `OOMKilled` in `kubectl describe pod`: raise `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` for the queue Valkey), then run `helm upgrade`.
+只有在設定 `valkey.queue.enabled` 時才會有 `my-oneuptime-valkey-queue-0` Pod。`kubectl describe pod` 中出現 `OOMKilled`：調高 `valkey.master.resources.limits.memory`（佇列 Valkey 則為 `valkey.queue.master.resources.limits.memory`），然後執行 `helm upgrade`。
 :::
 
-## PostgreSQL health
+## PostgreSQL 健康狀態
 
-### PostgreSQL connections
+### PostgreSQL 連線
 
-PostgreSQL is close to `max_connections`. Once every connection is taken, it refuses new ones, and requests and background jobs fail.
+PostgreSQL 已接近 `max_connections`。一旦每條連線都被占用，它就會拒絕新連線，而請求和背景工作都會失敗。
 
 :::tabs
 @tab Docker Compose
-See who holds the connections:
+查看誰持有這些連線：
 
 ```bash
 echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GROUP BY 1, 2, 3 ORDER BY 4 DESC; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Run PgBouncer: start the `pgbouncer` profile of `docker-compose.scale.yml`, with `DATABASE_HOST=pgbouncer` and `DATABASE_PORT=6432` in `config.env`. Or raise `POSTGRES_MAX_CONNECTIONS` in `config.env`. Then run `npm start`.
+執行 PgBouncer：在 `config.env` 中設定 `DATABASE_HOST=pgbouncer` 和 `DATABASE_PORT=6432`，並啟動 `docker-compose.scale.yml` 的 `pgbouncer` 設定檔。或在 `config.env` 中調高 `POSTGRES_MAX_CONNECTIONS`。然後執行 `npm start`。
 @tab Kubernetes
-See who holds the connections:
+查看誰持有這些連線：
 
 ```bash
 echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GROUP BY 1, 2, 3 ORDER BY 4 DESC; SHOW max_connections;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Set `pgbouncer.enabled: true` in your Helm values. Or raise PostgreSQL's `max_connections` and lower `deployment.databaseMaxOpenConnections`, the connections each pod opens. Then run `helm upgrade`.
+在你的 Helm values 中設定 `pgbouncer.enabled: true`。或調高 PostgreSQL 的 `max_connections`，並調低 `deployment.databaseMaxOpenConnections`，也就是每個 Pod 開啟的連線數。然後執行 `helm upgrade`。
 :::
 
-### PostgreSQL connection pool
+### PostgreSQL 連線集區
 
-Each OneUptime process opens at most a set number of connections to PostgreSQL, its pool: 50 by default. The pool was full as the check began and as it ended, and queries waited for a connection. A query that waits too long fails. Slow or blocked queries that hold their connections are the usual cause: **PostgreSQL lock waits** and **PostgreSQL long transactions** name the sessions in their way, so fix those first. When the queries of a process wait until they fail, its **PostgreSQL** finding says the pool is full while PostgreSQL answers, and this fix holds for it too.
+每個 OneUptime 處理程序最多開啟固定數量的 PostgreSQL 連線，也就是它的連線集區：預設為 50。檢查開始和結束時連線集區都已滿，而且有查詢在等待連線。等待太久的查詢會失敗。持有連線的緩慢或遭封鎖的查詢是常見的原因：**PostgreSQL 鎖定等待** 和 **PostgreSQL 長時間交易** 會指出造成阻礙的工作階段，因此請先修正它們。當某個處理程序的查詢一直等到失敗時，它的 **PostgreSQL** 發現會指出 PostgreSQL 有回應但連線集區已滿，而這個修正方法同樣適用。
 
 :::tabs
 @tab Docker Compose
-See which containers hold connections, in what state, and the queries that have run longest:
+查看哪些容器持有連線、處於什麼狀態，以及執行最久的查詢：
 
 ```bash
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If OneUptime needs more connections, set `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` higher than 50, its default, keeping every container's pool within PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`). Then run `npm start`.
+如果 OneUptime 需要更多連線，請在 `config.env` 中把 `DATABASE_MAX_OPEN_CONNECTIONS` 設得比預設的 50 更高，並讓每個容器的連線集區總和保持在 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`）之內。然後執行 `npm start`。
 @tab Kubernetes
-See which pods hold connections, in what state, and the queries that have run longest:
+查看哪些 Pod 持有連線、處於什麼狀態，以及執行最久的查詢：
 
 ```bash
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If OneUptime needs more connections, raise `deployment.databaseMaxOpenConnections` in your Helm values, or a component's own `databaseMaxOpenConnections`, keeping every pod's pool within PostgreSQL's `max_connections`. Then run `helm upgrade`.
+如果 OneUptime 需要更多連線，請在你的 Helm values 中調高 `deployment.databaseMaxOpenConnections`，或某個元件自己的 `databaseMaxOpenConnections`，並讓每個 Pod 的連線集區總和保持在 PostgreSQL 的 `max_connections` 之內。然後執行 `helm upgrade`。
 :::
 
-### PostgreSQL lock waits
+### PostgreSQL 鎖定等待
 
-Queries are waiting for locks other queries hold. Requests and background jobs that need the same rows wait with them. The usual cause is one long transaction, or a query left running by a process that stopped.
+有查詢在等待其他查詢持有的鎖定。需要相同資料列的請求和背景工作也會一起等待。常見的原因是一個長時間的交易，或已停止的處理程序留下仍在執行的查詢。
 
-The **PostgreSQL** page of OneUptime Health lists them under **Lock waits**, on every edition: each query that waits, the query that holds its lock, and the statements that end that one. Run them with `psql`, as below: the first cancels the query, and the second ends its connection, which ends a transaction left open too.
+OneUptime 健康狀態的 **PostgreSQL** 頁面會在 **鎖定等待** 下列出它們（所有版本皆有）：每個在等待的查詢、持有其鎖定的查詢，以及結束該查詢的陳述式。請像下面那樣用 `psql` 執行它們：第一個陳述式會取消查詢，第二個會結束它的連線，這也會結束一直開著的交易。
 
 :::tabs
 @tab Docker Compose
-List each waiting query, the query that blocks it, and how long it has waited:
+列出每個等待中的查詢、阻擋它的查詢，以及它已等待多久：
 
 ```bash
 echo "SELECT w.pid AS waiting_pid, now() - w.query_start AS waiting_for, b.pid AS blocking_pid, b.state AS blocking_state, left(b.query, 200) AS blocking_query FROM pg_stat_activity w JOIN pg_stat_activity b ON b.pid = ANY(pg_blocking_pids(w.pid)) ORDER BY 2 DESC;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-End the blocking query with its `blocking_pid`, gently first:
+以 `blocking_pid` 結束阻擋的查詢，先用溫和的方式：
 
 ```bash
 echo "SELECT pg_cancel_backend(<blocking_pid>);" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 echo "SELECT pg_terminate_backend(<blocking_pid>);" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 @tab Kubernetes
-List each waiting query, the query that blocks it, and how long it has waited:
+列出每個等待中的查詢、阻擋它的查詢，以及它已等待多久：
 
 ```bash
 echo "SELECT w.pid AS waiting_pid, now() - w.query_start AS waiting_for, b.pid AS blocking_pid, b.state AS blocking_state, left(b.query, 200) AS blocking_query FROM pg_stat_activity w JOIN pg_stat_activity b ON b.pid = ANY(pg_blocking_pids(w.pid)) ORDER BY 2 DESC;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-End the blocking query with its `blocking_pid`, gently first:
+以 `blocking_pid` 結束阻擋的查詢，先用溫和的方式：
 
 ```bash
 echo "SELECT pg_cancel_backend(<blocking_pid>);" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
@@ -205,251 +205,251 @@ echo "SELECT pg_terminate_backend(<blocking_pid>);" | kubectl exec -i my-oneupti
 ```
 :::
 
-### PostgreSQL long transactions
+### PostgreSQL 長時間交易
 
-A transaction has been open for more than an hour, so vacuum cannot remove the rows it may still see: tables and their indexes grow, and queries slow down. OneUptime's own sessions cannot hold one open that long. Another client of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a reporting tool, a prepared transaction nobody committed, or a replication slot whose standby or consumer fell behind. The finding names which: the session, with its process ID; the prepared transaction, with its gid; or the replication slot. Past 6 hours, or once it holds vacuum back by more than 100 million transaction IDs, it is something to fix. Let a backup or a restore finish unless it is stuck, and never end a session that runs a OneUptime migration: one ended halfway starts over on the next start.
+某個交易已開啟超過一小時，因此 vacuum 無法移除它可能仍看得到的資料列：資料表及其索引會不斷變大，查詢也會變慢。OneUptime 自己的工作階段無法讓交易開啟這麼久，但它資料庫的其他用戶端可以：在 `BEGIN` 之後一直開著的 `psql`、執行很久的 `pg_dump`、報表工具、沒有人認可的已準備的交易，或備援伺服器或取用端已落後的複寫槽。發現會指出是哪一個：工作階段（附上處理程序 ID）、已準備的交易（附上 gid），或複寫槽。超過 6 小時，或讓 vacuum 落後超過 1 億個交易 ID 時，就是需要修正的問題。除非備份或還原卡住了，否則請讓它執行完畢，而且絕不要結束正在執行 OneUptime 移轉的工作階段：中途被結束的移轉會在下次啟動時重新開始。
 
 :::tabs
 @tab Docker Compose
-List the transactions open longest, and the prepared transactions:
+列出開啟最久的交易，以及已準備的交易：
 
 ```bash
 echo "SELECT pid, now() - xact_start AS open_for, usename, application_name, client_addr, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SELECT gid, prepared, owner FROM pg_prepared_xacts;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-End the session the finding names with its process ID, which rolls back its transaction. Commit or roll back a prepared transaction with its gid, as the application that prepared it would:
+以處理程序 ID 結束發現指出的工作階段，這會回復它的交易。以 gid 認可或回復已準備的交易，就像準備它的應用程式會做的那樣：
 
 ```bash
 echo "SELECT pg_terminate_backend(<pid>);" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 echo "ROLLBACK PREPARED '<gid>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Drop a replication slot whose standby or consumer is gone as [PostgreSQL replication slot](#postgresql-replication-slot) shows.
+依照 [PostgreSQL 複寫槽](#postgresql-複寫槽) 所示，刪除備援伺服器或取用端已不存在的複寫槽。
 @tab Kubernetes
-List the transactions open longest, and the prepared transactions:
+列出開啟最久的交易，以及已準備的交易：
 
 ```bash
 echo "SELECT pid, now() - xact_start AS open_for, usename, application_name, client_addr, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SELECT gid, prepared, owner FROM pg_prepared_xacts;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-End the session the finding names with its process ID, which rolls back its transaction. Commit or roll back a prepared transaction with its gid, as the application that prepared it would:
+以處理程序 ID 結束發現指出的工作階段，這會回復它的交易。以 gid 認可或回復已準備的交易，就像準備它的應用程式會做的那樣：
 
 ```bash
 echo "SELECT pg_terminate_backend(<pid>);" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 echo "ROLLBACK PREPARED '<gid>';" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Drop a replication slot whose standby or consumer is gone as [PostgreSQL replication slot](#postgresql-replication-slot) shows.
+依照 [PostgreSQL 複寫槽](#postgresql-複寫槽) 所示，刪除備援伺服器或取用端已不存在的複寫槽。
 :::
 
-### PostgreSQL table bloat
+### PostgreSQL 資料表膨脹
 
-A table holds more than a million dead rows, over a fifth of its live rows, and vacuum has not cleaned it for a day. Dead rows are what updates and deletes leave behind until vacuum removes them: until then, the table and its indexes grow, and the queries that read it slow down. When something holds vacuum back, the finding names it: end that first, as [PostgreSQL long transactions](#postgresql-long-transactions) shows, since vacuum cannot remove a row that is still held.
+某個資料表保存超過一百萬筆無效資料列，超過其有效資料列的五分之一，而 vacuum 已有一天沒有清理它。無效資料列是更新和刪除留下的資料列，直到 vacuum 移除它們為止：在那之前，資料表及其索引會不斷變大，讀取它的查詢也會變慢。當有東西拖住 vacuum 時，發現會指出它：請先依照 [PostgreSQL 長時間交易](#postgresql-長時間交易) 所示結束它，因為 vacuum 無法移除仍被保留的資料列。
 
 :::tabs
 @tab Docker Compose
-See the tables with the most dead rows, when each was last vacuumed, and whether autovacuum is on:
+查看無效資料列最多的資料表、每個資料表上次執行 vacuum 的時間，以及 autovacuum 是否開啟：
 
 ```bash
 echo "SELECT relname, n_dead_tup, n_live_tup, last_autovacuum, last_vacuum FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10; SHOW autovacuum;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Vacuum the table the finding names:
+對發現指出的資料表執行 vacuum：
 
 ```bash
 echo 'VACUUM (VERBOSE, ANALYZE) "<table>";' | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+如果這種情況再次發生，請檢查 PostgreSQL 和該資料表是否都開啟了 autovacuum。
 @tab Kubernetes
-See the tables with the most dead rows, when each was last vacuumed, and whether autovacuum is on:
+查看無效資料列最多的資料表、每個資料表上次執行 vacuum 的時間，以及 autovacuum 是否開啟：
 
 ```bash
 echo "SELECT relname, n_dead_tup, n_live_tup, last_autovacuum, last_vacuum FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10; SHOW autovacuum;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Vacuum the table the finding names:
+對發現指出的資料表執行 vacuum：
 
 ```bash
 echo 'VACUUM (VERBOSE, ANALYZE) "<table>";' | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+如果這種情況再次發生，請檢查 PostgreSQL 和該資料表是否都開啟了 autovacuum。
 :::
 
-### PostgreSQL transaction ID age
+### PostgreSQL 交易 ID 年齡
 
-PostgreSQL numbers transactions, and must freeze old rows before the numbers run out. When autovacuum cannot keep up, the oldest transaction ID grows towards the limit, where PostgreSQL stops taking writes to protect the data. The usual causes: autovacuum is off or too slow, or a transaction that has stayed open for a long time keeps it from freezing rows.
+PostgreSQL 會為交易編號，而且必須在編號用完之前凍結舊的資料列。當 autovacuum 跟不上時，最舊的交易 ID 會逐漸接近上限，到達上限時 PostgreSQL 會停止接受寫入以保護資料。常見的原因：autovacuum 已關閉或太慢，或一個長時間開啟的交易使它無法凍結資料列。
 
 :::tabs
 @tab Docker Compose
-See the age of each database, the oldest tables, and transactions that stay open:
+查看每個資料庫的年齡、最舊的資料表，以及一直開啟的交易：
 
 ```bash
 echo "SELECT datname, age(datfrozenxid) FROM pg_database ORDER BY 2 DESC; SELECT relname, age(relfrozenxid) FROM pg_class WHERE relkind = 'r' ORDER BY 2 DESC LIMIT 10; SELECT pid, now() - xact_start AS open_for, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SHOW autovacuum;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-End a transaction that has been open for hours with `pg_terminate_backend(<pid>)`, and freeze the oldest tables:
+以 `pg_terminate_backend(<pid>)` 結束已開啟數小時的交易，並凍結最舊的資料表：
 
 ```bash
 echo 'VACUUM (FREEZE, VERBOSE) "<table>";' | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 @tab Kubernetes
-See the age of each database, the oldest tables, and transactions that stay open:
+查看每個資料庫的年齡、最舊的資料表，以及一直開啟的交易：
 
 ```bash
 echo "SELECT datname, age(datfrozenxid) FROM pg_database ORDER BY 2 DESC; SELECT relname, age(relfrozenxid) FROM pg_class WHERE relkind = 'r' ORDER BY 2 DESC LIMIT 10; SELECT pid, now() - xact_start AS open_for, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SHOW autovacuum;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-End a transaction that has been open for hours with `pg_terminate_backend(<pid>)`, and freeze the oldest tables:
+以 `pg_terminate_backend(<pid>)` 結束已開啟數小時的交易，並凍結最舊的資料表：
 
 ```bash
 echo 'VACUUM (FREEZE, VERBOSE) "<table>";' | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 :::
 
-### PostgreSQL disk
+### PostgreSQL 磁碟
 
-PostgreSQL's volume is filling up, or PostgreSQL refused a write because its disk is full. Every incident, alert, monitor status change and on-call event is saved in PostgreSQL. Once its disk is full, it refuses every write, and it stops once it cannot write its WAL: OneUptime stops with it. OneUptime counts every database and the WAL against the size of the volume: worth a look from 80% used, something to fix from 90%. **Health > Capacity** emails the master admins too. A refused write is reported for 10 minutes after the last one, on any install. When a replication slot that nothing uses keeps WAL on the volume, the finding names it: see [PostgreSQL replication slot](#postgresql-replication-slot).
+PostgreSQL 的磁碟區快滿了，或 PostgreSQL 因為磁碟已滿而拒絕了一次寫入。每個事件、警示、監測器狀態變更和待命事件都儲存在 PostgreSQL 中。一旦它的磁碟滿了，它會拒絕每次寫入，而在無法寫入 WAL 時就會停止：OneUptime 也會隨之停止。OneUptime 會把每個資料庫和 WAL 與磁碟區的大小相比：使用率達 80% 起值得查看，達 90% 起就是需要修正的問題。**健康狀態 > 容量** 也會寄電子郵件給主要管理員。在任何安裝上，被拒絕的寫入會在最後一次之後持續回報 10 分鐘。當沒有任何東西使用的複寫槽在磁碟區上保留 WAL 時，發現會指出它：請參閱 [PostgreSQL 複寫槽](#postgresql-複寫槽)。
 
 :::tabs
 @tab Docker Compose
-The bundled PostgreSQL keeps its data in the `postgres` volume, on the server's own disk, which the **ClickHouse disk** finding already watches. See how full the disk is, and what takes the room:
+隨附的 PostgreSQL 把資料保存在 `postgres` 磁碟區中，位於伺服器自己的磁碟上，而 **ClickHouse 磁碟** 發現已經在監看這個磁碟。查看磁碟有多滿，以及是什麼占用了空間：
 
 ```bash
 df -h
 echo "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database ORDER BY pg_database_size(datname) DESC; SELECT pg_size_pretty(sum(size)) AS wal FROM pg_ls_waldir();" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Free space on the server's disk, or grow it. When PostgreSQL has a disk of its own, set `POSTGRES_VOLUME_SIZE_BYTES` in `config.env` to its size (`500G`, `500Gi`, or bytes) and run `npm start`, so OneUptime can say how full it is. Set it again when you grow the disk.
+釋出伺服器磁碟上的空間，或擴充磁碟。當 PostgreSQL 有自己的磁碟時，請在 `config.env` 中把 `POSTGRES_VOLUME_SIZE_BYTES` 設為它的大小（`500G`、`500Gi` 或位元組數），然後執行 `npm start`，讓 OneUptime 能說出它有多滿。擴充磁碟時請再次設定它。
 @tab Kubernetes
-The chart tells OneUptime the size of PostgreSQL's volume: `postgresql.primary.persistence.size` (25Gi by default), or `postgresOperator.cnpg.persistence.size` with CloudNativePG. For a PostgreSQL of your own, set `externalPostgres.volumeSize` to the size of its disk. See how full the volume is, and whether its StorageClass can grow it:
+chart 會告訴 OneUptime PostgreSQL 磁碟區的大小：`postgresql.primary.persistence.size`（預設為 25Gi），或使用 CloudNativePG 時的 `postgresOperator.cnpg.persistence.size`。若是你自己的 PostgreSQL，請把 `externalPostgres.volumeSize` 設為其磁碟的大小。查看磁碟區有多滿，以及它的 StorageClass 是否能擴充它：
 
 ```bash
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresql/data
 kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
 ```
 
-Raise the size in your Helm values and run `helm upgrade`: the volume grows in place when its StorageClass allows volume expansion. Grow your own PostgreSQL's disk where it runs, then set `externalPostgres.volumeSize` to its new size.
+在你的 Helm values 中調高大小，然後執行 `helm upgrade`：當 StorageClass 允許擴充磁碟區時，磁碟區會就地擴充。請在你自己的 PostgreSQL 執行的地方擴充它的磁碟，然後把 `externalPostgres.volumeSize` 設為新的大小。
 :::
 
-### PostgreSQL replication slot
+### PostgreSQL 複寫槽
 
-A replication slot keeps every WAL segment its standby or consumer has not received yet. When nothing uses the slot any more, such as a standby that was removed or a backup or change-data-capture tool that stopped, it keeps them for good, and PostgreSQL's disk fills. The finding names a slot nothing uses that keeps more than 1 GB of WAL, and calls it something to fix past 10 GB or a fifth of the volume. Drop it only when nothing needs it any more. If a standby or a tool still needs it, bring that back so it catches up.
+複寫槽會保留其備援伺服器或取用端尚未接收的每個 WAL 區段。當不再有任何東西使用該槽時，例如已移除的備援伺服器，或已停止的備份或變更資料擷取工具，它會永久保留這些區段，而 PostgreSQL 的磁碟會被填滿。發現會指出沒有任何東西使用、且保留超過 1 GB WAL 的槽，並在超過 10 GB 或磁碟區的五分之一時視為需要修正的問題。只有在不再有任何東西需要它時才刪除它。如果備援伺服器或工具仍需要它，請讓它恢復運作，好讓它趕上進度。
 
 :::tabs
 @tab Docker Compose
-List the slots, whether something uses each, and the WAL each keeps:
+列出這些槽、每個槽是否有東西在使用，以及每個槽保留的 WAL：
 
 ```bash
 echo "SELECT slot_name, slot_type, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC NULLS LAST;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Drop the slot the finding names:
+刪除發現指出的槽：
 
 ```bash
 echo "SELECT pg_drop_replication_slot('<slot>');" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 @tab Kubernetes
-List the slots, whether something uses each, and the WAL each keeps:
+列出這些槽、每個槽是否有東西在使用，以及每個槽保留的 WAL：
 
 ```bash
 echo "SELECT slot_name, slot_type, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC NULLS LAST;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Drop the slot the finding names:
+刪除發現指出的槽：
 
 ```bash
 echo "SELECT pg_drop_replication_slot('<slot>');" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-With your own PostgreSQL, run the same statements with your own client.
+使用你自己的 PostgreSQL 時，請用你自己的用戶端執行相同的陳述式。
 :::
 
-### PostgreSQL read replica
+### PostgreSQL 唯讀複本
 
-OneUptime sends read-only queries to a read replica, and the replica does not answer, so they go to the primary instead. Nothing is lost, but the primary does all the work.
+OneUptime 會把唯讀查詢傳送到唯讀複本，但複本沒有回應，因此這些查詢改送到主要伺服器。沒有任何資料遺失，但所有工作都由主要伺服器承擔。
 
 :::tabs
 @tab Docker Compose
-`DATABASE_READ_REPLICA_HOST` and `DATABASE_READ_REPLICA_PORT` in `config.env` name the replica. See what they are, and why the app could not reach it:
+`config.env` 中的 `DATABASE_READ_REPLICA_HOST` 和 `DATABASE_READ_REPLICA_PORT` 指定複本。查看它們的值，以及應用程式無法連線到它的原因：
 
 ```bash
 grep -E '^DATABASE_READ_REPLICA_(HOST|PORT)=' config.env
 npm run logs --services=app | grep -i replica
 ```
 
-Start the replica, or fix its address, then run `npm start`. To stop using it, empty `DATABASE_READ_REPLICA_HOST` and run `npm start`.
+啟動複本或修正它的位址，然後執行 `npm start`。若要停止使用它，請清空 `DATABASE_READ_REPLICA_HOST` 並執行 `npm start`。
 @tab Kubernetes
-With CloudNativePG, the chart points OneUptime at its read-only Service when `postgresOperator.cnpg.instances` is more than 1. With your own PostgreSQL, `externalPostgres.readReplica.host` and `externalPostgres.readReplica.port` name the replica. See whether the replicas run:
+使用 CloudNativePG 時，當 `postgresOperator.cnpg.instances` 大於 1，chart 會讓 OneUptime 指向它的唯讀 Service。使用你自己的 PostgreSQL 時，`externalPostgres.readReplica.host` 和 `externalPostgres.readReplica.port` 指定複本。查看複本是否在執行：
 
 ```bash
 kubectl get pods -l cnpg.io/cluster
 kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 ```
 
-Start the replica, or fix its address, then run `helm upgrade`. To stop using it, set `postgresOperator.cnpg.readReplica.enabled: false`, or empty `externalPostgres.readReplica.host`.
+啟動複本或修正它的位址，然後執行 `helm upgrade`。若要停止使用它，請設定 `postgresOperator.cnpg.readReplica.enabled: false`，或清空 `externalPostgres.readReplica.host`。
 :::
 
-### PostgreSQL session settings
+### PostgreSQL 工作階段設定
 
-OneUptime asks PostgreSQL for `lock_timeout` and `jit=off` when it connects. A connection pooler in front of PostgreSQL, such as your own PgBouncer, dropped them, so a query can wait for a lock without end.
+OneUptime 在連線時會向 PostgreSQL 要求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的連線集區工具（例如你自己的 PgBouncer）丟棄了它們，因此查詢可能會無止境地等待鎖定。
 
 :::tabs
 @tab Docker Compose
-Connect through your pooler with your own client and run `SHOW lock_timeout; SHOW jit;` to see what a session gets. Set them on the database, so every session has them whatever the pooler drops:
+用你自己的用戶端透過連線集區工具連線，並執行 `SHOW lock_timeout; SHOW jit;` 查看工作階段得到的值。在資料庫上設定它們，這樣無論連線集區工具丟棄什麼，每個工作階段都會有它們：
 
 ```bash
 echo "ALTER DATABASE \"<database>\" SET lock_timeout = '3s'; ALTER DATABASE \"<database>\" SET jit = off;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Or add `options` to `ignore_startup_parameters` in your PgBouncer's configuration.
+或在你的 PgBouncer 設定中，把 `options` 加入 `ignore_startup_parameters`。
 @tab Kubernetes
-The chart's own PgBouncer already passes them on (`pgbouncer.ignoreStartupParameters`), and its PostgreSQL ships `lock_timeout`. With your own pooler or PostgreSQL, set them on the database:
+chart 自己的 PgBouncer 已經會傳遞它們（`pgbouncer.ignoreStartupParameters`），而它的 PostgreSQL 隨附 `lock_timeout`。使用你自己的連線集區工具或 PostgreSQL 時，請在資料庫上設定它們：
 
 ```bash
 echo "ALTER DATABASE \"<database>\" SET lock_timeout = '3s'; ALTER DATABASE \"<database>\" SET jit = off;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-For an external PostgreSQL, run the same statements with your own client.
+若是外部 PostgreSQL，請用你自己的用戶端執行相同的陳述式。
 :::
 
-### PostgreSQL TLS certificate
+### PostgreSQL TLS 憑證
 
-OneUptime connects to PostgreSQL over TLS without checking PostgreSQL's certificate. The connection is encrypted, but whoever can get between them can pose as the database and read what OneUptime sends it. Once it checks the certificate, OneUptime connects only when the CA you give, or with none a public CA, signed it for the host it connects to.
+OneUptime 透過 TLS 連線到 PostgreSQL，但不檢查 PostgreSQL 的憑證。連線是加密的，但能介入兩者之間的人可以假冒資料庫，並讀取 OneUptime 傳送給它的內容。一旦開始檢查憑證，OneUptime 只會在你提供的 CA（若未提供則為公開 CA）為它所連線的主機簽署了該憑證時才連線。
 
 :::tabs
 @tab Docker Compose
-See what `config.env` asks for:
+查看 `config.env` 要求的內容：
 
 ```bash
 grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 ```
 
-Set `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, put the CA that signed PostgreSQL's certificate in `DATABASE_SSL_CA` unless a public CA did, and run `npm start`. When the certificate does not pass, OneUptime does not connect, and the app's log says why:
+設定 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`，除非 PostgreSQL 的憑證由公開 CA 簽署，否則請把簽署它的 CA 放在 `DATABASE_SSL_CA` 中，然後執行 `npm start`。當憑證未通過時，OneUptime 不會連線，而應用程式的日誌會說明原因：
 
 ```bash
 npm run logs --services=app | grep "TLS verification of PostgreSQL"
 ```
 @tab Kubernetes
-See what the app gets from your values:
+查看應用程式從你的 values 得到什麼：
 
 ```bash
 kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAUTHORIZED
 ```
 
-Set `externalPostgres.ssl.verify: true`, with the CA that signed PostgreSQL's certificate in `externalPostgres.ssl.ca` unless a public CA did, and run `helm upgrade`. When the certificate does not pass, OneUptime does not connect, and the app and the migrate Job log why:
+設定 `externalPostgres.ssl.verify: true`，除非 PostgreSQL 的憑證由公開 CA 簽署，否則請把簽署它的 CA 放在 `externalPostgres.ssl.ca` 中，然後執行 `helm upgrade`。當憑證未通過時，OneUptime 不會連線，而應用程式和 migrate Job 的日誌會說明原因：
 
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
 ```
 :::
 
-## Valkey health
+## Valkey 健康狀態
 
-### Valkey eviction policy
+### Valkey 淘汰策略
 
-Valkey drops keys to make room when its `maxmemory-policy` is not `noeviction`. The background job queues and their locks live in Valkey, so it can drop a job or a lock without a word.
+當 Valkey 的 `maxmemory-policy` 不是 `noeviction` 時，它會丟棄鍵值以騰出空間。背景工作佇列及其鎖定存放在 Valkey 中，因此它可能會不聲不響地丟棄一個工作或一個鎖定。
 
 :::tabs
 @tab Docker Compose
@@ -457,18 +457,18 @@ Valkey drops keys to make room when its `maxmemory-policy` is not `noeviction`. 
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli CONFIG GET maxmemory-policy'
 ```
 
-OneUptime's own Valkey starts with `noeviction`. With your own, set `maxmemory-policy noeviction` in its configuration.
+OneUptime 自己的 Valkey 以 `noeviction` 啟動。使用你自己的 Valkey 時，請在它的設定中設定 `maxmemory-policy noeviction`。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli CONFIG GET maxmemory-policy
 ```
 
-The chart's Valkey starts with `noeviction`: keep it if you set `valkey.commonConfiguration`. With your own Valkey or a managed one, set `maxmemory-policy noeviction` there.
+chart 的 Valkey 以 `noeviction` 啟動：如果你設定了 `valkey.commonConfiguration`，請保留它。使用你自己的 Valkey 或代管的 Valkey 時，請在那裡設定 `maxmemory-policy noeviction`。
 :::
 
-### Valkey memory
+### Valkey 記憶體
 
-Valkey is close to its `maxmemory`. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey 已接近它的 `maxmemory`。一旦滿了，它會拒絕寫入：背景工作無法排入佇列，遙測資料也會被拒絕。
 
 :::tabs
 @tab Docker Compose
@@ -476,18 +476,18 @@ Valkey is close to its `maxmemory`. Once full it refuses writes: background jobs
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Raise `VALKEY_MAX_MEMORY` in `config.env` (`2gb` when empty), then run `npm start`. If the queues keep growing, the workers are behind: see [When no server works the queues](/docs/self-hosted/architecture).
+調高 `config.env` 中的 `VALKEY_MAX_MEMORY`（空白時為 `2gb`），然後執行 `npm start`。如果佇列持續增長，表示背景工作程式落後了：請參閱 [沒有伺服器處理佇列時](/docs/self-hosted/architecture#沒有伺服器處理佇列時)。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Raise `valkey.master.resources.limits.memory` (Valkey's `maxmemory` is a share of it), or set `valkey.maxmemory`. To keep the queues apart from the cache, set `valkey.queue.enabled: true`. Then run `helm upgrade`.
+調高 `valkey.master.resources.limits.memory`（Valkey 的 `maxmemory` 是它的一部分），或設定 `valkey.maxmemory`。若要把佇列與快取分開，請設定 `valkey.queue.enabled: true`。然後執行 `helm upgrade`。
 :::
 
-### Valkey key evictions
+### Valkey 鍵值淘汰
 
-Valkey has dropped keys to make room, and with them background jobs, rate limit counters or locks. It happens when the eviction policy is not `noeviction` and memory is full. Fix both, as in [Valkey eviction policy](#valkey-eviction-policy) and [Valkey memory](#valkey-memory).
+Valkey 已丟棄鍵值以騰出空間，連帶丟棄了背景工作、速率限制計數器或鎖定。這會在淘汰策略不是 `noeviction` 且記憶體已滿時發生。請兩者都修正，如 [Valkey 淘汰策略](#valkey-淘汰策略) 和 [Valkey 記憶體](#valkey-記憶體) 所示。
 
 :::tabs
 @tab Docker Compose
@@ -500,9 +500,9 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 ```
 :::
 
-### Valkey rejected connections
+### Valkey 拒絕的連線
 
-Valkey refused connections because it reached `maxclients`. Each app, worker and probe connection counts.
+Valkey 因為達到 `maxclients` 而拒絕了連線。應用程式、背景工作程式和探測器的每條連線都算在內。
 
 :::tabs
 @tab Docker Compose
@@ -511,19 +511,19 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO stats' | grep rejected_connections
 ```
 
-Run fewer `app` and `worker` containers, or raise `maxclients` in your own Valkey's configuration.
+減少 `app` 和 `worker` 容器的數量，或在你自己的 Valkey 設定中調高 `maxclients`。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO clients | grep -E 'connected_clients|maxclients'
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep rejected_connections
 ```
 
-Lower the most replicas the app, worker and telemetry writer scale to, or raise `maxclients` with `valkey.commonConfiguration`, then run `helm upgrade`.
+調低應用程式、背景工作程式和遙測寫入器最多可擴充到的副本數，或用 `valkey.commonConfiguration` 調高 `maxclients`，然後執行 `helm upgrade`。
 :::
 
-### Valkey persistence
+### Valkey 持久化
 
-Valkey could not write to its disk. Until it can, it may refuse every write with a `MISCONF` error. The usual causes: a full disk, a volume it cannot write to, or a host that does not let it fork.
+Valkey 無法寫入它的磁碟。在它能寫入之前，它可能會以 `MISCONF` 錯誤拒絕每次寫入。常見的原因：磁碟已滿、它無法寫入的磁碟區，或不允許它 fork 的主機。
 
 :::tabs
 @tab Docker Compose
@@ -533,21 +533,21 @@ npm run logs --services=valkey
 df -h
 ```
 
-Free space on the server. If the log says the fork failed, set `vm.overcommit_memory = 1` on the host with `sysctl`. Then run `npm start`.
+釋出伺服器上的空間。如果日誌指出 fork 失敗，請在主機上用 `sysctl` 設定 `vm.overcommit_memory = 1`。然後執行 `npm start`。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep -E 'status|last_bgsave|aof_last'
 kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 ```
 
-A full volume: raise `valkey.master.persistence.size`, then run `helm upgrade`.
+磁碟區已滿：調高 `valkey.master.persistence.size`，然後執行 `helm upgrade`。
 :::
 
-## ClickHouse health
+## ClickHouse 健康狀態
 
-### ClickHouse insert backpressure
+### ClickHouse 寫入背壓
 
-ClickHouse is refusing inserts, so OneUptime holds telemetry back and its workers wait. The usual causes: its disk is nearly full, merges are behind ([ClickHouse active parts](#clickhouse-active-parts)), or too many inserts run at once.
+ClickHouse 正在拒絕寫入，因此 OneUptime 會暫緩遙測資料，而它的背景工作程式會等待。常見的原因：它的磁碟快滿了、合併落後了（[ClickHouse 活躍分區塊](#clickhouse-活躍分區塊)），或同時執行太多寫入。
 
 :::tabs
 @tab Docker Compose
@@ -556,54 +556,54 @@ echo "SELECT name, value, last_error_time, last_error_message FROM system.errors
 npm run logs --services=clickhouse
 ```
 
-Free disk space, then lower `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` in `config.env` so fewer inserts run at once, and run `npm start`.
+釋出磁碟空間，然後調低 `config.env` 中的 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`，讓同時執行的寫入變少，並執行 `npm start`。
 @tab Kubernetes
 ```bash
 echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10; SELECT count() AS merges FROM system.merges;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Raise `clickhouse.persistence.size` when the disk is nearly full, and lower `app.telemetryFanInMaxConcurrentInserts` (and `worker.telemetryFanInMaxConcurrentInserts` with `worker.enabled`) so fewer inserts run at once. Then run `helm upgrade`.
+磁碟快滿時調高 `clickhouse.persistence.size`，並調低 `app.telemetryFanInMaxConcurrentInserts`（使用 `worker.enabled` 時也調低 `worker.telemetryFanInMaxConcurrentInserts`），讓同時執行的寫入變少。然後執行 `helm upgrade`。
 :::
 
-On the **ClickHouse** page of OneUptime Health, **ClickHouse capacity** shows the disks and what each table holds, and **Mutations and merges** shows the merges running and the settings that bound inserts and merges.
+在 OneUptime 健康狀態的 **ClickHouse** 頁面上，**ClickHouse 容量** 顯示磁碟和每個資料表保存的內容，而 **Mutation 與合併** 顯示正在執行的合併，以及限制寫入和合併的設定。
 
-### ClickHouse mutations
+### ClickHouse 變更任務
 
-ClickHouse failed to run mutations: the `ALTER TABLE ... DELETE` and `UPDATE` statements that retention and pruning use. A failed mutation is retried, and holds up the mutations after it on its table.
+ClickHouse 無法執行 mutation，也就是保留期和清除所使用的 `ALTER TABLE ... DELETE` 和 `UPDATE` 陳述式。失敗的 mutation 會重試，並擋住其資料表上排在它之後的 mutation。
 
-The **ClickHouse** page of OneUptime Health lists them under **Mutations and merges**, on every edition: each mutation ClickHouse has not finished, why each failed, and the statement that kills that one. Fix what failed it, often a full disk. To kill one that cannot succeed, run its statement with `clickhouse-client`, as below.
+OneUptime 健康狀態的 **ClickHouse** 頁面會在 **Mutation 與合併** 下列出它們（所有版本皆有）：ClickHouse 尚未完成的每個 mutation、每個失敗的原因，以及終止它的陳述式。請修正讓它失敗的原因，通常是磁碟已滿。若要終止無法成功的 mutation，請像下面那樣用 `clickhouse-client` 執行它的陳述式。
 
 :::tabs
 @tab Docker Compose
-List the failed mutations, with why each failed:
+列出失敗的 mutation，以及每個失敗的原因：
 
 ```bash
 echo "SELECT database, table, mutation_id, command, latest_fail_reason FROM system.mutations WHERE is_done = 0 AND latest_fail_reason != '' FORMAT Vertical;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-Fix what `latest_fail_reason` names, often a full disk. To stop a mutation that cannot succeed, put the statement the page shows between the quotes:
+修正 `latest_fail_reason` 指出的問題，通常是磁碟已滿。若要停止無法成功的 mutation，請把頁面顯示的陳述式放在引號之間：
 
 ```bash
 echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND mutation_id = '<mutation_id>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
-List the failed mutations, with why each failed:
+列出失敗的 mutation，以及每個失敗的原因：
 
 ```bash
 echo "SELECT database, table, mutation_id, command, latest_fail_reason FROM system.mutations WHERE is_done = 0 AND latest_fail_reason != '' FORMAT Vertical;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-Fix what `latest_fail_reason` names, often a full disk. To stop a mutation that cannot succeed, put the statement the page shows between the quotes:
+修正 `latest_fail_reason` 指出的問題，通常是磁碟已滿。若要停止無法成功的 mutation，請把頁面顯示的陳述式放在引號之間：
 
 ```bash
 echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND mutation_id = '<mutation_id>';" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 :::
 
-### ClickHouse active parts
+### ClickHouse 活躍分區塊
 
-Each insert writes a part, and ClickHouse merges parts in the background. A partition with too many active parts means merges are behind; at 300 ClickHouse refuses inserts into it. The usual causes: many small inserts, or a ClickHouse short of CPU or disk speed for its merges.
+每次寫入都會寫出一個 part，而 ClickHouse 會在背景合併 parts。活躍 parts 太多的分割區表示合併落後了；達到 300 個時，ClickHouse 會拒絕寫入該分割區。常見的原因：許多小型寫入，或 ClickHouse 的 CPU 或磁碟速度不足以進行合併。
 
 :::tabs
 @tab Docker Compose
@@ -611,18 +611,18 @@ Each insert writes a part, and ClickHouse merges parts in the background. A part
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime batches telemetry inserts already. Make the batches larger and fewer: raise `TELEMETRY_FANIN_MAX_WAIT_MS` and lower `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` in `config.env`, then run `npm start`. Give the server more CPU if merges still fall behind.
+OneUptime 已經會批次處理遙測寫入。讓批次更大、更少：調高 `config.env` 中的 `TELEMETRY_FANIN_MAX_WAIT_MS` 並調低 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`，然後執行 `npm start`。如果合併仍然落後，請給伺服器更多 CPU。
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime batches telemetry inserts already. Make the batches larger and fewer: raise `app.telemetryFanInMaxWaitMs` and lower `app.telemetryFanInMaxConcurrentInserts` (the same under `worker` with `worker.enabled`). Give ClickHouse more CPU with `clickhouse.resources`. Then run `helm upgrade`.
+OneUptime 已經會批次處理遙測寫入。讓批次更大、更少：調高 `app.telemetryFanInMaxWaitMs` 並調低 `app.telemetryFanInMaxConcurrentInserts`（使用 `worker.enabled` 時，`worker` 下的同名設定也一樣）。用 `clickhouse.resources` 給 ClickHouse 更多 CPU。然後執行 `helm upgrade`。
 :::
 
-### ClickHouse disk
+### ClickHouse 磁碟
 
-ClickHouse's disk is filling up. When it is full, ClickHouse stops saving telemetry.
+ClickHouse 的磁碟快滿了。滿了之後，ClickHouse 會停止儲存遙測資料。
 
 :::tabs
 @tab Docker Compose
@@ -631,65 +631,65 @@ echo "SELECT name, path, formatReadableSize(free_space) AS free, formatReadableS
 df -h
 ```
 
-Give the server's disk more space, or have OneUptime keep less: turn on automatic pruning under **ClickHouse capacity policy** on the **ClickHouse** page of OneUptime Health, and shorten the retention of the projects that send the most.
+給伺服器的磁碟更多空間，或讓 OneUptime 保留更少資料：在 OneUptime 健康狀態的 **ClickHouse** 頁面上，於 **ClickHouse 容量原則** 下開啟自動清除，並縮短傳送最多資料的專案的保留期。
 @tab Kubernetes
 ```bash
 echo "SELECT name, path, formatReadableSize(free_space) AS free, formatReadableSize(total_space) AS total FROM system.disks;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl get pvc
 ```
 
-Raise `clickhouse.persistence.size` and run `helm upgrade`: the chart grows the volume in place when its storage class allows it. Or turn on automatic pruning under **ClickHouse capacity policy** on the **ClickHouse** page of OneUptime Health.
+調高 `clickhouse.persistence.size` 並執行 `helm upgrade`：當儲存類別允許時，chart 會就地擴充磁碟區。或在 OneUptime 健康狀態的 **ClickHouse** 頁面上，於 **ClickHouse 容量原則** 下開啟自動清除。
 :::
 
-A disk forecast to fill soon has the same fix: [When it fills](/docs/self-hosted/clickhouse-disk#when-it-fills) says how OneUptime forecasts it.
+預計很快會滿的磁碟有相同的修正方法：[磁碟何時會滿](/docs/self-hosted/clickhouse-disk#磁碟何時會滿) 說明 OneUptime 如何預測。
 
-### ClickHouse schema
+### ClickHouse 結構描述
 
-Each upgrade syncs ClickHouse's tables with the models of the release. The sync only adds: a column whose type differs from the model stays as it is, and a materialized view it cannot create is left out, so the telemetry that view fills stops filling. The **Migrations** page of OneUptime Health lists what the latest sync could not do. A data migration of the release may still change it. When none is left, open an issue on OneUptime's GitHub with what that page lists: changing a column, or rebuilding a view, is a data migration's job.
+每次升級都會讓 ClickHouse 的資料表與該版本的模型同步。同步只會新增：類型與模型不同的欄位會保持原樣，而無法建立的具體化檢視會被略過，因此該檢視所填入的遙測資料會停止填入。OneUptime 健康狀態的 **移轉** 頁面會列出最近一次同步無法完成的項目。該版本的資料移轉仍可能變更它。當沒有剩下任何資料移轉時，請在 OneUptime 的 GitHub 上開一個 issue，附上該頁面列出的內容：變更欄位或重建檢視是資料移轉的工作。
 
 :::tabs
 @tab Docker Compose
-OneUptime syncs the schema as it starts. Read what the sync logged, and the column's type in ClickHouse:
+OneUptime 在啟動時同步結構描述。閱讀同步記錄的內容，以及該欄位在 ClickHouse 中的類型：
 
 ```bash
 npm run logs --services=app | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
-The chart's migrate Job syncs the schema, once for each `helm upgrade`. Read what the sync logged, and the column's type in ClickHouse:
+chart 的 migrate Job 會同步結構描述，每次 `helm upgrade` 一次。閱讀同步記錄的內容，以及該欄位在 ClickHouse 中的類型：
 
 ```bash
 kubectl logs -l app=my-oneuptime-migrate --tail=-1 | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-With `migrate.enabled: false`, the app pods sync it as they start: read `kubectl logs deploy/my-oneuptime-app --tail=2000` instead.
+使用 `migrate.enabled: false` 時，應用程式 Pod 會在啟動時同步它：請改為閱讀 `kubectl logs deploy/my-oneuptime-app --tail=2000`。
 :::
 
-### Audit log entries not stored
+### 未儲存的稽核日誌項目
 
-A worker stores each audit log entry in ClickHouse, and tries again for about a day when ClickHouse refuses it. The finding says how many entries, at least, are still not stored: the audit log's queue keeps the jobs that hold them, the latest 10,000 jobs, until a master admin retries or discards them, and the entries are stored nowhere else. First find out why ClickHouse refuses inserts, such as a disk with no room: see [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry). Once it accepts them, choose **Retry** under this finding on the first page of **OneUptime Health** in the Admin Dashboard. **Discard** removes them for good. See [When audit log entries could not be stored](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
+背景工作程式會把每個稽核日誌項目儲存在 ClickHouse 中，並在 ClickHouse 拒絕時持續重試大約一天。發現會說明至少還有多少項目尚未儲存：稽核日誌的佇列會保留存放這些項目的工作（最新的 10,000 個工作），直到主要管理員重試或捨棄它們，而這些項目沒有儲存在其他任何地方。請先找出 ClickHouse 拒絕寫入的原因，例如磁碟沒有空間：請參閱 [當 ClickHouse 拒絕遙測資料時](/docs/self-hosted/clickhouse-disk#當-clickhouse-拒絕遙測資料時)。一旦它接受寫入，請在 Admin Dashboard 中 **OneUptime 健康狀態** 的第一頁上，於此發現下方選擇 **重試**。**捨棄** 會永久移除它們。請參閱 [稽核日誌項目無法儲存時](/docs/self-hosted/architecture#稽核日誌項目無法儲存時)。
 
 :::tabs
 @tab Docker Compose
-`npm run doctor` says how many entries are not stored, until they are stored or discarded:
+`npm run doctor` 會說明有多少項目未儲存，直到它們被儲存或捨棄為止：
 
 ```bash
 npm run doctor
 ```
 @tab Kubernetes
-`helm test` says how many entries are not stored, until they are stored or discarded:
+`helm test` 會說明有多少項目未儲存，直到它們被儲存或捨棄為止：
 
 ```bash
 helm test my-oneuptime --logs
 ```
 :::
 
-## Telemetry and clocks
+## 遙測與時鐘
 
-### Telemetry refused
+### 遙測資料被拒絕
 
-OneUptime refuses telemetry it cannot keep up with, and tells senders to retry later. It refuses every project's telemetry while its queue Valkey is using more than `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` of its memory, and one project's kind of telemetry while more than `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batches of it wait. Monitors keep checking either way.
+OneUptime 會拒絕它跟不上的遙測資料，並告訴傳送者稍後重試。當佇列 Valkey 使用超過其記憶體的 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 時，它會拒絕每個專案的遙測資料；當某個專案的某類遙測資料有超過 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 個批次在等待時，它會拒絕該專案的這類遙測資料。無論哪種情況，監測器都會繼續檢查。
 
 :::tabs
 @tab Docker Compose
@@ -698,31 +698,31 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=app
 ```
 
-For every project: give Valkey more memory with `VALKEY_MAX_MEMORY` in `config.env`, then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store. For one project: set its budgets on its **Ingestion Budgets** page, or raise `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` in `config.env`. Then run `npm start`.
+對所有專案：用 `config.env` 中的 `VALKEY_MAX_MEMORY` 給 Valkey 更多記憶體，然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `config.env` 中的 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`。然後執行 `npm start`。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-For every project: raise `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` for a queue Valkey of its own), then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store. For one project: set its budgets on its **Ingestion Budgets** page, or raise `telemetry.projectQueueLimit`. Then run `helm upgrade`.
+對所有專案：調高 `valkey.master.resources.limits.memory`（若佇列有自己的 Valkey，則為 `valkey.queue.master.resources.limits.memory`），然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `telemetry.projectQueueLimit`。然後執行 `helm upgrade`。
 :::
 
-### Clocks disagree
+### 時鐘不一致
 
-The clock of OneUptime's app and the clock of a datastore differ. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts can miss data. Turn on time sync, with chrony or systemd-timesyncd, wherever a clock is off.
+OneUptime 應用程式的時鐘與某個資料存放區的時鐘不同。OneUptime 會比較兩者寫入的時間，因此監測器和探測器可能看起來延遲或離線，而圖表可能缺少資料。請在每個時鐘不準的地方，用 chrony 或 systemd-timesyncd 開啟時間同步。
 
 :::tabs
 @tab Docker Compose
-Containers use the host's clock. Check it on the server, and on the datastore's host if it runs elsewhere:
+容器使用主機的時鐘。在伺服器上檢查它，如果資料存放區在其他地方執行，也在資料存放區的主機上檢查：
 
 ```bash
 timedatectl status
 ```
 
-`System clock synchronized: no`: turn on time sync, for example `sudo timedatectl set-ntp true`.
+`System clock synchronized: no`：開啟時間同步，例如 `sudo timedatectl set-ntp true`。
 @tab Kubernetes
-Pods use their node's clock. Compare the app's and each datastore's with yours:
+Pod 使用其節點的時鐘。把應用程式和每個資料存放區的時鐘與你的時鐘比較：
 
 ```bash
 date -u
@@ -732,25 +732,25 @@ kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 ```
 
-Turn on time sync on every node whose clock is off, and on the datastore's host if it runs outside the cluster.
+在每個時鐘不準的節點上開啟時間同步，如果資料存放區在叢集外執行，也在它的主機上開啟。
 :::
 
-## Probes
+## 探測器
 
-### Probe batching
+### 探測器批次設定
 
-A probe runs many monitoring workers that each fetch few monitors at a time, so it asks PostgreSQL for work far more often than it needs to. Fewer workers that each fetch more monitors check as many with fewer queries.
+探測器執行許多監測工作程式，每個一次只擷取少量監測器，因此它向 PostgreSQL 要求工作的次數遠多於所需。使用較少的工作程式、讓每個擷取更多監測器，就能用更少的查詢檢查同樣多的監測器。
 
 :::tabs
 @tab Docker Compose
-`config.env` sets the two probes OneUptime runs: raise `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT` (for example to `50`) and lower `GLOBAL_PROBE_1_MONITORING_WORKERS`, and the same for `GLOBAL_PROBE_2_`. Then run `npm start`. A probe you run yourself takes `PROBE_MONITOR_FETCH_LIMIT` and `PROBE_MONITORING_WORKERS`.
+`config.env` 設定 OneUptime 執行的兩個探測器：調高 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`（例如調到 `50`）並調低 `GLOBAL_PROBE_1_MONITORING_WORKERS`，`GLOBAL_PROBE_2_` 也一樣。然後執行 `npm start`。你自己執行的探測器使用 `PROBE_MONITOR_FETCH_LIMIT` 和 `PROBE_MONITORING_WORKERS`。
 @tab Kubernetes
-Raise `probes.<name>.monitorFetchLimit` (for example to `50`) and lower `probes.<name>.monitoringWorkers` in your Helm values, then run `helm upgrade`. A probe you run yourself takes `PROBE_MONITOR_FETCH_LIMIT` and `PROBE_MONITORING_WORKERS`.
+在你的 Helm values 中調高 `probes.<name>.monitorFetchLimit`（例如調到 `50`）並調低 `probes.<name>.monitoringWorkers`，然後執行 `helm upgrade`。你自己執行的探測器使用 `PROBE_MONITOR_FETCH_LIMIT` 和 `PROBE_MONITORING_WORKERS`。
 :::
 
-### Probe ICMP pings
+### 探測器 ICMP Ping
 
-The probe cannot send native ICMP pings, so ping monitors fall back or fail. A probe needs the `NET_RAW` capability, or a `net.ipv4.ping_group_range` that includes its user.
+探測器無法傳送原生 ICMP ping，因此 Ping 監測器會改用備援方式或失敗。探測器需要 `NET_RAW` 功能，或包含其使用者的 `net.ipv4.ping_group_range`。
 
 :::tabs
 @tab Docker Compose
@@ -758,18 +758,18 @@ The probe cannot send native ICMP pings, so ping monitors fall back or fail. A p
 npm run logs --services=probe-1
 ```
 
-OneUptime's probes `probe-1` and `probe-2` are given `NET_RAW`. A probe you run yourself: add `--cap-add NET_RAW` to its `docker run`, or `cap_add: [NET_RAW]` to its Compose service.
+OneUptime 的探測器 `probe-1` 和 `probe-2` 已獲得 `NET_RAW`。你自己執行的探測器：在它的 `docker run` 中加上 `--cap-add NET_RAW`，或在它的 Compose 服務中加上 `cap_add: [NET_RAW]`。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-The chart gives its probes `NET_RAW`. A Pod Security admission level or policy that drops it keeps pings from working: allow it for the probe's pods, or set the sysctl `net.ipv4.ping_group_range` to `0 2147483647` in their pod security context.
+chart 會給它的探測器 `NET_RAW`。丟棄它的 Pod Security 准入層級或原則會讓 ping 無法運作：請為探測器的 Pod 允許它，或在 Pod 的安全性內容中把 sysctl `net.ipv4.ping_group_range` 設為 `0 2147483647`。
 :::
 
-### Probe synthetic browser
+### 探測器合成瀏覽器
 
-The probe cannot run synthetic browser checks reliably: Chromium is missing, or `/dev/shm` is too small for it.
+探測器無法可靠地執行合成瀏覽器檢查：缺少 Chromium，或 `/dev/shm` 對它來說太小。
 
 :::tabs
 @tab Docker Compose
@@ -778,23 +778,23 @@ npm run logs --services=probe-1
 sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
 ```
 
-OneUptime's probe image carries Chromium. Give the probe at least 512 MiB of shared memory: `GLOBAL_PROBE_1_SHM_SIZE` (or `GLOBAL_PROBE_2_SHM_SIZE`) in `config.env`, `512m` when empty. Then run `npm start`.
+OneUptime 的探測器映像檔內含 Chromium。給探測器至少 512 MiB 的共用記憶體：`config.env` 中的 `GLOBAL_PROBE_1_SHM_SIZE`（或 `GLOBAL_PROBE_2_SHM_SIZE`），空白時為 `512m`。然後執行 `npm start`。
 @tab Kubernetes
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
 ```
 
-The chart mounts a memory-backed `/dev/shm` of `probes.<name>.syntheticMonitorSharedMemorySizeLimit`, `512Mi` when empty: raise it if checks run out of shared memory, then run `helm upgrade`. Use the probe image OneUptime ships, which carries Chromium.
+chart 會掛載一個以記憶體為後盾、大小為 `probes.<name>.syntheticMonitorSharedMemorySizeLimit` 的 `/dev/shm`，空白時為 `512Mi`：如果檢查用完了共用記憶體，請調高它，然後執行 `helm upgrade`。請使用 OneUptime 隨附的探測器映像檔，它內含 Chromium。
 :::
 
-### Probe replica health
+### 探測器複本健康狀態
 
-Copies of a probe are in trouble, so their monitors are checked late or not at all. Each kind of trouble is a finding of its own: it names the copies by hostname, and the one setting for that kind. Under **Probe replicas** on the **Global Probes** page of OneUptime Health, each copy of each connected probe is listed with its hostname, its version, when it last reported and what is wrong with it.
+探測器的副本出了問題，因此它們的監測器會延遲檢查或完全不檢查。每種問題都是一個獨立的發現：它會以主機名稱指出副本，以及處理該種問題的那一項設定。在 OneUptime 健康狀態的 **全域探測器** 頁面上，**探測器副本** 下會列出每個已連線探測器的每個副本，以及它的主機名稱、版本、上次回報的時間和它的問題。
 
-- **Dropped results**: the probe could not hand check results to OneUptime. OneUptime was restarting or out of reach, or answered busy while its queue was full, and the probe's log says which. No setting of the probe's brings them back: fix that, then restart the probe, as the count runs from when it started.
-- **Synthetic checks waiting**: it has more synthetic checks than it runs at once. Let it run more, and give it the memory for them: up to 1.5 GiB each.
-- **Device polls waiting**: it polls as many network devices at once as it may. Let it poll more, and give it the CPU to match.
-- **Short of CPU**: it stalls, so its checks can time out and their monitors seem down. Give it more CPU.
+- **結果被捨棄**：探測器無法把檢查結果交給 OneUptime。OneUptime 正在重新啟動或無法連線，或在佇列已滿時回應忙碌，而探測器的日誌會說明是哪一種。探測器的任何設定都無法找回它們：請修正該問題，然後重新啟動探測器，因為計數是從它啟動時開始算的。
+- **合成檢查等待中**：它的合成檢查比它一次能執行的還多。讓它執行更多，並給它所需的記憶體：每個最多 1.5 GiB。
+- **裝置輪詢等待中**：它一次輪詢的網路裝置已達上限。讓它輪詢更多，並給它相應的 CPU。
+- **CPU 不足**：它會停頓，因此它的檢查可能逾時，而它們的監測器看起來像是停機。給它更多 CPU。
 
 :::tabs
 @tab Docker Compose
@@ -803,55 +803,55 @@ npm run logs --services=probe-1
 docker stats --no-stream
 ```
 
-Set these in `config.env` for `probe-1`, or the same with `GLOBAL_PROBE_2_` for `probe-2`, then run `npm start`:
+在 `config.env` 中為 `probe-1` 設定這些，或為 `probe-2` 以 `GLOBAL_PROBE_2_` 設定相同的項目，然後執行 `npm start`：
 
-- Synthetic checks waiting: raise `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`. Once it is set, `npm start` sets the probe no memory limit, so the server needs the memory.
-- Device polls waiting: raise `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`.
-- Short of CPU: the probes have no CPU setting. Give the server more CPU, or lower `GLOBAL_PROBE_1_MONITORING_WORKERS`.
+- 合成檢查等待中：調高 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`。設定之後，`npm start` 不會為探測器設定記憶體上限，因此伺服器需要有足夠的記憶體。
+- 裝置輪詢等待中：調高 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`。
+- CPU 不足：探測器沒有 CPU 設定。給伺服器更多 CPU，或調低 `GLOBAL_PROBE_1_MONITORING_WORKERS`。
 @tab Kubernetes
 ```bash
 kubectl top pods -l app=my-oneuptime-probe-one
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Set these in your Helm values, then run `helm upgrade`:
+在你的 Helm values 中設定這些，然後執行 `helm upgrade`：
 
-- Synthetic checks waiting: raise `probes.<name>.syntheticMonitorMaxConcurrency`, and `probes.<name>.resources.limits.memory` to match, about 1.5 GiB for each. The probe runs as many at once as fit its memory limit, up to 4: while the limit holds it to fewer, raise the limit.
-- Device polls waiting: raise `probes.<name>.networkDevicePollConcurrency`.
-- Short of CPU: raise `probes.<name>.resources.requests.cpu`, and its CPU limit with it if it has one.
+- 合成檢查等待中：調高 `probes.<name>.syntheticMonitorMaxConcurrency`，並相應調高 `probes.<name>.resources.limits.memory`，每個約 1.5 GiB。探測器一次執行的數量以其記憶體上限能容納的為準，最多 4 個：當上限讓它執行得較少時，請調高上限。
+- 裝置輪詢等待中：調高 `probes.<name>.networkDevicePollConcurrency`。
+- CPU 不足：調高 `probes.<name>.resources.requests.cpu`，如果它有 CPU 上限，也一併調高。
 :::
 
-A probe you run yourself takes `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` and `PROBE_MONITORING_WORKERS`.
+你自己執行的探測器使用 `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 和 `PROBE_MONITORING_WORKERS`。
 
-### Probe clock
+### 探測器時鐘
 
-A global probe's clock was more than 30 seconds off OneUptime's when it checked in, by the amount the finding names. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much. Past five minutes it is a finding to fix. Turn on time sync, with chrony or systemd-timesyncd, where the probe runs.
+全域探測器報到時，它的時鐘與 OneUptime 的時鐘相差超過 30 秒，相差多少由發現指出。它為使用一次性代碼登入的監測器產生的代碼可能會失敗，而它在檢查上標記的時間也會偏差同樣多。超過五分鐘時，就是需要修正的發現。請在探測器執行的地方，用 chrony 或 systemd-timesyncd 開啟時間同步。
 
 :::tabs
 @tab Docker Compose
-OneUptime's probes `probe-1` and `probe-2` use the server's clock. Check it:
+OneUptime 的探測器 `probe-1` 和 `probe-2` 使用伺服器的時鐘。檢查它：
 
 ```bash
 timedatectl status
 ```
 
-`System clock synchronized: no`: turn on time sync, for example `sudo timedatectl set-ntp true`.
+`System clock synchronized: no`：開啟時間同步，例如 `sudo timedatectl set-ntp true`。
 @tab Kubernetes
-A probe's pods use their node's clock. Compare the probe's with the app's:
+探測器的 Pod 使用其節點的時鐘。把探測器的時鐘與應用程式的時鐘比較：
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
 kubectl exec deploy/my-oneuptime-app -- date -u
 ```
 
-Turn on time sync on the node whose clock is off.
+在時鐘不準的節點上開啟時間同步。
 :::
 
-### Probe internet access
+### 探測器網際網路存取
 
-A global probe reached the internet and then lost it. When it starts, and every ten minutes, it asks well-known sites over HTTPS, through its own proxy settings, and since the time the finding names it has reached none of them. Until it reaches them again, it holds the results of its failed checks of public addresses, so their monitors keep their status instead of each opening an incident, and it still reports its checks of private addresses. A **Test Monitor** run is never held. Restore the probe's way out to the internet: its firewall rules, its proxy (`HTTP_PROXY`, `HTTPS_PROXY`), its DNS resolver and its NAT gateway. A probe that has not reached the sites since it started is taken to be air-gapped, and reports its failed checks as before. A probe you run yourself reports them all with `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
+全域探測器曾連上網際網路，之後失去連線。它在啟動時以及每十分鐘，會透過自己的代理設定以 HTTPS 詢問知名網站，而從發現所示的時間起，它一個也沒連上。在它再次連上之前，它會保留對公開位址的失敗檢查結果，讓這些監測器維持原本的狀態，而不是各自開啟一個事件，同時它仍會回報對私人位址的檢查。**測試監測器** 的執行永遠不會被保留。請恢復探測器通往網際網路的途徑：它的防火牆規則、代理（`HTTP_PROXY`、`HTTPS_PROXY`）、DNS 解析器和 NAT 閘道。自啟動以來從未連上這些網站的探測器，會被視為處於隔離網路中，並像以前一樣回報失敗的檢查。你自己執行的探測器在設定 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` 時會全部回報。
 
-The probe's log says when it lost its access, why, and when it reached the internet again:
+探測器的日誌會說明它何時失去存取、原因，以及它何時再次連上網際網路：
 
 :::tabs
 @tab Docker Compose
@@ -864,9 +864,9 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=500 | grep -i internet
 ```
 :::
 
-### Probe agreement
+### 探測器一致性
 
-A global probe failed most of its checks of monitors that other probes saw up in the last 10 minutes, so the way from this probe to those monitors is more likely at fault than the monitors. Only monitors that two or more probes check are counted. Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses. Its log says why each check failed:
+全域探測器在過去 10 分鐘內，對其他探測器看到為正常運作的監測器，大部分檢查都失敗了，因此比起監測器本身，更可能是從這個探測器到這些監測器的路徑出了問題。只計算有兩個以上探測器檢查的監測器。比較這個探測器與其他探測器能連到的地方：它的防火牆規則、代理、DNS 解析器，以及通往這些監測器位址的路由。它的日誌會說明每次檢查失敗的原因：
 
 :::tabs
 @tab Docker Compose
@@ -879,44 +879,44 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 :::
 
-### A global probe stopped reporting
+### 全域探測器停止回報
 
-A global probe has not reported since the time the finding names, while another global probe still reports. Its monitors are checked by their other probes only, and a monitor no other probe checks is not checked at all: the finding says how many of each. The usual causes: its container or pod stopped or keeps restarting, it cannot reach OneUptime's address, or the server no longer knows its key. If you no longer run it, move its monitors to another global probe with **Move Monitors** under **Settings > Global Probes**, then delete it there.
+全域探測器從發現所示的時間起就沒有回報，而另一個全域探測器仍在回報。它的監測器只由其他探測器檢查，而沒有其他探測器檢查的監測器則完全不會被檢查：發現會說明各有多少。常見的原因：它的容器或 Pod 已停止或不斷重新啟動、它無法連到 OneUptime 的位址，或伺服器已不再認得它的金鑰。如果你不再執行它，請在 **設定 > 全域探測器** 下用 **移動監測器** 把它的監測器移到另一個全域探測器，然後在那裡刪除它。
 
 :::tabs
 @tab Docker Compose
-See whether it runs, and read why it stopped:
+查看它是否在執行，並閱讀它停止的原因：
 
 ```bash
 npm run ps
 npm run logs --services=probe-1
 ```
 
-Then run `npm start` to start it again. For the second probe, use `probe-2`.
+然後執行 `npm start` 再次啟動它。若是第二個探測器，請使用 `probe-2`。
 @tab Kubernetes
-See whether it runs, and read why it stopped:
+查看它是否在執行，並閱讀它停止的原因：
 
 ```bash
 kubectl get pods | grep probe
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`. Each probe of the Helm values' `probes` runs as `my-oneuptime-probe-<key>`.
+然後用 `kubectl rollout restart deploy/my-oneuptime-probe-one` 再次啟動它。Helm values 的 `probes` 中的每個探測器都以 `my-oneuptime-probe-<key>` 執行。
 :::
 
-## Address and certificates
+## 位址與憑證
 
-### Shared visitor address
+### 共用訪客位址
 
-Several people signed in from one private network address. OneUptime counts a visitor by their address, so it counts them as one: one person's failed sign-ins can lock the others out. Usually something in front of OneUptime hands it every visitor from an address of its own. Nothing needs to change if these people share one computer or one VPN.
+好幾個人從同一個私人網路位址登入。OneUptime 以位址計算訪客，因此會把他們算成一個人：一個人的登入失敗可能會把其他人鎖在外面。通常是 OneUptime 前面的某個東西，把每位訪客都以它自己的位址交給 OneUptime。如果這些人共用一台電腦或一個 VPN，就不需要變更任何東西。
 
-A proxy of your own can pass each visitor's address on, but OneUptime can trust it only while the proxy is the only way in: anyone who reaches OneUptime around the proxy chooses the address OneUptime sees. So make the proxy the only way in first, then count it.
+你自己的代理可以把每位訪客的位址傳遞下去，但只有在代理是唯一入口時，OneUptime 才能信任它：任何繞過代理連到 OneUptime 的人，都能選擇 OneUptime 看到的位址。因此請先讓代理成為唯一入口，然後再把它算進去。
 
 :::tabs
 @tab Docker Compose
-Without a proxy of your own, it is Docker: it hands OneUptime everyone who comes over IPv6 from one address. Turn IPv6 on for OneUptime's network, as [Visitor addresses](/docs/installation/docker-compose) shows.
+沒有你自己的代理時，原因就是 Docker：它把所有透過 IPv6 連入的人，都以同一個位址交給 OneUptime。請依照 [訪客位址](/docs/installation/docker-compose#訪客位址) 所示，為 OneUptime 的網路開啟 IPv6。
 
-Behind a proxy of your own on this server, publish OneUptime's ports on the loopback address only, so that visitors reach it through the proxy alone. Then count the proxy:
+在這台伺服器上位於你自己的代理後面時，請只在 loopback 位址上發布 OneUptime 的連接埠，讓訪客只能透過代理連到它。然後把代理算進去：
 
 ```ini title="config.env"
 ONEUPTIME_HTTP_PORT=127.0.0.1:8080
@@ -924,9 +924,9 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose) has each step.
+`TRUSTED_PROXY_HOPS=2` 會計算你的代理和 OneUptime 的 ingress：每多一個會附加到 `X-Forwarded-For` 的代理（例如 CDN），就加一。然後執行 `npm start`。當代理在另一台機器上時，請用你的防火牆只讓代理連到連接埠 80 和 443。[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理) 有每個步驟。
 @tab Kubernetes
-With the chart's gateway Service as a `LoadBalancer` or `NodePort`, keep each visitor's address on the way to the gateway. Set this in your Helm values, then run `helm upgrade`:
+當 chart 的閘道 Service 是 `LoadBalancer` 或 `NodePort` 時，請在通往閘道的路上保留每位訪客的位址。在你的 Helm values 中設定以下內容，然後執行 `helm upgrade`：
 
 ```yaml title="values.yaml"
 nginx:
@@ -934,25 +934,25 @@ nginx:
     externalTrafficPolicy: Local
 ```
 
-Behind your own ingress controller (`ingress.enabled`), set `externalTrafficPolicy: Local` on the controller's own Service instead. The chart makes the gateway's Service internal, so that the controller is the only way in, and sets `trustedProxyHops` for the controller's class.
+在你自己的 ingress 控制器（`ingress.enabled`）後面時，請改為在控制器自己的 Service 上設定 `externalTrafficPolicy: Local`。chart 會讓閘道的 Service 成為內部 Service，使控制器成為唯一入口，並為控制器的類別設定 `trustedProxyHops`。
 
-A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
+自行終止連線的負載平衡器（例如 AWS Classic Load Balancer）無論原則為何都會顯示它自己的位址：請在前面放一個能讀取 PROXY 協定的 ingress 控制器，並讓使用者透過 chart 的 Ingress 進入。不要為了彌補共用位址而調高 `trustedProxyHops`：超過訪客實際經過的代理之後，它讀到的是訪客自己寫入的項目。
 :::
 
-### Live updates
+### 即時更新
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback.
+頁面會透過連到 `/realtime/socket` 的連線自行更新。OneUptime 前面的代理如果不傳遞 `Upgrade` 和 `Connection` 標頭，會讓 WebSocket 停止運作；如果會關閉保持開啟的連線，會切斷它們；如果把同一頁面的長輪詢請求分散到不同的 App 伺服器，會破壞備援方式。
 
 :::tabs
 @tab Docker Compose
-Your proxy must pass the `Upgrade` and `Connection` headers on for `/realtime/socket`, and keep connections open for longer than a minute. [Configure the proxy](/docs/installation/docker-compose) has the settings for Caddy, NGINX and Traefik.
+你的代理必須為 `/realtime/socket` 傳遞 `Upgrade` 和 `Connection` 標頭，並讓連線保持開啟超過一分鐘。[設定代理](/docs/installation/docker-compose#設定代理) 有 Caddy、NGINX 和 Traefik 的設定。
 @tab Kubernetes
-OneUptime's gateway passes WebSockets on. Behind your own ingress controller, raise its read and send timeouts above a minute, and let it pass WebSockets on: see [Live updates do not reach the browser](/docs/installation/kubernetes).
+OneUptime 的閘道會傳遞 WebSocket。在你自己的 ingress 控制器後面時，請把它的讀取和傳送逾時調高到一分鐘以上，並讓它傳遞 WebSocket：請參閱 [即時更新無法到達瀏覽器](/docs/installation/kubernetes#即時更新無法到達瀏覽器)。
 :::
 
-### TLS certificate
+### TLS 憑證
 
-The certificate for one of OneUptime's domains has expired, so browsers refuse it. OneUptime renews the certificates it got from Let's Encrypt itself; when renewal fails, the usual causes are a DNS record that no longer points at the server, or ports 80 and 443 that Let's Encrypt cannot reach.
+OneUptime 某個網域的憑證已過期，因此瀏覽器會拒絕它。OneUptime 會自行更新它從 Let's Encrypt 取得的憑證；更新失敗時，常見的原因是 DNS 記錄不再指向伺服器，或 Let's Encrypt 無法連到連接埠 80 和 443。
 
 :::tabs
 @tab Docker Compose
@@ -961,25 +961,25 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -dates
 ```
 
-Point the domain's DNS record at the server, open ports 80 and 443 to the internet, then run `npm start`.
+把網域的 DNS 記錄指向伺服器，對網際網路開放連接埠 80 和 443，然後執行 `npm start`。
 @tab Kubernetes
 ```bash
 kubectl describe certificate -A
 kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 ```
 
-Point the domain's DNS record at the cluster's load balancer, and let Let's Encrypt reach ports 80 and 443. With cert-manager, `kubectl describe certificate` says why it did not renew.
+把網域的 DNS 記錄指向叢集的負載平衡器，並讓 Let's Encrypt 能連到連接埠 80 和 443。使用 cert-manager 時，`kubectl describe certificate` 會說明它為何沒有更新。
 :::
 
-### TLS certificate verification
+### TLS 憑證驗證
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` 會關閉 OneUptime 建立的每條 HTTPS 連線的憑證檢查，因此網路上的任何人都能讀取和變更它傳送的內容。請改為信任你的網路使用的憑證授權單位。
 
 :::tabs
 @tab Docker Compose
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from `config.env`. Put your certificate authority's certificate in a file, and name it with `NODE_EXTRA_CA_CERTS`. Then run `npm start`.
+從 `config.env` 中移除 `NODE_TLS_REJECT_UNAUTHORIZED`。把你的憑證授權單位的憑證放在一個檔案中，並用 `NODE_EXTRA_CA_CERTS` 指定它。然後執行 `npm start`。
 @tab Kubernetes
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from your Helm values and any `extraEnv`. Mount your certificate authority's certificate in the pods and name it with `NODE_EXTRA_CA_CERTS`. Then run `helm upgrade`.
+從你的 Helm values 和任何 `extraEnv` 中移除 `NODE_TLS_REJECT_UNAUTHORIZED`。把你的憑證授權單位的憑證掛載到 Pod 中，並用 `NODE_EXTRA_CA_CERTS` 指定它。然後執行 `helm upgrade`。
 :::
 
 ### Your own certificate authority
@@ -1006,14 +1006,14 @@ The last command lists the certificates in the bundle: each one's expiry, then i
 
 [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
-### Custom domain certificates
+### 自訂網域憑證
 
-OneUptime orders a certificate from Let's Encrypt for each custom domain projects add, and renews it by itself. When a domain's orders keep failing, the finding names it, by whose side the cause is on:
+OneUptime 會為專案新增的每個自訂網域向 Let's Encrypt 訂購憑證，並自行更新。當某個網域的訂購持續失敗時，發現會指出它，並依原因在哪一方分開列出：
 
-- A cause only the domain's project can fix, such as its DNS or CAA record: nothing changes on this server. The domain's **Status**, on its project's **Custom Domains** page, says why, and OneUptime keeps trying.
-- A cause on this server's side, such as port 80 that Let's Encrypt cannot reach, or Let's Encrypt out of reach from here: each order logs Let's Encrypt's reason beside the domain. Fix it, and OneUptime renews them by itself.
+- 只有該網域的專案才能修正的原因，例如它的 DNS 或 CAA 記錄：這台伺服器上不需要變更任何東西。在其專案的 **自訂網域** 頁面上，該網域的 **狀態** 會說明原因，而 OneUptime 會持續嘗試。
+- 這台伺服器這一方的原因，例如 Let's Encrypt 無法連到的連接埠 80，或從這裡無法連到 Let's Encrypt：每次訂購都會在網域旁記錄 Let's Encrypt 的原因。修正它之後，OneUptime 會自行更新這些憑證。
 
-A certificate a project uploaded is renewed by the project alone: it uploads the renewed one on its **Custom Domains** page.
+專案上傳的憑證只能由專案自己更新：它會在其 **自訂網域** 頁面上傳更新後的憑證。
 
 :::tabs
 @tab Docker Compose
@@ -1022,21 +1022,21 @@ npm run logs --services=app | grep "Cannot order cert for domain"
 echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
 ```
 
-Read `npm run logs --services=worker` too when the `worker` containers run. Open port 80 of this server to the internet, and let it reach Let's Encrypt.
+當 `worker` 容器在執行時，也請閱讀 `npm run logs --services=worker`。對網際網路開放這台伺服器的連接埠 80，並讓它能連到 Let's Encrypt。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
 echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
 ```
 
-Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`. Let Let's Encrypt reach port 80 through your load balancer or ingress, and the pods reach Let's Encrypt.
+使用 `worker.enabled` 時，也請閱讀 `kubectl logs deploy/my-oneuptime-worker`。讓 Let's Encrypt 能透過你的負載平衡器或 ingress 連到連接埠 80，並讓 Pod 能連到 Let's Encrypt。
 :::
 
-## Settings, license and messaging
+## 設定、授權與訊息傳遞
 
-### Environment configuration
+### 環境設定
 
-A setting OneUptime read at start has a value it cannot use, so it fell back to the default. The finding names each setting.
+OneUptime 在啟動時讀取的某個設定的值無法使用，因此它改用預設值。發現會指出每個這樣的設定。
 
 :::tabs
 @tab Docker Compose
@@ -1045,18 +1045,18 @@ grep -n -E '^(<SETTING>)=' config.env
 npm run doctor
 ```
 
-Fix the value in `config.env`: a number where a number is expected, `true` or `false` for a switch. Then run `npm start`.
+修正 `config.env` 中的值：需要數字的地方填數字，開關則填 `true` 或 `false`。然後執行 `npm start`。
 @tab Kubernetes
 ```bash
 kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 '<SETTING>'
 ```
 
-Fix the value in your Helm values, then run `helm upgrade`.
+修正你 Helm values 中的值，然後執行 `helm upgrade`。
 :::
 
-### Startup migration
+### 啟動時的移轉
 
-Each time OneUptime starts, and in each migrate Job on Kubernetes, its startup migrations apply what the environment sets, such as the LLM provider of `GLOBAL_LLM_PROVIDER_*`. One that fails is skipped so that OneUptime still starts, and what it applies did not apply. Its error, on the **Migrations** page of OneUptime Health and in the log, names what to fix, most often a setting. The finding is gone once the migration runs without failing.
+OneUptime 每次啟動時，以及在 Kubernetes 上的每個 migrate Job 中，它的啟動移轉會套用環境所設定的內容，例如 `GLOBAL_LLM_PROVIDER_*` 的 LLM 提供者。失敗的移轉會被略過，讓 OneUptime 仍能啟動，而它要套用的內容並未套用。它的錯誤會顯示在 OneUptime 健康狀態的 **移轉** 頁面上和日誌中，指出要修正的內容，最常見的是某個設定。一旦移轉執行時不再失敗，發現就會消失。
 
 :::tabs
 @tab Docker Compose
@@ -1064,38 +1064,38 @@ Each time OneUptime starts, and in each migrate Job on Kubernetes, its startup m
 npm run logs --services=app | grep -A 5 "Startup Migration Failed"
 ```
 
-Fix the setting in `config.env`, then run `npm start`: OneUptime runs its startup migrations as it starts.
+修正 `config.env` 中的設定，然後執行 `npm start`：OneUptime 會在啟動時執行它的啟動移轉。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -A 5 "Startup Migration Failed"
 kubectl rollout restart deployment/my-oneuptime-app
 ```
 
-Fix the value in your Helm values and run `helm upgrade`, or, when no value changes, restart the app pods: each runs the startup migrations as it starts.
+修正你 Helm values 中的值並執行 `helm upgrade`，或在沒有任何值變更時，重新啟動應用程式 Pod：每個 Pod 都會在啟動時執行啟動移轉。
 :::
 
-### Two-factor authentication for master admins
+### 主要管理員的雙重驗證
 
-A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over. The finding names each master admin a password alone signs in. Each of them turns on two-factor authentication on their own profile in the Dashboard, as [Turn on two-factor authentication](/docs/introduction/your-account#開啟雙重驗證) shows. Master admins whose accounts single sign-on made are left out: their identity provider asks for the second factor.
+主要管理員可以變更這台伺服器的每個設定，並管理每個專案和使用者，因此一組被竊取的密碼就足以接管它。發現會指出每個只憑密碼就能登入的主要管理員。他們每個人都要在 Dashboard 中自己的個人資料上開啟雙重驗證，如 [開啟雙重驗證](/docs/introduction/your-account#開啟雙重驗證) 所示。帳戶由單一登入建立的主要管理員不列入：他們的身分識別提供者會要求第二個驗證因素。
 
 :::tabs
 @tab Docker Compose
-`npm run doctor` names the master admins a password alone still signs in. Run it again once they have turned two-factor authentication on:
+`npm run doctor` 會指出仍只憑密碼就能登入的主要管理員。在他們開啟雙重驗證後再執行一次：
 
 ```bash
 npm run doctor
 ```
 @tab Kubernetes
-`helm test` names the master admins a password alone still signs in. Run it again once they have turned two-factor authentication on:
+`helm test` 會指出仍只憑密碼就能登入的主要管理員。在他們開啟雙重驗證後再執行一次：
 
 ```bash
 helm test my-oneuptime --logs
 ```
 :::
 
-### Enterprise license
+### 企業版授權
 
-The Enterprise license has expired or is not valid, so the Enterprise Edition's features are restricted. Open **Settings > License** in the Admin Dashboard to see it, and renew or replace it there. The Community features keep working.
+Enterprise 授權已過期或無效，因此 Enterprise Edition 的功能受到限制。在 Admin Dashboard 中開啟 **設定 > 授權** 查看它，並在那裡更新或替換它。Community 功能會繼續運作。
 
 :::tabs
 @tab Docker Compose
@@ -1108,9 +1108,9 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i license
 ```
 :::
 
-### Messaging channel
+### 訊息通道
 
-Notifications through one of the server's messaging channels, such as WhatsApp or Telegram, are failing, with the error the finding names. Check the channel's credentials on its page under **Settings** in the Admin Dashboard, and send a test message from there.
+透過伺服器某個訊息通道（例如 WhatsApp 或 Telegram）傳送的通知失敗了，錯誤如發現所示。在 Admin Dashboard 的 **設定** 下，於該通道的頁面上檢查它的認證資訊，並從那裡傳送測試訊息。
 
 :::tabs
 @tab Docker Compose
@@ -1123,11 +1123,11 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i -E 'whatsapp|telegram'
 ```
 :::
 
-### Custom channel
+### 自訂管道
 
-Pages through one of the server's custom channels have not got through since the time the finding names. The channel's **Status**, on **Settings > Custom Channels** in the Admin Dashboard, says why: the status its service answered, or that the service did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. Fix the service, then select **Send test** there: the next page or test that gets through clears the finding. See [When a channel stops delivering](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering).
+透過伺服器某個自訂管道傳送的呼叫，從發現所示的時間起就沒有送達。在 Admin Dashboard 的 **設定 > 自訂管道** 上，該管道的 **狀態** 會說明原因：它的服務回應的狀態，或服務沒有及時回應、拒絕連線、主機名稱找不到，或使用 OneUptime 拒絕的 TLS 憑證。修正服務，然後在那裡選擇 **傳送測試**：下一次送達的呼叫或測試會清除這個發現。請參閱 [當管道停止傳遞時](/docs/self-hosted/custom-notification-channels#當管道停止傳遞時)。
 
-To see whether OneUptime reaches the service, ask from OneUptime's own server. Any HTTP status, even an error status, means it does; otherwise the error says why not:
+若要查看 OneUptime 是否能連到該服務，請從 OneUptime 自己的伺服器發出請求。任何 HTTP 狀態，即使是錯誤狀態，都表示能連到；否則錯誤會說明原因：
 
 :::tabs
 @tab Docker Compose
@@ -1140,9 +1140,9 @@ kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r)
 ```
 :::
 
-### Slack and Microsoft Teams
+### Slack 和 Microsoft Teams
 
-The Slack and Microsoft Teams apps' settings are the server's, so when one stops working, it stops in every project at once. Each finding says what is wrong, with its fix, and links its app's guide: [Slack](/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work) or [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work). Copy the values again from your Slack app's page at api.slack.com, or from the app registration in the Azure portal, then set them:
+Slack 和 Microsoft Teams 應用程式的設定屬於伺服器，因此當其中一個停止運作時，它會在每個專案中同時停止。每個發現都會說明問題所在及其修正方法，並連結到其應用程式的指南：[Slack](/docs/self-hosted/slack-integration#當-oneuptime-健康狀態顯示-slack-應用程式無法運作時) 或 [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#當-oneuptime-健康狀態顯示-microsoft-teams-應用程式無法運作時)。從 api.slack.com 上你的 Slack 應用程式頁面，或從 Azure 入口網站中的應用程式註冊，再次複製這些值，然後設定它們：
 
 :::tabs
 @tab Docker Compose
@@ -1155,7 +1155,7 @@ MICROSOFT_TEAMS_APP_CLIENT_SECRET=
 MICROSOFT_TEAMS_APP_TENANT_ID=
 ```
 
-Then run `npm start`.
+然後執行 `npm start`。
 @tab Kubernetes
 ```yaml title="values.yaml"
 slackApp:
@@ -1168,52 +1168,52 @@ microsoftTeamsApp:
   tenantId:
 ```
 
-Then run `helm upgrade`.
+然後執行 `helm upgrade`。
 :::
 
-### Outage notifications reach nobody
+### 故障通知無法送達任何人
 
-When this server's email stops working, OneUptime cannot tell the master admins by email. It tells them by push, on each device they signed in to the OneUptime app on, or by SMS, to the number given in the **Outage Notifications** card on **Settings > Notifications > Emails** in the Admin Dashboard. The finding says neither would reach anybody: no master admin has a device push reaches, and no number is texted. Sign in to the OneUptime app as a master admin, or give a number to text on that card, which goes through the server's own SMS settings. Then select **Send Test** there: it says what each way did. See [Be told when email or the probes stop](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop).
+當這台伺服器的電子郵件停止運作時，OneUptime 無法以電子郵件通知主要管理員。它會以推播通知他們登入過 OneUptime 應用程式的每台裝置，或以簡訊傳送到 Admin Dashboard 中 **設定 > 通知 > 電子郵件** 上 **故障通知** 卡片所填的號碼。發現指出兩者都無法送達任何人：沒有任何主要管理員有推播能送達的裝置，也沒有填寫接收簡訊的號碼。請以主要管理員身分登入 OneUptime 應用程式，或在該卡片上填寫接收簡訊的號碼，簡訊會透過伺服器自己的簡訊設定傳送。然後在那裡選擇 **傳送測試**：它會說明每種方式的結果。請參閱 [在電子郵件或探測器停止時收到通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知)。
 
 :::tabs
 @tab Docker Compose
-`npm run doctor` says so until push or SMS would reach a master admin:
+`npm run doctor` 會持續指出這一點，直到推播或簡訊能送達主要管理員為止：
 
 ```bash
 npm run doctor
 ```
 @tab Kubernetes
-`helm test` says so until push or SMS would reach a master admin:
+`helm test` 會持續指出這一點，直到推播或簡訊能送達主要管理員為止：
 
 ```bash
 helm test my-oneuptime --logs
 ```
 :::
 
-### On-call pages failing
+### 待命呼叫失敗
 
-On-call pages failed to deliver in the last hour, across every project: the finding says how many, and the codes the providers answered with. **Delivery**, under **OneUptime Health** in the Admin Dashboard, lists each code with what it means, how many projects it affects, and whether those pages went through the server's settings or a project's own. Fix the settings or the provider account the code names: the server's on their page under **Settings** in the Admin Dashboard, and a project's own Twilio account, SMTP server or workspace connection in that project. Each message, and what the provider answered, is in its project's [notification logs](/docs/notifications/notification-logs).
+過去一小時內有待命呼叫傳遞失敗（統計所有專案）：發現會說明有多少，以及提供者回應的代碼。Admin Dashboard 中 **OneUptime 健康狀態** 下的 **傳遞** 會列出每個代碼、它的意義、它影響多少專案，以及這些呼叫是透過伺服器的設定還是專案自己的設定傳送。修正代碼所指的設定或提供者帳戶：伺服器的設定位於 Admin Dashboard 中 **設定** 下的對應頁面，而專案自己的 Twilio 帳戶、SMTP 伺服器或工作區連線則位於該專案中。每則訊息以及提供者的回應，都在其專案的 [通知日誌](/docs/notifications/notification-logs) 中。
 
-The finding clears an hour after the failures stop:
+發現會在失敗停止一小時後消失：
 
 :::tabs
 @tab Docker Compose
-`npm run doctor` lists it until then:
+`npm run doctor` 會在那之前列出它：
 
 ```bash
 npm run doctor
 ```
 @tab Kubernetes
-`helm test` lists it until then:
+`helm test` 會在那之前列出它：
 
 ```bash
 helm test my-oneuptime --logs
 ```
 :::
 
-### On-call policies that do not start
+### 無法啟動的待命策略
 
-On-call policy runs could not be started in the last hour, so they paged nobody: the finding says how many. A run does not start when, for example, the database times out or its policy was deleted a moment before. The log names each run's policy, the incident, alert or episode it was for, and why, on a line with `could not be started`. That record's on-call tab shows the runs that did start: page anyone else it needs by hand. The finding clears an hour after the last run that did not start.
+過去一小時內有待命策略的執行無法啟動，因此它們沒有呼叫任何人：發現會說明有多少。例如，當資料庫逾時，或其策略在前一刻被刪除時，執行就不會啟動。日誌會在含有 `could not be started` 的那一行，指出每次執行的策略、它所針對的事件、警示或片段，以及原因。該記錄的待命分頁會顯示已啟動的執行：請手動呼叫還需要通知的其他人。發現會在最後一次無法啟動的執行之後一小時消失。
 
 :::tabs
 @tab Docker Compose
@@ -1221,23 +1221,23 @@ On-call policy runs could not be started in the last hour, so they paged nobody:
 npm run logs --services=app | grep "could not be started"
 ```
 
-Read `npm run logs --services=worker` too when the `worker` containers run.
+當 `worker` 容器在執行時，也請閱讀 `npm run logs --services=worker`。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
 ```
 
-Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`.
+使用 `worker.enabled` 時，也請閱讀 `kubectl logs deploy/my-oneuptime-worker`。
 :::
 
-### Email bounces and spam complaints
+### 電子郵件退信與垃圾郵件投訴
 
-The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
+伺服器自己的郵件服務回報，伺服器在過去 24 小時內寄出的電子郵件中，有太多永久退信或被標記為垃圾郵件：請參閱 [讀取退信與垃圾郵件投訴](/docs/emails/email-providers#讀取退信與垃圾郵件投訴)。當帳戶的退信率達到 5% 或投訴率超過 0.1% 時，郵件服務會審查該帳戶，而 Amazon SES 可能會在 10% 或 0.5% 時暫停該帳戶：屆時伺服器寄出的每封電子郵件都會失敗。這兩個比率都顯示在 Admin Dashboard 中 **設定 > 通知 > 電子郵件** 上的 **退信與垃圾郵件投訴** 卡片中。
 
-- Bounces: **Addresses the mail server refused**, on the same page, lists each address that bounced, and each project's **Email Log** marks the emails that did. Take those addresses off status page subscribers and notification methods.
-- Spam complaints: send status page emails only to subscribers who asked for them, and keep unsubscribing one click away.
+- 退信：同一頁面上的 **郵件伺服器拒收的地址** 會列出每個退信的地址，而每個專案的 **電子郵件日誌** 會標記退信的電子郵件。請把這些地址從狀態頁面訂閱者和通知方式中移除。
+- 垃圾郵件投訴：只向要求接收的訂閱者寄送狀態頁面電子郵件，並讓取消訂閱只需點一下。
 
-The rates count only the events the server took. A post it refused, and an event it could not save, are in the app's log:
+這些比率只計算伺服器接收的事件。它拒絕的 POST 請求，以及它無法儲存的事件，都記錄在應用程式的日誌中：
 
 :::tabs
 @tab Docker Compose
@@ -1303,9 +1303,9 @@ kubectl logs job/<job>
 To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
 :::
 
-## Checks that could not run
+## 無法執行的檢查
 
-OneUptime says when it could not read what it checks, rather than call it healthy: the clocks of its datastores, whether it refuses telemetry, or whether `ENCRYPTION_SECRET` is the key the database was encrypted with. The reason is in the app's log, on a line that names `AdminHealth`. Most often a datastore did not answer: fix that finding first. Then choose **Re-check**.
+當 OneUptime 無法讀取它要檢查的內容時，它會如實說明，而不是說它健康：它的資料存放區的時鐘、它是否拒絕遙測資料，或 `ENCRYPTION_SECRET` 是否為資料庫加密時所用的金鑰。原因記錄在應用程式的日誌中，在提到 `AdminHealth` 的那一行。最常見的是某個資料存放區沒有回應：請先修正那個發現。然後選擇 **重新檢查**。
 
 :::tabs
 @tab Docker Compose
@@ -1318,35 +1318,35 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 ```
 :::
 
-## Findings with a guide of their own
+## 有專屬指南的發現
 
-These findings link to the guide that covers them, for Docker Compose and Kubernetes:
+這些發現會連結到涵蓋它們的指南，適用於 Docker Compose 和 Kubernetes：
 
-| Finding | Guide |
+| 發現 | 指南 |
 | --- | --- |
-| Database migrations failed or still running, and an upgrade that stopped | [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) |
-| Background jobs, queue workers, scheduled jobs and OneUptime's own checks | [When no server works the queues](/docs/self-hosted/architecture) |
-| Background jobs that keep failing | [When background jobs keep failing](/docs/self-hosted/architecture) |
-| Scheduled jobs that do not run, keep failing or are skipped | [When a scheduled job stops or keeps failing](/docs/self-hosted/architecture) |
-| Process restarts, memory, event loop and missing processes | [When a process keeps restarting](/docs/self-hosted/architecture) |
-| Mixed versions, settings that differ between pods, and a global probe's release | [When parts of OneUptime run different releases or settings](/docs/self-hosted/architecture) |
-| Global Runners | [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
-| ClickHouse refused inserts, read-only tables, Keeper and distributed inserts | [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
-| Telemetry past its retention | [Telemetry past its retention](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
-| ClickHouse disk forecast to fill | [When it fills](/docs/self-hosted/clickhouse-disk#when-it-fills) |
-| Heartbeat | [Watch OneUptime from outside](/docs/installation/docker-compose), on [Kubernetes](/docs/installation/kubernetes) |
-| Not receiving, and lost telemetry | [When OneUptime is not receiving data](/docs/monitor/when-oneuptime-is-not-receiving) |
-| Global probes behind, and probe scheduling | [A probe is behind](/docs/probe/custom-probe#探測器落後) |
-| Address, and the certificate people get at it | [Turn on HTTPS](/docs/installation/self-hosting-guide#開啟-https) |
-| DNS and network | [Other outbound connections](/docs/self-hosted/private-network-access#其他對外連線) |
-| Encryption secret | [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), and [Rotate ENCRYPTION_SECRET](/docs/self-hosted/secrets#rotate-encryption_secret) for the one OneUptime shipped |
-| Global probe registration | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
-| Cluster key | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
-| Datastore passwords | [Datastore passwords](/docs/self-hosted/secrets#datastore-passwords) |
-| Incoming email | [Configure OneUptime](/docs/self-hosted/sendgrid-inbound-email#設定-oneuptime) |
-| Twilio callbacks refused | [Configure network access](/docs/self-hosted/twilio-integration#3-設定網路存取) |
-| Twilio callbacks that do not reach this server | [Publish callbacks from a private deployment](/docs/self-hosted/twilio-integration#從私有部署發布回呼) |
-| Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes) |
-| Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |
-| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |
+| 資料庫移轉失敗或仍在執行，以及中途停止的升級 | [再次執行移轉](/docs/installation/upgrading#再次執行移轉) |
+| 背景工作、佇列工作程式、排程工作，以及 OneUptime 自己的檢查 | [沒有伺服器處理佇列時](/docs/self-hosted/architecture#沒有伺服器處理佇列時) |
+| 持續失敗的背景工作 | [背景工作持續失敗時](/docs/self-hosted/architecture#背景工作持續失敗時) |
+| 不執行、持續失敗或被略過的排程工作 | [排程工作停止或持續失敗時](/docs/self-hosted/architecture#排程工作停止或持續失敗時) |
+| 處理程序重新啟動、記憶體、事件迴圈和遺失的處理程序 | [處理程序持續重新啟動時](/docs/self-hosted/architecture#處理程序持續重新啟動時) |
+| 混合的版本、Pod 之間不同的設定，以及全域探測器的版本 | [OneUptime 的各部分執行不同的版本或設定時](/docs/self-hosted/architecture#oneuptime-的各部分執行不同的版本或設定時) |
+| 全域 Runner | [全域 Runner 停止傳送心跳時](/docs/runbooks/agents#全域-runner-停止傳送心跳時) |
+| ClickHouse 拒絕的寫入、唯讀資料表、Keeper 和分散式寫入 | [當 ClickHouse 拒絕遙測資料時](/docs/self-hosted/clickhouse-disk#當-clickhouse-拒絕遙測資料時) |
+| 超過保留期的遙測資料 | [超過保留期的遙測資料](/docs/self-hosted/clickhouse-disk#超過保留期的遙測資料) |
+| 預計會滿的 ClickHouse 磁碟 | [磁碟何時會滿](/docs/self-hosted/clickhouse-disk#磁碟何時會滿) |
+| 心跳 | [從外部監看 OneUptime](/docs/installation/docker-compose#從外部監看-oneuptime)，以及 [Kubernetes](/docs/installation/kubernetes#從外部監測-oneuptime) 上的做法 |
+| 未接收資料，以及遺失的遙測資料 | [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving) |
+| 落後的全域探測器，以及探測器排程 | [探測器落後](/docs/probe/custom-probe#探測器落後) |
+| 位址，以及使用者在該位址取得的憑證 | [開啟 HTTPS](/docs/installation/self-hosting-guide#開啟-https) |
+| DNS 與網路 | [其他對外連線](/docs/self-hosted/private-network-access#其他對外連線) |
+| 加密金鑰 | [當 ENCRYPTION_SECRET 與資料庫不符時](/docs/self-hosted/secrets#當-encryption_secret-與資料庫不符時)，以及針對 OneUptime 隨附的那一個的 [輪替 ENCRYPTION_SECRET](/docs/self-hosted/secrets#輪替-encryption_secret) |
+| 全域探測器註冊 | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
+| 叢集金鑰 | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
+| 資料存放區密碼 | [資料存放區密碼](/docs/self-hosted/secrets#資料存放區密碼) |
+| 傳入電子郵件 | [設定 OneUptime](/docs/self-hosted/sendgrid-inbound-email#設定-oneuptime) |
+| 被拒絕的 Twilio 回呼 | [設定網路存取](/docs/self-hosted/twilio-integration#3-設定網路存取) |
+| 無法到達這台伺服器的 Twilio 回呼 | [從私有部署發布回呼](/docs/self-hosted/twilio-integration#從私有部署發布回呼) |
+| Kubernetes 上的 Helm chart | [chart 警告的內容](/docs/installation/kubernetes#chart-警告的內容) |
+| 遙測寫入 | [預設值已變更的設定](/docs/installation/upgrading#預設值已變更的設定) |
+| 版本、進行中的升級，以及由較新版本移轉過的資料庫 | [升級](/docs/installation/upgrading) |
+| 資料存放區版本：比 OneUptime 執行所需的版本舊、已達生命週期終點，或比 OneUptime 測試過的版本新 | [資料存放區版本](/docs/installation/upgrading#資料存放區版本) |

@@ -244,7 +244,9 @@ OneUptime 會自動產生簡訊、通話結果和確認的 URL。不要用固定
 Twilio 要求 [webhook URL 可被公開存取](https://www.twilio.com/docs/usage/webhooks/webhooks-overview)。請使用公開信任的 TLS 憑證，並在經過代理時保留原始的主機、通訊協定、路徑、查詢參數、本文和 `X-Twilio-Signature` 標頭。表中的每個回呼都會驗證 Twilio 簽章，簽章由傳送該簡訊或撥出該電話的 Twilio 帳戶的 Auth Token 產生，也就是專案的 Twilio 設定或整個安裝的帳戶。簡訊傳送、通話結果和語音信箱回呼還會驗證其 URL 中的權杖，按鍵確認還會驗證其查詢中已簽署的權杖：簽章表示請求來自 Twilio，權杖則說明請求與哪則簡訊或哪通電話有關。簽章不相符的回呼會以 403 遭到拒絕，不會變更任何內容。不要在共用記錄或螢幕截圖中暴露權杖。請參閱 [Twilio webhook 安全性](https://www.twilio.com/docs/usage/webhooks/webhooks-security)。
 
 > [!IMPORTANT]
-> Twilio 會對它呼叫的確切 URL 及其傳送的每個參數簽章，因此 OneUptime 會拒絕途中遭代理修改過的回呼，簡訊傳送狀態、通話結果和按鍵確認也會隨之停止更新。請確認 Twilio 與 OneUptime 之間的每個代理都原封不動地轉送路徑、查詢字串、本文和 `X-Twilio-Signature` 標頭，且不進行重新導向。OneUptime 會用 `HOST` 和 `HTTP_PROTOCOL` 產生的 URL，以及請求的 `Host`、`X-Forwarded-Host` 和 `X-Forwarded-Proto` 標頭所指明的 URL 來驗證簽章，因此只要其中一個是 Twilio 呼叫的公開 URL 即可。對於每個遭拒絕的回呼，伺服器記錄中都有一行以 `Twilio callback refused` 開頭的記錄說明原因，其中不包含權杖或 Auth Token。
+> Twilio 會對它呼叫的確切 URL 及其傳送的每個參數簽章，因此 OneUptime 會拒絕途中遭代理修改過的回呼，簡訊傳送狀態、通話結果和按鍵確認也會隨之停止更新。請確認 Twilio 與 OneUptime 之間的每個代理都原封不動地轉送路徑、查詢字串、本文和 `X-Twilio-Signature` 標頭，且不進行重新導向。OneUptime 會用 `HOST` 和 `HTTP_PROTOCOL` 產生的 URL，以及請求的 `Host`、`X-Forwarded-Host` 和 `X-Forwarded-Proto` 標頭所指明的 URL 來驗證簽章，因此只要其中一個是 Twilio 呼叫的公開 URL 即可。當它拒絕回呼時，伺服器記錄中會有一行訊息以 `Twilio callback refused` 開頭的記錄說明原因，其中不包含權杖或 Auth Token；除非關閉記錄，否則在任何記錄層級都會寫入。每種回呼每分鐘最多寫入一行這樣的記錄，並附上該種回呼被拒絕的次數，因此破壞每個回呼的代理不會灌爆記錄。
+
+Admin Dashboard 中的 OneUptime 健康狀態會指出 Twilio 的回呼遭到拒絕或沒有送達，doctor 也會。「Twilio 回呼被拒絕」是 OneUptime 在過去一天內拒絕的每種回呼各一項的問題：按鍵、通話狀態、答錄機報告或簡訊傳送狀態。它會說明被拒絕的次數、最後一次的時間和原因（不包含權杖或 Auth Token），並在最後一次拒絕的一天後清除：之後接受的同類回呼不會清除它，因為某個專案的回呼可能仍被拒絕，而其他專案的回呼則能通過。「Twilio 回呼沒有送達此伺服器」表示過去一天內透過 Twilio 傳送的 10 則以上簡訊和電話，已等待狀態超過 30 分鐘，且在其中最新一則傳送之後沒有任何回呼送達：簡訊停留在「傳送中」，電話停留在「撥號中」。回呼再次送達後，它就會清除。兩者都是警告；當待命電話透過 Twilio 撥出時，則是需要修正的問題，因為此時按 1 確認將無法運作。遭拒絕的按鍵永遠是需要修正的問題：那是回應者在確認。遭拒絕的回呼表示有代理修改了它們，或者主機、協定或 Auth Token 在傳送與其回呼之間發生了變更，如上方的說明所述。從未送達的回呼表示 Twilio 無法連到伺服器：請依下一節所示將它公開。支援套件保存每種回呼的計數，以及仍在等待的簡訊和電話數量。
 
 ### 從私有部署發布回呼
 
@@ -276,25 +278,29 @@ Twilio 一般 webhook 的來源位址會變化，因此不要把 SIP 或媒體 I
 4. 在 OneUptime 的[通知日誌](/docs/notifications/notification-logs)和 Twilio 的訊息記錄中確認簡訊的傳送狀態。傳送被接受並不代表已送達；[Twilio 會透過回呼回報之後的狀態變化](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status)。
 :::
 
+對於整個安裝共用的帳戶，Admin Dashboard 伺服器設定頁面上的測試簡訊會最多等待 20 秒，讓 Twilio 說明簡訊的結果。它會說明簡訊已送達，或未送達及其原因：例如，當傳送號碼未註冊 A2P 10DLC（美國電信業者的要求）時，為 Twilio 錯誤 30034。如果 Twilio 在這段時間內沒有回覆，它會像以前一樣顯示 Twilio 已接受該簡訊。
+
+Admin Dashboard 也會追蹤整個安裝共用帳戶的簡訊和電話在 Twilio 接受之後，Twilio 的回呼對它們的說法。當一小時內有五則簡訊因傳送號碼或帳戶的原因（例如 30034）而以未送達結束，或因不明原因對三個以上的號碼未送達時，它會顯示簡訊失敗。原因會附上 Twilio 的錯誤代碼及其含義：對於 30034，請在 Twilio Console 中為傳送號碼註冊 A2P 10DLC。單一關機或無法接收簡訊的手機不計在內。從該號碼傳送的簡訊送達後，簡訊就會再次顯示為正常：Twilio 持續接受簡訊並不會結束失敗狀態。透過專案自己的 Twilio 設定傳送的簡訊和電話，絕不會改變 Admin Dashboard 顯示的內容。OneUptime 也會每天一次，並在設定儲存後的五分鐘內，向 Twilio 讀取整個安裝共用的帳戶，而不傳送任何內容。當 Twilio 拒絕其 Account SID 和 Auth Token（Twilio 錯誤 20003），或表示帳戶已停權或關閉時，簡訊和電話會以 Twilio 的說法顯示為失敗，直到之後的檢查或簡訊成功為止，伺服器設定頁面也會顯示上次檢查憑證的時間。
+
 | 症狀 | 排查位置 |
 | --- | --- |
 | 什麼都沒有送出 | 認證資訊、號碼的功能、帳戶限制和輸出連線。 |
 | Twilio 以錯誤 21606 拒絕簡訊 | 該號碼無法傳送簡訊。請在 **Twilio 簡訊電話號碼** 中新增一個可以傳送簡訊的號碼：請參閱 [為通話和簡訊使用不同號碼](#為通話和簡訊使用不同號碼)。 |
 | 通話或簡訊透過專案以外的帳戶送出 | 沒有設定是它們的專案預設：**專案預設值** 欄顯示每個設定是哪種內容的預設。請參閱 [僅用於簡訊或僅用於通話的帳戶](#僅用於簡訊或僅用於通話的帳戶)。 |
-| 簡訊或電話已送達，但狀態或確認沒有更新 | 回呼 URL 和公開 ingress 的記錄。Twilio 的 [HTTP 擷取失敗指南](https://www.twilio.com/docs/api/errors/11200)可以協助診斷無法存取的回呼、TLS 問題和 HTTP 錯誤。403 表示 OneUptime 拒絕了該回呼：伺服器記錄會在以 `Twilio callback refused` 開頭的一行中說明原因。 |
+| 簡訊或電話已送達，但狀態或確認沒有更新 | 回呼 URL 和公開 ingress 的記錄。Twilio 的 [HTTP 擷取失敗指南](https://www.twilio.com/docs/api/errors/11200)可以協助診斷無法存取的回呼、TLS 問題和 HTTP 錯誤。403 表示 OneUptime 拒絕了該回呼：伺服器記錄會在一行訊息以 `Twilio callback refused` 開頭的記錄中說明原因，每種回呼每分鐘最多一行。Admin Dashboard 中的 OneUptime 健康狀態會指出回呼遭到拒絕或沒有送達。 |
 
 僅憑測試電話成功，並不能證明回呼可以存取。
 
-### When a project's configuration stops sending
+### 專案的設定停止傳送時
 
-SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+傳給專案成員的簡訊和電話會透過專案的預設設定傳送，絕不會退回使用整個安裝共用的帳戶，因此若某個設定的 Twilio 帳戶拒絕它們（例如在其 **Auth Token** 輪換後或帳戶遭停權時），它們就會停止。OneUptime 會保存透過每個專案設定傳送之訊息的結果，並在設定停止運作時告知：
 
-- The **狀態** column of the **Twilio 設定** table says **失敗**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **詳細資料**. Only a **專案擁有者**, a **專案管理員**, or someone with **Read Call and SMS** in a custom role sees the column.
-- **設定健康狀況** lists the configuration under **呼叫無法送達**, and **Open Twilio Config** opens its table.
-- The 專案擁有者 get one email each time it starts failing.
-- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+- **Twilio 設定** 表格的 **狀態** 欄會顯示 **失敗**、從何時開始，以及停止的是什麼：簡訊、電話或兩者。對於 OneUptime 認得的 Twilio 錯誤，它會說明錯誤的含義與處理方式，Twilio 自己的說法和錯誤代碼則列在 **詳細資料** 下。只有 **專案擁有者**、**專案管理員**，或自訂角色中具有 **Read Call and SMS** 的人才能看到這一欄。
+- **設定健康狀況** 會將該設定列在 **呼叫無法送達** 之下，**開啟 Twilio 設定** 會開啟其表格。
+- 每次開始失敗時，專案擁有者都會收到一封電子郵件。
+- 說明呼叫能否透過簡訊或電話送達專案成員的面板（例如待命引導設定）會顯示無法送達，在 OneUptime Cloud 上也是如此。
 
-A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+對單一收件者的拒絕（例如號碼不存在，Twilio 錯誤 21211）與設定本身無關，不會改變其狀態。Twilio 要求放慢速度、Twilio 端發生錯誤，或 Twilio 完全沒有回應，只有在持續 15 分鐘後才會把它標記為失敗。透過它送出的下一則簡訊或電話（包括測試）會清除這一切，儲存其帳戶、Auth Token、號碼或用途也會。
 
 ## 5. 驗證團隊成員的電話號碼
 
