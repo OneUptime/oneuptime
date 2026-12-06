@@ -238,22 +238,22 @@ Quando l'email del server smette di funzionare, nessuna sonda globale invia più
 
 - **Push sui dispositivi degli amministratori principali** invia una notifica push a ogni dispositivo su cui un amministratore principale ha effettuato l'accesso all'app OneUptime. È attivo finché non lo disattivi.
 - **Invia SMS a questo numero** invia un SMS tramite le impostazioni SMS del server.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- L'**E-mail di notifica admin** viene avvisata di tutto tranne che dell'email stessa.
+- Quando nessuno di questi accetta un messaggio, per esempio su un server nuovo il cui push non raggiunge ancora nessun dispositivo, lo riceve l'indirizzo email di ogni amministratore principale, a meno che non riguardi l'email.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+Un messaggio non passa mai dal canale che si è fermato, quindi un messaggio sull'email non viene mai inviato via email, e mai tramite un canale da cui il server non può inviare in quel momento. Un cambiamento viene comunicato al massimo una volta all'ora per ciascuno, e una cosa che resta guasta una volta al giorno, con da quanto tempo. I membri dei progetti non vengono mai avvisati.
 
 Un messaggio sulle repliche App le nomina, dice da quanto tempo rifiutano il lavoro alle sonde e a quante sonde. Che distribuiscono di nuovo il lavoro viene detto solo quando nessuna ha rifiutato per mezz'ora, così una replica che si ferma e riparte di continuo viene segnalata una volta sola. Integrità di OneUptime nel Pannello amministratore le elenca sotto **Distribuzione del lavoro alle sonde**, con quando è cominciato, nel tuo fuso orario e nel tuo formato dell'ora.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **E-mail di notifica admin** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+Viene segnalato anche un [canale di notifica personalizzato](/docs/self-hosted/custom-notification-channels#quando-un-canale-smette-di-consegnare) attivo che smette di consegnare gli avvisi, anche all'**E-mail di notifica admin**, e ancora una volta quando i canali tornano a consegnare. Il messaggio nomina il canale e il motivo, come HTTP 503, mai il suo URL.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+OneUptime li avvisa allo stesso modo anche quando un Runner globale smette di inviare heartbeat. Il messaggio nomina quello che è andato offline, o dice quanti ci sono andati, e se i passaggi dei runbook vengono ancora eseguiti su un altro Runner globale. Un Runner globale conta come offline quando non invia heartbeat da 5 minuti, mai per i minuti in cui OneUptime stesso era inattivo, e come tornato quando invia di nuovo un heartbeat, non prima di 6 minuti da quando è andato offline, così uno che continua a fermarsi e a ripartire viene segnalato una volta sola. Vedi [Quando un Runner globale smette di inviare heartbeat](/docs/runbooks/agents#quando-un-runner-globale-smette-di-inviare-heartbeat).
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+Vengono segnalati anche gli SMS, le telefonate, le notifiche push, WhatsApp e Telegram del server quando smettono di partire, mai tramite quello che si è fermato. Un messaggio sugli SMS o sulle chiamate riporta il codice di errore di Twilio e cosa significa.
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+Viene segnalato anche un backup che non riesce, o nessun backup fatto in una settimana, come lo dice **Configurazione del server** nell'Admin Dashboard, e così qualsiasi altra cosa da correggere trovata da Integrità di OneUptime: quando l'hanno vista due controlli, una volta al giorno finché resta, e quando è risolta, con quanto è durata. Ciò che un'email sulla capacità ha già detto a ogni amministratore principale non viene inviato loro di nuovo via email.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+Sotto le sue scelte, la scheda elenca tutto ciò che segnala, quando lo ha fatto l'ultima volta e dove andrà il suo prossimo messaggio. Dice quanti dispositivi raggiunge il push, e avvisa quando nessuno verrebbe a sapere che l'email si è fermata. **Invia prova** invia una prova tramite ogni modo scelto, e dice cosa ha fatto ciascuno.
 
 ## Risoluzione dei problemi
 

@@ -54,6 +54,8 @@ env:
 
 OneUptime inizia a tenere questa registrazione quando passi a una versione che la include; il tempo precedente viene giudicato come sempre. Finché nessun processo registra che sta ricevendo, il tempo dall'ultima registrazione è trattato come un'interruzione per un'ora al massimo; dopo, il silenzio torna a contare, così una registrazione che non viene più scritta non può nascondere a lungo un'interruzione delle tue risorse. Le registrazioni sono conservate per 400 giorni, e quando OneUptime non riesce a leggerle, giudica il silenzio come se avesse ricevuto senza interruzioni.
 
+OneUptime registra anche la telemetria che ha accettato e poi perso, e perché: ClickHouse l'ha rifiutata finché OneUptime non ha rinunciato, ha atteso in coda più a lungo di quanto OneUptime la conservi, il Valkey della coda ha perso ciò che conteneva, oppure non è stato possibile leggere le regole di mascheramento del suo progetto. Anche quel tempo viene escluso, come il resto. Integrità di OneUptime nell'Admin Dashboard mostra entrambe le registrazioni dell'ultima settimana, ogni volta con quando è iniziata e finita, quanto è durata e perché. Il suo elenco di ciò che richiede attenzione, `npm run doctor` e `diagnose.sh` nominano ciascuna per un giorno dopo, e il pacchetto di supporto contiene l'ultimo mese di entrambe.
+
 ## Passi successivi
 
 :::cards
