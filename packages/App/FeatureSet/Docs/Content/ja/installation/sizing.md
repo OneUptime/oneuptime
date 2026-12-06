@@ -3,13 +3,13 @@
 [Helm チャート](https://artifacthub.io/packages/helm/oneuptime/oneuptime)を使って Kubernetes 上でセルフホストする OneUptime の CPU、メモリ、ディスクを計画します。3 つのデータストア (**ClickHouse**、**PostgreSQL**、**Valkey**) とアプリケーションを別々にサイジングし、下のいずれかの段階から始めて、実際の数値が得られたら調整してください。
 
 > [!IMPORTANT]
-> チャートのデフォルト値は本番向けのサイジングではありません。`scale` プロファイルがなければ、動くサービスは **CPU とメモリを少しだけリクエストし** (合計で約 2 CPU と 4 GiB)、PostgreSQL と ClickHouse にはメモリのリミットがなく、**25 Gi** の小さなボリュームしか割り当てられません。これはどのクラスターにもインストールできるようにするためです。試用を超える用途では、このページの数値を使ってリソースとストレージを自分で設定してください。
+> チャートのデフォルト値は本番向けのサイジングではありません。`scale` プロファイルがなければ、動くサービスは **CPU とメモリを少しだけリクエストし** (合計で約 2 CPU と 4 GiB)、PostgreSQL と ClickHouse にはメモリのリミットがなく、**25 Gi** の小さなボリュームしか割り当てられません。これはどのクラスターにもインストールできるようにするためです。試用を超える用途では、 [開始時の段階](#開始時の段階) がテレメトリに応じて示す `scale` プロファイルとボリュームを設定してください。
 
 代わりに 1 台のサーバーで Docker Compose を使ってインストールしている場合は、サイジングはもっと簡単です。[要件](/docs/installation/docker-compose#要件)を参照してください (推奨はメモリ 16 GB、8 コア、ディスク 400 GB)。
 
 :::cards
 - [各データストアを大きくする要因](#各データストアを大きくする要因): 3 つのストアは、それぞれ別のものに応じて大きくなります。
-- [開始時の段階](#開始時の段階): 小・中・大の出発点。
+- [開始時の段階](#開始時の段階): テレメトリに合わせた `scale` プロファイルとボリューム。
 - [高可用性](#高可用性): 各データストアのレプリカとフェイルオーバー。
 - [保持期間](#保持期間とストレージへの影響): ディスクを何倍にもする設定。
 :::
@@ -20,7 +20,7 @@
 1. 送信するテレメトリの量、つまり 1 日あたりのログ、メトリクス、トレースの GB 数を把握します。できれば小さなインストールで測定してください。
 2. 何日間保持するかを決めます。保持期間は ClickHouse のディスクを何倍にもします ([保持期間](#保持期間とストレージへの影響)を参照)。
 3. [ストレージの計算式](#ストレージの計算式)で ClickHouse のディスクを計算し、続いてそれぞれのセクションから PostgreSQL と Valkey の分を見積もります。
-4. 自分の数値に最も近い[開始時の段階](#開始時の段階)を選び、その CPU、メモリ、ストレージを Helm の values に設定します。
+4. [開始時の段階](#開始時の段階)で自分のテレメトリと保持期間を探し、そこにある `scale` プロファイルとボリュームを Helm の values に設定します。
 5. 必要なデータストアで[高可用性](#高可用性)を有効にし、実際の使用状況を見ながら調整します。
 :::
 
@@ -41,7 +41,7 @@ flowchart TB
 | **PostgreSQL** | 設定と状態 (モニター、インシデント、アラート、ユーザー、チーム、プロジェクト、ワークフロー、ステータスページ、ダッシュボード) | テレメトリの量ではなく、 **エンティティ数と履歴** 。ゆっくり大きくなります。 |
 | **Valkey** | キャッシュ、作業キュー、セッション | **キューの深さとアクティブなセッション** 。メモリ依存で控えめです。信頼できる唯一のデータ源ではありません。 |
 
-OneUptime の実行にオブジェクトストレージ (S3、MinIO) が必要になることはなく、古いテレメトリをオブジェクトストレージに移すこともありません。オブジェクトストレージが必要なのは、オブジェクトストレージへのバックアップを選んだ場合だけです。CloudNativePG 用の Barman Cloud プラグイン、または ClickHouse 用の [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) です。チャート自身の CloudNativePG バックアップ (`postgresOperator.cnpg.backup`) はボリュームスナップショットを取得し、オブジェクトストレージを必要としません。CloudNativePG は古いスナップショットを削除しないため、自分で整理してください。そうしないと増え続けます。
+OneUptime の実行にオブジェクトストレージ (S3、MinIO) が必要になることはありません。Helm チャートでは、ClickHouse は古いテレメトリを、コールドティアとして自分の S3、GCS、Azure のバケットに保持できます。 [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering) を参照してください。オブジェクトストレージへのバックアップにもバケットが必要です。CloudNativePG 用の Barman Cloud プラグイン、または ClickHouse 用の [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) です。チャート自身の CloudNativePG バックアップ (`postgresOperator.cnpg.backup`) はボリュームスナップショットを取得し、オブジェクトストレージを必要としません。CloudNativePG は古いスナップショットを削除しないため、自分で整理してください。そうしないと増え続けます。
 
 ## ClickHouse: 最大の要因
 
@@ -50,10 +50,10 @@ OneUptime の実行にオブジェクトストレージ (S3、MinIO) が必要�
 ### ストレージの計算式
 
 ```text
-ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days × replicas × 1.3 (headroom)
+ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days + 1) × replicas × 1.3 (headroom)
 ```
 
-圧縮率はシグナルによって異なります。
+毎晩深夜の削除までは、もう一日分がディスクにあります ([保持期間](#保持期間とストレージへの影響)を参照)。圧縮率はシグナルによって異なります。[開始時の段階](#開始時の段階)では、ログとメトリクスを合わせた 3 としています。
 
 | シグナル | 一般的な圧縮率 | 変動の要因 |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 ストレージは **保持期間に比例して** 増えます。90 日の期間は 30 日の約 3 倍のコストになります。
 
-Once the server runs, **Admin Dashboard → OneUptime のヘルス → 容量** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+サーバーが動き始めたら、 **Admin Dashboard → OneUptime のヘルス → 容量** に、ClickHouse のディスクの使用率、過去 30 日間の推移、いっぱいになる時期が表示されます。マスター管理者には、80% に達したとき、または 14 日以内にいっぱいになると予測されたときにメールが届き、90% に達したときにもう一度届きます。 [ClickHouse のディスク](/docs/self-hosted/clickhouse-disk) を参照してください。
 
 ### メモリとディスクの種類
 
@@ -106,7 +106,7 @@ PostgreSQL が保存するのはテレメトリではなく、設定と運用上
 
 いずれも Node.js で動き、Node.js はヒープの大きさをコンテナのメモリ上限（`resources.limits.memory`）に合わせます。上限の 75%、最小 256 MB、最大 8096 MB です。上限がない場合、ヒープは 8096 MB まで大きくなれます。上限の残りは、Node.js がヒープの外で使うメモリのためのものです。ヒープを自分で選ぶには、`NODE_OPTIONS` に `--max-old-space-size=` と MB 単位のサイズを、サービスの `extraEnv` で設定します（Docker Compose では、オーバーライドファイルでサービスの `environment` に設定します）。この値は、上限から決まるサイズより優先されます。
 
-チャートには **KEDA** が同梱されており、アプリ、ワーカー、プローブ、グローバル Runner をキューの滞留に応じてスケールできます。`keda.enabled` と、各サービス自身の `keda.enabled` (たとえば `app.keda.enabled`) をあわせて有効にしてください。`scale` プロファイルを使う場合、そのプロファイルが動かすワーカー、テレメトリライター、取り込み層は `keda.enabled` だけで KEDA に載ります。これらの `keda.enabled` は最初は未設定で、`false` にすると KEDA から外せます。まだ KEDA がないクラスターでも、同じインストールで KEDA も入ります。チャートの [KEDA ガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)を参照してください。KEDA が管理しないサービスは、代わりに CPU またはメモリのオートスケーラー (`autoscaling`) を使えます。
+チャートには **KEDA** が同梱されており、アプリ、ワーカー、プローブ、グローバル Runner をキューの滞留に応じてスケールできます。`keda.enabled` と、各サービス自身の `keda.enabled` (たとえば `app.keda.enabled`) をあわせて有効にしてください。`scale` プロファイルを使う場合、そのプロファイルが動かすワーカー、クリティカルワーカー、テレメトリライター、取り込み層は `keda.enabled` だけで KEDA に載ります。これらの `keda.enabled` は最初は未設定で、`false` にすると KEDA から外せます。まだ KEDA がないクラスターでも、同じインストールで KEDA も入ります。チャートの [KEDA ガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)を参照してください。KEDA が管理しないサービスは、代わりに CPU またはメモリのオートスケーラー (`autoscaling`) を使えます。
 
 アプリのレプリカにスティッキーセッションを設定する必要はありません。ページはライブ更新を 1 本の WebSocket で開きます。リクエストは 1 回だけで、その後の接続は応答したアプリの Pod にとどまります。WebSocket をブロックするネットワークでは、ブラウザーは HTTP ロングポーリングに切り替えます。ロングポーリングのリクエストはすべて同じアプリの Pod に届く必要があり、イングレスゲートウェイがそれらを 1 つの Pod にとどめます。最初のリクエストへのゲートウェイの応答が、応答したアプリの Pod を示す `oneuptime_realtime_route` Cookie を設定し、ページのその後のリクエストは、その Pod が動いている間はその Pod に届きます。これはゲートウェイからアプリへの接続プールを通じて行われます。`nginx.upstreamKeepalive.enabled: false` にすると、ゲートウェイは各リクエストをどのアプリの Pod にも送り、ロングポーリングはアプリのレプリカが 1 つのときしか機能しません。ゲートウェイの代わりに独自のイングレスコントローラーがアプリへリクエストを送る場合 (`nginx.enabled: false`)、そこで `/realtime` に Cookie アフィニティを設定してください。
 
@@ -158,33 +158,39 @@ app:
 
 ## 開始時の段階
 
-自分の環境に最も近い段階を出発点として選び、実際の使用状況 (`kubectl top pods`、ClickHouse と PostgreSQL のディスクの増加) を見て調整します。
+一日に送るテレメトリの量と保持期間を表で探し、その行の `scale` プロファイルとボリュームを Helm の values に設定します。「プロファイルの値」と書かれたボリュームは、プロファイルが新しいインストールに割り当てるものです。それ以外は `clickhouse.persistence.size` と `postgresql.primary.persistence.size` で自分で設定してください。Helm チャートの [サイジングのページ](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) にも同じ表があり、各プロファイルが動かすものもすべて載っています。
 
-- **小規模 / PoC**: 1〜3 クラスター、30 ノード以下、生テレメトリ 1 日 5 GB 以下、保持期間 30 日。
-- **中規模 / 本番フリート**: 約 10 クラスター、約 100 ノード、生テレメトリ 1 日 10〜30 GB、保持期間 30〜90 日。
-- **大規模 / 複数フリート**: 50 以上のクラスター、500 以上のノード、生テレメトリ 1 日 100 GB 以上、保持期間 90 日。
+| 一日あたりのテレメトリ (圧縮前) | 保持期間 | `scale` | ClickHouse のボリューム | PostgreSQL のボリューム | Pod のリクエスト (最小) | Docker Compose |
+| --- | --- | --- | --- | --- | --- | --- |
+| 7 GB まで | 15 日 | `small` | 50Gi (プロファイルの値) | 25Gi (プロファイルの値) | 1.9 CPU、3.9 GiB | `docker-compose.yml` |
+| 7 GB まで | 30 日 | `small` | 100Gi | 25Gi (プロファイルの値) | 1.9 CPU、3.9 GiB | `docker-compose.yml` |
+| 30 GB まで | 15 日 | `medium` | 200Gi (プロファイルの値) | 100Gi (プロファイルの値) | 10.2 CPU、20.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 30 GB まで | 30 日 | `medium` | 400Gi | 100Gi (プロファイルの値) | 10.2 CPU、20.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 30 GB まで | 90 日 | `medium` | 1200Gi | 100Gi (プロファイルの値) | 10.2 CPU、20.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 100 GB まで | 30 日 | `large` | 2 つのシャードそれぞれに 1Ti (プロファイルの値) | 500Gi (プロファイルの値) | 45.3 CPU、147.3 GiB | なし |
+| 100 GB まで | 90 日 | `large` | 2 つのシャードそれぞれに 2Ti | 500Gi (プロファイルの値) | 45.3 CPU、147.3 GiB | なし |
+| 400 GB まで | 90 日 | `petabyte` | 4 つのシャードそれぞれに 4Ti (プロファイルの値) | 2Ti (プロファイルの値) | 121.0 CPU、380.0 GiB | なし |
 
-| | 小規模 / PoC | 中規模 / 本番フリート | 大規模 / 複数フリート |
-| --- | --- | --- | --- |
-| **ClickHouse** | 4 vCPU / 16 GB / 200 GB NVMe | 8 vCPU / 32 GB / 1〜3 TB NVMe | 16+ vCPU / 64〜128 GB / 5〜15 TB NVMe、 **シャード構成** |
-| **PostgreSQL** | 2 vCPU / 4 GB / 50 GB SSD | 4 vCPU / 8 GB / 100 GB SSD | 8 vCPU / 16〜32 GB / 250 GB SSD (+ PgBouncer) |
-| **Valkey** | 1 vCPU / 2 GB | 2 vCPU / 4 GB | 4 vCPU / 8〜16 GB |
-| **想定する保持期間** | 30 日 | 30〜90 日 | 90 日 |
+ClickHouse のボリュームは、測定したインストールではなく [ストレージの計算式](#ストレージの計算式) から出したものです。 [決める前に測定する](#決める前に測定する) のとおり、自分のディスクを見て調整してください。`large` と `petabyte` の行は、新しいインストールで `highAvailability: true` が必要です。これにより ClickHouse は Altinity オペレーター上で、プロファイルのシャード数と、各シャード二つのレプリカで動きます。これらのボリュームは各レプリカのもので、`clickhouseOperator.altinity.persistence.size` で設定し、PostgreSQL のものは `postgresOperator.cnpg.persistence.size` で設定します。
+
+リクエストは、オートスケーリングで増える前の最少の Pod 数での、OneUptime の Pod と組み込みデータベースのリクエストです。`highAvailability` では、オペレーターがデータベースをより多くの Pod で動かし、それぞれが独自にリクエストします。PostgreSQL のインスタンス三つ、ClickHouse の各シャードのレプリカ二つ、ClickHouse Keeper のノード三つです。Docker Compose はすべてを一台のサーバーで動かすため、`medium` までで、行に記載されたファイルを使います ([Docker Compose](/docs/installation/docker-compose) を参照)。
+
+プロファイルが大きさを決めるのは新しいボリュームだけです。すでにボリュームがあるインストールでは、大きいサイズを設定して `helm upgrade` を実行してください。ストレージクラスが許す場合、チャートは各ボリュームをその場で拡張します。
 
 これらの段階は OneUptime のバックエンドのサイジングです。監視対象の各クラスターにインストールするエージェントについては [Kubernetes エージェント](/docs/telemetry/kubernetes-agent)のページで説明しており、送信するデータ量を減らす方法も紹介しています。
 
 ## 高可用性
 
-チャートに組み込まれたデータストアは、デフォルトでは **単一インスタンス** で動きます。本番で高可用性を得るには:
+チャートに組み込まれたデータストアは、どの `scale` プロファイルでも、デフォルトでは **単一インスタンス** で動きます。新しいインストールでは、`highAvailability: true` というひとつの設定で PostgreSQL と ClickHouse を高可用性にできます:
 
 | データストア | 高可用性の構成 |
 | --- | --- |
-| **PostgreSQL** | 同梱の [CloudNativePG](https://cloudnative-pg.io) オペレーター (`postgresOperator.cnpg.enabled`) を **3 インスタンス** (`postgresOperator.cnpg.instances`) で有効にします。プライマリ 1 つとホットスタンバイ 2 つで、自動フェイルオーバーが働きます。 |
-| **ClickHouse** | 同梱の [Altinity](https://github.com/Altinity/clickhouse-operator) オペレーター (`clickhouseOperator.altinity.enabled`) を **シャードあたり 2 つ以上のレプリカ** (`clickhouseOperator.altinity.cluster.replicasCount`) で有効にします。同梱の ClickHouse Keeper は、クォーラムのために **3 ノード** で動きます。1 ノードのディスクやメモリが限界になったら、シャード (`shardsCount`) を追加してください。 |
-| **Valkey** | チャートでは複製されません。自動フェイルオーバーのある外部のマネージド Redis または Valkey を OneUptime の接続先に指定します (`externalValkey`)。OneUptime は単一のホストとポートに接続するため、クラスターモードのエンドポイントではなく、サービスのプライマリエンドポイントを使ってください。 |
+| **PostgreSQL** | `highAvailability: true` で、同梱の [CloudNativePG](https://cloudnative-pg.io) オペレーター (`postgresOperator.cnpg.enabled`) 上で **3 インスタンス** (`postgresOperator.cnpg.instances`) で動きます。プライマリ 1 つとホットスタンバイ 2 つで、自動フェイルオーバーが働きます。 |
+| **ClickHouse** | `highAvailability: true` で、同梱の [Altinity](https://github.com/Altinity/clickhouse-operator) オペレーター (`clickhouseOperator.altinity.enabled`) 上で **シャードあたり 2 つ以上のレプリカ** (`clickhouseOperator.altinity.cluster.replicasCount`) で動きます。同梱の ClickHouse Keeper は、クォーラムのために **3 ノード** で動きます。1 ノードのディスクやメモリが限界になったら、シャード (`shardsCount`) を追加してください。 |
+| **Valkey** | `highAvailability: true` でキューにはボリューム上の専用の Valkey が割り当てられますが、チャートは Valkey を複製しないため、キャッシュは **単一の Pod** のままです。フェイルオーバーするキャッシュが必要な場合は、Sentinel 付きの自分の Redis または Valkey (`externalValkey.sentinel`)、またはマネージドサービスのプライマリエンドポイント (`externalValkey`) を OneUptime の接続先に指定します。クラスターモードのエンドポイントは使えません。 |
 
 > [!WARNING]
-> 既存のインストールでどちらかのオペレーターを有効にすると、新しい空のデータベースが起動します。どちらも、置き換える単一インスタンスのデータベースのデータをコピーしません。チャートのガイドに従ってデータを移行してください。[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 用と [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md) 用があります。
+> `highAvailability: true` はデータを移動しません。既存のインストールでは、単一インスタンスのデータベースはそのまま残り、インストール時のメモに、それぞれをオペレーターに移すアップグレードが表示されます。手順はチャートのガイドにあります。[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 用と [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md) 用があります。自分でどちらかのオペレーターを有効にすると新しい空のデータベースが起動するため、データが移るまでチャートはそれを拒否します。
 
 ## 保持期間とストレージへの影響
 
@@ -192,7 +198,7 @@ app:
 
 ログ、メトリクス、トレース、例外、プロファイルは、保持期間が終わったあとの最初の深夜 0 時 (ClickHouse サーバーの時刻) に 1 日分ずつ削除されます。これにより、期限切れになるまでの間、ClickHouse が数時間ごとに各日のデータを書き直さずに済みます。保持期間はそれぞれ別々に終わります。90 日間保持されるエラーのトレースが、同じ日の残りのトレースをディスクに残し続けることはありません。深夜 0 時の直前には、保持期間より最大 1 日多いデータがまだディスクに残っています。ログ、メトリクス、トレース、例外、プロファイルは **保持日数 + 1** でサイジングしてください。
 
-保持期間は ClickHouse のストレージを何倍にもするので、ディスクをサイジングする前に決めてください。OneUptime は古いテレメトリをアーカイブすることも、オブジェクトストレージに移すことも **ありません** 。コンプライアンスのために数年間保持する場合は、保持期間を延ばして ClickHouse のストレージをそれに合わせるか、任意の外部アーカイブにエクスポートしてください。
+保持期間は ClickHouse のストレージを何倍にもするので、ディスクをサイジングする前に決めてください。古いテレメトリを安価なストレージに置くには、ClickHouse がボリュームを使い切るにつれて、Helm チャートがそれを自分の S3、GCS、Azure のバケットに移せます。 [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering) を参照してください。コンプライアンスのために数年間保持する場合は、保持期間を延ばして ClickHouse のストレージ (またはそのバケット) をそれに合わせるか、任意の外部アーカイブにエクスポートしてください。
 
 ## 決める前に測定する
 
