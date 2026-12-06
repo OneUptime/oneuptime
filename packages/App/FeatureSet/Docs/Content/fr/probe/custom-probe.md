@@ -180,7 +180,7 @@ Les moniteurs que les sondes ne vérifient pas (Manuel, Requête entrante, E-mai
 
 Une sonde exécute la version de l'image depuis laquelle elle a été lancée. Pour la mettre à jour, relancez-la avec le même ID et la même clé de sonde depuis l'image de la version qu'exécute OneUptime, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. L'image `oneuptime/probe:release` est toujours la version la plus récente, qui peut être plus récente qu'un OneUptime auto-hébergé.
 
-Une sonde d'un serveur qui suit le canal stable peut plutôt exécuter `oneuptime/probe:stable`, la version stable la plus récente : voir [Canaux de version](/docs/installation/upgrading#release-channels).
+Une sonde d'un serveur qui suit le canal stable peut plutôt exécuter `oneuptime/probe:stable`, la version stable la plus récente : voir [Canaux de version](/docs/installation/upgrading#canaux-de-version).
 
 :::tabs
 @tab Docker

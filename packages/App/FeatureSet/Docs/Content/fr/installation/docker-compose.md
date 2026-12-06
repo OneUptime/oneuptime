@@ -851,13 +851,13 @@ Passer à une nouvelle version majeure (de 13 à 14, par exemple) peut demander 
 
 `APP_TAG=release` dans `config.env` récupère toujours la dernière version de la Community Edition. Pour rester sur une version, réglez `APP_TAG` sur son numéro, par exemple `14.0.22`. Pour l'Enterprise Edition, les tags sont `enterprise-release` et `enterprise-14.0.22`.
 
-Pour suivre plutôt le canal stable, réglez `APP_TAG=stable` (`enterprise-stable` pour l'Enterprise Edition) et exécutez `npm run update` : ce dossier suit alors la branche `stable`, qui contient la version la plus récente sortie depuis une semaine sans version corrective. [Canaux de version](/docs/installation/upgrading#release-channels) en dit plus.
+Pour suivre plutôt le canal stable, réglez `APP_TAG=stable` (`enterprise-stable` pour l'Enterprise Edition) et exécutez `npm run update` : ce dossier suit alors la branche `stable`, qui contient la version la plus récente sortie depuis une semaine sans version corrective. [Canaux de version](/docs/installation/upgrading#canaux-de-version) en dit plus.
 
 Pour passer à une version et y rester, exécutez `ONEUPTIME_UPDATE_TO=18.3.0 npm run update` : il récupère les fichiers de cette version et y règle `APP_TAG`, pour que les images de la version tournent avec ses propres fichiers. `npm run update` s'arrête avant de rien changer quand la mise à jour sauterait une version majeure, et affiche cette commande pour chaque version majeure, l'une après l'autre.
 
-Un paramètre encore à une valeur par défaut qu'une version ultérieure a changée exprès n'est pas une valeur à vous : `npm run update` applique la nouvelle valeur par défaut, ou dit ce qui a changé là où la nouvelle valeur par défaut change ce que fait OneUptime, comme le liste [Paramètres dont la valeur par défaut a changé](/docs/installation/upgrading#settings-whose-default-changed). `ONEUPTIME_KEEP_OLD_DEFAULTS` dans `config.env` garde les paramètres qu'il nomme.
+Un paramètre encore à une valeur par défaut qu'une version ultérieure a changée exprès n'est pas une valeur à vous : `npm run update` applique la nouvelle valeur par défaut, ou dit ce qui a changé là où la nouvelle valeur par défaut change ce que fait OneUptime, comme le liste [Paramètres dont la valeur par défaut a changé](/docs/installation/upgrading#paramètres-dont-la-valeur-par-défaut-a-changé). `ONEUPTIME_KEEP_OLD_DEFAULTS` dans `config.env` garde les paramètres qu'il nomme.
 
-Avant de sauvegarder quoi que ce soit ou de récupérer une image, `npm run update` liste les changements incompatibles entre la version qui tourne et celle vers laquelle il passe, avec l'intitulé que leur donnent les notes de chaque version, et dans un terminal demande s'il faut continuer, comme le dit [Changements incompatibles entre les versions](/docs/installation/upgrading#breaking-changes-between-releases).
+Avant de sauvegarder quoi que ce soit ou de récupérer une image, `npm run update` liste les changements incompatibles entre la version qui tourne et celle vers laquelle il passe, avec l'intitulé que leur donnent les notes de chaque version, et dans un terminal demande s'il faut continuer, comme le dit [Changements incompatibles entre les versions](/docs/installation/upgrading#changements-incompatibles-entre-les-versions).
 
 ### Passer PostgreSQL à une version majeure plus récente
 

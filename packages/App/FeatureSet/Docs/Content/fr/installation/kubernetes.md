@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-Corrigez ce que nomme le journal, puis relancez les migrations, comme le montre [Relancer les migrations](/docs/installation/upgrading#run-the-migrations-again).
+Corrigez ce que nomme le journal, puis relancez les migrations, comme le montre [Relancer les migrations](/docs/installation/upgrading#relancer-les-migrations).
 
 ### L'adresse ne s'ouvre pas, ou son certificat n'est pas reconnu
 
