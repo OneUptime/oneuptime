@@ -180,7 +180,7 @@ Os monitores que as sondas não verificam (Manual, Requisição recebida, E-mail
 
 Uma sonda executa a versão da imagem a partir da qual foi iniciada. Para atualizá-la, inicie-a de novo com o mesmo ID e a mesma chave de sonda a partir da imagem da versão que o OneUptime executa, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. A imagem `oneuptime/probe:release` é sempre a versão mais nova, que pode ser mais nova que um OneUptime auto-hospedado.
 
-A sonda de um servidor que segue o canal estável pode executar `oneuptime/probe:stable`, a versão estável mais nova, em vez disso: veja [Canais de versão](/docs/installation/upgrading#release-channels).
+A sonda de um servidor que segue o canal estável pode executar `oneuptime/probe:stable`, a versão estável mais nova, em vez disso: veja [Canais de versão](/docs/installation/upgrading#canais-de-versão).
 
 :::tabs
 @tab Docker

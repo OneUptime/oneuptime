@@ -236,7 +236,7 @@ kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-Corrija o que o log nomeia e depois execute as migrações de novo, como mostra [Executar as migrações de novo](/docs/installation/upgrading#run-the-migrations-again).
+Corrija o que o log nomeia e depois execute as migrações de novo, como mostra [Executar as migrações de novo](/docs/installation/upgrading#executar-as-migrações-de-novo).
 
 ### O endereço não abre, ou o certificado dele não é confiável
 
