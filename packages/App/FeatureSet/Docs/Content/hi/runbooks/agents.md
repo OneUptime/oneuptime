@@ -87,19 +87,19 @@ OneUptime Cloud पर उन्हें OneUptime चलाता है। �
 
 साथ आने वाले Runner को बंद करने के लिए Docker Compose की `config.env` में `GLOBAL_RUNNER_REPLICAS=0` सेट करें, या Helm चार्ट में `globalRunner.enabled` को `false` करें। कोई भी ग्लोबल Runner न होने पर **रनबुक → Runbook एजेंट** केवल आपके अपने Runner दिखाता है, और हर JavaScript चरण और हर कोड रिपॉजिटरी उनमें से एक चुनती है।
 
-### When a global Runner stops heartbeating
+### जब कोई ग्लोबल Runner हार्टबीट भेजना बंद कर दे
 
-A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+ग्लोबल Runner के कोई मालिक नहीं होते जिन्हें बताया जाए, इसलिए जब कोई ग्लोबल Runner हार्टबीट भेजना बंद कर देता है, तो OneUptime मास्टर एडमिन को बताता है:
 
-- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
-- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#ईमेल-या-प्रोब-रुकने-पर-जानकारी-पाएँ).
-- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+- एडमिन डैशबोर्ड में **OneUptime स्वास्थ्य** हर उस ग्लोबल Runner का नाम बताता है जिसने 5 मिनट से हार्टबीट नहीं भेजी, और कब से। जब तक कोई दूसरा ग्लोबल Runner हार्टबीट नहीं भेजता, यह ठीक करने वाली चीज़ है, क्योंकि ग्लोबल Runner का उपयोग करने वाले रनबुक चरण प्रतीक्षा करते हैं और फिर विफल हो जाते हैं। Runner के फिर से हार्टबीट भेजते ही यह हट जाता है।
+- **आउटेज सूचनाएँ** बताती हैं कि कब कोई ग्लोबल Runner ऑफ़लाइन होता है, और एक बार और जब कोई भी ऑफ़लाइन नहीं रहता, ठीक वैसे ही जैसे वे ईमेल या ग्लोबल प्रोब रुकने पर बताती हैं। [ईमेल या प्रोब रुकने पर जानकारी पाएँ](/docs/emails/email-providers#ईमेल-या-प्रोब-रुकने-पर-जानकारी-पाएँ) देखें।
+- `/admin/setup` पर दी गई चेकलिस्ट बताती है कि कोई ग्लोबल Runner हार्टबीट भेज रहा है या नहीं, जब तक कोई ग्लोबल Runner है।
 
-A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+जिस ग्लोबल Runner ने कभी हार्टबीट नहीं भेजी, उसे ऑफ़लाइन नहीं कहा जाता, क्योंकि अभी तक किसी ने उसे शुरू नहीं किया है, और जिन मिनटों में OneUptime ख़ुद बंद था, वे गिने नहीं जाते। जब तक सर्वर पर रनबुक और कोड दोनों बंद हैं, ग्लोबल Runner के बारे में कुछ नहीं कहा जाता।
 
-To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+किसी Runner को वापस लाने के लिए, उसके होस्ट पर उसका कंटेनर फिर से शुरू करें, और कारण जानने के लिए उसका लॉग पढ़ें। इंस्टॉलेशन के अपने Runner के लिए, Docker Compose में `global-runner` सर्विस, या Helm चार्ट में `globalRunner` डिप्लॉयमेंट जाँचें। आपका जोड़ा हुआ जो ग्लोबल Runner हमेशा के लिए चला गया है, उसे **ग्लोबल Runner** पेज पर हटा दें।
 
-The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+**ग्लोबल Runner** पेज हर एक की स्थिति के नीचे उसकी रिलीज़ भी बताता है, और यह भी कि कब वह सर्वर की रिलीज़ से पुरानी है: तब उसकी इमेज फिर से पुल करें और उसे फिर से शुरू करें।
 
 ## शुरू करने से पहले
 
@@ -258,7 +258,7 @@ sequenceDiagram
 
 अगर चरण चलते समय चुना गया Runner ऑफ़लाइन है, तो जॉब claim timeout बीतने तक `Pending` के रूप में प्रतीक्षा करता है, और फिर चरण "No runbook agent picked up this step before the wait window expired." के साथ विफल हो जाता है। किसी Runbook को असल में चलाने से पहले कवरेज जाँचने की जगह **Runbook एजेंट** पेज है। ग्लोबल Runner पर चरण इसके बजाय "No global Runner picked up this step before the wait window expired." के साथ विफल होता है।
 
-So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+ताकि आपको किसी रनबुक से पहले इसका पता चले, Runner के पेज पर दिए उसके मालिकों को एक बार तब बताया जाता है जब वह 5 मिनट तक हार्टबीट के बिना रहने के बाद ऑफ़लाइन होता है, और एक बार तब जब वह वापस आता है। जिस Runner का कोई मालिक नहीं है, वह प्रोजेक्ट स्वामी को बताता है। हर व्यक्ति **उपयोगकर्ता सेटिंग्स → सूचना सेटिंग्स** के अंतर्गत **Runner की स्थिति बदली** से चुनता है कि उसे इसका पता कैसे चले: शुरुआत में यह ईमेल से चालू रहता है।
 
 ### आउटपुट की सीमा
 

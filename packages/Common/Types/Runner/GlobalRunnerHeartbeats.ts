@@ -1,4 +1,5 @@
 import { BUNDLED_GLOBAL_RUNNER_ID } from "./BundledGlobalRunner";
+import { SERVER_ALERT_SEE_WHY } from "../ServerSending/ServerAlertSeeWhy";
 
 /*
  * WHETHER THE GLOBAL RUNNERS HEARTBEAT, FOR THE MASTER ADMINS (#12963).
@@ -65,9 +66,10 @@ export interface GlobalRunnersOutage {
 
 /*
  * Where an Outage Notification sends the master admins: OneUptime Health
- * names each global Runner that is silent, and its fix.
+ * names each global Runner that is silent, and its fix. The job puts its
+ * address in its place (#12790).
  */
-const SEE_WHY: string = "See OneUptime Health in the Admin Dashboard.";
+const SEE_WHY: string = SERVER_ALERT_SEE_WHY;
 
 const readTime: (value: string | null | undefined) => number | null = (
   value: string | null | undefined,

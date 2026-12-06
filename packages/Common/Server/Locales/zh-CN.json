@@ -208,6 +208,7 @@
   "Critical Incident": "严重事件",
   "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
   "Critical from {{critical}}: master admins are emailed again.": "Critical from {{critical}}: master admins are emailed again.",
+  "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "Critical once its oldest job has waited {{critical}}: master admins are emailed again.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "Critical once one has waited {{critical}}: master admins are emailed again.",
   "Current State": "当前状态",
   "Declare an incident": "声明事件",

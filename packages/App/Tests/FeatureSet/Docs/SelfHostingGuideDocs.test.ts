@@ -552,7 +552,14 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
     expect(repoFile("Tests/Scripts/status-check.sh")).toContain(
       "OneUptime is up!",
     );
-    expect(doctor).toContain('return "Everything looks right.";');
+    /*
+     * Every doctor ends with the summary line of DoctorOutput.js, which
+     * npm run doctor prints through (#12819).
+     */
+    expect(doctor).toContain('require("./DoctorOutput")');
+    expect(repoFile("Scripts/Install/DoctorOutput.js")).toContain(
+      'return "Everything looks right.";',
+    );
     // 1 when something needs fixing, 0 otherwise, 2 when the doctor fails.
     expect(doctor).toContain(
       'return entry.level === "fix";\n  })\n    ? 1\n    : 0;',

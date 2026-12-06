@@ -41,8 +41,12 @@ import {
   getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   parseRedisInfo,
-  RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
+import {
+  addValkeyCounterWindow,
+  ValkeyInfoReading,
+  ValkeyInstance,
+} from "Common/Server/Utils/InstanceHealth/ValkeyCounterHistory";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { readBootWarningFacts } from "Common/Server/Utils/InstanceHealth/BootWarningFacts";
 import { readChartFindings } from "Common/Server/Utils/InstanceHealth/ChartFindings";
@@ -243,6 +247,7 @@ import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInst
 import { getMigrateJob } from "Common/Server/Utils/ServerSetup/MigrateJob";
 import { readQueueWaits } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
 import { readQueueJobsRunBy } from "Common/Types/InstanceCapacity/QueueWait";
+import { readTelemetryBodyLifetimeSeconds } from "Common/Types/InstanceHealth/HealthThresholds";
 import { isPostgresBehindPgBouncer } from "Common/Types/InstanceCapacity/PgBouncerPools";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 import OpenedAddressUtil, {
@@ -294,7 +299,11 @@ import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import { GlobalProbesDisconnected } from "Common/Types/Probe/GlobalProbesDisconnected";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
+import RealtimeTransports from "Common/Server/Utils/Realtime/RealtimeTransports";
+import { RealtimeTransportCounts } from "Common/Types/Realtime/RealtimeTransports";
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
+import AddressCheckStore from "Common/Server/Utils/Network/AddressCheckStore";
+import { AddressCheckResult } from "Common/Types/InstallationHealth/AddressCheck";
 import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
 import OutboundProxySummary from "Common/Server/Utils/OutboundProxySummary";
 import TrustedCaCertificates from "Common/Server/Utils/TrustedCaCertificates";
@@ -309,7 +318,18 @@ import {
   InstallationHealthTwilioCallbacks,
   TwilioCallbackKindReading,
 } from "Common/Types/InstallationHealth/TwilioCallbacks";
-import { answerNetworkCheck } from "./AdminHealthNetwork";
+import {
+  answerNetworkCheck,
+  NetworkPageReaders,
+  readNetworkPage,
+} from "./AdminHealthNetwork";
+import { answerAddressCheck } from "./AdminHealthAddress";
+import CustomDomainCounts from "Common/Server/Utils/CustomDomain/CustomDomainCounts";
+import {
+  NetworkPageAnswer,
+  NetworkPageCustomDomainCounts,
+  NetworkPageVisitors,
+} from "Common/Types/InstallationHealth/NetworkPage";
 // Every setting, with the value it runs with and where that comes from (#12879).
 import { getSupportBundleSettings } from "Common/Server/Config/EffectiveSettings";
 import { getFleetProcesses } from "./AdminHealthProcesses";
@@ -2110,6 +2130,17 @@ export interface InstallationHealthReaders
    */
   realtimeConnectionErrors?: () => Promise<RealtimeConnectionErrorCounts | null>;
   /*
+   * The live updates connections every App server accepted in the last
+   * day, by the transport they opened on (#12976); null when they could
+   * not be read.
+   */
+  realtimeTransports?: () => Promise<RealtimeTransportCounts | null>;
+  /*
+   * What the last address check found, while it is fresh (#12976): never a
+   * new check. Null when none ran in the last day.
+   */
+  addressCheck?: () => Promise<AddressCheckResult | null>;
+  /*
    * What the last Network check found, while it is fresh (#12778): never a
    * new check. Null when none ran in the last day.
    */
@@ -2144,7 +2175,7 @@ const DATASTORE_VERSION_TIMEOUT_MS: number = 5000;
 const MS_PER_DAY: number = 24 * 60 * 60 * 1000;
 
 function toValkeyDoctorSnapshot(
-  snapshot: RedisInfoSnapshot | null,
+  snapshot: ValkeyInfoReading | null,
 ): InstallationHealthValkeySnapshot | null {
   if (!snapshot) {
     return null;
@@ -2156,6 +2187,10 @@ function toValkeyDoctorSnapshot(
     maxMemoryPolicy: snapshot.maxMemoryPolicy,
     evictedKeys: snapshot.evictedKeys,
     rejectedConnections: snapshot.rejectedConnections,
+    // Its run, and what its counters grew by lately (#12769).
+    uptimeInSeconds: snapshot.uptimeInSeconds,
+    runId: snapshot.runId || null,
+    counterWindow: snapshot.counterWindow,
     rdbLastBgsaveStatus: snapshot.rdbLastBgsaveStatus,
     isAofEnabled: snapshot.isAofEnabled,
     aofLastWriteStatus: snapshot.aofLastWriteStatus,
@@ -2971,11 +3006,21 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   // OneUptime's pool, the doctor's own connection, Valkey's last error (#12767).
   ...DEFAULT_DATASTORE_ERROR_READERS,
   valkeyHealth: async (): Promise<InstallationHealthValkeySnapshot | null> => {
-    return toValkeyDoctorSnapshot(await getRedisInfoSnapshot());
+    return toValkeyDoctorSnapshot(
+      await addValkeyCounterWindow(
+        await getRedisInfoSnapshot(),
+        ValkeyInstance.Primary,
+      ),
+    );
   },
   queueValkeyHealth:
     async (): Promise<InstallationHealthValkeySnapshot | null> => {
-      return toValkeyDoctorSnapshot(await getQueueRedisInfoSnapshot());
+      return toValkeyDoctorSnapshot(
+        await addValkeyCounterWindow(
+          await getQueueRedisInfoSnapshot(),
+          ValkeyInstance.Queue,
+        ),
+      );
     },
   postgresHealth: async (
     outsidePool?: PostgresQuery,
@@ -3232,6 +3277,12 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     (): Promise<RealtimeConnectionErrorCounts | null> => {
       return RealtimeConnectionErrors.read();
     },
+  realtimeTransports: (): Promise<RealtimeTransportCounts | null> => {
+    return RealtimeTransports.read();
+  },
+  addressCheck: (): Promise<AddressCheckResult | null> => {
+    return AddressCheckStore.read();
+  },
   networkCheck: (): Promise<NetworkCheckResult | null> => {
     return NetworkCheckStore.read();
   },
@@ -3476,6 +3527,53 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
 };
 
+/*
+ * What Admin > Health > Network & domains reads besides the Network check
+ * (#12982): the readers What needs attention reads with, so the page says
+ * what it says, and every project's custom domains counted. Each reads what
+ * was last found; none runs a check.
+ */
+export const NETWORK_PAGE_READERS: NetworkPageReaders = {
+  addressCheck: (): Promise<AddressCheckResult | null> => {
+    return AddressCheckStore.read();
+  },
+  servedCertificate: (): Promise<ServedCertificateFact | null> => {
+    return ServedCertificate.check();
+  },
+  visitors: async (): Promise<NetworkPageVisitors | null> => {
+    const report: SharedVisitorAddressesReport =
+      await getSharedVisitorAddresses();
+
+    return {
+      trustedProxyHops: report.trustedProxyHops,
+      windowDays: report.windowDays,
+      sharedAddresses: report.checked
+        ? report.addresses.map(
+            (
+              entry: SharedVisitorAddress,
+            ): InstallationHealthSharedVisitorAddress => {
+              return {
+                address: entry.address,
+                people: entry.people,
+              };
+            },
+          )
+        : null,
+    };
+  },
+  customDomainCounts: (): Promise<NetworkPageCustomDomainCounts | null> => {
+    return CustomDomainCounts.read();
+  },
+  tlsCertificateIssues:
+    (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
+      return DEFAULT_INSTALLATION_HEALTH_READERS.tlsCertificateIssues!();
+    },
+  uploadedCertificatesExpiring:
+    (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
+      return DEFAULT_INSTALLATION_HEALTH_READERS.uploadedCertificatesExpiring!();
+    },
+};
+
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
 async function readOr<T>(
   read: () => Promise<T>,
@@ -3716,6 +3814,30 @@ export async function getInstallationHealthFacts(
       read: readers.realtimeConnectionErrors,
       fallback: null,
       needs: [valkey],
+    });
+
+  /*
+   * Which way live updates connected over the last day (#12976), counted in
+   * Valkey by every App server, as the refusals above are.
+   */
+  const realtimeTransportsRead: Promise<RealtimeTransportCounts | null> =
+    reads.ask<RealtimeTransportCounts | null>({
+      check: InstallationHealthCheck.RealtimeConnections,
+      what: "which way live updates connect",
+      read: readers.realtimeTransports,
+      fallback: null,
+      needs: [valkey],
+    });
+
+  /*
+   * What the last address check found (#12976), kept in Valkey or this
+   * process: the proxy it named, whose fix the live updates finding says.
+   */
+  const addressCheckRead: Promise<AddressCheckResult | null> =
+    reads.fact<AddressCheckResult | null>({
+      what: "the last address check",
+      read: readers.addressCheck,
+      fallback: null,
     });
 
   /*
@@ -4314,6 +4436,8 @@ export async function getInstallationHealthFacts(
     globalRunners: await globalRunnersRead,
     probeWorkRefusals: probeWorkRefusals,
     realtimeConnectionErrors: await realtimeConnectionErrorsRead,
+    realtimeTransports: await realtimeTransportsRead,
+    addressCheck: await addressCheckRead,
     networkCheck: await networkCheckRead,
     probeFleetDiagnostics: probeFleetDiagnostics,
     sharedVisitorAddresses: sharedVisitorAddresses,
@@ -4347,6 +4471,8 @@ export async function getInstallationHealthFacts(
     migrateJob: getMigrateJob(process.env),
     // The workers' setting is the app's or theirs, by who runs the jobs (#12931).
     queueJobsRunBy: readQueueJobsRunBy(process.env),
+    // Past it, a Telemetry batch waiting in the queue is lost (#12768).
+    telemetryBodyLifetimeSeconds: readTelemetryBodyLifetimeSeconds(process.env),
     // Behind PgBouncer, the connections finding is its pools' (#12913).
     isBehindPgBouncer: isPostgresBehindPgBouncer(process.env),
     /*
@@ -4493,18 +4619,31 @@ router.post(
  * The Health page's Network check (#12778, AdminHealthNetwork): what the
  * last one found, kept for a day, and a new one when the admin asks for
  * it - only the POST runs one, never loading the page. A master admin's
- * session only.
+ * session only. Both answer Network & domains too (#12982), whose Run
+ * again runs the address check beside it.
  */
 router.get(
   "/network",
   MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
-  answerNetworkCheck({ runsCheck: false }),
+  answerNetworkCheck({ runsCheck: false, pageReaders: NETWORK_PAGE_READERS }),
 );
 
 router.post(
   "/network",
   MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
-  answerNetworkCheck({ runsCheck: true }),
+  answerNetworkCheck({ runsCheck: true, pageReaders: NETWORK_PAGE_READERS }),
+);
+
+/*
+ * The address check (#12976, AdminHealthAddress): HTTP_PROTOCOL://HOST
+ * asked as a visitor asks it, through the proxy in front - WebSocket, a
+ * 50 MB body, gRPC - run now, and its findings in the words Admin Health
+ * says them, for `npm run doctor` and diagnose.sh, with the cluster key.
+ */
+router.post(
+  "/address-check",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  answerAddressCheck(),
 );
 
 /*
@@ -4701,6 +4840,21 @@ function answerSupportBundle(): InstallationHealthHandler {
           },
           null,
           "the last Network check for support bundle",
+        );
+      /*
+       * Network & domains, as the page shows it and Copy for support copies
+       * it (#12982), from what the last checks found: the bundle runs none.
+       */
+      const networkPageRead: Promise<NetworkPageAnswer | null> =
+        readOr<NetworkPageAnswer | null>(
+          async (): Promise<NetworkPageAnswer> => {
+            return await readNetworkPage({
+              readers: NETWORK_PAGE_READERS,
+              network: await networkCheckRead,
+            });
+          },
+          null,
+          "Network & domains for support bundle",
         );
       // How every project's notifications went, the last 24 hours by the hour (#12948).
       const notificationDeliveryRead: Promise<NotificationDeliveryBundle | null> =
@@ -4951,6 +5105,10 @@ function answerSupportBundle(): InstallationHealthHandler {
           : null,
         network: JSON.parse(
           JSON.stringify(await networkCheckRead),
+        ) as JSONObject | null,
+        // Network & domains, as the page shows it (#12982).
+        networkAndDomains: JSON.parse(
+          JSON.stringify(await networkPageRead),
         ) as JSONObject | null,
         /*
          * Counts by channel, settings, outcome and reason code (#12948):

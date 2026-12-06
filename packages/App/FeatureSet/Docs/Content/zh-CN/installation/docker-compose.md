@@ -95,7 +95,7 @@ Docker 把 OneUptime 的数据库保存在它的数据根目录 `/var/lib/docker
 | 2055、4739 和 6343，UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 来自你的网络设备的 NetFlow、IPFIX 和 sFlow。请参阅[网络流量](/docs/monitor/network-traffic)。 |
 | 162，UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trap。探测器没有使用 1024 以下端口的权限，因此在大多数服务器上它无法打开这个端口：请设置一个 1024 以上的端口，例如 `1162`，并把你的设备的 trap 发送到那里。请参阅[网络设备监控](/docs/monitor/network-device-monitor)。 |
 
-`probe-1` 使用主机的网络，因此它会在服务器的每个地址上监听 syslog、流记录和 SNMP trap。请通过防火墙只让你的网络设备访问这些端口。要关闭某个接收器，请在 `config.env` 中把它的设置设为 `false`，然后运行 `npm start`：`GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`、`GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`（全部三个流端口）或 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`。设为 `0` 的流端口只关闭该端口。低内存覆盖文件 `docker-compose.low-ram.yml` 会关闭 syslog 接收器和流收集器。
+`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM overlay, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
 
 这些端口不必空闲。当其他程序占用了其中一个端口时，相应的接收器保持关闭，OneUptime 的其余部分照常运行。探测器的日志会说明它无法打开哪个端口，`npm run doctor` 会指出用来更改该端口的设置。
 
@@ -140,7 +140,7 @@ curl -fsSL https://oneuptime.com/install.sh | \
 - 按服务器大小设定的内存上限：内存少于 16 GB 时，请按文件开头的说明，自己在 `.env` 中设置。
 - low-RAM 和 scale 覆盖文件、自带的 ClamAV，以及 Valkey 的 append-only 文件（`VALKEY_APPEND_ONLY`）。
 - 端口 4317 上基于 gRPC 的 OTLP，完整安装会打开它：快速开始只有在 `.env` 设置了 `ONEUPTIME_OTLP_GRPC_PORT` 时才会打开它，如文件开头所示。
-- 你自己的证书颁发机构（`TRUSTED_CA_CERTIFICATES_FILE`）：快速开始不会挂载任何证书文件。
+- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
 
 如果你已经安装了带 Compose v2 插件的 Docker，并希望在不克隆仓库或不在主机上安装 Node.js 的情况下启动 OneUptime，可以下载独立的 `compose.quickstart.yml` 文件，并在它旁边放上探测器的 seccomp 配置文件，然后在该文件夹中启动：
 
@@ -577,7 +577,7 @@ INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8
 
 | 访问互联网的部分 | 设置其代理的位置 |
 | --- | --- |
-| OneUptime 的应用和全局 Runner，以及扩展覆盖配置的 worker、critical worker 和 telemetry writer：邮件和短信服务商、Slack、Microsoft Teams、Webhook、AI 服务商和 Let's Encrypt | `config.env` 中的 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY` |
+| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
 | 探测器，用于访问它监控的站点 | `config.env` 中的 `GLOBAL_PROBE_1_HTTPS_PROXY_URL`、`GLOBAL_PROBE_1_HTTP_PROXY_URL` 和 `GLOBAL_PROBE_1_NO_PROXY` |
 | Docker，用于拉取 OneUptime 的镜像 | Docker 守护进程自己的代理 |
 
@@ -665,7 +665,7 @@ npm start
 `npm start` 会先检查该文件。文件缺失或其中没有证书时，它会停止；否则它会说明 OneUptime 信任多少个证书颁发机构。
 :::
 
-Docker Compose 以只读方式把该文件挂载到应用、ingress、探测器和全局 Runner 中，以及扩展覆盖配置的 worker、critical worker 和 telemetry writer 中。它们每一个除了信任公共证书颁发机构，也信任该文件中的机构：用于邮件、单点登录、Webhook、AI 服务商、Let's Encrypt 和每个监视器。探测器启动时，还会把它交给合成监视器的浏览器。[独立快速开始](#独立快速开始无需克隆无需-nodejs)不会挂载这样的文件：要信任你自己的证书颁发机构，请用安装程序运行 OneUptime。
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
 
 每个容器在启动时读取该文件。更改文件内容后，请重新启动 OneUptime：
 
@@ -979,7 +979,7 @@ DATABASE_PORT=6432
 
 要让该覆盖配置及其配置档在 `npm start` 和 `npm run update` 中保持开启，请在 `config.env` 中设置它们：`COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`，以及列出你运行的配置档的 `COMPOSE_PROFILES`，例如 `worker,pgbouncer`。`config.example.env` 列出了该覆盖配置读取的每项设置。
 
-要了解服务器是否需要该覆盖配置，请打开 **Admin Dashboard → OneUptime 健康状况 → 容量**。在 **套餐** 下，它把服务器过去 30 天接收的遥测数据与[起步档位](/docs/installation/sizing#起步档位)进行对照，并输出运行 `medium` 配置档各层的 `config.env` 行（已与 `config.env` 中已指定的文件和配置档合并），以及随后要运行的 `npm start`。
+To know whether a server needs the overlay, open **Admin Dashboard → OneUptime Health → Capacity**. Under **Capacity plan**, it holds the telemetry the server took over the last 30 days to the [starting tiers](/docs/installation/sizing#starting-tiers), and prints the `config.env` lines that run the `medium` profile's tiers, merged with the files and profiles `config.env` already names, then `npm start`.
 
 ## 把 OneUptime 的数据放到单独的磁盘上
 
@@ -1060,6 +1060,59 @@ sudo resize2fs /dev/nvme0n1p1
 
 对于 XFS，请改用 `sudo xfs_growfs` 加上它的挂载点来扩展文件系统，例如 `sudo xfs_growfs /`。没有分区的磁盘只需扩展它的文件系统。使用 LVM 时，先扩展分区，然后扩展物理卷，再扩展逻辑卷及其文件系统，例如 `sudo pvresize /dev/sda2` 和 `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`。`growpart` 来自 `cloud-guest-utils` 软件包（在基于 RHEL 的系统上为 `cloud-utils-growpart`）。
 
+## Run everyday operations
+
+`./oneuptime`, in the folder OneUptime is installed in, runs the everyday operations of a Docker Compose installation. Each one acts on this installation's Compose project only: no command stops or removes the containers, images or volumes of anything else on the server.
+
+```bash
+./oneuptime start              # start OneUptime with config.env
+./oneuptime stop               # stop it, and keep its data
+./oneuptime restart worker     # restart one service
+./oneuptime status             # its containers, then what needs attention
+./oneuptime logs app           # the last 100 lines of the app's log
+./oneuptime logs app -f        # and follow it
+./oneuptime doctor             # check the installation
+./oneuptime update             # update to the latest release
+./oneuptime backup             # back up its data
+./oneuptime help               # every command
+```
+
+`logs`, `ps`, `stop` and `restart` need only Docker, so they work on a server without Node.js or npm. The other commands run the same scripts as `npm start`, `npm run update` and the rest, with Node.js and without npm, except `upgrade`, which needs npm as `npm run upgrade` does. The npm scripts still work. Give `npm run logs` the service after `--`, as in `npm run logs -- app`: npm warns that `--services=app` will stop working. When `./oneuptime doctor` runs the doctor, its fixes name `./oneuptime` commands.
+
+### Change the address, HTTPS or products
+
+The installer asks for the address people open OneUptime at, how they connect over HTTPS and which products it runs, but only on a new server. `./oneuptime configure` asks the same questions on an installation you already have. Each question shows the current value from `config.env`, which you keep by pressing Enter. It changes only the settings you changed, then starts OneUptime with them. Docker Compose recreates only the containers whose settings changed.
+
+```bash
+./oneuptime configure
+```
+
+To give the answers without being asked, as in a script:
+
+```bash
+./oneuptime configure --host oneuptime.example.com --https letsencrypt --email ops@example.com --products everything
+```
+
+`--https` takes `http`, `letsencrypt` or `proxy` (your own reverse proxy). `--products` takes `everything`, `monitoring-and-status-pages` or `incident-response`. Add `--no-restart` to change `config.env` without starting OneUptime.
+
+To read or change one setting, then start OneUptime with it:
+
+```bash
+./oneuptime config get HOST
+./oneuptime config set SERVER_PRODUCTS monitoring-and-status-pages
+./oneuptime start
+```
+
+`config set` says which services read the setting, which `./oneuptime start` recreates with it. It refuses a name that no part of OneUptime reads, and names the setting you probably meant.
+
+### Start OneUptime when the server boots
+
+```bash
+./oneuptime enable-boot
+```
+
+This makes systemd start Docker when the server boots. Docker then starts OneUptime's containers again.
+
 ## 更新 OneUptime
 
 先备份，然后运行：
@@ -1078,6 +1131,10 @@ npm run update
 新版本的数据库迁移会在应用启动时、开始响应之前运行。大多数迁移只需几秒钟。在大表上建立索引或等待锁的迁移可能需要很多分钟。Docker 给应用 20 分钟时间就绪，就绪后再启动 `ingress`、`probe-1` 和 `global-runner`。在此期间，`npm run doctor` 会指出正在运行的迁移，并附上应用的最后几行日志，应用的 `/status/ready` 会以 `503` 响应，并给出迁移的名称和开始时间。请让它运行完：重启应用会回滚该迁移，下次启动时会重新运行它。如果迁移耗时超过 20 分钟，`npm run update` 会以 `dependency failed to start` 停止，doctor 会指出仍在运行的是哪一个迁移。迁移完成后，运行 `npm start` 启动其余服务。
 
 拉取之前，`npm run update` 会检查 Docker 存放镜像的磁盘是否有足够空间容纳新镜像：大约是现在运行的 OneUptime 镜像所占的空间，再加上供数据库使用的 2 GB。空间不足时，它会在做出任何改动之前停止，并说明需要释放多少空间；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 则无论如何都会更新。新版本运行起来之后，它会删除没有任何容器使用的旧版本镜像，免得它们随着一次次更新占满磁盘。它只删除 OneUptime 的镜像和此安装运行过的镜像，绝不删除容器正在使用的镜像，也绝不删除卷。要保留它们，请运行 `npm run update -- --keep-old-images`，或在 `config.env` 中设置 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次运行时都会删除它们。
+
+Before it changes anything, `npm run update` asks whether to run `npm run backup`. With the Enterprise Edition's backups set up and scheduled backups on, it has the app that runs back PostgreSQL up instead, when the new release has database migrations to run, and waits for that backup: when it fails, the update stops with its error and changes nothing. With `npm run backup` scheduled every night and nobody at the terminal to answer, as in a cron job, it runs `npm run backup` first, unless the new release has no migration to run. `ONEUPTIME_SKIP_BACKUP=true npm run update` takes no backup at all, and `SKIP_PRE_UPGRADE_BACKUP=true npm run update` none of the Enterprise Edition's.
+
+`npm run upgrade` does all of this, and more: it stops before it changes anything when `npm run doctor` finds something to fix, applies the new release's migrations while the release that runs still serves, so status pages keep answering, and says afterwards what came and what went. See [Upgrade with one command](/docs/installation/upgrading#upgrade-with-one-command).
 
 升级到新的主版本（例如从 13 到 14）可能需要更多操作：开始前请阅读 [升级 OneUptime](/docs/installation/upgrading)。
 
@@ -1220,7 +1277,7 @@ npm run doctor -- --fix
 - 当自带的探测器调用的端口不是 ingress 发布的端口时，把它们指向 ingress；
 - 磁盘快满时，删除没有任何容器使用的旧版本 OneUptime 镜像。
 
-在脚本中，`npm run doctor -- --fix --yes` 会不经询问执行所有修复。`--fix` 绝不会更改 `DATABASE_PASSWORD`、`ENCRYPTION_SECRET`、`ONEUPTIME_SECRET`、`HOST`、`PROVISION_SSL` 或 `SERVER_PRODUCTS`，绝不会删除卷或任何数据，绝不会运行、跳过或撤销迁移，绝不会把 OneUptime 降到旧版本，也绝不会切换到低内存覆盖配置或从中切换出来。对于这些情况，它会说明该怎么做。
+In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM profile. For those it says what to do.
 
 当有标记为 ✗ 的问题需要修复时，它以退出码 `1` 结束，因此可以在脚本中运行。Admin Dashboard 会在 **OneUptime 健康状况** 页面顶部显示 OneUptime 对自身的了解，在 Kubernetes 上则由 `HelmChart/Public/diagnose.sh` 输出，它还会检查用户打开的地址及其证书。OneUptime 写入日志的每一行都以写入时间（UTC）和级别开头。在响应请求时写入的行还带有该请求的参考编号，也就是错误消息向请求失败的人显示的那个编号：在日志中搜索它，就能找到该请求的每一行。
 

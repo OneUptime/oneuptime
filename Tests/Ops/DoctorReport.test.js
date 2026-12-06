@@ -132,11 +132,13 @@ describe("the schema", () => {
     expect(SCHEMA.definitions.id.pattern).toBe(FINDING_ID_PATTERN.source);
   });
 
-  test("names the three doctors and what each checks", () => {
+  test("names the doctors and what each checks", () => {
     expect(SCHEMA.properties.tool.enum).toEqual([
       "npm-run-doctor",
       "diagnose-sh",
       "quickstart-doctor",
+      // The CLI's oneuptime doctor --kubernetes (#12819).
+      "oneuptime-doctor",
     ]);
     expect(SCHEMA.properties.target.properties.kind.enum).toEqual([
       "docker-compose",
@@ -300,6 +302,44 @@ describe("the report (DoctorReport.js)", () => {
     expect(report.summary).toBe(
       "Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
     );
+  });
+
+  test("the doctor's own checks that could not run follow the server's, as the host's (#12819)", () => {
+    const report = doctorReportOf({
+      tool: "oneuptime-doctor",
+      checkedAt: NOW,
+      target: {
+        kind: "kubernetes",
+        namespace: "oneuptime",
+        release: "oneuptime",
+      },
+      findings: [QUEUE_WORKERS_NOT_RUN],
+      answer: ANSWER,
+      skipped: [
+        {
+          id: "access-exec-refused",
+          component: "access",
+          title:
+            "Kubernetes does not let you exec into pods in namespace oneuptime.",
+          fix: "Ask your cluster's admin.",
+        },
+      ],
+      summary: "Nothing to fix. 1 thing worth a look.",
+      exitCode: 2,
+    });
+
+    expect(reportProblemsOf(report)).toEqual([]);
+    expect(report.skipped).toEqual([
+      expect.objectContaining({ id: "queue-workers", source: "server" }),
+      {
+        id: "access-exec-refused",
+        source: "host",
+        component: "access",
+        title:
+          "Kubernetes does not let you exec into pods in namespace oneuptime.",
+        fix: "Ask your cluster's admin.",
+      },
+    ]);
   });
 
   test("with no answer from the server: no version, and nothing of its checks", () => {

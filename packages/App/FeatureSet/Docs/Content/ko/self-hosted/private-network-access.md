@@ -144,9 +144,9 @@ Docker Compose에서는 `config.env`에 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=fal
 
 아웃바운드 프록시 뒤에서는 HTTP로 하는 연결이 웹후크처럼 프록시를 거칩니다. HTTP로 읽는 데이터 소스와 보안 이벤트 연결, 위협 인텔리전스 피드, LLM 공급자, OAuth 토큰 URL, OIDC Single Sign-On, 외부 캘린더, MCP 서버, 백업, 사용자 지정 도메인 확인, 런북 HTTP 단계, Grafana OnCall 가져오기는 주소로 지정했든 호스트 이름으로 지정했든 `HTTPS_PROXY`, `HTTP_PROXY` 또는 `ALL_PROXY`에 설정된 프록시를 사용합니다. URL에서 예약된 문자(`@`, `:`, `%` 등)가 들어 있는 사용자 이름이나 비밀번호는 비밀번호 `p@ss`를 `http://user:p%40ss@proxy.internal:3128`처럼 쓰듯 퍼센트 인코딩해서 쓰며, OneUptime은 디코딩한 값으로 로그인합니다. OneUptime은 여전히 주소를 먼저 확인하고 리디렉션을 따르지 않지만, 이름을 조회하고 연결하는 것은 프록시이므로 링크 로컬 대상, 특히 `169.254.169.254`는 프록시에서 직접 거부하세요. 서버가 함께 일하는 서비스로 보내는 서버 자체의 요청도 프록시를 거칩니다. Amazon SES, Mailgun, Postmark, Resend, SendGrid, Microsoft Graph를 통한 이메일, Twilio를 통한 SMS와 전화, 모바일 앱과 브라우저로 보내는 푸시 알림, Google 및 Microsoft 로그인, Zoom, Google Meet, Microsoft Teams 회의, Google SecOps, 클라우드 마켓플레이스, 서버 자체의 AWS 역할을 위한 AWS STS가 그렇습니다. Microsoft Teams 봇도 프록시를 거칩니다. Teams에서 오는 각 메시지를 확인하는 데 쓰는 키를 가져올 때, Microsoft에서 토큰을 받을 때, 그리고 답장을 보낼 때입니다. 프록시가 요청을 거부하면 오류에 그 사실이 프록시의 응답(사용자 이름과 비밀번호를 받아들이지 않았으면 `407`)과 함께 나오며, 프록시의 이름은 절대 나오지 않습니다. `NO_PROXY`에 있는 호스트는 직접 연결되며, OneUptime이 주소를 확인하는 연결이라면 확인한 주소로 연결됩니다. 내부 호스트는 이름, `.corp.example` 같은 접미사, `10.0.0.0/8` 같은 주소 범위로 그곳에 나열하세요. Twilio 자체 클라이언트는 `HTTP_PROXY`만 읽었습니다. 설정된 프록시가 그것 하나뿐이면 SMS와 전화는 계속 그 프록시를 거치고, 서버는 다른 HTTPS 요청이 직접 나간다는 사실을 한 번만 로그에 남깁니다. 서버에 자체 AWS 자격 증명을 주는 EC2 인스턴스 메타데이터 서비스와 ECS 및 EKS Pod Identity 에이전트는 이 머신에만 응답하므로 항상 직접 요청합니다. 데이터베이스 및 SMTP 연결과 Git 서버는 항상 프록시 없이 직접 연결합니다.
 
-## Behind an outbound proxy
+## 아웃바운드 프록시 뒤에서
 
-Set the proxy in one place:
+프록시는 한 곳에서 설정하세요:
 
 :::tabs
 @tab Docker Compose
@@ -164,15 +164,17 @@ outboundProxy:
 ```
 :::
 
-On Docker Compose, the app and the global Runner take them, and so do the worker, the critical worker and the telemetry writer of the scale overlay. The probe takes `GLOBAL_PROBE_1_HTTPS_PROXY_URL` and the settings beside it, and the Docker daemon a proxy of its own: see [Behind an outbound proxy](/docs/installation/docker-compose#behind-an-outbound-proxy). Run `npm start` after you change them. On Kubernetes, the chart sets them on every pod that runs OneUptime's code, the global Runner and the probes included: see [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in the chart's reference.
+Docker Compose에서는 앱과 글로벌 Runner가 이 설정을 받고, 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터도 받습니다. 프로브는 `GLOBAL_PROBE_1_HTTPS_PROXY_URL`과 그 옆의 설정을 받고, Docker 데몬은 자체 프록시 설정을 받습니다. [아웃바운드 프록시 뒤에서](/docs/installation/docker-compose#아웃바운드-프록시-뒤에서)를 참고하세요. 설정을 바꾼 뒤에는 `npm start`를 실행하세요. Kubernetes에서는 차트가 글로벌 Runner와 프로브를 포함해 OneUptime의 코드를 실행하는 모든 파드에 이 설정을 넣습니다. 차트 참조의 [아웃바운드 프록시 뒤에서](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy)를 참고하세요.
 
-OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
+OneUptime 자체 서비스는 `NO_PROXY`가 무엇이든 항상 직접 연결되므로, 그곳에 나열하지 않아도 됩니다. `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST`, `TELEMETRY_WRITER_URL`이 가리키는 호스트와 모든 Kubernetes Service, 곧 `.svc`나 `.svc.cluster.local`(클러스터의 도메인이 다르면 `.svc.`와 그 도메인)로 끝나는 이름입니다. 이 머신(`localhost`, `127.0.0.1`, `::1`)도 프록시가 그 위에서 실행되지 않는 한 직접 연결됩니다. 웹후크나 런북 HTTP 단계가 호출하는 API처럼 그 밖의 내부 호스트는 `NO_PROXY`에 나열하세요.
 
-To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
+서버가 무엇을 쓰는지 보려면 관리자 대시보드에서 지원 번들을 여세요. 그 `outboundProxy`는 프록시를 호스트와 포트로 알려 줄 뿐 사용자 이름이나 비밀번호는 절대 보여 주지 않으며, `NO_PROXY`가 무엇이든 직접 연결되는 호스트를 나열합니다.
 
-## Trust your own certificate authority
+To see what gets through, open **Network & domains** under **OneUptime 상태** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
 
-OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+## 자체 인증 기관 신뢰하기
+
+OneUptime은 자체 인증 기관이 서명한 인증서를 가진 서버를, 그 인증 기관을 신뢰하기 전까지는 거부합니다. 내부 웹후크, SMTP 릴레이, SSO 공급자, 프로브가 모니터링하는 사이트, TLS를 검사하는 프록시가 그렇습니다. 설정 하나로 인증 기관의 인증서를 PEM 형식으로 주세요:
 
 :::tabs
 @tab Docker Compose
@@ -188,9 +190,9 @@ ssl:
 ```
 :::
 
-On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+Docker Compose에서는 파일이 서버에 있고, Docker Compose가 OneUptime의 코드를 실행하는 모든 컨테이너에 그 파일을 마운트합니다. [자체 인증 기관 신뢰하기](/docs/installation/docker-compose#자체-인증-기관-신뢰하기)를 참고하세요. 설정한 뒤에는 `npm start`를 실행하세요. Kubernetes에서는 차트가 ConfigMap이나 `existingSecret`이 가리키는 Secret을 글로벌 Runner와 프로브를 포함해 OneUptime의 코드를 실행하는 모든 파드에 마운트합니다. 대신 `pem`에 인증서 자체를 넣을 수도 있습니다. 차트 참조의 [자체 인증 기관 신뢰하기](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority)를 참고하세요. 어느 쪽이든 OneUptime은 공개 인증 기관 외에 자체 인증 기관도 신뢰하며, 합성 모니터의 브라우저도 마찬가지입니다.
 
-`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+`config.env`의 `NODE_EXTRA_CA_CERTS`는 어떤 컨테이너에도 전달되지 않습니다. `NODE_TLS_REJECT_UNAUTHORIZED=0`이나 차트의 `ssl.skipVerification`으로 인증서 검사를 끄면 네트워크의 누구나 OneUptime이 보내는 것을 읽고 바꿀 수 있습니다. 관리자 대시보드의 **OneUptime 상태**가 이를 표시하고, 설치에 맞는 위의 설정을 알려 줍니다.
 
 ## 프로브와 모니터
 
@@ -221,14 +223,14 @@ probes:
 
 예외가 하나 있습니다. `REGISTER_PROBE_KEY`로 스스로 등록하고 자체 환경에 `BILLING_ENABLED=true`가 있는 프로브, 즉 누구나 가입할 수 있고 모든 프로젝트가 글로벌 프로브를 공유하는 공개 가입형 호스팅 제품의 글로벌 프로브는 스위치가 켜져 있어도 공개 전용으로 남으며, 스위치를 무시한다는 시작 경고를 로그에 남깁니다. Docker Compose와 Helm 차트에 번들로 포함된 프로브는 인스턴스의 `BILLING_ENABLED`를 자동으로 받습니다. 그러한 인스턴스를 위해 실행하는 다른 `REGISTER_PROBE_KEY` 프로브에도 이를 전달하세요. 프로브는 다른 방법으로는 자신이 글로벌인지 알 수 없으므로, 관리자 대시보드에서 만들고 `PROBE_ID`와 `PROBE_KEY`로 실행하는 글로벌 프로브는 프라이빗 프로브처럼 스위치를 따릅니다. 프로젝트끼리 그 프로브의 네트워크를 공유해서는 안 된다면 그곳에서 켜지 마세요. 프라이빗 프로브는 어떤 인스턴스에서든 스위치를 따릅니다.
 
-모든 프로브는 시작할 때 적용되는 프라이빗 네트워크 정책, 즉 프라이빗 네트워크 모니터링이 켜져 있는지 꺼져 있는지와 그 이유를 로그에 남깁니다. 무시되는 값과, 스위치가 모든 프로젝트에 열어 주는 글로벌 프로브는 어떤 `LOG_LEVEL`에서든 경고로 기록됩니다. 일상적인 켜짐/꺼짐 줄과, 같은 결정을 `privateNetworkMonitors` 아래에 기록하는 "Probe environment" JSON은 Helm 차트의 기본값인 `LOG_LEVEL=INFO`에서 기록됩니다. Docker Compose는 `LOG_LEVEL=ERROR`로 제공되므로, 그곳에서 보려면 `LOG_LEVEL=INFO`를 설정하세요. 방금 변경한 프로브의 모니터가 여전히 거부된다면 그 로그부터 확인하세요.
+모든 프로브는 시작할 때 적용되는 프라이빗 네트워크 정책, 즉 프라이빗 네트워크 모니터링이 켜져 있는지 꺼져 있는지와 그 이유를 로그에 남깁니다. 무시되는 값과, 스위치가 모든 프로젝트에 열어 주는 글로벌 프로브는 어떤 `LOG_LEVEL`에서든 경고로 기록됩니다. 일상적인 켜짐/꺼짐 줄과, 같은 결정을 `privateNetworkMonitors` 아래에 기록하는 "Probe environment" JSON은 Docker Compose와 Helm 차트의 기본값인 `LOG_LEVEL=INFO`에서 기록됩니다. 이 기본값이 생기기 전에 만든 Docker Compose 설치는 아직 `LOG_LEVEL=ERROR`로 실행 중일 수 있으며, 그러면 이 줄이 출력되지 않으므로 `LOG_LEVEL=INFO`를 설정해야 볼 수 있습니다. 방금 변경한 프로브의 모니터가 여전히 거부된다면 그 로그부터 확인하세요.
 
 스위치를 켜도 루프백, 링크 로컬, 클라우드 메타데이터 엔드포인트는 열리지 **않습니다**. 이들은 모든 프로브에서 계속 거부되며, 이는 모니터 작성자가 소유하지 않은 네트워크에서 실행되는 프로브에 가장 중요합니다.
 
 > [!WARNING]
 > 다른 사람을 대신해 운영하는 프로브에서는 꺼 두세요.
 
-Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#프록시를-통해-연결).
+아웃바운드 프록시(`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) 뒤에 있는 프로브는 `NO_PROXY`에 지정된 호스트를 제외한 모니터의 HTTP 요청을 프록시를 통해 보내며, 네트워크 밖의 프록시는 보통 프라이빗 주소에 연결할 수 없습니다. 서버에 지정하는 것처럼 그 호스트들을 프로브의 `NO_PROXY`에 나열하세요: 이름으로, `.corp.example` 같은 접미사로, 또는 `10.0.0.0/8` 같은 주소 범위로 지정합니다. 주소 범위는 URL에 그 범위의 주소가 들어 있는 모니터와 일치하며, 그 범위의 주소로 확인되는 호스트 이름과는 일치하지 않습니다. 프로브의 모든 모니터가 이 목록을 같은 방식으로 읽습니다. [프록시를 통해 연결](/docs/probe/custom-probe#프록시를-통해-연결)을 참조하세요.
 
 ## 작동 확인
 

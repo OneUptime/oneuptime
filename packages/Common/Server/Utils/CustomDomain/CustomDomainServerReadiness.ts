@@ -17,6 +17,9 @@ import {
   CustomDomainServerReadinessResult,
 } from "../../../Types/CustomDomain/CustomDomainServerReadiness";
 import { normalizeDnsName } from "../../../Types/CustomDomain/DnsRecordCheck";
+import AddressCheckUtil, {
+  ADDRESS_CHECK_PROXY_HEADERS,
+} from "../../../Types/InstallationHealth/AddressCheck";
 import crypto from "crypto";
 import net from "net";
 
@@ -39,8 +42,14 @@ import net from "net";
  * asks whenever it opens, and each answer costs requests out of the server.
  */
 
-// A proof's nonce: 16 random bytes, as hex.
+/*
+ * A proof's nonce: 16 bytes, as hex. Those made since #12976 open with the
+ * moment they were made, in milliseconds, as 12 hex characters (6 bytes),
+ * and end with 10 random bytes: isFreshProof reads it, so a body sent to the
+ * readiness address (the address check's) needs a proof made minutes ago.
+ */
 const NONCE: RegExp = /^[0-9a-f]{32}$/;
+const NONCE_TIME_LENGTH: number = 12;
 
 // What the proof's key is derived for (TokenSigningKey.deriveKey).
 const PROOF_KEY_LABEL: string = "custom-domain-readiness-proof";
@@ -74,11 +83,50 @@ export default class CustomDomainServerReadiness {
       .digest("hex");
   }
 
-  // A proof this installation answers: a nonce and its signature.
-  public static createProof(): string {
-    const nonce: string = crypto.randomBytes(16).toString("hex");
+  /*
+   * How long a proof takes a body (isFreshProof): the address check sends
+   * its bodies within seconds of making it.
+   */
+  public static readonly PROOF_FRESH_FOR_IN_MS: number = 15 * 60 * 1000;
+
+  // A proof this installation answers: a nonce, made now, and its signature.
+  public static createProof(now?: Date): string {
+    const madeAt: string = Math.max(
+      0,
+      Math.floor((now || OneUptimeDate.getCurrentDate()).getTime()),
+    )
+      .toString(16)
+      .padStart(NONCE_TIME_LENGTH, "0")
+      .slice(-NONCE_TIME_LENGTH);
+    const nonce: string = `${madeAt}${crypto
+      .randomBytes((32 - NONCE_TIME_LENGTH) / 2)
+      .toString("hex")}`;
 
     return `${nonce}.${CustomDomainServerReadiness.sign(nonce)}`;
+  }
+
+  /*
+   * A valid proof made within PROOF_FRESH_FOR_IN_MS (createProof says when
+   * in its nonce): the readiness address reads a body only with one, so a
+   * proof seen once - on its way to a custom domain over plain HTTP - does
+   * not have this server read bodies for long.
+   */
+  public static isFreshProof(proof: string | undefined, now?: Date): boolean {
+    if (!CustomDomainServerReadiness.isValidProof(proof)) {
+      return false;
+    }
+
+    const madeAt: number = parseInt(
+      String(proof).slice(0, NONCE_TIME_LENGTH),
+      16,
+    );
+    const at: number = (now || OneUptimeDate.getCurrentDate()).getTime();
+
+    return (
+      Number.isFinite(madeAt) &&
+      madeAt <= at + 60 * 1000 &&
+      at - madeAt <= CustomDomainServerReadiness.PROOF_FRESH_FOR_IN_MS
+    );
   }
 
   /*
@@ -100,6 +148,15 @@ export default class CustomDomainServerReadiness {
    *     that ends TLS and sends no X-Forwarded-Proto makes the app write
    *     http:// links and keep custom domains' cookies off HTTPS.
    *
+   *   - forwardedFor: how many addresses X-Forwarded-For held (#12976):
+   *     one is OneUptime's own ingress's, each further one a proxy's in
+   *     front of it.
+   *   - proxyHeaders and via: the headers a proxy in front writes beyond
+   *     those OneUptime's ingress does (ADDRESS_CHECK_PROXY_HEADERS), by
+   *     name, and Via, which names the proxies: the address check tells
+   *     Cloudflare, Traefik, ingress-nginx and others apart by them, to say
+   *     each one's fix.
+   *
    * Only what the caller's own request carried, and nothing of the
    * installation's: a proof is made only by this installation, for the
    * doctor (behind the cluster key) and its own readiness check.
@@ -108,13 +165,78 @@ export default class CustomDomainServerReadiness {
     proof: string;
     req: ExpressRequest;
   }): JSONObject {
+    const headers: ExpressRequest["headers"] = data.req.headers || {};
+    const forwardedFor: string | Array<string> | undefined =
+      headers["x-forwarded-for"];
+    const via: string | Array<string> | undefined = headers["via"];
+
     return {
       proof: data.proof,
       request: {
         host: RequestTransport.requestHostnameOf(data.req),
         isHttps: data.req.secure === true,
+        forwardedFor: AddressCheckUtil.countForwardedFor(
+          Array.isArray(forwardedFor) ? forwardedFor.join(",") : forwardedFor,
+        ),
+        proxyHeaders: ADDRESS_CHECK_PROXY_HEADERS.filter(
+          (name: string): boolean => {
+            return headers[name] !== undefined;
+          },
+        ),
+        via: typeof via === "string" ? via.slice(0, 200) : null,
       },
     };
+  }
+
+  /*
+   * Reads a request's body and keeps none of it: how many bytes came, or
+   * null once more than `limit` did - the reading stops there - or when
+   * the request broke off. For the address check's bodies (#12976), which
+   * ask only whether a body of that size gets through to OneUptime.
+   */
+  public static async countBody(
+    req: ExpressRequest,
+    limit: number,
+  ): Promise<number | null> {
+    return await new Promise<number | null>(
+      (resolve: (value: number | null) => void) => {
+        let received: number = 0;
+        let settled: boolean = false;
+
+        const onData: (chunk: Buffer | string) => void = (
+          chunk: Buffer | string,
+        ): void => {
+          received += chunk.length;
+
+          if (received > limit) {
+            finish(null);
+          }
+        };
+
+        const finish: (value: number | null) => void = (
+          value: number | null,
+        ): void => {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          req.removeListener("data", onData);
+          resolve(value);
+        };
+
+        req.on("data", onData);
+        req.once("end", () => {
+          finish(received);
+        });
+        req.once("error", () => {
+          finish(null);
+        });
+        req.once("aborted", () => {
+          finish(null);
+        });
+      },
+    );
   }
 
   public static isValidProof(proof: string | undefined): boolean {

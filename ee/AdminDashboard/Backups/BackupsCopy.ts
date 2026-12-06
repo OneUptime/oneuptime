@@ -532,6 +532,7 @@ export const BACKUP_RUN_TRIGGER_COPY: Record<BackupRunTrigger, string> = {
   [BackupRunTrigger.Scheduled]: translationKey("Scheduled"),
   [BackupRunTrigger.Manual]: translationKey("Started by hand"),
   [BackupRunTrigger.BeforeRestore]: translationKey("Before a restore"),
+  [BackupRunTrigger.BeforeUpgrade]: translationKey("Before an upgrade"),
   [BackupRunTrigger.FoundAtDestination]: translationKey(
     "Found at the destination",
   ),

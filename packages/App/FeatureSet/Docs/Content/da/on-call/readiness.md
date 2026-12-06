@@ -18,7 +18,10 @@ flowchart TB
     member -->|"Nej"| unreachable["Unreachable"]
     member -->|"Ja"| usable{"En bekræftet metode<br/>på en aktiv kanal?"}
     usable -->|"Nej"| unreachable
-    usable -->|"Ja"| rules{"En regel for hver<br/>alvorlighed?"}
+    usable -->|"Ja"| delivered{"Blev de seneste tilkald<br/>leveret?"}
+    delivered -->|"Ikke på nogen metode"| unreachable
+    delivered -->|"Ikke på én metode"| setup
+    delivered -->|"Ja"| rules{"En regel for hver<br/>alvorlighed?"}
     rules -->|"Nej"| setup["Needs setup"]
     rules -->|"Ja"| ready["Klar"]
 ```
@@ -28,10 +31,12 @@ En modtager er enhver, en vagtpolitik kan tilkalde: en person, der er nævnt i e
 | Status | Hvad den betyder |
 | --- | --- |
 | **Klar** | Personen har en bekræftet metode på en kanal, projektet har slået til, og en regel for hver alvorlighed, på hver fane i sine vagtregler. |
-| **Kræver opsætning** | Personen kan nås, men nogle alvorligheder har ingen regel. Rækken tæller disse huller. |
-| **Utilgængelig** | Intet når personen: ingen bekræftet metode, hver bekræftet metode er på en kanal, projektet har slået fra, eller personen er ikke medlem af projektet. |
+| **Kræver opsætning** | Personen kan nås, men nogle alvorligheder har ingen regel, eller de seneste tilkald, der blev sendt til en af personens metoder, blev ikke leveret. Rækken tæller hullerne eller siger **Ikke leveret**. |
+| **Utilgængelig** | Intet når personen: ingen bekræftet metode, hver bekræftet metode er på en kanal, projektet har slået fra, eller dens seneste tilkald blev ikke leveret, eller personen er ikke medlem af projektet. |
 
 Et hul er en alvorlighed uden regel, på fanen for hændelser, hændelsesepisoder, advarsler eller advarselsepisoder. En regel, der bevidst slår en alvorlighed fra, er ikke et hul. Et tilkald, der rammer et hul, når alligevel personen på de bekræftede metoder, medmindre projektet har slået den mulighed fra: se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
+
+Parathed ser også på, hvad der blev af de seneste tilkald, der blev sendt til hvert SMS- og WhatsApp-nummer. Når de seneste 3 inden for de sidste 30 dage alle fejlede af en årsag, der ligger hos nummeret, f.eks. Twilio-fejl 30003 (telefonen er slukket eller uden for rækkevidde), 30005 (nummeret er ukendt) eller 21610 (personen svarede STOP), tæller det nummer ikke længere som en måde at nå personen på. **Dækning** i personens række markerer det **Ikke leveret** og siger hvorfor, med fejlkoden. Der sendes stadig tilkald til det, og det næste, der bliver leveret, får det til at tælle igen. En fejl, der ikke ligger hos nummeret, f.eks. en i din Twilio-konto, tæller ikke. Opkald, e-mails og push-notifikationer bedømmes ikke på denne måde.
 
 Når projektet beder alle på vagt om en telefonmetode, under **Telefon for folk på vagt**, bliver en modtager uden et bekræftet nummer til sms, telefonopkald eller WhatsApp også markeret med **Ingen telefonmetode**, uanset status, og Opsætningens tilstand nævner vedkommende. Ingen bliver låst ude: et tilkald når dem stadig på de metoder, de har.
 
@@ -46,7 +51,7 @@ Over listen tæller felterne **Modtagere**, **Klar**, **Kræver opsætning** og 
 | Kolonne | Hvad den viser |
 | --- | --- |
 | **Modtager** | Personen, med e-mailadresse. |
-| **Status** | **Klar**, **Utilgængelig** eller hvor mange huller personen har. |
+| **Status** | **Klar**, **Utilgængelig**, hvor mange huller personen har, eller **Ikke leveret**. |
 | **Kanaler** | Et segment pr. kanal: udfyldt for en bekræftet metode, hult for en, der ikke er bekræftet endnu. |
 | **Dækning** | Hvor mange alvorligheder der har en regel, på hver fane, ud af dem alle. |
 | **Nås via** | Hvordan politikkerne når personen: hvert team, der tilkalder personen via en eskaleringsregel, med dets navn, eller **Direkte**, **Tidsplan** eller **Tilsidesættelse**. |
@@ -87,7 +92,7 @@ En måde, som en person ikke har bekræftet, udelades, og de beholder deres egne
 
 ## Den ugentlige e-mail om parathed
 
-Én gang om ugen tjekker OneUptime hvert projekt, der har en vagtpolitik. Er nogen i det **Utilgængelig** eller **Kræver opsætning**, får Projektejere én e-mail, der viser dem i to grupper, hvem der slet ikke kan tilkaldes, og hvem der kan nås med huller, op til 20 navne i hver, med et link til siden Parathed.
+Én gang om ugen tjekker OneUptime hvert projekt, der har en vagtpolitik. Er nogen i det **Utilgængelig** eller **Kræver opsætning**, får Projektejerne én e-mail, der viser dem i grupper, hvem der slet ikke kan tilkaldes, hvem der kan nås med huller, og hvem der kan nås, men hvis seneste tilkald til én metode ikke blev leveret, op til 20 navne i hver, med et link til siden Parathed.
 
 En uge, hvor alle er klar, sender intet, så e-mailen betyder altid, at noget skal rettes. Når nogen slet ikke kan tilkaldes, starter emnet med `[Action Required]`.
 
@@ -111,6 +116,8 @@ Tiden registreres, efterhånden som folk går på og af vagt: fra en vagtplan, s
 
 :::details Nogen kan ikke nås, men har et bekræftet telefonnummer
 Personens metoder ligger måske alle på kanaler, projektet har slået fra: sms, opkald, WhatsApp og Telegram starter slået fra i et nyt projekt. Se [Slå en kanal til for dit projekt](/docs/notifications/notification-methods#slå-en-kanal-til-for-dit-projekt).
+
+Eller de seneste tilkald, der blev sendt til nummeret, blev ikke leveret: **Dækning** i personens række siger det så, med fejlkoden. Nummeret kan have skiftet ejer, telefonen kan være slukket, eller personen kan have svaret STOP. Bed personen om at tjekke det under **Brugerindstillinger → Notifikationsmetoder** eller om at tilføje en anden metode. Det næste tilkald, der bliver leveret til det, får det til at tælle igen.
 :::
 
 :::details Nogen mangler på listen

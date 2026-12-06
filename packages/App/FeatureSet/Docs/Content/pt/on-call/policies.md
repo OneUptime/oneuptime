@@ -160,7 +160,7 @@ Você encontra registros de execução em três lugares:
 - em **Plantão → Avançado → Registros de execução**, para todas as políticas, onde os acionamentos diretos de workflows e do chat aparecem como **Acionamento direto**;
 - na página **Execuções de plantão** de um incidente ou de um alerta.
 
-Cada linha mostra o que disparou a execução, quando, seu **Status** e quem a confirmou. **Ver linha do tempo** abre a **Linha do tempo de execução** dela: cada regra de escalonamento, quem ela acionou, por qual agendamento e como cada acionamento terminou. **Notificado por** mostra como cada acionamento chegou à pessoa: chamada telefônica, SMS, e-mail, notificação push e assim por diante. Um agendamento sem ninguém de plantão mostra **Ninguém estava de plantão** no lugar de uma pessoa. Um nível que não acionou ninguém diz por quê, com **Seguiu sem esperar** embaixo: a política não esperou por ele. Alguém que outra política, ou um acionamento enviado diretamente, já estava acionando mostra **Já chamado**: veja [Quando várias políticas acionam](#quando-várias-políticas-acionam). No OneUptime Cloud, os registros de execução precisam do plano **Growth**.
+Cada linha mostra o que disparou a execução, quando, seu **Status** e quem a confirmou. **Ver linha do tempo** abre a **Linha do tempo de execução** dela: cada regra de escalonamento, quem ela acionou, por qual agendamento e como cada acionamento terminou. **Notificado por** mostra como cada acionamento chegou à pessoa: chamada telefônica, SMS, e-mail, notificação push e assim por diante. Um agendamento sem ninguém de plantão mostra **Ninguém estava de plantão** no lugar de uma pessoa. Um nível que não acionou ninguém diz por quê, com **Seguiu sem esperar** embaixo: a política não esperou por ele. O mesmo acontece com um nível do qual nenhum acionamento foi entregue, que mostra **Nenhum acionamento deste nível foi entregue**. Alguém que outra política, ou um acionamento enviado diretamente, já estava acionando mostra **Já chamado**: veja [Quando várias políticas acionam](#quando-várias-políticas-acionam). No OneUptime Cloud, os registros de execução precisam do plano **Growth**.
 
 ## Arquivar ou excluir uma política
 
@@ -209,6 +209,8 @@ O OneUptime avança as políticas em andamento uma vez por minuto, então um ní
 
 :::details O próximo nível foi acionado na hora, sem esperar
 O nível anterior não tinha ninguém para acionar: nenhum destinatário, ninguém de plantão nos agendamentos dele ou ninguém que pudesse ser contatado. Um nível que não aciona ninguém não tem espera, então o próximo nível é acionado assim que a política chega a ele. **Ver linha do tempo** mostra por que esse nível não acionou ninguém.
+
+Ou todos os acionamentos que o nível anterior enviou foram informados como não entregues, como um SMS que a operadora não conseguiu entregar, e as pessoas dele não tinham mais nada a enviar: ninguém pôde ver o acionamento para confirmá-lo. O feed do incidente ou do alerta diz isso, depois de uma linha para cada acionamento que falhou, e **Quem foi avisado** no incidente ou no alerta diz por que cada um falhou. Veja [Como os níveis acionam as pessoas](/docs/on-call/escalation-rules#como-os-níveis-acionam-as-pessoas).
 :::
 
 :::details Um incidente mostra uma política que não acionou ninguém

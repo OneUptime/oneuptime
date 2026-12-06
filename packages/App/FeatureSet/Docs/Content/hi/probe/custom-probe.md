@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **OneUptime Cloud पर Growth प्लान।** प्रोब बनाने के लिए इसकी ज़रूरत होती है। सेल्फ़-होस्टेड इंस्टॉलेशन पर कोई प्लान सीमा नहीं होती।
 - **प्रोब बनाने की अनुमति।** यह प्रोजेक्ट स्वामियों, प्रोजेक्ट एडमिन और प्रोजेक्ट सदस्यों के पास होती है, और हर उस व्यक्ति के पास भी जिसकी भूमिका प्रोब बनाने देती है।
-- **उस नेटवर्क में एक मशीन जिसकी आप निगरानी करना चाहते हैं।** इसमें Docker, Docker Compose या Kubernetes, प्रोब जिन सेवाओं की जाँच करेगा उन तक रूट, और `ONEUPTIME_URL` तक बाहर जाने वाला HTTPS होना चाहिए। Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
+- **उस नेटवर्क में एक मशीन जिसकी आप निगरानी करना चाहते हैं।** इसमें Docker, Docker Compose या Kubernetes, प्रोब जिन सेवाओं की जाँच करेगा उन तक रूट, और `ONEUPTIME_URL` तक बाहर जाने वाला HTTPS होना चाहिए। इंटरनेट तक बाहर जाने वाला HTTPS वैकल्पिक है: [जब किसी प्रोब की इंटरनेट पहुँच चली जाए](#जब-किसी-प्रोब-की-इंटरनेट-पहुँच-चली-जाए) देखें।
 
 ## प्रोब इंस्टॉल करें
 
@@ -40,7 +40,7 @@ sequenceDiagram
 
 **मॉनिटर → सेटिंग्स → प्रोब** खोलें और **प्रोब बनाएँ** पर क्लिक करें। इसे **नाम** और **विवरण** दें: दोनों ज़रूरी हैं। **और फ़ील्ड** में **प्रोब लोगो** , **नए मॉनिटर में जोड़ें** , जिससे हर नया मॉनिटर इस प्रोब को चुने हुए शुरू होता है, और **लेबल** हैं।
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+सेल्फ़-होस्टेड OneUptime पर, कोई मास्टर एडमिन इसके बजाय Admin Dashboard में **सेटिंग्स > वैश्विक प्रोब** के अंतर्गत एक ग्लोबल प्रोब बना सकता है, जिसे हर प्रोजेक्ट इस्तेमाल कर सकता है। वहाँ **और फ़ील्ड** के अंतर्गत **नए मॉनिटर में जोड़ें** शुरू से चालू रहता है: नए मॉनिटर इस प्रोब के चुने हुए होने के साथ शुरू होते हैं, सिवाय उस प्रोजेक्ट के जिसने इस पेज पर **नए मॉनिटर में ग्लोबल प्रोब जोड़ें** बंद किया है। जो मॉनिटर पहले से हैं, उन पर प्रोब लगाने के लिए, उसके मेनू में **मौजूदा मॉनिटर में जोड़ें** चुनें, जो प्रोब जोड़ने से पहले बताता है कि वे कितने मॉनिटर हैं। यह उसे हर उस मॉनिटर में जोड़ता है जिसकी जाँच कोई प्रोब करता है, पर उन प्रोजेक्ट में नहीं, और किसी नेटवर्क डिवाइस के लिए बने मॉनिटर में नहीं, जो अपने डिवाइस का प्रोब रखता है। जिस मॉनिटर से किसी ने प्रोब हटाया था, उसे वह फिर से मिल जाता है।
 
 ### इसकी ID और कुंजी कॉपी करें
 
@@ -81,7 +81,7 @@ services:
 
 फिर इसे `docker compose up -d` से शुरू करें।
 @tab Kubernetes
-Put the probe's key in a Secret first, so that the Deployment does not hold it:
+प्रोब की कुंजी पहले एक Secret में रखें, ताकि Deployment उसे अपने पास न रखे:
 
 ```bash
 kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
@@ -150,13 +150,13 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 होस्ट नेटवर्किंग (`--network host`, `network_mode: host`) से प्रोब होस्ट का अपना नेटवर्क इस्तेमाल करता है, IPv6 समेत। होस्ट नेटवर्किंग के बिना चलाने से पहले [IPv6 गंतव्यों की निगरानी](#ipv6-गंतव्यों-की-निगरानी) पढ़ें।
 
-Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
+हर सेटअप प्रोब के क्रैश होने के बाद और उसके होस्ट के रीस्टार्ट होने के बाद उसे फिर से शुरू करता है: Docker और Docker Compose `unless-stopped` रीस्टार्ट पॉलिसी से, जिसे इंस्टॉल स्क्रिप्ट भी सेट करती है, और Kubernetes अपने Deployment से। किसी पुरानी कमांड से, `--restart` के बिना, शुरू किया गया प्रोब रीबूट के बाद रुका रहता है: `docker update --restart unless-stopped oneuptime-probe` से उसे यह पॉलिसी दें।
 
-Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+हर सेटअप प्रोब को उस रिलीज़ की इमेज से शुरू करता है जो यह OneUptime चलाता है, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, जैसा इंस्टॉल स्क्रिप्ट और प्रोब के पेज की कमांड करती हैं, ताकि OneUptime प्रोब को जो भी जाँच सौंपे, वह उसे चला सके। ये डॉक्स उस OneUptime की रिलीज़ बताते हैं जो इन्हें परोसता है: सेल्फ़-होस्टेड OneUptime पर, इन्हें वहीं खोलें, या प्रोब के पेज से कमांड कॉपी करें।
 
 होस्ट नेटवर्किंग के बिना, जैसे ऊपर वाले Kubernetes Deployment में या ब्रिज नेटवर्क पर Docker के साथ, प्रोब की जाँचें होस्ट के अपने पते से मशीन से बाहर जाती हैं, जिसे प्रोब अपने कंटेनर के अंदर से नहीं देख सकता। `PROBE_HOST_IP_ADDRESSES` उसे यह पता बताता है, ताकि [सुरक्षा इवेंट](/docs/telemetry/security-events) प्रोब की पोलिंग, डिस्कवरी और मॉनिटर जाँचों को उसका अपना काम पहचानें। Kubernetes Deployment इसे `status.hostIPs` से सेट करता है, जिसमें डुअल-स्टैक नोड के दोनों पते होते हैं; 1.29 से पुराने Kubernetes पर `status.hostIP` इस्तेमाल करें। Docker ब्रिज नेटवर्क पर होस्ट का पता खुद दें, जैसे `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`।
 
-The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
+Kubernetes Deployment `enableServiceLinks: false` भी सेट करता है। वरना Kubernetes प्रोब को उसके नेमस्पेस की हर Service के लिए एक वेरिएबल देता है, और `redis`, `database` या `clickhouse` नाम की Service उसे किसी OneUptime सेटिंग के नाम से `REDIS_PORT=tcp://10.96.12.7:6379` जैसा मान दे देती है: प्रोब उसे अनदेखा करता है और अपने लॉग में यह बताता है। अपनी 2Gi मेमोरी सीमा के साथ, प्रोब एक बार में एक सिंथेटिक जाँच चलाता है: [सिंथेटिक मॉनिटर](/docs/monitor/synthetic-monitor) बताता है कि एक साथ ज़्यादा जाँचों के लिए क्या चाहिए। जब `/status/live` जवाब देना बंद करता है तो Kubernetes प्रोब को रीस्टार्ट करता है, और जब `/status/ready` बताता है कि वह OneUptime से जुड़ गया है, तब उसे तैयार गिनता है।
 
 ### जाँचें कि यह कनेक्ट होता है
 
@@ -178,9 +178,9 @@ The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kuber
 
 ## प्रोब अपडेट करें
 
-A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
+प्रोब उस इमेज की रिलीज़ चलाता है जिससे उसे शुरू किया गया था। उसे अपडेट करने के लिए, उसे उसी प्रोब ID और कुंजी के साथ, OneUptime जो रिलीज़ चलाता है उसकी इमेज, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, से फिर से शुरू करें। `oneuptime/probe:release` इमेज हमेशा नवीनतम रिलीज़ होती है, जो किसी सेल्फ़-होस्टेड OneUptime से नई हो सकती है।
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+जो सर्वर स्टेबल चैनल का पालन करता है, उसका प्रोब इसके बजाय नवीनतम स्टेबल रिलीज़, `oneuptime/probe:stable`, चला सकता है: [रिलीज़ चैनल](/docs/installation/upgrading#रिलीज़-चैनल) देखें।
 
 :::tabs
 @tab Docker
@@ -192,7 +192,7 @@ docker rm -f oneuptime-probe
 फिर [प्रोब चलाएँ](#प्रोब-चलाएँ) वाला कमांड दोबारा चलाएँ।
 @tab Docker Compose
 
-Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+`docker-compose.yml` में प्रोब की `image` को `oneuptime/probe:{{PROBE_IMAGE_TAG}}` पर सेट करें, फिर:
 
 ```bash
 docker compose pull oneuptime-probe
@@ -203,33 +203,33 @@ docker compose up -d oneuptime-probe
 kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+यही इमेज `oneuptime-probe.yaml` में लिखें, ताकि फ़ाइल फिर से लागू करने पर भी यही रहे।
 @tab install.sh
 ```bash
 ./oneuptime-probe/update.sh
 ```
 
-`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+`update.sh` प्रोब के फ़ोल्डर में है, `./oneuptime-probe`, जब तक आप `ONEUPTIME_PROBE_DIR` सेट न करें। यह OneUptime से पूछता है कि वह कौन-सी रिलीज़ चलाता है, प्रोब को उस रिलीज़ की इमेज से शुरू करता है और रिलीज़ को प्रोब की `.env` में लिखता है। जब OneUptime तक नहीं पहुँचा जा सकता, तो यह कुछ नहीं बदलता और यह बताता है। जो प्रोब इंस्टॉल स्क्रिप्ट के `update.sh` लिखने से पहले इंस्टॉल हुआ था, उसके लिए उसी ID और कुंजी के साथ `install.sh` फिर से चलाएँ।
 
-To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
+किसी के `update.sh` चलाए बिना प्रोब को OneUptime की रिलीज़ पर बनाए रखने के लिए, `install.sh` चलाते समय `ONEUPTIME_PROBE_DAILY_UPDATE=true` सेट करें: यह `update.sh` को, इसे चलाने वाले उपयोगकर्ता के crontab में, दिन में एक बार चलने के लिए जोड़ देता है।
 :::
 
 प्रोब के पेज पर **प्रोब स्थिति** के नीचे वह संस्करण दिखता है जो वह चलाता है। 17.1.0 से पुराना प्रोब किसी [वन-टाइम कोड सीक्रेट](/docs/monitor/monitor-secrets#वन-टाइम-कोड-से-साइन-इन-करना) के कोड नहीं बना सकता: उसका पेज यह बताता है, और वह जिस मॉनिटर की जाँच करता है, उसका फ़ॉर्म भी। यही बात उस प्रोब पर भी लागू होती है जो किसी API मॉनिटर की ऐसी अनुरोध बॉडी भेजने के लिए बहुत पुराना है जो JSON ऐरे, एक मान या टेक्स्ट हो।
 
-A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
+OneUptime से बाद की रिलीज़ वाला प्रोब, जैसे कोई प्रोब जिसे किसी सेल्फ़-होस्टेड OneUptime के उस रिलीज़ पर अपग्रेड होने से पहले `oneuptime/probe:release` से शुरू किया गया था, अपने पेज पर भी यह बताता है, साथ में OneUptime की रिलीज़ की वह इमेज जिससे उसे शुरू करना है।
 
 जब कोई प्रोब OneUptime से एक या अधिक मेजर रिलीज़ पीछे रह जाता है, तो उसके स्वामियों को एक बार बताया जाता है, साथ में यह कि उसमें क्या नहीं है और इस सेक्शन का लिंक; बिना स्वामी वाला प्रोब प्रोजेक्ट स्वामियों को बताता है। उन्हें दोबारा तभी बताया जाता है जब वह किसी बाद की मेजर रिलीज़ से पीछे रह जाए, या अपडेट होने के बाद फिर से पीछे रह जाए। हर व्यक्ति **उपयोगकर्ता सेटिंग्स → सूचना सेटिंग्स** में **प्रोब एक मेजर रिलीज़ पीछे** से चुनता है कि उसे यह कैसे पता चले: शुरुआत में ईमेल से। जो प्रोब सिर्फ़ माइनर रिलीज़ से पीछे है, वह अपने पेज पर यह दिखाता है, और किसी को नहीं बताया जाता।
 
 ## चेक-इन करते समय प्रोब क्या भेजता है
 
-Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
+प्रोब जो भी अनुरोध भेजता है, उसमें उसकी ID और कुंजी, वह जो रिलीज़ चलाता है और वह क्या कर सकता है, यह सब होता है, और हर मिनट वह उन पतों के साथ चेक इन करता है जिनसे वह खुद को जानता है, और यह भी कि पिछले चेक-इन के बाद उस पर क्या गलत हुआ। आपके नेटवर्क के बारे में और कुछ नहीं भेजा जाता, सिवाय उसकी जाँचों के नतीजों के और उसकी चेतावनियाँ और त्रुटियाँ जो कहती हैं उसके।
 
 | फ़ील्ड | कब भेजा जाता है | OneUptime इससे क्या करता है |
 | --- | --- | --- |
 | `probeVersion` | हर अनुरोध के साथ | प्रोब जो रिलीज़ चला रहा है उसे सहेजता है। उसका पेज और **कस्टम प्रोब** बताते हैं कि वह OneUptime से पुराना कब है, और एक मेजर रिलीज़ पीछे रह जाने पर उसके स्वामियों को एक बार बताया जाता है। |
 | `probeCapabilities` | हर अनुरोध के साथ | प्रोब को सिर्फ़ वही काम देता है जो वह कर सकता है। जिस जाँच को नए प्रोब की ज़रूरत है, वह प्रोब को अपडेट करने को कहने वाले वाक्य के साथ विफल होती है। |
 | `probeInterfaceAddresses` | हर मिनट एक बार | प्रोब के नेटवर्क इंटरफ़ेस के पते, और `PROBE_HOST_IP_ADDRESSES` उसे जो पते देता है, उन्हें सहेजता है। [सुरक्षा इवेंट](/docs/telemetry/security-events) इनसे आपके नेटवर्क फ़्लो में प्रोब की अपनी पोलिंग, डिस्कवरी और मॉनिटर जाँचों को पहचानते हैं, और ब्लॉकलिस्ट इन्हें कभी ब्लॉक नहीं करती। लूपबैक, लिंक-लोकल और मल्टीकास्ट पते छोड़ दिए जाते हैं। |
-| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
+| `recentProblems` | चेक-इन के साथ, जब कुछ नया हो | प्रोब की लॉग की गई चेतावनियाँ और त्रुटियाँ (ज़्यादा से ज़्यादा आख़िरी 50), हर बार जब वह OneUptime तक नहीं पहुँच सका, और स्टार्टअप पर प्रिंट हुई सेटिंग्स, जो एक बार और फिर हर घंटे भेजी जाती हैं, 24 घंटे तक केवल Valkey में रखता है। कुंजियाँ और पासवर्ड छिपे रहते हैं, जैसे उसके लॉग में। उसका पेज उन्हें **हाल की समस्याएँ** और **स्टार्टअप सेटिंग्स** के अंतर्गत प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन को दिखाता है। जब प्रोब `PROBE_SEND_RECENT_LOGS=false` के साथ शुरू किया गया हो, तब नहीं भेजा जाता। |
 
 OneUptime वह पता भी सहेजता है जहाँ से प्रोब चेक-इन करता है, जैसा OneUptime उसे देखता है: अगर आपके नेटवर्क में NAT है, तो उसका पता। प्रोब का पेज, प्रोब पढ़ सकने वाले हर व्यक्ति को, **प्रोब स्थिति** के नीचे दोनों को **चेक-इन पता** और **इंटरफ़ेस पते** के रूप में दिखाता है, और जिस प्रोब ने अभी तक चेक-इन नहीं किया उसके लिए कोई भी नहीं।
 
@@ -341,7 +341,7 @@ spec:
 - **मॉनिटर की HTTP जाँचें** : Website, API, बाहरी स्थिति पृष्ठ, Custom Code, SSL प्रमाणपत्र, Synthetic और डोमेन मॉनिटर। SSL प्रमाणपत्र और Synthetic मॉनिटर `HTTPS_PROXY_URL` इस्तेमाल करते हैं, या केवल वही सेट होने पर `HTTP_PROXY_URL`।
 - **बाकी जाँचें नहीं।** Ping, Port, DNS, SNMP और दूसरी जाँचें जो HTTP नहीं हैं, सीधे कनेक्ट करती हैं।
 
-A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
+`NO_PROXY` की कोई प्रविष्टि एक होस्ट नाम (`api.internal`), आगे बिंदु वाला डोमेन या उसके नीचे हर नाम के लिए `*.` (`.internal.example.com`), इनमें से कोई भी `:port` के साथ, एक पता (`10.0.0.5`, `fd00::5`), एक पता रेंज (`10.0.0.0/8`, `fd00::/8`), या सब कुछ के लिए `*` होती है। रेंज उस मॉनिटर से मेल खाती है जिसके URL में उस रेंज का कोई पता हो, ऐसे होस्ट नाम से नहीं जो उसमें रिज़ॉल्व होता है: ऐसे नाम भी सूची में डालें। हर मॉनिटर सूची को एक ही तरह पढ़ता है, और प्रोब स्टार्टअप पर हर उस प्रविष्टि के लिए चेतावनी लॉग करता है जिसे वह पढ़ नहीं सकता, और उसे अनदेखा करता है। छोटे अक्षरों वाले नाम `http_proxy`, `https_proxy` और `no_proxy`, और `HTTP_PROXY` और `HTTPS_PROXY` भी काम करते हैं।
 
 ## IPv6 गंतव्यों की निगरानी
 
@@ -430,7 +430,7 @@ Docker Engine 27 और बाद के संस्करण नेटवर�
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | मेगाबाइट में मेमोरी, जिसमें यह प्रोब प्रमाणपत्र रद्दीकरण सूचियाँ (CRL) रखता है, न्यूनतम 1। हर CRL उसके जारीकर्ता के अगले अपडेट तक, अधिकतम एक घंटे, रखी जाती है, और फिर केवल तभी दोबारा डाउनलोड की जाती है जब वह बदल गई हो। अगर आपके मॉनिटर जिन CRL का उपयोग करते हैं वे इसमें नहीं समातीं, तो प्रोब उनमें से कुछ को समय से पहले डाउनलोड करता है, और घंटे में अधिकतम एक बार लॉग में चेतावनी लिखता है। |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | प्रोब एक साथ कितने नेटवर्क डिवाइस पोल करता है। बहुत से डिवाइस पोल करने वाले प्रोब के लिए इसे बढ़ाएँ। |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | विफल नेटवर्क मॉनिटर जाँचों के बाद प्रोब एक साथ अधिकतम कितने ट्रेसरूट चलाता है, 1 से 64 तक। |
-| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | `false` पर सेट करें, ताकि जब प्रोब ने अपनी पहले की इंटरनेट पहुँच खो दी हो, तब किसी सार्वजनिक पते की हर विफल जाँच रिपोर्ट हो, बजाय इसके कि प्रोब के वापस आने तक उसका नतीजा रोका जाए। [जब किसी प्रोब की इंटरनेट पहुँच चली जाए](#जब-किसी-प्रोब-की-इंटरनेट-पहुँच-चली-जाए) देखें। |
 
 Synthetic मॉनिटर जिन सीमाओं में चलता है (एक साथ कितने, उनकी मेमोरी और उनकी डिस्क), वे [सिंथेटिक मॉनिटर](/docs/monitor/synthetic-monitor) पेज पर हैं।
 
@@ -448,7 +448,7 @@ Synthetic मॉनिटर जिन सीमाओं में चलता
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | OneUptime को एक बैच अनुरोध में प्रोब द्वारा भेजे जाने वाले नेटवर्क डिवाइस पोल परिणामों की अधिकतम संख्या, 1 से 100 तक। |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | नेटवर्क डिवाइस पोल परिणामों का आंशिक बैच भेजने से पहले मिलीसेकंड में अधिकतम प्रतीक्षा समय, 0 से 10000 तक। |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime के व्यस्त होने पर प्रोब की मेमोरी में रखे जाने वाले न भेजे गए नेटवर्क डिवाइस पोल परिणामों की अधिकतम संख्या, 1 से 20000 तक। |
-| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#चेक-इन-करते-समय-प्रोब-क्या-भेजता-है). |
+| `PROBE_SEND_RECENT_LOGS` | `true` | `false` पर सेट करें, ताकि प्रोब की लॉग की गई चेतावनियाँ और त्रुटियाँ, वे समय जब वह OneUptime तक नहीं पहुँच सका, या उसकी स्टार्टअप सेटिंग्स उसके चेक-इन के साथ न भेजी जाएँ: वे उसके अपने लॉग में रहती हैं। [चेक-इन करते समय प्रोब क्या भेजता है](#चेक-इन-करते-समय-प्रोब-क्या-भेजता-है) देखें। |
 
 ### नेटवर्क डिस्कवरी
 
@@ -501,12 +501,12 @@ Syslog रिसीवर एक मिनट में अधिकतम `PROB
 
 जब प्रोब के OneUptime को भेजे अनुरोध सफल होना बंद हो जाते हैं, तो प्रोब को `Disconnected` चिह्नित किया जाता है। प्रोब का लॉग बताता है कि हर विफल अनुरोध कहाँ अटका, इसलिए आपको शायद ही कभी अंदाज़ा लगाना पड़ता है।
 
-Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+प्रोब के फिर से OneUptime तक पहुँचने पर, आप यही उसके पेज पर पढ़ सकते हैं, उसके होस्ट पर शेल के बिना। **हाल की समस्याएँ** बताता है कि कब से कब तक वह OneUptime तक नहीं पहुँच सका, कितने अनुरोध विफल हुए, वे कहाँ अटके और उसका कनेक्टिविटी सेल्फ़-टेस्ट कैसा रहा, और उसकी लॉग की गई चेतावनियाँ और त्रुटियाँ सूचीबद्ध करता है। **स्टार्टअप सेटिंग्स** वह एनवायरनमेंट ब्लॉक दिखाता है जो उसने स्टार्टअप पर प्रिंट किया। दोनों प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन को 24 घंटे तक दिखाए जाते हैं; किसी ग्लोबल प्रोब के ये Admin Dashboard में **OneUptime स्वास्थ्य > ग्लोबल प्रोब** के अंतर्गत होते हैं। जब तक प्रोब OneUptime तक नहीं पहुँच सकता, वह कुछ नहीं भेज सकता, इसलिए उसका लॉग पढ़ें।
 
 :::steps
 #### शुरू होने पर प्रिंट हुआ एनवायरनमेंट ब्लॉक पढ़ें
 
-Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
+हर प्रोब बूट होने पर एक JSON ब्लॉक प्रिंट करता है, जिसमें वह OneUptime URL होता है जिसका वह इस्तेमाल कर रहा है, उसकी अनुरोध समय-सीमा, उसकी प्रॉक्सी सेटिंग्स, उसे विरासत में मिले DNS रिज़ॉल्वर, Node/OS संस्करण, और यह कि TLS सत्यापन बंद किया गया है या नहीं। उसका पेज इसे **स्टार्टअप सेटिंग्स** के अंतर्गत दिखाता है। जब भी आप कोई समस्या रिपोर्ट करें, यह ब्लॉक शामिल करें।
 
 #### विफलता रिपोर्ट ढूँढें
 
@@ -556,48 +556,48 @@ OneUptime सर्वर की तरफ़ भी, जिस प्रोब 
 
 जब तक वह अपने डिवाइस में पीछे रहता है, उसका पेज बताता है कि वह एक मिनट में कितने डिवाइस पोल करता है, हर डिवाइस को तय जितनी बार पोल करने के लिए उसे कितने पोल करने होंगे, और बराबर चलते रहने के लिए `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` को कितनी कॉपियों पर किस मान पर सेट करना है। उसके मालिकों को मिलने वाली सूचना भी यही बताती है। जिन प्रोब को सेल्फ़-होस्टेड OneUptime ख़ुद चलाता है, उनके लिए एडमिन डैशबोर्ड का OneUptime स्वास्थ्य बताता है कि क्या सेट करना है।
 
-### When a probe loses its internet access
+### जब किसी प्रोब की इंटरनेट पहुँच चली जाए
 
-A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+जो प्रोब इंटरनेट तक पहुँचता है, वह शुरू होने पर और हर दस मिनट में जाँचता है कि वह अब भी पहुँचता है: वह अपनी प्रॉक्सी सेटिंग्स से होकर HTTPS पर google.com, facebook.com, microsoft.com, youtube.com और apple.com से पूछता है। जब वह इनमें से किसी तक पहुँचा था और अब किसी तक नहीं पहुँचता, तो उसका बाहर का रास्ता बंद हो गया है (फ़ायरवॉल या प्रॉक्सी में बदलाव, उसके होस्ट पर विफल होता DNS रिज़ॉल्वर, NAT गेटवे का आउटेज), और इसके साथ किसी सार्वजनिक पते की हर जाँच विफल होती है। तब प्रोब:
 
-- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
-- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+- एक पंक्ति लॉग करता है जो यह बताती है, और अपने चेक-इन के साथ बताता है कि कब और क्यों: Admin Dashboard में OneUptime स्वास्थ्य इसका नाम लेता है, और कस्टम प्रोब का पेज **इंटरनेट पहुँच** के अंतर्गत यह बताता है;
+- सार्वजनिक पतों की अपनी विफल जाँचों के नतीजे तब तक रोके रखता है जब तक वह फिर से साइटों तक नहीं पहुँचता, जैसा OneUptime Cloud के प्रोब करते हैं, ताकि उनके मॉनिटर एक साथ डाउन होने के बजाय अपनी स्थिति बनाए रखें। विफल जाँच साइटों से फिर से पूछती है, इसलिए रोकना पहली विफल जाँच से शुरू होता है। निजी पतों की जाँचें (RFC 1918, CGNAT और IPv6 यूनीक-लोकल पते, सिंगल-लेबल नाम, `.local` या `.internal` पर ख़त्म होने वाले नाम, और ऐसे पतों में रिज़ॉल्व होने वाले नाम) फिर भी रिपोर्ट होती हैं, और हर Test Monitor रन भी।
 
-Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+हर विफल जाँच को जैसी है वैसी रिपोर्ट करने के लिए `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` सेट करें। जो प्रोब शुरू होने के बाद से इनमें से किसी साइट तक नहीं पहुँचा, जैसे एयर-गैप्ड नेटवर्क में कोई प्रोब, वह कभी कोई नतीजा नहीं रोकता: वह हर जाँच वैसे ही रिपोर्ट करता है जैसे हमेशा करता था।
 
-When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
+जब एक से ज़्यादा प्रोब एक ही मॉनिटर की जाँच करते हैं, तो OneUptime उस प्रोब का नाम भी लेता है जो वह विफल करता है जो दूसरे पास करते हैं: कम से कम 10 ऐसे मॉनिटर की उसकी 80% से ज़्यादा जाँचें, जिन्हें किसी दूसरे प्रोब ने पिछले 10 मिनट में अप देखा। OneUptime स्वास्थ्य यह बताता है, और कस्टम प्रोब का पेज **दूसरे प्रोब** के अंतर्गत।
 
 ### अन्य समस्याएँ
 
 :::details प्रोब शुरू होते ही रुक जाता है
-Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
+उसका लॉग बताता है कि क्या कमी है: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, या `PROBE_ID is not set`। जब तीनों सेट हों पर ID और कुंजी किसी प्रोब से मेल न खाएँ, तो OneUptime उन्हें अस्वीकार करता है और प्रोब तुरंत रुक जाता है, उसके लॉग में OneUptime के जवाब के साथ: `No probe has this ID and key`। **आईडी और कुंजी दिखाएँ** से ID और कुंजी फिर से कॉपी करें।
 
-When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
+जब ID किसी प्रोब की हो और कुंजी उसकी कुंजी न हो, तो प्रोब का पेज भी, उसकी कनेक्शन स्थिति के नीचे, यह बताता है: प्रोब को पिछली बार कब अस्वीकार किया गया, और किस पते से, 24 घंटे तक।
 :::
 
-:::details The probe started while OneUptime could not be reached
-It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::details OneUptime तक पहुँच न होने के दौरान प्रोब शुरू हुआ
+वह कोशिश करता रहता है, और OneUptime के जवाब देते ही जुड़ जाता है: पहली विफलता के 30 सेकंड बाद, फिर हर विफलता के बाद दोगुने समय पर, अधिकतम हर 5 मिनट में। हर विफलता लॉग होती है, कि क्या गलत हुआ और प्रोब फिर कब कोशिश करेगा, `Failed to register probe` से शुरू होकर। जब तक वह जुड़ नहीं जाता, `/status/ready` जवाब देता है कि वह अभी रजिस्टर नहीं हुआ है।
 :::
 
-:::details The probe is Disconnected after its host restarted
-It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
+:::details होस्ट के रीस्टार्ट होने के बाद प्रोब डिस्कनेक्टेड है
+वह बिना रीस्टार्ट पॉलिसी के शुरू किया गया था, इसलिए वह रुका रहा। उसे `docker start oneuptime-probe` से शुरू करें, फिर `docker update --restart unless-stopped oneuptime-probe` से उसे पॉलिसी दें, ताकि अगले रीस्टार्ट के बाद वह अपने आप शुरू हो।
 :::
 
 :::details किसी के कुंजी रीसेट करने तक प्रोब चल रहा था
 प्रोब के पेज पर **प्रोब कुंजी रीसेट करें** नई कुंजी बनाता है, और पुरानी तुरंत काम करना बंद कर देती है। **आईडी और कुंजी दिखाएँ** से नई कुंजी कॉपी करें, उसे `PROBE_KEY` के रूप में सेट करें और प्रोब रीस्टार्ट करें।
 
-Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
+तब तक, प्रोब का पेज उसकी कनेक्शन स्थिति के नीचे यह बताता है: प्रोब को पिछली बार कब अस्वीकार किया गया, किस पते से, और यह कि वह जो कुंजी भेजता है वह रीसेट से पहले वाली है।
 :::
 
-:::details A self-hosted global probe shows twice, and the old one stays Disconnected
-A global probe is known by its key alone. Started with a new key, it registers as a new global probe of the same name, and every monitor stays on the old one, which stays **Disconnected**. This happens when the key is generated again, for example by the Helm chart under Argo CD or `helm template` without `gitops: argocd`. The server's log then names the new probe and says what to do. OneUptime never moves the monitors on its own: anyone with `REGISTER_PROBE_KEY` can register a probe of any name, so a name proves nothing. New monitors are no longer given a global probe that has been **Disconnected** for more than a day.
+:::details सेल्फ़-होस्टेड ग्लोबल प्रोब दो बार दिखता है, और पुराना डिस्कनेक्टेड रहता है
+ग्लोबल प्रोब केवल अपनी कुंजी से पहचाना जाता है। नई कुंजी के साथ शुरू होने पर, वह उसी नाम के एक नए ग्लोबल प्रोब के रूप में रजिस्टर होता है, और हर मॉनिटर पुराने पर ही रहता है, जो **डिस्कनेक्टेड** रहता है। ऐसा तब होता है जब कुंजी फिर से बनाई जाती है, उदाहरण के लिए Argo CD के तहत Helm चार्ट द्वारा, या `gitops: argocd` के बिना `helm template` द्वारा। तब सर्वर का लॉग नए प्रोब का नाम लेता है और बताता है कि क्या करना है। OneUptime मॉनिटर कभी अपने आप नहीं ले जाता: `REGISTER_PROBE_KEY` वाला कोई भी किसी भी नाम का प्रोब रजिस्टर कर सकता है, इसलिए नाम से कुछ साबित नहीं होता। जो ग्लोबल प्रोब एक दिन से ज़्यादा समय से **डिस्कनेक्टेड** है, वह अब नए मॉनिटर को नहीं दिया जाता।
 
-To get the monitors checked again, do one of these in the Admin Dashboard, under **Settings > Global Probes**:
+मॉनिटर की फिर से जाँच करवाने के लिए, Admin Dashboard में **सेटिंग्स > वैश्विक प्रोब** के अंतर्गत इनमें से एक करें:
 
-- Give the probe its old key back. Pick **Show ID and Key** on the old row, set that key as the probe's `PROBE_KEY` (the probe's `key` in the Helm chart's values, or `GLOBAL_PROBE_1_KEY` in `config.env`), restart the probe, then delete the new row.
-- Or pick **Move Monitors** on the old row and choose the new probe. Every monitor of the old probe, in every project, moves to it in one step. A monitor that already runs on both keeps both. Then delete the old row.
+- प्रोब को उसकी पुरानी कुंजी वापस दें। पुरानी पंक्ति पर **ID और कुंजी दिखाएं** चुनें, वह कुंजी प्रोब की `PROBE_KEY` के रूप में सेट करें (Helm चार्ट की वैल्यू में प्रोब की `key`, या `config.env` में `GLOBAL_PROBE_1_KEY`), प्रोब को रीस्टार्ट करें, फिर नई पंक्ति हटाएँ।
+- या पुरानी पंक्ति पर **मॉनिटर स्थानांतरित करें** चुनें और नया प्रोब चुनें। पुराने प्रोब का हर मॉनिटर, हर प्रोजेक्ट में, एक ही चरण में उस पर चला जाता है। जो मॉनिटर पहले से दोनों पर चलता है, वह दोनों रखता है। फिर पुरानी पंक्ति हटाएँ।
 
-Pin the key so it does not change again: with the Helm chart, set the probe's `key` or `existingSecret`, or `gitops: argocd` (see the chart's [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
+कुंजी को पिन करें ताकि वह फिर न बदले: Helm चार्ट के साथ, प्रोब की `key` या `existingSecret` सेट करें, या `gitops: argocd` (चार्ट का [Argo CD और `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) देखें)।
 :::
 
 :::details कोई मॉनिटर कहता है कि वह किसी निजी पते तक नहीं पहुँच सकता

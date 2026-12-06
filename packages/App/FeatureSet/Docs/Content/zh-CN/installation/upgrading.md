@@ -101,6 +101,27 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 `helm list -n <namespace>` 会显示该发布及其 chart，例如版本 `18.4.0` 对应 `oneuptime-18.4.0`。在 Argo CD 下，删除该 Job 并同步。设置了 `migrate.enabled: false` 时，Pod 会在启动时运行迁移：请改为重启它们。
 :::
 
+### Upgrade with one command
+
+On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+
+1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
+2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
+3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
+4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
+5. **It starts the new version.** The app restarts first, with no migration left to run. Until it answers, the ingress serves status pages from its cache. Then `npm start` checks what started.
+6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+
+```bash
+npm run upgrade
+```
+
+`npm run update`, and `docker compose pull` followed by `npm start`, still work. With them the app applies the migrations as it starts, and status pages do not answer until it has.
+
+### The upgrade report
+
+Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
+
 ### 查找你的版本的说明
 
 | 升级 | 你需要做什么 |
@@ -284,6 +305,19 @@ helm rollback my-oneuptime
 `helm rollback` 会把 chart、你的 values 和镜像回退到上一个修订版本。`helm history my-oneuptime` 会列出各个修订版本，`helm rollback my-oneuptime <revision>` 会回滚到其中之一。只要 `image.tag` 指定的是一个版本（已发布的 chart 就是这样设置的），镜像就会回退：`release` 会跟随每个版本，因此 Pod 会再次拉取最新版本。数据库会保持较新版本的迁移 Job 留下的状态，较旧版本的 Pod 会在其上运行。
 
 使用 CloudNativePG 时，`helm.sh/resource-policy: keep` 会让 chart 的 `Cluster` 及其卷在 `helm rollback` 和 `helm uninstall` 之后仍保留在原处。CloudNativePG 会把卷快照恢复为一个从该快照启动的新集群（`bootstrap.recovery`），如 chart 的 [PostgreSQL 说明](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)所述。
+
+#### The backup taken before an upgrade
+
+With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
+
+An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+
+:::tabs
+@tab Docker Compose
+`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. Without it, as with `docker compose pull` and `npm start`, no release runs to take the backup when the new one starts: it waits three minutes for one, then migrates without it, and says so in its log.
+@tab Kubernetes
+The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+:::
 
 #### 跨主要版本回滚
 

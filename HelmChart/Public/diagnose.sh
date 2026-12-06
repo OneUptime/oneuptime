@@ -2385,18 +2385,50 @@ check_valkey() {
   if [ -n "$max_bytes" ] && [ "$max_bytes" -gt 0 ] 2>/dev/null; then
     local pct=$(( used_bytes * 100 / max_bytes ))
     step "memory pct : ${pct}% of maxmemory"
-    if [ "$pct" -ge 85 ]; then
-      warn "Valkey memory at ${pct}% of maxmemory"
-      add_finding "WARN" "valkey-memory" "valkey" \
-        "Valkey memory at ${pct}% of maxmemory" \
-        "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+    # OneUptime Health's one rule (HealthThresholds, #12768): worth a look
+    # from 70%, something to fix from 85%, where OneUptime refuses
+    # telemetry. When OneUptime answered its own checks above, its
+    # valkey-memory finding says so, of every Valkey it uses.
+    if [ "$SERVER_FINDINGS_ANSWERED" != "true" ]; then
+      if [ "$pct" -ge 85 ]; then
+        crit "Valkey memory at ${pct}% of maxmemory"
+        add_finding "CRIT" "valkey-memory" "valkey" \
+          "Valkey memory at ${pct}% of maxmemory: from 85%, OneUptime refuses telemetry" \
+          "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+      elif [ "$pct" -ge 70 ]; then
+        warn "Valkey memory at ${pct}% of maxmemory"
+        add_finding "WARN" "valkey-memory" "valkey" \
+          "Valkey memory at ${pct}% of maxmemory" \
+          "Raise valkey.master.resources.limits.memory and maxmemory in values.yaml."
+      fi
     fi
   fi
   if [ -n "$evicted" ] && [ "$evicted" -gt 0 ] 2>/dev/null; then
-    crit "Valkey has evicted ${evicted} keys — cache or queue data is being lost"
-    add_finding "CRIT" "valkey-evictions" "valkey" \
-      "Valkey has evicted ${evicted} keys" \
-      "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
+    # evicted_keys counts from Valkey's start (#12769). This keeps no
+    # earlier reading, so it goes by how long Valkey has run: a count on
+    # one up for less than an hour is recent. On one up for longer it
+    # cannot tell when; OneUptime's own valkey-evictions finding, above
+    # when it answered, says how many in the last 30 minutes.
+    local valkey_uptime since=""
+    valkey_uptime=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO server 2>/dev/null | grep -E "^uptime_in_seconds:" | tr -d '\r' | cut -d: -f2)
+    if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 3600 ] 2>/dev/null; then
+      if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
+        info "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago; OneUptime's own checks above say whether any in the last 30 minutes."
+      else
+        warn "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago"
+        add_finding "WARN" "valkey-evictions" "valkey" \
+          "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago, and this cannot tell when" \
+          "Read evicted_keys again in a few minutes ($cli INFO stats in $pod): if it grew, raise Valkey memory (values.yaml: valkey.master.resources.limits.memory) and set maxmemory-policy to 'noeviction'."
+      fi
+    else
+      if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 0 ] 2>/dev/null; then
+        since=" since it started $(span_words "$valkey_uptime") ago"
+      fi
+      crit "Valkey has evicted ${evicted} keys${since} — cache or queue data is being lost"
+      add_finding "CRIT" "valkey-evictions" "valkey" \
+        "Valkey has evicted ${evicted} keys${since}" \
+        "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
+    fi
   fi
 
   # Queue backlog (BullMQ uses bull:* keys). When split Queue Valkey is enabled,
@@ -3389,7 +3421,13 @@ check_ingress() {
   local pod
   pod=$(first_ready_pod "app=${RELEASE}-nginx")
   if [ -z "$pod" ]; then
-    info "No nginx pod found — may be using cluster ingress controller. Skipping."
+    # An Ingress, a Gateway or a load balancer of yours fronts the release:
+    # what it lets through was checked from the app pod (#12976).
+    if [ "$ADDRESS_CHECK_RAN" = "true" ]; then
+      info "No nginx pod found: an ingress controller or load balancer of your cluster fronts the release. WebSockets, request bodies of 50 MB and OTLP over gRPC through it were checked under \"The address people open\" above."
+    else
+      info "No nginx pod found — may be using cluster ingress controller. Skipping."
+    fi
     return
   fi
   step "pod: $pod"
@@ -3449,18 +3487,32 @@ check_ingress() {
 # since nothing outside it may name the key.
 # ---------------------------------------------------------------------------
 
-# Run with node inside the app pod. Prints one line a finding,
-# LEVEL|TITLE|WHAT IS WRONG|FIX|ID, ID OneUptime's own (#12821), each
-# followed by its DETAIL|<line> lines (a newer release's breaking changes,
-# #12885), then UNCHECKED|CHECKS|WHY for each reason checks could not run
-# that are no finding of their own, UNCHECKED_CHECK|CHECK|TITLE|WHY for
-# each of those checks, for --json, and
-# UNCHECKED_COUNT|<could not run>|<ran> (#12759), VERSION|<version> and
+# Run with node inside the app pod, with whether the chart's findings were
+# said already, the namespace and the release. What the app answers is said
+# as every doctor says it (#12819): the script holds their one renderer of
+# it, Scripts/Install/ServerFindings.js and the modules it needs, between
+# its BEGIN and END lines, as Scripts/Install/DiagnoseServerScript.js writes
+# them. Edit those, then run that with --write:
+# Tests/Ops/DiagnoseServerScript.test.js fails while the copy differs.
+#
+# Prints one line a finding OneUptime answered, LEVEL|TITLE|WHAT IS
+# WRONG|FIX|ID, ID OneUptime's own (#12821), FIX with where to make it (its
+# page of the Admin Dashboard, or its guide), then its guide when FIX does
+# not end with it (#12794), each followed by its DETAIL|<line> lines (a
+# newer release's breaking changes, #12885); HOST|LEVEL|ID|COMPONENT|WHAT
+# IS WRONG|FIX for each of the doctor's own findings on the answer: an app
+# that does not answer, or not within 20 seconds (#12760) - it answers
+# within about 10, every read it makes under a deadline, so one that takes
+# longer is stuck - one too old to answer, one that refuses the key or
+# whose answer cannot be read; SKIP|WHY|FIX when the pod's key is one the
+# app refuses, so nothing is asked. Then UNCHECKED_CHECK|CHECK|TITLE|WHY
+# for each check that could not run and is no finding of its own, for
+# --json, UNCHECKED|CHECKS|WHY|FIX for each reason, and
+# UNCHECKED_COUNT|<could not run>|<ran> (#12759); the products line of
+# SERVER_PRODUCTS, as a finding, and a PRODUCT_NOTE|<note> for the products
+# switched off (#7481); CHECKED|<checks>, VERSION|<version> and
 # PROOF|<a proof only this installation answers, for the address check
-# after it>; SKIP|WHY|FIX when the pod's key is one the app refuses, so
-# nothing is asked; ERROR|<why> when the app does not answer, or not within
-# 20 seconds (#12760): it answers within about 10, every read it makes
-# under a deadline, so one that takes longer is stuck.
+# after it>.
 SERVER_FINDINGS_SCRIPT='
 const port = process.env.PORT || "3002";
 const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
@@ -3470,6 +3522,498 @@ const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
  * the copy the app reads from the same ConfigMap is then left out.
  */
 const chartFindingsSaid = process.argv[1] === "1";
+/* BEGIN doctorRenderer: Scripts/Install/ServerFindings.js and the modules it needs, written by Scripts/Install/DiagnoseServerScript.js. Edit those, then run it with --write. */
+const doctorModules = (() => {
+const modules = {};
+const doctorRequire = (name) => modules[name];
+modules["./DoctorFinding"] = (() => {
+const module = { exports: {} };
+((require, module, exports) => {
+const FINDING_LEVELS = ["fix", "warn", "note", "ok"];
+const FINDING_ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const finding = function () {
+    const given = Array.prototype.slice.call(arguments);
+    const identity = FINDING_LEVELS.indexOf(given[0]) === -1 ? given.shift() : null;
+    const made = {
+        level: given[0],
+        message: given[1],
+        fix: given[2] || null,
+        details: given[3] || [],
+    };
+    const id = identity && typeof identity === "object" ? identity.id : identity;
+    if (typeof id === "string" && id) {
+        made.id = id;
+    }
+    if (identity && typeof identity === "object" && identity.component) {
+        made.component = String(identity.component);
+    }
+    return made;
+};
+module.exports = {
+    FINDING_LEVELS,
+    FINDING_ID_PATTERN,
+    finding,
+};
+})(doctorRequire, module, module.exports);
+return module.exports;
+})();
+modules["./StartOutput"] = (() => {
+const module = { exports: {} };
+((require, module, exports) => {
+const MARKS = {
+    ok: "✓",
+    warn: "!",
+    stop: "✗",
+};
+const HEADING = "Checking this server before OneUptime starts:";
+const line = (level, text) => {
+    return `  ${MARKS[level] || MARKS.warn} ${text}`;
+};
+const ok = (text) => {
+    return line("ok", text);
+};
+const warn = (text) => {
+    return line("warn", text);
+};
+const stop = (text) => {
+    return line("stop", text);
+};
+const listed = (items) => {
+    if (items.length <= 1) {
+        return items.join("");
+    }
+    return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+};
+const GIGABYTE = 1000 * 1000 * 1000;
+const gigabytes = (bytes) => {
+    const value = bytes / GIGABYTE;
+    return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} GB`;
+};
+module.exports = {
+    MARKS,
+    HEADING,
+    line,
+    ok,
+    warn,
+    stop,
+    listed,
+    gigabytes,
+};
+})(doctorRequire, module, module.exports);
+return module.exports;
+})();
+modules["./UncheckedChecks"] = (() => {
+const module = { exports: {} };
+((require, module, exports) => {
+const UNCHECKED_FINDING_PREFIX = "unchecked-";
+const uncheckedNotesOf = (answer) => {
+    if (!answer || !Array.isArray(answer.unchecked)) {
+        return [];
+    }
+    const findingIds = (Array.isArray(answer.findings) ? answer.findings : [])
+        .filter((entry) => {
+        return entry && typeof entry.id === "string";
+    })
+        .map((entry) => {
+        return entry.id;
+    });
+    const checkedCount = Array.isArray(answer.checked)
+        ? answer.checked.length
+        : 0;
+    const groups = [];
+    for (const entry of answer.unchecked) {
+        if (!entry ||
+            typeof entry.sentence !== "string" ||
+            !entry.sentence ||
+            findingIds.indexOf(`${UNCHECKED_FINDING_PREFIX}${entry.check}`) !== -1) {
+            continue;
+        }
+        const title = typeof entry.title === "string" && entry.title
+            ? entry.title
+            : String(entry.check || "");
+        const group = groups.find((other) => {
+            return other.sentence === entry.sentence;
+        });
+        if (group) {
+            group.titles.push(title);
+        }
+        else {
+            groups.push({ sentence: entry.sentence, titles: [title] });
+        }
+    }
+    return groups.map((group) => {
+        return {
+            message: `${group.titles.join(", ")}: ${group.sentence}`,
+            count: group.titles.length,
+            checkedCount: checkedCount,
+            title: group.titles.join(", "),
+            sentence: group.sentence,
+        };
+    });
+};
+const uncheckedChecksOf = (answer) => {
+    if (!answer || !Array.isArray(answer.unchecked)) {
+        return [];
+    }
+    const findingIds = (Array.isArray(answer.findings) ? answer.findings : [])
+        .filter((entry) => {
+        return entry && typeof entry.id === "string";
+    })
+        .map((entry) => {
+        return entry.id;
+    });
+    return answer.unchecked
+        .filter((entry) => {
+        return (entry &&
+            typeof entry.sentence === "string" &&
+            entry.sentence &&
+            findingIds.indexOf(`${UNCHECKED_FINDING_PREFIX}${entry.check}`) === -1);
+    })
+        .map((entry) => {
+        return {
+            check: String(entry.check || ""),
+            title: typeof entry.title === "string" && entry.title
+                ? entry.title
+                : String(entry.check || ""),
+            sentence: entry.sentence,
+        };
+    });
+};
+const uncheckedCountOf = (findings) => {
+    return findings.reduce((count, entry) => {
+        return (count + (entry && entry.uncheckedCount > 0 ? entry.uncheckedCount : 0));
+    }, 0);
+};
+const uncheckedSummaryOf = (findings) => {
+    const count = uncheckedCountOf(findings);
+    if (count === 0) {
+        return null;
+    }
+    const note = findings.find((entry) => {
+        return entry && entry.uncheckedCount > 0;
+    });
+    const checked = note && note.serverCheckedCount > 0 ? note.serverCheckedCount : 0;
+    return `Nothing wrong found in ${checked} of the server\x27s ${checked + count} checks; ${count} could not run.`;
+};
+module.exports = {
+    UNCHECKED_FINDING_PREFIX,
+    uncheckedNotesOf,
+    uncheckedChecksOf,
+    uncheckedCountOf,
+    uncheckedSummaryOf,
+};
+})(doctorRequire, module, module.exports);
+return module.exports;
+})();
+modules["./ServerFindings"] = (() => {
+const module = { exports: {} };
+((require, module, exports) => {
+const { finding } = require("./DoctorFinding");
+const { listed } = require("./StartOutput");
+const { uncheckedNotesOf } = require("./UncheckedChecks");
+const GUIDES_ORIGIN = "https://oneuptime.com";
+const PRODUCTS_GUIDE = `${GUIDES_ORIGIN}/docs/installation/docker-compose#run-only-what-you-need`;
+const PRODUCTS_ADMIN_PATH = "/admin/settings/products";
+const PRODUCTS_NAMED = 6;
+const composeWordsOf = (given) => {
+    const configFile = (given && given.configFile) || "config.env";
+    return {
+        answerSeconds: (given && given.answerSeconds) || 10,
+        notAnsweringFix: "Read the app\x27s log with npm run logs --services=app, then run npm run doctor again.",
+        tooOldFix: "Update OneUptime with npm run update, then run npm run doctor again.",
+        keyRefused: `OneUptime did not accept ONEUPTIME_SECRET from ${configFile}, so it runs with another one and the doctor cannot ask it how it is.`,
+        keyRefusedFix: `Run npm start, so OneUptime runs with the settings in ${configFile}.`,
+        keyPlaceholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        keyPlaceholderFix: `Set ONEUPTIME_SECRET in ${configFile} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
+        unreadableFix: "Read the app\x27s log with npm run logs --services=app.",
+        uncheckedFix: null,
+        productsSetBy: `set by SERVER_PRODUCTS in ${configFile}`,
+        productsUnknown: `SERVER_PRODUCTS in ${configFile}`,
+        productsUnknownFix: `Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See ${PRODUCTS_GUIDE}`,
+        ingestionUnneededFix: `set DISABLE_TELEMETRY_INGESTION=true in ${configFile}, then run npm start.`,
+    };
+};
+const kubernetesWordsOf = (given) => {
+    const namespace = (given && given.namespace) || "oneuptime";
+    const release = (given && given.release) || "oneuptime";
+    const kubectl = (given && given.kubectl) || "kubectl";
+    const doctor = (given && given.doctor) || "oneuptime doctor --kubernetes";
+    const appLog = `${kubectl} -n ${namespace} logs deploy/${release}-app --tail=200`;
+    return {
+        answerSeconds: (given && given.answerSeconds) || 20,
+        notAnsweringFix: `Read the app pod\x27s log: ${appLog}. Then run ${doctor} again.`,
+        tooOldFix: `Upgrade OneUptime to the latest chart with helm upgrade, then run ${doctor} again.`,
+        keyRefused: "OneUptime did not accept the ONEUPTIME_SECRET its own app pod runs with, so the doctor cannot ask it how it is: its pods run with different keys.",
+        keyRefusedFix: `Restart the app so every pod runs with the same key: ${kubectl} -n ${namespace} rollout restart deploy/${release}-app. Then run ${doctor} again.`,
+        keyPlaceholder: "Could not ask OneUptime how it is: oneuptimeSecret (ONEUPTIME_SECRET in the app pod) is empty or still a value OneUptime ships, and OneUptime refuses that value from every caller.",
+        keyPlaceholderFix: `Set oneuptimeSecret in your Helm values to a long random value, such as the output of openssl rand -hex 32, or put one in the Secret that externalSecrets.oneuptimeSecret names. Then run helm upgrade, and ${doctor} again.`,
+        unreadableFix: `Read the app pod\x27s log: ${appLog}.`,
+        uncheckedFix: `See Admin > OneUptime Health, and read the app pod\x27s log: ${appLog}`,
+        productsSetBy: "set by products.onThisServer in your Helm values (SERVER_PRODUCTS)",
+        productsUnknown: "SERVER_PRODUCTS (products.onThisServer in your Helm values)",
+        productsUnknownFix: `Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run helm upgrade. See ${PRODUCTS_GUIDE}`,
+        ingestionUnneededFix: "set telemetry.disableIngestion: true in your Helm values, then run helm upgrade.",
+    };
+};
+const answerOf = (response) => {
+    if (!response) {
+        return "no answer";
+    }
+    if (response.error) {
+        const words = {
+            ECONNREFUSED: "connection refused",
+            ENOTFOUND: "the name does not resolve",
+            EAI_AGAIN: "the name does not resolve",
+            ETIMEDOUT: "no answer in time",
+            ECONNRESET: "the connection was closed",
+            EHOSTUNREACH: "the host cannot be reached",
+        };
+        return words[response.error] || response.error;
+    }
+    return `HTTP ${response.status}`;
+};
+const answeredPathOf = (value) => {
+    const text = typeof value === "string" ? value.trim() : "";
+    return text.indexOf("/") === 0 ? text : null;
+};
+const serverLinkOf = (entry, publicUrl) => {
+    const adminPath = answeredPathOf(entry && entry.adminPath);
+    if (adminPath) {
+        return `${publicUrl || ""}${adminPath}`;
+    }
+    const guidePath = answeredPathOf(entry && entry.guidePath);
+    return guidePath ? `${GUIDES_ORIGIN}${guidePath}` : null;
+};
+const serverFixOf = (entry, publicUrl) => {
+    const where = serverLinkOf(entry, publicUrl);
+    if (String(entry.id || "").indexOf("setup-") === 0 && where) {
+        return answeredPathOf(entry.adminPath)
+            ? `Set it up at ${where}`
+            : `See ${where}`;
+    }
+    if (entry.fixSentence && where) {
+        return `${entry.fixSentence} ${where}`;
+    }
+    return entry.fixSentence || where;
+};
+const serverGuideOf = (entry, fix) => {
+    const guidePath = answeredPathOf(entry.guidePath);
+    const guide = guidePath ? `${GUIDES_ORIGIN}${guidePath}` : null;
+    return guide && String(fix || "").indexOf(guide) === -1 ? guide : null;
+};
+const serverFindings = (response, publicUrl, words) => {
+    const said = words || composeWordsOf();
+    if (!response || response.error) {
+        return [
+            finding("server-not-answering", "fix", response && response.error === "ETIMEDOUT"
+                ? `OneUptime did not answer its own health check within ${said.answerSeconds} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.`
+                : `OneUptime did not answer its own health check (${answerOf(response)}), so the doctor could not tell how its databases, migrations, queues and setup are.`, said.notAnsweringFix),
+        ];
+    }
+    if (response.status === 404) {
+        return [
+            finding("server-too-old", "warn", "This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.", said.tooOldFix),
+        ];
+    }
+    if (response.status === 400 || response.status === 401) {
+        return [
+            finding("server-key-refused", "warn", said.keyRefused, said.keyRefusedFix),
+        ];
+    }
+    if (response.skipped) {
+        return [
+            finding("server-key-placeholder", "warn", said.keyPlaceholder, said.keyPlaceholderFix),
+        ];
+    }
+    if (response.status !== 200 || !response.json) {
+        return [
+            finding("server-answer-unreadable", "warn", `OneUptime could not say how its databases, migrations, queues and setup are (${answerOf(response)}).`, said.unreadableFix),
+        ];
+    }
+    const answer = response.json;
+    const findings = [];
+    const notes = [];
+    for (const entry of Array.isArray(answer.findings) ? answer.findings : []) {
+        if (!entry ||
+            !entry.sentence ||
+            (entry.level !== "fix" &&
+                entry.level !== "warn" &&
+                entry.level !== "info")) {
+            continue;
+        }
+        const fix = entry.level === "info" ? null : serverFixOf(entry, publicUrl);
+        const guide = serverGuideOf(entry, fix);
+        const details = (Array.isArray(entry.details) ? entry.details : [])
+            .filter((line) => {
+            return typeof line === "string" && line.trim();
+        })
+            .map((line) => {
+            return `- ${line.trim()}`;
+        });
+        (entry.level === "info" ? notes : findings).push(Object.assign(finding({ id: entry.id, component: entry.title }, entry.level === "info" ? "note" : entry.level, `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`, fix, details), { source: "server", sentence: entry.sentence }, guide ? { guide: guide } : {}));
+    }
+    for (const note of uncheckedNotesOf(answer)) {
+        findings.push(Object.assign(finding("server-checks-not-run", "note", note.message, said.uncheckedFix), {
+            uncheckedCount: note.count,
+            serverCheckedCount: note.checkedCount,
+        }));
+    }
+    if (findings.length === 0) {
+        const isQueueWorkersChecked = Array.isArray(answer.checked) &&
+            answer.checked.indexOf("queue-workers") !== -1;
+        findings.push(finding("server-healthy", "ok", isQueueWorkersChecked
+            ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
+            : "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up."));
+        if (!isQueueWorkersChecked) {
+            findings.push(finding("queue-workers-unchecked", "note", "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check."));
+        }
+    }
+    const version = answer.version || {};
+    if (version.current && !version.isUpdateAvailable) {
+        findings.push(finding("version-current", "ok", version.latest
+            ? `OneUptime ${version.current}, the latest release.`
+            : `OneUptime ${version.current}.`));
+    }
+    return findings.concat(notes);
+};
+const productList = (products) => {
+    const titles = products.map((entry) => {
+        return String(entry.title || entry.product || "");
+    });
+    if (titles.length > PRODUCTS_NAMED) {
+        return `${titles.slice(0, PRODUCTS_NAMED).join(", ")} and ${titles.length - PRODUCTS_NAMED} more`;
+    }
+    return listed(titles);
+};
+const productsFindings = (products, publicUrl, words) => {
+    if (!products || typeof products !== "object") {
+        return [];
+    }
+    const said = words || composeWordsOf();
+    const findings = [];
+    const switchedOff = Array.isArray(products.switchedOff)
+        ? products.switchedOff
+        : [];
+    const offByIngestion = Array.isArray(products.offByIngestion)
+        ? products.offByIngestion
+        : [];
+    const unknownNames = Array.isArray(products.unknownNames)
+        ? products.unknownNames.filter((name) => {
+            return typeof name === "string" && name;
+        })
+        : [];
+    const isSaved = products.source === "saved";
+    if (switchedOff.length === 0) {
+        findings.push(finding("products-all-on", "ok", "Products: every product is switched on."));
+    }
+    else {
+        const count = `${products.onCount} of ${products.switchableCount} on`;
+        const where = isSaved
+            ? `set in the Admin Dashboard${publicUrl ? ` at ${publicUrl}${PRODUCTS_ADMIN_PATH}` : ""}`
+            : said.productsSetBy;
+        findings.push(finding("products-switched-off", "note", products.presetTitle
+            ? `Products: ${products.presetTitle} (${count}), ${where}.`
+            : `Products: ${count}, ${where}. Switched off: ${productList(switchedOff)}.`));
+    }
+    if (!isSaved && unknownNames.length > 0) {
+        findings.push(finding("products-unknown-names", "warn", `${said.productsUnknown} names what OneUptime does not know, so it left ${unknownNames.length === 1 ? "it" : "them"} out: ${unknownNames.join(", ")}.`, said.productsUnknownFix));
+    }
+    if (products.isTelemetryIngestionStopped && offByIngestion.length > 0) {
+        findings.push(finding("telemetry-ingestion-stopped", "note", `Telemetry ingestion is stopped (DISABLE_TELEMETRY_INGESTION=true), so ${productList(offByIngestion)} ${offByIngestion.length === 1 ? "is" : "are"} off for every project.`));
+    }
+    if (products.shouldSuggestStoppingIngestion) {
+        findings.push(finding("telemetry-ingestion-unneeded", "note", `Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: ${said.ingestionUnneededFix}`));
+    }
+    return findings;
+};
+module.exports = {
+    GUIDES_ORIGIN,
+    PRODUCTS_GUIDE,
+    PRODUCTS_ADMIN_PATH,
+    PRODUCTS_NAMED,
+    composeWordsOf,
+    kubernetesWordsOf,
+    answerOf,
+    serverLinkOf,
+    serverFixOf,
+    serverGuideOf,
+    serverFindings,
+    productList,
+    productsFindings,
+};
+})(doctorRequire, module, module.exports);
+return module.exports;
+})();
+return modules;
+})();
+/* END doctorRenderer */
+/*
+ * Prints what the app answered, as every doctor says it
+ * (ServerFindings.serverFindings): response is { status, json }, { error }
+ * (an error code) or { skipped: true }. The kubectl commands of its fixes
+ * name the namespace and release diagnose.sh checks.
+ */
+const printAnswer = (response) => {
+  const renderer = doctorModules["./ServerFindings"];
+  const unchecked = doctorModules["./UncheckedChecks"];
+  const words = renderer.kubernetesWordsOf({
+    namespace: process.argv[2],
+    release: process.argv[3],
+    doctor: "this script",
+  });
+  // Where people open OneUptime, for the Admin Dashboard: the HOST the pod runs with, unless it is the pod itself.
+  const host = clean(process.env.HOST);
+  const publicUrl =
+    host && !/^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(host)
+      ? (clean(process.env.HTTP_PROTOCOL) === "https" ? "https" : "http") + "://" + host
+      : "";
+  const findings = renderer.serverFindings(response, publicUrl, words).filter((entry) => {
+    return !(chartFindingsSaid && String(entry.id || "").indexOf("chart-configuration-") === 0);
+  });
+  // Its passing line and its notes on the checks that could not run are said below, as diagnose.sh lists them.
+  for (const entry of findings) {
+    if (entry.source === "server") {
+      // Its id, which --json names it by (#12821), then its guide when its fix does not end with it (#12794).
+      console.log([entry.level === "note" ? "info" : entry.level, clean(entry.component), clean(entry.sentence), clean(entry.fix), clean(entry.id)].concat(entry.guide ? [clean(entry.guide)] : []).join("|"));
+      // The lines under it, as written: the breaking changes of a newer release (#12885).
+      for (const detail of entry.details) {
+        console.log("DETAIL|" + clean(String(detail).replace(/^- /, "")));
+      }
+    } else if (entry.id === "server-key-placeholder") {
+      console.log("SKIP|" + clean(entry.message) + "|" + clean(entry.fix));
+    } else if (entry.level === "fix" || entry.level === "warn") {
+      console.log(["HOST", entry.level, entry.id, clean(entry.component), clean(entry.message), clean(entry.fix)].join("|"));
+    }
+  }
+  const answer = response.status === 200 && response.json && typeof response.json === "object" ? response.json : null;
+  if (!answer) {
+    return;
+  }
+  for (const entry of unchecked.uncheckedChecksOf(answer)) {
+    console.log("UNCHECKED_CHECK|" + clean(entry.check) + "|" + clean(entry.title) + "|" + clean(entry.sentence));
+  }
+  // The notes the renderer makes of them, a line for each reason, its checks and why apart.
+  for (const note of unchecked.uncheckedNotesOf(answer)) {
+    console.log("UNCHECKED|" + clean(note.title) + "|" + clean(note.sentence) + "|" + clean(words.uncheckedFix));
+  }
+  if (Array.isArray(answer.unchecked)) {
+    console.log("UNCHECKED_COUNT|" + unchecked.uncheckedCountOf(findings) + "|" + (Array.isArray(answer.checked) ? answer.checked.length : 0));
+  }
+  for (const entry of renderer.productsFindings(answer.products, publicUrl, words)) {
+    if (entry.level === "fix" || entry.level === "warn") {
+      console.log([entry.level, "Products", clean(entry.message), clean(entry.fix), entry.id].join("|"));
+    } else if (entry.level === "note") {
+      console.log("PRODUCT_NOTE|" + clean(entry.message));
+    }
+  }
+  if (Array.isArray(answer.checked)) {
+    console.log("CHECKED|" + answer.checked.map(clean).join(","));
+  }
+  console.log("VERSION|" + clean(answer.version && answer.version.current));
+  if (/^[0-9a-f]{32}\.[0-9a-f]{64}$/.test(String(answer.addressProof || ""))) {
+    console.log("PROOF|" + answer.addressProof);
+  }
+};
 /*
  * The rule of EnvironmentConfig.isShippedSecretValue, which this pod cannot
  * import: unset or blank, "secret", or a "please-change-this" placeholder.
@@ -3489,7 +4033,7 @@ if (!isShippedSecretValue(secret)) {
    * its headers, method and redirect. Unref, so an answer ends the script.
    */
   setTimeout(() => {
-    console.log("ERROR|the app did not answer within 20 seconds; a datastore may be hanging");
+    printAnswer({ error: "ETIMEDOUT" });
     process.exit(0);
   }, 20000).unref();
   fetch("http://127.0.0.1:" + port + "/api/admin/health/doctor", {
@@ -3498,87 +4042,17 @@ if (!isShippedSecretValue(secret)) {
     headers: { clusterkey: encodeURIComponent(secret) },
   })
     .then(async (response) => {
-      if (response.status !== 200) {
-        console.log("ERROR|the app answered HTTP " + response.status);
-        return;
-      }
-      const answer = await response.json();
-      for (const finding of answer.findings || []) {
-        if (finding.level !== "fix" && finding.level !== "warn" && finding.level !== "info") {
-          continue;
-        }
-        if (chartFindingsSaid && String(finding.id || "").indexOf("chart-configuration-") === 0) {
-          continue;
-        }
-        // Its id, which --json names it by (#12821), then its guide when it has one (#12794).
-        const guide = typeof finding.guidePath === "string" && finding.guidePath.indexOf("/") === 0 ? clean("https://oneuptime.com" + finding.guidePath) : "";
-        console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence), clean(finding.id)].concat(guide ? [guide] : []).join("|"));
-        // The lines under it, as written: the breaking changes of a newer release (#12885).
-        for (const detail of Array.isArray(finding.details) ? finding.details : []) {
-          if (typeof detail === "string" && clean(detail)) {
-            console.log("DETAIL|" + clean(detail));
-          }
-        }
-      }
-      if (Array.isArray(answer.unchecked)) {
-        const findingIds = (answer.findings || []).map((finding) => finding && finding.id);
-        const groups = [];
-        for (const entry of answer.unchecked) {
-          if (!entry || !entry.sentence || findingIds.indexOf("unchecked-" + entry.check) !== -1) {
-            continue;
-          }
-          const title = clean(entry.title || entry.check);
-          console.log("UNCHECKED_CHECK|" + clean(entry.check) + "|" + title + "|" + clean(entry.sentence));
-          const group = groups.find((other) => other.sentence === entry.sentence);
-          if (group) {
-            group.titles.push(title);
-          } else {
-            groups.push({ sentence: entry.sentence, titles: [title] });
-          }
-        }
-        for (const group of groups) {
-          console.log("UNCHECKED|" + group.titles.join(", ") + "|" + clean(group.sentence));
-        }
-        console.log("UNCHECKED_COUNT|" + answer.unchecked.length + "|" + (Array.isArray(answer.checked) ? answer.checked.length : 0));
-      }
-      if (answer.products && typeof answer.products === "object") {
-        const p = answer.products;
-        const switchedOff = Array.isArray(p.switchedOff) ? p.switchedOff : [];
-        const offByIngestion = Array.isArray(p.offByIngestion) ? p.offByIngestion : [];
-        const unknownNames = Array.isArray(p.unknownNames) ? p.unknownNames.filter((n) => typeof n === "string" && n) : [];
-        const isSaved = p.source === "saved";
-        const namesOf = (list) => list.map((item) => clean(typeof item === "string" ? item : item && (item.title || item.key || item.name))).filter(Boolean).join(", ");
-        if (!isSaved && unknownNames.length > 0) {
-          console.log(["warn", "Products", clean("SERVER_PRODUCTS names what OneUptime does not know, so it left " + (unknownNames.length === 1 ? "it" : "them") + " out: " + unknownNames.join(", ") + "."), "Use everything, monitoring-and-status-pages, incident-response, or valid product keys in SERVER_PRODUCTS (products in Helm values) and run helm upgrade.", "products-unknown-names"].join("|"));
-        }
-        if (switchedOff.length > 0) {
-          const count = p.onCount + " of " + p.switchableCount + " on";
-          const where = isSaved ? "set in the Admin Dashboard" : "set by SERVER_PRODUCTS";
-          const note = p.presetTitle
-            ? "Products: " + clean(p.presetTitle) + " (" + count + "), " + where + "."
-            : "Products: " + count + ", " + where + ". Switched off: " + namesOf(switchedOff) + ".";
-          console.log("PRODUCT_NOTE|" + clean(note));
-        }
-        if (p.isTelemetryIngestionStopped && offByIngestion.length > 0) {
-          console.log("PRODUCT_NOTE|" + clean("Telemetry ingestion is stopped (DISABLE_TELEMETRY_INGESTION=true), so " + namesOf(offByIngestion) + " " + (offByIngestion.length === 1 ? "is" : "are") + " off for every project."));
-        }
-        if (p.shouldSuggestStoppingIngestion) {
-          console.log("PRODUCT_NOTE|All telemetry products are switched off; set DISABLE_TELEMETRY_INGESTION=true to stop accepting telemetry batches.");
-        }
-      }
-      if (Array.isArray(answer.checked)) {
-        console.log("CHECKED|" + answer.checked.map(clean).join(","));
-      }
-      console.log("VERSION|" + clean(answer.version && answer.version.current));
-      if (/^[0-9a-f]{32}\.[0-9a-f]{64}$/.test(String(answer.addressProof || ""))) {
-        console.log("PROOF|" + answer.addressProof);
-      }
+      // Its findings when it answers them; a redirect is not followed, and is said as what came back.
+      const json = response.status === 200 ? await response.json().catch(() => null) : null;
+      printAnswer({ status: response.status, json: json });
     })
     .catch((error) => {
-      console.log("ERROR|" + clean(error && error.message));
+      // The error code, as every doctor words it ("connection refused"), else what its cause says ("fetch failed" says nothing).
+      const cause = error && error.cause;
+      printAnswer({ error: clean((cause && cause.code) || (error && error.code) || (cause && cause.message) || (error && error.message)) || "no answer" });
     });
 } else {
-  console.log("SKIP|Could not ask OneUptime how it is: oneuptimeSecret (ONEUPTIME_SECRET in the app pod) is empty or still a value OneUptime ships, and OneUptime refuses that value from every caller.|Set oneuptimeSecret in your Helm values to a long random value, such as the output of openssl rand -hex 32, or put one in the Secret that externalSecrets.oneuptimeSecret names. Then run helm upgrade, and this script again.");
+  printAnswer({ skipped: true });
 }
 '
 
@@ -3598,7 +4072,8 @@ SERVER_UNCHECKED=()
 # Turns the script's lines into findings: fix is CRIT, warn is WARN, and a
 # check that could not run INFO (#12759). Info (#12885) is worth knowing and
 # nothing to fix: said after the rest, never a problem, and an INFO finding
-# with its id, a note in --json (#12821).
+# with its id, a note in --json (#12821). The doctor's own findings on the
+# answer (HOST lines) are said as the script made them (#12819).
 report_server_findings() {
   local output="$1"
   local line level title sentence fix id source guide found=0 checked="" last_level="" entry
@@ -3671,6 +4146,29 @@ report_server_findings() {
         unchecked_lines="${unchecked_lines}${line#UNCHECKED|}
 "
         ;;
+      HOST\|*)
+        # HOST|LEVEL|ID|COMPONENT|WHAT IS WRONG|FIX: the app did not answer,
+        # is too old to, refused the key, or answered what cannot be read.
+        line="${line#HOST|}"
+        level="${line%%|*}"; line="${line#*|}"
+        id="${line%%|*}"; line="${line#*|}"
+        title="${line%%|*}"; line="${line#*|}"
+        sentence="${line%%|*}"
+        fix="${line#*|}"
+        last_level=""
+        case "$level" in
+          fix)
+            found=$((found+1))
+            crit "$sentence"
+            add_finding "CRIT" "$id" "${title:-app}" "$sentence" "$fix"
+            ;;
+          warn)
+            found=$((found+1))
+            warn "$sentence"
+            add_finding "WARN" "$id" "${title:-app}" "$sentence" "$fix"
+            ;;
+        esac
+        ;;
       UNCHECKED_COUNT\|*)
         line="${line#UNCHECKED_COUNT|}"
         unchecked="${line%%|*}"
@@ -3687,25 +4185,26 @@ report_server_findings() {
         add_finding "WARN" "server-key-placeholder" "app" "$sentence" "$fix"
         return
         ;;
-      ERROR\|*)
-        warn "OneUptime could not say how it is: ${line#ERROR|}"
-        add_finding "WARN" "server-not-answering" "app" "OneUptime could not say how its databases, migrations and setup are (${line#ERROR|})" \
-          "Read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
-        return
-        ;;
     esac
   done <<EOF
 $output
 EOF
 
   # The checks that could not run and are no finding of their own, a line
-  # for each reason: never read as a pass (#12759).
+  # for each reason: never read as a pass (#12759). CHECKS|WHY|FIX.
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     title="${line%%|*}"
     sentence="${line#*|}"
+    fix="See Admin > OneUptime Health, and read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
+    case "$sentence" in
+      *\|*)
+        fix="${sentence#*|}"
+        sentence="${sentence%%|*}"
+        ;;
+    esac
     info "$title: $sentence"
-    add_finding "INFO" "server-checks-not-run" "$title" "$sentence" "See Admin > OneUptime Health, and read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
+    add_finding "INFO" "server-checks-not-run" "$title" "$sentence" "$fix"
   done <<EOF
 $unchecked_lines
 EOF
@@ -3787,11 +4286,13 @@ check_server_findings() {
   fi
 
   local output status=0
-  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID") || status=$?
+  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID" "$NAMESPACE" "$RELEASE") || status=$?
   if [ "$status" -eq 124 ]; then
-    # Stopped: said as the app not answering, never as no node to run.
+    # Stopped: said as the app not answering, never as no node to run - in
+    # the words ServerFindings.js says it with when the script ends itself
+    # (#12819), which a script stopped cannot.
     output="${output:+$output
-}ERROR|the app pod did not answer within $SERVER_FINDINGS_TIMEOUT seconds"
+}HOST|fix|server-not-answering|app|OneUptime did not answer its own health check within $SERVER_FINDINGS_TIMEOUT seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.|Read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200. Then run this script again."
   fi
   if [ -z "$output" ]; then
     APP_EXEC_ERROR=$(kube_error)
@@ -3960,11 +4461,19 @@ check_changed_defaults() {
 #     says how that request arrived, so an ingress that changes the host
 #     name or drops X-Forwarded-Proto is named too;
 #   - from this computer, with curl when it is installed: whether a browser
-#     here would reach it and accept its certificate.
+#     here would reach it and accept its certificate;
+#   - what the ingress, load balancer or CDN in front lets through (#12976):
+#     once the address reaches this OneUptime, OneUptime itself opens it as a
+#     visitor does - a WebSocket for live updates, bodies of 5 and 50 MB,
+#     OTLP over gRPC - and says what did not get through, with the fix of
+#     the proxy it found, in the words npm run doctor and Admin > Health >
+#     Network & domains say (ADDRESS_CHECK_SCRIPT below).
 #
-# Every request is a GET that carries no key and changes nothing, and gives
-# up quickly (EXTERNAL_* below): an address that does not answer says so in
-# seconds.
+# Every request from this computer, and every one the app pod's script
+# makes to the address, is a GET that carries no key and changes nothing,
+# and gives up quickly (EXTERNAL_* below): an address that does not answer
+# says so in seconds. Only ADDRESS_CHECK_SCRIPT presents a key, to the app
+# in its own pod, as SERVER_FINDINGS_SCRIPT does.
 # ---------------------------------------------------------------------------
 
 # Seconds a request from this computer may take to connect, and in all.
@@ -4173,9 +4682,11 @@ main()
 EXTERNAL_HOST=""
 EXTERNAL_PROTOCOL=""
 
-# Turns the script's lines into findings: fix is CRIT, warn is WARN.
+# Turns the script's lines into findings: fix is CRIT, warn is WARN. $2:
+# the ids the address check said already (address_check_ids), each said
+# once, in OneUptime's words (#12976).
 report_external_address() {
-  local output="$1"
+  local output="$1" said_ids=" ${2:-} "
   local line level title sentence fix id
 
   while IFS= read -r line; do
@@ -4194,12 +4705,214 @@ report_external_address() {
         case "$line" in
           *\|*) id="${line#*|}" ;;
         esac
+        if [ -n "$id" ]; then
+          case "$said_ids" in
+            *" $id "*) continue ;;
+          esac
+        fi
         case "$level" in
           fix)  crit "$sentence"; add_finding "CRIT" "$id" "$title" "$sentence" "$fix" ;;
           warn) warn "$sentence"; add_finding "WARN" "$id" "$title" "$sentence" "$fix" ;;
           ok)   ok "$sentence" ;;
           *)    info "$sentence" ;;
         esac
+        ;;
+    esac
+  done <<EOF
+$output
+EOF
+}
+
+# What the proxy in front lets through (#12976), run with node inside the
+# app pod once the address reaches this OneUptime: it asks the app, with the
+# key the pod already holds, to open HOST as a visitor does - a WebSocket for
+# live updates, bodies of 5 and 50 MB, OTLP over gRPC
+# (Common/Server/Utils/Network/AddressCheck) - and prints what did not get
+# through as the app words it, with the fix of the proxy its answers named:
+# LEVEL|TITLE|WHAT IS WRONG|FIX|ID|GUIDE, as SERVER_FINDINGS_SCRIPT prints
+# OneUptime's own findings. Then PASSED|<what got through>, UNREACHED|<why
+# the app could not open the address itself>, or ERROR|<why it did not
+# finish>. A POST to /api/admin/health/address-check, the key in the
+# clusterkey header, URI-encoded, following no redirect, and only when the
+# key is not one the app refuses from every caller, as SERVER_FINDINGS_SCRIPT
+# asks. The app gives each step 5 seconds and the bodies 15, so it answers
+# within half a minute: one that takes 45 is stuck.
+ADDRESS_CHECK_SCRIPT='
+const port = process.env.PORT || "3002";
+const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
+const host = String(process.env.HOST || "").trim();
+const protocol = String(process.env.HTTP_PROTOCOL || "").trim().toLowerCase() === "https" ? "https" : "http";
+const base = protocol + "://" + host;
+const WORDS = {
+  ECONNREFUSED: "connection refused",
+  ENOTFOUND: "the name does not resolve",
+  EAI_AGAIN: "the name does not resolve",
+  ETIMEDOUT: "no answer in time",
+  ECONNRESET: "the connection was closed",
+  EHOSTUNREACH: "the host cannot be reached",
+  ENETUNREACH: "the network cannot be reached",
+};
+const wordsOf = (code) => WORDS[code] || clean(code) || "no answer";
+const unanswered = (why) => {
+  console.log("ERROR|What the proxy in front of OneUptime lets through to " + clean(base) + " was not checked: OneUptime did not finish the check (" + clean(why) + ").");
+};
+const megabytesOf = (bytes) => Number((Math.max(0, Number(bytes) || 0) / (1000 * 1000)).toFixed(1)) + " MB";
+const listed = (items) => (items.length <= 1 ? items.join("") : items.slice(0, -1).join(", ") + " and " + items[items.length - 1]);
+/*
+ * The rule of EnvironmentConfig.isShippedSecretValue, which this pod cannot
+ * import, as SERVER_FINDINGS_SCRIPT keeps it. Common runs both over the
+ * same values, so they never drift apart.
+ */
+const isShippedSecretValue = (value) => {
+  const trimmed = String(value || "").trim();
+  return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1;
+};
+const secret = process.env.ONEUPTIME_SECRET || "";
+if (!isShippedSecretValue(secret)) {
+  /*
+   * A timer, not a signal on the request: ClusterKeyGuard holds the request
+   * that presents the key to its headers, method and redirect. Unref, so an
+   * answer ends the script.
+   */
+  setTimeout(() => {
+    unanswered("no answer within 45 seconds");
+    process.exit(0);
+  }, 45000).unref();
+  fetch("http://127.0.0.1:" + port + "/api/admin/health/address-check", {
+    method: "POST",
+    redirect: "manual",
+    headers: { clusterkey: encodeURIComponent(secret) },
+  })
+    .then(async (response) => {
+      /* No check on a release from before it (404), nor with a key the app does not take, which its own checks said. */
+      if (response.status === 404 || response.status === 400 || response.status === 401) {
+        return;
+      }
+      if (response.status !== 200) {
+        unanswered("HTTP " + response.status);
+        return;
+      }
+      const answer = await response.json();
+      for (const finding of Array.isArray(answer.findings) ? answer.findings : []) {
+        if (!finding || (finding.level !== "fix" && finding.level !== "warn" && finding.level !== "info")) {
+          continue;
+        }
+        const guide = typeof finding.guidePath === "string" && finding.guidePath.indexOf("/") === 0 ? clean("https://oneuptime.com" + finding.guidePath) : "";
+        console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence), clean(finding.id)].concat(guide ? [guide] : []).join("|"));
+      }
+      const result = answer.result && typeof answer.result === "object" ? answer.result : null;
+      const steps = result && Array.isArray(result.steps) ? result.steps : [];
+      const stepOf = (name) => steps.find((step) => step && step.step === name) || null;
+      const address = clean((result && result.address) || base);
+      const dns = stepOf("dns");
+      const reach = stepOf("reach");
+      let unreached = "";
+      if (dns && dns.outcome !== "ok") {
+        unreached = dns.outcome === "failed" ? "the name does not resolve there" : wordsOf(dns.error || "ETIMEDOUT");
+      } else if (reach && reach.outcome !== "ok") {
+        unreached = reach.status ? "HTTP " + reach.status + ", not this OneUptime" : wordsOf(reach.error);
+      }
+      if (unreached) {
+        console.log("UNREACHED|What the proxy in front of OneUptime lets through was not checked: from inside the cluster, " + address + " could not be opened (" + clean(unreached) + ").");
+      }
+      const passed = [];
+      const websocket = stepOf("websocket");
+      const size = stepOf("request-size");
+      const grpc = stepOf("grpc");
+      if (websocket && websocket.outcome === "ok") {
+        passed.push("WebSocket connections are passed on");
+      }
+      if (size && size.outcome === "ok") {
+        passed.push("requests of " + megabytesOf(size.bytes) + " get through");
+      }
+      if (grpc && grpc.outcome === "ok") {
+        passed.push("OTLP over gRPC is answered");
+      }
+      if (passed.length > 0) {
+        console.log("PASSED|Through " + address + ", " + listed(passed) + ".");
+      }
+    })
+    .catch((error) => {
+      unanswered(error && error.cause && error.cause.code ? wordsOf(error.cause.code) : error && error.message);
+    });
+}
+'
+
+# Seconds the address check may take in all: the script gives up on the app
+# at 45, so this stops only a kubectl exec that hangs.
+ADDRESS_CHECK_TIMEOUT=60
+
+# Whether the address check ran, for check_ingress (#12976).
+ADDRESS_CHECK_RAN=false
+
+# The ids of the findings in the address check's lines, one space apart:
+# report_external_address says each of them once, in OneUptime's words.
+address_check_ids() {
+  local line ids=""
+  while IFS= read -r line; do
+    case "$line" in
+      fix\|*|warn\|*|info\|*)
+        line="${line#*|}"; line="${line#*|}"; line="${line#*|}"; line="${line#*|}"
+        ids="$ids ${line%%|*}"
+        ;;
+    esac
+  done <<EOF
+$1
+EOF
+  printf '%s\n' "${ids# }"
+}
+
+# Turns the address check's lines into findings, OneUptime's own, as
+# report_server_findings does: fix is CRIT, warn is WARN, info is INFO.
+report_address_check() {
+  local output="$1"
+  local line level title sentence fix id guide
+
+  while IFS= read -r line; do
+    case "$line" in
+      fix\|*|warn\|*|info\|*)
+        level="${line%%|*}"; line="${line#*|}"
+        title="${line%%|*}"; line="${line#*|}"
+        sentence="${line%%|*}"; line="${line#*|}"
+        fix="${line%%|*}"
+        id=""
+        guide=""
+        case "$line" in
+          *\|*)
+            line="${line#*|}"
+            id="${line%%|*}"
+            case "$line" in
+              *\|*) guide="${line#*|}" ;;
+            esac
+            ;;
+        esac
+        case "$level" in
+          fix)
+            crit "$title: $sentence"
+            add_finding "CRIT" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "server"
+            ;;
+          warn)
+            warn "$title: $sentence"
+            add_finding "WARN" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "server"
+            ;;
+          *)
+            info "$title: $sentence"
+            add_finding "INFO" "$id" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}" "server"
+            ;;
+        esac
+        ;;
+      PASSED\|*)
+        ok "${line#PASSED|}"
+        ;;
+      UNREACHED\|*)
+        info "${line#UNREACHED|}"
+        add_finding "INFO" "address-check-unreachable" "Proxy" "${line#UNREACHED|}" \
+          "If people can open it from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. Admin > Health > Network & domains checks it again."
+        ;;
+      ERROR\|*)
+        info "${line#ERROR|}"
+        add_finding "INFO" "address-check-unanswered" "Proxy" "${line#ERROR|}" \
+          "Run this script again. If it happens again, read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
         ;;
     esac
   done <<EOF
@@ -4304,9 +5017,23 @@ check_external_address() {
     return
   fi
 
+  # What the proxy in front lets through (#12976): asked of OneUptime once
+  # it answered its own checks and the address reached it from the pod.
+  local checked="" status=0
+  if [ "$SERVER_FINDINGS_ANSWERED" = "true" ] \
+    && printf '%s\n' "$output" | grep -q '|address-reaches$'; then
+    ADDRESS_CHECK_RAN=true
+    checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" node -e "$ADDRESS_CHECK_SCRIPT") || status=$?
+    if [ "$status" -eq 124 ]; then
+      checked="${checked:+$checked
+}ERROR|What the proxy in front of OneUptime lets through was not checked: the app pod did not answer within $ADDRESS_CHECK_TIMEOUT seconds."
+    fi
+  fi
+
   EXTERNAL_HOST=""
   EXTERNAL_PROTOCOL=""
-  report_external_address "$output"
+  report_external_address "$output" "$(address_check_ids "$checked")"
+  report_address_check "$checked"
 
   # Only a host name, or an address in brackets, with a port: nothing else reaches curl.
   case "$EXTERNAL_PROTOCOL" in

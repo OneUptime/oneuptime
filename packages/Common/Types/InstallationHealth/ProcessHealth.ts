@@ -414,8 +414,13 @@ export const PROCESS_MEMORY_FIXES: Readonly<{
   kubernetes: string;
   unknown: string;
 }> = {
+  /*
+   * The low-RAM profile is turned on in config.env, which every npm script
+   * reads, not by typing COMPOSE_FILE before npm start, which the next npm
+   * start or npm run update forgets (#12848).
+   */
   dockerCompose: translationKey(
-    "Give it more memory: raise {{setting}} in config.env and run npm start. On a small server, run the low-RAM override instead (COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start).",
+    "Give it more memory: raise {{setting}} in config.env and run npm start. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
   ),
   kubernetes: translationKey(
     "Give it more memory: raise {{component}}.nodeMaxHeapMb and {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",

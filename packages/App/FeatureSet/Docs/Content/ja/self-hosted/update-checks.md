@@ -4,25 +4,25 @@
 
 :::cards
 - [確認で送信される内容](#確認で送信される内容): Three public questions, and nothing about your installation.
-- [表示される内容](#表示される内容): フッター、管理者ダッシュボード、アドバイザリごとに 1 通のメール。
+- [確認で送信される内容](#確認で送信される内容): 公開の問い合わせが三つだけで、インストールに関することは何も送りません。
 - [確認をオフにする](#確認をオフにする): インターネットに接続できないネットワーク向け、またはミラーを使う場合。
 :::
 
 ## 確認で送信される内容
 
-The worker sends these requests to GitHub's API (`api.github.com`), without a token:
+ワーカーは、次のリクエストをトークンなしで GitHub の API (`api.github.com`) に送信します:
 
 | リクエスト | 問い合わせる内容 |
 | --- | --- |
 | `GET /repos/OneUptime/oneuptime/releases/latest` | OneUptime の最新リリースはどれか |
-| `GET /repos/OneUptime/oneuptime/releases` | Only while a newer release is out, and once for each latest release: the releases newer than the one you run, and the breaking changes each one's release notes list |
+| `GET /repos/OneUptime/oneuptime/releases` | 新しいリリースが出ている間だけ、最新リリースごとに一度: 実行中のものより新しいリリースと、それぞれのリリースノートが挙げる破壊的な変更 |
 | `GET /repos/OneUptime/oneuptime/security-advisories?state=published` | OneUptime が公開したセキュリティアドバイザリ、それぞれが影響するバージョン、それを修正するリリース |
 
 これらのリクエストには、インストールに関する情報は何も含まれません。実行中のバージョンも、そのアドレスも、ユーザー、プロジェクト、監視データに関する情報も含まれません。GitHub からは、他のリクエストと同じくサーバーのパブリック IP アドレスと、OneUptime を名乗る `User-Agent` が見えます。アドバイザリが実行中のバージョンに影響するかどうかはサーバー上で判定され、ブラウザーが GitHub を呼び出すことはありません。
 
-GitHub lists the releases newest first, 100 to a page, and the check reads the list until it reaches the version you run, at most 1,000 releases. Which releases lie between yours and the latest, and what their release notes list, is worked out on your server too.
+GitHub はリリースを新しい順に、100 件ずつのページで返します。確認は、実行中のバージョンに達するまで、最大 1,000 件のリリースの一覧を読み取ります。実行中のものと最新のものの間にどのリリースがあり、そのリリースノートに何が書かれているかも、サーバー上で判定されます。
 
-On the stable channel, `APP_TAG=stable` with Docker Compose or `updateCheck.channel: stable` with Kubernetes, the check reads the list of releases for the latest release instead, every time: the newest release whose notes say it is a stable release. See [Upgrading](/docs/installation/upgrading) for the channels.
+stable チャネル (Docker Compose では `APP_TAG=stable`、Kubernetes では `updateCheck.channel: stable`) では、確認は代わりに毎回リリースの一覧を読み取って最新リリースを求めます: ノートに stable リリースであると書かれた、最も新しいリリースです。チャネルについては [アップグレード](/docs/installation/upgrading) を参照してください。
 
 確認はワーカーの起動時に実行され、その後は 1 日に 1 回実行されます。GitHub に再び問い合わせるのは多くても 12 時間に 1 回で、リクエストが失敗した後は多くても 1 時間に 1 回です。
 
@@ -31,9 +31,9 @@ On the stable channel, `APP_TAG=stable` with Docker Compose or `updateCheck.chan
 通知されるのはマスター管理者だけです。アップグレードできるのはマスター管理者であり、それ以外の人に、サーバーが既知のセキュリティ問題のあるバージョンを実行していると伝えると、パッチが適用されていないサーバーを教えることになるからです。
 
 - 新しいリリースが出ると、Dashboard と管理者ダッシュボードのフッターに **アップデートがあります** が表示されます。クリックするとアップグレードガイドが開きます。
-  - When the releases between the version you run and the newer one list breaking changes, the pill's tooltip says how many, and the edition label lists each one, newest release first, as its release notes title it. Minor releases carry breaking changes too, and each title says what to do.
-  - OneUptime Health in the Admin Dashboard names the newer release and those breaking changes. It warns while there are any, while an advisory affects your version, while it cannot tell what lies in between, or once a newer release has been out for more than 30 days. Otherwise it notes the release, without a warning.
-  - On the stable channel, the newer release is the newest stable release. The pill's tooltip says the installation follows the stable channel, and the edition label says so too, with or without a newer release.
+  - 実行中のバージョンと新しいリリースの間のリリースが破壊的な変更を挙げている場合、バッジのツールチップにその数が表示され、エディションラベルには、新しいリリースから順に、それぞれがリリースノートの見出しのとおりに一覧表示されます。マイナーリリースにも破壊的な変更が含まれることがあり、それぞれの見出しが何をすべきかを示します。
+  - 管理者ダッシュボードの OneUptime のヘルスは、新しいリリースとそれらの破壊的な変更を示します。破壊的な変更がある間、アドバイザリが実行中のバージョンに影響する間、間に何があるかがわからない間、または新しいリリースが出てから 30 日を超えると、警告します。それ以外の場合は、警告せずにリリースを知らせます。
+  - stable チャネルでは、新しいリリースは最新の stable リリースです。バッジのツールチップには、インストールが stable チャネルに従っていることが示され、新しいリリースの有無にかかわらず、エディションラベルにもそう示されます。
 - 実行中のバージョンに影響する公開済みのセキュリティアドバイザリがある場合は、代わりに赤色の **セキュリティアップデート** が表示されます。
 - その場合、管理者ダッシュボードの最初のページに、各アドバイザリの重大度、影響するバージョン、修正するリリース、GitHub 上のアドバイザリへのリンクが一覧表示されます。確認が最後にアドバイザリを読み取った日時と、直近の確認が失敗した場合はその理由も表示されます。
 - マスター管理者と管理者通知メール (管理者ダッシュボードの **設定** > **メール**) には、実行中のバージョンに影響するアドバイザリごとに 1 通のメールが届きます。同じアドバイザリについて 2 通目が届くことはありません。
@@ -64,9 +64,9 @@ DISABLE_UPDATE_CHECK=true
 | `updateCheck.url` | `LATEST_RELEASE_CHECK_URL` | `https://api.github.com/repos/OneUptime/oneuptime/releases/latest` |
 | `updateCheck.securityAdvisoriesUrl` | `SECURITY_ADVISORIES_CHECK_URL` | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` |
 
-The check reads the list of releases at the latest release's address without its `/latest`. A mirror whose address does not end in `/releases/latest` has no list to read: nothing then names the breaking changes in between, and OneUptime Health warns of each newer release, as it cannot tell which ones are routine.
+確認は、最新リリースのアドレスから `/latest` を除いたアドレスでリリースの一覧を読み取ります。アドレスが `/releases/latest` で終わらないミラーには、読み取る一覧がありません: その場合、間にある破壊的な変更を示すものはなく、OneUptime のヘルスは、どれが通常のリリースかを判断できないため、新しいリリースごとに警告します。
 
-On the stable channel, the check finds the newest stable release in that list: a mirror with no list has no stable release to offer, and the Admin Dashboard says the answer is not GitHub's.
+stable チャネルでは、確認はその一覧から最新の stable リリースを見つけます: 一覧のないミラーには提供できる stable リリースがなく、管理者ダッシュボードは、応答が GitHub のものではないと示します。
 
 ## GitHub に到達できない場合
 

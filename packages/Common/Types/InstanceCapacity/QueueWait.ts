@@ -1,5 +1,18 @@
+import {
+  QUEUE_WAIT_DEFAULT_LIMIT,
+  QUEUE_WAIT_FIX_AFTER_MS,
+  QUEUE_WAIT_LIMITS,
+  QueueWaitLimit,
+} from "../InstanceHealth/HealthThresholds";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey } from "../Translator";
+
+/*
+ * The limits are OneUptime Health's one rule for the background jobs
+ * (HealthThresholds, #12768); every caller still finds them here.
+ */
+export type { QueueWaitLimit };
+export { QUEUE_WAIT_DEFAULT_LIMIT, QUEUE_WAIT_FIX_AFTER_MS, QUEUE_WAIT_LIMITS };
 
 /*
  * HOW LONG A QUEUE'S OLDEST JOB MAY WAIT, AND WHAT GIVES THE JOBS MORE
@@ -33,41 +46,9 @@ import { translationKey } from "../Translator";
  * theirs: its setting is the critical workers'.
  *
  * Each queue is a QueueName value; a queue not named here has the default.
+ * Capacity's email calls a queue critical from QUEUE_WAIT_FIX_AFTER_MS, the
+ * line the finding is something to fix from (#12768).
  */
-
-export interface QueueWaitLimit {
-  nearLimitMs: number;
-  healthyBelowMs: number;
-}
-
-const SECOND_MS: number = 1000;
-const MINUTE_MS: number = 60 * SECOND_MS;
-
-export const QUEUE_WAIT_DEFAULT_LIMIT: QueueWaitLimit = {
-  nearLimitMs: 10 * MINUTE_MS,
-  healthyBelowMs: 2 * MINUTE_MS,
-};
-
-export const QUEUE_WAIT_LIMITS: Readonly<Record<string, QueueWaitLimit>> = {
-  // On-call paging, and the crons that open incidents (CRITICAL_CRON_JOB_NAMES).
-  WorkerCritical: {
-    nearLimitMs: 2 * MINUTE_MS,
-    healthyBelowMs: 30 * SECOND_MS,
-  },
-  // The probes' and incoming requests' results, which open incidents.
-  MonitorIngest: {
-    nearLimitMs: 2 * MINUTE_MS,
-    healthyBelowMs: 30 * SECOND_MS,
-  },
-  // Subscriber fan-outs: what status page subscribers are told.
-  WorkerNotifications: {
-    nearLimitMs: 5 * MINUTE_MS,
-    healthyBelowMs: MINUTE_MS,
-  },
-};
-
-// A queue whose oldest job has waited this long is something to fix.
-export const QUEUE_WAIT_FIX_AFTER_MS: number = 60 * MINUTE_MS;
 
 /*
  * A limit under a minute, as the Capacity page writes it: "30 seconds". A

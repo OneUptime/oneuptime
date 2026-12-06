@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **Growth-planen, på OneUptime Cloud.** Den krävs för att skapa en sond. En självhostad installation har inga plangränser.
 - **Behörighet att skapa sonder.** Projektägare, Projektadministratörer och Projektmedlemmar har den, och det har även alla vars roll tillåter att skapa sonder.
-- **En maskin i nätverket du vill övervaka.** Den behöver Docker, Docker Compose eller Kubernetes, en väg till tjänsterna som sonden ska kontrollera och utgående HTTPS till `ONEUPTIME_URL`. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
+- **En maskin i nätverket du vill övervaka.** Den behöver Docker, Docker Compose eller Kubernetes, en väg till tjänsterna som sonden ska kontrollera och utgående HTTPS till `ONEUPTIME_URL`. Utgående HTTPS till internet är valfritt: se [När en sond förlorar sin internetåtkomst](#när-en-sond-förlorar-sin-internetåtkomst).
 
 ## Installera en sond
 
@@ -40,7 +40,7 @@ sequenceDiagram
 
 Öppna **Monitorer → Inställningar → Sonder** och klicka på **Skapa Sond**. Ge den ett **Namn** och en **Beskrivning**: båda är obligatoriska. **Fler fält** innehåller **Sondlogotyp**, **Lägg till på nya monitorer**, som gör att varje ny monitor börjar med den här sonden vald, och **Etiketter**.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+På en självhostad OneUptime kan en huvudadministratör i stället skapa en global sond, som alla projekt kan använda, i administratörspanelen under **Inställningar > Globala sonder**. Där är **Lägg till på nya monitorer**, under **Fler fält**, påslaget från början: nya monitorer börjar med sonden vald, utom i ett projekt som har stängt av **Lägg till globala sonder på nya monitorer** på den här sidan. För att lägga till sonden på de monitorer som redan finns väljer du **Lägg till på befintliga monitorer** i dess meny, som säger hur många monitorer det gäller innan den lägger till sonden. Den lägger till den på varje monitor som sonder kontrollerar, men inte i de projekten, och inte på en monitor som skapats för en nätverksenhet, som behåller sin enhets sond. En monitor som någon har tagit bort sonden från får tillbaka den.
 
 ### Kopiera dess ID och nyckel
 
@@ -81,7 +81,7 @@ services:
 
 Starta den sedan med `docker compose up -d`.
 @tab Kubernetes
-Put the probe's key in a Secret first, so that the Deployment does not hold it:
+Lägg först sondens nyckel i en Secret, så att Deploymenten inte innehåller den:
 
 ```bash
 kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
@@ -150,13 +150,13 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Med värdnätverk (`--network host`, `network_mode: host`) använder sonden värdens eget nätverk, IPv6 inräknat. Läs [Övervaka IPv6-mål](#övervaka-ipv6-mål) innan du kör den utan värdnätverk.
 
-Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
+Varje uppsättning startar sonden igen efter en krasch och efter att dess värd har startats om: Docker och Docker Compose med omstartspolicyn `unless-stopped`, som installationsskriptet också sätter, och Kubernetes med sin Deployment. En sond som startades med ett äldre kommando, utan `--restart`, förblir stoppad efter en omstart: ge den policyn med `docker update --restart unless-stopped oneuptime-probe`.
 
-Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+Varje uppsättning startar sonden från avbildningen för den version som den här OneUptime kör, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, precis som installationsskriptet och kommandot på sondens sida gör, så att sonden kör varje kontroll som OneUptime ger den. Den här dokumentationen anger versionen för den OneUptime som visar den: på en självhostad OneUptime öppnar du den där, eller kopierar kommandot från sondens sida.
 
 Utan värdens nätverk, som i Kubernetes-Deployment ovan eller med Docker på ett bridgenätverk, lämnar sondens kontroller maskinen från värdens egen adress, som sonden inte kan se inifrån sin container. `PROBE_HOST_IP_ADDRESSES` talar om adressen för den, så att [Säkerhetshändelser](/docs/telemetry/security-events) känner igen sondens avfrågningar, upptäckter och monitorkontroller som dess eget arbete. Kubernetes-Deployment sätter den från `status.hostIPs`, som innehåller båda adresserna för en dual-stack-nod; på Kubernetes äldre än 1.29 använder du `status.hostIP`. På ett Docker-bridgenätverk anger du själv värdens adress, till exempel `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
-The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
+Kubernetes-Deployment sätter också `enableServiceLinks: false`. Annars ger Kubernetes sonden en variabel för varje Service i dess namnrymd, och en som heter `redis`, `database` eller `clickhouse` ger den ett värde som `REDIS_PORT=tcp://10.96.12.7:6379` under namnet på en OneUptime-inställning: sonden ignorerar det och säger det i sin logg. Med sin minnesgräns på 2Gi kör sonden en syntetisk kontroll i taget: [Syntetisk övervakning](/docs/monitor/synthetic-monitor) säger vad fler kontroller samtidigt behöver. Kubernetes startar om sonden när `/status/live` slutar svara, och räknar den som redo när `/status/ready` säger att den har anslutit till OneUptime.
 
 ### Kontrollera att den ansluter
 
@@ -178,9 +178,9 @@ Monitorer som sonder inte kontrollerar (Manuell, Inkommande förfrågan, Inkomma
 
 ## Uppdatera en sond
 
-A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
+En sond kör versionen i den avbildning den startades från. För att uppdatera den startar du den igen med samma sond-ID och nyckel från avbildningen för den version OneUptime kör, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. Avbildningen `oneuptime/probe:release` är alltid den senaste versionen, som kan vara nyare än en självhostad OneUptime.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+En sond till en server som följer den stabila kanalen kan i stället köra `oneuptime/probe:stable`, den senaste stabila versionen: se [Versionskanaler](/docs/installation/upgrading#versionskanaler).
 
 :::tabs
 @tab Docker
@@ -192,7 +192,7 @@ docker rm -f oneuptime-probe
 Kör sedan kommandot från [Kör sonden](#kör-sonden) igen.
 @tab Docker Compose
 
-Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+Sätt sondens `image` i `docker-compose.yml` till `oneuptime/probe:{{PROBE_IMAGE_TAG}}` och kör sedan:
 
 ```bash
 docker compose pull oneuptime-probe
@@ -203,33 +203,33 @@ docker compose up -d oneuptime-probe
 kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+Skriv samma avbildning i `oneuptime-probe.yaml`, så att den behålls när filen tillämpas igen.
 @tab install.sh
 ```bash
 ./oneuptime-probe/update.sh
 ```
 
-`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+`update.sh` ligger i sondens mapp, `./oneuptime-probe` om du inte har satt `ONEUPTIME_PROBE_DIR`. Det frågar OneUptime vilken version den kör, startar sonden från den versionens avbildning och skriver versionen i sondens `.env`. När OneUptime inte går att nå ändrar det ingenting och säger det. För en sond som installerades innan installationsskriptet skrev `update.sh` kör du `install.sh` igen med samma ID och nyckel.
 
-To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
+För att hålla sonden på OneUptimes version utan att någon kör `update.sh` sätter du `ONEUPTIME_PROBE_DAILY_UPDATE=true` när du kör `install.sh`: det lägger till `update.sh` i crontab för användaren som kör det, en gång om dagen.
 :::
 
 Sondens sida visar versionen den kör, under **Sondstatus**. En sond äldre än 17.1.0 kan inte generera koderna för en [engångskodshemlighet](/docs/monitor/monitor-secrets#logga-in-med-en-engångskod): dess sida säger det, och det gör också formuläret för en monitor som den kontrollerar. Detsamma gäller en sond som är för gammal för att skicka en API-monitors begärandetext när den är en JSON-array, ett enda värde eller text.
 
-A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
+En sond med en senare version än OneUptime, till exempel en som startades från `oneuptime/probe:release` innan en självhostad OneUptime uppgraderades till den, säger det också på sin sida, med avbildningen för OneUptimes version att starta den från.
 
 När en sond hamnar en huvudversion eller mer efter OneUptime meddelas dess ägare en gång, med det den saknar och en länk till det här avsnittet; en sond utan ägare meddelar Projektägarna. De meddelas igen först när den hamnar efter en senare huvudversion, eller när den hamnar efter igen efter att ha uppdaterats. Var och en väljer hur de får veta det med **Sond en huvudversion efter**, under **Användarinställningar → Aviseringsinställningar**: från början via e-post. En sond som bara ligger efter med mindre versioner visar det på sin sida, och ingen meddelas.
 
 ## Vad en sond skickar när den hör av sig
 
-Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
+Varje förfrågan som sonden skickar innehåller dess ID och nyckel, versionen den kör och vad den kan göra, och en gång i minuten hör den av sig med de adresser den känner sig själv under och vad som har gått fel på den sedan den senast hörde av sig. Ingenting annat om ditt nätverk skickas, utöver resultaten av dess kontroller och vad dess varningar och fel säger.
 
 | Fält | Skickas | Vad OneUptime gör med det |
 | --- | --- | --- |
 | `probeVersion` | Med varje förfrågan | Sparar versionen sonden kör. Dess sida och **Anpassade sonder** visar när den är äldre än OneUptime, och dess ägare meddelas en gång när den hamnar en huvudversion efter. |
 | `probeCapabilities` | Med varje förfrågan | Ger sonden bara det arbete den kan utföra. En kontroll som behöver en nyare sond misslyckas, med en mening om att uppdatera den. |
 | `probeInterfaceAddresses` | En gång i minuten | Sparar adresserna på sondens nätverksgränssnitt, och dem som `PROBE_HOST_IP_ADDRESSES` ger den. [Säkerhetshändelser](/docs/telemetry/security-events) känner igen sondens egna avfrågningar, upptäckter och monitorkontroller i dina nätverksflöden på dem, och blocklistan blockerar dem aldrig. Loopback-, link-local- och multicastadresser utelämnas. |
-| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
+| `recentProblems` | När den hör av sig, när det finns något nytt | Sparar i 24 timmar, bara i Valkey, varningarna och felen som sonden loggade (högst de 50 senaste), varje gång den inte kunde nå OneUptime, och inställningarna den skrev ut vid start, som skickas en gång och sedan varje timme. Nycklar och lösenord döljs, som i dess logg. Dess sida visar dem under **Senaste problem** och **Startinställningar** för Projektägare och Projektadministratörer. Skickas inte när sonden startades med `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime sparar också adressen som sonden hör av sig från, så som OneUptime ser den: ditt nätverks NAT, om det har en. Sondens sida visar båda under **Sondstatus**, som **Rapportadress** och **Gränssnittsadresser**, för alla som kan läsa sonden, och ingen av dem för en sond som inte har hört av sig än.
 
@@ -341,7 +341,7 @@ Det här går via proxyn:
 - **Monitorernas HTTP-kontroller**: Website-, API-, Extern statussida-, Custom Code-, SSL-certifikat-, syntetiska och domänmonitorer. SSL-certifikat- och syntetiska monitorer använder `HTTPS_PROXY_URL`, eller `HTTP_PROXY_URL` när bara den är satt.
 - **Inte de andra kontrollerna.** Ping, Port, DNS, SNMP och de andra kontrollerna som inte är HTTP ansluter direkt.
 
-A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
+En post i `NO_PROXY` är ett värdnamn (`api.internal`), en domän med en inledande punkt eller `*.` för varje namn under den (`.internal.example.com`), båda även med en `:port`, en adress (`10.0.0.5`, `fd00::5`), ett adressintervall (`10.0.0.0/8`, `fd00::/8`) eller `*` för allt. Ett intervall matchar en monitor vars URL innehåller en adress i intervallet, inte ett värdnamn som slås upp till en adress i det: lista sådana namn också. Varje monitor läser listan på samma sätt, och sonden loggar vid start en varning för varje post den inte kan läsa, och ignorerar den. Namnen med gemener `http_proxy`, `https_proxy` och `no_proxy`, samt `HTTP_PROXY` och `HTTPS_PROXY`, fungerar också.
 
 ## Övervaka IPv6-mål
 
@@ -430,7 +430,7 @@ Sonden läser sina inställningar från sin miljö när den startar: ändra en o
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | Minne, i megabyte, som den här sonden håller listor över återkallade certifikat (CRL:er) i, minst 1. Varje CRL behålls till utfärdarens nästa uppdatering, högst en timme, och laddas sedan ned igen bara om den har ändrats. Om de CRL:er dina monitorer använder inte får plats laddar sonden ned några av dem innan det är dags och loggar en varning högst en gång i timmen. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Hur många nätverksenheter sonden pollar samtidigt. Höj den för en sond som pollar många enheter. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximalt antal traceroutes som sonden kör samtidigt efter misslyckade nätverksmonitorkontroller, från 1 till 64. |
-| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Sätt till `false` för att rapportera varje misslyckad kontroll av en offentlig adress medan sonden har förlorat den internetåtkomst den hade, i stället för att hålla inne resultatet tills sonden är tillbaka. Se [När en sond förlorar sin internetåtkomst](#när-en-sond-förlorar-sin-internetåtkomst). |
 
 Gränserna som en syntetisk monitor körs inom (hur många samtidigt, deras minne och deras disk) finns på sidan [Syntetisk övervakning](/docs/monitor/synthetic-monitor).
 
@@ -448,7 +448,7 @@ Gränserna som en syntetisk monitor körs inom (hur många samtidigt, deras minn
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Högsta antal pollresultat för nätverksenheter som sonden samlar i en batchbegäran till OneUptime, från 1 till 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Längsta väntetid i millisekunder innan sonden skickar en partiell batch med pollresultat för nätverksenheter, från 0 till 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Högsta antal oskickade pollresultat för nätverksenheter i sondens minne när OneUptime är upptaget, från 1 till 20000. |
-| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#vad-en-sond-skickar-när-den-hör-av-sig). |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Sätt till `false` för att inte skicka något av varningarna och felen som sonden loggar, tillfällena den inte kunde nå OneUptime eller dess startinställningar när den hör av sig: de stannar i dess egen logg. Se [Vad en sond skickar när den hör av sig](#vad-en-sond-skickar-när-den-hör-av-sig). |
 
 ### Nätverks-discovery
 
@@ -501,12 +501,12 @@ Syslog-mottagaren vidarebefordrar högst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` me
 
 En sond markeras `Disconnected` när dess förfrågningar till OneUptime slutar lyckas. Sondens logg säger var varje misslyckad förfrågan fastnade, så du behöver sällan gissa.
 
-Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+När sonden når OneUptime igen kan du läsa detsamma på dess sida, utan ett skal på dess värd. **Senaste problem** säger från när till när den inte kunde nå OneUptime, hur många förfrågningar som misslyckades, var de fastnade och hur anslutningens självtest gick, och listar varningarna och felen den loggade. **Startinställningar** visar miljöblocket den skrev ut vid start. Båda visas för Projektägare och Projektadministratörer, i 24 timmar; en global sonds finns under **OneUptime-hälsa > Globala sonder** i administratörspanelen. Medan sonden inte når OneUptime kan den inte skicka något, så läs dess logg.
 
 :::steps
 #### Läs miljöblocket som skrivs ut vid start
 
-Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
+Varje sond skriver ut ett JSON-block vid start med den OneUptime-URL den använder, sin tidsfrist för förfrågningar, sina proxyinställningar, de DNS-namnservrar den ärvde, Node/OS-versionen och om TLS-verifiering har stängts av. Dess sida visar det under **Startinställningar**. Bifoga det här blocket när du rapporterar ett problem.
 
 #### Hitta felrapporten
 
@@ -556,48 +556,48 @@ En sond avfrågar upp till `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` nätverksenhe
 
 Medan den ligger efter med sina enheter säger dess sida hur många den avfrågar per minut, hur många den behöver avfråga för att avfråga varje enhet så ofta som inställt, och vad `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` ska sättas till på hur många kopior för att hinna med. Aviseringen som dess ägare får säger detsamma. För de sonder som en självhostad OneUptime själv kör säger OneUptime-hälsa i Administratörspanelen vad som ska ställas in.
 
-### When a probe loses its internet access
+### När en sond förlorar sin internetåtkomst
 
-A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+En sond som når internet kontrollerar att den fortfarande gör det när den startar och var tionde minut: den frågar google.com, facebook.com, microsoft.com, youtube.com och apple.com över HTTPS, via sina proxyinställningar. När den nådde någon av dem och nu inte når någon har den förlorat sin väg ut (en ändrad brandvägg eller proxy, en DNS-namnserver som slutat fungera på dess värd, ett avbrott i en NAT-gateway), och varje kontroll av en offentlig adress misslyckas på grund av det. Sonden gör då följande:
 
-- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
-- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+- loggar en rad om det, och rapporterar när och varför när den hör av sig: OneUptime-hälsa i administratörspanelen namnger den, och en anpassad sonds sida säger det under **Internetåtkomst**;
+- håller inne resultaten av sina misslyckade kontroller av offentliga adresser tills den når webbplatserna igen, som OneUptime Clouds sonder gör, så att deras monitorer behåller sin status i stället för att alla gå ned på en gång. En misslyckad kontroll frågar webbplatserna igen, så inhållandet börjar redan med den första. Kontroller av privata adresser (RFC 1918-, CGNAT- och IPv6 unique-local-adresser, namn med en enda etikett, namn som slutar på `.local` eller `.internal`, och namn som slås upp till sådana adresser) rapporteras fortfarande, och det gör även varje körning med Testa monitor.
 
-Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+Sätt `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` för att rapportera varje misslyckad kontroll som den är. En sond som inte har nått någon av de här webbplatserna sedan den startade, till exempel en i ett air-gapped nätverk, håller aldrig inne ett resultat: den rapporterar varje kontroll som den alltid har gjort.
 
-When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
+När mer än en sond kontrollerar samma monitorer pekar OneUptime också ut en sond som misslyckas med det som de andra klarar: mer än 80 % av dess kontroller av minst 10 monitorer som en annan sond såg uppe de senaste 10 minuterna. OneUptime-hälsa säger det, och en anpassad sonds sida under **Andra sonder**.
 
 ### Andra problem
 
 :::details Sonden stannar direkt efter start
-Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
+Dess logg säger vad som saknas: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` eller `PROBE_ID is not set`. När alla tre är satta men ID:t och nyckeln inte stämmer med någon sond avvisar OneUptime dem och sonden stannar direkt, med OneUptimes svar i sin logg: `No probe has this ID and key`. Kopiera ID:t och nyckeln igen med **Visa ID och nyckel**.
 
-When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
+När ID:t tillhör en sond men nyckeln inte är dess nyckel säger sondens sida det också, under dess anslutningsstatus: när sonden senast avvisades, och från vilken adress, i 24 timmar.
 :::
 
-:::details The probe started while OneUptime could not be reached
-It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::details Sonden startade medan OneUptime inte gick att nå
+Den fortsätter att försöka, och ansluter så snart OneUptime svarar: 30 sekunder efter det första misslyckandet, sedan dubbelt så länge efter varje nytt, upp till var 5:e minut. Varje misslyckande loggas med vad som gick fel och när sonden försöker igen, på en rad som börjar med `Failed to register probe`. Tills den ansluter svarar `/status/ready` att den inte är registrerad än.
 :::
 
-:::details The probe is Disconnected after its host restarted
-It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
+:::details Sonden är Frånkopplad efter att dess värd har startats om
+Den startades utan en omstartspolicy, så den förblev stoppad. Starta den med `docker start oneuptime-probe` och ge den sedan policyn med `docker update --restart unless-stopped oneuptime-probe`, så att den startar av sig själv efter nästa omstart.
 :::
 
 :::details Sonden fungerade tills någon återställde dess nyckel
 **Återställ sondnyckel** på sondens sida skapar en ny nyckel, och den gamla slutar fungera direkt. Kopiera den nya nyckeln med **Visa ID och nyckel**, sätt den som `PROBE_KEY` och starta om sonden.
 
-Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
+Till dess säger sondens sida det under dess anslutningsstatus: när sonden senast avvisades, från vilken adress, och att nyckeln den skickar är den den hade före återställningen.
 :::
 
-:::details A self-hosted global probe shows twice, and the old one stays Disconnected
-A global probe is known by its key alone. Started with a new key, it registers as a new global probe of the same name, and every monitor stays on the old one, which stays **Disconnected**. This happens when the key is generated again, for example by the Helm chart under Argo CD or `helm template` without `gitops: argocd`. The server's log then names the new probe and says what to do. OneUptime never moves the monitors on its own: anyone with `REGISTER_PROBE_KEY` can register a probe of any name, so a name proves nothing. New monitors are no longer given a global probe that has been **Disconnected** for more than a day.
+:::details En självhostad global sond visas två gånger, och den gamla förblir Frånkopplad
+En global sond känns igen enbart på sin nyckel. Startad med en ny nyckel registreras den som en ny global sond med samma namn, och varje monitor stannar kvar på den gamla, som förblir **Frånkopplad**. Det händer när nyckeln genereras på nytt, till exempel av Helm-chartet under Argo CD eller `helm template` utan `gitops: argocd`. Serverns logg namnger då den nya sonden och säger vad du ska göra. OneUptime flyttar aldrig monitorerna på egen hand: vem som helst med `REGISTER_PROBE_KEY` kan registrera en sond med vilket namn som helst, så ett namn bevisar ingenting. Nya monitorer får inte längre en global sond som har varit **Frånkopplad** i mer än ett dygn.
 
-To get the monitors checked again, do one of these in the Admin Dashboard, under **Settings > Global Probes**:
+För att få monitorerna kontrollerade igen gör du något av följande i administratörspanelen, under **Inställningar > Globala sonder**:
 
-- Give the probe its old key back. Pick **Show ID and Key** on the old row, set that key as the probe's `PROBE_KEY` (the probe's `key` in the Helm chart's values, or `GLOBAL_PROBE_1_KEY` in `config.env`), restart the probe, then delete the new row.
-- Or pick **Move Monitors** on the old row and choose the new probe. Every monitor of the old probe, in every project, moves to it in one step. A monitor that already runs on both keeps both. Then delete the old row.
+- Ge sonden tillbaka dess gamla nyckel. Välj **Visa ID och nyckel** på den gamla raden, sätt den nyckeln som sondens `PROBE_KEY` (sondens `key` i Helm-chartets värden, eller `GLOBAL_PROBE_1_KEY` i `config.env`), starta om sonden och ta sedan bort den nya raden.
+- Eller välj **Flytta monitorer** på den gamla raden och välj den nya sonden. Varje monitor som den gamla sonden har, i varje projekt, flyttas till den i ett steg. En monitor som redan körs på båda behåller båda. Ta sedan bort den gamla raden.
 
-Pin the key so it does not change again: with the Helm chart, set the probe's `key` or `existingSecret`, or `gitops: argocd` (see the chart's [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
+Lås nyckeln så att den inte ändras igen: med Helm-chartet sätter du sondens `key` eller `existingSecret`, eller `gitops: argocd` (se chartets [Argo CD och `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
 :::
 
 :::details En monitor säger att den inte når en privat adress

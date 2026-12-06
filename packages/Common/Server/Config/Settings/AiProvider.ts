@@ -7,14 +7,14 @@ import {
 
 const AiProviderSettings: SettingGroupDefinition = {
   id: "ai-provider",
-  title: "AI provider",
+  title: "LLM provider",
   template: SettingTemplatePart.Start,
   settings: [
     {
       name: "GLOBAL_LLM_PROVIDER_TYPE",
       type: SettingType.String,
       description:
-        "The kind of AI provider every project can use, set up as the server starts.",
+        "The kind of LLM provider every project can use, set up as the server starts.",
       helm: null,
       template: {
         value: "",

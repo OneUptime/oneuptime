@@ -204,6 +204,8 @@ app:
 
 حجم تله‌متری با میزان جزئیات لاگ‌های برنامه، تعداد namespaceها، فاصلهٔ scrape و روشن بودن لاگ‌گیری DEBUG در هر جایی بسیار تغییر می‌کند. سطح‌های بالا را نقطهٔ شروع بدانید: **دست‌کم چهار هفته از محیط خود داده گردآوری کنید**، گیگابایت واقعی روزانهٔ هر سیگنال را اندازه بگیرید و سپس مدت نگهداری و فضای ذخیره‌سازی را بر پایهٔ دادهٔ واقعی تعیین کنید.
 
+Once OneUptime runs, **Admin Dashboard → OneUptime Health → Capacity** measures this for you, under **Capacity plan**. It adds up the telemetry each of the last 30 days took, works out what ClickHouse's disk settles at, and holds both, with the capacity checks, to the starting tiers above. It names the `scale` profile that fits, says what it measured and over which days, and prints the change: on Kubernetes, a `helm upgrade` that sets `scale` and, when ClickHouse's volume has no room for half again as much as its data settles at, the volume's size; on Docker Compose, the `config.env` lines to add before `npm start`.
+
 ## گام‌های بعدی
 
 :::cards

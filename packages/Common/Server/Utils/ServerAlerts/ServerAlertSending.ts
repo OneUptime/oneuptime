@@ -2,6 +2,7 @@ import MailService from "../../Services/MailService";
 import PushNotificationService from "../../Services/PushNotificationService";
 import SmsService from "../../Services/SmsService";
 import PushNotificationUtil from "../PushNotificationUtil";
+import ServerAlertLinks from "./ServerAlertLinks";
 import MasterAdminRecipients, {
   MasterAdminDevices,
   MasterAdminRecipient,
@@ -71,6 +72,12 @@ export default class ServerAlertSending {
     title: string;
     body: string;
     tag: string;
+    /*
+     * The page it opens, a path of this server (#12790): OneUptime
+     * Health, or the page of the finding it tells of. Left out, OneUptime
+     * Health.
+     */
+    clickAction?: string | undefined;
   }): Promise<ServerAlertSendOutcome> {
     const masterAdmins: Array<MasterAdminRecipient> =
       await MasterAdminRecipients.readMasterAdmins();
@@ -85,7 +92,7 @@ export default class ServerAlertSending {
       PushNotificationUtil.createGenericNotification({
         title: data.title,
         body: data.body,
-        clickAction: "/admin",
+        clickAction: data.clickAction || ServerAlertLinks.getHealthPath(),
         tag: data.tag,
         requireInteraction: false,
       });
@@ -153,7 +160,8 @@ export default class ServerAlertSending {
   /*
    * An email through the server's own email. Its template takes the body as
    * HTML, and a body names what the server holds - a probe's, a replica's or
-   * a channel's name - so it goes in as text, escaped.
+   * a channel's name - so it goes in as text, escaped, each of its lines a
+   * line (the weekly health digest's, #12801).
    */
   public static async email(data: {
     to: Email;
@@ -167,7 +175,10 @@ export default class ServerAlertSending {
           subject: data.title,
           isSubjectLiteral: true,
           templateType: EmailTemplateType.SimpleMessage,
-          vars: { subject: data.title, message: SafeHtml.escape(data.body) },
+          vars: {
+            subject: data.title,
+            message: SafeHtml.escape(data.body).replace(/\r?\n/g, "<br>\n"),
+          },
         }),
       );
     } catch (err) {

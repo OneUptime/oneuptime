@@ -204,6 +204,13 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       announcementApiPath: PUBLIC_PAGE,
       episodesListApiPath: PUBLIC_PAGE,
       episodeApiPath: PUBLIC_PAGE,
+      /*
+       * #12976: the address check's bodies, sent to HOST through the proxy
+       * in front of OneUptime and counted, never kept: what it reads is how
+       * a request arrives, which is not a product's.
+       */
+      "`${new this.entityType() .getCrudApiPath() ?.toString()}/custom-domain-readiness/:proof`":
+        OUTSIDE,
     },
   },
   /*
@@ -1466,8 +1473,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * requirement covers. #10864-#10866: where the server sends its
          * people for help (Settings > Help and Support).
          */
-        // #12787: Send Test, on the Emails page's Outage Notifications card.
-        "packages/Common/Server/API/GlobalConfigAPI.ts": 9,
+        /*
+         * #12787: Send Test, on the Emails page's Outage Notifications card.
+         * #12789: its alert destinations - add one, remove one, and Send
+         * Test to one.
+         */
+        "packages/Common/Server/API/GlobalConfigAPI.ts": 12,
         /*
          * #12952: Move Monitors, a master admin's move of every monitor of
          * one global probe to another, beside the global probes' list.
@@ -1489,9 +1500,10 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * process). #12820: what the scheduled doctor saw on the server or
          * in the cluster, posted with the cluster key alone by npm run
          * doctor -- --report and the chart's doctor CronJob - the server's
-         * own health, of no one product.
+         * own health, of no one product. #12976: `npm run doctor` and
+         * diagnose.sh running the address check, with the cluster key.
          */
-        "packages/App/API/AdminHealth.ts": 9,
+        "packages/App/API/AdminHealth.ts": 10,
         /*
          * #12835: a master admin raising one kind of service's log level
          * for a while, and ending the raise early (OneUptime Health >

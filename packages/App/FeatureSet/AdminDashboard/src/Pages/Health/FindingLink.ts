@@ -1,108 +1,36 @@
 import { AdminDashboardEnterprisePluginKey } from "../../Enterprise/EnterprisePlugins";
 import {
-  INSTALLATION_HEALTH_ADMIN_PATHS,
-  InstallationHealthFinding,
-  InstallationHealthFindingId,
-} from "Common/Types/InstallationHealth/InstallationHealth";
-import { TelemetryIngestLossReason } from "Common/Types/Telemetry/TelemetryIngestLossReason";
+  ENTERPRISE_HEALTH_PAGES,
+  EnterpriseHealthPage,
+} from "Common/Types/InstallationHealth/InstallationHealthFindingLink";
 
 /*
  * WHERE A FINDING'S TITLE TAKES THE ADMIN (#12785).
  *
  * Each finding names the page it is fixed on (adminPath), and its title
- * links there. Three of those pages draw the Enterprise Edition's live
- * dashboards: PostgreSQL, Valkey and Background Queues. The Community
- * Edition shows an upsell in their place, so a title that linked one
- * offered a license where the admin looked for what was wrong.
- *
- * Two of them now draw, on every edition, what some findings need: the
- * PostgreSQL page its lock waits, the Background Queues page why jobs
- * failed. Where the Enterprise Edition's dashboard is not drawn, a title
- * links one of these pages only for the findings it draws, whose fixes
- * name what to read there; every other finding's title is no link, and
- * its words, fix and guide say the rest. Where the dashboard is drawn,
- * every title links its page, as it did.
+ * links there - unless the page draws only the Enterprise Edition's upsell
+ * for it, where the title is no link. The rules are Common's
+ * (Types/InstallationHealth/InstallationHealthFindingLink), so an alert
+ * about a finding takes the admin where its title does (#12789, #12790);
+ * the Admin Dashboard reads them with the plugins its build ships.
  */
 
-// The plugins that draw the dashboards of these pages.
-export type EnterpriseHealthPagePlugin = Extract<
-  AdminDashboardEnterprisePluginKey,
-  "HealthPostgres" | "HealthRedis" | "HealthQueues"
->;
-
-export interface EnterpriseHealthPage {
-  path: string;
-  // The plugin that draws the page's dashboard: absent on the Community Edition.
-  plugin: EnterpriseHealthPagePlugin;
-  // The findings the page draws on every edition: a catalogue ID, or a finding's own.
-  drawnOnEveryEdition: ReadonlyArray<string>;
-}
-
-export const ENTERPRISE_HEALTH_PAGES: ReadonlyArray<EnterpriseHealthPage> = [
-  {
-    path: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
-    plugin: "HealthPostgres",
-    // Under Lock waits.
-    drawnOnEveryEdition: [
-      InstallationHealthFindingId.PostgresBlockedQueries,
-      `${InstallationHealthFindingId.TelemetryLost}-${TelemetryIngestLossReason.ScrubRulesUnreadable}`,
-    ],
-  },
-  {
-    path: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
-    plugin: "HealthRedis",
-    drawnOnEveryEdition: [],
-  },
-  {
-    path: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
-    plugin: "HealthQueues",
-    // Under Why jobs failed.
-    drawnOnEveryEdition: [
-      InstallationHealthFindingId.QueueBacklog,
-      `${InstallationHealthFindingId.TelemetryLost}-${TelemetryIngestLossReason.BodyExpired}`,
-    ],
-  },
-];
-
-// Whether a finding is the one named, or one of its kind ("queue-backlog-<queue>").
-const isFindingOf: (findingId: string, id: string) => boolean = (
-  findingId: string,
-  id: string,
-): boolean => {
-  return findingId === id || findingId.startsWith(`${id}-`);
-};
+export {
+  ENTERPRISE_HEALTH_PAGES,
+  getFindingLinkPath,
+} from "Common/Types/InstallationHealth/InstallationHealthFindingLink";
+export type {
+  EnterpriseHealthPage,
+  EnterpriseHealthPagePlugin,
+} from "Common/Types/InstallationHealth/InstallationHealthFindingLink";
 
 /*
- * The page a finding's title links: its adminPath, unless the page draws
- * an upsell in place of anything about it. isPluginShown says whether a
- * page draws its Enterprise plugin (isEnterprisePluginShown).
+ * Each page's plugin is one of the Admin Dashboard's: a plugin renamed
+ * there fails to compile here.
  */
-export const getFindingLinkPath: (data: {
-  finding: Pick<InstallationHealthFinding, "id" | "adminPath">;
-  isPluginShown: (plugin: EnterpriseHealthPagePlugin) => boolean;
-}) => string | null = (data: {
-  finding: Pick<InstallationHealthFinding, "id" | "adminPath">;
-  isPluginShown: (plugin: EnterpriseHealthPagePlugin) => boolean;
-}): string | null => {
-  const adminPath: string | null = data.finding.adminPath;
-
-  if (!adminPath) {
-    return null;
-  }
-
-  const page: EnterpriseHealthPage | undefined = ENTERPRISE_HEALTH_PAGES.find(
-    (candidate: EnterpriseHealthPage): boolean => {
-      return candidate.path === adminPath;
+export const ENTERPRISE_HEALTH_PAGE_PLUGINS: ReadonlyArray<AdminDashboardEnterprisePluginKey> =
+  ENTERPRISE_HEALTH_PAGES.map(
+    (page: EnterpriseHealthPage): AdminDashboardEnterprisePluginKey => {
+      return page.plugin;
     },
   );
-
-  if (!page || data.isPluginShown(page.plugin)) {
-    return adminPath;
-  }
-
-  return page.drawnOnEveryEdition.some((id: string): boolean => {
-    return isFindingOf(data.finding.id, id);
-  })
-    ? adminPath
-    : null;
-};

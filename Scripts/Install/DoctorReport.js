@@ -106,9 +106,11 @@ const reportFindingOf = (entry) => {
  * Pure: the report of a run of `npm run doctor` (or of another doctor
  * that makes its findings as it does). given: { tool, checkedAt (a Date),
  * target, findings, answer (the server's answer to POST
- * /api/admin/health/doctor, or null when it gave none), summary, exitCode }.
- * The notes that name checks of the server's that could not run are the
- * report's `skipped`, a check at a time, rather than findings.
+ * /api/admin/health/doctor, or null when it gave none), skipped (the
+ * doctor's own checks that could not run: { id, component, title, fix }),
+ * summary, exitCode }. The notes that name checks of the server's that
+ * could not run are the report's `skipped`, a check at a time, rather than
+ * findings; the doctor's own follow them.
  */
 const doctorReportOf = (given) => {
   const answer =
@@ -147,15 +149,28 @@ const doctorReportOf = (given) => {
         );
       })
       .map(reportFindingOf),
-    skipped: uncheckedChecksOf(answer).map((entry) => {
-      return {
-        id: reportIdOf(entry.check),
-        source: "server",
-        component: textOrNull(entry.title),
-        title: entry.sentence,
-        fix: null,
-      };
-    }),
+    skipped: uncheckedChecksOf(answer)
+      .map((entry) => {
+        return {
+          id: reportIdOf(entry.check),
+          source: "server",
+          component: textOrNull(entry.title),
+          title: entry.sentence,
+          fix: null,
+        };
+      })
+      .concat(
+        // The doctor's own checks that could not run (oneuptime doctor --kubernetes, #12819).
+        (given.skipped || []).map((entry) => {
+          return {
+            id: reportIdOf(entry.id),
+            source: "host",
+            component: textOrNull(entry.component),
+            title: String(entry.title || entry.message || ""),
+            fix: textOrNull(entry.fix),
+          };
+        }),
+      ),
     summary: String(given.summary || ""),
     exitCode: given.exitCode,
   };

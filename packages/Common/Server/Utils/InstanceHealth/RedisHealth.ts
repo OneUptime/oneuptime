@@ -9,7 +9,9 @@ import Dictionary from "../../../Types/Dictionary";
  * The counter history that turns INFO's cumulative totals into "did this
  * happen recently" belongs to the Enterprise instance-health worker and lives
  * next to it in ee/Server/Workers/InstanceHealth/RedisHealth.ts, which reads
- * INFO through readInfoSnapshot below.
+ * INFO through readInfoSnapshot below. OneUptime Health's findings and the
+ * Master Admin Alert keep readings of their own, under a key of their own
+ * (ValkeyCounterHistory, #12769), around the read-only view below.
  */
 
 // Everything a single INFO call reports, with no history involved.
@@ -31,6 +33,11 @@ export interface RedisInfoSnapshot {
   aofLastWriteStatus: string;
   aofLastBgrewriteStatus: string;
   uptimeInSeconds: number;
+  /*
+   * Which run of the server this is (run_id): another one means it
+   * restarted (#12769). "" when INFO does not say.
+   */
+  runId?: string | undefined;
   /*
    * The server's own release, and which server it is: "valkey", or "redis"
    * where a Redis server stands in (#12796). Valkey keeps redis_version at
@@ -152,6 +159,7 @@ export function buildRedisInfoSnapshot(data: {
     aofLastWriteStatus: data.info["aof_last_write_status"] || "unknown",
     aofLastBgrewriteStatus: data.info["aof_last_bgrewrite_status"] || "unknown",
     uptimeInSeconds: toNumber(data.info["uptime_in_seconds"]),
+    runId: data.info["run_id"] || "",
     ...(release ? { engine: release.engine, version: release.version } : {}),
   };
 }

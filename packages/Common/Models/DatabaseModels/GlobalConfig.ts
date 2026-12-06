@@ -1793,6 +1793,56 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public serverAlertState?: JSONObject = undefined;
 
+  /*
+   * Where those alerts go beside the master admins (#12789, Types/
+   * ServerSending/ServerAlertDestinations): webhooks, Slack, Microsoft
+   * Teams, PagerDuty, Opsgenie and OneUptime projects, with the secrets
+   * and keys each is sent with. Stored encrypted as a whole, as every
+   * credential column of this row is, and written only by the routes that
+   * check each (ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Server Alert Destinations",
+    description:
+      "Where OneUptime sends its alerts about this server beside the master admins: webhooks, Slack, Microsoft Teams, PagerDuty, Opsgenie and OneUptime projects.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public serverAlertDestinations?: string = undefined;
+
+  /*
+   * Whether the master admins and the Admin Notification Email are emailed
+   * the week of OneUptime Health on Monday mornings (#12801, Workers'
+   * InstanceHealth:WeeklyHealthDigest). Null, as on every server until a
+   * master admin chooses: yes on a self-hosted server, no on OneUptime
+   * Cloud (isWeeklyHealthDigestOnByDefault).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Weekly Health Digest",
+    description:
+      "Whether master admins and the Admin Notification Email are emailed the week of OneUptime Health on Monday mornings, when there is something to say.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+  })
+  public isWeeklyHealthDigestOn?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

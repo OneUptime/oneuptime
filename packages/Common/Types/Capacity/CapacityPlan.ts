@@ -418,7 +418,7 @@ export const CAPACITY_PLAN_NEXT: {
     "The telemetry this server counted could not be read, so the plan cannot say which profile fits.",
   ),
   pastLargest: translationKey(
-    "{{perDay}} of telemetry a day is past {{upTo}}, what petabyte, the largest profile, is the starting tier for: size this server from the sizing guide.",
+    "This server took {{perDay}} of telemetry a day, past the {{upTo}} that petabyte, the largest profile, is the starting tier for: size this server from the sizing guide.",
   ),
   kubernetesOnly: translationKey(
     "{{profile}} runs on Kubernetes only: Docker Compose runs everything on one server, and goes up to medium. Install OneUptime with the Helm chart at scale: {{profile}}.",

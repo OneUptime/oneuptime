@@ -24,11 +24,11 @@ OneUptime sin OpenStack-agent overvåker en OpenStack-sky: tjenestene og agenten
 
 Agenten består av to låste oppstrømsprogrammer og konfigurasjonen deres, på én maskin: [openstack-exporter](https://github.com/openstack-exporter/openstack-exporter) leser skyens API-er og gjør dem om til `openstack_*`-serier, og en OpenTelemetry Collector ber den om én OpenStack-tjeneste om gangen, stempler hver serie med skyen og regionen den kom fra, og sender dem til OneUptime. Ingenting kjører på kontrollerne eller compute-nodene dine, med mindre du legger til den valgfrie [loggprofilen](#tjenestelogger), som leser loggene deres.
 
-```mermaid title="From a cloud to OneUptime"
+```mermaid title="Fra en sky til OneUptime"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"]
-    exporter["openstack-exporter"] -->|"reads with<br/>your credential"| apis
-    collector["Collector"] -->|"one service at a time,<br/>every 2 or 5 minutes"| exporter
+    exporter["openstack-exporter"] -->|"leser med<br/>legitimasjonen din"| apis
+    collector["Collector"] -->|"én tjeneste om gangen,<br/>hvert 2. eller 5. minutt"| exporter
     collector -->|"OTLP"| oneuptime["OneUptime"]
 ```
 

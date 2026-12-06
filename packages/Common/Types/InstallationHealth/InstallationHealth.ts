@@ -57,10 +57,14 @@ import ReceivingHistoryUtil, {
   NotReceivingVerdict,
   RECEIVING_HISTORY_GUIDE,
   ReceivingHistory,
+  TELEMETRY_LOST_QUEUES_WORDS,
   TELEMETRY_LOST_WORDS,
   TelemetryLostVerdict,
 } from "./ReceivingHistory";
-import { TelemetryIngestLossReason } from "../Telemetry/TelemetryIngestLossReason";
+import {
+  TelemetryIngestLossReason,
+  describeLostQueueJobs,
+} from "../Telemetry/TelemetryIngestLossReason";
 import TelemetryRefusalsUtil, {
   TELEMETRY_REFUSED_BATCHES,
   TELEMETRY_REFUSED_LIMIT,
@@ -261,6 +265,7 @@ import {
 import { getProbeReplicaDegradedFindings } from "./ProbeReplicaDegraded";
 import {
   INSTALLATION_HEALTH_QUEUE_WAITED_WORDS,
+  INSTALLATION_HEALTH_TELEMETRY_QUEUE_LOSING_WORDS,
   QueueBehind,
   QueueWaitReading,
   getQueueBacklogFix,
@@ -268,6 +273,26 @@ import {
   getQueuesWaitRead,
 } from "./QueueBacklog";
 import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
+import {
+  POSTGRES_CONNECTIONS_FIX_PERCENT,
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+  QUEUE_BACKLOG_COUNT_LIMIT,
+  TELEMETRY_BODY_LIFETIME_SECONDS,
+  VALKEY_MEMORY_FIX_PERCENT,
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+  isValkeyMemoryAtFixLine,
+  isValkeyRefusingTelemetry,
+} from "../InstanceHealth/HealthThresholds";
+import {
+  INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
+  INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
+  INSTALLATION_HEALTH_VALKEY_RESTARTED,
+} from "./ValkeyFindings";
+import ValkeyCountersUtil, {
+  ValkeyCounterWindow,
+  ValkeyRecentCount,
+} from "../InstanceHealth/ValkeyCounters";
+import ValkeyRestartUtil, { ValkeyRestart } from "./ValkeyRestart";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_POSTGRES_POOL_FIX,
@@ -303,6 +328,11 @@ import RealtimeConnectionErrorsUtil, {
   RealtimeConnectionErrorCounts,
   RealtimeConnectionErrorKind,
 } from "../Realtime/RealtimeConnectionErrors";
+import RealtimeTransportsUtil, {
+  RealtimeTransportCounts,
+} from "../Realtime/RealtimeTransports";
+import { AddressCheckResult } from "./AddressCheck";
+import { PROXY_FIXES, ProxyFixKind, getProxyFix } from "./ProxyFixes";
 import NetworkCheckUtil, {
   NetworkCheckHostResult,
   NetworkCheckOutcome,
@@ -443,6 +473,8 @@ export enum InstallationHealthFindingId {
   ValkeyEvictions = "valkey-evictions",
   ValkeyRejectedConnections = "valkey-rejected-connections",
   ValkeyPersistenceFailed = "valkey-persistence-failed",
+  // The Valkey that holds the queues restarted in the last day (#12773).
+  ValkeyRestarted = "valkey-restarted",
   PostgresConnections = "postgres-connections",
   PostgresBlockedQueries = "postgres-blocked-queries",
   // A transaction held open, and a table vacuum has not cleaned (#12771).
@@ -650,6 +682,24 @@ export enum InstallationHealthFindingId {
    * (#12776, Types/Realtime/RealtimeConnectionErrors).
    */
   RealtimeConnectionErrors = "realtime-connection-errors",
+  /*
+   * A day of live updates connections, none of which had a WebSocket
+   * (#12976, Types/Realtime/RealtimeTransports): a proxy in front of
+   * OneUptime blocks it. One that has one clears it.
+   */
+  LiveUpdatesLongPollingOnly = "live-updates-long-polling-only",
+  /*
+   * What the proxy in front of OneUptime does not let through, as the
+   * address check found it (#12976, AddressCheck): the host name, the
+   * scheme, WebSocket, request bodies of 50 MB, OTLP over gRPC. Made by the
+   * check `npm run doctor`, diagnose.sh and Admin > Health > Network &
+   * domains ask for (AddressCheckFindings), never by the server on its own.
+   */
+  ProxyRewritesHost = "proxy-rewrites-host",
+  ProxyDropsForwardedProto = "proxy-drops-forwarded-proto",
+  ProxyBlocksWebSocket = "proxy-blocks-websocket",
+  ProxyLimitsRequestSize = "proxy-limits-request-size",
+  ProxyBlocksGrpc = "proxy-blocks-grpc",
   /*
    * What the last Network check found (#12778, NetworkCheck): names that do
    * not resolve, a host that cannot be connected to, a certificate that is
@@ -1284,21 +1334,27 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON: InstallKindWo
   };
 
 /*
- * A queue with more jobs than this waiting is behind. BullMQ keeps the last
+ * A queue with more jobs than this waiting is behind, when how long its
+ * oldest job has waited could not be read (#12931). BullMQ keeps the last
  * 100 failed jobs of every queue, so a count of failed jobs says nothing
  * about now; a backlog that grows does.
  */
-export const QUEUE_BACKLOG_LIMIT: number = 1000;
+export const QUEUE_BACKLOG_LIMIT: number = QUEUE_BACKLOG_COUNT_LIMIT;
 
 /*
- * Day 2 Operations root-cause thresholds (#12025).
+ * Day 2 Operations root-cause thresholds (#12025). Valkey's memory and
+ * PostgreSQL's connections are judged by OneUptime Health's one rule
+ * (HealthThresholds, #12768): worth a look where Health > Capacity says
+ * near the limit, something to fix where things break.
  */
-export const VALKEY_MEMORY_WARN_PERCENT: number = 80;
-export const VALKEY_MEMORY_FIX_PERCENT: number = 90;
+export const VALKEY_MEMORY_WARN_PERCENT: number =
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT;
+export { VALKEY_MEMORY_FIX_PERCENT };
 export const VALKEY_REJECTED_CONNECTIONS_FIX_COUNT: number = 100;
 
-export const POSTGRES_CONNECTIONS_WARN_PERCENT: number = 75;
-export const POSTGRES_CONNECTIONS_FIX_PERCENT: number = 90;
+export const POSTGRES_CONNECTIONS_WARN_PERCENT: number =
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT;
+export { POSTGRES_CONNECTIONS_FIX_PERCENT };
 // Of waits longer than 30 seconds, for a lock that is not advisory (#12780).
 export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number =
   POSTGRES_LOCK_WAITS_FIX_COUNT;
@@ -1457,6 +1513,30 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Check disk space, permissions and memory overcommit on the Valkey host, and read its log for the save error.",
     ),
+  },
+  /*
+   * The Valkey that holds the queues restarted, and came back empty
+   * (ValkeyRestart, #12773); INSTALLATION_HEALTH_VALKEY_RESTARTED says it
+   * kept them. Never that the schedules stopped: they come back by
+   * themselves.
+   */
+  [InstallationHealthFindingId.ValkeyRestarted]: {
+    title: translationKey("Valkey restarted"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkeyRestarted,
+    words: translationKey(
+      "{{instance}} restarted at {{restartedAt}} and came back empty, so the jobs queued in it then were lost, such as notifications not yet sent, workflow runs and retries. Scheduled jobs came back by themselves.",
+    ),
+    fix: translationKey(
+      "Have Valkey keep its queued jobs across a restart: on Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start; on Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. It then writes every change to disk, which takes disk space and a little latency. Read its log for why it restarted.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Set VALKEY_APPEND_ONLY=yes in config.env and run npm start, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (npm run logs --services=valkey) for why it restarted.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade, so Valkey keeps its queued jobs across a restart. It then writes every change to a volume, which wants a fast disk and adds a little latency, and its memory limit is set lower. Read the Valkey pod's events and log for why it restarted.",
+      ),
+    },
   },
   [InstallationHealthFindingId.PostgresConnections]: {
     title: translationKey("PostgreSQL connections"),
@@ -2347,6 +2427,67 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Check the proxy in front of OneUptime against the proxy guide: it forwards the Upgrade and Connection headers for {{path}}, and keeps each page's long-polling requests on one App server.",
     ),
+  },
+  /*
+   * The fix that names the usual proxies' settings; the one of the proxy
+   * the last address check named, when it named one (ProxyFixes).
+   */
+  [InstallationHealthFindingId.LiveUpdatesLongPollingOnly]: {
+    title: translationKey("Live updates"),
+    guide: ONEUPTIME_HEALTH_GUIDES.liveUpdates,
+    guideOn: {
+      [ServerInstallKind.DockerCompose]: INSTALLATION_HEALTH_GUIDES.proxy,
+      [ServerInstallKind.Kubernetes]: LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+    },
+    words: translationKey(
+      "A proxy in front of OneUptime blocks WebSockets: none of the {{connections}} opened in the last day had a WebSocket, so pages use long-polling, which is slower and needs each page's requests to reach the same App server.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.WebSocket].any,
+  },
+  /*
+   * The address check's (#12976). Each fix names the usual proxies'
+   * settings; a finding the check made says the one of the proxy it named
+   * (ProxyFixes), and words for what it saw (AddressCheckFindings).
+   */
+  [InstallationHealthFindingId.ProxyRewritesHost]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A proxy in front of OneUptime changes the host name: a request to {{address}} reached OneUptime as {{seen}}, so people who open {{address}} are told OneUptime is not set up for that address, and signing in fails.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.Host].any,
+  },
+  [InstallationHealthFindingId.ProxyDropsForwardedProto]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A proxy in front of OneUptime drops X-Forwarded-Proto: OneUptime took an HTTPS request to {{address}} for plain HTTP. Links it writes for status pages start with http://, the sign-in cookies of status pages and dashboards on custom domains are not kept on HTTPS, and Twilio's calls to incoming call policies are refused.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.ForwardedProto].any,
+  },
+  [InstallationHealthFindingId.ProxyBlocksWebSocket]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A proxy in front of OneUptime does not pass WebSocket connections on: a WebSocket request for {{path}} at {{address}} reached OneUptime without its Upgrade header. Live updates fall back to long-polling, which is slower and needs each page's requests to reach the same App server.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.WebSocket].any,
+  },
+  [InstallationHealthFindingId.ProxyLimitsRequestSize]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A proxy in front of OneUptime refused a request of {{size}} to {{address}} ({{answer}}). OneUptime takes requests of up to 50 MB, so larger attachments, probes' screenshots and telemetry batches fail.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.RequestSize].any,
+  },
+  [InstallationHealthFindingId.ProxyBlocksGrpc]: {
+    title: translationKey("Proxy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.proxyInFront,
+    words: translationKey(
+      "A gRPC call to {{address}} was answered with HTTP {{status}} and no gRPC status: the proxy in front of OneUptime does not pass OTLP over gRPC on, so exporters cannot send it there. OTLP over HTTP at /otlp works.",
+    ),
+    fix: PROXY_FIXES[ProxyFixKind.Grpc].any,
   },
   /*
    * The Network check's findings (#12778). A host's title is the feature
@@ -3365,6 +3506,9 @@ export const INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES: Readonly<
   [NetworkCheckService.Updates]: translationKey("Update check"),
   [NetworkCheckService.Ai]: translationKey("LLM provider"),
   [NetworkCheckService.License]: translationKey("License server"),
+  // Admin > Health > Network & domains asks these too (#12982).
+  [NetworkCheckService.CheckIn]: translationKey("Check-in with oneuptime.com"),
+  [NetworkCheckService.Push]: translationKey("Mobile app push notifications"),
 };
 
 /*
@@ -3540,6 +3684,17 @@ export interface InstallationHealthValkeySnapshot {
   maxMemoryPolicy?: string | null | undefined;
   evictedKeys?: number | null | undefined;
   rejectedConnections?: number | null | undefined;
+  /*
+   * How long it has run (uptime_in_seconds), which run it is (run_id), and
+   * what evictedKeys and rejectedConnections grew by lately, from the
+   * readings each Valkey keeps (ValkeyCounterHistory, #12769): null with no
+   * earlier reading of this run. Its findings speak of those, not of the
+   * totals since it started. Left out by an older reader, whose totals are
+   * judged as before.
+   */
+  uptimeInSeconds?: number | null | undefined;
+  runId?: string | null | undefined;
+  counterWindow?: ValkeyCounterWindow | null | undefined;
   rdbLastBgsaveStatus?: string | null | undefined;
   isAofEnabled?: boolean | null | undefined;
   aofLastWriteStatus?: string | null | undefined;
@@ -3887,6 +4042,14 @@ export interface InstallationHealthFacts {
    */
   queueWaits?: Array<QueueWaitReading> | null | undefined;
   /*
+   * How long a telemetry batch's body waits in Valkey for its job
+   * (TELEMETRY_BODY_TTL_SECONDS, readTelemetryBodyLifetimeSeconds): a
+   * Telemetry queue whose oldest batch waited longer is losing telemetry,
+   * and its finding says so (#12768). Left out:
+   * TELEMETRY_BODY_LIFETIME_SECONDS.
+   */
+  telemetryBodyLifetimeSeconds?: number | undefined;
+  /*
    * Who runs the background jobs on this server, the app or workers apart
    * from it (readQueueJobsRunBy, #12931): the QueueBacklog finding's fix
    * names that one's setting. Left out: a fix that names neither.
@@ -3969,6 +4132,18 @@ export interface InstallationHealthFacts {
    * be read; left out by a reader that does not ask.
    */
   realtimeConnectionErrors?: RealtimeConnectionErrorCounts | null | undefined;
+  /*
+   * The live updates connections every App server accepted in the last
+   * day, by the transport they opened on (#12976, RealtimeTransports). Null
+   * when Valkey could not be read; left out by a reader that does not ask.
+   */
+  realtimeTransports?: RealtimeTransportCounts | null | undefined;
+  /*
+   * What the last address check found, while it is fresh (#12976,
+   * AddressCheck): read for the proxy it named, whose fix the live updates
+   * finding says. Null when none ran in the last day.
+   */
+  addressCheck?: AddressCheckResult | null | undefined;
   /*
    * What the last Network check found, while it is fresh (#12778,
    * NetworkCheck): an admin runs it, the doctor only reads it. Null when
@@ -4682,6 +4857,48 @@ export default class InstallationHealthUtil {
       );
   }
 
+  /*
+   * The words of a Valkey count told as recent (#12769): over its window,
+   * with its total since Valkey started, or its catalogue's words of the
+   * total for a reader that says no uptime.
+   */
+  private static valkeyCountedWords(data: {
+    instance: string;
+    counted: ValkeyRecentCount;
+    words: string;
+    lately: string;
+  }): {
+    words: string;
+    values: Record<string, string>;
+    plurals?: Record<string, InstallationHealthPlural> | undefined;
+  } {
+    if (data.counted.seconds === null) {
+      return {
+        words: data.words,
+        values: { instance: data.instance, count: String(data.counted.count) },
+      };
+    }
+
+    const window: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+      data.counted.seconds * 1000,
+    );
+
+    return {
+      words: data.lately,
+      values: {
+        instance: data.instance,
+        count: String(data.counted.count),
+        total: String(data.counted.total),
+      },
+      plurals: {
+        window: {
+          count: window.count,
+          ...INSTALLATION_HEALTH_BEHIND_BY[window.unit],
+        },
+      },
+    };
+  }
+
   private static evaluateOneValkeySnapshot(data: {
     snapshot: InstallationHealthValkeySnapshot | null | undefined;
     instance: string;
@@ -4746,22 +4963,31 @@ export default class InstallationHealthUtil {
         (snapshot.usedMemoryInBytes / snapshot.maxMemoryInBytes) * 100;
       // As the processes that take telemetry decide it: at the line or above.
       const refusePercent: number = data.telemetryRefusePercent || 0;
-      const isRefusingTelemetry: boolean =
-        refusePercent > 0 &&
-        snapshot.usedMemoryInBytes >=
-          (snapshot.maxMemoryInBytes * refusePercent) / 100;
+      const isRefusingTelemetry: boolean = isValkeyRefusingTelemetry({
+        usedBytes: snapshot.usedMemoryInBytes,
+        maxBytes: snapshot.maxMemoryInBytes,
+        telemetryRefusePercent: refusePercent,
+      });
+      /*
+       * OneUptime Health's one rule (#12768): worth a look where Capacity
+       * says near the limit, something to fix where telemetry is refused.
+       */
+      const isFix: boolean = isValkeyMemoryAtFixLine({
+        usedBytes: snapshot.usedMemoryInBytes,
+        maxBytes: snapshot.maxMemoryInBytes,
+        telemetryRefusePercent: refusePercent,
+      });
 
-      if (percent >= VALKEY_MEMORY_WARN_PERCENT || isRefusingTelemetry) {
+      if (percent >= VALKEY_MEMORY_WARN_PERCENT || isFix) {
         const words: { title: string; words: string; fix: string } =
           INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory];
 
         findings.push(
           InstallationHealthUtil.finding({
             id: findingId(InstallationHealthFindingId.ValkeyMemory),
-            level:
-              percent >= VALKEY_MEMORY_FIX_PERCENT || isRefusingTelemetry
-                ? InstallationHealthLevel.Fix
-                : InstallationHealthLevel.Warn,
+            level: isFix
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
             title: words.title,
             words: isRefusingTelemetry
               ? VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS
@@ -4778,17 +5004,54 @@ export default class InstallationHealthUtil {
               ),
               ...(isRefusingTelemetry ? { limit: String(refusePercent) } : {}),
             },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+            // Where its limits, trend and setting are, on every edition (#12768).
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
           }),
         );
       }
+    } else if (
+      snapshot.maxMemoryInBytes === 0 &&
+      typeof snapshot.usedMemoryInBytes === "number" &&
+      Number.isFinite(snapshot.usedMemoryInBytes) &&
+      snapshot.usedMemoryInBytes > 0
+    ) {
+      /*
+       * No maxmemory, where INFO memory was read (a Valkey always uses
+       * some): near its limit on Capacity, so worth a look here (#12768).
+       */
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: findingId(InstallationHealthFindingId.ValkeyMemory),
+          level: InstallationHealthLevel.Warn,
+          title:
+            INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory]
+              .title,
+          words: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.words,
+          fix: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
+          values: {
+            instance: data.instance,
+            used: InstallationHealthUtil.formatBytes(
+              snapshot.usedMemoryInBytes,
+            ),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+        }),
+      );
     }
 
-    if (
-      typeof snapshot.evictedKeys === "number" &&
-      Number.isFinite(snapshot.evictedKeys) &&
-      snapshot.evictedKeys > 0
-    ) {
+    /*
+     * What it evicted and refused lately, not since it started
+     * (ValkeyCounters, #12769): these clear once it stops, with no restart
+     * of Valkey.
+     */
+    const evicted: ValkeyRecentCount | null = ValkeyCountersUtil.getRecent({
+      total: snapshot.evictedKeys,
+      inWindow: snapshot.counterWindow?.evictedKeys,
+      windowSeconds: snapshot.counterWindow?.seconds,
+      uptimeInSeconds: snapshot.uptimeInSeconds,
+    });
+
+    if (evicted && evicted.count > 0) {
       const words: { title: string; words: string; fix: string } =
         INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyEvictions];
 
@@ -4797,23 +5060,26 @@ export default class InstallationHealthUtil {
           id: findingId(InstallationHealthFindingId.ValkeyEvictions),
           level: InstallationHealthLevel.Fix,
           title: words.title,
-          words: words.words,
-          fix: words.fix,
-          values: {
+          ...InstallationHealthUtil.valkeyCountedWords({
             instance: data.instance,
-            count: String(Math.floor(snapshot.evictedKeys)),
-          },
+            counted: evicted,
+            words: words.words,
+            lately: INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.evicted,
+          }),
+          fix: words.fix,
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
         }),
       );
     }
 
-    if (
-      typeof snapshot.rejectedConnections === "number" &&
-      Number.isFinite(snapshot.rejectedConnections) &&
-      snapshot.rejectedConnections > 0
-    ) {
-      const count: number = Math.floor(snapshot.rejectedConnections);
+    const refused: ValkeyRecentCount | null = ValkeyCountersUtil.getRecent({
+      total: snapshot.rejectedConnections,
+      inWindow: snapshot.counterWindow?.rejectedConnections,
+      windowSeconds: snapshot.counterWindow?.seconds,
+      uptimeInSeconds: snapshot.uptimeInSeconds,
+    });
+
+    if (refused && refused.count > 0) {
       const words: { title: string; words: string; fix: string } =
         INSTALLATION_HEALTH_WORDS[
           InstallationHealthFindingId.ValkeyRejectedConnections
@@ -4823,13 +5089,17 @@ export default class InstallationHealthUtil {
         InstallationHealthUtil.finding({
           id: findingId(InstallationHealthFindingId.ValkeyRejectedConnections),
           level:
-            count >= VALKEY_REJECTED_CONNECTIONS_FIX_COUNT
+            refused.count >= VALKEY_REJECTED_CONNECTIONS_FIX_COUNT
               ? InstallationHealthLevel.Fix
               : InstallationHealthLevel.Warn,
           title: words.title,
-          words: words.words,
+          ...InstallationHealthUtil.valkeyCountedWords({
+            instance: data.instance,
+            counted: refused,
+            words: words.words,
+            lately: INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.refused,
+          }),
           fix: words.fix,
-          values: { instance: data.instance, count: String(count) },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
         }),
       );
@@ -4896,6 +5166,59 @@ export default class InstallationHealthUtil {
         telemetryRefusePercent: facts.isQueueValkeySeparate
           ? telemetryRefusePercent
           : undefined,
+      }),
+      ...InstallationHealthUtil.valkeyRestartFindings(facts),
+    ];
+  }
+
+  /*
+   * The Valkey that holds the queues - a separate queue Valkey's, else the
+   * one - restarted in the last day (ValkeyRestart, #12773): when, and
+   * whether it kept the jobs queued in it. Worth a look either way: a
+   * restart no one made has a reason, such as running out of memory.
+   */
+  private static valkeyRestartFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const isSeparate: boolean = Boolean(facts.isQueueValkeySeparate);
+    const snapshot: InstallationHealthValkeySnapshot | null | undefined =
+      isSeparate ? facts.queueValkeyHealth : facts.valkeyHealth;
+    const restart: ValkeyRestart | null = ValkeyRestartUtil.getRestart({
+      uptimeInSeconds: snapshot?.uptimeInSeconds,
+      isAofEnabled: snapshot?.isAofEnabled,
+      history: facts.receivingHistory,
+    });
+
+    if (!restart) {
+      return [];
+    }
+
+    const id: string = isSeparate
+      ? `${InstallationHealthFindingId.ValkeyRestarted}-queue`
+      : InstallationHealthFindingId.ValkeyRestarted;
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyRestarted];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: id,
+        level: InstallationHealthLevel.Warn,
+        title: words.title,
+        words: restart.isKept
+          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.kept
+          : words.words,
+        fix: restart.isKept
+          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix
+          : snapshot?.isAofEnabled
+            ? INSTALLATION_HEALTH_VALKEY_RESTARTED.withFileFix
+            : InstallationHealthUtil.getFix(
+                InstallationHealthFindingId.ValkeyRestarted,
+                facts.installKind,
+              ),
+        values: { instance: isSeparate ? "Queue Valkey" : "Valkey" },
+        times: { restartedAt: restart.restartedAt.toISOString() },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        guidePath: InstallationHealthUtil.getGuide(id, facts.installKind),
       }),
     ];
   }
@@ -4998,7 +5321,8 @@ export default class InstallationHealthUtil {
               max: String(Math.floor(connections.limit)),
               percent: String(Math.round(percent)),
             },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+            // Where its limits, trend and setting are, on every edition (#12768).
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
             installKind: facts.installKind,
           }),
         );
@@ -6418,6 +6742,48 @@ export default class InstallationHealthUtil {
         // The proxy of this install: Docker Compose's, or the ingress controller's (#12794).
         guidePath: InstallationHealthUtil.getGuide(
           InstallationHealthFindingId.RealtimeConnectionErrors,
+          facts.installKind,
+        ),
+      }),
+    ];
+  }
+
+  /*
+   * A day of live updates connections, none of which had a WebSocket
+   * (#12976), with the fix of the proxy the last address check named, when
+   * it named one.
+   */
+  public static liveUpdatesLongPollingFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const counts: RealtimeTransportCounts | null | undefined =
+      facts.realtimeTransports;
+
+    if (!counts || !RealtimeTransportsUtil.isLongPollingOnly(counts)) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.LiveUpdatesLongPollingOnly
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.LiveUpdatesLongPollingOnly,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: catalogue.words,
+        fix: getProxyFix(ProxyFixKind.WebSocket, facts.addressCheck?.proxy),
+        values: { path: REALTIME_PATH },
+        plurals: {
+          connections: {
+            count: counts.polling,
+            ...INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+          },
+        },
+        guidePath: InstallationHealthUtil.getGuide(
+          InstallationHealthFindingId.LiveUpdatesLongPollingOnly,
           facts.installKind,
         ),
       }),
@@ -8630,12 +8996,22 @@ export default class InstallationHealthUtil {
         return !unworked.has(reading.queue);
       }),
       counts: facts.queues,
+      // Past it, a Telemetry batch is lost (#12768).
+      telemetryBodyLifetimeSeconds: facts.telemetryBodyLifetimeSeconds,
     }).map((queue: QueueBehind): InstallationHealthFinding => {
       const waited: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
         queue.oldestWaitingMs,
       );
       const fix: { fix: string; values: Record<string, string> } = fixOf(
         queue.queue,
+      );
+      const waitedWords: { withCount: string; withoutCount: string } =
+        queue.isLosingTelemetry
+          ? INSTALLATION_HEALTH_TELEMETRY_QUEUE_LOSING_WORDS
+          : INSTALLATION_HEALTH_QUEUE_WAITED_WORDS;
+      const lifetime: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+        (facts.telemetryBodyLifetimeSeconds ||
+          TELEMETRY_BODY_LIFETIME_SECONDS) * 1000,
       );
 
       return InstallationHealthUtil.finding({
@@ -8646,8 +9022,8 @@ export default class InstallationHealthUtil {
         title: words.title,
         words:
           queue.waiting !== null
-            ? INSTALLATION_HEALTH_QUEUE_WAITED_WORDS.withCount
-            : INSTALLATION_HEALTH_QUEUE_WAITED_WORDS.withoutCount,
+            ? waitedWords.withCount
+            : waitedWords.withoutCount,
         fix: fix.fix,
         values: {
           queue: queue.queue,
@@ -8659,8 +9035,23 @@ export default class InstallationHealthUtil {
             count: waited.count,
             ...INSTALLATION_HEALTH_BEHIND_BY[waited.unit],
           },
+          ...(queue.isLosingTelemetry
+            ? {
+                lifetime: {
+                  count: lifetime.count,
+                  ...INSTALLATION_HEALTH_BEHIND_BY[lifetime.unit],
+                },
+              }
+            : {}),
         },
-        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+        /*
+         * How long jobs wait: the Background Queues page, or Capacity on
+         * the Community Edition, which has no such page (#12768).
+         */
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+        ),
         guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
       });
     });
@@ -8702,7 +9093,10 @@ export default class InstallationHealthUtil {
               queue: queue.name,
               ...fix.values,
             },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+            adminPath: InstallationHealthUtil.getQueuesAdminPath(
+              facts,
+              INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+            ),
             guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
           });
         },
@@ -8770,6 +9164,12 @@ export default class InstallationHealthUtil {
     const words: { words: string; fix: string } = verdict.reason
       ? TELEMETRY_LOST_WORDS[verdict.reason]
       : catalogue;
+    // The queues the queue's Valkey held jobs in when it lost them (#12773).
+    const lostQueues: string | null =
+      verdict.reason === TelemetryIngestLossReason.QueueLost &&
+      verdict.lostQueues
+        ? describeLostQueueJobs(verdict.lostQueues)
+        : null;
 
     return InstallationHealthUtil.finding({
       id: verdict.reason
@@ -8779,8 +9179,9 @@ export default class InstallationHealthUtil {
         ? InstallationHealthLevel.Fix
         : InstallationHealthLevel.Warn,
       title: catalogue.title,
-      words: words.words,
+      words: lostQueues ? TELEMETRY_LOST_QUEUES_WORDS : words.words,
       fix: words.fix,
+      ...(lostQueues ? { values: { queues: lostQueues } } : {}),
       times: {
         from: verdict.startsAt.toISOString(),
         to: verdict.endsAt.toISOString(),
@@ -9703,6 +10104,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
       ...InstallationHealthUtil.addressFindings(facts),
       ...InstallationHealthUtil.realtimeConnectionFindings(facts),
+      ...InstallationHealthUtil.liveUpdatesLongPollingFindings(facts),
       ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),

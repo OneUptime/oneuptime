@@ -208,6 +208,7 @@
   "Critical Incident": "Kritisk hendelse",
   "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
   "Critical from {{critical}}: master admins are emailed again.": "Critical from {{critical}}: master admins are emailed again.",
+  "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "Critical once its oldest job has waited {{critical}}: master admins are emailed again.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "Critical once one has waited {{critical}}: master admins are emailed again.",
   "Current State": "Nåværende status",
   "Declare an incident": "Erklær en hendelse",

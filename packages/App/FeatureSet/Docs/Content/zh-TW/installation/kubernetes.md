@@ -7,12 +7,12 @@
 - [備份你的資料](#備份你的資料): 把 PostgreSQL 和 ClickHouse 備份到叢集之外的儲存空間。
 - [保管你的金鑰](#保管你的金鑰): 沒有它們就讀不了你的備份。
 - [從外部監測 OneUptime](#從外部監測-oneuptime): 它停止時，從別處得知。
-- [Troubleshooting](#troubleshooting): diagnose.sh, the pods' logs, OneUptime Health, and what to check first.
+- [疑難排解](#疑難排解): diagnose.sh、Pod 的記錄、OneUptime 健康狀態，以及要先檢查什麼。
 :::
 
 ## 安裝 chart
 
-建立一個 `values.yaml`，寫上大家將使用的網域名稱或 IP 位址，不要加上 `http://`：
+建立一個 `values.yaml`，寫上大家將使用的網域名稱或 IP 位址（不要加上 `http://`），以及要執行的規模：
 
 ```yaml title="values.yaml"
 host: oneuptime.example.com
@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` sizes every pod and volume. `small` runs one pod of each service, for one team or a trial. `medium` runs two of each, with autoscaling, for production. With `scale: auto`, the chart chooses between the two from your cluster's nodes. [Sizing](/docs/installation/sizing) says how much telemetry each keeps. Without `scale`, each service runs one pod with little CPU and memory, and the install notes say what that leaves out.
+`scale` 決定每個 Pod 和磁碟區的大小。`small` 為每個服務執行一個 Pod，適合單一團隊或試用。`medium` 為每個服務執行兩個 Pod 並啟用自動調整規模，適合正式環境。使用 `scale: auto` 時，chart 會依據你叢集的節點在兩者之間選擇。[規模與容量規劃](/docs/installation/sizing) 說明每種規模會保留多少遙測資料。沒有 `scale` 時，每個服務以很少的 CPU 和記憶體執行一個 Pod，安裝說明會指出這樣會少了什麼。
 
 然後安裝 chart：
 
@@ -57,16 +57,26 @@ firstAdmin:
 
 伺服器有了帳號之後，兩者都不再使用，你可以刪除那個 Secret。要從第一次啟動起就關閉註冊，讓只有受邀加入專案的人才能建立帳號，請同時設定 `disableSignup: true`。OneUptime 只在伺服器還是新的時候讀取一次：之後由 Admin Dashboard 中 **設定 > 驗證** 下的 **允許註冊** 決定。
 
-### Check your installation
+### 檢查你的安裝
 
-When something does not work, run `diagnose.sh` on a computer whose `kubectl` reaches the cluster. It checks a Helm install as the doctor checks Docker Compose: every pod and why one does not start, an upgrade that is stuck, PostgreSQL, ClickHouse and Valkey, what OneUptime says is wrong with itself, the address people open and its certificate, and the ingress. It only reads, and it ends with what it found, worst first, each with its fix. Every OneUptime serves the script of its own release:
+當有東西無法運作時，請在 `kubectl` 能連到叢集的電腦上執行 `diagnose.sh`。它檢查 Helm 安裝的方式，就像 doctor 檢查 Docker Compose 一樣：每個 Pod 以及某個 Pod 無法啟動的原因、卡住的升級、PostgreSQL、ClickHouse 和 Valkey、OneUptime 認為自身出了什麼問題、大家開啟的位址及其憑證，以及 ingress。它只會讀取，最後會列出它發現的問題，最嚴重的排在最前面，每個問題都附上修正方法。每個 OneUptime 都會提供其自身版本的指令碼：
 
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-It finds the release and its namespace itself; name them with `--namespace` and `--release` when it cannot. While OneUptime does not answer, download the script from `https://oneuptime.com/install/diagnose`, the latest release's, which checks earlier releases too. It exits with `1` when something needs fixing, and with `2` when it could not run a check.
+它會自行找出發行及其命名空間；找不到時，請以 `--namespace` 和 `--release` 指定它們。OneUptime 沒有回應時，請從 `https://oneuptime.com/install/diagnose` 下載最新版本的指令碼，它也能檢查較早的版本。有需要修正的問題時，它會以 `1` 結束；無法執行某項檢查時，則以 `2` 結束。
+
+### Check it without bash
+
+On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+
+```bash
+oneuptime doctor --kubernetes
+```
+
+It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
 
 ## 備份你的資料
 
@@ -89,19 +99,19 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-依上面的排程，PostgreSQL 每天 03:00 備份一次。CloudNativePG 不會刪除舊的磁碟區快照，不再需要的請自行刪除。 [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+依上面的排程，PostgreSQL 每天 03:00 備份一次。CloudNativePG 不會刪除舊的磁碟區快照，不再需要的請自行刪除。[災難復原](/docs/installation/disaster-recovery) 說明每種方式可能遺失多少資料，以及如何演練還原。
 
 ### 告訴 OneUptime 你的備份狀況
 
-OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+除非你的快照告訴 OneUptime，否則它看不到這些快照。請讓你的備份工具在每次備份完成時執行這個指令，失敗的備份則以 `failed` 取代 `succeeded`：
 
 ```bash
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
 ```
 
-The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+這個指令會在持有叢集金鑰的 OneUptime app Pod 中執行，並告訴 OneUptime 剛剛有一個備份完成了。請在 `kubectl` 能連到你叢集的任何地方執行它。
 
-The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+這個指令也可以用 `--size-bytes` 說明備份的大小，並用 `--finished-at` 說明它完成的時間，例如 `--finished-at 2026-12-04T03:00:00Z`。沒有 `--finished-at` 時，OneUptime 會採用指令執行的時間。
 
 隨後，Admin Dashboard 的 **伺服器設定** 頁面上的備份一項會顯示最近一次備份完成的時間。最近一次失敗時它會說明；7 天內沒有任何備份完成時，它會把你的備份顯示為已過期。
 
@@ -136,14 +146,14 @@ spec:
                 onError: Continue
 ```
 
-With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+使用其他任何工具時，請在執行備份的指令碼結尾加上這個指令，讓失敗的備份也會回報：
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
 ```
 
-If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
+如果你的備份無法執行這個指令，請改為在「備份」項目上按一下 **此伺服器已有備份**，OneUptime 會相信你的說法。
 
 ## 保管你的金鑰
 
@@ -173,42 +183,42 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 另外，再把一個 HTTP 監測器指向 `https://<host>/status/health`。只要 **OneUptime 健康狀態** 上沒有需要修正的問題，它就回傳 `200`；有需要修正的問題，或者 OneUptime 無法判斷時，回傳 `503`。它不需要登入，所以只會說 `ok`、`degraded` 或 `unknown`。只要 PostgreSQL、Valkey 和 ClickHouse 有回應，`/status/database`、`/status/global-cache` 和 `/status/analytics-database` 就回傳 `200`。
 
-## Troubleshooting
+## 疑難排解
 
-Start with [`diagnose.sh`](#check-your-installation), on a computer whose `kubectl` reaches the cluster. It checks the pods, the databases, the volumes, the ingress and the address people open, then prints what OneUptime says is wrong with itself, each with its fix and a link to its guide:
+先在 `kubectl` 能連到叢集的電腦上執行 [`diagnose.sh`](#檢查你的安裝)。它會檢查 Pod、資料庫、磁碟區、ingress 以及大家開啟的位址，然後印出 OneUptime 認為自身出了什麼問題，每個問題都附上修正方法以及其指南的連結：
 
 ```bash
 bash diagnose.sh
 ```
 
-The Admin Dashboard lists the same findings at the top of **OneUptime Health**, and [OneUptime Health](/docs/self-hosted/oneuptime-health) explains each one, with the commands that confirm and fix it. `helm test my-oneuptime --logs` asks OneUptime for them from inside the cluster, with nothing to download.
+Admin Dashboard 會在 **OneUptime 健康狀態** 頂部列出相同的發現，[OneUptime 健康狀態](/docs/self-hosted/oneuptime-health) 則會說明每一項，並附上確認和修正它的指令。`helm test my-oneuptime --logs` 會從叢集內部向 OneUptime 詢問這些發現，不需要下載任何東西。
 
-To see the errors each of OneUptime's pods logged in the last hour too, each line with its pod and its time, add `--logs`. `--since` reads further back, and `--component` reads one component's pods, such as nginx's:
+若也要查看 OneUptime 每個 Pod 在過去一小時內記錄的錯誤（每一行都附上其 Pod 和時間），請加上 `--logs`。`--since` 會往前讀取更久，`--component` 只讀取一個元件的 Pod，例如 nginx 的：
 
 ```bash
 bash diagnose.sh --logs
 bash diagnose.sh --logs --since 6h --component nginx
 ```
 
-It reads every replica and every container, init containers too, and for a container that restarted, the run before the restart, whose log says why it stopped. Each component shows its last 10 errors and how many there were. Without the script, `kubectl` reads the same logs, as every pod of OneUptime carries the label `appname=oneuptime`:
+它會讀取每個副本和每個容器（包括 init 容器），對於重新啟動過的容器，則讀取重新啟動前那次執行的記錄，其中會說明它停止的原因。每個元件會顯示其最近 10 個錯誤以及錯誤總數。不使用指令碼時，`kubectl` 也能讀取相同的記錄，因為 OneUptime 的每個 Pod 都帶有標籤 `appname=oneuptime`：
 
 ```bash
 kubectl logs -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
 ```
 
-With a label, `kubectl logs` reads only the last 10 lines of each log unless `--tail=-1` says otherwise, and stops at the first pod still starting unless `--ignore-errors` says otherwise.
+使用標籤時，除非以 `--tail=-1` 另行指定，否則 `kubectl logs` 只會讀取每個記錄的最後 10 行；除非以 `--ignore-errors` 另行指定，否則它會在第一個仍在啟動的 Pod 停下。
 
-### What the chart warns about
+### chart 警告的內容
 
-`helm install` and `helm upgrade` end with the chart's warnings about your values: incoming email that is refused, settings that no longer reach the cache, a second way in around your ingress controller, autoscaling that cannot work, and more. They scroll away in a CI log, and Argo CD and Flux never show them. The chart also renders them into the ConfigMap `<release>-chart-findings`, which the app pods mount: **OneUptime Health** lists each warning with its fix, and `diagnose.sh` prints them before anything else.
+`helm install` 和 `helm upgrade` 結束時會顯示 chart 對你的 values 的警告：被拒絕的傳入電子郵件、不再傳到快取的設定、繞過你 ingress 控制器的第二個入口、無法運作的自動調整規模等等。這些警告在 CI 記錄中會被捲走，Argo CD 和 Flux 也從不顯示它們。chart 也會將它們轉譯到 ConfigMap `<release>-chart-findings` 中，由 app Pod 掛載：**OneUptime 健康狀態** 會列出每個警告及其修正方法，`diagnose.sh` 也會最先印出它們。
 
 ```bash
 kubectl get configmap my-oneuptime-chart-findings -o yaml
 ```
 
-Change the value each warning names in your Helm values and run `helm upgrade`, or sync the application in Argo CD: a warning is gone once the chart renders without it. When **OneUptime Health** says it could not read them, run `helm upgrade` or sync again, so the chart writes the ConfigMap again.
+在你的 Helm values 中變更每個警告指出的值，然後執行 `helm upgrade`，或在 Argo CD 中同步應用程式：chart 轉譯時不再產生某個警告後，該警告就會消失。當 **OneUptime 健康狀態** 說它無法讀取這些警告時，請再次執行 `helm upgrade` 或同步，讓 chart 重新寫入 ConfigMap。
 
-### Pods are not ready
+### Pod 未就緒
 
 ```bash
 kubectl get pods
@@ -216,40 +226,40 @@ kubectl describe pod <pod>
 kubectl logs <pod> --previous --tail=200
 ```
 
-- **Pending:** no node has the CPU or memory the pod asks for, or its volume claim is not bound. `kubectl describe pod` says which.
-- **Running, but not ready:** as it starts, each pod of the app, the workers, the telemetry writer and ingest waits until PostgreSQL, Valkey and ClickHouse answer, so Kubernetes does not restart it. Its log says which one it waits for and why, such as a password the database refuses. Fix what the line names in your Helm values, then run `helm upgrade`. After an upgrade, the new pods also wait for the release's migrations: see [The migrate Job failed](#the-migrate-job-failed).
-- **CrashLoopBackOff:** the log of the run before the last restart says why it stopped, and `diagnose.sh` names the container, how its last run ended and the first error line of that run's log. `OOMKilled` in `kubectl describe pod` means it needs more memory: raise `resources.limits.memory` in its section of your Helm values, then run `helm upgrade`.
-- **ImagePullBackOff:** the cluster cannot pull the image. Check that its nodes reach the registry.
+- **Pending：** 沒有任何節點具有 Pod 要求的 CPU 或記憶體，或其磁碟區宣告尚未繫結。`kubectl describe pod` 會說明是哪一種。
+- **Running，但未就緒：** 啟動時，app、worker、遙測寫入器和 ingest 的每個 Pod 都會等到 PostgreSQL、Valkey 和 ClickHouse 有回應，因此 Kubernetes 不會重新啟動它。它的記錄會說明它在等哪一個以及原因，例如資料庫拒絕的密碼。請在你的 Helm values 中修正該行指出的問題，然後執行 `helm upgrade`。升級之後，新的 Pod 也會等待該版本的移轉：請參閱 [migrate Job 失敗](#migrate-job-失敗)。
+- **CrashLoopBackOff：** 上次重新啟動之前那次執行的記錄會說明它停止的原因，`diagnose.sh` 會指出該容器、它上次執行的結束方式，以及那次執行記錄中的第一行錯誤。`kubectl describe pod` 中的 `OOMKilled` 表示它需要更多記憶體：請在你的 Helm values 中它的區段調高 `resources.limits.memory`，然後執行 `helm upgrade`。
+- **ImagePullBackOff：** 叢集無法拉取映像。請確認其節點能連到登錄庫。
 
-What the app's pods wait for, in their log:
+app Pod 在等待什麼，可以在其記錄中查看：
 
 ```bash
 kubectl logs deployment/my-oneuptime-app | grep "Waiting for"
 ```
 
-### The migrate Job failed
+### migrate Job 失敗
 
-With the chart's default `migrate.hook: false`, `helm upgrade` returns at once: the migrate Job applies the new release's database migrations in the background, and the new pods wait for them, not ready, while the old pods keep serving. With `migrate.hook: true`, `helm upgrade` waits for the Job, and fails when it fails. `diagnose.sh` says when the Job failed, with the end of its log, or has run for more than 15 minutes. Read its log:
+使用 chart 的預設值 `migrate.hook: false` 時，`helm upgrade` 會立即返回：migrate Job 會在背景套用新版本的資料庫移轉，新的 Pod 會在未就緒的狀態下等待它們完成，而舊的 Pod 繼續提供服務。使用 `migrate.hook: true` 時，`helm upgrade` 會等待該 Job，並在它失敗時失敗。當 Job 失敗（附上其記錄的結尾）或已執行超過 15 分鐘時，`diagnose.sh` 會說明。請閱讀它的記錄：
 
 ```bash
 kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-Fix what the log names, then run the migrations again, as [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) shows.
+修正記錄中指出的問題，然後依 [再次執行移轉](/docs/installation/upgrading#再次執行移轉) 的說明再次執行移轉。
 
-### The address does not open, or its certificate is not trusted
+### 位址無法開啟，或其憑證不受信任
 
-`diagnose.sh` asks the address people open, from inside the cluster and from your computer, and says what it found. Then look at what stands in front of OneUptime:
+`diagnose.sh` 會從叢集內部和你的電腦存取大家開啟的位址，並說明它發現了什麼。然後查看位於 OneUptime 前面的東西：
 
 ```bash
 kubectl get ingress,service
 kubectl describe certificate -A
 ```
 
-With your own ingress controller (`ingress.enabled`), check that the Ingress has an address and that its host is your `host`. With cert-manager, `kubectl describe certificate` says why a certificate was not issued or renewed. [Turn on HTTPS](/docs/installation/self-hosting-guide#turn-on-https) covers each way.
+使用你自己的 ingress 控制器（`ingress.enabled`）時，請確認 Ingress 有位址，且其主機是你的 `host`。使用 cert-manager 時，`kubectl describe certificate` 會說明憑證為何沒有核發或更新。[開啟 HTTPS](/docs/installation/self-hosting-guide#開啟-https) 涵蓋了每種方式。
 
-### A volume is full
+### 磁碟區已滿
 
 ```bash
 kubectl get pvc
@@ -257,28 +267,28 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- df -h /var/lib/clickhouse
 ```
 
-Raise the volume's size in your Helm values, `postgresql.primary.persistence.size` or `clickhouse.persistence.size`, then run `helm upgrade`: the chart grows the claim in place when its storage class allows it. Automatic pruning, on the **ClickHouse** page of OneUptime Health, keeps ClickHouse's disk from filling.
+在你的 Helm values 中調高磁碟區的大小（`postgresql.primary.persistence.size` 或 `clickhouse.persistence.size`），然後執行 `helm upgrade`：當儲存類別允許時，chart 會就地擴充宣告。OneUptime 健康狀態的 **ClickHouse** 頁面上的自動清除，可防止 ClickHouse 的磁碟被填滿。
 
-### Background jobs do not run
+### 背景工作沒有執行
 
-The `app` pods run the background jobs, unless `worker.enabled` moves them to `my-oneuptime-worker` pods. While no pod takes a queue's jobs, paging and notifications wait:
+`app` Pod 會執行背景工作，除非 `worker.enabled` 將它們移到 `my-oneuptime-worker` Pod。當沒有任何 Pod 接手某個佇列的工作時，呼叫和通知都會等待：
 
 ```bash
 kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[When no server works the queues](/docs/self-hosted/architecture#when-no-server-works-the-queues) says how to have them taken again.
+[沒有伺服器處理佇列時](/docs/self-hosted/architecture#沒有伺服器處理佇列時) 說明如何讓它們再次被接手。
 
-### Live updates do not reach the browser
+### 即時更新無法到達瀏覽器
 
-Pages update on their own through a WebSocket to `/realtime/socket`, or by long-polling where a WebSocket cannot open. The chart's gateway passes both on, and keeps each page's long-polling requests on one app pod. Behind your own ingress controller, check that:
+頁面會透過連到 `/realtime/socket` 的 WebSocket 自行更新，在無法開啟 WebSocket 的地方則透過長輪詢更新。chart 的閘道會轉送這兩者，並讓每個頁面的長輪詢請求都留在同一個 app Pod 上。在你自己的 ingress 控制器之後，請確認：
 
-- the Ingress points at the gateway, as it does unless you set `ingress.serviceName`;
-- the controller passes the `Upgrade` and `Connection` headers on: ingress-nginx and Traefik do by default;
-- the controller keeps a connection open for longer than a minute. With `ingress.className: nginx` the chart sets 300-second timeouts. For another controller, set its read and send timeouts above 60 seconds in `ingress.annotations`, then run `helm upgrade`.
+- Ingress 指向閘道，除非你設定了 `ingress.serviceName`，否則就是如此；
+- 控制器會轉送 `Upgrade` 和 `Connection` 標頭：ingress-nginx 和 Traefik 預設會這麼做；
+- 控制器讓連線保持開啟超過一分鐘。使用 `ingress.className: nginx` 時，chart 會設定 300 秒的逾時。若是其他控制器，請在 `ingress.annotations` 中將其讀取和傳送逾時設為超過 60 秒，然後執行 `helm upgrade`。
 
-The top of **OneUptime Health** tests live updates from your browser, and says what stopped them.
+**OneUptime 健康狀態** 的頂部會從你的瀏覽器測試即時更新，並說明是什麼阻止了它們。
 
 ## 後續步驟
 
@@ -286,5 +296,5 @@ The top of **OneUptime Health** tests live updates from your browser, and says w
 - [自架部署指南](/docs/installation/self-hosting-guide): 從一個空叢集到一台能呼叫你的伺服器。
 - [升級](/docs/installation/upgrading): 每次升級前先備份。
 - [備份](/docs/installation/backups): 企業版的排程備份。
-- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
+- [搬移 OneUptime](/docs/installation/move): 從 Docker Compose 或另一個叢集搬移，連同你的資料和金鑰。
 :::

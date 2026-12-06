@@ -213,10 +213,27 @@ describe("a running container that restarted in the last day", () => {
         level: "warn",
         message:
           "The app service restarted 3 times: it last started 12 minutes ago, after it was killed for running out of memory (exit code 137). Its last lines before that:",
-        fix: "The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start. On a small server, run the low-RAM override: COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start.",
+        fix: "The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start. On a small server, turn on the low-RAM profile: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
         details: ["Ingesting a batch of 5000 spans"],
       },
     ]);
+  });
+
+  test("killed for memory while the low-RAM profile runs: it is not offered again", () => {
+    const findings = restartsOf({
+      inspected: [
+        inspected("oneuptime-app-1", { restartCount: 1, startedAt: ago(12) }),
+      ],
+      events: [
+        event("oom", "oneuptime-app-1", 12.1),
+        event("die", "oneuptime-app-1", 12.1, 137),
+      ],
+      composeFile: "docker-compose.yml:docker-compose.low-ram.yml",
+    });
+
+    expect(findings[0].fix).toBe(
+      "The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start.",
+    );
   });
 
   test("a container with a limit of its own names the setting of that limit", () => {
@@ -243,8 +260,9 @@ describe("a running container that restarted in the last day", () => {
     ]);
   });
 
-  test("under the low-RAM override, its limit is the override's", () => {
-    const findings = restartsOf({
+  // npm scripts add the overlay to COMPOSE_FILE while config.env names it (ComposeFiles.composeEnvOf).
+  const underLowRamProfile = (settings) => {
+    return restartsOf({
       inspected: [
         inspected("oneuptime-app-1", {
           restartCount: 2,
@@ -257,10 +275,28 @@ describe("a running container that restarted in the last day", () => {
         event("die", "oneuptime-app-1", 30, 137),
       ],
       composeFile: "docker-compose.yml:docker-compose.low-ram.yml",
+      extra: { settings: new Map(settings) },
     });
+  };
 
-    expect(findings[0].fix).toBe(
-      "docker-compose.low-ram.yml holds its container to 2 GiB. On a server with more memory, take docker-compose.low-ram.yml out of COMPOSE_FILE in config.env, then run npm start.",
+  test("under the low-RAM profile, its limit is the profile's, turned off in config.env as it was turned on", () => {
+    expect(
+      underLowRamProfile([
+        ["ONEUPTIME_COMPOSE_OVERLAY", "low-ram"],
+        ["SERVER_PRODUCTS", "monitoring-and-status-pages"],
+      ])[0].fix,
+    ).toBe(
+      "The low-RAM profile (docker-compose.low-ram.yml) holds its container to 2 GiB. On a server with more memory, set ONEUPTIME_COMPOSE_OVERLAY=none, and SERVER_PRODUCTS to the products you want, in config.env, then run npm start.",
+    );
+  });
+
+  test("under the low-RAM profile config.env names in COMPOSE_FILE, as the guide used to say, it is taken out of COMPOSE_FILE", () => {
+    expect(
+      underLowRamProfile([
+        ["COMPOSE_FILE", "docker-compose.yml:docker-compose.low-ram.yml"],
+      ])[0].fix,
+    ).toBe(
+      "The low-RAM profile (docker-compose.low-ram.yml) holds its container to 2 GiB. On a server with more memory, take docker-compose.low-ram.yml out of COMPOSE_FILE in config.env, then run npm start.",
     );
   });
 

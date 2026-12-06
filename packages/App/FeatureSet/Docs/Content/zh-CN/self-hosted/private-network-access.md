@@ -170,6 +170,8 @@ outboundProxy:
 
 要查看服务器使用的设置，请在 Admin Dashboard 中打开支持包。其中的 `outboundProxy` 会按主机和端口指明代理，从不包含其用户名或密码，并列出无论 `NO_PROXY` 怎么写都会直接访问的主机。
 
+To see what gets through, open **Network & domains** under **OneUptime 健康状况** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+
 ## 信任你自己的证书颁发机构
 
 如果服务器的证书由你自己的证书颁发机构签发，OneUptime 会拒绝它，直到信任该机构为止：例如内部 Webhook、SMTP 中继、SSO 提供商、探测器监控的站点，或检查 TLS 的代理。用一项设置把该机构的 PEM 格式证书交给它：

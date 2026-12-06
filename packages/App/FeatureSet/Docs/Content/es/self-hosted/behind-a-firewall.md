@@ -21,6 +21,7 @@ El envío nunca necesita acceso entrante: OneUptime se conecta hacia fuera con t
 | Alguien vincula su cuenta de Telegram | Telegram | Sí, o sondea Telegram y no permitas nada |
 | Alguien hace clic en un botón de un mensaje de Slack o Microsoft Teams | Slack o Microsoft | No: ninguno de los dos publica direcciones fijas |
 | WhatsApp informa de que un mensaje se entregó o se leyó | Meta | No: Meta no publica direcciones fijas |
+| The server's mail service reports that an email bounced, was marked as spam or was delivered | Amazon SNS, SendGrid, Mailgun, Postmark or Resend | Only where the mail service publishes the addresses it posts from |
 
 Un servidor autoalojado habla directamente con estos proveedores, nunca a través de los servidores de OneUptime, así que no hay ninguna lista de direcciones de OneUptime que permitir.
 

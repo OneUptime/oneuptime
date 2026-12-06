@@ -166,6 +166,8 @@ Amazon S3 会加密它存储的每个文件，OneUptime 也会为写入的每个
 
 每次备份完成后，开始于 **备份保留天数** 之前的备份会从目标和列表中删除，但最新的成功备份除外，无论它有多旧都会保留。因此，关闭备份或许可证过期都不会让你失去可恢复的备份。
 
+With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+
 状态卡片菜单中的 **关闭计划备份** 会停止计划。**立即备份** 仍然可用，也不会删除任何备份。**开启** 会重新开始计划。
 
 ## 恢复备份

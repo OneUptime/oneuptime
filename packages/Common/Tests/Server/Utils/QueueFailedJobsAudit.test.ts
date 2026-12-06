@@ -118,7 +118,7 @@ describe("Instance Logs records", () => {
       InstanceHealthLogEventType.FailedJobsDiscarded,
     );
     expect(rows[0]!.message).toBe(
-      "Master admin admin-2 discarded 1 failed RunWorkflow:<id> job of the Workflow queue: each was removed with its data.",
+      "Master admin admin-2 discarded 1 failed RunWorkflow:<id> job of the Workflow queue: it was removed with its data.",
     );
     expect(rows[0]!.metadata).toEqual(
       expect.objectContaining({ job: "RunWorkflow:<id>", count: 1 }),

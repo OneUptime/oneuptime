@@ -102,13 +102,13 @@ OneUptime は起動するとまずデータベースのマイグレーション�
 kubectl get service --namespace <namespace>
 ```
 
-名前が `-nginx` で終わるサービスに `EXTERNAL-IP` があります。そのアドレスを指す DNS レコードをドメイン名に作成してください。新しいインストールの最初のアカウントはマスター管理者になり、`/admin` で管理者ダッシュボードを開けます。Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+名前が `-nginx` で終わるサービスに `EXTERNAL-IP` があります。そのアドレスを指す DNS レコードをドメイン名に作成してください。新しいインストールの最初のアカウントはマスター管理者になり、`/admin` で管理者ダッシュボードを開けます。このアカウントを作成できるのは、インストールのセットアップトークンを含むサインアップリンクだけです。次のコマンドは、`<name>` をインストールに付けた名前に置き換えてリンクを表示します:
 
 ```bash
 echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-Open it and sign up.
+開いてサインアップしてください。
 
 1 時間以内に、エディションラベルに Enterprise Edition が表示され、マーケットプレイス経由でライセンスされていることが示されます。マスター管理者には、エディションラベルが管理者ダッシュボードのヘッダーと Dashboard のフッターに表示されます。
 

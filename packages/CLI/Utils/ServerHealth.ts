@@ -21,11 +21,25 @@ import type {
  * Each finding is listed, and is in --json with its id.
  *
  * Only types come from Common: the answer is read here, so the CLI's
- * bundle does not take in the server's health code.
+ * bundle does not take in the server's health code. Where a finding is
+ * fixed is the doctors' own rule, Scripts/Install/ServerFindings.js, which
+ * says it for npm run doctor, diagnose.sh and oneuptime doctor --kubernetes
+ * (#12819), and which the bundle holds.
  */
 
+interface ServerFindingsModule {
+  GUIDES_ORIGIN: string;
+  serverLinkOf: (
+    finding: { adminPath?: unknown; guidePath?: unknown },
+    publicUrl: string,
+  ) => string | null;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+const ServerFindings: ServerFindingsModule = require("../../../Scripts/Install/ServerFindings");
+
 // The guides a finding's guidePath is on.
-export const GUIDES_ORIGIN: string = "https://oneuptime.com";
+export const GUIDES_ORIGIN: string = ServerFindings.GUIDES_ORIGIN;
 
 // A finding whose check could not run is "unchecked-" and the check (#12759).
 const UNCHECKED_FINDING_PREFIX: string = "unchecked-";
@@ -94,23 +108,12 @@ function originOf(apiUrl: string): string {
   }
 }
 
+// Where a finding is fixed: its Admin Dashboard page on this OneUptime, else its guide.
 function linkOf(
   finding: InstallationHealthFinding,
   apiUrl: string,
 ): string | null {
-  const adminPath: string = textOf(finding.adminPath);
-
-  if (adminPath.startsWith("/")) {
-    return `${originOf(apiUrl)}${adminPath}`;
-  }
-
-  const guidePath: string = textOf(finding.guidePath);
-
-  if (guidePath.startsWith("/")) {
-    return `${GUIDES_ORIGIN}${guidePath}`;
-  }
-
-  return null;
+  return ServerFindings.serverLinkOf(finding, originOf(apiUrl));
 }
 
 // The answer's findings the doctor lists: each with a level of fix or warn, and words.

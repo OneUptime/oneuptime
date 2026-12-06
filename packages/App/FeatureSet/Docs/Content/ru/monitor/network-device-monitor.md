@@ -978,13 +978,15 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Сколько трапов в минуту он пересылает, прежде чем отбрасывать остальные. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Идентификатор движка SNMPv3 зонда в шестнадцатеричном виде (от 5 до 32 октетов). Задавайте его, только чтобы сохранить идентификатор движка приёмника, который заменяет этот зонд. | Выводится из идентификатора зонда |
 
-With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
+С сетью хоста, которую использует каждая установка на странице [Пользовательские зонды](/docs/probe/custom-probe), зонд принимает трапы по собственному адресу хоста. Без неё опубликуйте UDP-порт, чтобы трапы могли до него дойти:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Вне Docker порту ниже 1024 нужны повышенные привилегии: запускайте зонд с ними или установите `PROBE_SNMP_TRAP_RECEIVER_PORT` на порт выше 1024 и отправляйте трапы устройств туда. Неудачная привязка к порту записывается в журнал и никогда не влияет на опрос.
+
+`probe-1`, зонд, который самостоятельно размещённый OneUptime запускает в Docker Compose, использует собственную сеть сервера и не имеет привилегий для порта 162. Задайте `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` в `config.env`, выполните `npm start` и отправляйте трапы устройств на порт 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` выключает его приёмник трапов.
 
 Затем направьте адрес назначения трапов ваших устройств на зонд; например, в Cisco IOS:
 

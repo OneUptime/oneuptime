@@ -66,7 +66,7 @@ npm run dev
 
 ### Откройте OneUptime
 
-Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. Первая учётная запись становится мастер-администратором, который может открыть Admin Dashboard по адресу `http://localhost/admin`.
+Откройте ссылку для регистрации, которую App записывает в свой журнал при запуске, в строке, начинающейся с `Create the admin account at`, и зарегистрируйтесь. Создать первую учётную запись может только ссылка с токеном настройки из `config.env`. Первая учётная запись становится мастер-администратором, который может открыть Admin Dashboard по адресу `http://localhost/admin`.
 :::
 
 ## Работа с кодом

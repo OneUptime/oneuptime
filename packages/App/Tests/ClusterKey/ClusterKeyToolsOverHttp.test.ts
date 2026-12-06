@@ -48,9 +48,10 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * to the doctor's POST, and with --bundle to the support bundle's
  * (Scripts/Install/SupportBundle.js and its script inside the app's
  * container, and diagnose.sh's second pod script, #12797), `npm run
- * backup`'s report and a Kubernetes install's backup check-in
- * (packages/App/scripts/backup-check-in.js, #12904) to the backup run's,
- * and the ingress's certificate fetch
+ * doctor` and diagnose.sh to the address check's too (#12976), each from a
+ * script of its own, `npm run backup`'s report and a Kubernetes install's
+ * backup check-in (packages/App/scripts/backup-check-in.js, #12904) to the
+ * backup run's, and the ingress's certificate fetch
  * (packages/Nginx/CertificateFetch.js, #12140) to the certificates'
  * (CLUSTER_KEY_ROUTE_TOOL_CALLERS), as the quickstart's doctor presents its
  * server-secrets volume's to the doctor's (#12818), and `npm run doctor --
@@ -109,6 +110,11 @@ const SCHEDULED_DOCTOR_TOOL: string =
   "HelmChart/Public/oneuptime/files/scheduled-doctor.js";
 // A Kubernetes install's backups saying they ran (#12904).
 const CHECK_IN_TOOL: string = "packages/App/scripts/backup-check-in.js";
+// `npm run doctor`'s request for the address check (#12976).
+const DOCTOR_ADDRESS_CHECK_TOOL: string =
+  "Scripts/Install/DoctorAddressCheck.js";
+// diagnose.sh's script that asks for the address check (#12976).
+const DIAGNOSE_ADDRESS_CHECK: string = `${DIAGNOSE_FILE} ADDRESS_CHECK_SCRIPT`;
 
 // The path each tool's route is at on the app.
 const TOOL_PATHS: Record<string, string> = {
@@ -125,6 +131,8 @@ const TOOL_PATHS: Record<string, string> = {
   [SCHEDULED_DOCTOR_TOOL]: "/api/admin/health/host-checks",
   [INGRESS_TOOL]: "/api/ingress/certificates",
   [CHECK_IN_TOOL]: "/api/admin/health/backup-run",
+  [DOCTOR_ADDRESS_CHECK_TOOL]: "/api/admin/health/address-check",
+  [DIAGNOSE_ADDRESS_CHECK]: "/api/admin/health/address-check",
 };
 
 // What `npm start` runs Docker Compose through: it exports config.env's settings.
@@ -185,6 +193,35 @@ const ANSWER: JSONObject = {
   version: { current: "14.0.109" },
 };
 
+// The app's answer to the address check (#12976): a proxy that drops WebSockets, and what got through.
+const ADDRESS_CHECK_ANSWER: JSONObject = {
+  result: {
+    checkedAt: "2026-12-06T10:00:00.000Z",
+    address: "https://oneuptime.example.com",
+    proxy: "nginx",
+    server: "nginx/1.24.0",
+    proxyHeaders: [],
+    forwardedForCount: 2,
+    steps: [
+      { step: "reach", outcome: "ok", status: 200 },
+      { step: "websocket", outcome: "failed", status: 400 },
+      { step: "request-size", outcome: "ok", bytes: 50000000 },
+    ],
+  },
+  findings: [
+    {
+      id: "proxy-blocks-websocket",
+      level: "warn",
+      title: "Proxy",
+      sentence:
+        "A proxy in front of OneUptime does not pass WebSocket connections on.",
+      fixSentence: "In Nginx, add proxy_set_header Upgrade $http_upgrade;",
+      guidePath:
+        "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime",
+    },
+  ],
+};
+
 // The app's support bundle: its version, and its answer to the doctor's checks.
 const BUNDLE_ANSWER: JSONObject = {
   version: { current: "14.0.109" },
@@ -233,6 +270,7 @@ function nameOfToolCaller(entry: ClusterKeyRouteToolCaller): string {
   return entry.script ? `${entry.tool} ${entry.script}` : entry.tool;
 }
 
+// A tool's entry, by its name (nameOfToolCaller).
 function toolCaller(tool: string): ClusterKeyRouteToolCaller {
   const entry: ClusterKeyRouteToolCaller | undefined =
     CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
@@ -248,7 +286,11 @@ function toolCaller(tool: string): ClusterKeyRouteToolCaller {
   return entry;
 }
 
-// A node script diagnose.sh hands the app pod: its single quotes hold it whole.
+/*
+ * A node script diagnose.sh hands the app pod - its findings', its support
+ * bundle's (#12797) or its address check's (#12976): its single quotes hold
+ * it whole.
+ */
 function podScript(tool: string): string {
   const name: string = toolCaller(tool).script || "";
   const match: RegExpExecArray | null = new RegExp(
@@ -725,6 +767,92 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       "Copied the custom domains' certificates from the app: 0 certificates, 0 files written.",
     asks: ["/api/ingress/certificates"],
   },
+  /*
+   * diagnose.sh's address check (#12976): inside the app pod, as the
+   * findings' script, with the pod's environment and the address it opens.
+   */
+  [DIAGNOSE_ADDRESS_CHECK]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      startApp(key);
+
+      return await runProgram(
+        process.execPath,
+        ["-e", podScript(DIAGNOSE_ADDRESS_CHECK)],
+        {
+          env: {
+            PORT: String(port),
+            ONEUPTIME_SECRET: key,
+            HOST: "oneuptime.example.com",
+            HTTP_PROTOCOL: "https",
+          },
+        },
+      );
+    },
+    printed:
+      "warn|Proxy|A proxy in front of OneUptime does not pass WebSocket connections on.|In Nginx, add proxy_set_header Upgrade $http_upgrade;|proxy-blocks-websocket|https://oneuptime.com/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime",
+    asks: ["/api/admin/health/address-check"],
+  },
+  /*
+   * `npm run doctor`'s request for the address check (#12976): as
+   * Doctor.js asks it, with config.env's settings, at the ingress this
+   * server stands in for.
+   */
+  [DOCTOR_ADDRESS_CHECK_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      const directory: string = fs.mkdtempSync(
+        path.join(os.tmpdir(), "doctor-address-check-key-"),
+      );
+
+      try {
+        fs.writeFileSync(
+          path.join(directory, "config.env"),
+          doctorConfig(port, key),
+        );
+
+        startApp(
+          await runProgram(
+            "sh",
+            [
+              WITH_CONFIG,
+              process.execPath,
+              "-e",
+              'process.stdout.write(process.env.ONEUPTIME_SECRET || "")',
+            ],
+            { cwd: directory },
+          ),
+        );
+
+        return await runProgram(
+          process.execPath,
+          [
+            "-e",
+            [
+              'const fs = require("fs");',
+              `const { readSettings } = require(${JSON.stringify(path.join(REPOSITORY_ROOT, "Scripts/Install/ReplacePlaceholderSecrets.js"))});`,
+              `const { askAddressCheck } = require(${JSON.stringify(path.join(REPOSITORY_ROOT, DOCTOR_ADDRESS_CHECK_TOOL))});`,
+              'askAddressCheck({}, readSettings(fs.readFileSync("config.env", "utf8"))).then((answer) => {',
+              "  process.stdout.write(JSON.stringify(answer));",
+              "});",
+            ].join("\n"),
+          ],
+          { cwd: directory },
+        );
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    printed:
+      '"status":200,"body":"{\\"result\\":{\\"checkedAt\\":\\"2026-12-06T10:00:00.000Z\\"',
+    asks: ["/api/admin/health/address-check"],
+  },
   [CHECK_IN_TOOL]: {
     run: async (
       port: number,
@@ -788,7 +916,8 @@ describe("the key the installation's own tools present is the key the app accept
           req.url === toolCaller(SUPPORT_BUNDLE_TOOL).path ||
           req.url === toolCaller(BACKUP_TOOL).path ||
           req.url === toolCaller(CHECK_IN_TOOL).path ||
-          req.url === toolCaller(HOST_CHECKS_TOOL).path)
+          req.url === toolCaller(HOST_CHECKS_TOOL).path ||
+          req.url === toolCaller(DOCTOR_ADDRESS_CHECK_TOOL).path)
       ) {
         const isAccepted: boolean = accepts(req.headers["clusterkey"]);
         const isBackupRun: boolean = req.url === toolCaller(BACKUP_TOOL).path;
@@ -796,6 +925,8 @@ describe("the key the installation's own tools present is the key the app accept
           req.url === toolCaller(SUPPORT_BUNDLE_TOOL).path;
         const isHostChecks: boolean =
           req.url === toolCaller(HOST_CHECKS_TOOL).path;
+        const isAddressCheck: boolean =
+          req.url === toolCaller(DOCTOR_ADDRESS_CHECK_TOOL).path;
 
         answered.push({ path: req.url || "", accepted: isAccepted });
         res.writeHead(isAccepted ? 200 : 400, {
@@ -816,7 +947,9 @@ describe("the key the installation's own tools present is the key the app accept
                         receivedAt: new Date().toISOString(),
                         findings: 0,
                       }
-                    : ANSWER,
+                    : isAddressCheck
+                      ? ADDRESS_CHECK_ANSWER
+                      : ANSWER,
           ),
         );
         return;

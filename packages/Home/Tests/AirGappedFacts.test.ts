@@ -66,6 +66,8 @@ const UPDATE_CHECK_JOB: string =
   "packages/App/FeatureSet/Workers/Jobs/InstanceUpdate/CheckForNewVersion.ts";
 const CHECK_IN_JOB: string =
   "packages/App/FeatureSet/Workers/Jobs/InstanceCheckIn/CheckIn.ts";
+// Where the check-in goes, which the Network check asks too (#12982).
+const CHECK_IN_URL: string = "packages/Common/Server/Utils/InstanceCheckIn.ts";
 const SIGN_UP_API: string =
   "packages/App/FeatureSet/Identity/API/Authentication.ts";
 const REGISTER_PAGE: string =
@@ -719,7 +721,7 @@ describe("what runs inside the network", () => {
     );
   });
 
-  test("telemetry comes in over OpenTelemetry on HTTP, Fluentd and Fluent Bit, syslog and agents", () => {
+  test("telemetry comes in over OpenTelemetry on HTTP and gRPC, Fluentd and Fluent Bit, syslog and agents", () => {
     expectFileToSay(
       CHART_VALUES,
       "# metrics / logs / profiles (HTTP + gRPC), Fluentd logs, Syslog logs, and",
@@ -728,23 +730,21 @@ describe("what runs inside the network", () => {
       docsPagePath("self-hosted/architecture"),
       'Senders["Telemetry senders:<br/>OpenTelemetry,<br/>Fluent Bit,<br/>syslog, agents"]',
     );
-    expect(capability("telemetry")).toContain("OpenTelemetry over HTTP,");
+    expect(capability("telemetry")).toContain(
+      "OpenTelemetry over HTTP and gRPC,",
+    );
   });
 
-  test("gRPC is left off the page: it needs an ingress that ends TLS itself, which uses Let's Encrypt", () => {
+  test("gRPC needs no certificate: OTLP over gRPC comes in without TLS on port 4317, on Docker Compose and Kubernetes (#12977)", () => {
     expectFileToSay(
       docsPagePath("installation/docker-compose"),
-      "Behind your own proxy, send telemetry over OTLP/HTTP (`/otlp`). OTLP over gRPC reaches OneUptime only when its own ingress ends TLS (`PROVISION_SSL=true`).",
+      "The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default",
     );
     expectFileToSay(
       docsPagePath("telemetry/open-telemetry"),
-      "On a self-hosted installation, gRPC reaches OneUptime only over HTTPS: a plain-HTTP (h2c) connection is refused.",
+      "A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself, and without TLS on port 4317, the OpenTelemetry default",
     );
-    expectFileToSay(
-      "config.example.env",
-      "This requires port 80/443 to be reachable for Let's Encrypt validation",
-    );
-    expect(capability("telemetry")).not.toContain("gRPC");
+    expectFileToSay(CHART_VALUES, "# OTLP over gRPC without TLS (#12977)");
   });
 
   test("Mattermost and IRC are workflow steps, and webhooks reach private addresses when allowed", () => {
@@ -849,7 +849,11 @@ describe("what reaches out, and how it is stopped", () => {
     const address: string =
       "https://oneuptime.com/api/open-source-deployment/check-in";
 
-    expectFileToSay(CHECK_IN_JOB, `"${address}"`);
+    expectFileToSay(CHECK_IN_URL, `"${address}"`);
+    expectFileToSay(
+      CHECK_IN_JOB,
+      "url: URL.fromString(INSTANCE_CHECK_IN_URL),",
+    );
     expect(new URL(address).host).toBe(
       plainText(connection("instance-check-in").destination),
     );

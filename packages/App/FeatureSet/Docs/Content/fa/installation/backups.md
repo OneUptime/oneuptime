@@ -166,6 +166,8 @@ Amazon S3 هر فایلی را که نگه می‌دارد رمزنگاری می
 
 پس از هر پشتیبان‌گیری، نسخه‌های پشتیبانی که بیش از **نگهداری نسخه‌های پشتیبان (روز)** پیش شروع شده‌اند، از مقصد و از فهرست حذف می‌شوند، به‌جز جدیدترین نسخهٔ پشتیبان موفق که هر قدر هم قدیمی باشد نگه داشته می‌شود. پس خاموش کردن پشتیبان‌گیری یا منقضی شدن پروانه، هرگز شما را بدون نسخهٔ پشتیبانی برای بازیابی نمی‌گذارد.
 
+With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+
 **خاموش کردن پشتیبان‌گیری زمان‌بندی‌شده** در منوی کارت وضعیت، زمان‌بندی را متوقف می‌کند. **اکنون پشتیبان بگیر** همچنان کار می‌کند و هیچ نسخهٔ پشتیبانی حذف نمی‌شود. **روشن کردن** زمان‌بندی را دوباره شروع می‌کند.
 
 ## بازیابی یک نسخهٔ پشتیبان

@@ -52,7 +52,7 @@ flowchart TB
 | Ingress | `ingress` | `nginx` | TLS를 종료하고, 호스트 이름과 상태 페이지 도메인을 제공하며, 모든 요청을 앱으로 보냅니다. |
 | 앱 | `app` | `app` | Dashboard, 상태 페이지, API와 수집 엔드포인트, 그리고 따로 분리하지 않는 한 백그라운드 작업까지 맡습니다. |
 | Worker | `app`의 일부 | `worker`(기본값은 꺼짐) | 백그라운드 작업을 별도의 파드에서 실행해, 무거운 큐 처리가 API 요청과 경쟁하지 않게 합니다. |
-| Critical worker | Part of `app` | `criticalWorker` (on from the medium scale profile up) | On-call paging and escalations, the probes' results, the telemetry monitors' evaluations and new incidents' follow-ups, in pods of their own, so a flood of telemetry cannot slow them. |
+| Critical worker | `app`의 일부 | `criticalWorker`(medium 스케일 프로필부터 켜짐) | 온콜 호출과 에스컬레이션, 프로브의 결과, 텔레메트리 모니터의 평가, 새 인시던트의 후속 작업을 별도의 파드에서 실행해, 텔레메트리가 몰려도 이들이 느려지지 않게 합니다. |
 | Telemetry writer | `app`의 일부 | `telemetryWriter`(기본값은 꺼짐) | 모든 ClickHouse 삽입을 수행하는 고정 크기 계층으로, 워커가 얼마나 확장되든 삽입이 일정한 한도에 머물게 합니다. |
 | 프로브 | `probe-1` | `probes` | 모니터 검사를 실행하고 결과를 돌려보냅니다. 기본 제공되는 프로브는 모두 모든 프로젝트가 쓸 수 있는 글로벌 프로브입니다. |
 | 글로벌 Runner | `global-runner` | `globalRunner` | [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)입니다. 자체 Runner를 고르지 않은 모든 프로젝트의 JavaScript 단계를 각각 인터넷에만 접근할 수 있는 샌드박스에서 실행하고, Runner를 고르지 않은 모든 코드 저장소에서 OneUptime AI의 코드 수정을 실행합니다. 자체 키를 가지며 서버의 다른 것은 아무것도 갖지 않습니다. Bash, SSH, kubectl 단계는 실행되어야 할 곳에 설치한 [Runner](/docs/runbooks/agents)에서 실행됩니다. |
@@ -62,6 +62,112 @@ flowchart TB
 | ClamAV | `clamav` | `clamav`(기본값은 꺼짐) | 사람들이 보낸 파일을 저장하기 전에 악성코드가 있는지 검사합니다. 켰을 때만 실행됩니다. Docker Compose에서는 `COMPOSE_PROFILES=clamav`, Helm에서는 `clamav.enabled`입니다. |
 
 앱의 모든 역할은 같은 이미지입니다. Docker Compose는 이들을 하나의 `app` 컨테이너에서 실행하고, Helm 차트는 worker와 telemetry writer를 각각 별도의 배포로 실행할 수 있습니다. 각 계층의 크기를 정하는 방법은 [크기 산정 및 용량 계획](/docs/installation/sizing)을 참고하세요.
+
+## 백그라운드 작업
+
+OneUptime이 스스로 하는 일의 대부분은 Valkey의 큐를 거쳐 백그라운드 작업으로 실행됩니다. 온콜 호출과 에스컬레이션, 하트비트 검사, 구독자 알림, 프로브 결과, 텔레메트리, 워크플로, 런북, 그리고 OneUptime이 자신에 대해 마스터 관리자에게 보내는 알림이 그렇습니다.
+
+서버는 `DISABLE_QUEUE_WORKERS=true`로 실행되지 않는 한 큐를 처리합니다:
+
+- **Docker Compose:** `app` 컨테이너가 처리합니다. `docker-compose.scale.yml`의 `worker` 프로필을 쓰면서 `DISABLE_QUEUE_WORKERS=true`를 설정하면 대신 `worker` 컨테이너가 처리합니다.
+- **Kubernetes:** `app` 파드가 처리합니다. `worker.enabled`를 설정하면 차트가 `app` 파드에 `DISABLE_QUEUE_WORKERS=true`를 설정하고, 대신 `<release>-worker` 파드가 처리합니다.
+
+`WORKER_QUEUES`는 서버가 작업을 가져올 큐를 지정해, 사람을 호출하는 작업이 대량의 텔레메트리와 따로 실행되게 합니다. medium 스케일 프로필부터 차트는 `<release>-critical-worker` 파드를 실행합니다. 이 파드는 온콜 호출과 에스컬레이션, 프로브의 결과, 텔레메트리 모니터의 평가, 새 인시던트의 후속 작업만 맡고(`WORKER_QUEUES=critical`), `app`과 `worker` 파드는 이 큐들을 이 파드에 맡깁니다(`WORKER_QUEUES=-critical`). 그러면 텔레메트리가 몰려도 호출이 느려지지 않습니다. Docker Compose에서는 `docker-compose.scale.yml`의 `critical-worker` 프로필이 같은 일을 합니다.
+
+Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에 각 큐의 작업을 가져가는 워커 수와 각 워커가 실행하는 릴리스가 표시됩니다.
+
+### 어떤 서버도 큐를 처리하지 않을 때
+
+어떤 서버도 큐에서 작업을 가져가지 않으면 그 큐의 작업은 기다리기만 하고 하나도 실행되지 않지만, 큐는 조용해 보입니다. 예약 작업은 워커가 요청할 때까지 큐의 지연 집합(delayed set)에 머물러 있으므로 대기 중으로 집계되는 것이 없기 때문입니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 이런 큐를 알려 주며, 온콜 호출이나 알림이 그 안에 있으면 고쳐야 할 것으로 알려 줍니다. 또한 워커가 연결되어 있는데도 큐의 예약 작업이 5분 넘게 늦어질 때와, 마스터 관리자에게 알림과 용량 이메일을 보내는 OneUptime 자체 검사가 15분 동안 실행되지 않았을 때도 알려 줍니다.
+
+서버가 다시 큐를 처리하게 하려면:
+
+- **Docker Compose:** `config.env`에 `DISABLE_QUEUE_WORKERS=false`를 설정해 `app` 컨테이너가 처리하게 하세요. 또는 `worker` 컨테이너를 유지하세요. `config.env`에 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`과 `COMPOSE_PROFILES=worker`를 넣으면 `npm start`와 `npm run update`가 이 컨테이너를 유지합니다. 그런 다음 `npm start`를 실행하세요. `worker` 컨테이너가 실행 중이면 `npm run logs --services=worker`로 로그를 읽으세요.
+- **Kubernetes:** worker 파드가 작업을 가져가지 않는 이유를 확인하세요:
+
+  ```bash
+  kubectl get pods -l app=<release>-worker
+  kubectl logs deploy/<release>-worker
+  ```
+
+  계속 다시 시작되는 파드는 대개 메모리가 부족합니다. `worker.resources`를 늘린 다음 `helm upgrade`를 실행하세요.
+
+그 큐가 `WORKER_QUEUES=-critical`이 critical worker에 맡기는 큐(`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation`, `RecordCreatedFollowUp`)라면, 해결 방법은 대신 critical worker를 가리킵니다. Docker Compose에서는 `COMPOSE_PROFILES`에 `critical-worker`가 있는지 확인하고, `npm start`를 실행한 다음, `npm run logs --services=critical-worker`로 로그를 읽으세요. 그 큐의 작업이 실패하는 이유가 거기에 나옵니다. Kubernetes에서는 같은 방법으로 `<release>-critical-worker` 파드가 작업을 가져가지 않는 이유를 확인하고, 로그에서 그 큐의 작업이 실패하는 이유를 확인하세요. 계속 다시 시작되는 파드에는 `criticalWorker.resources`를 늘리세요. critical worker가 뒤처지면 OneUptime 상태는 Docker Compose에서는 `CRITICAL_WORKER_REPLICAS`를, Kubernetes에서는 `criticalWorker.keda.maxReplicas` 또는 `criticalWorker.replicaCount`를 알려 줍니다.
+
+일부 관리형 Valkey와 Redis 서비스는 `CLIENT LIST`에 응답하지 않습니다. 그런 곳에서는 OneUptime이 워커 수를 셀 수 없으므로, 큐가 정상이라고 하는 대신 셀 수 없다고 알립니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 **큐 워커**를 실행할 수 없었던 검사로 알려 주고, 백그라운드 큐 페이지는 그 워커를 알 수 없음으로 표시합니다. 예약 작업이 늦어지는 큐는 여전히 알려 줍니다.
+
+### 예약 작업이 멈추거나 계속 실패할 때
+
+OneUptime은 이 큐에서 280개 정도의 예약 작업을 실행합니다. 온콜 에스컬레이션, 하트비트 검사, 보존, 인증서 갱신, 그리고 Enterprise Edition에서는 백업입니다. OneUptime 자체 텔레메트리를 어딘가로 보내든 보내지 않든, 각 실행은 언제 시작했는지, 얼마나 걸렸는지, 어떻게 끝났는지를 Valkey에 기록합니다. 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 예약 작업**에 모든 작업이 일정, 마지막 실행, 그 실행이 어떻게 끝났는지, 몇 번 연속으로 실패했는지와 함께 나열됩니다.
+
+**OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 다음을 알려 줍니다:
+
+- 실행 간격의 세 배가 지나도록 시작되지 않은 작업. Valkey에서 일정이 사라졌을 수 있습니다. 어떤 서버도 처리하지 않는 큐의 작업은 위에서 설명한 그 큐의 발견 사항에 맡깁니다.
+- 마지막 세 번의 실행이 실패했거나 시간이 다 된 작업과 그 마지막 오류. 실패한 실행은 다시 실행되지 않으며, 작업의 다음 예약 실행이 재시도입니다.
+- 이전 실행이 아직 진행 중이어서 마지막 세 번의 실행을 건너뛴 작업. 한 번의 실행이 작업의 일정이 허용하는 것보다 오래 걸리므로, 작업이 일정보다 드물게 실행됩니다.
+
+시작되지 않았거나 계속 실패하는 작업은 온콜, 에스컬레이션, 하트비트 작업이면 고쳐야 할 것이고, 그 밖에는 살펴볼 만한 것입니다. 건너뛴 작업은 살펴볼 만한 것입니다. 소유자 알림 작업처럼 디스패처가 할 일이 있을 때만 실행하는 작업은 실행되지 않는다고 알리지 않으며, 대신 그 디스패처를 알립니다. 새 설치에서나 데이터를 잃은 Valkey 재시작 뒤에는, 기록된 실행이 없는 작업을 실행 간격의 세 배가 지날 때까지 알리지 않습니다.
+
+멈춘 작업은 일정이 돌아오면 다시 실행됩니다. 큐를 처리하는 각 서버는 시작할 때와 Valkey 연결이 돌아올 때 일정을 되돌려 놓고, 실행 중에 Valkey가 `FLUSHALL`, `maxmemory-policy`가 `noeviction`이 아닐 때의 축출, 또는 큐 대시보드에서의 삭제로 일정을 잃으면 2분 안에 되돌려 놓습니다. 되돌려 놓은 일정마다 `was missing from Valkey and was added again`과 함께 오류로 기록합니다. 작업이 실패하는 이유를 보려면 그 서버들의 로그에서 작업 이름을 찾아 읽으세요:
+
+- **Docker Compose:** `npm run logs --services=app`, 또는 `worker` 컨테이너가 큐를 처리할 때는 `npm run logs --services=worker`.
+- **Kubernetes:** `kubectl logs deploy/<release>-app`, 또는 `worker.enabled`를 설정했을 때는 `kubectl logs deploy/<release>-worker`.
+
+### 백그라운드 작업이 계속 실패할 때
+
+마지막 시도 뒤에 완전히 실패한 백그라운드 작업은 큐와 이름별로 Valkey에 집계되며, 비밀 정보를 뺀 마지막 오류의 첫 줄도 함께 기록됩니다. 모니터 상태 변경의 후속 작업처럼 끝나면 스스로 지워지는 작업은 실패한 작업을 남기지 않지만, 역시 집계됩니다. 작업의 데이터는 보관되지 않습니다. 시간 제한에 걸려 멈췄다가 유예 시간 안에 돌아온 실행은 실패가 아닙니다.
+
+모든 에디션에서 **OneUptime 상태**의 첫 페이지에는 지난 1시간 동안 실패한 백그라운드 작업이 나열됩니다. 각 작업이 지난 15분과 1시간 동안 몇 번 실패했는지, 처음과 마지막으로 언제 실패했는지, 마지막에 왜 실패했는지가 표시됩니다. 한 큐에서 작업이 지난 15분 동안 10개 이상 실패하면 **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`가 그 큐와 마지막으로 실패한 작업, 그 오류를 살펴볼 만한 것으로 알려 줍니다. Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에 그 큐가 실패 중으로 표시되고, 지난 1시간 동안 실패가 그보다 적은 큐는 실패 횟수와 함께 표시됩니다. 큐가 보관하는 실패한 작업은 아무리 오래되었더라도 더 이상 큐를 빨간색으로 만들지 않습니다.
+
+작업이 실패하는 이유를 보려면 목록에 표시된 오류를 읽은 다음, 위의 명령으로 큐를 처리하는 서버의 로그를 읽으세요. 각 실패는 작업 이름과 함께 `Queue job failed`로 기록됩니다. 오류가 가리키는 것을 고치세요. 대개 OneUptime을 거부하는 메일 서버, 웹훅 또는 다른 서비스입니다. 작업이 더 이상 실패하지 않으면 1시간이 지나면서 횟수가 줄어듭니다.
+
+고친 뒤에는 실패한 작업을 다시 실행하세요. 목록에서 실패한 작업을 보관하는 큐의 작업에는, 그 작업의 실패한 작업을 각각 한 번 더 실행하는 **다시 시도**와, 확인하면 데이터와 함께 지우는 **버리기**가 있습니다. 둘 다 큐가 보관하는 그 작업의 실패한 작업 모두에 적용되며, 아무리 오래된 것이라도 마찬가지입니다. 끝나면 스스로 지워지는 작업은 실패한 작업을 보관하지 않으므로 둘 다 없습니다. Enterprise Edition에서는 **백그라운드 큐**에서 큐 옆의 **실패 보기**가 그 큐의 실패한 작업을 **모두 다시 시도**, **모두 버리기**와 함께 보여 줍니다. 마스터 관리자만 쓸 수 있으며, 쓸 때마다 **Admin Dashboard > OneUptime 상태 > 인스턴스 로그**에 누가, 어느 큐와 작업에, 몇 개의 작업에 썼는지 기록됩니다. 이제 이 일에 큐 대시보드(`ENABLE_QUEUE_DASHBOARD`)가 필요하지 않습니다.
+
+### 감사 로그 항목을 저장하지 못했을 때
+
+워커는 각 감사 로그 항목을 ClickHouse에 저장합니다. ClickHouse가 삽입을 거부하면 그 항목을 담은 작업이 하루 정도 다시 시도됩니다. 그래도 실패하는 작업은 아무리 오래되었더라도 감사 로그의 실패한 작업 가운데 최근 10,000개 안에서 보관되며, 재시작, 배포, 새 워커가 더 이상 이를 지우지 않습니다. 그 항목은 다른 어디에도 저장되지 않습니다.
+
+감사 로그에 그런 작업이 남아 있는 동안 **OneUptime 상태** 맨 위와 `npm run doctor`가 최소 몇 개의 항목인지와 함께 이를 알려 줍니다. 작업 하나에는 항목이 하나 이상 담겨 있습니다. 예를 들어 디스크에 여유가 생겨 ClickHouse가 다시 삽입을 받아들이면, **OneUptime 상태**의 첫 페이지에서 그 발견 사항 아래의 **다시 시도**를 고르세요. 각 작업이 한 번 더 실행되며, 워커가 항목을 저장하면 저장된 시각으로 감사 로그에 표시됩니다. Enterprise Edition에서는 **백그라운드 큐**의 `AuditLogWrite` 큐 실패에서 **모두 다시 시도**도 같은 일을 합니다. **버리기**는 항목을 영구히 지웁니다. 둘 다 마스터 관리자만 할 수 있으며, 할 때마다 **Admin Dashboard > OneUptime 상태 > 인스턴스 로그**에 기록됩니다.
+
+### 프로세스가 계속 다시 시작될 때
+
+모든 OneUptime 서버 프로세스(앱, 그리고 따로 실행되는 곳에서는 worker, ingest, telemetry writer)는 10초마다 Valkey에 버전, 메모리, 이벤트 루프가 얼마나 오래 막혔는지를 보고합니다. 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 프로세스**에 이 프로세스들이 지난 24시간 동안의 각 실행이 어떻게 끝났는지와 함께 나열됩니다. 중지됨, 정상 종료되지 않음, 충돌, 또는 오류의 첫 줄과 함께 시작 실패입니다. 시작 실패는 하루 동안 목록에 남으므로, 고친 뒤에도 이유를 읽을 수 있습니다.
+
+**OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 다음과 같을 때 알려 줍니다:
+
+- 정상 종료되지 않거나, 충돌하거나, 시작에 실패한 실행 뒤에 컨테이너나 파드가 1시간 안에 3번 이상 다시 시작되었을 때. 10번부터는 고쳐야 할 것입니다. 롤링 업그레이드, 스케일 아웃, `docker compose restart`는 각 프로세스를 정상적으로 멈추거나 새 파드를 시작하므로 집계되지 않습니다.
+- 프로세스가 마지막 세 번의 보고에서 매번 힙의 90%를 넘게 사용했을 때.
+- 프로세스의 이벤트 루프가 마지막 세 번의 보고에서 매번 1초 이상 막혔을 때.
+- 한 역할의 프로세스가 한동안 하나도 보고하지 않았고, 마지막 프로세스들이 정상적으로 멈추지 않았을 때.
+
+정상 종료 없이 끝난 실행은 강제로 종료된 것입니다. 대부분 메모리가 부족해서이고, 때로는 상태 검사 실패나 노드 유실 때문입니다. 마지막에 메모리를 90% 이상 사용했다면 OneUptime은 메모리가 부족했을 것이라고 알려 줍니다. 프로세스에 메모리를 더 주려면:
+
+- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Kubernetes:** 값에서 `app.nodeMaxHeapMb`와 `app.resources.limits.memory`를 늘린 다음(해당 파드라면 `worker`, `telemetryWriter` 또는 `ingest` 아래의 같은 값) `helm upgrade`를 실행하세요. 파드가 마지막으로 다시 시작되기 전에 기록한 내용은 `kubectl logs --previous <pod>`로 읽으세요.
+
+Valkey가 다운되면 페이지가 프로세스를 나열할 수 없으며, OneUptime 상태는 이를 실행할 수 없었던 검사 가운데 하나로 나열합니다.
+
+### OneUptime의 각 부분이 서로 다른 릴리스나 설정으로 실행될 때
+
+업그레이드 뒤에 따라오지 않은 OneUptime의 부분은 이전 릴리스를 계속 실행합니다. 이미지를 받지 못해 이전 파드가 계속 서비스하게 두는 새 파드, 이전 태그에 고정된 워커, 다시 만들어지지 않은 컨테이너, 직접 시작한 글로벌 프로브나 Runner가 그렇습니다. 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 버전**에 이 서버의 릴리스, 빌드, 에디션, 모든 서버 프로세스, 모든 글로벌 프로브와 그 레플리카, 모든 글로벌 Runner, 그리고 PostgreSQL, ClickHouse, Valkey가 각각 보고하는 버전이 나열됩니다. 서버와 다른 릴리스의 부분은 업데이트 방법과 함께 표시됩니다.
+
+모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 플릿**에 글로벌 프로브와 글로벌 Runner가 함께 나열됩니다. 각각이 연결되어 있는지, 서버와 비교한 릴리스, 마지막으로 확인된 시각이 나옵니다. 글로벌 프로브의 행에는 지연되었는지, 레플리카 몇 개가 보고하는지, 그중 몇 개에 문제가 있는지, 얼마나 바쁜지, 결과를 몇 개 버렸는지, 그리고 레플리카를 실행하는 오토스케일러도 나옵니다. 프로브나 Runner를 가리키는 OneUptime 상태의 발견 사항은 그 행에 있으며, 각각 해결 방법이 있는 개요를 엽니다. 런북과 코드가 모두 꺼져 있으면 Runner에서 실행되는 작업이 없으므로 아무것도 나열되지 않습니다.
+
+모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 글로벌 프로브**의 **프로브 레플리카**에는 지난 5분 동안 보고한, 연결된 각 프로브의 레플리카가 보고한 내용과 함께 나열됩니다. 릴리스, 마지막 보고 시각, 무엇이 잘못되었는지와 언제부터 실행 중인지, 한 번에 실행할 수 있는 수 중 실제로 함께 실행하는 검사, 신세틱 브라우저 검사, 네트워크 디바이스 폴링의 수, 전송 대기 중인 결과와 시작 이후 버린 결과, 가장 긴 멈춤, 메모리, 그리고 핑을 보내고 브라우저를 실행할 수 있는지가 나옵니다. OneUptime 상태의 발견 사항이 가리키는 숫자에는 표시가 붙습니다. 결과나 검사를 잃은 곳은 빨간색, 그 밖에는 주황색입니다. OneUptime 상태는 연결된 모든 글로벌 프로브의 레플리카를 먼저 읽고, 그다음 마지막으로 보고한 사용자 지정 프로브의 레플리카를 읽어 모두 200개 프로브까지 읽으므로, 사용자 지정 프로브가 많이 연결되어 있어도 글로벌 프로브의 발견 사항은 빠지지 않습니다.
+
+각 서버 프로세스는 자신이 읽은 설정도 보고합니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 다음과 같을 때 알려 줍니다:
+
+- 서버 프로세스들이 10분 넘게 서로 다른 버전으로 나란히 실행되었을 때. 각 버전의 역할과 호스트를 알려 줍니다. 롤링 업그레이드는 몇 분 안에 파드를 교체하므로 보고되지 않습니다.
+- 모든 프로세스가 공유해야 하는 설정이 10분 넘게 프로세스마다 다를 때. `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `DATABASE_NAME`, `CLICKHOUSE_DATABASE`, `HOST`, `HTTP_PROTOCOL`, 그리고 app, ingest, worker 프로세스 사이의 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`입니다. 발견 사항은 설정과 각 쪽의 프로세스를 알려 주며, 값은 절대 알려 주지 않습니다. 각 프로세스는 값이나 값의 단순 해시가 아니라 키를 사용한 지문을 비교하며, 지문은 서버를 떠나지 않습니다.
+- `NODE_TLS_REJECT_UNAUTHORIZED=0`이나 OneUptime에 함께 제공된 `ENCRYPTION_SECRET`이 일부 프로세스에만 설정되어 있을 때. 어느 프로세스가 응답하든 해당 프로세스를 알려 줍니다.
+- 어떤 프로세스에서든 설정에 잘못된 값이 있을 때. `DATABASE_MAX_OPEN_CONNECTIONS (worker)`처럼 대신 기본값을 쓰는 역할을 알려 줍니다.
+- 서버의 릴리스가 10분 동안 실행된 뒤에도 연결된 글로벌 프로브가 서버와 마이너 버전 하나 이상 차이 나는 릴리스를 실행하거나, 그 레플리카들이 10분 동안 서로 다른 릴리스로 나란히 실행되었을 때. 서버의 사전 릴리스와 테스트 빌드는 비교하지 않습니다.
+
+모든 부분을 하나의 릴리스와 같은 설정으로 맞추려면:
+
+- **Docker Compose:** 각 설정을 `config.env`에 한 번만 설정하고, 한 서비스에만 그 설정을 지정하는 `docker-compose.override.yml`이 있으면 거기서 빼낸 다음 `npm start`를 실행하세요. `config.env`가 지정하는 릴리스(`APP_TAG`)로 모든 컨테이너를 다시 만듭니다. `npm run update`는 Docker Compose가 실행하는 프로브와 Runner도 업데이트합니다.
+- **Kubernetes:** 각 설정을 한 구성 요소의 `extraEnv`가 아니라 값에서 모든 구성 요소에 대해 한 번만 설정하고 `helm upgrade`를 실행하세요. 새 파드가 이전 파드를 대체하지 않으면 `kubectl rollout status deployment/<name>`과 `kubectl describe pod <pod>`가 이유를 보여 줍니다. 바꾼 Secret의 이전 값을 그대로 가진 파드는 다시 시작할 때 새 값을 받습니다: `kubectl rollout restart deployment/<name>`.
+- **직접 시작한 프로브나 Runner:** 서버의 릴리스에 맞는 `oneuptime/probe:<release>` 또는 `oneuptime/runner:<release>`를 받아 다시 시작하세요.
 
 ## 네트워크 밖으로 나가는 연결
 
@@ -84,99 +190,11 @@ flowchart TB
 | `oneuptime.com` | Enterprise 라이선스 온라인 활성화 | [엔터프라이즈 에디션](/docs/self-hosted/enterprise) |
 | Let's Encrypt | OneUptime이 직접 발급을 요청하는 인증서: `PROVISION_SSL=true`일 때 설치 주소용(Helm 차트에서는 `ssl.provision`)과 상태 페이지 자체 도메인용 | [상태 페이지 인증서](/docs/status-pages/branding-and-domains#ssl-인증서) |
 | ClamAV 시그니처 업데이트(`database.clamav.net`에서) | 사람들이 보내는 파일의 악성 코드 검사. OneUptime에 포함된 ClamAV를 켰을 때 | [악성 코드 검사](/docs/forms/sharing-and-security#악성-코드-검사) |
+| 설정한 하트비트 URL(예: OneUptime Cloud의 수신 요청 모니터 URL) | OneUptime, 그 데이터베이스나 워커가 멈췄을 때 OneUptime 밖의 누군가에게 알리기 | [OneUptime 바깥에서 지켜보기](/docs/installation/docker-compose#oneuptime-바깥에서-지켜보기) |
 
 반대 방향의 연결, 즉 SendGrid가 수신 이메일을 전달하거나 Slack과 Microsoft Teams가 콜백하는 경우에는 인터넷에서 ingress에 접근할 수 있어야 합니다. 앱과 프로브가 어떤 사설 주소에 접근할 수 있는지는 직접 정합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참고하세요.
 
 OneUptime 로고는 OneUptime이 보내는 모든 이메일 안에 담겨 있으므로 인터넷에 연결되지 않은 네트워크에서도 표시되며, 이메일을 열어도 다른 호스트에 아무것도 요청하지 않습니다. 직접 올린 로고도 이메일 안에 담깁니다. 자체 로고는 PNG, JPEG, GIF일 때 담기고, 상태 페이지의 로고는 PNG, JPEG, GIF, WebP, SVG일 때 OneUptime이 이메일 머리글 크기에 맞는 이미지로 만들어 담습니다. 그 밖에 직접 올린 이미지는 OneUptime URL에서 표시되므로, 이 이메일을 읽는 사람이 그 주소에 접근할 수 있어야 합니다. 글자가 도형이 아닌 텍스트로 된 상태 페이지의 SVG 로고도 마찬가지입니다.
-
-### When no server works the queues
-
-When no server takes jobs from a queue, its jobs wait and none runs, yet the queue looks calm: a scheduled job stays in the queue's delayed set until a worker asks for it, so nothing counts as waiting. The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name such queues, as something to fix when on-call paging or notifications are among them. They also say when a queue's scheduled jobs are more than five minutes late though a worker is connected, and when OneUptime's own checks, which send master admins their alerts and capacity emails, have not run for 15 minutes.
-
-To have a server work the queues again:
-
-- **Docker Compose:** set `DISABLE_QUEUE_WORKERS=false` in `config.env`, so the `app` container works them. Or keep the `worker` containers: put `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` and `COMPOSE_PROFILES=worker` in `config.env`, so `npm start` and `npm run update` keep them. Then run `npm start`. If the `worker` containers run, read their log with `npm run logs --services=worker`.
-- **Kubernetes:** see why the worker pods take no jobs:
-
-  ```bash
-  kubectl get pods -l app=<release>-worker
-  kubectl logs deploy/<release>-worker
-  ```
-
-  Pods that keep restarting are often short of memory: raise `worker.resources`, then run `helm upgrade`.
-
-When the queues are the ones `WORKER_QUEUES=-critical` leaves to the critical workers (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` and `RecordCreatedFollowUp`), the fix names the critical workers instead. On Docker Compose, check that `COMPOSE_PROFILES` names `critical-worker`, run `npm start`, and read their log with `npm run logs --services=critical-worker`: the jobs of those queues say there why they fail. On Kubernetes, see why the `<release>-critical-worker` pods take no jobs the same way, and in their log why the jobs of those queues fail; raise `criticalWorker.resources` for pods that keep restarting. When the critical workers fall behind, OneUptime Health names `CRITICAL_WORKER_REPLICAS` on Docker Compose, and `criticalWorker.keda.maxReplicas` or `criticalWorker.replicaCount` on Kubernetes.
-
-Some managed Valkey and Redis services do not answer `CLIENT LIST`. There OneUptime cannot count the workers, and says so rather than call the queues healthy: the top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name **Queue workers** as a check that could not run, and the Background Queues page shows their workers as unknown. A queue whose scheduled jobs are late is still named.
-
-### When a scheduled job stops or keeps failing
-
-OneUptime runs some 280 scheduled jobs on these queues: on-call escalations, heartbeat checks, retention, certificate renewal and, on the Enterprise Edition, backups. Each run records in Valkey when it started, how long it took and how it ended, whether or not you send OneUptime's own telemetry anywhere. **Admin Dashboard > OneUptime Health > Scheduled Jobs** lists every job, on every edition, with its schedule, its last run, how that ended, and how many runs in a row failed.
-
-The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name:
-
-- a job that has not started for three of its intervals: its schedule may be gone from Valkey. A job on a queue no server works is left to that queue's finding, above.
-- a job whose last three runs failed or ran out of time, with its last error. A run that fails is not run again: the job's next scheduled run is the retry.
-- a job whose last three runs were skipped because its previous run was still going: a run takes longer than the job's schedule allows, so the job runs less often than its schedule says.
-
-A job that has not started, or keeps failing, is something to fix when it is an on-call, escalation or heartbeat job, and worth a look otherwise. A job that is skipped is worth a look. A job its dispatcher runs only when it has work, such as an owner notification job, is never said not to run: its dispatcher is. On a new install, or after a Valkey restart that lost its data, a job with no run recorded is not named until three of its intervals have passed.
-
-A job that stopped runs again once its schedule is back: each server that works the queues puts its schedules back as it starts, when its connection to Valkey comes back, and within two minutes of Valkey losing one while it runs, to a `FLUSHALL`, to eviction when its `maxmemory-policy` is not `noeviction`, or to a removal in the queue dashboard. It logs each schedule it puts back as an error, with `was missing from Valkey and was added again`. To see why a job fails, read the log of those servers for the job's name:
-
-- **Docker Compose:** `npm run logs --services=app`, or `npm run logs --services=worker` when the `worker` containers work the queues.
-- **Kubernetes:** `kubectl logs deploy/<release>-app`, or `kubectl logs deploy/<release>-worker` when `worker.enabled` is set.
-
-### When background jobs keep failing
-
-Each background job that fails for good, after its last try, is counted in Valkey by its queue and its name, with the first line of its last error, secrets taken out. A job that removes itself when done, such as a follow-up of a monitor's status change, leaves no failed job behind, and is counted too. A job's data is never kept. A run that stops at its time limit and returns within its grace is not a failure.
-
-The first page of **OneUptime Health** lists, on every edition, the background jobs that failed in the last hour: how many times each failed in the last 15 minutes and in the hour, when it first and last failed, and why it last failed. When 10 or more jobs of one queue failed in the last 15 minutes, the top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name that queue, the job that failed last and its error, as worth a look. On the Enterprise Edition, **Admin Dashboard > OneUptime Health > Background Queues** shows that queue as failing, and a queue with fewer failures in the last hour with how many. The failed jobs a queue keeps, however old, no longer make it red.
-
-To see why the jobs fail, read the error the list shows, then the log of the servers that work the queues, with the commands above: each failure is logged as `Queue job failed`, with the job's name. Fix what the error names, often a mail server, a webhook or another service that refuses OneUptime. Once the jobs stop failing, the counts fall as the hour passes.
-
-Once you have fixed it, run the failed jobs again. A job in the list whose queue keeps its failed jobs has **Retry**, which runs each failed job of it once more, and **Discard**, which removes them with their data once you confirm. Both act on every failed job of it the queue keeps, however old. A job that removes itself when done keeps no failed job, so it has neither. On the Enterprise Edition, **View failures** beside a queue on **Background Queues** shows its failed jobs, with **Retry All** and **Discard All**. Only a master admin can use them, and **Admin Dashboard > OneUptime Health > Instance Logs** records each use: who, which queue and job, and how many jobs. You no longer need the queue dashboard (`ENABLE_QUEUE_DASHBOARD`) for this.
-
-### When audit log entries could not be stored
-
-A worker stores each audit log entry in ClickHouse. When ClickHouse refuses the insert, the job that holds the entry is tried again for about a day. A job that still fails is kept with the audit log's failed jobs, the latest 10,000 of them, however old: restarts, deploys and new workers no longer remove them. Its entries are stored nowhere else.
-
-While the audit log keeps any, the top of **OneUptime Health** and `npm run doctor` say so, with how many entries at least: each job holds one entry or more. Once ClickHouse accepts inserts again, for example once its disk has room, choose **Retry** under that finding on the first page of **OneUptime Health**. Each job runs once more, and its entries show in the audit log once a worker stores them, timed when they are stored. On the Enterprise Edition, so does **Retry All** in the failures of the `AuditLogWrite` queue on **Background Queues**. **Discard** removes the entries for good. Only a master admin can do either, and **Admin Dashboard > OneUptime Health > Instance Logs** records each use.
-
-### When a process keeps restarting
-
-Every OneUptime server process (the app, and the worker, ingest and telemetry writer where they run apart) reports to Valkey every 10 seconds: its version, its memory, and how long its event loop was blocked. **Admin Dashboard > OneUptime Health > Processes** lists them, on every edition, with how each run of the last 24 hours ended: stopped, ended without a clean shutdown, crashed, or failed to start with the first line of its error. A failed start stays listed for a day, so you can still read why after you have fixed it.
-
-The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` say when:
-
-- a container or pod restarted 3 times or more in an hour after runs that ended without a clean shutdown, crashed or failed to start. From 10 times, it is something to fix. A rolling upgrade, a scale-out and `docker compose restart` are not counted: they stop each process cleanly, or start new pods;
-- a process used more than 90% of its heap in each of its last three reports;
-- a process's event loop was blocked for a second or more in each of its last three reports;
-- no process of a role has reported for a while, and the last ones did not stop cleanly.
-
-A run that ended without a clean shutdown was killed: most often for running out of memory, sometimes for a failed health check or a lost node. When it last used 90% or more of its memory, OneUptime says it probably ran out. To give a process more memory:
-
-- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, run the low-RAM override instead: `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`. Read what a container logged before it stopped with `docker compose logs app`.
-- **Kubernetes:** raise `app.nodeMaxHeapMb` and `app.resources.limits.memory` in your values (the same under `worker`, `telemetryWriter` or `ingest` for those pods), then run `helm upgrade`. Read what a pod logged before its last restart with `kubectl logs --previous <pod>`.
-
-With Valkey down, the page cannot list the processes, and OneUptime Health lists them among the checks it could not run.
-
-### When parts of OneUptime run different releases or settings
-
-After an upgrade, a part of OneUptime that did not follow it keeps running the old release: a new pod that cannot pull its image leaves the old one serving, a worker pinned to an older tag, a container that was not recreated, a global probe or Runner you started yourself. **Admin Dashboard > OneUptime Health > Versions** lists, on every edition, this server's release, build and edition, every server process, every global probe and its replicas, every global Runner, and the version PostgreSQL, ClickHouse and Valkey each report. A part on another release than the server is marked, with how to update it.
-
-Each server process also reports what it reads of its own settings. The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` say when:
-
-- server processes have run different versions side by side for more than 10 minutes, naming the roles and hosts on each version. A rolling upgrade replaces its pods within minutes and is not reported;
-- a setting every process must share differs between them for more than 10 minutes: `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `DATABASE_NAME`, `CLICKHOUSE_DATABASE`, `HOST` and `HTTP_PROTOCOL`, and `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` between the app, ingest and worker processes. The finding names the setting and the processes on each side, never a value. Each process compares a keyed fingerprint, never the value or a plain hash of it, and the fingerprints never leave the server;
-- `NODE_TLS_REJECT_UNAUTHORIZED=0`, or a shipped `ENCRYPTION_SECRET`, is set in some processes and not others, naming them, whichever process answers;
-- a setting has an invalid value in any process, naming the roles that use its default instead, such as `DATABASE_MAX_OPEN_CONNECTIONS (worker)`;
-- a connected global probe runs a release a minor version or more away from the server's, after the server's release has run for 10 minutes, or its replicas have run different releases side by side for 10 minutes. Pre-release and test builds of the server are not compared.
-
-To bring every part to one release and the same settings:
-
-- **Docker Compose:** set each setting once in `config.env`, take it out of any `docker-compose.override.yml` that sets it for one service, and run `npm start`. It recreates every container on the release `config.env` names (`APP_TAG`). `npm run update` also updates the probes and the Runner Docker Compose runs.
-- **Kubernetes:** set each setting once for every component in your values, not in one component's `extraEnv`, and run `helm upgrade`. When new pods do not replace the old ones, `kubectl rollout status deployment/<name>` and `kubectl describe pod <pod>` show why. Pods that kept an old value of a Secret you changed take the new one when they restart: `kubectl rollout restart deployment/<name>`.
-- **A probe or Runner you started yourself:** pull `oneuptime/probe:<release>` or `oneuptime/runner:<release>` for the server's release, and start it again.
 
 ## 다음 단계
 
@@ -186,12 +204,3 @@ To bring every part to one release and the same settings:
 - [사용자 지정 프로브](/docs/probe/custom-probe): 다른 네트워크 안에서 프로브를 실행합니다.
 - [엔터프라이즈 에디션](/docs/self-hosted/enterprise): Enterprise 이미지가 더하는 것과 라이선스가 동작하는 방식.
 :::
-## Next steps
-
-:::cards
-- [Docker Compose](/docs/installation/docker-compose): Install every component on one machine.
-- [Sizing & Capacity Planning](/docs/installation/sizing): How much CPU, memory and disk each tier needs.
-- [Custom Probes](/docs/probe/custom-probe): Run a probe inside another network.
-- [Enterprise Edition](/docs/self-hosted/enterprise): What the Enterprise images add, and how licensing works.
-:::
-

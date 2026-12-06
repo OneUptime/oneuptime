@@ -28,7 +28,7 @@ Die Datenbank enthält einen bekannten Text, den OneUptime bei seinem ersten Sta
 - **Er lässt sich entschlüsseln**: Es gibt nichts zu melden.
 - **Er lässt sich nicht entschlüsseln**: OneUptime startet nicht, sodass nichts mit dem falschen Schlüssel geschrieben wird. Sein Log nennt den Grund, in einer Zeile bei jedem `LOG_LEVEL` außer `OFF`, und ebenso `npm run doctor` und `diagnose.sh`.
 
-Eine Installation, die ein Release aus der Zeit vor dieser Prüfung ausgeführt hat, hat noch keinen bekannten Text. Ihr erster Start liest stattdessen eine Stichprobe der gespeicherten Anmeldedaten und schreibt den bekannten Text erst, wenn sich alle davon mit `ENCRYPTION_SECRET` entschlüsseln lassen. Ist das nicht der Fall, melden die Seite **OneUptime-Zustand** des Admin-Dashboards und das Log, dass `ENCRYPTION_SECRET` nicht der Schlüssel ist, und OneUptime startet trotzdem.
+An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
 
 `npm run restore` prüft ein Backup auf dieselbe Weise, bevor es etwas ändert, und die Wiederherstellung der Enterprise Edition lässt Sie ein Kästchen ankreuzen, bevor sie ein Backup wiederherstellt, das mit einem anderen `ENCRYPTION_SECRET` erstellt wurde.
 

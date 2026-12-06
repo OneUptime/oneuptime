@@ -1797,6 +1797,25 @@ migrate:
   # is migrated to. true lets one such upgrade through: have a verified
   # database backup, and set it back to false afterwards.
   allowMajorSkip: false
+  # With the Enterprise Edition's backups set up (Admin Dashboard > Settings >
+  # Backups, scheduled backups on), an upgrade with schema migrations to
+  # apply has a backup of PostgreSQL taken first, and migrates nothing until
+  # it succeeded: the backup its rollback restores (docs/upgrading.md). The
+  # release that runs meanwhile takes it - its worker claims the queued run -
+  # and the new pods wait for the migrations as they wait for any. A backup
+  # that fails stops the migrate Job with the backup's error, migrating
+  # nothing, and the old pods keep serving. With hook: true, `helm upgrade`
+  # waits for the backup too: size --timeout for it.
+  preUpgradeBackup:
+    # How long the migrations wait for that backup, in minutes
+    # (DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES). Then the backup is
+    # cancelled and the Job fails. The Job's activeDeadlineSeconds, when set,
+    # is lengthened by this much, so the deadline counts the migrations only.
+    timeoutMinutes: 60
+    # true: migrate without that backup (SKIP_PRE_UPGRADE_BACKUP), for an
+    # upgrade whose backup cannot be taken, with the database backed up some
+    # other way. Set it back to false afterwards.
+    skip: false
   # GitOps-safe Job naming (for Argo CD / Flux, where `.Release.Revision` is
   # always 1 under `helm template`). When false (default), the Job is named
   # `<release>-migrate-<revision>`. When true, the Job is named from a short
@@ -1826,6 +1845,8 @@ migrate:
   # Job retries (handles the DB not being ready yet on a fresh install).
   backoffLimit: 6
   # Optional hard timeout for the whole migration run (seconds). Empty = none.
+  # Unless preUpgradeBackup.skip, the Job gets preUpgradeBackup.timeoutMinutes
+  # more, for the backup taken before the migrations.
   activeDeadlineSeconds:
   # How long each `ON CLUSTER` ClickHouse DDL statement waits for every host to
   # confirm completion (seconds). Empty = 180, the ClickHouse server default.
