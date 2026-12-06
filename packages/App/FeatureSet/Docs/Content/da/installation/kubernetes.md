@@ -268,7 +268,7 @@ kubectl get pods -l app=my-oneuptime-worker
 kubectl logs deploy/my-oneuptime-worker --tail=200
 ```
 
-[Når ingen server behandler køerne](/docs/self-hosted/architecture#when-no-server-works-the-queues) siger, hvordan du får dem taget igen.
+[Når ingen server behandler køerne](/docs/self-hosted/architecture#når-ingen-server-behandler-køerne) siger, hvordan du får dem taget igen.
 
 ### Liveopdateringer når ikke frem til browseren
 
