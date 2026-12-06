@@ -10,7 +10,7 @@ OneUptime 每 5 分钟检查一次自身：它的数据库、后台任务、探�
 - [ClickHouse 健康状况](#clickhouse-健康状况): 被拒绝的插入、变更、分区片段、它的磁盘和它的架构。
 - [遥测与时钟](#遥测与时钟): 被拒绝的遥测数据，以及不一致的时钟。
 - [探测器](#探测器): 批处理、Ping、合成浏览器和副本。
-- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
+- [地址与证书](#地址与证书): 访问者地址、实时更新、OneUptime 前面的代理、TLS、你自己的证书颁发机构以及自定义域名的证书。
 - [设置、许可证与消息](#设置许可证与消息): 环境变量、启动迁移、主管理员的双因素身份验证、企业版许可证、消息通道和自定义渠道，以及 Slack 和 Microsoft Teams。
 - [从主机和集群看到](#从主机和集群看到): 计划运行的 doctor 在服务器上或集群中发现的问题，以及它的报告何时停止。
 - [无法运行的检查](#无法运行的检查): OneUptime 无法读取它所检查的内容时。
@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL 的连接数接近 `max_connections`。一旦所有连接都被占用，它就会拒绝新的连接，请求和后台任务都会失败。
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+OneUptime 健康状况会统计每个连接，并与 OneUptime 的角色能够打开的连接数相比较，在它的发现中、**健康状况 > 容量** 上、它的电子邮件中以及故障通知中都按同一条规则进行判断。从 80% 起值得关注：容量页面会指出它已接近上限，并给主管理员发送电子邮件。从 90% 起需要修复：容量电子邮件会被标记为严重，并发出一条故障通知。连接数回到 80% 以下时，通知会说明情况已经结束。
 
 :::tabs
 @tab Docker Compose
@@ -470,9 +470,9 @@ chart 的 Valkey 以 `noeviction` 启动：如果你设置了 `valkey.commonConf
 
 ### Valkey 内存
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey 接近其 `maxmemory`，或者根本没有设置它。一旦写满，它就会拒绝写入：后台任务无法排队，遥测数据也会被拒绝。
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+OneUptime 健康状况在它的发现中、**健康状况 > 容量** 上、它的电子邮件中以及故障通知中都按同一条规则判断它。达到 `maxmemory` 的 70% 起值得关注：容量页面会指出它已接近上限，并给主管理员发送电子邮件。从 85% 起需要修复：OneUptime 从这里开始拒绝遥测数据（`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`，如果你把它设得更低，则从它所设的值起就需要修复），容量电子邮件会被标记为严重，并发出一条故障通知。Valkey 回到 70% 以下时，通知会说明情况已经结束。没有设置 `maxmemory` 的 Valkey 同样值得关注：它会一直增长，直到服务器内存耗尽，然后被终止。
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey 已经丢弃键来腾出空间，随之丢失的还有后台任务、速率限制计数器或锁。当淘汰策略不是 `noeviction` 且内存已满时就会发生这种情况。请按照 [Valkey 淘汰策略](#valkey-淘汰策略) 和 [Valkey 内存](#valkey-内存) 中的方法修复这两项。
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey 从启动那一刻起统计它淘汰的键。OneUptime 健康状况会告诉你它在最近 30 分钟内淘汰了多少个键，并附上自启动以来的总数：它每隔几分钟就在 Valkey 中保存一次 Valkey 计数器的读数，并对它们进行比较。最后一次淘汰半小时之后，该发现就会消失，故障通知也会随之结束，无需重启 Valkey。如果没有更早的读数，启动不到一小时的 Valkey 上的计数算作最近发生的；运行时间更长的 Valkey 上的计数则不会报告，因为 OneUptime 无法判断它是何时发生的。
 
 :::tabs
 @tab Docker Compose
@@ -510,7 +510,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 Valkey 因达到 `maxclients` 而拒绝了连接。每个 app、worker 和探测器的连接都计算在内。
 
-As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
+与被淘汰的键一样，OneUptime 健康状况会告诉你它在最近 30 分钟内拒绝了多少个连接，最后一次拒绝半小时之后该发现就会消失。在这段时间内达到 100 个起需要修复。
 
 :::tabs
 @tab Docker Compose
@@ -551,13 +551,13 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 卷已满：调高 `valkey.master.persistence.size`，然后运行 `helm upgrade`。
 :::
 
-### Valkey restarted
+### Valkey 已重启
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+保存 OneUptime 队列的 Valkey 在过去一天内重启过：它的容器或 Pod 被重启、因内存被终止或被移到另一个节点，或者它所在的服务器重启了。默认情况下，Valkey 不在磁盘上保存任何内容，因此它重启后是空的，其中等待的每个任务都会丢失：尚未发送的通知（例如刚刚创建的事件的电子邮件、短信和电话）、工作流运行、等待轮到自己的重试，以及尚未处理的监视器结果和遥测数据。计划任务不会丢失：Valkey 恢复后，每台 OneUptime 服务器都会重新添加它们。
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+该发现会在 Valkey 重启后的一天内说明它何时重启。如果 Valkey 保存了仅追加文件，它会说明排队的任务已被保留。如果 Valkey 在 OneUptime 运行期间丢失了其中的内容，OneUptime 还会记录哪些队列中有任务以及各有多少，关于丢失遥测数据的发现和“停机和丢失的遥测数据”卡片都会列出它们。
 
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+保留任务是有代价的：Valkey 会把每次更改写入磁盘上的仅追加文件，并每秒同步一次，这会占用磁盘空间，在慢速磁盘上还会增加一点延迟。在 Kubernetes 上，它的内存上限也会设得更低，以便为重写该文件留出空间。
 
 :::tabs
 @tab Docker Compose
@@ -567,7 +567,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+要在重启后保留排队的任务，请在 `config.env` 中设置 `VALKEY_APPEND_ONLY=yes`，然后运行 `npm start`。Valkey 会为开启它重启一次，而这次重启不会保留其中的内容。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
@@ -575,7 +575,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | gr
 kubectl describe pod my-oneuptime-valkey-0
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+要在重启后保留排队的任务，请让队列运行在一个保存在磁盘上的独立 Valkey 上（`valkey.queue.enabled: true`），或在快速磁盘上设置 `valkey.master.persistence.enabled: true`，然后运行 `helm upgrade`。Kubernetes 不允许升级为 Valkey 的 StatefulSet 添加卷，因此在此之前，请删除该 StatefulSet 并让它的 Pod 继续运行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
 :::
 
 ## ClickHouse 健康状况
@@ -941,7 +941,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## 地址与证书
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+Admin Dashboard 中 **OneUptime 健康状况** 下的 **网络与域名** 会在一个页面上显示本节检查的内容，以及每个失败项的修复方法：以访问者打开的方式打开你的地址（它的名称、它到达 OneUptime 时携带的主机名和 HTTPS、WebSocket、50 MB 的请求、基于 gRPC 的 OTLP、HSTS 以及大家拿到的证书）、OneUptime 如何区分访问者的地址、每个项目的自定义域名及其证书无法续期的原因，以及服务器的设置所使用的每个外部服务（直接访问或经由你的出站代理）。它只询问你的设置中指定的主机。打开该页面会显示这些检查上次发现的结果，如果过去一天内没有运行过，则会运行它们；**重新运行** 会立即运行它们。**复制给支持人员** 会复制全部内容，支持包中的 `networkAndDomains` 也包含同样的内容。
 
 ### 共享访问者地址
 
@@ -978,7 +978,7 @@ nginx:
 
 ### 实时更新
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+页面通过与 `/realtime/socket` 的连接自动更新。OneUptime 前面的代理如果不转发 `Upgrade` 和 `Connection` 标头，就会阻断 WebSocket；如果它会关闭保持打开的连接，就会切断这些连接；如果它把一个页面的长轮询请求分散到多台 App 服务器上，就会破坏回退机制。如果一整天的连接中没有一个使用了 WebSocket，OneUptime 会指出它前面的代理阻断了 WebSocket，并附上针对[地址检查](#oneuptime-前面的代理)上次指出的代理的修复方法；只要有一个 WebSocket 连接，该发现就会消除。
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ Pages update on their own through a connection to `/realtime/socket`. A proxy in
 OneUptime 的网关会转发 WebSocket。如果位于你自己的 ingress 控制器之后，请把它的读取和发送超时调到一分钟以上，并让它转发 WebSocket：请参阅[实时更新无法到达浏览器](/docs/installation/kubernetes#实时更新无法到达浏览器)。
 :::
 
-### The proxy in front of OneUptime
+### OneUptime 前面的代理
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+`npm run doctor` 和 `diagnose.sh` 会让 OneUptime 像浏览器和导出器那样，经由它前面的任何组件打开大家打开的地址。每个无法通过的项都是一个发现，并附有在作出响应的代理中要修改的那一行：
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#through-your-own-proxy) shows.
+- **主机名。** OneUptime 通过 `Host` 标头区分它自己的地址、状态页和自定义域名，因此代理必须转发浏览器发送的那个标头。Nginx：`proxy_set_header Host $host;`。Apache：`ProxyPreserveHost On`。
+- **HTTPS。** 终止 TLS 的代理必须发送 `X-Forwarded-Proto: https`，否则 OneUptime 会写出 `http://` 链接，并且不会在 HTTPS 上保留登录 Cookie。Nginx：`proxy_set_header X-Forwarded-Proto $scheme;`。
+- **WebSocket。** 实时更新会在 `/realtime/` 上打开一个 WebSocket。没有 WebSocket 时，页面会回退到长轮询，它更慢，并且需要每个页面的请求都到达同一台 App 服务器。Nginx：`proxy_http_version 1.1;`、`proxy_set_header Upgrade $http_upgrade;` 和 `proxy_set_header Connection "upgrade";`。Cloudflare：**Network** 下的 **WebSockets**。
+- **50 MB 的请求。** OneUptime 接受最大 50 MB 的请求：附件、探测器的截图、遥测数据批次。除非另行配置，Nginx 会拒绝超过 1 MB 的请求：`client_max_body_size 50M;`。ingress-nginx：注解 `nginx.ingress.kubernetes.io/proxy-body-size: 50m`。
+- **基于 gRPC 的 OTLP。** 除非导出器通过 gRPC 向此地址发送 OTLP，否则无需更改。如果是这样，代理必须使用 HTTP/2，并把 `/opentelemetry.proto.collector.` 转发到端口 4317，如[经由你自己的代理](/docs/installation/docker-compose#经由你自己的代理)所示。
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+OneUptime 通过代理的响应识别它：它的 `Server` 和 `Via` 标头，以及它的错误页面。Nginx、ingress-nginx、Apache、Caddy、Traefik、HAProxy、Cloudflare，以及 AWS 和 Google Cloud 的负载均衡器，各有专门的那一行；其他代理则给出常见代理的那几行。该检查会经由代理发送约 55 MB 的数据，OneUptime 不会保留其中任何内容。服务器自身的 `HOST`（例如 `localhost`）不会被检查。
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#configure-the-proxy) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+在你的代理中修改发现指出的那一行，重新加载代理，然后再次运行 `npm run doctor`。[配置代理](/docs/installation/docker-compose#配置代理)提供了让一切都能通过的 Caddy 和 Nginx 配置。没有你自己的代理时，由 OneUptime 的 ingress 响应，它会让一切都通过。
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#check-your-installation) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+`diagnose.sh` 从一个 app Pod 运行该检查，经由该 release 前面的任何组件：[检查你的安装](/docs/installation/kubernetes#检查你的安装)说明了如何获取它。chart 的网关会让一切都通过，`nginx` 类别的 ingress 控制器（`ingress.enabled`）配合 chart 在其 Ingress 上设置的注解也是如此。对于其他类别，请把其控制器需要的内容添加到 Helm 值的 `ingress.annotations` 中，然后运行 `helm upgrade`，并再次运行 `diagnose.sh`。集群前面的负载均衡器或 CDN 需要在它自己的控制台中设置。
 :::
 
 ### TLS 证书
