@@ -314,10 +314,10 @@ Payments ведёт на политику в OneUptime. Человек назв�
 Microsoft отклонил публикацию, потому что бота нет в этой команде. Добавьте приложение в команду (см. [Подключение Microsoft Teams](#подключение-microsoft-teams)) или, для приватного канала, в сам канал. Добавление в одну команду ничего не даёт для других.
 :::
 
-:::details The Microsoft Teams card or a rule says Not working
-The project's Microsoft Teams card says **Не работает**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Владелец проекта and Администратор проекта are emailed once each time it happens, and **Состояние настройки** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+:::details Карточка Microsoft Teams или правило показывает «Не работает»
+Карточка Microsoft Teams проекта показывает **Не работает**, с какого времени и что ответил Microsoft Teams, когда он отклоняет каждую публикацию OneUptime для проекта: администратор Teams заблокировал приложение (`403 BotDisabledByAdmin`) или подключение потеряло доступ (`401`, `403`). OneUptime узнаёт об этом при первой публикации, которую отклонит Microsoft. Владельцам проекта и Администраторам проекта каждый раз, когда это происходит, отправляется одно письмо, а **Состояние настройки** показывает это. Разблокируйте приложение в центре администрирования Teams, если оно было заблокировано, затем нажмите **Подключить снова** на карточке — это снова запросит согласие администратора Microsoft 365: правила уведомлений сохраняются.
 
-A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **Не работает** on its card and in **Правила уведомлений**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+Правило, команда или канал которого отклоняет его публикации, потому что приложения нет в команде или канал удалён, показывает **Не работает** на своей карточке и в разделе **Правила уведомлений**, с тем, что ответил Microsoft. Добавьте приложение в команду или выберите для правила другой канал. Отметку снимает следующая публикация, которая туда пройдёт, а также изменение правила. Занятость Microsoft (`429`, `503`) ничего не отмечает.
 :::
 
 :::details Microsoft Teams не подключился

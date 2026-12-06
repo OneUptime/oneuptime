@@ -107,7 +107,7 @@ sequenceDiagram
 - **به سقف ۱۵ خط توجه کنید.** هر خط **متن پیام** یک پیام IRC جداگانه است، خط بلند برای جا شدن تقسیم می‌شود و خط‌های خالی کنار گذاشته می‌شوند. هر پیام حداکثر در ۱۵ خط IRC فرستاده می‌شود: پیام بلندتر کوتاه می‌شود و خط آخرش این را می‌گوید. چهار خط نخست بی‌درنگ می‌روند و بقیه هر ثانیه یک خط، با همان آهنگ کارخواه‌های IRC، پس ۱۵ خط حدود ۱۱ ثانیه طول می‌کشد.
 - **اجراهای پشت سر هم را در یک پیام جمع کنید.** هر اجرا یک اتصال جداگانه است و شبکه‌های IRC محدود می‌کنند که یک نشانی هر چند وقت یک بار می‌تواند وصل شود. اجراهای پشت سر هم ممکن است با دلیلی مانند `Reconnecting too fast` رد شوند و مثل هر ردّ دیگری از **خطا** ادامه دهند. برای گردش کاری‌ای که ممکن است چندین بار در دقیقه اجرا شود، آنچه را باید بگوید در یک پیام جمع کنید یا از راه کارساز خودتان بفرستید.
 - **قالب‌بندی با کدهای خود IRC.** IRC مارک‌داون ندارد، پس متن همان‌طور که نوشته شده فرستاده می‌شود. کدهای قالب‌بندی IRC، مانند پررنگ و رنگ‌ها، کار می‌کنند.
-- **کارساز بدون TLS.** **غیرفعال کردن TLS** را فقط برای کارسازی روشن کنید که TLS ارائه نمی‌دهد: در این حالت مرحله به پورت `6667` وصل می‌شود و هر گذرواژه‌ای رمزنگاری‌نشده فرستاده می‌شود. برای اعتماد به گواهی کارسازی که مرجع صدور گواهی خودتان صادر کرده، نصب خودمیزبان به‌جای آن `NODE_EXTRA_CA_CERTS` را تنظیم می‌کند.
+- **A server without TLS.** Turn on **Disable TLS** only for a server that doesn't offer TLS: the step then connects on port `6667`, and any password is sent unencrypted. To trust a server's certificate from your own certificate authority, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes, instead. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime.
 - **نام مستعار دیگر.** پیام‌ها از `OneUptime` می‌آیند، مگر اینکه **نام مستعار** را تنظیم کنید. اگر نام مستعار گرفته شده باشد، مرحله یک زیرخط یا یک عدد به آن می‌افزاید.
 
 ## عیب‌یابی
@@ -131,7 +131,7 @@ sequenceDiagram
 :::
 
 :::details "The TLS certificate of the IRC server … is not trusted"
-گواهی کارساز از گواهی‌هایی نیست که OneUptime به آن‌ها اعتماد دارد. نصب خودمیزبان می‌تواند با `NODE_EXTRA_CA_CERTS` به مرجع صدور گواهی خودش اعتماد کند. **غیرفعال کردن TLS** را فقط برای کارسازی روشن کنید که TLS ارائه نمی‌دهد.
+The server's certificate is not one OneUptime trusts. A self-hosted installation can trust its own certificate authority with `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime. Turn on **Disable TLS** only for a server that doesn't offer TLS.
 :::
 
 ## گام‌های بعدی

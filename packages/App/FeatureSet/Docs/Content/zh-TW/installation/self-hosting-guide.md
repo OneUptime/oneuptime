@@ -95,16 +95,16 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+若要改在你自己的 Ingress 控制器終止 TLS，請保持 `ssl.provision` 關閉，設定 `httpProtocol: https`，並設定 `ingress.enabled: true` 以及你的控制器的 `ingress.className`。這時 chart 會把其閘道的 Service 設為僅限內部，並設定 `trustedProxyHops`，讓 OneUptime 看見每位訪客自己的位址。
 
 To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
-**已生效的標誌：** `https://oneuptime.example.com` 開啟時沒有憑證警告。第一張憑證通常幾分鐘內就會到位。在 `localhost` 上試用 OneUptime？跳過這一步：憑證需要網域名稱。
+**已生效的標誌：** `https://oneuptime.example.com` 開啟時沒有憑證警告。第一張憑證通常幾分鐘內就會到位。在 `localhost` 上試用 OneUptime？跳過這一步：憑證需要網域名稱。從那時起，Admin Dashboard 中的 OneUptime 健康狀態會檢查人們在這個位址取得的憑證（無論由誰提供），並在瀏覽器拒絕它或它即將到期時以電子郵件通知主要管理員。無法開啟自身位址的伺服器（位於 hairpin NAT 或分割 DNS 之後）會顯示它無法檢查：這時可在任何專案中為該位址建立 SSL 憑證監測器，改從外部監看憑證。
 
 ## 建立管理員帳號
 
-Open the sign-up link that holds your server's setup token, and sign up. 新伺服器上的第一個帳號會成為它的主要管理員，可以在 `/admin` 開啟 Admin Dashboard。Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+開啟帶有伺服器設定權杖的註冊連結並註冊。新伺服器上的第一個帳號會成為它的主要管理員，可以在 `/admin` 開啟 Admin Dashboard。只有這個連結能建立該帳號：沒有權杖的註冊會遭到拒絕。使用 Docker Compose 時，`npm start` 會在 OneUptime 啟動後輸出該連結，`npm run status-check` 會再次輸出它。使用 Helm chart 時，`helm install` 會輸出讀取它的指令。若要改由 OneUptime 在啟動時建立該帳號，請參閱 [Docker Compose](/docs/installation/docker-compose) 或 [Kubernetes 和 Helm](/docs/installation/kubernetes)。
 
 **已生效的標誌：** `/admin` 開啟 Admin Dashboard。在電子郵件、HTTPS 或關於註冊的選擇還沒完成時，它會開在 **完成此伺服器的設定** 上。
 
@@ -149,7 +149,7 @@ npm run doctor
 依 [chart 的疑難排解指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步驟，針對你的叢集執行 chart 的診斷指令碼。它只讀取，最後依嚴重程度列出它發現的問題摘要。
 :::
 
-**已生效的標誌：** doctor 以 **Everything looks right.** 結束，並以 `0` 結束執行。有需要修正的問題時以 `1` 結束，無法執行檢查時以 `2` 結束。On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**已生效的標誌：** doctor 以 **Everything looks right.** 結束，並以 `0` 結束執行。有需要修正的問題時以 `1` 結束，無法執行檢查時以 `2` 結束。在 Kubernetes 上，診斷指令碼也以相同方式結束：摘要中沒有 `CRITICAL` 問題且每項檢查都已執行時以 `0` 結束，有需要修正的問題時以 `1` 結束，無法執行某項檢查時以 `2` 結束，摘要會把該檢查列在 `COULD NOT CHECK` 之下。
 
 ## 監控些什麼並接收告警
 

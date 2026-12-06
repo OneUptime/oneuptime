@@ -1334,9 +1334,14 @@ import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexData
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
 import { TurnOnClickhouseDiskNotifications1809203000000 } from "./1809203000000-TurnOnClickhouseDiskNotifications";
 import { AddInstanceCapacitySamples1809203010000 } from "./1809203010000-AddInstanceCapacitySamples";
+import { AddInstanceIngestLostQueues1809204000000 } from "./1809204000000-AddInstanceIngestLostQueues";
 import { AddInstanceIngestLossCounts1809205000000 } from "./1809205000000-AddInstanceIngestLossCounts";
 import { AddInstanceHealthFindingHistory1809210000000 } from "./1809210000000-AddInstanceHealthFindingHistory";
 import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstanceChangeEvent";
+import { AddServerAlertDestinations1809212000000 } from "./1809212000000-AddServerAlertDestinations";
+import { AddWeeklyHealthDigest1809212010000 } from "./1809212010000-AddWeeklyHealthDigest";
+import { AddInstanceHealthLogMessageWords1809217000000 } from "./1809217000000-AddInstanceHealthLogMessageWords";
+import { AddHostChecksToGlobalConfig1809224000000 } from "./1809224000000-AddHostChecksToGlobalConfig";
 import { AddSelfMonitoringToGlobalConfig1809233000000 } from "./1809233000000-AddSelfMonitoringToGlobalConfig";
 import { AddInstanceVapidKey1809244000000 } from "./1809244000000-AddInstanceVapidKey";
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
@@ -2698,9 +2703,14 @@ export default [
   AddScheduleOnCallHours1809189520000,
   TurnOnClickhouseDiskNotifications1809203000000,
   AddInstanceCapacitySamples1809203010000,
+  AddInstanceIngestLostQueues1809204000000,
   AddInstanceIngestLossCounts1809205000000,
   AddInstanceHealthFindingHistory1809210000000,
   AddInstanceChangeEvent1809210010000,
+  AddServerAlertDestinations1809212000000,
+  AddWeeklyHealthDigest1809212010000,
+  AddInstanceHealthLogMessageWords1809217000000,
+  AddHostChecksToGlobalConfig1809224000000,
   AddSelfMonitoringToGlobalConfig1809233000000,
   AddInstanceVapidKey1809244000000,
   AddLastMigratedVersionToGlobalConfig1809254000000,

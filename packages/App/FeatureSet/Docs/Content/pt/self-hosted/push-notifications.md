@@ -242,7 +242,7 @@ O Expo aceitar um push não significa que ele chegou ao dispositivo: a Apple ou 
 - `DeviceNotRegistered`: o app móvel foi removido do dispositivo, ou o token de push dele não é mais válido. Veja a próxima seção.
 - `MessageRateExceeded`: notificações demais foram enviadas ao dispositivo em pouco tempo. Os pushes seguintes para ele são enviados normalmente.
 - `MessageTooBig`: a notificação era maior do que os serviços de push aceitam. O OneUptime encurta as notificações para caberem, então isso não deveria acontecer; avise-nos se acontecer.
-- `InvalidCredentials` ou `MismatchSenderId`: as credenciais de push do projeto do Expo que enviou o push não são válidas. Com `EXPO_ACCESS_TOKEN`, verifique as credenciais de push do seu projeto do Expo; com o relay padrão, fale com o suporte do OneUptime.
+- `InvalidCredentials` ou `MismatchSenderId`: as credenciais de push do projeto do Expo que enviou o push não são válidas. Com `EXPO_ACCESS_TOKEN`, verifique as credenciais de push do seu projeto do Expo; com o relay padrão, fale com o suporte do OneUptime. Todo push para esse tipo de telefone falha então, e por isso o Admin Dashboard também diz que o push está falhando.
 
 Quando o Expo recusa um push de imediato, o log de push mostra o motivo na hora. Pelo relay de push isso também funciona: o relay repassa o código de erro do Expo em vez de responder com um erro de servidor.
 
@@ -258,7 +258,7 @@ Se nada disso ajudar, escreva para [hello@oneuptime.com](mailto:hello@oneuptime.
 
 ### O Admin Dashboard diz que o push está falhando
 
-O Admin Dashboard diz que o push está falhando quando as notificações push do próprio servidor deixam de sair: o relay de push, o Expo Push ou o Web Push as recusou, ou não pôde ser alcançado. Ele diz desde quando e o que foi respondido. Um push que um único dispositivo recusou, como um para um app desinstalado, não conta. Assim que um push volta a sair, o push aparece como funcionando. Envie um push de teste para conferir.
+O Admin Dashboard diz que o push está falhando quando as notificações push do próprio servidor deixam de sair: o relay de push, o Expo Push ou o Web Push as recusou, ou não pôde ser alcançado. Ele também diz isso quando um recibo de entrega diz que a Apple ou o Google recusou as credenciais de push, embora o Expo continue aceitando os pushes. Ele diz desde quando e o que foi respondido ou o que fazer. Um push que um único dispositivo recusou, como um para um app desinstalado, não conta. Assim que um push volta a sair, o push aparece como funcionando; depois de credenciais recusadas, só quando um recibo diz que um push para esse tipo de telefone, iPhone ou Android, foi entregue, cerca de 15 minutos depois de enviado. Envie um push de teste para conferir.
 
 ## Próximos passos
 

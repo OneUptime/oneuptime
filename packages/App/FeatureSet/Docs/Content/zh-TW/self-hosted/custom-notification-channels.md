@@ -187,13 +187,13 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 每次嘗試的結果都會記錄在此人的待命日誌中，包括管道名稱和你的服務回應的狀態，但絕不包括 URL。未傳遞的呼叫不會停止待命策略：如果沒有人確認，它會照常升級。如果你的服務是聯絡人們的唯一途徑，請在規則較後的位置保留一條電子郵件或簡訊規則。
 
-### When a Channel Stops Delivering
+### 當管道停止傳遞時
 
-On the **自訂管道** page, each channel's **狀態** says how its pages go. **失敗** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+在 **自訂管道** 頁面上，每個管道的 **狀態** 會顯示其呼叫的情況。**失敗** 會顯示呼叫從何時開始無法送達，以及原因：你的服務回應的狀態（例如 HTTP 503），或它沒有及時回應、拒絕了連線、主機名稱找不到，或 OneUptime 拒絕其 TLS 憑證。**正常** 會顯示上次成功送達呼叫的時間，**未測試** 則表示還沒有任何呼叫或測試經過它。它絕不會顯示 URL。
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知), and once more when the channels deliver again.
+已開啟的管道失敗期間，Admin Dashboard 中的 OneUptime 健康狀態會將它列出；如果它負責呼叫所有人，則列為需要修正的問題。主管理員會透過他們的 [故障通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知) 收到通知，並在管道恢復傳遞時再收到一次。
 
-The next page or **傳送測試** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+下一次成功送達的呼叫或 **傳送測試** 會清除它。儲存另一個 URL 或簽署密鑰，會讓管道再次變成 **未測試**。
 
 ## 測試要求
 

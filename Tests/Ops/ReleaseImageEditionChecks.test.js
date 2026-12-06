@@ -181,8 +181,9 @@ describe.each(E2E_JOBS)("$workflow $job", ({ workflow, job, tag, edition }) => {
     );
 
     expect(composeFiles[0]).toBe("docker-compose.yml");
+    // Under IMAGE_REGISTRY, which the job leaves empty: Docker Hub's.
     expect(readYaml("docker-compose.yml").services.app.image).toBe(
-      "oneuptime/app:${APP_TAG}",
+      "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
     );
 
     for (const overlay of composeFiles.slice(1)) {

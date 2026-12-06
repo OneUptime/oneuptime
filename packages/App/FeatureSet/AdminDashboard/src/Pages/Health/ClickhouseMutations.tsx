@@ -1,4 +1,5 @@
 import { formatHealthDateTime } from "./HealthTime";
+import InstallationHealthActionButton from "../../Components/HealthActions/InstallationHealthActionButton";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -10,6 +11,11 @@ import {
   getKillMutationStatement,
   parseClickhouseMutationsAnswer,
 } from "Common/Types/InstallationHealth/ClickhouseMutations";
+import {
+  getInstallationHealthAction,
+  INSTALLATION_HEALTH_ACTION_FIELDS,
+  InstallationHealthActionKind,
+} from "Common/Types/InstallationHealth/InstallationHealthActions";
 import { ONEUPTIME_HEALTH_GUIDES } from "Common/Types/InstallationHealth/InstallationHealthGuides";
 import { JSONObject } from "Common/Types/JSON";
 import { translationKey } from "Common/Types/Translator";
@@ -19,7 +25,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import API from "Common/UI/Utils/API/API";
-import { APP_API_URL } from "Common/UI/Config";
+import { APP_API_URL, IS_ENTERPRISE_EDITION } from "Common/UI/Config";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -36,7 +42,9 @@ import React, {
  * ClickHouse refuses inserts, and its fixes send the admin here. This card
  * lists the mutations ClickHouse has not finished, oldest first. For one
  * that failed it says why, with the statement that kills it, to run with
- * clickhouse-client as the guide shows. Under them: the merges running and
+ * clickhouse-client as the guide shows - or, on the Enterprise Edition,
+ * Kill Mutation, which asks for its ID to be typed first (#12802,
+ * HealthActions). Under them: the merges running and
  * the settings that bound inserts and merges. A mutation's command is never
  * shown: it can hold the values of rows (Common/Types/InstallationHealth/
  * ClickhouseMutations).
@@ -131,7 +139,14 @@ const Code: FunctionComponent<{ text: string }> = (props: {
 
 const MutationRow: FunctionComponent<{
   mutation: ClickhouseMutation;
-}> = (props: { mutation: ClickhouseMutation }): ReactElement => {
+  // Whether a failed one offers Kill Mutation: the Enterprise Edition's.
+  canKill: boolean;
+  onActed?: (() => void) | undefined;
+}> = (props: {
+  mutation: ClickhouseMutation;
+  canKill: boolean;
+  onActed?: (() => void) | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const mutation: ClickhouseMutation = props.mutation;
 
@@ -184,6 +199,24 @@ const MutationRow: FunctionComponent<{
               wrapLongLines={true}
             />
           </div>
+          {props.canKill ? (
+            <InstallationHealthActionButton
+              action={getInstallationHealthAction(
+                InstallationHealthActionKind.KillClickhouseMutation,
+                {
+                  [INSTALLATION_HEALTH_ACTION_FIELDS.database]:
+                    mutation.database,
+                  [INSTALLATION_HEALTH_ACTION_FIELDS.table]: mutation.table,
+                  [INSTALLATION_HEALTH_ACTION_FIELDS.mutation]:
+                    mutation.mutationId,
+                },
+              )}
+              onActed={props.onActed}
+              dataTestId="clickhouse-mutation-kill-button"
+            />
+          ) : (
+            <></>
+          )}
         </div>
       ) : (
         <></>
@@ -194,7 +227,15 @@ const MutationRow: FunctionComponent<{
 
 export const ClickhouseMutationsBody: FunctionComponent<{
   answer: ClickhouseMutationsAnswer;
-}> = (props: { answer: ClickhouseMutationsAnswer }): ReactElement => {
+  // Whether failed mutations offer Kill Mutation: on the Enterprise Edition.
+  canKill?: boolean | undefined;
+  // Once one was killed: the card reads the mutations again.
+  onActed?: (() => void) | undefined;
+}> = (props: {
+  answer: ClickhouseMutationsAnswer;
+  canKill?: boolean | undefined;
+  onActed?: (() => void) | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const answer: ClickhouseMutationsAnswer = props.answer;
 
@@ -219,6 +260,8 @@ export const ClickhouseMutationsBody: FunctionComponent<{
                 <MutationRow
                   key={`${mutation.database}.${mutation.table}.${mutation.mutationId}`}
                   mutation={mutation}
+                  canKill={props.canKill ?? IS_ENTERPRISE_EDITION}
+                  onActed={props.onActed}
                 />
               );
             },
@@ -321,7 +364,16 @@ const ClickhouseMutations: FunctionComponent = (): ReactElement => {
       );
     }
 
-    return <ClickhouseMutationsBody answer={state.answer} />;
+    return (
+      <ClickhouseMutationsBody
+        answer={state.answer}
+        onActed={() => {
+          setAttempt((count: number): number => {
+            return count + 1;
+          });
+        }}
+      />
+    );
   };
 
   return (

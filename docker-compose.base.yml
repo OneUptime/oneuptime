@@ -548,6 +548,7 @@ x-settings-by-name: &settings-by-name
   DATABASE_LOCK_TIMEOUT_MS:
   DATABASE_MAX_OPEN_CONNECTIONS:
   DATABASE_MAX_QUEUE_JOB_CONNECTIONS:
+  DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES:
   DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS:
   DATABASE_MIGRATION_LOCK_TIMEOUT_MS:
   DATABASE_MIGRATION_WAIT_TIMEOUT_MS:
@@ -752,6 +753,7 @@ x-settings-by-name: &settings-by-name
   SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE:
   SESSION_REPLAY_TRUSTED_GEO_HEADER:
   SESSION_REPLAY_WORKER_CONCURRENCY:
+  SKIP_PRE_UPGRADE_BACKUP:
   SLO_EVALUATION_CONCURRENCY:
   SMTP_EMAIL:
   SMTP_FROM_EMAIL:
@@ -843,7 +845,7 @@ services:
   # alias), so a config.env written before the rename, still saying
   # REDIS_HOST=redis, resolves with no edits.
   valkey:
-    image: valkey/valkey:9.1-alpine
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine
     restart: always
     stop_grace_period: 60s
     networks:
@@ -911,7 +913,7 @@ services:
   # downloads its signatures when it starts, into its own volume, and keeps
   # them up to date; until it answers, uploads are refused.
   clamav:
-    image: clamav/clamav:1.4
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clamav/clamav:1.4
     profiles:
       - clamav
     restart: always
@@ -939,7 +941,7 @@ services:
     # British Columbia still falls back to UTC-8 on 2026-11-01 (#9999); an
     # install that pulled "26.7" before 26.7.13 kept them. 26.7.38.18 carries
     # 2026e. The Time Zone Data workflow says when a newer patch is needed.
-    image: clickhouse/clickhouse-server:26.7.38.18
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7.38.18
     restart: always
     stop_grace_period: 60s
     environment:
@@ -1016,7 +1018,7 @@ services:
     # without the settings runs 15 on the postgres volume, and npm run
     # upgrade-postgres moves one to 17 on the postgres-17 volume, keeping the
     # old (#12893). Never change either by hand on a volume that holds data.
-    image: postgres:${POSTGRES_VERSION:-15}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}
     restart: always
     stop_grace_period: 60s
     # Docker defaults /dev/shm to 64 MB, which causes parallel hash joins/sorts
@@ -1171,6 +1173,14 @@ services:
       # worker, critical worker and telemetry writer of
       # docker-compose.scale.yml extend this.
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
+      # How npm start ran Compose, for OneUptime Health > Capacity > Plan
+      # (#12915): the config.env lines it prints keep the files and
+      # profiles config.env names. Not settings: docker-compose.scale.yml
+      # sets the last to true.
+      ONEUPTIME_COMPOSE_FILE: ${COMPOSE_FILE:-}
+      ONEUPTIME_COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
+      ONEUPTIME_COMPOSE_PATH_SEPARATOR: ${COMPOSE_PATH_SEPARATOR:-}
+      ONEUPTIME_COMPOSE_SCALE_OVERLAY: "false"
       # Set to true when running dedicated `worker` containers via
       # docker-compose.scale.yml (--profile worker) so the API container does
       # not compete with background queue processing.

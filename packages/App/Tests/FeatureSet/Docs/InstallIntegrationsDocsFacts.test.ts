@@ -898,6 +898,51 @@ function chartEnvBlock(name: string): string {
   return rest.slice(0, Math.min(...ends));
 }
 
+// The text of a named template the chart's templates define.
+function chartTemplateDefinition(name: string): string {
+  const templates: string = path.join(REPO_DIR, CHART, "templates");
+
+  for (const file of fs.readdirSync(templates)) {
+    if (!file.endsWith(".tpl")) {
+      continue;
+    }
+
+    const text: string = fs.readFileSync(path.join(templates, file), "utf8");
+    const start: number = text.indexOf(`{{- define "${name}" -}}`);
+
+    if (start === -1) {
+      continue;
+    }
+
+    const end: number = text.indexOf("{{- define ", start + 1);
+
+    return text.slice(start, end === -1 ? text.length : end);
+  }
+
+  return "";
+}
+
+/*
+ * Whether the chart sets a variable from a Helm value: in its env block, or
+ * in a named template the block includes, as HTTP_PROTOCOL reads
+ * httpProtocol where tls does not say (#12868).
+ */
+function chartSetsFrom(variable: string, helmValue: string): boolean {
+  const block: string = chartEnvBlock(variable);
+
+  if (block.includes(`$.Values.${helmValue}`)) {
+    return true;
+  }
+
+  return [...block.matchAll(/include "([^"]+)"/g)].some(
+    (included: RegExpMatchArray): boolean => {
+      return chartTemplateDefinition(included[1] as string).includes(
+        `.Values.${helmValue}`,
+      );
+    },
+  );
+}
+
 // The sections of a side menu written as an array of objects.
 function objectMenuSections(source: string): Array<MenuSection> {
   const heads: Array<RegExpExecArray> = [
@@ -1031,7 +1076,7 @@ function expectEnvironmentTableHeld(page: string, heading: string): number {
         new RegExp(`\\bparse[A-Za-z]+EnvVar\\(\\s*"${variable}"`).test(
           environmentConfig,
         ),
-      setByChart: chartEnvBlock(variable).includes(`$.Values.${helmValue}`),
+      setByChart: chartSetsFrom(variable, helmValue),
     }).toEqual({ variable, readByServer: true, setByChart: true });
   }
 
@@ -1289,10 +1334,17 @@ describe("Local Development, against the scripts it runs", () => {
         }
       )["service"],
     ).toBe("ingress");
-    // Ports 80 and 443 even where config.env leaves them empty (#10170).
+    /*
+     * Ports 80 and 443 even where config.env leaves them empty (#10170);
+     * OTLP over gRPC where ONEUPTIME_OTLP_GRPC_PORT says, closed when it is
+     * empty (#12977); and this server's own requests on 127.0.0.1:7848
+     * while INGRESS_PROXY_PROTOCOL is set (#12980).
+     */
     expect(ingress["ports"]).toEqual([
       "${ONEUPTIME_HTTP_PORT:-80}:7849",
       "${STATUS_PAGE_HTTPS_PORT:-443}:7850",
+      "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317",
+      "127.0.0.1:${INGRESS_PROXY_PROTOCOL:+7848}:7848",
     ]);
     expect(config.get("ONEUPTIME_HTTP_PORT")).toBe("80");
     expect(config.get("STATUS_PAGE_HTTPS_PORT")).toBe("443");
@@ -1542,12 +1594,21 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "valkey",
     ]);
 
+    // Each image under the registry IMAGE_REGISTRY names, when it names one (#12978).
+    const withoutRegistry: (image: unknown) => unknown = (
+      image: unknown,
+    ): unknown => {
+      return typeof image === "string"
+        ? image.split("${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}").join("")
+        : image;
+    };
+
     for (const row of rows) {
       const service: string = unwrap(row[0] as string);
-      const releaseImage: string | undefined = release[service]?.["image"] as
-        | string
-        | undefined;
-      let image: unknown = base[service]?.["image"];
+      const releaseImage: string | undefined = withoutRegistry(
+        release[service]?.["image"],
+      ) as string | undefined;
+      let image: unknown = withoutRegistry(base[service]?.["image"]);
 
       if (releaseImage) {
         expect(releaseImage.endsWith(":${APP_TAG}")).toBe(true);
@@ -1608,10 +1669,15 @@ describe("Docker Compose, against the compose files and scripts", () => {
       followed.contents,
     );
 
-    // The step moves the ingress alone; npm start moves the rest, before Compose starts.
+    /*
+     * The step moves the ingress alone, OTLP over gRPC with it so that every
+     * way in passes the proxy (#12977); npm start moves the rest, before
+     * Compose starts.
+     */
     expect(portLines).toEqual([
       "ONEUPTIME_HTTP_PORT=127.0.0.1:8080",
       "STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443",
+      "ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317",
     ]);
     expect(followed.moved).toEqual([
       "GLOBAL_PROBE_1_ONEUPTIME_URL",
@@ -1730,7 +1796,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       rows.map((row: Array<string>): string => {
         return row[0] as string;
       }),
-    ).toEqual(["80", "443", "5400", "3874"]);
+    ).toEqual(["80", "443", "4317", "5400", "3874"]);
 
     for (const row of rows) {
       const settings: Array<string> = inlineCodes(row[2] as string);
@@ -1746,7 +1812,18 @@ describe("Docker Compose, against the compose files and scripts", () => {
         expect(inlineCodes(row[3] as string)).toContain("127.0.0.1");
       }
 
-      if (unwrap(row[1] as string) === "ingress") {
+      if (
+        unwrap(row[1] as string) === "ingress" &&
+        settings[0] === "ONEUPTIME_OTLP_GRPC_PORT"
+      ) {
+        // The row's port from config.example.env; empty closes it, as the row says (#12977).
+        expect(base["ingress"]?.["ports"]).toContain(
+          `\${${settings[0]}:-127.0.0.1:}:${row[0]}`,
+        );
+        expect(row[3] as string).toContain(
+          "Leave the setting empty to close it.",
+        );
+      } else if (unwrap(row[1] as string) === "ingress") {
         // The row's port even where config.env leaves the setting empty (#10170).
         expect(
           (base["ingress"]?.["ports"] as Array<string>).filter(
@@ -1763,9 +1840,12 @@ describe("Docker Compose, against the compose files and scripts", () => {
       }).toEqual({ port: row[0], setting: row[0] });
     }
 
+    // 7848 is this server's own, on 127.0.0.1 alone (#12980): no row of the table.
     expect(base["ingress"]?.["ports"]).toEqual([
       "${ONEUPTIME_HTTP_PORT:-80}:7849",
       "${STATUS_PAGE_HTTPS_PORT:-443}:7850",
+      "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317",
+      "127.0.0.1:${INGRESS_PROXY_PROTOCOL:+7848}:7848",
     ]);
     expect(valueAt(base, "probe-1.environment.PORT")).toBe(
       "${GLOBAL_PROBE_1_PORT}",
@@ -2940,7 +3020,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(configExample().get("APP_TAG")).toBe("release");
     expect(mergeEnvScript.ENTERPRISE_TAG_PREFIX).toBe("enterprise-");
     expect(composeServices("compose")["app"]?.["image"]).toBe(
-      "oneuptime/app:${APP_TAG}",
+      "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
     );
     expect(page).toContain(
       "`APP_TAG=release` in `config.env` always pulls the latest release of the Community Edition.",

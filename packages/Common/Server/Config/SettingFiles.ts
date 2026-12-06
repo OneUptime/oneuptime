@@ -386,17 +386,59 @@ export const renderChartSettingNames: (data: {
 // The line of settings-reference.md from which the list writes the rest.
 export const REFERENCE_MARKER: string = `<!-- Everything below is made by ${GENERATE_SETTINGS_COMMAND} from packages/Common/Server/Config/Settings.ts: change it there. -->`;
 
-// A table cell's text: no line breaks, and nothing Markdown would read as a column or a tag.
-const cell: (text: string) => string = (text: string): string => {
+// Text outside code, in a table cell: nothing Markdown would read as a column or a tag.
+const cellText: (text: string) => string = (text: string): string => {
   return (
     text
-      .replace(/\s+/g, " ")
       // A column's edge and emphasis, and the backslash that would undo their escape.
       .replace(/[\\|*]/g, "\\$&")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .trim()
   );
+};
+
+/*
+ * What a reader types, written as code: a family of names, such as
+ * GLOBAL_PROBE_1_..., whose underscores the docs would otherwise draw as
+ * emphasis, and an address with a part to fill in, such as
+ * https://<host>/mcp, which the docs never show as text.
+ */
+const CELL_CODE: RegExp =
+  /(\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_\.\.\.|(?:https?:\/\/|\/)[^\s|`<>]*<[^\s|`<>]+>[^\s|`]*)/;
+
+// Punctuation that ends the sentence around an address, not the address.
+const CELL_CODE_TRAILER: RegExp = /[.,;:)"']+$/;
+
+// A table cell's text: no line breaks, code as code, and nothing Markdown would read as a column or a tag.
+const cell: (text: string) => string = (text: string): string => {
+  const flat: string = text.replace(/\s+/g, " ").trim();
+
+  // Code the text already has stays as written.
+  return flat
+    .split(/(`[^`]*`)/)
+    .map((piece: string, index: number): string => {
+      // A column's edge, and the backslash that would undo its escape.
+      if (index % 2 === 1) {
+        return piece.replace(/[\\|]/g, "\\$&");
+      }
+
+      return piece
+        .split(CELL_CODE)
+        .map((part: string, partIndex: number): string => {
+          if (partIndex % 2 === 0) {
+            return cellText(part);
+          }
+
+          // A family's name ends in its own "...".
+          const code: string = part.endsWith("_...")
+            ? part
+            : part.replace(CELL_CODE_TRAILER, "");
+
+          return `\`${code}\`${cellText(part.slice(code.length))}`;
+        })
+        .join("");
+    })
+    .join("");
 };
 
 // What it takes, in words: "true or false", "a whole number, 1 or more".
@@ -536,7 +578,9 @@ const referenceRow: (setting: SettingDefinition) => string = (
  * The docs' settings reference: the page as written down to REFERENCE_MARKER
  * (its title and opening, written by hand and translated), then a table of
  * each group's settings, made from the list. The same in every language
- * the page is in, so a translation never drifts from the list.
+ * the page is in, so a translation never drifts from the list: only its
+ * links to another page's heading take that heading's anchor in the
+ * language (SettingFilesOnDisk, localizeReferenceAnchors).
  */
 export const renderSettingsReference: (data: {
   current: string;

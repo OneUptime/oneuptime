@@ -20,6 +20,7 @@ const {
   readRunningVersion,
   previousVersion,
   writeRunningVersion,
+  composeEnvOf,
 } = require("./RunningVersion");
 const { setSetting } = require("./EditConfig");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
@@ -35,6 +36,20 @@ const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
 const { PRIVATE_MODE } = require("./ConfigFileAccess");
 const { checkBeforeUpdate } = require("./OldImages");
+const { scheduleBackups } = require("./BackupSchedule");
+const { askTheApp } = require("./DoctorInContainers");
+const PreUpgradeBackup = require("./PreUpgradeBackup");
+const {
+  AIR_GAPPED_COMPOSE_URL,
+  BUNDLE_COMMAND,
+  SAVE_COMMAND,
+  isNetworkFailure,
+  remoteHostOf,
+  placeOf,
+  unreachableMessage,
+  checkedBundle,
+  loadBundleImages,
+} = require("./ReleaseBundle");
 
 /*
  * WHY
@@ -99,7 +114,11 @@ const { checkBeforeUpdate } = require("./OldImages");
  *      remove once the new release is up (OldImages.js, #12845).
  *   4. A pre-update backup prompt/reminder, so operators do not pull new
  *      images and run their migrations without a PostgreSQL + config.env
- *      backup.
+ *      backup. With the Enterprise Edition's backups on, the backup is
+ *      theirs, taken while the app still runs - when the release updated to
+ *      has schema migrations to run - and the update stops if it fails
+ *      (PreUpgradeBackup.js, #12908). With npm run backup scheduled every
+ *      night (#12897), an update no one answers backs up first.
  *   5. Only then does the checkout move: `git merge --ff-only` to the
  *      upstream (what `git pull --ff-only` did), or `git checkout <tag>`
  *      with APP_TAG set to it. A guard or a backup that stops the update
@@ -117,6 +136,16 @@ const { checkBeforeUpdate } = require("./OldImages");
  * npm run update then pulls the images and runs npm start, which checks the
  * server and gives every new placeholder secret its own value, and ends with
  * OldImages.js, which removes the images of the release it left.
+ *
+ * A server with no internet access reaches neither GitHub nor Docker Hub
+ * (#12978). ONEUPTIME_UPDATE_BUNDLE=<folder> takes the release from a
+ * bundle `bash air-gap.sh save --compose` wrote instead (ReleaseBundle.js):
+ * checked against its checksums first, its tag fetched from the bundle as
+ * ONEUPTIME_UPDATE_TO's is from GitHub, through the same guards and backup,
+ * and its images loaded into Docker before the checkout moves; npm run
+ * update then skips docker compose pull. A git fetch that cannot reach
+ * GitHub says so, and names the bundle, rather than leaving git's words to
+ * explain it.
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
@@ -176,6 +205,8 @@ const parseUpdateFlags = (argv, env) => {
     runBackup:
       args.indexOf("--run-backup") !== -1 ||
       isTruthy(environment.ONEUPTIME_RUN_BACKUP),
+    // Not the Enterprise Edition's backup before the migrations (#12908); the app reads it too.
+    skipPreUpgradeBackup: isTruthy(environment.SKIP_PRE_UPGRADE_BACKUP),
     /*
      * The settings to keep at an old default this time (ChangedDefaults.js):
      * "true" for all of them, or their names.
@@ -186,6 +217,16 @@ const parseUpdateFlags = (argv, env) => {
         : String(environment.ONEUPTIME_KEEP_OLD_DEFAULTS || "").trim(),
     // The release to move to, instead of the newest on the branch followed.
     updateTo: String(environment.ONEUPTIME_UPDATE_TO || "").trim(),
+    /*
+     * The folder of a release bundle to update from, with no network
+     * (ReleaseBundle.js, #12978): null when ONEUPTIME_UPDATE_BUNDLE is not
+     * set, as written when it is.
+     */
+    bundle:
+      environment.ONEUPTIME_UPDATE_BUNDLE === undefined ||
+      environment.ONEUPTIME_UPDATE_BUNDLE === ""
+        ? null
+        : String(environment.ONEUPTIME_UPDATE_BUNDLE),
   };
 };
 
@@ -459,7 +500,26 @@ const describeUpgradeSteps = (steps, isCheckout) => {
   return lines;
 };
 
+/*
+ * `inherit`: git's output on the terminal. `keepErrors` too: what git writes
+ * to stderr is read as well, to tell a network that failed from anything
+ * else (#12978), and written to the terminal once git is done.
+ */
 const runGitCommand = (args, options) => {
+  if (options.inherit && options.keepErrors) {
+    const result = spawnSync("git", args, {
+      cwd: options.cwd,
+      encoding: "utf8",
+      stdio: ["inherit", "inherit", "pipe"],
+    });
+
+    if (result.stderr) {
+      process.stderr.write(result.stderr);
+    }
+
+    return result;
+  }
+
   return spawnSync("git", args, {
     cwd: options.cwd,
     encoding: "utf8",
@@ -547,6 +607,31 @@ const versionAt = (runGit, cwd, commit) => {
   }
 };
 
+/*
+ * The host of the remote `remote` names (origin), or of the one the checked
+ * out branch follows when it names none: github.com, for the line that says
+ * it could not be reached. null when git cannot say.
+ */
+const remoteHostAt = (runGit, cwd, remote) => {
+  let name = remote;
+
+  if (!name) {
+    const branch = gitText(runGit, cwd, [
+      "symbolic-ref",
+      "--quiet",
+      "--short",
+      "HEAD",
+    ]);
+
+    name =
+      (branch &&
+        gitText(runGit, cwd, ["config", "--get", `branch.${branch}.remote`])) ||
+      "origin";
+  }
+
+  return remoteHostOf(gitText(runGit, cwd, ["remote", "get-url", name]));
+};
+
 // Whether a release's npm run update reads ONEUPTIME_UPDATE_TO.
 const understandsUpdateTo = (runGit, cwd, version) => {
   const source = gitText(runGit, cwd, [
@@ -585,10 +670,22 @@ const planRelease = (options) => {
     return { stopped: true };
   }
 
-  if (!succeeded(runGit(["fetch", "--tags"], { cwd: cwd, inherit: true }))) {
+  const fetched = runGit(["fetch", "--tags"], {
+    cwd: cwd,
+    inherit: true,
+    keepErrors: true,
+  });
+  const unreachable =
+    !succeeded(fetched) && isNetworkFailure(fetched && fetched.stderr);
+
+  if (!succeeded(fetched)) {
+    const host = unreachable ? remoteHostAt(runGit, cwd, null) : null;
+
     log(
       warn(
-        "git fetch --tags failed, so only the releases this checkout already has can be picked.",
+        unreachable
+          ? `git fetch --tags could not reach ${placeOf(host)}, so only the releases this checkout already has can be picked.`
+          : "git fetch --tags failed, so only the releases this checkout already has can be picked.",
       ),
     );
   }
@@ -611,6 +708,14 @@ const planRelease = (options) => {
           : `This checkout has no release ${wanted} (git tag --list lists the ones it has), so nothing was updated or restarted.`,
       ),
     );
+
+    // With no way to GitHub, the release comes across in a bundle (#12978).
+    if (unreachable) {
+      log(
+        `    To update a server without internet access, bring ${isMajor ? `a release of ${wanted}` : wanted} across in a bundle: on a machine that reaches GitHub and Docker Hub, run ${SAVE_COMMAND.replace("<version>", isMajor ? "<version>" : wanted)}, carry the folder it writes here, then run ${BUNDLE_COMMAND}. ${AIR_GAPPED_COMPOSE_URL}`,
+      );
+    }
+
     return { stopped: true };
   }
 
@@ -669,24 +774,27 @@ const planChannelSwitch = (options) => {
   const tracked = `${options.remote}/${options.branch}`;
   const isShallow =
     gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) === "true";
+  const fetched = runGit(
+    [
+      "fetch",
+      ...(isShallow ? ["--depth=1"] : []),
+      options.remote,
+      `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
+    ],
+    { cwd: cwd, inherit: true, keepErrors: true },
+  );
 
-  if (
-    !succeeded(
-      runGit(
-        [
-          "fetch",
-          ...(isShallow ? ["--depth=1"] : []),
-          options.remote,
-          `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
-        ],
-        { cwd: cwd, inherit: true },
-      ),
-    )
-  ) {
+  if (!succeeded(fetched)) {
+    // No way to the remote: the network, not a channel with no release yet (#12978).
     log(
-      stop(
-        `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
-      ),
+      isNetworkFailure(fetched && fetched.stderr)
+        ? unreachableMessage({
+            what: "git fetch",
+            host: remoteHostAt(runGit, cwd, options.remote),
+          })
+        : stop(
+            `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
+          ),
     );
     return { stopped: true };
   }
@@ -752,6 +860,78 @@ const branchToFollow = (runGit, cwd, channelBranch) => {
 };
 
 /*
+ * The release a bundle holds (ONEUPTIME_UPDATE_BUNDLE, #12978): its tag,
+ * fetched from the bundle's own repository, with no network, as
+ * ONEUPTIME_UPDATE_TO's is from GitHub. The bundle holds that one commit
+ * without its history, so the checkout keeps it as a shallow one
+ * (--update-shallow). { kind: "release", tag, target, move } or
+ * { stopped: true }.
+ */
+const planBundle = (options) => {
+  const runGit = options.runGit;
+  const log = options.log;
+  const cwd = options.cwd;
+  const bundle = options.bundle;
+  const tag = bundle.version;
+
+  if (
+    !succeeded(
+      runGit(
+        [
+          // A bundle carried across belongs to whoever copied it: git reads it all the same.
+          "-c",
+          `safe.directory=${bundle.repository}`,
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--update-shallow",
+          bundle.repository,
+          `+refs/tags/${tag}:refs/tags/${tag}`,
+        ],
+        { cwd: cwd, inherit: true },
+      ),
+    )
+  ) {
+    log(
+      stop(
+        `git could not take release ${tag} from the bundle's files (${bundle.repository}), so nothing was updated or restarted. git says why above.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  const commit = gitText(runGit, cwd, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/tags/${tag}^{commit}`,
+  ]);
+
+  if (
+    !commit ||
+    !succeeded(
+      runGit(["cat-file", "-e", `${commit}:${OLDEST_FILE_NEEDED}`], {
+        cwd: cwd,
+      }),
+    )
+  ) {
+    log(
+      stop(
+        `The bundle's files are not a release npm run update can move to, so nothing was updated or restarted. Follow the upgrade guide for ${tag} instead: ${UPGRADING_DOCS_URL}`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  return {
+    kind: "release",
+    tag: tag,
+    target: versionAt(runGit, cwd, commit) || tag,
+    move: commit,
+  };
+};
+
+/*
  * Where the checkout goes, found without moving it: { kind, target, move,
  * branch, upstream, tag }, or { stopped: true } once a ✗ line has said why
  * the update cannot go on. kind is "not-a-checkout", "detached", "branch" or
@@ -768,6 +948,15 @@ const planCheckout = (options) => {
   const localVersion = options.localVersion || null;
 
   if (!succeeded(runGit(["rev-parse", "--is-inside-work-tree"], { cwd }))) {
+    if (options.bundle) {
+      log(
+        stop(
+          `This folder is not a git checkout, so the files of ${options.bundle.version} in the bundle cannot replace its own, and nothing was updated or restarted. Install ${options.bundle.version} into a new folder from the bundle (bash air-gap.sh load --bundle <folder> --install <new folder>), or put its files in this one by hand, keeping config.env. ${AIR_GAPPED_COMPOSE_URL}`,
+        ),
+      );
+      return { stopped: true };
+    }
+
     if (options.pinnedBack) {
       log(
         stop(
@@ -792,6 +981,15 @@ const planCheckout = (options) => {
       ),
     );
     return { kind: "not-a-checkout", target: localVersion, move: null };
+  }
+
+  if (options.bundle) {
+    return planBundle({
+      runGit: runGit,
+      log: log,
+      cwd: cwd,
+      bundle: options.bundle,
+    });
   }
 
   if (options.updateTo) {
@@ -852,11 +1050,23 @@ const planCheckout = (options) => {
     });
   }
 
-  if (!succeeded(runGit(["fetch"], { cwd: cwd, inherit: true }))) {
+  const fetched = runGit(["fetch"], {
+    cwd: cwd,
+    inherit: true,
+    keepErrors: true,
+  });
+
+  if (!succeeded(fetched)) {
+    // No way to the remote: the network, not this folder's files (#12978).
     log(
-      stop(
-        `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.`,
-      ),
+      isNetworkFailure(fetched && fetched.stderr)
+        ? unreachableMessage({
+            what: "git fetch",
+            host: remoteHostAt(runGit, cwd, upstream.split("/")[0]),
+          })
+        : stop(
+            `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.`,
+          ),
     );
     return { stopped: true };
   }
@@ -1149,7 +1359,11 @@ const mergeConfig = (options) => {
  *     aborts the update if the backup fails.
  *   - Interactive TTY: prompts to run `npm run backup` now (`y`), continue
  *     without taking a backup (`n`), or abort (`q`).
- *   - Non-interactive (CI/cron): prints a clear backup reminder and continues.
+ *   - Non-interactive (CI/cron), with npm run backup scheduled every night
+ *     (`isNightlyOn`, #12897): runs it, as the operator backs up this server
+ *     with it already - unless the release updated to has no schema
+ *     migration to run (`pendingMigrations`, #12908).
+ *   - Non-interactive otherwise: prints a clear backup reminder and continues.
  */
 const handlePreUpdateBackup = (options) => {
   const given = options || {};
@@ -1223,12 +1437,273 @@ const handlePreUpdateBackup = (options) => {
     return { ok: false, action: "aborted" };
   }
 
+  if (typeof given.isNightlyOn === "function" && given.isNightlyOn()) {
+    const pending =
+      typeof given.pendingMigrations === "function"
+        ? given.pendingMigrations()
+        : null;
+
+    if (pending === 0) {
+      log(
+        ok(
+          "The release updated to has no schema migration to run, so no backup is needed before this update: npm run backup runs every night here.",
+        ),
+      );
+      return { ok: true, action: "not-needed" };
+    }
+
+    log(
+      ok(
+        "npm run backup runs every night here, so this update backs up first. ONEUPTIME_SKIP_BACKUP=true skips it.",
+      ),
+    );
+    return executeBackup();
+  }
+
   log(
     warn(
       "Reminder: back up PostgreSQL (npm run backup) and config.env (ENCRYPTION_SECRET) before upgrading. Set ONEUPTIME_RUN_BACKUP=true to back up automatically, or ONEUPTIME_SKIP_BACKUP=true to silence this reminder.",
     ),
   );
   return { ok: true, action: "warned" };
+};
+
+// What npm run backup's schedule check finds while it runs every night (BackupSchedule.js, #12897).
+const NIGHTLY_BACKUP_FINDINGS = [
+  "backup-scheduled",
+  "backup-schedule-out-of-date",
+  "backup-schedule-not-running",
+  "backup-schedule-own-cron",
+];
+
+/*
+ * The backup before this update (#12908). With the Enterprise Edition's
+ * backups on - the app that runs says so in its answer to the doctor
+ * (areScheduledBackupsOn) - it is theirs, had taken while the app still runs
+ * and only when the release updated to has schema migrations to run
+ * (PreUpgradeBackup.js): the new app finds it as it starts and migrates at
+ * once, and one that fails stops the update with its error. Otherwise, and
+ * when theirs cannot be had, it is handlePreUpdateBackup's backup.sh.
+ *
+ * Options: handlePreUpdateBackup's, and isEnterprise, targetVersion,
+ * timeoutMinutes, and effects (preUpgradeEffectsOf's): areScheduledBackupsOn(),
+ * targetMigrations(), runSql(sql), backupSchedule(options), and for the
+ * tests now, sleep, pollIntervalInMs and logIntervalInMs.
+ */
+const backUpBeforeUpdate = async (options) => {
+  const given = options || {};
+  const log = given.log || console.log;
+  const flags = given.flags || {};
+  const effects = given.effects || {};
+
+  if (flags.skipBackup) {
+    return { ok: true, action: "skipped" };
+  }
+
+  // Undefined when the app was not asked, or did not say.
+  let areScheduledBackupsOn;
+
+  if (given.isEnterprise && !flags.skipPreUpgradeBackup) {
+    areScheduledBackupsOn = effects.areScheduledBackupsOn();
+  }
+
+  if (areScheduledBackupsOn === true) {
+    const taken = await PreUpgradeBackup.takeBackupBeforeUpdate({
+      log: log,
+      runSql: effects.runSql,
+      targetMigrations: effects.targetMigrations(),
+      force: flags.runBackup,
+      toVersion: given.targetVersion,
+      timeoutMinutes: given.timeoutMinutes,
+      now: effects.now,
+      sleep: effects.sleep,
+      pollIntervalInMs: effects.pollIntervalInMs,
+      logIntervalInMs: effects.logIntervalInMs,
+    });
+    const id = taken.backupRunId;
+    const took = PreUpgradeBackup.durationOf(taken.ms || 0);
+
+    switch (taken.outcome) {
+      case "not-needed":
+        log(
+          ok(
+            "The release updated to has no schema migration to run, so no backup is needed before this update.",
+          ),
+        );
+        return { ok: true, action: "not-needed" };
+      case "already-taken":
+        log(
+          ok(
+            `Backup ${id}, taken ${took} ago before an upgrade, covers the database: no other is needed before this update.`,
+          ),
+        );
+        return { ok: true, action: "already-backed-up", backupRunId: id };
+      case "taken":
+        log(
+          ok(
+            `Backed up PostgreSQL before this update in ${took}: backup ${id}, in Settings > Backups in the Admin Dashboard, which the upgrade guide's way back restores. The new release finds it as it starts.`,
+          ),
+        );
+        return { ok: true, action: "backed-up", backupRunId: id };
+      case "failed":
+        log(
+          stop(
+            `Pre-update backup failed, so nothing new was pulled or started. ${taken.error}`,
+          ),
+        );
+        return { ok: false, action: "backup-failed", backupRunId: id };
+      case "not-licensed":
+        log(
+          warn(
+            "The Enterprise license does not include backups, so the Enterprise Edition's backup was not taken before this update.",
+          ),
+        );
+        break;
+      case "no-worker":
+        log(
+          warn(
+            `No worker of the app that runs took the backup queued before this update in ${took}, so it was withdrawn, and the Enterprise Edition's backup was not taken.`,
+          ),
+        );
+        break;
+      case "unreachable":
+        log(
+          warn(
+            `PostgreSQL could not be asked for the Enterprise Edition's backup before this update: ${taken.error}.`,
+          ),
+        );
+        break;
+      default:
+        // Not set up, or off, since the app answered.
+        break;
+    }
+  }
+
+  return handlePreUpdateBackup({
+    cwd: given.cwd,
+    log: log,
+    flags: flags,
+    isInteractive: given.isInteractive,
+    prompt: given.prompt,
+    runBackup: given.runBackup,
+    isNightlyOn: () => {
+      const schedule = effects.backupSchedule
+        ? effects.backupSchedule({
+            apply: false,
+            areScheduledBackupsOn: areScheduledBackupsOn,
+          })
+        : null;
+
+      return ((schedule && schedule.findings) || []).some((found) => {
+        return NIGHTLY_BACKUP_FINDINGS.indexOf(found.id) !== -1;
+      });
+    },
+    pendingMigrations: () => {
+      return pendingMigrationsOf(effects);
+    },
+  });
+};
+
+/*
+ * How many of the release updated to's migrations the database has not run,
+ * read with preUpgradeEffectsOf's effects: null when it could not be read.
+ * The backup before an update asks it, and npm run upgrade says it (#12894).
+ */
+const pendingMigrationsOf = (effects) => {
+  const read = effects.runSql
+    ? effects.runSql(PreUpgradeBackup.READ_FACTS_SQL)
+    : null;
+
+  return read && read.ok
+    ? PreUpgradeBackup.pendingCountOf(
+        effects.targetMigrations(),
+        PreUpgradeBackup.factsOf(read.output).applied,
+      )
+    : null;
+};
+
+// How long a docker command of the backup before an update may take.
+const DOCKER_COMMAND_TIMEOUT_MS = 60 * 1000;
+
+const runComposeCommand = (command, args, options) => {
+  const input = options.input;
+
+  return spawnSync(command, args, {
+    cwd: options.cwd,
+    env: options.env,
+    encoding: "utf8",
+    input: input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    timeout: options.timeout || DOCKER_COMMAND_TIMEOUT_MS,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+};
+
+/*
+ * What the backup before an update does to the server (#12908): asks the
+ * app that runs, reads the release updated to, runs psql in the postgres
+ * container and reads npm run backup's schedule, each with Compose's
+ * settings as npm start has them. A test gives its own as preUpgradeBackup.
+ */
+const preUpgradeEffectsOf = (given, context) => {
+  let settings;
+
+  try {
+    settings = readSettings(
+      context.fileSystem.readFileSync(
+        path.join(context.cwd, "config.env"),
+        "utf8",
+      ),
+    );
+  } catch (_error) {
+    settings = new Map();
+  }
+
+  const composeEnv = composeEnvOf(
+    context.env,
+    settings,
+    context.cwd,
+    context.fileSystem,
+  );
+  const runInCompose = (command, args, extra) => {
+    return (given.runCommand || runComposeCommand)(
+      command,
+      args,
+      Object.assign({ cwd: context.cwd, env: composeEnv }, extra || {}),
+    );
+  };
+
+  return Object.assign(
+    {
+      settings: settings,
+      areScheduledBackupsOn: () => {
+        const answer = askTheApp(runInCompose);
+        const json = answer && answer.status === 200 ? answer.json : null;
+
+        return json && typeof json.areScheduledBackupsOn === "boolean"
+          ? json.areScheduledBackupsOn
+          : undefined;
+      },
+      targetMigrations: () => {
+        return PreUpgradeBackup.targetMigrationsOf({
+          cwd: context.cwd,
+          runGit: context.runGit,
+          commit: context.plan.move,
+          fileSystem: context.fileSystem,
+        });
+      },
+      runSql: PreUpgradeBackup.runSqlWith(runInCompose, settings),
+      backupSchedule: (extra) => {
+        return scheduleBackups(
+          Object.assign(
+            { folder: context.cwd, settings: settings, env: composeEnv },
+            extra,
+          ),
+        );
+      },
+    },
+    given.preUpgradeBackup || {},
+  );
 };
 
 /*
@@ -1470,6 +1945,12 @@ const goingBack = (options) => {
  * itself: { backup, restore }. restore() puts the backup that `backup` names
  * in the database's place once every check has passed, and returns false,
  * having said why, when it did not.
+ *
+ * `heading: false` and `beforeChanges(facts)`, from npm run upgrade
+ * (Upgrade.js, #12894): it says its own heading, and runs its checks after
+ * the disk check and before the backup. facts: { from, runs, targetVersion,
+ * pendingMigrations() }. beforeChanges resolves to false to stop the update,
+ * having said why.
  */
 const run = async (options) => {
   const given = options || {};
@@ -1494,14 +1975,34 @@ const run = async (options) => {
   const rollback = given.rollback || null;
   const restoring = rollback && rollback.restore ? rollback.backup : null;
 
-  if (!rollback) {
+  // npm run upgrade says its own (Upgrade.js, #12894).
+  if (!rollback && given.heading !== false) {
     log("Updating OneUptime:");
   }
 
+  // A release bundle in place of GitHub and Docker Hub, checked before anything moves (#12978).
+  const bundle =
+    flags.bundle === null
+      ? null
+      : checkedBundle({
+          cwd: cwd,
+          log: log,
+          fileSystem: given.fileSystem,
+          given: flags.bundle,
+          updateTo: flags.updateTo,
+          enterprise: tagPrefix === ENTERPRISE_TAG_PREFIX,
+          arch: given.arch,
+        });
+
+  if (flags.bundle !== null && !bundle) {
+    return 1;
+  }
+
   const running = await runningVersionOf(given, cwd, env);
-  const pinnedBack = flags.updateTo
-    ? null
-    : pinnedBackTo(running, appTag, checkoutVersion);
+  const pinnedBack =
+    flags.updateTo || bundle
+      ? null
+      : pinnedBackTo(running, appTag, checkoutVersion);
 
   if (pinnedBack) {
     log(
@@ -1518,6 +2019,7 @@ const run = async (options) => {
     updateTo: flags.updateTo || pinnedBack || "",
     pinnedBack: Boolean(pinnedBack),
     localVersion: checkoutVersion,
+    bundle: bundle,
     channelBranch: channelBranchOf(appTag),
   });
 
@@ -1594,6 +2096,13 @@ const run = async (options) => {
       plan.kind !== "not-a-checkout",
     )) {
       log(line);
+    }
+
+    // Each release across the gap in a bundle of its own (#12978).
+    if (bundle) {
+      log(
+        `    Without internet access, bring each one across in a bundle of its own (${SAVE_COMMAND}) and update from each in turn: ${BUNDLE_COMMAND}`,
+      );
     }
 
     log(
@@ -1690,16 +2199,90 @@ const run = async (options) => {
     }
   }
 
-  const backupResult = handlePreUpdateBackup({
+  // What the backup before an update reads, and npm run upgrade's checks too.
+  const effects = rollback
+    ? null
+    : preUpgradeEffectsOf(given, {
+        cwd: cwd,
+        env: env,
+        fileSystem: fileSystem,
+        runGit: runGit,
+        plan: plan,
+      });
+
+  /*
+   * npm run upgrade's own checks (Upgrade.js, #12894), the last before
+   * anything changes: what npm run doctor finds, and how many migrations
+   * the release updated to applies. false stops the update, once they have
+   * said why.
+   */
+  if (
+    effects &&
+    typeof given.beforeChanges === "function" &&
+    !(await given.beforeChanges({
+      from: from.version,
+      runs: from.runs,
+      targetVersion: targetVersion,
+      pendingMigrations: () => {
+        return pendingMigrationsOf(effects);
+      },
+    }))
+  ) {
+    return 1;
+  }
+
+  /*
+   * Going back runs no migration: the backup is the one it goes back on, or
+   * the operator's (#12887). Going forward, the Enterprise Edition's backup
+   * when it is on, else backup.sh's (#12908).
+   */
+  const backupOptions = {
     cwd: cwd,
     log: log,
     flags: flags,
     isInteractive: given.isInteractive,
     prompt: given.prompt,
     runBackup: given.runBackup,
-  });
+  };
+  let backupResult;
+
+  if (rollback) {
+    backupResult = handlePreUpdateBackup(backupOptions);
+  } else {
+    const settings = effects.settings || new Map();
+
+    backupResult = await backUpBeforeUpdate(
+      Object.assign(backupOptions, {
+        flags: Object.assign({}, flags, {
+          skipPreUpgradeBackup:
+            flags.skipPreUpgradeBackup ||
+            isTruthy(settings.get(PreUpgradeBackup.SKIP_SETTING)),
+        }),
+        isEnterprise: tagPrefix === ENTERPRISE_TAG_PREFIX,
+        targetVersion: targetVersion,
+        timeoutMinutes: PreUpgradeBackup.timeoutMinutesOf(settings, env),
+        effects: effects,
+      }),
+    );
+  }
 
   if (!backupResult.ok) {
+    return 1;
+  }
+
+  /*
+   * The bundle's images, into Docker before anything else changes: an image
+   * Docker cannot load stops the update with the checkout where it was, and
+   * npm run update skips docker compose pull (#12978).
+   */
+  if (
+    bundle &&
+    !(given.loadBundleImages || loadBundleImages)({
+      bundle: bundle,
+      log: log,
+      registry: readConfigSetting(cwd, "IMAGE_REGISTRY", fileSystem),
+    })
+  ) {
     return 1;
   }
 
@@ -1786,6 +2369,7 @@ module.exports = {
   upgradeSteps,
   describeUpgradeSteps,
   handlePreUpdateBackup,
+  backUpBeforeUpdate,
   newestReleaseOf,
   runningVersionOf,
   planCheckout,

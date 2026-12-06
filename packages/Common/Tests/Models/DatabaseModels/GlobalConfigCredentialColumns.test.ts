@@ -61,9 +61,17 @@ const ENCRYPTED_BY_7739: ReadonlyArray<string> = [
   "enterpriseLicenseToken",
 ];
 
+/*
+ * Encrypted since it was added (#12789): the Outage Notifications card's
+ * alert destinations, with their webhook addresses, shared secrets and
+ * integration and API keys.
+ */
+const ENCRYPTED_BY_12789: ReadonlyArray<string> = ["serverAlertDestinations"];
+
 const ENCRYPTED: ReadonlyArray<string> = [
   ...ENCRYPTED_FROM_THE_START,
   ...ENCRYPTED_BY_7739,
+  ...ENCRYPTED_BY_12789,
 ];
 
 /*

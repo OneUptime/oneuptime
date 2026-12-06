@@ -40,6 +40,14 @@ export enum InstanceHealthLogEventType {
    */
   ServedCertificateNotification = "ServedCertificateNotification",
   /*
+   * What an upgrade (or a rollback) changed: the releases, how long it took,
+   * the schema migrations it applied, and the findings that came and went.
+   * Written once the new release has run for 15 minutes, its metadata the
+   * report (#12894, Types/InstallationHealth/UpgradeReport, Workers'
+   * RecordUpgradeReports).
+   */
+  Upgrade = "Upgrade",
+  /*
    * A service's log level a master admin raised for a while in OneUptime
    * Health > Diagnostic Logs, ended early, or that ran out (#12835,
    * Server/Utils/RaisedLogLevelAudit).
@@ -59,6 +67,16 @@ export enum InstanceHealthLogEventType {
    */
   FailedJobsRetried = "FailedJobsRetried",
   FailedJobsDiscarded = "FailedJobsDiscarded",
+  /*
+   * A fix a master admin ran from a finding of OneUptime Health (#12802,
+   * Server/Utils/InstallationHealthActionAudit). Retrying a queue's failed
+   * jobs from one is recorded as FailedJobsRetried.
+   */
+  ClickHousePruningTurnedOn = "ClickHousePruningTurnedOn",
+  TestEmailSent = "TestEmailSent",
+  PendingMigrationsRun = "PendingMigrationsRun",
+  ClickHouseMutationKilled = "ClickHouseMutationKilled",
+  PostgresProcessEnded = "PostgresProcessEnded",
 }
 
 export enum InstanceHealthLogStatus {
@@ -167,6 +185,48 @@ export default class InstanceHealthLog extends BaseModel {
     type: ColumnType.VeryLongText,
   })
   public message?: string = undefined;
+
+  /*
+   * The message as words each reader's language writes (#12803): one of
+   * the templates of Types/InstallationHealth/InstanceHealthLogWords, and
+   * the values that fill it. OneUptime Health > Instance Logs writes it in
+   * the reader's language; a row without it - written before, or by a
+   * check that keeps no words - shows its message, in English.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    title: "Message Template",
+    description:
+      "The message's template, in English with {{placeholders}}, which the Admin Dashboard writes in the reader's language.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.VeryLongText,
+  })
+  public messageTemplate?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Message Values",
+    description: "The values that fill the message's template.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.JSON,
+  })
+  public messageValues?: JSONObject = undefined;
 
   @ColumnAccessControl({
     create: [],

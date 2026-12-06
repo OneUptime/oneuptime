@@ -414,8 +414,12 @@ describeWithHelm("air-gap.sh lists every image the chart can run", () => {
     ).toEqual([]);
   });
 
-  test("lists it with the global Runner off too, where nothing else runs that image", () => {
-    const values = { globalRunner: { enabled: false } };
+  test("lists it with the global Runner and the scheduled doctor off too, where nothing else runs that image", () => {
+    // The scheduled doctor's CronJob runs the Runner image too (#12820).
+    const values = {
+      globalRunner: { enabled: false },
+      doctor: { schedule: { enabled: false } },
+    };
 
     expect([...renderedImages(values).own]).not.toContain(runner);
     expect(airGapImages(values)).toContain(runner);
@@ -434,6 +438,7 @@ describeWithHelm("air-gap.sh lists every image the chart can run", () => {
     const kubectl = "registry.example.com/tools/kubectl:v1.36.7";
     const listed = airGapImages({
       globalRunner: { enabled: false },
+      doctor: { schedule: { enabled: false } },
       image: { overrides: { kubectl } },
     });
 

@@ -59,6 +59,7 @@ const {
   isUndecided,
   offerLowRamProfile,
 } = require("./LowRamProfile");
+const { imageRegistryFindings } = require("./ImageRegistry");
 const { postgresDataFindings } = require("./PostgresDataVersion");
 
 /*
@@ -2054,6 +2055,8 @@ const run = async (options) => {
   if (settings.size > 0) {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
+    // The registry the images come from instead of Docker Hub (ImageRegistry.js).
+    report(imageRegistryFindings(settings));
     report(sslFindings(settings));
     // The PROXY protocol from a load balancer in front (ProxyProtocolCheck.js, #12980).
     report(proxyProtocolFindings(settings));

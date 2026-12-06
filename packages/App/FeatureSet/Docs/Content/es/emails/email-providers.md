@@ -261,24 +261,97 @@ Cuando el correo del servidor deja de funcionar, ninguna sonda global informa, u
 
 - **Push a los dispositivos de los administradores maestros** envía una notificación push a cada dispositivo en el que un administrador maestro inició sesión en la app de OneUptime. Está activado hasta que lo desactives.
 - **Enviar SMS a este número** envía un SMS con los ajustes de SMS del propio servidor.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- El **Correo de notificación admin** recibe los avisos de todo salvo del propio correo.
+- Cuando ninguno de estos acepta un mensaje, como en un servidor nuevo cuyo push aún no llega a ningún dispositivo, lo recibe la dirección de correo propia de cada administrador maestro, salvo que trate del correo.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+Un mensaje nunca pasa por el canal que se detuvo, así que un mensaje sobre el correo nunca va por correo, y nunca por un canal por el que el servidor no puede enviar en ese momento. Cada cambio se avisa como mucho una vez por hora, y algo que sigue sin funcionar, una vez al día, con cuánto tiempo lleva así. Nunca se avisa a los miembros de los proyectos.
 
 Un aviso sobre las réplicas de App las nombra, dice desde hace cuánto rechazan el trabajo de las sondas y a cuántas sondas. Solo se avisa de que vuelven a repartir el trabajo cuando ninguna ha rechazado durante media hora, así que una réplica que se detiene y arranca una y otra vez se avisa una sola vez. Estado de OneUptime en el Panel de administración las muestra en **Reparto de trabajo a las sondas**, con cuándo empezó, en tu zona horaria y con tu formato de hora.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Correo de notificación admin** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+También se avisa cuando un [canal de notificación personalizado](/docs/self-hosted/custom-notification-channels#cuando-un-canal-deja-de-entregar) activado deja de entregar avisos, también al **Correo de notificación admin**, y otra vez cuando los canales vuelven a entregar. El mensaje nombra el canal y el motivo, como HTTP 503, nunca su URL.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+OneUptime también les avisa, de la misma manera, cuando un Runner global deja de enviar latidos. El mensaje nombra el que se quedó sin conexión, o dice cuántos lo hicieron, y si los pasos de runbook siguen ejecutándose en otro Runner global. Un Runner global cuenta como sin conexión cuando lleva 5 minutos sin enviar latidos, nunca por los minutos en los que el propio OneUptime estuvo caído, y como de vuelta cuando vuelve a enviarlos, como pronto 6 minutos después de quedarse sin conexión, así que de uno que se detiene y arranca una y otra vez se avisa una sola vez. Consulta [Cuando un Runner global deja de enviar latidos](/docs/runbooks/agents#cuando-un-runner-global-deja-de-enviar-latidos).
 
 OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#diagnosticar-una-sonda-desconectada).
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+También se avisa cuando dejan de salir los SMS, las llamadas, las notificaciones push, WhatsApp y Telegram del propio servidor, nunca a través del que se detuvo. Un mensaje sobre SMS o llamadas da el código de error de Twilio y lo que significa.
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+También se avisa de una copia de seguridad que falla, o de que no se haya hecho ninguna en una semana, como lo dice **Configuración del servidor** en el Admin Dashboard, y de cualquier otra cosa que Estado de OneUptime encuentre por arreglar: cuando la han visto dos comprobaciones, una vez al día mientras siga y cuando se arregla, con cuánto duró. Lo que un correo de capacidad ya contó a todos los administradores maestros no se les vuelve a enviar por correo.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+Debajo de sus opciones, la tarjeta enumera todo lo que avisa, cuándo lo hizo por última vez y adónde va su siguiente mensaje. Dice a cuántos dispositivos llega el push, y advierte cuando nadie se enteraría de que el correo se detuvo. **Enviar prueba** envía una prueba por cada vía elegida, y dice qué hizo cada una.
+
+### A weekly summary
+
+On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+
+- each day's health score: the share of its checks with nothing to fix;
+- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
+- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
+- a newer release of OneUptime, when one is out.
+
+It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+
+### Send them somewhere else too
+
+Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+
+- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
+- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
+- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
+- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
+- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
+- **A project on this server**.
+
+Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+
+A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+
+A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+
+#### A webhook's events
+
+Each event is a `POST` of JSON:
+
+```json
+{
+  "event": "opened",
+  "findingKey": "clickhouse-disk-default",
+  "level": "fix",
+  "title": "ClickHouse disk",
+  "words": "The disk default is 93% full.",
+  "fix": "Give the disk more space, or turn on automatic pruning.",
+  "adminUrl": "https://oneuptime.example.com/admin/health/clickhouse",
+  "guideUrl": null,
+  "server": "oneuptime.example.com",
+  "at": "2026-12-05T10:00:00.000Z",
+  "openedAt": "2026-12-05T09:50:00.000Z"
+}
+```
+
+- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
+- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
+- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
+- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
+- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
+- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+
+```javascript
+const crypto = require("crypto");
+
+function isFromOneUptime(rawBody, signatureHeader, secret) {
+  const expected =
+    "sha256=" +
+    crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+
+  return (
+    typeof signatureHeader === "string" &&
+    signatureHeader.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expected))
+  );
+}
+```
+
+Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
 
 ## Solución de problemas
 

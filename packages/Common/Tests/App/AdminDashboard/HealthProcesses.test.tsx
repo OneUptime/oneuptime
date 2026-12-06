@@ -484,6 +484,24 @@ const PAGE_WORDS: Array<string> = [
   PROCESS_ROLE_MISSING_WORDS,
 ];
 
+/*
+ * The words a language says as English does, as the Admin Dashboard's guard
+ * lets it (AdminOwnPagesStringsLocales): "Heap" is a loanword in these
+ * languages, and German, French, Danish and Swedish write "Version" as
+ * English does.
+ */
+const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
+  de: ["Heap", "Version"],
+  fr: ["Version"],
+  es: ["Heap"],
+  it: ["Heap"],
+  pt: ["Heap"],
+  nl: ["Heap"],
+  da: ["Heap", "Version"],
+  no: ["Heap"],
+  sv: ["Heap", "Version"],
+};
+
 describe("in every language the Admin Dashboard speaks", () => {
   test.each([...ADMIN_DASHBOARD_LANGUAGES])(
     "%s has every word, with its placeholders, in its own language",
@@ -504,7 +522,13 @@ describe("in every language the Admin Dashboard speaks", () => {
         expect(getTemplatePlaceholders(String(locale[words])).sort()).toEqual(
           getTemplatePlaceholders(words).sort(),
         );
-        expect({ language, words, same: locale[words] === words }).toEqual({
+        expect({
+          language,
+          words,
+          same:
+            locale[words] === words &&
+            !(SAME_AS_ENGLISH_IN[language] || []).includes(words),
+        }).toEqual({
           language,
           words,
           same: false,

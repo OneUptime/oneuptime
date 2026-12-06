@@ -160,7 +160,7 @@ Ausführungsprotokolle finden Sie an drei Stellen:
 - unter **Bereitschaft → Erweitert → Ausführungsprotokolle**, für jede Richtlinie, wobei direkte Alarmierungen aus Workflows und Chat als **Direkte Alarmierung** erscheinen;
 - auf der Seite **Bereitschaftsausführungen** eines Vorfalls oder einer Warnung.
 
-Jede Zeile zeigt, was den Lauf ausgelöst hat, wann, seinen **Status** und wer ihn bestätigt hat. **Zeitachse anzeigen** öffnet seine **Zeitachse der Ausführung**: jede Eskalationsregel, wen sie alarmiert hat, über welchen Plan und wie jeder Alarm geendet hat. **Benachrichtigt über** zeigt, wie jeder Alarm die Person erreicht hat: Telefonanruf, SMS, E-Mail, Push-Benachrichtigung und so weiter. Ein Plan, in dem niemand Bereitschaft hat, zeigt statt einer Person **Niemand hatte Bereitschaft**. Eine Stufe, die niemanden alarmiert hat, sagt, warum, mit **Ohne Wartezeit fortgesetzt** darunter: Die Richtlinie hat nicht auf sie gewartet. Wer bereits von einer anderen Richtlinie oder durch eine direkte Alarmierung alarmiert wurde, erscheint als **Bereits alarmiert**: siehe [Wenn mehrere Richtlinien alarmieren](#wenn-mehrere-richtlinien-alarmieren). In OneUptime Cloud brauchen Ausführungsprotokolle den Plan **Growth**.
+Each row shows what triggered the run, when, its **Status** and who acknowledged it. **View Timeline** opens its **Execution Timeline**: each escalation rule, who it paged, through which schedule, and how each page ended. **Notified Via** shows how each page reached its person: phone call, SMS, email, push notification and so on. A schedule with nobody on call shows **No one was on call** instead of a person. A level that paged nobody says why, with **Moved on at once** under it: the policy did not wait for it. So does a level none of whose pages was delivered, which shows **No page at this level was delivered**. Someone another policy, or a page sent to them directly, was paging already shows **Already Paged**: see [When several policies page](#wenn-mehrere-richtlinien-alarmieren). On OneUptime Cloud, execution logs need the **Growth** plan.
 
 ## Eine Richtlinie archivieren oder löschen
 
@@ -209,6 +209,8 @@ OneUptime bringt laufende Richtlinien einmal pro Minute einen Schritt weiter, da
 
 :::details Die nächste Stufe wurde sofort alarmiert, ohne Wartezeit
 Die Stufe davor hatte niemanden zu alarmieren: keine Empfänger, niemand mit Bereitschaft in ihren Plänen oder niemand, der erreichbar war. Eine Stufe, die niemanden alarmiert, hat keine Wartezeit, daher wird die nächste Stufe alarmiert, sobald die Richtlinie sie erreicht. **Zeitachse anzeigen** zeigt, warum diese Stufe niemanden alarmiert hat.
+
+Or every page the level before it sent was reported undelivered, such as an SMS the carrier could not deliver, and its people had nothing left to send: nobody could see the page to acknowledge it. The incident's or alert's feed says so, after a line for each page that failed, and **Who Was Told** on the incident or alert says why each one failed. See [How the levels page people](/docs/on-call/escalation-rules#wie-die-stufen-personen-alarmieren).
 :::
 
 :::details Ein Vorfall nennt eine Richtlinie, die niemanden alarmiert hat

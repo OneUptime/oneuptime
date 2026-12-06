@@ -81,4 +81,23 @@ function copyInstallModule(directory, file) {
   fs.copyFileSync(path.join(INSTALL_DIRECTORY, file), target);
 }
 
-module.exports = { installModulesRequiredBy, copyInstallModule };
+/**
+ * For a throwaway copy that holds Scripts/Install whole, as a release's
+ * files that npm run update and npm run rollback check out: copies the
+ * modules outside Scripts/Install that the install scripts require, such as
+ * packages/Nginx/HostCertificate.js (#12971), to where they are in the
+ * repository.
+ */
+function copyModulesOutsideInstall(directory) {
+  for (const file of installModulesRequiredBy(
+    fs.readdirSync(INSTALL_DIRECTORY),
+  )) {
+    copyInstallModule(directory, file);
+  }
+}
+
+module.exports = {
+  installModulesRequiredBy,
+  copyInstallModule,
+  copyModulesOutsideInstall,
+};

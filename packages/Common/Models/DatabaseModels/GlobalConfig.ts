@@ -1793,6 +1793,56 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public serverAlertState?: JSONObject = undefined;
 
+  /*
+   * Where those alerts go beside the master admins (#12789, Types/
+   * ServerSending/ServerAlertDestinations): webhooks, Slack, Microsoft
+   * Teams, PagerDuty, Opsgenie and OneUptime projects, with the secrets
+   * and keys each is sent with. Stored encrypted as a whole, as every
+   * credential column of this row is, and written only by the routes that
+   * check each (ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Server Alert Destinations",
+    description:
+      "Where OneUptime sends its alerts about this server beside the master admins: webhooks, Slack, Microsoft Teams, PagerDuty, Opsgenie and OneUptime projects.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public serverAlertDestinations?: string = undefined;
+
+  /*
+   * Whether the master admins and the Admin Notification Email are emailed
+   * the week of OneUptime Health on Monday mornings (#12801, Workers'
+   * InstanceHealth:WeeklyHealthDigest). Null, as on every server until a
+   * master admin chooses: yes on a self-hosted server, no on OneUptime
+   * Cloud (isWeeklyHealthDigestOnByDefault).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Weekly Health Digest",
+    description:
+      "Whether master admins and the Admin Notification Email are emailed the week of OneUptime Health on Monday mornings, when there is something to say.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+  })
+  public isWeeklyHealthDigestOn?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -3558,6 +3608,34 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public backupScriptLastRun?: JSONObject = undefined;
+
+  /*
+   * What the scheduled doctor last reported (Types/InstallationHealth/
+   * HostChecks, issue #12820): the last report of `npm run doctor` on the
+   * Docker Compose server ("host") and of the Helm chart's doctor CronJob
+   * ("cluster"), each with when it came - the findings' ids, levels,
+   * words and fixes, never a log line. Null until a doctor first reports.
+   * Written by OneUptime only (isRoot), from POST
+   * /api/admin/health/host-checks, which takes the server's cluster key:
+   * GlobalConfigService refuses a write through the CRUD API, so no session
+   * can clear what the host or the cluster said.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Host Checks",
+    description:
+      "The last report of the scheduled doctor from the host and from the cluster: what each found, and when it reported.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public hostChecks?: JSONObject = undefined;
 
   /*
    * Whether OneUptime asks people how things went (issue #6832): the

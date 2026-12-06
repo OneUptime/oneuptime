@@ -95,16 +95,16 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+대신 직접 운영하는 인그레스 컨트롤러에서 TLS를 종료하려면 `ssl.provision`을 끈 상태로 두고, `httpProtocol: https`를 설정한 뒤, 컨트롤러의 `ingress.className`과 함께 `ingress.enabled: true`를 설정하세요. 그러면 차트가 게이트웨이의 Service를 내부용으로 만들고 `trustedProxyHops`를 설정하므로, OneUptime이 각 방문자의 실제 주소를 볼 수 있습니다.
 
 To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
-**제대로 되었다면** `https://oneuptime.example.com`이 인증서 경고 없이 열립니다. 첫 인증서는 보통 몇 분 안에 도착합니다. `localhost`에서 OneUptime을 시험하는 중인가요? 이 단계는 건너뛰세요. 인증서에는 도메인 이름이 필요합니다.
+**제대로 되었다면** `https://oneuptime.example.com`이 인증서 경고 없이 열립니다. 첫 인증서는 보통 몇 분 안에 도착합니다. `localhost`에서 OneUptime을 시험하는 중인가요? 이 단계는 건너뛰세요. 인증서에는 도메인 이름이 필요합니다. 그 뒤로는 Admin Dashboard의 OneUptime 상태가 누가 제공하든 이 주소에서 사람들이 받는 인증서를 확인하고, 브라우저가 인증서를 거부하거나 인증서가 곧 만료되면 마스터 관리자에게 이메일을 보냅니다. 헤어핀 NAT나 분할 DNS 뒤에 있어 자기 주소를 열 수 없는 서버는 확인할 수 없었다고 알려 줍니다. 이때는 어느 프로젝트에서든 이 주소에 SSL 인증서 모니터를 두면 외부에서 인증서를 지켜볼 수 있습니다.
 
 ## 관리자 계정 만들기
 
-Open the sign-up link that holds your server's setup token, and sign up. 새 서버의 첫 계정은 마스터 관리자가 되며, `/admin`에서 Admin Dashboard를 열 수 있습니다. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+서버의 설정 토큰이 들어 있는 가입 링크를 열고 가입하세요. 새 서버의 첫 계정은 마스터 관리자가 되며, `/admin`에서 Admin Dashboard를 열 수 있습니다. 이 계정은 그 링크로만 만들 수 있으며, 토큰 없이 가입하면 거부됩니다. Docker Compose에서는 OneUptime이 실행되면 `npm start`가 링크를 출력하고, `npm run status-check`로 다시 출력할 수 있습니다. Helm 차트에서는 `helm install`이 링크를 읽는 명령을 출력합니다. 대신 OneUptime이 시작할 때 계정을 만들게 하려면 [Docker Compose](/docs/installation/docker-compose) 또는 [Kubernetes 및 Helm](/docs/installation/kubernetes)을 참고하세요.
 
 **제대로 되었다면** `/admin`에서 Admin Dashboard가 열립니다. 이메일, HTTPS, 가입에 대한 선택이 남아 있는 동안에는 **이 서버 설정 마치기** 화면으로 열립니다.
 
@@ -149,7 +149,7 @@ npm run doctor
 [차트 문제 해결 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)에 나온 대로 차트의 진단 스크립트를 클러스터에 대해 실행합니다. 읽기만 하며, 찾은 내용을 심각한 순서로 요약하며 끝납니다.
 :::
 
-**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. Kubernetes에서는 진단 스크립트도 같은 방식으로 종료합니다. 요약에 `CRITICAL` 발견 사항이 없고 모든 확인이 실행되었으면 `0`, 고칠 것이 있으면 `1`, 확인을 실행하지 못했으면 `2`로 종료하며, 실행하지 못한 확인은 요약의 `COULD NOT CHECK` 아래에 나열됩니다.
 
 ## 무언가를 모니터링하고 알림 받기
 

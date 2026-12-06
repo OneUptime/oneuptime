@@ -314,10 +314,10 @@ OneUptime AI가 승인을 위해 제안한 수정은 그 변경과 세 개의 �
 봇이 그 팀에 없어서 Microsoft 가 게시를 거부했습니다. 팀에 앱을 추가하거나 ( [Microsoft Teams 연결하기](#microsoft-teams-연결하기) 참조), 비공개 채널이라면 채널 자체에 추가하세요. 한 팀에 추가해도 다른 팀에는 아무 효과가 없습니다.
 :::
 
-:::details The Microsoft Teams card or a rule says Not working
-The project's Microsoft Teams card says **작동 안 함**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The 프로젝트 소유자 and 프로젝트 관리자 are emailed once each time it happens, and **설정 상태** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+:::details Microsoft Teams 카드나 규칙에 작동 안 함이 표시됨
+Microsoft Teams가 OneUptime이 프로젝트를 위해 하는 모든 게시를 거부하면 프로젝트의 Microsoft Teams 카드에 **작동 안 함**과 함께 언제부터인지, Microsoft Teams가 무엇이라고 응답했는지가 표시됩니다. Teams 관리자가 앱을 차단했거나(`403 BotDisabledByAdmin`), 연결이 접근 권한을 잃은(`401`, `403`) 경우입니다. OneUptime은 Microsoft가 처음으로 게시를 거부할 때 이를 알게 됩니다. 그런 일이 생길 때마다 프로젝트 소유자와 프로젝트 관리자에게 이메일이 한 번 가며, **설정 상태**에 나열됩니다. 앱이 차단되었다면 Teams 관리 센터에서 차단을 해제한 다음 카드에서 **다시 연결**을 누르세요. Microsoft 365 관리자에게 다시 동의를 요청합니다. 알림 규칙은 유지됩니다.
 
-A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **작동 안 함** on its card and in **알림 규칙**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+앱이 팀에 없거나 채널이 삭제되어 팀이나 채널이 게시를 거부하는 규칙은 카드와 **알림 규칙**에 **작동 안 함**이 표시되며, Microsoft의 응답이 함께 나옵니다. 앱을 팀에 추가하거나 규칙에서 다른 채널을 선택하세요. 그곳으로 다음 게시가 나가면 표시가 사라지며, 규칙을 편집해도 사라집니다. Microsoft가 바쁜 경우(`429`, `503`)에는 아무것도 표시하지 않습니다.
 :::
 
 :::details Microsoft Teams 가 연결되지 않음

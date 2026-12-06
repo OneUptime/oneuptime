@@ -19,8 +19,15 @@ import OneUptimeDate from "Common/Types/Date";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import Dictionary from "Common/Types/Dictionary";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
+import {
+  INSTANCE_HEALTH_NOTIFICATION_WORDS,
+  InstanceHealthLogValue,
+  InstanceHealthLogWords,
+  getInstanceHealthLogColumns,
+} from "Common/Types/InstallationHealth/InstanceHealthLogWords";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { getUserWritingLanguage } from "Common/Types/UserLanguage";
 import {
   getIncidentStartedAt,
   getIncidentStartedAtToKeep,
@@ -39,6 +46,18 @@ export interface NotificationDeliverySummary {
   attempted: number;
   succeeded: number;
   failed: number;
+}
+
+/*
+ * What a notification's email says, in one reader's language (#12803): its
+ * subject, badge, detail rows, what to do, and its button.
+ */
+export interface InstanceHealthEmailWords {
+  subject: string;
+  badgeText: string;
+  details: Array<{ title: string; text: string }>;
+  remediation: string;
+  healthPageButtonText?: string | undefined;
 }
 
 /*
@@ -76,6 +95,39 @@ export interface InstanceHealthCheckResult {
   observedPercent?: number | undefined;
   thresholdPercent?: number | undefined;
   metadata?: JSONObject | undefined;
+  /*
+   * In each reader's language (#12803), where the check can write it so:
+   * the email, for each master admin in the language on their account
+   * (subject, badgeText, details, remediation are the English); the email
+   * that says it is over, likewise; and what the check found, as its
+   * health-log rows keep it (InstanceHealthLogWords) beside breachMessage
+   * and resolvedMessage. Left out, all of it is in English.
+   */
+  emailIn?: ((language: string) => InstanceHealthEmailWords) | undefined;
+  resolvedEmailIn?:
+    | ((language: string) => { subject: string; message: string })
+    | undefined;
+  breachWords?: InstanceHealthLogWords | undefined;
+  resolvedWords?: InstanceHealthLogWords | undefined;
+}
+
+/*
+ * How a notification went, about what the check found (#12803): nothing when
+ * the check keeps no words of what it found.
+ */
+export function getWordsAboutBreach(
+  check: InstanceHealthCheckResult,
+  template: string,
+  values?: Record<string, InstanceHealthLogValue> | undefined,
+): InstanceHealthLogWords | undefined {
+  if (!check.breachWords) {
+    return undefined;
+  }
+
+  return {
+    template: template,
+    values: { ...(values || {}), breach: check.breachWords },
+  };
 }
 
 export function getErrorMessage(error: unknown): string {
@@ -169,6 +221,8 @@ export async function createInstanceHealthLog(data: {
   eventType: InstanceHealthLogEventType;
   status: InstanceHealthLogStatus;
   message: string;
+  // The message as words the reader's language writes (#12803).
+  words?: InstanceHealthLogWords | undefined;
   completedAt?: Date | undefined;
   nextCheckAt?: Date | undefined;
   capacityBeforePercent?: number | undefined;
@@ -180,6 +234,13 @@ export async function createInstanceHealthLog(data: {
   log.eventType = data.eventType;
   log.status = data.status;
   log.message = data.message;
+
+  if (data.words) {
+    const columns: { messageTemplate: string; messageValues: JSONObject } =
+      getInstanceHealthLogColumns(data.words);
+    log.messageTemplate = columns.messageTemplate;
+    log.messageValues = columns.messageValues;
+  }
 
   if (data.completedAt !== undefined) {
     log.completedAt = data.completedAt;
@@ -206,6 +267,21 @@ export async function createInstanceHealthLog(data: {
       isRoot: true,
     },
   });
+}
+
+// A row's words, beside the message it is updated with (#12803).
+function setWords(
+  row: InstanceHealthLog,
+  words: InstanceHealthLogWords | undefined,
+): void {
+  if (!words) {
+    return;
+  }
+
+  const columns: { messageTemplate: string; messageValues: JSONObject } =
+    getInstanceHealthLogColumns(words);
+  row.messageTemplate = columns.messageTemplate;
+  row.messageValues = columns.messageValues;
 }
 
 async function updateInstanceHealthLog(data: {
@@ -235,23 +311,64 @@ export async function sendInstanceHealthNotificationToMasterAdmins(data: {
     succeeded: 0,
     failed: 0,
   };
-  const vars: Dictionary<string> = {
-    subject: data.check.subject,
-    badgeType: data.check.isCritical ? "critical" : "warning",
-    badgeText: data.check.badgeText,
-    oneuptimeHost: Host,
-    homeURL: Host ? HomeClientUrl.toString() : "",
-    healthPageLink: data.healthPageLink,
-    healthPageButtonText: data.healthPageButtonText,
-    remediation: data.check.remediation,
-  };
 
-  data.check.details
-    .slice(0, MAX_EMAIL_DETAIL_ROWS)
-    .forEach((detail: { title: string; text: string }, index: number): void => {
-      vars[`detail${index + 1}Title`] = detail.title;
-      vars[`detail${index + 1}Text`] = detail.text;
-    });
+  /*
+   * The email's words and variables for a reader of `language`, once per
+   * language: English unless the check writes them in other languages
+   * (emailIn, #12803).
+   */
+  const emails: Map<string, { subject: string; vars: Dictionary<string> }> =
+    new Map<string, { subject: string; vars: Dictionary<string> }>();
+
+  const getEmail: (language: string) => {
+    subject: string;
+    vars: Dictionary<string>;
+  } = (language: string): { subject: string; vars: Dictionary<string> } => {
+    const kept: { subject: string; vars: Dictionary<string> } | undefined =
+      emails.get(language);
+
+    if (kept) {
+      return kept;
+    }
+
+    const words: InstanceHealthEmailWords = data.check.emailIn
+      ? data.check.emailIn(language)
+      : {
+          subject: data.check.subject,
+          badgeText: data.check.badgeText,
+          details: data.check.details,
+          remediation: data.check.remediation,
+        };
+    const vars: Dictionary<string> = {
+      subject: words.subject,
+      badgeType: data.check.isCritical ? "critical" : "warning",
+      badgeText: words.badgeText,
+      oneuptimeHost: Host,
+      homeURL: Host ? HomeClientUrl.toString() : "",
+      healthPageLink: data.healthPageLink,
+      healthPageButtonText:
+        words.healthPageButtonText || data.healthPageButtonText,
+      remediation: words.remediation,
+    };
+
+    words.details
+      .slice(0, MAX_EMAIL_DETAIL_ROWS)
+      .forEach(
+        (detail: { title: string; text: string }, index: number): void => {
+          vars[`detail${index + 1}Title`] = detail.title;
+          vars[`detail${index + 1}Text`] = detail.text;
+        },
+      );
+
+    const email: { subject: string; vars: Dictionary<string> } = {
+      subject: words.subject,
+      vars: vars,
+    };
+
+    emails.set(language, email);
+
+    return email;
+  };
 
   let skip: number = 0;
 
@@ -265,6 +382,7 @@ export async function sendInstanceHealthNotificationToMasterAdmins(data: {
       select: {
         _id: true,
         email: true,
+        language: true,
       },
       skip,
       limit: LIMIT_MAX,
@@ -280,15 +398,24 @@ export async function sendInstanceHealthNotificationToMasterAdmins(data: {
 
       summary.attempted++;
 
+      // In the language on their account, where the check writes in it.
+      const language: string | undefined = data.check.emailIn
+        ? getUserWritingLanguage(user)
+        : undefined;
+      const email: { subject: string; vars: Dictionary<string> } = getEmail(
+        language || "en",
+      );
+
       try {
         const response: Awaited<ReturnType<typeof MailService.sendMail>> =
           await MailService.sendMail(
             {
               toEmail: user.email,
               templateType: data.templateType,
-              subject: data.check.subject,
+              subject: email.subject,
               isSubjectLiteral: true,
-              vars,
+              vars: email.vars,
+              ...(language ? { language: language } : {}),
             },
             {
               userId: user.id || undefined,
@@ -377,6 +504,7 @@ export async function evaluateInstanceHealthNotification(data: {
         status: InstanceHealthLogStatus.Resolved,
         message:
           "This instance-health notification state was resolved because the notification was disabled.",
+        words: { template: INSTANCE_HEALTH_NOTIFICATION_WORDS.disabled },
         completedAt: OneUptimeDate.getCurrentDate(),
         metadata: {
           resolutionReason: "NotificationsDisabled",
@@ -416,6 +544,10 @@ export async function evaluateInstanceHealthNotification(data: {
       eventType: data.eventType,
       status: InstanceHealthLogStatus.NotificationActive,
       message: `${data.check.breachMessage} Not emailed: another notification already told the master admins of it.`,
+      words: getWordsAboutBreach(
+        data.check,
+        INSTANCE_HEALTH_NOTIFICATION_WORDS.toldElsewhere,
+      ),
       capacityBeforePercent: data.check.observedPercent,
       thresholdPercent: data.check.thresholdPercent,
       metadata: mergeMetadata(data.check.metadata, {
@@ -454,6 +586,12 @@ export async function evaluateInstanceHealthNotification(data: {
       message: isEscalation
         ? `${data.check.breachMessage} It is critical now, so the master admins are told again. Notification delivery is pending.`
         : `${data.check.breachMessage} Notification delivery is pending.`,
+      words: getWordsAboutBreach(
+        data.check,
+        isEscalation
+          ? INSTANCE_HEALTH_NOTIFICATION_WORDS.pendingCritical
+          : INSTANCE_HEALTH_NOTIFICATION_WORDS.pending,
+      ),
       nextCheckAt: OneUptimeDate.getSomeMinutesAfter(RETRY_COOLDOWN_IN_MINUTES),
       capacityBeforePercent: data.check.observedPercent,
       thresholdPercent: data.check.thresholdPercent,
@@ -511,6 +649,18 @@ export async function evaluateInstanceHealthNotification(data: {
           ? `${data.check.breachMessage} No notification email was delivered; retrying after a cooldown.`
           : `${data.check.breachMessage} Notification email delivery: ` +
             `${delivery.succeeded} succeeded, ${delivery.failed} failed.`;
+        setWords(
+          updateData,
+          getWordsAboutBreach(
+            data.check,
+            noSuccessfulDelivery
+              ? INSTANCE_HEALTH_NOTIFICATION_WORDS.noneDelivered
+              : INSTANCE_HEALTH_NOTIFICATION_WORDS.delivered,
+            noSuccessfulDelivery
+              ? {}
+              : { succeeded: delivery.succeeded, failed: delivery.failed },
+          ),
+        );
 
         await updateInstanceHealthLog({
           id: activeLog.id,
@@ -540,6 +690,22 @@ export async function evaluateInstanceHealthNotification(data: {
             `Recording the result then failed: ${getErrorMessage(error)}`
           : `${data.check.breachMessage} Notification delivery failed before any confirmed email: ` +
             getErrorMessage(error);
+        setWords(
+          updateData,
+          getWordsAboutBreach(
+            data.check,
+            wasDelivered
+              ? INSTANCE_HEALTH_NOTIFICATION_WORDS.deliveredThenNotRecorded
+              : INSTANCE_HEALTH_NOTIFICATION_WORDS.notDelivered,
+            wasDelivered
+              ? {
+                  succeeded: delivery?.succeeded ?? 0,
+                  failed: delivery?.failed ?? 0,
+                  error: getErrorMessage(error),
+                }
+              : { error: getErrorMessage(error) },
+          ),
+        );
         updateData.completedAt = wasDelivered
           ? (null as unknown as Date)
           : OneUptimeDate.getCurrentDate();
@@ -576,6 +742,7 @@ export async function evaluateInstanceHealthNotification(data: {
       eventType: data.eventType,
       status: InstanceHealthLogStatus.Resolved,
       message: data.check.resolvedMessage,
+      words: data.check.resolvedWords,
       completedAt: OneUptimeDate.getCurrentDate(),
       capacityAfterPercent: data.check.observedPercent,
       thresholdPercent: data.check.thresholdPercent,
@@ -596,6 +763,8 @@ export async function evaluateInstanceHealthNotification(data: {
       await tellMasterAdminsItIsOver({
         subject: data.check.resolvedSubject || data.check.subject,
         message: data.check.resolvedMessage,
+        // In each master admin's language, where the check writes in it (#12803).
+        messageIn: data.check.resolvedEmailIn,
         startedAt: getIncidentStartedAt(data.latestLog),
         now: OneUptimeDate.getCurrentDate(),
         healthPageLink: getAdminDashboardHealthLink(data.healthRoute),

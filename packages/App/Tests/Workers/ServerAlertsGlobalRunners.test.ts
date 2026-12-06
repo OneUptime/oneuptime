@@ -358,7 +358,7 @@ describe("the install's own global Runner stops for six minutes", () => {
 
     for (const one of sent) {
       expect(one.text).toBe(
-        "Global Runner of oneuptime.acme.io is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard.",
+        "Global Runner of oneuptime.acme.io is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health: http://oneuptime.acme.io/admin/health",
       );
     }
 

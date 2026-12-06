@@ -39,6 +39,7 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
+const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const ROOT_PACKAGE = JSON.parse(
@@ -966,8 +967,9 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
   });
 
   test("is npm run update's chain with Rollback.js first: the images and npm start of the release it went back to", () => {
+    // No docker compose pull with a release bundle, whose images Rollback.js loads (#12978).
     expect(ROOT_PACKAGE.scripts.rollback).toBe(
-      "node ./Scripts/Install/Rollback.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start && node ./Scripts/Install/OldImages.js --after-update",
+      'node ./Scripts/Install/Rollback.js && { [ -n "$ONEUPTIME_UPDATE_BUNDLE" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update',
     );
     expect(ROOT_PACKAGE.scripts.rollback.split(" && ").slice(1)).toEqual(
       ROOT_PACKAGE.scripts.update.split(" && ").slice(1),
@@ -1033,6 +1035,8 @@ describe("npm run rollback, with git and npm (#12887)", () => {
       path.join(origin, "Scripts", "Install"),
       { recursive: true },
     );
+    // And what they require from outside it, as a release's files hold it.
+    copyModulesOutsideInstall(origin);
     fs.mkdirSync(path.join(origin, "Scripts", "Postgres"));
     fs.copyFileSync(
       path.join(REPO_ROOT, "Scripts", "Postgres", "MigrationContract.js"),

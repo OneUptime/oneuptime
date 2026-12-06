@@ -140,7 +140,7 @@ flowchart TB
 :::details ホストは動いているのに、モニターがオフラインになる
 ホスト、またはその前にあるファイアウォールが、プローブからの ICMP エコー要求に応答していません。多くのサーバーやクラウドネットワークは、デフォルトで ping を破棄します。プローブからの ICMP エコー要求を許可するか、代わりに [ポート モニター](/docs/monitor/port-monitor) でホスト上のサービスを監視します。失敗したチェックの **障害発生時のネットワーク経路** に、経路がどこまで届いたかが表示されます。
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+チェック結果に **チェック方法** が表示されている場合、プローブは ping を送信できなかったため、代わりに TCP ポート `80` をチェックしました。そのため、ルーターのように ping には応答してもポート `80` で何も待ち受けていないホストは、オフラインと表示されます。ping を送信できるプローブでモニターを実行してください。
 :::
 
 :::details チェックがホストについて「This probe could not resolve」で失敗する
@@ -150,7 +150,7 @@ If the check's result shows **Checked With**, the probe could not send pings and
 :::details パケットロスとジッターが空になる
 チェックを実行したプローブは ping を送れないため、代わりに TCP ポート `80` をチェックしました。これはどちらも測定しません。ICMP の送信が許可されたプローブでモニターを実行します。
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+チェック結果の **チェック方法** に、プローブの理由とともにそのことが表示されます。 [カスタムプローブ](/docs/probe/custom-probe) が再び ping を送れるようにするには、そのコンテナーに `CAP_NET_RAW` を付与するか `net.ipv4.ping_group_range` を設定してから、再起動します。ネットワークが ICMP をブロックしている場合は、そこからの送信方向の ICMP を許可します。プローブのページの **セルフチェック** に、ping を送信できるかどうかが表示されます。
 :::
 
 ## 次のステップ

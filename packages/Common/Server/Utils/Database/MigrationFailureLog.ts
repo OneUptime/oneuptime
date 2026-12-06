@@ -4,6 +4,7 @@ import logger from "../Logger";
 import { AppVersion } from "../../EnvironmentConfig";
 import SchemaMigrationList from "../../Infrastructure/Postgres/SchemaMigrationList";
 import { SchemaMigrationRunnerLockTimeoutError } from "../../Infrastructure/Postgres/SchemaMigrationRunnerLock";
+import { PreUpgradeBackupError } from "../../Infrastructure/Postgres/PreUpgradeBackup";
 
 /*
  * Records migrations that FAILED to apply into the "MigrationFailure" table so
@@ -179,6 +180,14 @@ export async function recordSchemaMigrationFailureBestEffort(
    * migration failed.
    */
   if (originalError instanceof SchemaMigrationRunnerLockTimeoutError) {
+    return;
+  }
+
+  /*
+   * Nor when the backup an upgrade takes before its migrations did not
+   * succeed (#12908): no migration ran, and its own error says why.
+   */
+  if (originalError instanceof PreUpgradeBackupError) {
     return;
   }
 

@@ -95,22 +95,22 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+Per terminare invece il TLS su un tuo ingress controller, lascia disattivato `ssl.provision`, imposta `httpProtocol: https` e imposta `ingress.enabled: true` con l'`ingress.className` del tuo controller. Il chart rende allora interno il Service del suo gateway e imposta `trustedProxyHops`, così OneUptime vede l'indirizzo di ogni visitatore.
 
 To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
-**Ha funzionato quando** `https://oneuptime.example.com` si apre senza avvisi sul certificato. Il primo certificato di solito arriva in pochi minuti. Stai provando OneUptime su `localhost`? Salta questo passaggio: un certificato richiede un nome di dominio.
+**Ha funzionato quando** `https://oneuptime.example.com` si apre senza avvisi sul certificato. Il primo certificato di solito arriva in pochi minuti. Stai provando OneUptime su `localhost`? Salta questo passaggio: un certificato richiede un nome di dominio. Da quel momento, Integrità di OneUptime nell'Admin Dashboard controlla il certificato che le persone ricevono a questo indirizzo, chiunque lo serva, e invia un'email agli amministratori principali quando i browser lo rifiutano o quando sta per scadere. Un server che non riesce ad aprire il proprio indirizzo, dietro un hairpin NAT o un DNS separato, dice che non ha potuto controllarlo: un monitor certificato SSL sull'indirizzo, in qualsiasi progetto, sorveglia invece il certificato dall'esterno.
 
 ## Creare l'account amministratore
 
-Open the sign-up link that holds your server's setup token, and sign up. Il primo account di un server nuovo ne diventa l'amministratore principale, che può aprire l'Admin Dashboard su `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+Apri il link di registrazione che contiene il token di configurazione del tuo server, e registrati. Il primo account di un server nuovo ne diventa l'amministratore principale, che può aprire l'Admin Dashboard su `/admin`. Solo quel link può crearlo: una registrazione senza il token viene rifiutata. Con Docker Compose, `npm start` stampa il link quando OneUptime è avviato, e `npm run status-check` lo stampa di nuovo. Con il chart Helm, `helm install` stampa il comando che lo legge. Per far creare invece l'account a OneUptime durante l'avvio, vedi [Docker Compose](/docs/installation/docker-compose) o [Kubernetes e Helm](/docs/installation/kubernetes).
 
 **Ha funzionato quando** `/admin` apre l'Admin Dashboard. Finché email, HTTPS o la scelta sulle registrazioni restano in sospeso, si apre su **Completa la configurazione di questo server**.
 
 ## Completare la configurazione del server
 
-La pagina **Configurazione del server** dell'Admin Dashboard, su `/admin/setup`, elenca ciò che serve a un server nuovo, prima il più importante. Email, HTTPS e chi può registrarsi sono obbligatori. L'autenticazione a due fattori per ogni amministratore principale, SMS e chiamate, una sonda globale, i backup e i controlli degli aggiornamenti sono consigliati: ogni amministratore principale attiva l'autenticazione a due fattori nel proprio profilo nel Dashboard e, fino ad allora, la checklist e la pagina Integrità di OneUptime nominano chi non l'ha ancora fatto. Ogni voce ha un pulsante che apre il punto in cui si imposta, e `npm start` termina stampando l'indirizzo di questa pagina.
+La pagina **Configurazione del server** dell'Admin Dashboard, su `/admin/setup`, elenca ciò che serve a un server nuovo, prima il più importante. Email, HTTPS e chi può registrarsi sono obbligatori. L'autenticazione a due fattori per ogni amministratore principale, SMS e chiamate, una sonda globale, i backup e i controlli degli aggiornamenti sono consigliati: ogni amministratore principale attiva l'autenticazione a due fattori nel proprio profilo nel Dashboard e, fino ad allora, la checklist e la pagina Integrità di OneUptime nominano chi non l'ha ancora fatto. Ogni voce ha un pulsante che apre il punto in cui si imposta, e `npm start` termina stampando l'indirizzo di questa pagina. Una volta al giorno, ed entro cinque minuti dal salvataggio delle loro impostazioni, OneUptime chiede ai fornitori di email, SMS e chiamate, WhatsApp e Telegram se accettano ancora le credenziali di questo server, senza inviare nulla. Questa pagina, e le pagine delle impostazioni di WhatsApp e Telegram, dicono quando sono state controllate l'ultima volta, e un canale il cui fornitore le ha rifiutate risulta in errore, con le parole del fornitore, come in Integrità di OneUptime.
 
 :::steps
 ### Configurare l'email
@@ -149,7 +149,7 @@ Controlla ogni container, `config.env`, che `HOST` raggiunga questo server, il c
 Esegui lo script di diagnostica del chart sul tuo cluster, come mostra la [guida alla risoluzione dei problemi del chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it). Legge soltanto, e termina con un riepilogo di ciò che ha trovato, prima il più grave.
 :::
 
-**Ha funzionato quando** il doctor termina con **Everything looks right.** ed esce con `0`. Esce con `1` quando c'è qualcosa da sistemare, e con `2` quando non è riuscito a fare i suoi controlli. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**Ha funzionato quando** il doctor termina con **Everything looks right.** ed esce con `0`. Esce con `1` quando c'è qualcosa da sistemare, e con `2` quando non è riuscito a fare i suoi controlli. Su Kubernetes, lo script di diagnostica esce allo stesso modo: con `0` quando il suo riepilogo non ha nessuna rilevazione `CRITICAL` e ogni controllo è stato eseguito, con `1` quando c'è qualcosa da sistemare, e con `2` quando non è riuscito a eseguire un controllo, che il suo riepilogo elenca in `COULD NOT CHECK`.
 
 ## Monitorare qualcosa ed essere avvisati
 

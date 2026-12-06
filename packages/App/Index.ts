@@ -23,6 +23,10 @@ import AdminConfigurationAPI from "./API/AdminConfiguration";
 import RaisedLogLevelStore, {
   raisedLogLevelServicesOf,
 } from "Common/Server/Utils/RaisedLogLevelStore";
+import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import FleetProcessRegistry from "Common/Server/Utils/Fleet/FleetProcessRegistry";
+import { fleetRoleOfAppRole } from "Common/Types/Fleet/FleetRole";
+import os from "os";
 import AdminSelfMonitoringAPI from "./API/AdminSelfMonitoring";
 import SelfMonitoringWatcher from "Common/Server/Utils/SelfMonitoring/SelfMonitoringWatcher";
 import IngressCertificatesAPI from "./API/IngressCertificates";
@@ -84,9 +88,11 @@ import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/Workspac
 import WorkspaceNotificationRuleService from "Common/Server/Services/WorkspaceNotificationRuleService";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  AppVersion,
   ClusterKeyWarning,
   DatastorePasswordWarning,
   DisableQueueWorkers,
+  GitSha,
   InboundEmailWebhookSecretWarning,
   ReceivesIngressTraffic,
   RegisterProbeKeyWarning,
@@ -457,6 +463,30 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         runsQueueWorkers: !DisableQueueWorkers,
       }),
     );
+
+    /*
+     * This process's warnings and errors, from its start on, kept in Valkey
+     * for a day with its role and hostname: OneUptime Health > Diagnostic
+     * Logs and the support bundle show every process's, and they outlive
+     * the process (#12827).
+     */
+    FleetLogStream.start({
+      role: fleetRoleOfAppRole(APP_ROLE_SETTINGS.role),
+      replica: os.hostname(),
+    });
+
+    /*
+     * That this process runs, with its role, its hostname and its release,
+     * said every minute in Valkey: OneUptime Health > Support Bundle and
+     * the support bundle list every running process, and say when they do
+     * not all run one release (#12796).
+     */
+    FleetProcessRegistry.start({
+      role: fleetRoleOfAppRole(APP_ROLE_SETTINGS.role),
+      hostname: os.hostname(),
+      version: AppVersion,
+      gitSha: GitSha,
+    });
 
     /*
      * Whether this OneUptime monitors itself (Admin Dashboard > Settings >

@@ -376,9 +376,13 @@ describe("Probe-2 stops while Probe-1 reports", () => {
       }),
     ).toEqual(["push", "sms", "email"]);
 
+    /*
+     * Its last sentence carries OneUptime Health's address, as every outage
+     * notification's does (#12790).
+     */
     for (const one of sent) {
       expect(one.text).toBe(
-        "Global probe Probe-2 of oneuptime.acme.io has not reported for 6 minutes. 12 monitors are checked by no other probe, and 3 are checked from fewer probes than set. See OneUptime Health in the Admin Dashboard.",
+        "Global probe Probe-2 of oneuptime.acme.io has not reported for 6 minutes. 12 monitors are checked by no other probe, and 3 are checked from fewer probes than set. See OneUptime Health: http://oneuptime.acme.io/admin/health",
       );
     }
 

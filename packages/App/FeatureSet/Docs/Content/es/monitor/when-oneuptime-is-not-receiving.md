@@ -54,6 +54,8 @@ env:
 
 OneUptime empieza a llevar este registro cuando actualiza a una versión que lo incluye; el tiempo anterior se juzga como siempre. Mientras ningún proceso registra que está recibiendo, el tiempo desde el último registro se trata como una interrupción durante una hora como máximo; después, el silencio vuelve a contar, así que un registro que dejó de escribirse no puede ocultar por mucho tiempo una caída de sus recursos. Los registros se conservan 400 días, y cuando OneUptime no puede leerlos, juzga el silencio como si hubiera estado recibiendo todo el tiempo.
 
+OneUptime also records telemetry it accepted and then lost, and why: ClickHouse refused it until OneUptime gave up, it waited in the queue longer than OneUptime keeps it, the queue's Valkey lost what it held, or its project's scrub rules could not be read. That time is left out like the rest. When the queue's Valkey lost what it held, the record also names the queues that held jobs then, with how many, such as the notifications not yet sent and the workflow runs. OneUptime Health in the Admin Dashboard shows both records for the last week, each time with when it started and ended, how long it lasted and why. Its list of what needs attention, `npm run doctor` and `diagnose.sh` name each one for a day after it, and the support bundle holds the last month of both.
+
 ## Próximos pasos
 
 :::cards

@@ -581,7 +581,10 @@ describe("the shared Runner is gone from Docker Compose", () => {
 
     expect(composeServices("docker-compose.yml")).toContain("global-runner");
     expect(
-      countOf(source("docker-compose.yml"), "image: oneuptime/runner:"),
+      countOf(
+        source("docker-compose.yml"),
+        "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:",
+      ),
     ).toBe(1);
     expect(
       countOf(
@@ -659,7 +662,18 @@ describe("the shared Runner is gone from the Helm chart", () => {
         return name;
       });
 
-    expect(users).toEqual(["global-runner.yaml"]);
+    /*
+     * The doctor CronJob (#12820) borrows the Runner image for the node,
+     * bash and kubectl in it, under a service name of its own: it runs
+     * npm run doctor and ends, and is no Runner.
+     */
+    expect(users).toEqual(["doctor-cron-job.yaml", "global-runner.yaml"]);
+    expect(chartTemplates().get("doctor-cron-job.yaml")).toContain(
+      '"ServiceName" "doctor" "ImageName" "runner"',
+    );
+    expect(chartTemplates().get("global-runner.yaml")).toContain(
+      '"ServiceName" "global-runner" "ImageName" "runner"',
+    );
   });
 
   it("its schema still accepts runner:, whatever it holds", () => {

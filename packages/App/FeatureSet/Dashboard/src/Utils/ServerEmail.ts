@@ -33,6 +33,8 @@ export const ADMIN_GLOBAL_PROBES_ROUTE: string = "/settings/probes";
 export const ADMIN_CALL_AND_SMS_SETTINGS_ROUTE: string =
   "/settings/call-and-sms";
 export const ADMIN_PUSH_SETTINGS_ROUTE: string = "/settings/push-notifications";
+// Its OneUptime Health (#12790).
+export const ADMIN_HEALTH_ROUTE: string = "/health";
 
 export const getAdminEmailSettingsUrl: () => URL = (): URL => {
   return URL.fromString(ADMIN_DASHBOARD_URL.toString()).addRoute(

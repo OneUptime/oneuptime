@@ -1,5 +1,5 @@
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
-import { hasPage, readPage } from "./DocsContentSupport";
+import { hasPage, localizedDocsLink, readPage } from "./DocsContentSupport";
 import { lineShape } from "./DocsPageShape";
 import {
   anchorProblems,
@@ -307,7 +307,12 @@ describe.each(TRANSLATIONS)(
     it("keeps the English page's code, tables and links", () => {
       expect(inlineCode(translated())).toEqual(inlineCode(english));
       expect(tableShape(translated())).toEqual(tableShape(english));
-      expect(linksOut(translated())).toEqual(linksOut(english));
+      // A link to another page's heading takes the translated heading's anchor.
+      expect(linksOut(translated())).toEqual(
+        linksOut(english).map((link: string): string => {
+          return localizedDocsLink(language, link);
+        }),
+      );
       expect(cardTargets(cardLines(translated()))).toEqual(
         cardTargets(cardLines(english)),
       );

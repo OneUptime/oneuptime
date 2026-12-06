@@ -1304,7 +1304,9 @@ describe("backup.sh tells OneUptime how it went", () => {
 describe("backup.sh and restore.sh P0 self-hosting fixes (#11687)", () => {
   // #12893: the major version docker-compose.base.yml runs, 15 on an install made before POSTGRES_VERSION.
   test("pins the PostgreSQL docker-compose.base.yml runs and never invokes sudo", () => {
-    const image = 'POSTGRES_IMAGE="postgres:${POSTGRES_VERSION:-15}"';
+    // From the registry IMAGE_REGISTRY names, when config.env names one (#12978).
+    const image =
+      'POSTGRES_IMAGE="${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}"';
 
     expect(backupCode).toContain(image);
     expect(backupCode).not.toContain("postgres:latest");
@@ -3997,6 +3999,17 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
     // When the check passed is kept, for BACKUP_VERIFY=weekly.
     expect(run.backups).toContain(".restore-checked");
     expect(run.backups).toContain(dump);
+  });
+
+  test("--verify on an install that runs PostgreSQL 17: restored into postgres:17, the version that dumped it, as pg_restore reads no dump of a newer major version (#12893)", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      extraConfig: ["POSTGRES_VERSION=17"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(scratchCalls(run)[0]).toMatch(/ postgres:17$/);
+    expect(reportedCheck(run)).toEqual(["--verified=ok", "--verify-seconds=0"]);
   });
 
   test("a dump that does not restore: said, OneUptime told, the run ends with an error, and the dump and nothing else is kept", () => {

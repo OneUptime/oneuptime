@@ -341,6 +341,8 @@ const SETTINGS = {
   },
   APP_TAG: { path: "image.type", as: asEditionOfTag },
   IS_ENTERPRISE_EDITION: { path: "image.type", as: asEdition },
+  // The same registry, with the images under the same names (#12978).
+  IMAGE_REGISTRY: { path: "global.imageRegistry" },
   DATABASE_PUBLISHED_PORT: { reason: COMPOSE_PORT },
   DATABASE_BACKUP_DIRECTORY: { reason: BACKUP_SETTING },
   DATABASE_BACKUP_HOST: { reason: BACKUP_SETTING },
@@ -424,6 +426,10 @@ const SETTINGS = {
   ONEUPTIME_MEMORY_SIZED_FOR: {
     reason:
       "the memory npm start sized Docker's limits for on this server: on Kubernetes, the chart's scale and each service's resources size the pods",
+  },
+  DOCTOR_SCHEDULE: {
+    reason:
+      "how often npm start has npm run doctor check this server and report to OneUptime Health: on Kubernetes, the chart's doctor CronJob checks the cluster, as doctor.schedule says",
   },
   APP_NODE_MAX_HEAP_MB: { path: "app.nodeMaxHeapMb", as: asInteger },
   INGRESS_NODE_MAX_HEAP_MB: { path: "nginx.nodeMaxHeapMb", as: asInteger },

@@ -569,9 +569,10 @@ describe("Upgrading: breaking changes between releases, held to what lists them 
     );
 
     expect(reviewAt).toBeGreaterThan(-1);
-    expect(
-      update.indexOf("const backupResult = handlePreUpdateBackup({"),
-    ).toBeGreaterThan(reviewAt);
+    // The backup going forward: the Enterprise Edition's, or backup.sh's (#12908).
+    expect(update.indexOf("await backUpBeforeUpdate(")).toBeGreaterThan(
+      reviewAt,
+    );
     // Read with git from the commit the checkout moves to, before it moves.
     expect(update).toContain("        commit: plan.move,\n");
     expect(review).toContain(
@@ -1396,7 +1397,9 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
       "services",
     );
 
-    expect(compose).toContain("image: valkey/valkey:9.1-alpine");
+    expect(compose).toContain(
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine",
+    );
     expect(services["redis"]).toBeUndefined();
     expect(objectAt(services, "valkey")["volumes"]).toEqual(["valkey:/data"]);
     expect(

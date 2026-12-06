@@ -36,7 +36,24 @@ export interface RecentLogEntry {
   time: string;
   level: string;
   message: string;
+  /*
+   * The reference of the request the line was written in (#12829), the one
+   * an error message shows: only when it was written in one.
+   */
+  reference?: string | undefined;
+  /*
+   * The stack of an Error the line logged, redacted as its message is
+   * (#12827): only when it logged one.
+   */
+  stack?: string | undefined;
 }
+
+/*
+ * Told of each line the recent logs keep, as they keep it (#12827): how
+ * OneUptime Health > Diagnostic Logs hears of every process's warnings and
+ * errors (Fleet/FleetLogStream). It must return at once and never log.
+ */
+export type RecentLogListener = (entry: RecentLogEntry) => void;
 
 export interface LogAttributes {
   userId?: string | undefined;
@@ -166,7 +183,14 @@ export default class logger {
   private static readonly maxRecentLogs: number = 1000;
   private static readonly recentLogTrimSlack: number = 256;
   private static readonly maxRecentLogMessageLength: number = 4000;
+  private static readonly maxRecentLogStackLength: number = 8000;
   private static logCountCounter: TelemetryCounter | null = null;
+  // How many lines the recent logs have kept since this process started.
+  private static recordedCount: number = 0;
+  // Told of each line the recent logs keep (#12827): one listener, or none.
+  private static recentLogListener: RecentLogListener | null = null;
+  // Set while the listener runs, so a line it logged is not handed back to it.
+  private static isTellingListener: boolean = false;
 
   private static severityTextFor(severityNumber: SeverityNumber): string {
     if (severityNumber >= SeverityNumber.FATAL) {
@@ -215,24 +239,38 @@ export default class logger {
 
   /*
    * `body` has already been through redactBody -- see the level methods.
-   * `time` is the one the line printed for it carries.
+   * `time` is the one the line printed for it carries, and `attributes`
+   * those its line gets: the request's reference is kept from them.
    */
   private static record(
     level: string,
     body: LogBody,
     time: string = new Date().toISOString(),
+    attributes?: LogAttributes | undefined,
   ): string | undefined {
     try {
       const message: string = this.serializeRedactedBody(body);
-
-      this.recentLogs.push({
+      const entry: RecentLogEntry = {
         time: time,
         level: level,
         message:
           message.length > this.maxRecentLogMessageLength
             ? `${message.substring(0, this.maxRecentLogMessageLength)}… (truncated)`
             : message,
-      });
+      };
+      const reference: string | null = this.referenceOf(attributes);
+      const stack: string | null = this.stackOf(body);
+
+      if (reference) {
+        entry.reference = reference;
+      }
+
+      if (stack) {
+        entry.stack = stack;
+      }
+
+      this.recentLogs.push(entry);
+      this.recordedCount++;
 
       /*
        * Trim in batches rather than on every push so this stays O(1) amortised
@@ -246,11 +284,82 @@ export default class logger {
         this.recentLogs = this.recentLogs.slice(-this.maxRecentLogs);
       }
 
+      this.tellListener(entry);
+
       return message;
     } catch {
       // Never let log capture break the app.
       return undefined;
     }
+  }
+
+  /*
+   * The reference of the request a line is written in (#12829): from its
+   * attributes, else the request this code runs in. Null outside one.
+   */
+  private static referenceOf(attributes?: LogAttributes): string | null {
+    try {
+      const requestId: unknown =
+        attributes?.requestId || TelemetryContext.getAttributes()["requestId"];
+
+      return typeof requestId === "string" ? toErrorReference(requestId) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /*
+   * The stack of an Error a line logged, cut to its most: null for none.
+   * An Error with fields of its own (an Exception's code, a driver's
+   * parameters) reaches here as the plain copy redactLogValue made of it,
+   * its redacted stack among its fields.
+   */
+  private static stackOf(body: LogBody): string | null {
+    let stack: unknown = null;
+
+    if (body instanceof Error) {
+      stack = body.stack;
+    } else if (body && typeof body === "object" && !Array.isArray(body)) {
+      const copy: Record<string, unknown> = body as Record<string, unknown>;
+
+      if (typeof copy["name"] === "string") {
+        stack = copy["stack"];
+      }
+    }
+
+    if (typeof stack !== "string" || !stack) {
+      return null;
+    }
+
+    return stack.length > this.maxRecentLogStackLength
+      ? `${stack.substring(0, this.maxRecentLogStackLength)}… (truncated)`
+      : stack;
+  }
+
+  private static tellListener(entry: RecentLogEntry): void {
+    const listener: RecentLogListener | null = this.recentLogListener;
+
+    if (!listener || this.isTellingListener) {
+      return;
+    }
+
+    this.isTellingListener = true;
+
+    try {
+      listener(entry);
+    } catch {
+      // A listener that throws never breaks logging.
+    } finally {
+      this.isTellingListener = false;
+    }
+  }
+
+  /*
+   * Tell `listener` of each line the recent logs keep from now on, or no
+   * one for null (#12827). One listener at a time: a new one replaces it.
+   */
+  public static setRecentLogListener(listener: RecentLogListener | null): void {
+    this.recentLogListener = listener;
   }
 
   // Newest-last snapshot of the recent-log ring buffer (optionally the last N).
@@ -260,6 +369,26 @@ export default class logger {
     }
 
     return this.recentLogs.slice(this.recentLogs.length - limit);
+  }
+
+  // How many lines the recent logs have kept since this process started.
+  public static getRecordedCount(): number {
+    return this.recordedCount;
+  }
+
+  /*
+   * The lines kept after the first `count` (a getRecordedCount() read
+   * earlier), newest last: those the ring still holds. A probe's and the
+   * Runner's check-in send what they logged since their last one (#12827).
+   */
+  public static getRecentLogsSince(count: number): Array<RecentLogEntry> {
+    const since: number = Math.max(0, this.recordedCount - Math.max(0, count));
+
+    if (since === 0) {
+      return [];
+    }
+
+    return this.getRecentLogs(since);
   }
 
   // A raised level and when it ends (#12835): null for none.
@@ -521,7 +650,12 @@ export default class logger {
     if (this.isWritten(ConfigLogLevel.INFO, attributes)) {
       const body: LogBody = this.redactBody(message);
       const time: string = new Date().toISOString();
-      const serialized: string | undefined = this.record("INFO", body, time);
+      const serialized: string | undefined = this.record(
+        "INFO",
+        body,
+        time,
+        attributes,
+      );
 
       // eslint-disable-next-line no-console
       console.info(
@@ -590,6 +724,7 @@ export default class logger {
           "WARN",
           body,
           warnTime,
+          demotedAttributes,
         );
 
         // eslint-disable-next-line no-console
@@ -647,6 +782,7 @@ export default class logger {
         "ERROR",
         body,
         time,
+        errorAttributes,
       );
 
       // eslint-disable-next-line no-console
@@ -673,7 +809,12 @@ export default class logger {
     if (this.isWritten(ConfigLogLevel.WARN, attributes)) {
       const body: LogBody = this.redactBody(message);
       const time: string = new Date().toISOString();
-      const serialized: string | undefined = this.record("WARN", body, time);
+      const serialized: string | undefined = this.record(
+        "WARN",
+        body,
+        time,
+        attributes,
+      );
 
       // eslint-disable-next-line no-console
       console.warn(
@@ -692,7 +833,7 @@ export default class logger {
      * datastore a check could not read.
      */
     if (this.getLogLevel() !== ConfigLogLevel.OFF) {
-      this.record("WARN", this.redactBody(message));
+      this.record("WARN", this.redactBody(message), undefined, attributes);
     }
   }
 
@@ -700,7 +841,12 @@ export default class logger {
     if (this.isWritten(ConfigLogLevel.DEBUG, attributes)) {
       const body: LogBody = this.redactBody(message);
       const time: string = new Date().toISOString();
-      const serialized: string | undefined = this.record("DEBUG", body, time);
+      const serialized: string | undefined = this.record(
+        "DEBUG",
+        body,
+        time,
+        attributes,
+      );
 
       // eslint-disable-next-line no-console
       console.debug(
@@ -776,7 +922,12 @@ export default class logger {
     if (this.isWritten(ConfigLogLevel.DEBUG, attributes)) {
       const body: LogBody = this.redactBody(message);
       const time: string = new Date().toISOString();
-      const serialized: string | undefined = this.record("TRACE", body, time);
+      const serialized: string | undefined = this.record(
+        "TRACE",
+        body,
+        time,
+        attributes,
+      );
       const line: string = this.lineOf({
         level: "TRACE",
         time,

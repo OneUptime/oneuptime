@@ -6,6 +6,7 @@ import {
   runWithInstanceHealthLease,
 } from "./InstanceHealthLock";
 import { getErrorMessage } from "./InstanceHealthNotification";
+import { recordUpgradeReports } from "./RecordUpgradeReports";
 import {
   pruneInstallationHealthHistory,
   recordInstallationHealthCheck,
@@ -41,6 +42,10 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * recordFindings returns what the check changed - the periods it opened and
  * closed, and every period open after it - for the job that tells master
  * admins once when a finding opens and once when it clears (#12788).
+ *
+ * Then, from the record it just wrote, the report of each upgrade whose new
+ * release has run for 15 minutes (RecordUpgradeReports, #12894): one that
+ * cannot be written is tried again at the next check.
  */
 
 export const RECORD_FINDINGS_JOB_NAME: string = "InstanceHealth:RecordFindings";
@@ -67,6 +72,14 @@ export async function recordFindings(): Promise<InstallationHealthRecordedCheck>
   } catch (error) {
     logger.error(
       `${RECORD_FINDINGS_JOB_NAME}: could not drop the record's oldest rows: ${getErrorMessage(error)}`,
+    );
+  }
+
+  try {
+    await recordUpgradeReports();
+  } catch (error) {
+    logger.error(
+      `${RECORD_FINDINGS_JOB_NAME}: could not write an upgrade report: ${getErrorMessage(error)}`,
     );
   }
 

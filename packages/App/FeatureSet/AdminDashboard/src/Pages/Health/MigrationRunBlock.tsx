@@ -46,7 +46,7 @@ export const isMigrationRunGoingOn: (value: unknown) => boolean = (
 };
 
 // "4m 05s", "1h 02m", "2d 5h": the two largest units a duration has.
-const compactDurationOf: (ms: number) => CompactDuration = (
+export const compactDurationOf: (ms: number) => CompactDuration = (
   ms: number,
 ): CompactDuration => {
   const totalSeconds: number = Math.max(0, Math.floor(ms / 1000));
@@ -93,6 +93,7 @@ const compactAgeOf: (ms: number) => CompactDuration = (
 
 // A step's name, as the page calls it.
 const PHASE_WORDS: Record<MigrationRunPhase, string> = {
+  [MigrationRunPhase.PreUpgradeBackup]: "The backup before the upgrade",
   [MigrationRunPhase.PostgresSchema]: "PostgreSQL schema migrations",
   [MigrationRunPhase.ClickhouseSchema]: "ClickHouse tables and views",
   [MigrationRunPhase.DataMigration]: "Data migrations",

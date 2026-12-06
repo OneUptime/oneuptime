@@ -37,18 +37,28 @@ import NotificationDeliveryMetrics, {
   NotificationDispatch,
   NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import {
+  isRetryableWebhookStatusCode,
+  WEBHOOK_MAX_RETRIES,
+  WEBHOOK_MAX_RETRY_AFTER_MS,
+  WEBHOOK_REQUEST_TIMEOUT_MS,
+  WEBHOOK_RETRY_BASE_DELAY_MS,
+} from "Common/Server/Utils/Notification/WebhookRetryPolicy";
 import crypto from "crypto";
 
-export const WEBHOOK_REQUEST_TIMEOUT_MS: number = 10_000;
-export const WEBHOOK_MAX_RETRIES: number = 2;
-export const WEBHOOK_RETRY_BASE_DELAY_MS: number = 1_000;
-export const WEBHOOK_MAX_RETRY_AFTER_MS: number = 5_000;
+/*
+ * How a webhook is sent again is Common's, so OneUptime's own alerts to an
+ * alert destination are sent by the same rules (#12789).
+ */
+export {
+  isRetryableWebhookStatusCode,
+  WEBHOOK_MAX_RETRIES,
+  WEBHOOK_MAX_RETRY_AFTER_MS,
+  WEBHOOK_REQUEST_TIMEOUT_MS,
+  WEBHOOK_RETRY_BASE_DELAY_MS,
+};
 const MAX_LOGGED_BODY_LENGTH: number = 2_000;
 const MAX_REQUEST_BODY_LENGTH: number = 200_000;
-
-export function isRetryableWebhookStatusCode(statusCode: number): boolean {
-  return statusCode === 429 || (statusCode >= 500 && statusCode <= 599);
-}
 
 /*
  * Project webhook URLs are configured by members of the project, so a

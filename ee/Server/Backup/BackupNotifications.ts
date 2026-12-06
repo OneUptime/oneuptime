@@ -70,6 +70,8 @@ function describeTrigger(
       return "The scheduled backup";
     case BackupRunTrigger.BeforeRestore:
       return "The backup taken before a restore";
+    case BackupRunTrigger.BeforeUpgrade:
+      return "The backup taken before an upgrade, so the upgrade's migrations did not run";
     default:
       return "A backup started from the Admin Dashboard";
   }

@@ -3,6 +3,7 @@
 // version when the data in its volume is another's.
 
 const { setSetting } = require("./EditConfig");
+const { imageRegistryOf } = require("./ImageRegistry");
 const {
   DEFAULT_VERSION,
   TARGET_VERSION,
@@ -52,6 +53,21 @@ const STOCK_REPOSITORIES = [
   "docker.io/library/postgres",
   "docker.io/postgres",
 ];
+
+/*
+ * Whether `repository` is the stock image's: also under the registry
+ * IMAGE_REGISTRY in config.env names, where air-gap.sh push puts it with
+ * the same name (registry.example.com/postgres, #12978).
+ */
+const isStockRepository = (repository, settings) => {
+  const registry = imageRegistryOf(settings);
+  const named =
+    registry && repository.indexOf(`${registry}/`) === 0
+      ? repository.slice(registry.length + 1)
+      : repository;
+
+  return STOCK_REPOSITORIES.indexOf(named) !== -1;
+};
 
 const succeeded = (result) => {
   return Boolean(result) && !result.error && result.status === 0;
@@ -183,7 +199,7 @@ const postgresDataFindings = (options) => {
     !image ||
     !volume ||
     imageMajor === null ||
-    STOCK_REPOSITORIES.indexOf(parts.repository) === -1
+    !isStockRepository(parts.repository, settings)
   ) {
     return [];
   }

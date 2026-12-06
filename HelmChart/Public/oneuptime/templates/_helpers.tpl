@@ -2923,6 +2923,40 @@ values set it (Inline), else empty.
   {{- end }}
 {{- end }}
 
+{{/*
+The backup an upgrade takes before its schema migrations, with the Enterprise
+Edition's backups set up (#12908,
+Common/Server/Infrastructure/Postgres/PreUpgradeBackup.ts): how long the
+migrations wait for it, and whether this upgrade migrates without it. For what
+applies the migrations: the migrate Job, or every pod with migrate.enabled:
+false.
+*/}}
+{{- define "oneuptime.env.preUpgradeBackup" -}}
+{{- $backup := .Values.migrate.preUpgradeBackup | default dict -}}
+{{- if not (kindIs "invalid" $backup.timeoutMinutes) }}
+- name: DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES
+  value: {{ $backup.timeoutMinutes | quote }}
+{{- end }}
+{{- if $backup.skip }}
+- name: SKIP_PRE_UPGRADE_BACKUP
+  value: "true"
+{{- end }}
+{{- end }}
+
+{{/*
+The migrate Job's activeDeadlineSeconds, when set: the backup an upgrade takes
+before its migrations is not counted against them, so its whole wait
+(preUpgradeBackup.timeoutMinutes) is added, unless the backup is skipped.
+*/}}
+{{- define "oneuptime.migrate.activeDeadlineSeconds" -}}
+{{- $backup := .Values.migrate.preUpgradeBackup | default dict -}}
+{{- $backupSeconds := 0 -}}
+{{- if not $backup.skip -}}
+{{- $backupSeconds = mul (int ($backup.timeoutMinutes | default 60)) 60 -}}
+{{- end -}}
+{{- add (int .Values.migrate.activeDeadlineSeconds) $backupSeconds -}}
+{{- end }}
+
 {{- define "oneuptime.env.runtime" }}
 {{- $vapidPrivateKeySecret := include "oneuptime.vapid.existingSecretName" $ }}
 {{- /* The credentials set in the values, which the pods read from <release>-integrations (templates/_integrations.tpl, #12865). */}}
@@ -3985,6 +4019,11 @@ project's owners about its custom domains' certificates (#12983).
 - name: DATABASE_MIGRATION_WAIT_TIMEOUT_MS
   value: {{ mul (int $.Values.migrate.runtimeWaitTimeoutSeconds) 1000 | quote }}
 {{- end }}
+{{- end }}
+{{- if not $.Values.migrate.enabled }}
+# Each pod applies the schema migrations as it starts (migrate.enabled: false),
+# so each has the backup an upgrade takes before them as the Job would (#12908).
+{{ include "oneuptime.env.preUpgradeBackup" $ | trim }}
 {{- end }}
 
 

@@ -38,6 +38,9 @@ const {
 } = require("./Utils/ComposePorts");
 const { parseXml, childrenNamed } = require("./Utils/Xml");
 const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
+const {
   MB,
   REPORT,
   scriptsOf,
@@ -113,7 +116,7 @@ describe("each Node.js service takes its heap's ceiling from its own setting", (
       .map((compose) => {
         return Object.entries(compose.services)
           .filter(([, service]) => {
-            return nodeImages.test(String(service.image || ""));
+            return nodeImages.test(withoutRegistryPrefix(service.image));
           })
           .map(([name]) => {
             return name;
@@ -662,8 +665,15 @@ describe("the Docker Compose guide", () => {
           return [
             `\`${budget.setting}\``,
             expect.any(String),
-            // ClickHouse takes what the others leave of 85%.
-            budget.remainder ? "The rest of 85%" : `1/${budget.divisor}`,
+            /*
+             * ClickHouse takes what the others leave of 85%: in English's
+             * words, and in a translation's own, with the share kept.
+             */
+            budget.remainder
+              ? language === "en"
+                ? "The rest of 85%"
+                : expect.stringMatching(/(^|\D)85\s?[%\u066A]/)
+              : `1/${budget.divisor}`,
             expect.stringMatching(new RegExp(`^${budget.minimumMb}\\s?\\S+$`)),
           ];
         }),

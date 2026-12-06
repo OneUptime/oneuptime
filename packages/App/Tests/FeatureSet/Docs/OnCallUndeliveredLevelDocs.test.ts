@@ -6,7 +6,11 @@ import {
 } from "Common/Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import UserNotificationExecutionStatus from "Common/Types/UserNotification/UserNotificationExecutionStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
-import { TRANSLATED_LANGUAGES, readPage } from "./DocsContentSupport";
+import {
+  TRANSLATED_LANGUAGES,
+  localizedDocsLink,
+  readPage,
+} from "./DocsContentSupport";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { readCommonSource, readDashboardSource } from "./DocsDashboardMenus";
 import { describe, expect, it } from "@jest/globals";
@@ -52,8 +56,10 @@ const TIMELINE_SENTENCE: string = `So does a level none of whose pages was deliv
 const TROUBLESHOOTING_TITLE: string =
   ":::details The next level was paged at once, without waiting";
 
-const LEVELS_LINK: string =
-  "(/docs/on-call/escalation-rules#how-the-levels-page-people)";
+const LEVELS_TARGET: string =
+  "/docs/on-call/escalation-rules#how-the-levels-page-people";
+
+const LEVELS_LINK: string = `(${LEVELS_TARGET})`;
 
 function lines(language: string, page: string): Array<string> {
   return readPage(language, page).split("\n");
@@ -234,7 +240,10 @@ describe.each(TRANSLATED_LANGUAGES)("in %s", (language: string) => {
     expect(page[index + 3]).toContain(
       `**${drawnDashboardLabel(language, "Who Was Told")}**`,
     );
-    expect(page[index + 3]).toContain(LEVELS_LINK);
+    // At the heading's anchor in the language's copy of the page.
+    expect(page[index + 3]).toContain(
+      `(${localizedDocsLink(language, LEVELS_TARGET)})`,
+    );
     expect(page[index + 4]).toBe(":::");
   });
 });

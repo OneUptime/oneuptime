@@ -332,6 +332,18 @@ export const ROOT_ONLY_BACKUP_SCRIPT_COLUMNS: ReadonlyArray<keyof Model> = [
 ];
 
 /*
+ * What the scheduled doctor last reported from the host and the cluster
+ * (Types/InstallationHealth/HostChecks, #12820), written only from the
+ * route the doctors call with the server's cluster key (POST
+ * /api/admin/health/host-checks). Through the CRUD API a master admin's
+ * session - or one stolen from them - could clear what the cluster said
+ * of a pod that keeps crashing, or say all is well where it is not.
+ */
+export const ROOT_ONLY_HOST_CHECKS_COLUMNS: ReadonlyArray<keyof Model> = [
+  "hostChecks",
+];
+
+/*
  * What the server-alerts job last told the master admins (#6879, Types/
  * ServerSending/ServerAlerts), written by that job only. Through the CRUD
  * API a master admin could mark the server's email as told failing when
@@ -340,6 +352,17 @@ export const ROOT_ONLY_BACKUP_SCRIPT_COLUMNS: ReadonlyArray<keyof Model> = [
 export const ROOT_ONLY_SERVER_ALERT_COLUMNS: ReadonlyArray<keyof Model> = [
   "serverAlertState",
 ];
+
+/*
+ * Where those alerts go beside the master admins (#12789, Types/
+ * ServerSending/ServerAlertDestinations), written by the Outage
+ * Notifications card's routes as OneUptime itself, once they checked each
+ * destination: through the CRUD API a master admin's session could point
+ * the server's alerts, and the keys they carry, at any address unchecked.
+ */
+export const ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS: ReadonlyArray<
+  keyof Model
+> = ["serverAlertDestinations"];
 
 /*
  * What the server remembers of its Slack and Microsoft Teams apps (#12944,
@@ -1776,6 +1799,38 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses a write of the scheduled doctor's reports by anyone but
+   * OneUptime itself (ROOT_ONLY_HOST_CHECKS_COLUMNS): only the doctors say
+   * what they saw, with the server's cluster key. An explicit null counts
+   * as a write.
+   */
+  public assertHostChecksWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_HOST_CHECKS_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "Only the scheduled doctor writes hostChecks, so it cannot be changed here.",
+    );
+  }
+
+  /*
    * Refuses a write of what the server-alerts job last told by anyone but
    * OneUptime itself (ROOT_ONLY_SERVER_ALERT_COLUMNS). An explicit null
    * counts as a write.
@@ -1803,6 +1858,38 @@ export class Service extends DatabaseService<Model> {
 
     throw new NotAuthorizedException(
       "OneUptime writes serverAlertState as it tells master admins, so it cannot be changed.",
+    );
+  }
+
+  /*
+   * Refuses a write of the alert destinations by anyone but OneUptime
+   * itself (ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS): they are added
+   * and removed on the Outage Notifications card. An explicit null counts
+   * as a write.
+   */
+  public assertServerAlertDestinationsWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "Alert destinations are added and removed on the Outage Notifications card, so they cannot be changed here.",
     );
   }
 
@@ -2191,6 +2278,23 @@ export class Service extends DatabaseService<Model> {
     const data: PartialEntity<Model> = {};
 
     (data as Record<string, unknown>)["backupScriptLastRun"] = run;
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: ObjectID.getZeroObjectID(),
+      data: data,
+      skipUpdateDateColumn: true,
+    });
+  }
+
+  /*
+   * Writes what the scheduled doctor last reported (HostChecksState): one
+   * statement, no hooks, updatedAt kept - what the host and the cluster
+   * said, not a change of the server's settings.
+   */
+  public async writeHostChecks(state: JSONObject): Promise<void> {
+    const data: PartialEntity<Model> = {};
+
+    (data as Record<string, unknown>)["hostChecks"] = state;
 
     await this.updateColumnsByIdWithoutHooks({
       id: ObjectID.getZeroObjectID(),
@@ -2636,7 +2740,12 @@ export class Service extends DatabaseService<Model> {
       createBy.props,
     );
     this.assertBackupScriptRunWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertHostChecksWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerAlertStateWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertServerAlertDestinationsWrittenByRootOnly(
+      createBy.data,
+      createBy.props,
+    );
     this.assertWorkspaceAppHealthWrittenByRootOnly(
       createBy.data,
       createBy.props,
@@ -2704,7 +2813,12 @@ export class Service extends DatabaseService<Model> {
       updateBy.props,
     );
     this.assertBackupScriptRunWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertHostChecksWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerAlertStateWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertServerAlertDestinationsWrittenByRootOnly(
+      updateBy.data,
+      updateBy.props,
+    );
     this.assertWorkspaceAppHealthWrittenByRootOnly(
       updateBy.data,
       updateBy.props,

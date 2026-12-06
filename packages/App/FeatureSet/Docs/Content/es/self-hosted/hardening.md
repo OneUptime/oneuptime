@@ -47,7 +47,7 @@ Two containers start as root, on purpose:
 ## Encrypt traffic in transit
 
 - Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead.
+- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
 - Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#certificados-ssl).
 
 ## Hold up under a crowd
@@ -286,6 +286,7 @@ Where FIPS 140-validated cryptography is required:
 | Session limits | Session Length |
 | Tamper-proof audit trail, kept centrally | Audit Logs and Audit Log Export |
 | Software from a known source | Image and chart signatures, SBOMs, vulnerability reports |
+| Secrets kept out of readable files | `config.env` readable by its owner alone; `NAME_FILE` settings with Docker secrets or a CSI secrets volume |
 | FIPS 140-validated cryptography | Your load balancer, ingress and storage, as above |
 
 ## Next steps

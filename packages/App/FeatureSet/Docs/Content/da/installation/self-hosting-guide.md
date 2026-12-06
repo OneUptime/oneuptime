@@ -95,16 +95,16 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+Vil du i stedet afslutte TLS ved din egen ingress-controller, så lad `ssl.provision` være slået fra, sæt `httpProtocol: https`, og sæt `ingress.enabled: true` med din controllers `ingress.className`. Chartet gør så sin gateways Service intern og sætter `trustedProxyHops`, så OneUptime ser hver besøgendes egen adresse.
 
 To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
-**Det virkede, når** `https://oneuptime.example.com` åbner uden certifikatadvarsel. Det første certifikat kommer som regel inden for få minutter. Prøver du OneUptime på `localhost`? Spring dette trin over: et certifikat kræver et domænenavn.
+**Det virkede, når** `https://oneuptime.example.com` åbner uden certifikatadvarsel. Det første certifikat kommer som regel inden for få minutter. Prøver du OneUptime på `localhost`? Spring dette trin over: et certifikat kræver et domænenavn. Fra da af tjekker OneUptime-tilstand i Admin Dashboard det certifikat, folk får på denne adresse, uanset hvem der leverer det, og sender masteradministratorerne en e-mail, når browsere afviser det, eller det snart udløber. En server, der ikke kan åbne sin egen adresse, bag hairpin-NAT eller split-DNS, siger, at den ikke kunne tjekke: en SSL-certifikatmonitor på adressen, i et hvilket som helst projekt, holder i stedet øje med certifikatet udefra.
 
 ## Opret administratorkontoen
 
-Open the sign-up link that holds your server's setup token, and sign up. Den første konto på en ny server bliver dens masteradministrator, som kan åbne Admin Dashboard på `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+Åbn det tilmeldingslink, der indeholder din servers opsætningstoken, og tilmeld dig. Den første konto på en ny server bliver dens masteradministrator, som kan åbne Admin Dashboard på `/admin`. Kun det link kan oprette den: en tilmelding uden tokenet afvises. Med Docker Compose udskriver `npm start` linket, når OneUptime er oppe, og `npm run status-check` udskriver det igen. Med Helm-chartet udskriver `helm install` den kommando, der læser det. Vil du i stedet have OneUptime til at oprette kontoen, når den starter, så se [Docker Compose](/docs/installation/docker-compose) eller [Kubernetes og Helm](/docs/installation/kubernetes).
 
 **Det virkede, når** `/admin` åbner Admin Dashboard. Så længe e-mail, HTTPS eller valget om tilmelding stadig står åbent, åbner det på **Gør opsætningen af denne server færdig**.
 
@@ -149,7 +149,7 @@ Den tjekker hver container, `config.env`, at `HOST` når denne server, certifika
 Kør chartets diagnosescript mod din klynge, som [chartets fejlfindingsvejledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) viser. Det læser kun og slutter med et resumé af, hvad det fandt, det værste først.
 :::
 
-**Det virkede, når** doctor slutter med **Everything looks right.** og afslutter med `0`. Den afslutter med `1`, når noget skal rettes, og med `2`, når den ikke kunne køre sine tjek. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**Det virkede, når** doctor slutter med **Everything looks right.** og afslutter med `0`. Den afslutter med `1`, når noget skal rettes, og med `2`, når den ikke kunne køre sine tjek. På Kubernetes afslutter diagnosescriptet på samme måde: med `0`, når dets opsummering ikke har noget `CRITICAL`-fund, og alle tjek kørte, `1`, når noget skal rettes, og `2`, når det ikke kunne køre et tjek, som dets opsummering så viser under `COULD NOT CHECK`.
 
 ## Overvåg noget, og få alarmer
 

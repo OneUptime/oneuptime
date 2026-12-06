@@ -16,7 +16,7 @@ flowchart TB
 
 ## Перед началом
 
-- **Учётная запись.** В OneUptime Cloud зарегистрируйтесь на [oneuptime.com](https://oneuptime.com/accounts/register) и откройте ссылку из письма, которое придёт. On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. Как установить OneUptime, описано в разделе [Docker Compose](/docs/installation/docker-compose).
+- **Учётная запись.** В OneUptime Cloud зарегистрируйтесь на [oneuptime.com](https://oneuptime.com/accounts/register) и откройте ссылку из письма, которое придёт. В собственной установке первая учётная запись становится главным администратором, и создать её может только ссылка для регистрации с токеном настройки установки: `npm start` выводит эту ссылку. Как установить OneUptime, описано в разделе [Docker Compose](/docs/installation/docker-compose).
 - **Сайт, за которым нужно следить.** Любой адрес, который отвечает по HTTP или HTTPS, например главная страница вашей компании.
 
 ## Создайте проект
