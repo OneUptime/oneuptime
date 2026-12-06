@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Comprueba credenciales de la CLI, conectividad del servidor, coincidencia de versiones entre la CLI y el servidor, autenticación y `/api/admin/health/doctor` cuando se usa una clave de administrador.
+Comprueba las credenciales de la CLI, la conectividad con el servidor, la coincidencia de versiones entre la CLI y el servidor, la autenticación y, con una clave de API maestra, lo que encontraron las comprobaciones del propio servidor: los hallazgos que lista Estado de OneUptime en el Admin Dashboard, desde `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+La comprobación `server-health` falla cuando el servidor lista un hallazgo que arreglar, como que PostgreSQL no responde, y el comando termina entonces con el código 1. Avisa cuando un hallazgo solo merece un vistazo, o cuando una de las comprobaciones del servidor no pudo ejecutarse, y solo pasa cuando el servidor no encontró nada mal. Cada hallazgo se muestra bajo la comprobación, con su solución. Con cualquier otra clave de API, la comprobación se omite.
+
+Con `--json`, la comprobación `server-health` tiene una lista `findings`, cada uno con el `id` estable del servidor (como `postgres` o `setup-email`), `level` (`fix` o `warn`), `title`, `sentence`, `fix` y `link` (la página del Admin Dashboard o la guía donde se arregla), y una lista `unchecked` de las comprobaciones que no pudieron ejecutarse, cada una con `check`, `title` y `sentence`.
 
 ### `oneuptime logs`
 
