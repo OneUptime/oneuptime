@@ -223,7 +223,7 @@ Une sauvegarde écrite n'est pas encore une sauvegarde qui se restaure. Activez 
 
 L'exercice s'exécute à l'heure des sauvegardes, le **Jour de la semaine** choisi pour elles : le dimanche, sauf si vous avez réglé les sauvegardes hebdomadaires sur un autre jour. Il attend la sauvegarde qui s'exécute alors, et restaure donc cette sauvegarde. La page Sauvegardes indique quand l'exercice s'exécute, à côté du planning.
 
-Un exercice a besoin de place pour une seconde copie des données. La base temporaire de PostgreSQL prend autant de disque sur le serveur PostgreSQL que la base elle-même. ClickHouse n'est restauré que lorsque son disque a environ 1,25 fois la taille de la sauvegarde de libre. Sinon, l'étape dit pourquoi, et l'exercice restaure et vérifie PostgreSQL seul.
+Un exercice a besoin de place pour une seconde copie des données. La base temporaire de PostgreSQL prend autant de disque sur le serveur PostgreSQL que la base elle-même. ClickHouse n'est restauré que lorsque son disque a environ 1.25 fois la taille de la sauvegarde de libre. Sinon, l'étape dit pourquoi, et l'exercice restaure et vérifie PostgreSQL seul.
 
 La carte de statut montre comment s'est passé le dernier exercice, **Exercices de restauration** liste chaque exercice, et **Voir les étapes** montre ce que chaque étape a trouvé. Un exercice qui échoue est envoyé par e-mail à chaque administrateur principal. Configuration du serveur, dans l'Admin Dashboard, montre quand un exercice a réussi pour la dernière fois et combien de temps a pris la restauration. Avec les exercices activés et aucun réussi en 30 jours, elle indique que les sauvegardes ne sont pas prouvées restaurables, et Santé OneUptime avertit.
 
