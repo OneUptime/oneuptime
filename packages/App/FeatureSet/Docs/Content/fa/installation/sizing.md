@@ -3,13 +3,13 @@
 CPU، حافظه و دیسک را برای یک OneUptime خودمیزبان روی Kubernetes با [چارت Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) برنامه‌ریزی کنید. اندازهٔ سه ذخیره‌گاه داده – **ClickHouse**، **PostgreSQL** و **Valkey** – و برنامه را جداگانه تعیین کنید، از یکی از سطح‌های پایین شروع کنید و وقتی اعداد واقعی دارید آن را تنظیم کنید.
 
 > [!IMPORTANT]
-> The chart's defaults are not production sizing. Without a `scale` profile, the services it runs request **little CPU and memory**, about 2 CPUs and 4 GiB in all, and PostgreSQL and ClickHouse get no memory limit and small **25 Gi** volumes, so that the chart installs on any cluster. For anything beyond a trial, set the `scale` profile and the volumes the [starting tiers](#starting-tiers) give for your telemetry.
+> مقادیر پیش‌فرض چارت اندازه‌گذاری محیط عملیاتی نیستند. بدون پروفایل `scale`، سرویس‌هایی که اجرا می‌کند **CPU و حافظهٔ کمی درخواست می‌کنند**، روی هم حدود ۲ CPU و ۴ GiB، و PostgreSQL و ClickHouse هیچ محدودیت حافظه‌ای نمی‌گیرند و ولوم‌های کوچک **25 Gi** می‌گیرند تا چارت روی هر خوشه‌ای نصب شود. برای هر کاری فراتر از آزمایش، پروفایل `scale` و ولوم‌هایی را تنظیم کنید که [سطح‌های آغازین](#سطحهای-آغازین) برای تله‌متری شما می‌دهند.
 
 به‌جای آن از نصب Docker Compose روی یک سرور استفاده می‌کنید؟ اندازه‌گذاری آن ساده‌تر است: [نیازمندی‌ها](/docs/installation/docker-compose#نیازمندیها) را ببینید (۱۶ گیگابایت حافظه، ۸ هسته و ۴۰۰ گیگابایت دیسک توصیه می‌شود).
 
 :::cards
 - [آنچه هر ذخیره‌گاه داده را بزرگ می‌کند](#آنچه-هر-ذخیرهگاه-داده-را-بزرگ-میکند): سه ذخیره‌گاه که با سه چیز متفاوت بزرگ می‌شوند.
-- [Starting tiers](#starting-tiers): The `scale` profile and volumes for your telemetry.
+- [سطح‌های آغازین](#سطحهای-آغازین): پروفایل `scale` و ولوم‌های متناسب با تله‌متری شما.
 - [دسترس‌پذیری بالا](#دسترسپذیری-بالا): رونوشت‌ها و جابه‌جایی هنگام خرابی برای هر ذخیره‌گاه.
 - [مدت نگهداری](#مدت-نگهداری-و-اثر-آن-بر-فضای-ذخیرهسازی): تنظیمی که دیسک شما را چند برابر می‌کند.
 :::
@@ -20,7 +20,7 @@ CPU، حافظه و دیسک را برای یک OneUptime خودمیزبان ر�
 1. دریابید چه مقدار تله‌متری می‌فرستید: چند گیگابایت لاگ، متریک و ردیابی در روز. اگر می‌توانید، آن را روی یک نصب کوچک اندازه بگیرید.
 2. تصمیم بگیرید آن را چند روز نگه دارید. مدت نگهداری دیسک ClickHouse را چند برابر می‌کند ([مدت نگهداری](#مدت-نگهداری-و-اثر-آن-بر-فضای-ذخیرهسازی) را ببینید).
 3. دیسک ClickHouse را با [فرمول ذخیره‌سازی](#فرمول-ذخیرهسازی) حساب کنید، سپس دیسک PostgreSQL و Valkey را از بخش‌های خودشان.
-4. Find your telemetry and retention in the [starting tiers](#starting-tiers), and set the `scale` profile and the volumes it gives in your Helm values.
+4. تله‌متری و مدت نگهداری خود را در [سطح‌های آغازین](#سطحهای-آغازین) پیدا کنید، و پروفایل `scale` و ولوم‌هایی را که آنجا آمده است در مقادیر Helm خود تنظیم کنید.
 5. [دسترس‌پذیری بالا](#دسترسپذیری-بالا) را برای ذخیره‌گاه‌هایی که به آن نیاز دارند روشن کنید، سپس مصرف واقعی را زیر نظر بگیرید و تنظیم کنید.
 :::
 
@@ -41,7 +41,7 @@ flowchart TB
 | **PostgreSQL** | پیکربندی و وضعیت – مانیتورها، رخدادها، هشدارها، کاربران، تیم‌ها، پروژه‌ها، گردش‌کارها، صفحه‌های وضعیت، داشبوردها | **تعداد موجودیت‌ها و تاریخچه**، نه حجم تله‌متری. آهسته بزرگ می‌شود. |
 | **Valkey** | کش، صف‌های کار و نشست‌ها | **عمق صف و نشست‌های فعال**. وابسته به حافظه و کم‌حجم. منبع حقیقت نیست. |
 
-OneUptime never needs object storage (S3, MinIO) to run. With the Helm chart, ClickHouse can keep older telemetry in an S3, GCS or Azure bucket of yours, as its cold tier: see [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Object-store backups need a bucket too: the Barman Cloud plugin for CloudNativePG, or [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) for ClickHouse. The chart's own CloudNativePG backup (`postgresOperator.cnpg.backup`) takes volume snapshots and needs no object store. CloudNativePG never deletes old snapshots: prune them yourself, or they keep growing.
+OneUptime برای اجرا هرگز به ذخیره‌ساز شیء (S3، MinIO) نیاز ندارد. با چارت Helm، ClickHouse می‌تواند تله‌متری قدیمی‌تر را، به‌عنوان لایهٔ سرد خود، در یک باکت S3، GCS یا Azure از آنِ شما نگه دارد: [لایه‌بندی سرد S3 / GCS / Azure](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering) را ببینید. پشتیبان‌گیری در ذخیره‌ساز شیء هم به یک باکت نیاز دارد: افزونهٔ Barman Cloud برای CloudNativePG، یا [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) برای ClickHouse. پشتیبان‌گیری CloudNativePG خود چارت (`postgresOperator.cnpg.backup`) از ولوم‌ها اسنپ‌شات می‌گیرد و به ذخیره‌ساز شیء نیازی ندارد. CloudNativePG اسنپ‌شات‌های قدیمی را هرگز پاک نمی‌کند: خودتان آن‌ها را پاک کنید، وگرنه مدام بیشتر می‌شوند.
 
 ## ClickHouse – بزرگ‌ترین عامل
 
@@ -53,7 +53,7 @@ OneUptime never needs object storage (S3, MinIO) to run. With the Helm chart, Cl
 ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days + 1) × replicas × 1.3 (headroom)
 ```
 
-The day more is on disk before each midnight's deletion (see [Retention](#retention-and-how-it-affects-storage)). Compression depends on the signal; the [starting tiers](#starting-tiers) take 3, a mix of logs and metrics:
+روز اضافه همان روزی است که پیش از حذف هر نیمه‌شب روی دیسک می‌ماند ([مدت نگهداری](#مدت-نگهداری-و-اثر-آن-بر-فضای-ذخیرهسازی) را ببینید). فشرده‌سازی به نوع سیگنال بستگی دارد؛ [سطح‌های آغازین](#سطحهای-آغازین) نسبت ۳ را، برای ترکیبی از لاگ‌ها و متریک‌ها، در نظر می‌گیرند:
 
 | سیگنال | فشرده‌سازی معمول | چه چیزی آن را تغییر می‌دهد |
 | --- | --- | --- |
@@ -158,24 +158,24 @@ app:
 
 ## سطح‌های آغازین
 
-Find the telemetry you send a day and how long you keep it, then set the row's `scale` profile and volumes in your Helm values. A volume marked "the profile's" is the one the profile gives a new install; set the others yourself, as `clickhouse.persistence.size` and `postgresql.primary.persistence.size`. The Helm chart's [sizing page](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) has the same table, with everything each profile runs.
+ردیفی را پیدا کنید که با تله‌متری روزانهٔ شما و مدت نگهداری آن جور است، سپس پروفایل `scale` و ولوم‌های آن ردیف را در مقادیر Helm خود تنظیم کنید. ولومی که با «پیش‌فرض پروفایل» مشخص شده همانی است که پروفایل به یک نصب تازه می‌دهد؛ بقیه را خودتان تنظیم کنید، با `clickhouse.persistence.size` و `postgresql.primary.persistence.size`. صفحهٔ [تعیین اندازهٔ چارت Helm](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) همین جدول را دارد، همراه با همهٔ آنچه هر پروفایل اجرا می‌کند.
 
-| Telemetry a day, before compression | Kept for | `scale` | ClickHouse volume | PostgreSQL volume | Pods request, at least | Docker Compose |
+| تله‌متری در روز، پیش از فشرده‌سازی | مدت نگهداری | `scale` | ولوم ClickHouse | ولوم PostgreSQL | درخواست پادها، دست‌کم | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| Up to 7 GB | 15 days | `small` | 50Gi, the profile's | 25Gi, the profile's | 1.9 CPUs, 3.9 GiB | `docker-compose.yml` |
-| Up to 7 GB | 30 days | `small` | 100Gi | 25Gi, the profile's | 1.9 CPUs, 3.9 GiB | `docker-compose.yml` |
-| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 45.3 CPUs, 147.3 GiB | None |
-| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 45.3 CPUs, 147.3 GiB | None |
-| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 121.0 CPUs, 380.0 GiB | None |
+| تا ۷ GB | ۱۵ روز | `small` | 50Gi، پیش‌فرض پروفایل | 25Gi، پیش‌فرض پروفایل | ۱٫۹ CPU و ۳٫۹ GiB | `docker-compose.yml` |
+| تا ۷ GB | ۳۰ روز | `small` | 100Gi | 25Gi، پیش‌فرض پروفایل | ۱٫۹ CPU و ۳٫۹ GiB | `docker-compose.yml` |
+| تا ۳۰ GB | ۱۵ روز | `medium` | 200Gi، پیش‌فرض پروفایل | 100Gi، پیش‌فرض پروفایل | ۱۰٫۲ CPU و ۲۰٫۸ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
+| تا ۳۰ GB | ۳۰ روز | `medium` | 400Gi | 100Gi، پیش‌فرض پروفایل | ۱۰٫۲ CPU و ۲۰٫۸ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
+| تا ۳۰ GB | ۹۰ روز | `medium` | 1200Gi | 100Gi، پیش‌فرض پروفایل | ۱۰٫۲ CPU و ۲۰٫۸ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
+| تا ۱۰۰ GB | ۳۰ روز | `large` | 1Ti روی هر یک از ۲ شارد، پیش‌فرض پروفایل | 500Gi، پیش‌فرض پروفایل | ۴۵٫۳ CPU و ۱۴۷٫۳ GiB | ندارد |
+| تا ۱۰۰ GB | ۹۰ روز | `large` | 2Ti روی هر یک از ۲ شارد | 500Gi، پیش‌فرض پروفایل | ۴۵٫۳ CPU و ۱۴۷٫۳ GiB | ندارد |
+| تا ۴۰۰ GB | ۹۰ روز | `petabyte` | 4Ti روی هر یک از ۴ شارد، پیش‌فرض پروفایل | 2Ti، پیش‌فرض پروفایل | ۱۲۱٫۰ CPU و ۳۸۰٫۰ GiB | ندارد |
 
-ClickHouse's volumes come from the [storage formula](#storage-formula), not from a measured install: watch your own disk and adjust, as [Measure before you commit](#measure-before-you-commit) says. The `large` and `petabyte` rows need `highAvailability: true` on a new install: it runs ClickHouse on the Altinity operator, with the profile's shards and two replicas of each. Their volumes are each replica's, set as `clickhouseOperator.altinity.persistence.size`, and PostgreSQL's as `postgresOperator.cnpg.persistence.size`.
+ولوم‌های ClickHouse از [فرمول ذخیره‌سازی](#فرمول-ذخیرهسازی) آمده‌اند، نه از یک نصب اندازه‌گیری‌شده: دیسک خودتان را زیر نظر بگیرید و تنظیم کنید، همان‌طور که [پیش از تصمیم، اندازه بگیرید](#پیش-از-تصمیم-اندازه-بگیرید) می‌گوید. ردیف‌های `large` و `petabyte` در یک نصب تازه به `highAvailability: true` نیاز دارند: این تنظیم ClickHouse را روی اپراتور Altinity اجرا می‌کند، با شاردهای پروفایل و دو رونوشت از هر کدام. در این ردیف‌ها، ولوم ClickHouse ولوم هر رونوشت است که با `clickhouseOperator.altinity.persistence.size` تنظیم می‌شود، و ولوم PostgreSQL با `postgresOperator.cnpg.persistence.size`.
 
-The requests are what OneUptime's pods and the built-in databases request at their fewest pods, before autoscaling adds any. With `highAvailability`, the operators run the databases in more pods, each requesting its own: three PostgreSQL instances, two replicas of each ClickHouse shard, and three ClickHouse Keeper nodes. Docker Compose runs everything on one server, so it goes up to `medium`, with the files the row names (see [Docker Compose](/docs/installation/docker-compose)).
+درخواست‌ها همان چیزی است که پادهای OneUptime و پایگاه‌های دادهٔ داخلی با کمترین تعداد پادهایشان، پیش از آنکه مقیاس‌دهی خودکار پادی بیفزاید، درخواست می‌کنند. با `highAvailability`، اپراتورها پایگاه‌های داده را در پادهای بیشتری اجرا می‌کنند که هر کدام درخواست خودش را دارد: سه نمونهٔ PostgreSQL، دو رونوشت از هر شارد ClickHouse و سه گره ClickHouse Keeper. Docker Compose همه چیز را روی یک سرور اجرا می‌کند، پس تا `medium` می‌رسد، با فایل‌هایی که هر ردیف نام می‌برد ([Docker Compose](/docs/installation/docker-compose) را ببینید).
 
-A profile sizes new volumes only. For an install that has its volumes, set the bigger size and run `helm upgrade`: the chart grows each volume in place, where its storage class allows.
+پروفایل فقط اندازهٔ ولوم‌های تازه را تعیین می‌کند. برای نصبی که ولوم‌هایش از پیش ساخته شده‌اند، اندازهٔ بزرگ‌تر را تنظیم کنید و `helm upgrade` را اجرا کنید: چارت هر ولوم را درجا بزرگ‌تر می‌کند، هر جا که کلاس ذخیره‌سازی آن اجازه دهد.
 
 این سطح‌ها اندازهٔ بک‌اند OneUptime را تعیین می‌کنند. عاملی که روی هر خوشهٔ پایش‌شده نصب می‌کنید در صفحهٔ [عامل Kubernetes](/docs/telemetry/kubernetes-agent) شرح داده شده است، که نشان می‌دهد چگونه حجم داده‌ای را که می‌فرستد کم کنید.
 
@@ -198,7 +198,7 @@ A profile sizes new volumes only. For an install that has its volumes, set the b
 
 لاگ‌ها، متریک‌ها، ردیابی‌ها، استثناها و پروفایل‌ها روزبه‌روز حذف می‌شوند، در نخستین نیمه‌شب (به وقت سرور ClickHouse) پس از پایان مدت نگهداری‌شان؛ این کار ClickHouse را از بازنویسی هر روز از آن‌ها در فاصله‌های چندساعته تا زمان انقضا بی‌نیاز می‌کند. هر مدت نگهداری جداگانه پایان می‌یابد: ردیابی‌های دارای خطا که ۹۰ روز نگه داشته می‌شوند، بقیهٔ ردیابی‌های همان روز را روی دیسک نگه نمی‌دارند. درست پیش از نیمه‌شب، تا یک روز بیش از بازهٔ نگهداری هنوز روی دیسک است: اندازهٔ لاگ‌ها، متریک‌ها، ردیابی‌ها، استثناها و پروفایل‌ها را برای **روزهای نگهداری + ۱** تعیین کنید.
 
-Because retention multiplies ClickHouse storage, decide it before you size disk. To keep older telemetry on cheaper storage, the Helm chart can move it to an S3, GCS or Azure bucket of yours as ClickHouse fills its volume: see [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). For multi-year compliance retention, extend the retention window and size ClickHouse storage, or its bucket, to match, or export to an external archive of your choosing.
+چون مدت نگهداری فضای ذخیره‌سازی ClickHouse را چند برابر می‌کند، پیش از تعیین اندازهٔ دیسک درباره‌اش تصمیم بگیرید. برای نگه داشتن تله‌متری قدیمی‌تر روی فضای ذخیره‌سازی ارزان‌تر، چارت Helm می‌تواند آن را، وقتی ClickHouse ولومش را پر می‌کند، به یک باکت S3، GCS یا Azure از آنِ شما منتقل کند: [لایه‌بندی سرد S3 / GCS / Azure](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering) را ببینید. برای نگهداری چندساله به دلایل انطباق، بازهٔ نگهداری را طولانی‌تر کنید و فضای ذخیره‌سازی ClickHouse یا باکت آن را متناسب با آن تعیین کنید، یا به یک بایگانی بیرونی دلخواه برون‌بری کنید.
 
 ## پیش از تصمیم، اندازه بگیرید
 
