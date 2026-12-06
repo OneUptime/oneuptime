@@ -151,7 +151,7 @@ Auditlogging staat bij het begin uit en legt niets vast van vóór het aanzetten
 :::details Er ontbreekt een wijziging in het auditlogboek
 Controleer of de resource bij [Wat wordt vastgelegd](#wat-wordt-vastgelegd) staat, en of de wijziging is gedaan nadat auditlogging werd aangezet. Een wijziging die OneUptime zelf deed, wordt alleen vastgelegd met **Systeemgebeurtenissen opslaan** aan.
 
-Host u OneUptime zelf, dan wordt een vermelding die ClickHouse niet kon opslaan bewaard tot een hoofdbeheerder het opslaan opnieuw probeert: de eerste pagina van OneUptime-gezondheid, in het Admin Dashboard, zegt hoeveel het er zijn en biedt aan het opnieuw te proberen. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
+Host u OneUptime zelf, dan wordt een vermelding die ClickHouse niet kon opslaan bewaard tot een hoofdbeheerder het opslaan opnieuw probeert: de eerste pagina van OneUptime-gezondheid, in het Admin Dashboard, zegt hoeveel het er zijn en biedt aan het opnieuw te proberen. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#wanneer-auditlogvermeldingen-niet-konden-worden-opgeslagen).
 :::
 
 ## Volgende stappen
