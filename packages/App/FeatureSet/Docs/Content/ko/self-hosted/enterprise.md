@@ -54,8 +54,8 @@ flowchart TB
 | [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels): 회사 앱 같은 자체 서비스를 통한 호출 | 아니요 | 예 | 해당 없음 |
 | [세션 길이](/docs/self-hosted/session-length): 로그인 상태가 유지되는 시간과 OneUptime을 사용하지 않고 유지되는 시간 | 아니요 | 예 | 해당 없음 |
 | ClickHouse 용량 보기, 용량 경고, 디스크 자동 정리 | 예 | 예 | 해당 없음 |
-| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | 예 | 예 | 해당 없음 |
-| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | 예 | 예 | 해당 없음 |
+| OneUptime 상태: 확인이 필요한 항목, 이메일 경고가 있는 용량, 장애 알림, 상태 로그 | 예 | 예 | 해당 없음 |
+| Admin Dashboard의 마이그레이션 상태, 지원 번들, 진단 로그, 글로벌 프로브, PostgreSQL 잠금 대기, 백그라운드 작업이 실패한 이유, 언제 무엇에 확인이 필요했는지, 서버에서 바뀐 것 | 예 | 예 | 해당 없음 |
 | Enterprise 라이선스, 좌석, 인스턴스 관리 | 아니요 | 예 | 해당 없음 |
 
 두 에디션 모두에서 싱글 사인온에는 프로젝트, 비공개 상태 페이지, 인스턴스 전체에 대한 "Require SSO to sign in"이 포함됩니다.

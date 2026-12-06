@@ -69274,5 +69274,7 @@
   "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.": "de seneste tilkald, der blev sendt til dig via {{methods}}, blev ikke leveret. Tilkald når stadig frem til dig via {{others}}.",
   "Instance VAPID Key": "Instansens VAPID-nøgle",
   "Instance VAPID Keys": "Instansens VAPID-nøgler",
-  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Intern: det nøglepar, som denne installation sender push-beskeder til browsere med, når VAPID_PUBLIC_KEY og VAPID_PRIVATE_KEY ikke er sat."
+  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Intern: det nøglepar, som denne installation sender push-beskeder til browsere med, når VAPID_PUBLIC_KEY og VAPID_PRIVATE_KEY ikke er sat.",
+  "Message Template": "Message Template",
+  "Message Values": "Message Values"
 }

@@ -69274,5 +69274,7 @@
   "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.": "最近透過 {{methods}} 傳送給你的呼叫都未送達。呼叫仍可透過 {{others}} 送達你。",
   "Instance VAPID Key": "執行個體 VAPID 金鑰",
   "Instance VAPID Keys": "執行個體 VAPID 金鑰",
-  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "內部：未設定 VAPID_PUBLIC_KEY 和 VAPID_PRIVATE_KEY 時，此安裝用來向瀏覽器推播的金鑰組。"
+  "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "內部：未設定 VAPID_PUBLIC_KEY 和 VAPID_PRIVATE_KEY 時，此安裝用來向瀏覽器推播的金鑰組。",
+  "Message Template": "Message Template",
+  "Message Values": "Message Values"
 }
