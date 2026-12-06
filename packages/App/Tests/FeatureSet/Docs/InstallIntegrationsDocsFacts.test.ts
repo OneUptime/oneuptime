@@ -161,6 +161,9 @@ const SOURCES: Record<string, string> = {
   globalConfigFromEnv:
     "packages/App/FeatureSet/Workers/DataMigrations/UpdateGlobalCongfigFromEnv.ts",
   startServer: `${COMMON_SERVER}/Utils/StartServer.ts`,
+  // The status routes, mounted at / for every host name (#12985).
+  statusApi: `${COMMON_SERVER}/API/StatusAPI.ts`,
+  commonApi: `${COMMON_SERVER}/API/Index.ts`,
   serviceRoute: "packages/Common/ServiceRoute.ts",
   accountsApiPaths: "packages/App/FeatureSet/Accounts/src/Utils/ApiPaths.ts",
   postgresMigrations: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrations/Index.ts`,
@@ -2221,6 +2224,175 @@ describe("Docker Compose, against the compose files and scripts", () => {
       expect(mcp).toContain(stream);
       expect(blockFrom(example, "location /mcp {", "}")).toContain(stream);
     }
+  });
+
+  /*
+   * The recipes of Configure the proxy, one tab for each proxy (#12985):
+   * each keeps the limits of OneUptime's own ingress it has a setting for,
+   * and ends with the config.env lines of the steps above, its own hop
+   * counted, and what npm run doctor -- --all then says.
+   */
+  it("each proxy recipe keeps the ingress's limits, and ends with config.env's lines and what the doctor then says", () => {
+    const steps: string = page.slice(
+      page.indexOf("### Use your own reverse proxy"),
+      page.indexOf("### Custom domains behind your own proxy"),
+    );
+    const tabs: string = blockFrom(
+      steps.slice(steps.indexOf("#### Configure the proxy")),
+      ":::tabs\n",
+      "\n:::\n",
+    );
+    const recipes: Map<string, string> = new Map<string, string>(
+      tabs
+        .split("\n@tab ")
+        .slice(1)
+        .map((recipe: string): [string, string] => {
+          return [recipe.slice(0, recipe.indexOf("\n")), recipe];
+        }),
+    );
+    const recipe: (title: string) => string = (title: string): string => {
+      expect({ title, known: recipes.has(title) }).toEqual({
+        title,
+        known: true,
+      });
+
+      return recipes.get(title) as string;
+    };
+
+    expect([...recipes.keys()]).toEqual([
+      "Caddy",
+      "Nginx",
+      "Traefik",
+      "HAProxy",
+      "Apache",
+      "Cloudflare Tunnel",
+      "AWS ALB",
+    ]);
+
+    // The settings each recipe ends with are those the steps above set.
+    const ports: string = fencedBlocks(
+      blockFrom(steps, "#### Move the ingress off ports 80 and 443", "#### "),
+      'ini title="config.env"',
+    )[0] as string;
+    const behindProxy: Array<string> = (
+      fencedBlocks(
+        blockFrom(
+          steps,
+          "#### Tell OneUptime it is behind a proxy",
+          "#### Restart",
+        ),
+        'ini title="config.env"',
+      )[0] as string
+    ).split("\n");
+
+    expect(ports.split("\n")).toContain("ONEUPTIME_HTTP_PORT=127.0.0.1:8080");
+
+    for (const line of [
+      "HTTP_PROTOCOL=https",
+      "PROVISION_SSL=false",
+      "TRUSTED_PROXY_HOPS=2",
+    ]) {
+      expect(behindProxy).toContain(line);
+    }
+
+    /*
+     * What the doctor says of a proxy that passes on the host name and
+     * X-Forwarded-Proto (proxyFindings): a check that passed, which --all
+     * prints.
+     */
+    const doctor: string = readSource("doctor");
+
+    expect(doctor).toContain(
+      '`Requests to ${publicUrl} reach OneUptime with their host name${publicUrl.indexOf("https:") === 0 ? " and as HTTPS" : ""}.`',
+    );
+    expect(doctor).toContain('const showAll = argv.indexOf("--all") !== -1;');
+    expect(doctor).toContain('concat(showAll ? ofLevel("ok") : [])');
+
+    const doctorSays: string =
+      "`npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`";
+    // Who TRUSTED_PROXY_HOPS=2 counts besides the ingress: the hop that adds the visitor.
+    const counted: Record<string, string> = {
+      Caddy: "Caddy",
+      Nginx: "Nginx",
+      Traefik: "Traefik",
+      HAProxy: "HAProxy",
+      Apache: "Apache",
+      "Cloudflare Tunnel": "Cloudflare",
+      "AWS ALB": "the load balancer",
+    };
+
+    for (const [title, text] of recipes) {
+      expect({ title, ends: text.trimEnd().endsWith(doctorSays) }).toEqual({
+        title,
+        ends: true,
+      });
+      expect({
+        title,
+        settings: text.includes(
+          `: \`HTTP_PROTOCOL=https\`, \`PROVISION_SSL=false\` and \`TRUSTED_PROXY_HOPS=2\`, which counts ${counted[title]} and the ingress`,
+        ),
+      }).toEqual({ title, settings: true });
+    }
+
+    // Those on this server send OneUptime's visitors where the first step publishes the ingress.
+    for (const title of ["Traefik", "HAProxy", "Apache"]) {
+      expect(recipe(title)).toContain("127.0.0.1:8080");
+    }
+    expect(recipe("Cloudflare Tunnel")).toContain(
+      "service: http://localhost:8080",
+    );
+    // The load balancer, on another machine, skips that step.
+    expect(recipe("AWS ALB")).toContain("skip the first step above");
+
+    // The ingress's own limits: 50 MB of body, 300 seconds for its slowest answers.
+    const ingress: string = readSource("ingressConfig");
+
+    expect(blockFrom(ingress, "location /api {", "\n    }\n")).toContain(
+      "client_max_body_size 50M;",
+    );
+    expect(
+      blockFrom(ingress, 'location ~ "^/api/(ai-chat/', "\n    }\n"),
+    ).toContain("proxy_read_timeout 300s;");
+
+    expect(recipe("Traefik")).toContain("readTimeout: 300s");
+
+    for (const line of [
+      "option forwardfor",
+      "http-request set-header X-Forwarded-Proto https",
+      "timeout client  300s",
+      "timeout server  300s",
+      "timeout tunnel  1h",
+    ]) {
+      expect(recipe("HAProxy")).toContain(line);
+    }
+
+    for (const line of [
+      "sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite",
+      "ProxyPreserveHost On",
+      'RequestHeader set X-Forwarded-Proto "https"',
+      "ProxyTimeout 300",
+      `LimitRequestBody ${50 * 1024 * 1024}`,
+      "RewriteCond %{HTTP:Upgrade} =websocket [NC]",
+      "ProxyPass        /mcp http://127.0.0.1:8080/mcp flushpackets=on",
+    ]) {
+      expect(recipe("Apache")).toContain(line);
+    }
+
+    expect(recipe("Cloudflare Tunnel")).toContain(
+      "It ends a request with error 524 when OneUptime takes more than 100 seconds to answer it, where OneUptime's own ingress waits 300 seconds.",
+    );
+    expect(recipe("AWS ALB")).toContain(
+      "An idle timeout of 300 seconds in the load balancer's attributes, in place of 60",
+    );
+
+    // The load balancer's health check: the liveness route, mounted for every host name.
+    expect(recipe("AWS ALB")).toContain(
+      "health checks on the path `/status/live`, which OneUptime answers whatever the host name.",
+    );
+    expect(readSource("statusApi")).toContain('router.get("/status/live"');
+    expect(readSource("commonApi")).toContain(
+      'app.use([`/${data.appName}`, "/"], StatusAPI.init(data.statusOptions));',
+    );
   });
 
   it("the ingress serves the whole application only on HOST and localhost", () => {
