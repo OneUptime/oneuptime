@@ -146,7 +146,7 @@ npm run doctor
 
 Den kontrollerar varje container, `config.env`, att `HOST` når den här servern, certifikatet och ledigt diskutrymme, och frågar OneUptime vad det ser av sig självt, som e-post och sonder. Varje problem kommer med sin lösning: se [Kontrollera din installation](/docs/installation/docker-compose#kontrollera-din-installation).
 @tab Kubernetes
-Kör diagrammets diagnosskript mot ditt kluster, som [diagrammets felsökningsguide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) visar. Det läser bara, och slutar med en sammanfattning av vad det hittade, det värsta först.
+Ladda ned diagrammets diagnosskript från din OneUptime och kör det mot ditt kluster, som [Kontrollera din installation](/docs/installation/kubernetes#kontrollera-din-installation) visar. Det läser bara, och slutar med en sammanfattning av vad det hittade, det värsta först.
 :::
 
 **Det fungerade när** doctor slutar med **Everything looks right.** och avslutas med `0`. Den avslutas med `1` när något behöver åtgärdas, och med `2` när den inte kunde köra sina kontroller. På Kubernetes avslutas diagnostikskriptet på samma sätt: med `0` när dess sammanfattning inte har något `CRITICAL`-fynd och varje kontroll kördes, `1` när något behöver åtgärdas, och `2` när det inte kunde köra en kontroll, som dess sammanfattning listar under `COULD NOT CHECK`.

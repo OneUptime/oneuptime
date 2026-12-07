@@ -146,7 +146,7 @@ npm run doctor
 
 它会检查每个容器、`config.env`、`HOST` 能否到达这台服务器、证书和剩余磁盘，并询问 OneUptime 它看到的自身状态，例如邮件和探测器。每个问题都附带修复方法：参见[检查你的安装](/docs/installation/docker-compose#检查你的安装)。
 @tab Kubernetes
-按 [chart 的故障排除指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步骤，针对你的集群运行 chart 的诊断脚本。它只读取，最后按严重程度给出它发现的问题摘要。
+按 [检查你的安装](/docs/installation/kubernetes#检查你的安装)中的步骤，从你的 OneUptime 下载 chart 的诊断脚本，并针对你的集群运行它。它只读取，最后按严重程度给出它发现的问题摘要。
 :::
 
 **已生效的标志：** doctor 以 **Everything looks right.** 结束，并以 `0` 退出。有需要修复的问题时以 `1` 退出，无法运行检查时以 `2` 退出。在 Kubernetes 上，诊断脚本以同样的方式退出：摘要中没有 `CRITICAL` 发现且每项检查都已运行时以 `0` 退出，有需要修复的问题时以 `1` 退出，无法运行某项检查时以 `2` 退出，摘要会把这类检查列在 `COULD NOT CHECK` 下。

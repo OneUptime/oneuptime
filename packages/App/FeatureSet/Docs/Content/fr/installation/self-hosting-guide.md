@@ -146,7 +146,7 @@ npm run doctor
 
 Il vérifie chaque conteneur, `config.env`, que `HOST` atteint ce serveur, le certificat et l'espace disque libre, et demande à OneUptime ce qu'il voit de lui-même, comme l'e-mail et les sondes. Chaque problème vient avec sa solution : voir [Vérifier votre installation](/docs/installation/docker-compose#vérifier-votre-installation).
 @tab Kubernetes
-Lancez le script de diagnostic du chart contre votre cluster, comme le montre le [guide de dépannage du chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it). Il ne fait que lire, et se termine par un résumé de ce qu'il a trouvé, le plus grave d'abord.
+Téléchargez le script de diagnostic du chart depuis votre OneUptime et lancez-le contre votre cluster, comme le montre [Vérifier votre installation](/docs/installation/kubernetes#vérifier-votre-installation). Il ne fait que lire, et se termine par un résumé de ce qu'il a trouvé, le plus grave d'abord.
 :::
 
 **Cela a fonctionné quand** le doctor se termine par **Everything looks right.** et sort avec `0`. Il sort avec `1` quand quelque chose est à corriger, et avec `2` quand il n'a pas pu faire ses vérifications. Sur Kubernetes, le script de diagnostic sort de la même façon : avec `0` quand son résumé n'a aucun constat `CRITICAL` et que chaque vérification a tourné, `1` quand quelque chose est à corriger, et `2` quand il n'a pas pu exécuter une vérification, que son résumé liste alors sous `COULD NOT CHECK`.

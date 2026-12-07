@@ -146,7 +146,7 @@ npm run doctor
 
 It checks every container, `config.env`, that `HOST` reaches this server, the certificate and free disk, and asks OneUptime what it sees of itself, such as email and probes. Each problem comes with its fix: see [Check your installation](/docs/installation/docker-compose#check-your-installation).
 @tab Kubernetes
-Run the chart's diagnostics script against your cluster, as the [chart's troubleshooting guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) shows. It only reads, and it ends with a summary of what it found, worst first.
+Download the chart's diagnostics script from your OneUptime and run it against your cluster, as [Check your installation](/docs/installation/kubernetes#check-your-installation) shows. It only reads, and it ends with a summary of what it found, worst first.
 :::
 
 **It worked when** the doctor ends with **Everything looks right.** and exits with `0`. It exits with `1` when something needs fixing, and with `2` when it could not run its checks. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
