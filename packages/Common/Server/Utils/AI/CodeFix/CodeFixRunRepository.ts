@@ -8,6 +8,7 @@ import Alert from "../../../../Models/DatabaseModels/Alert";
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import CodeFixTaskContext, {
   PerformanceCodeLocation,
+  getRumUxFixStackTrace,
 } from "../../../../Types/AI/CodeFixTaskContext";
 import CodeFixTaskType, {
   CodeFixContextKind,
@@ -164,6 +165,18 @@ export default class CodeFixRunRepository {
       return {
         stackTrace: null,
         serviceName: data.taskContext?.serviceName || null,
+      };
+    }
+
+    if (data.taskType === CodeFixTaskType.FixRumUx) {
+      return {
+        stackTrace:
+          getRumUxFixStackTrace(data.taskContext?.rumUxFix) ||
+          getPerformanceStackTrace(data.taskContext?.codeLocations),
+        serviceName:
+          data.taskContext?.rumUxFix?.rumApplicationName ||
+          data.taskContext?.serviceName ||
+          null,
       };
     }
 

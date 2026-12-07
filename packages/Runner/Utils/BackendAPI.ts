@@ -12,10 +12,12 @@ import {
   CostOptimizationFixTaskContext,
   getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
+  getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
   ImplicatedSpan,
   PerformanceFinding,
+  RumUxFixTaskContext,
   TelemetryLeakFixTaskContext,
 } from "Common/Types/AI/CodeFixTaskContext";
 import { CodeTaskAgentDetails } from "Common/Types/AI/CodeTask";
@@ -99,7 +101,13 @@ interface CodeRepositoriesResponse {
 }
 
 interface SubjectTaskDetailsResponse {
-  subjectType: "incident" | "alert" | "trace" | "service" | "infrastructure";
+  subjectType:
+    | "incident"
+    | "alert"
+    | "trace"
+    | "service"
+    | "infrastructure"
+    | "rum";
   subjectTitle: string;
   analysisMarkdown: string;
   serviceName: string | null;
@@ -117,6 +125,8 @@ interface SubjectTaskDetailsResponse {
   infrastructureFix?: unknown;
   // A service's telemetry leaks fixed in its code (FixSensitiveDataInTelemetry) only.
   telemetryLeakFix?: unknown;
+  // A frontend RUM UX regression fix (FixRumUx) only.
+  rumUxFix?: unknown;
   // Compact episodic memory brief for this repository/service (#13191).
   memoryBrief?: string | null;
   // FinOps-to-Code right-sizing PR (FixCostOptimization) only.
@@ -251,7 +261,13 @@ export interface CodeRepositoryInfo {
  * stack trace before the name-match / only-repository fallbacks).
  */
 export interface SubjectTaskDetails {
-  subjectType: "incident" | "alert" | "trace" | "service" | "infrastructure";
+  subjectType:
+    | "incident"
+    | "alert"
+    | "trace"
+    | "service"
+    | "infrastructure"
+    | "rum";
   subjectTitle: string;
   analysisMarkdown: string;
   serviceName: string | null;
@@ -282,6 +298,12 @@ export interface SubjectTaskDetails {
    * every other recipe.
    */
   telemetryLeakFix?: TelemetryLeakFixTaskContext | null | undefined;
+  /*
+   * A frontend RUM UX regression fix (FixRumUx, #13208) only: route, failing
+   * selector/component hint, frustration breakdown, source-mapped JS errors,
+   * network errors, Web Vitals, and funnel evidence. None for other recipes.
+   */
+  rumUxFix?: RumUxFixTaskContext | null | undefined;
   // Compact episodic memory brief for this repository/service (#13191).
   memoryBrief?: string | undefined;
   /*
@@ -908,6 +930,7 @@ export default class BackendAPI {
         data.infrastructureFix,
       ),
       telemetryLeakFix: getTelemetryLeakFixTaskContext(data.telemetryLeakFix),
+      rumUxFix: getRumUxFixTaskContext(data.rumUxFix),
       ...(typeof data.memoryBrief === "string" &&
       data.memoryBrief.trim().length > 0
         ? { memoryBrief: data.memoryBrief }

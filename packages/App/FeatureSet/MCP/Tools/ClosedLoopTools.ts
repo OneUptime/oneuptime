@@ -9,6 +9,7 @@
  * - `list_code_tasks`: list Code Task threads across readable repositories
  * - `list_auto_remediation_suggestions`: list Auto-Remediation suggestions & plans
  * - `get_ai_outcomes`: read AI Results metrics and optional outcome drill-down records
+ * - `get_pull_request_production_verdict`: poll live production verification status & verdict for a tracked PR
  * (Note: `get_ai_investigation` is already registered by `SreIntelligenceTools`
  * and is shared into the `closed-loop` / `ai` toolset without duplication.)
  *
@@ -19,6 +20,7 @@
  * - `trigger_workflow`: trigger a Workflow execution with `WorkflowRunAccess` checks
  * - `confirm_or_dismiss_insight`: record a Confirmed/Dismissed human verdict on an `AIInsight`
  * - `start_code_task`: start an AI Code Task via `CodeTaskRuns` with `CodeTaskAccess` & `CodeTaskGate` (`Project.enableAi`)
+ * - `watch_pull_request_in_production`: register any human or external-agent PR for automated production verification
  *
  * Security invariants:
  * - Strictly single-tenant: `projectId` is ALWAYS derived from the authenticated
@@ -66,6 +68,10 @@ import UserService from "Common/Server/Services/UserService";
 import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import AIRunOutputReadFilter from "Common/Server/Utils/AI/AIRunOutputReadFilter";
+import ExternalPullRequestWatch, {
+  PullRequestProductionVerdictResult,
+  WatchPullRequestResult,
+} from "Common/Server/Utils/AI/CodeFix/ExternalPullRequestWatch";
 import CodeTaskAccess from "Common/Server/Utils/AI/CodeTask/CodeTaskAccess";
 import CodeTaskContextBuilder from "Common/Server/Utils/AI/CodeTask/CodeTaskContextBuilder";
 import CodeTaskGate from "Common/Server/Utils/AI/CodeTask/CodeTaskGate";
@@ -121,6 +127,12 @@ import {
   CodeTaskListFilter,
   CodeTaskSummaryJSON,
 } from "Common/Types/AI/CodeTask";
+import {
+  ExternalPullRequestCheckType,
+  LogPatternFixKind,
+  MetricHealthFixKind,
+  TelemetryFixSignal,
+} from "Common/Types/AI/FixProductionBaseline";
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import AutoRemediationSuggestionStatus from "Common/Types/AutoRemediation/AutoRemediationSuggestionStatus";
 import AutoRemediationVerificationStatus from "Common/Types/AutoRemediation/AutoRemediationVerificationStatus";
@@ -421,6 +433,36 @@ export const CLOSED_LOOP_TOOL_SPECS: ReadonlyArray<ClosedLoopToolSpec> = [
       additionalProperties: false,
     },
   },
+  {
+    name: "get_pull_request_production_verdict",
+    title: "Get Pull Request Production Verdict",
+    description:
+      "Poll live production verification status (NotStarted, WaitingForDeploy, Watching, Verified, Regressed, Unverifiable), deploy details, and verdict summary for a tracked pull request.",
+    readOnly: true,
+    idempotent: true,
+    operation: OneUptimeOperation.Read,
+    domainToolsets: ["closed-loop", "sre"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        pullRequestId: { type: "string", description: "Tracked PR UUID." },
+        pullRequestUrl: {
+          type: "string",
+          description: "GitHub/GitLab/Forgejo PR URL.",
+        },
+        codeRepositoryId: {
+          type: "string",
+          description: "CodeRepository UUID.",
+        },
+        pullRequestNumber: {
+          type: "number",
+          minimum: 1,
+          description: "PR number.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 
   // Write tools
   {
@@ -587,6 +629,87 @@ export const CLOSED_LOOP_TOOL_SPECS: ReadonlyArray<ClosedLoopToolSpec> = [
         },
       },
       required: ["repositoryId", "message"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "watch_pull_request_in_production",
+    title: "Watch Pull Request in Production",
+    description:
+      "Register any GitHub/GitLab/Forgejo pull request for automated post-deploy production verification (exception, p99 latency, recurrence, telemetry, profile, log, metric, or deploy guardrails) and optional PR verdict comments.",
+    readOnly: false,
+    openWorld: true,
+    idempotent: true,
+    operation: OneUptimeOperation.Create,
+    domainToolsets: ["closed-loop"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        pullRequestUrl: {
+          type: "string",
+          description: "GitHub/GitLab/Forgejo PR URL.",
+        },
+        codeRepositoryId: {
+          type: "string",
+          description: "CodeRepository UUID.",
+        },
+        pullRequestNumber: {
+          type: "number",
+          minimum: 1,
+          description: "PR number.",
+        },
+        checkType: {
+          type: "string",
+          enum: Object.values(ExternalPullRequestCheckType),
+        },
+        exceptionId: {
+          type: "string",
+          description: "TelemetryException UUID.",
+        },
+        exceptionFingerprint: { type: "string" },
+        serviceId: { type: "string", description: "Service UUID." },
+        spanName: { type: "string", description: "Span/operation name." },
+        incidentId: { type: "string", description: "Incident UUID." },
+        alertId: { type: "string", description: "Alert UUID." },
+        monitorIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Monitor UUIDs.",
+        },
+        insightId: { type: "string", description: "AIInsight UUID." },
+        profileFunction: { type: "string" },
+        profileFileName: { type: "string" },
+        profileType: { type: "string" },
+        logKind: {
+          type: "string",
+          enum: Object.values(LogPatternFixKind),
+        },
+        logPattern: { type: "string" },
+        logSearchText: { type: "string" },
+        metricKind: {
+          type: "string",
+          enum: Object.values(MetricHealthFixKind),
+        },
+        metricName: { type: "string" },
+        attributeKey: { type: "string" },
+        namePattern: { type: "string" },
+        telemetrySignals: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: Object.values(TelemetryFixSignal),
+          },
+        },
+        telemetryCandidates: {
+          type: "array",
+          items: { type: "string" },
+        },
+        title: { type: "string", maxLength: 100 },
+        mergeCommitSha: { type: "string" },
+        postVerdictComment: { type: "boolean" },
+        guardrailWatchHours: { type: "number", minimum: 1, maximum: 168 },
+        source: { type: "string", maxLength: 100 },
+      },
       additionalProperties: false,
     },
   },
@@ -2874,6 +2997,122 @@ async function handleStartCodeTask(
   };
 }
 
+async function handleWatchPullRequestInProduction(
+  args: Record<string, unknown>,
+  ctx: ClosedLoopToolContext,
+  dashboardBaseUrl?: string | undefined,
+): Promise<JSONObject> {
+  await ServerProducts.assertProductIsOn(ProductKey.Code);
+
+  const result: WatchPullRequestResult =
+    await ExternalPullRequestWatch.watchPullRequest({
+      projectId: ctx.projectId,
+      props: ctx.props,
+      input: args,
+    });
+
+  const summaryPass: { text: string; count: number; truncated: boolean } =
+    redactText(result.productionSummary, MAX_SUMMARY_SNIPPET_LENGTH);
+  const citationUrl: string | undefined = buildDashboardUrl({
+    projectId: ctx.projectId,
+    subPath: `code/repository/${encodeURIComponent(result.codeRepositoryId)}`,
+    dashboardBaseUrl,
+  });
+
+  return {
+    success: true,
+    tool: "watch_pull_request_in_production",
+    pullRequestId: result.pullRequestId,
+    codeRepositoryId: result.codeRepositoryId,
+    pullRequestNumber: result.pullRequestNumber,
+    ...(result.pullRequestUrl ? { pullRequestUrl: result.pullRequestUrl } : {}),
+    pullRequestState: result.pullRequestState,
+    status: result.status,
+    ...(result.productionStatus
+      ? { productionStatus: result.productionStatus }
+      : {}),
+    productionCheck: result.productionCheck,
+    watchMode: result.watchMode,
+    postVerdictComment: result.postVerdictComment,
+    alreadyRegistered: result.alreadyRegistered,
+    ...(summaryPass.text ? { productionSummary: summaryPass.text } : {}),
+    ...(result.mergedAt ? { mergedAt: result.mergedAt } : {}),
+    ...(result.mergeCommitSha ? { mergeCommitSha: result.mergeCommitSha } : {}),
+    redactionCount: summaryPass.count,
+    citation: {
+      label: `Watching PR #${result.pullRequestNumber} (${result.productionCheck})`,
+      ...(citationUrl ? { url: citationUrl } : {}),
+    },
+  };
+}
+
+async function handleGetPullRequestProductionVerdict(
+  args: Record<string, unknown>,
+  ctx: ClosedLoopToolContext,
+  dashboardBaseUrl?: string | undefined,
+): Promise<JSONObject> {
+  const result: PullRequestProductionVerdictResult =
+    await ExternalPullRequestWatch.getPullRequestVerdict({
+      projectId: ctx.projectId,
+      props: ctx.props,
+      input: args,
+    });
+
+  const summaryPass: { text: string; count: number; truncated: boolean } =
+    redactText(result.productionSummary, MAX_SUMMARY_SNIPPET_LENGTH);
+  const citationUrl: string | undefined = buildDashboardUrl({
+    projectId: ctx.projectId,
+    subPath: result.codeRepositoryId
+      ? `code/repository/${encodeURIComponent(result.codeRepositoryId)}`
+      : "code",
+    dashboardBaseUrl,
+  });
+
+  return {
+    success: true,
+    tool: "get_pull_request_production_verdict",
+    pullRequestId: result.pullRequestId,
+    ...(result.codeRepositoryId
+      ? { codeRepositoryId: result.codeRepositoryId }
+      : {}),
+    ...(result.pullRequestNumber !== undefined
+      ? { pullRequestNumber: result.pullRequestNumber }
+      : {}),
+    ...(result.pullRequestUrl ? { pullRequestUrl: result.pullRequestUrl } : {}),
+    pullRequestState: result.pullRequestState,
+    status: result.status,
+    ...(result.productionStatus
+      ? { productionStatus: result.productionStatus }
+      : {}),
+    ...(result.productionCheck
+      ? { productionCheck: result.productionCheck }
+      : {}),
+    ...(result.watchMode ? { watchMode: result.watchMode } : {}),
+    ...(summaryPass.text ? { productionSummary: summaryPass.text } : {}),
+    ...(result.mergedAt ? { mergedAt: result.mergedAt } : {}),
+    ...(result.mergeCommitSha ? { mergeCommitSha: result.mergeCommitSha } : {}),
+    ...(result.deployedAt ? { deployedAt: result.deployedAt } : {}),
+    ...(result.deployedVersion
+      ? { deployedVersion: result.deployedVersion }
+      : {}),
+    ...(result.deployedCommitSha
+      ? { deployedCommitSha: result.deployedCommitSha }
+      : {}),
+    ...(result.productionCheckedAt
+      ? { productionCheckedAt: result.productionCheckedAt }
+      : {}),
+    ...(result.verdictCommentUrl
+      ? { verdictCommentUrl: result.verdictCommentUrl }
+      : {}),
+    isFinal: result.isFinal,
+    redactionCount: summaryPass.count,
+    citation: {
+      label: `PR #${result.pullRequestNumber ?? result.pullRequestId} verdict: ${result.status}`,
+      ...(citationUrl ? { url: citationUrl } : {}),
+    },
+  };
+}
+
 /*
  * ---------------------------------------------------------------------------
  * Public Dispatcher
@@ -2964,6 +3203,12 @@ export async function executeClosedLoopTool(
           ctx,
           options?.dashboardBaseUrl,
         );
+      case "get_pull_request_production_verdict":
+        return await handleGetPullRequestProductionVerdict(
+          safeArgs,
+          ctx,
+          options?.dashboardBaseUrl,
+        );
       case "record_deployment":
         return await handleRecordDeployment(
           safeArgs,
@@ -2990,6 +3235,12 @@ export async function executeClosedLoopTool(
         );
       case "start_code_task":
         return await handleStartCodeTask(
+          safeArgs,
+          ctx,
+          options?.dashboardBaseUrl,
+        );
+      case "watch_pull_request_in_production":
+        return await handleWatchPullRequestInProduction(
           safeArgs,
           ctx,
           options?.dashboardBaseUrl,

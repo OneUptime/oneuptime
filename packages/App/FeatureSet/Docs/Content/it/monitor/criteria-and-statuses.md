@@ -202,7 +202,7 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | Una policy di reperibilità non raggiunge nessuno in questo momento. | **Apri policy di reperibilità** |
 | Una policy di reperibilità non raggiunge nessuno in questo momento in un livello di escalation successivo. | **Apri policy di reperibilità** |
 | Una policy di reperibilità ha la ripetizione attiva con 0 ripetizioni, quindi si ferma dopo un passaggio. | **Apri policy di reperibilità** |
-| Qualcuno che una policy avvisa non è raggiungibile: si è disiscritto, non ha metodi verificati, o non ha regole per la gravità in un progetto senza ripiego. | **Apri prontezza** |
+| Qualcuno che una policy avvisa non è raggiungibile: si è disiscritto, non ha metodi verificati, riceve notifiche solo su numeri le cui ultime notifiche non sono state consegnate, o non ha regole per la gravità in un progetto senza ripiego. | **Apri prontezza** |
 | SMS, chiamate, WhatsApp o Telegram sono disattivati nel progetto. | **Apri canali di notifica** |
 | Il progetto non ha più credito per SMS e chiamate (OneUptime Cloud). | **Apri fatturazione** |
 | Il server non può ancora inviare email o SMS, né fare chiamate. | **Apri il Pannello amministratore**, per gli amministratori del server |

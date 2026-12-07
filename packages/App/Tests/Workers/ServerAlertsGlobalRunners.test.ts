@@ -53,8 +53,8 @@ import { SpyInstance } from "jest-mock";
  * Minute by minute, Workers Runner:UpdateLiveStatus marks it by the rules
  * it follows (RunnerOfflineEpisode), and every five minutes the Outage
  * Notifications job reads the marks: one notification that it is offline,
- * one that it is back once the hour since allows, and nothing for a stop
- * shorter than the alive window. OneUptime Health names it while it is
+ * one that it is back on its next look after that (#13065), and nothing for
+ * a stop shorter than the alive window. OneUptime Health names it while it is
  * silent, and not once it heartbeats again.
  *
  * The database, where the server stands, and the senders are stood in for.
@@ -329,7 +329,7 @@ afterEach(() => {
 });
 
 describe("the install's own global Runner stops for six minutes", () => {
-  test("one Outage Notification says it is offline, and one that it is back, an hour on", async () => {
+  test("one Outage Notification says it is offline, and one that it is back, on the job's next look after it heartbeats again (#13065)", async () => {
     // It has run for an hour, and the job has seen it running.
     await run({
       from: -60,
@@ -341,28 +341,38 @@ describe("the install's own global Runner stops for six minutes", () => {
     expect(sent).toEqual([]);
 
     // Stopped at minute 0, started again at minute 6.
+    const toldAt: Array<string> = [];
     await run({
       from: 0,
       to: 59,
       isStoppedAt: (minute: number): boolean => {
         return minute >= 0 && minute < 6;
       },
+      onMinute: (minute: number): void => {
+        while (toldAt.length < sent.length) {
+          toldAt.push(`${minute} ${sent[toldAt.length]!.channel}`);
+        }
+      },
     });
 
-    // Push, SMS and the Admin Notification Email: one notification.
+    // Push, SMS and the Admin Notification Email: one notification each way.
     expect(
       sent.map((one: Sent): string => {
-        return one.channel;
+        return `${one.channel}: ${one.text}`;
       }),
-    ).toEqual(["push", "sms", "email"]);
+    ).toEqual([
+      "push: Global Runner of oneuptime.acme.io is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health: http://oneuptime.acme.io/admin/health",
+      "sms: Global Runner of oneuptime.acme.io is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health: http://oneuptime.acme.io/admin/health",
+      "email: Global Runner of oneuptime.acme.io is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health: http://oneuptime.acme.io/admin/health",
+      "push: Global Runners of oneuptime.acme.io heartbeat again: none is offline.",
+      "sms: Global Runners of oneuptime.acme.io heartbeat again: none is offline.",
+      "email: Global Runners of oneuptime.acme.io heartbeat again: none is offline.",
+    ]);
 
-    for (const one of sent) {
-      expect(one.text).toBe(
-        "Global Runner of oneuptime.acme.io is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health: http://oneuptime.acme.io/admin/health",
-      );
-    }
+    // Back since minute 6: said by the job's look at minute 10, not at minute 60.
+    expect(toldAt.slice(3)).toEqual(["10 push", "10 sms", "10 email"]);
 
-    // Back since minute 6, said once the hour since the first message allows.
+    // Running on: nothing more.
     sent = [];
     await run({
       from: 60,
@@ -372,15 +382,7 @@ describe("the install's own global Runner stops for six minutes", () => {
       },
     });
 
-    expect(
-      sent.map((one: Sent): string => {
-        return `${one.channel}: ${one.text}`;
-      }),
-    ).toEqual([
-      "push: Global Runners of oneuptime.acme.io heartbeat again: none is offline.",
-      "sms: Global Runners of oneuptime.acme.io heartbeat again: none is offline.",
-      "email: Global Runners of oneuptime.acme.io heartbeat again: none is offline.",
-    ]);
+    expect(sent).toEqual([]);
   });
 
   test("OneUptime Health names it while it is silent, and not once it heartbeats again", async () => {

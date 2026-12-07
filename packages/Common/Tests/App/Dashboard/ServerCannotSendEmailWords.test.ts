@@ -103,6 +103,9 @@ const DASHBOARD_SENTENCES: Array<string> = [
   SERVER_EMAIL_COPY.emailNotSentForAdmin,
   SERVER_EMAIL_COPY.emailNotSentAskAdmin,
   SERVER_EMAIL_COPY.emailNotSentCheckAddress,
+  // Or one their own mail server refused (#13093).
+  SERVER_EMAIL_COPY.emailBouncedPill,
+  SERVER_EMAIL_COPY.emailBounced,
   // Resend Invitation, which that advice names (#9519).
   ...Object.values(RESEND_INVITATION_COPY),
 ];

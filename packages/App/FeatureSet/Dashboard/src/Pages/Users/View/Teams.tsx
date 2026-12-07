@@ -63,6 +63,8 @@ const UserViewTeams: FunctionComponent<PageComponentProps> = (
     teamMemberId: ObjectID;
     // Their latest invitation email was not sent, on a server that sends email.
     isEmailNotSent: boolean;
+    // Sent, and their own mail server refused it (#13093).
+    isEmailBounced: boolean;
   } | null>(null);
   const membersNotSignedUp: MembersNotSignedUp = useMembersNotSignedUp(
     canGetInvitationLinks(serverEmail),
@@ -146,6 +148,7 @@ const UserViewTeams: FunctionComponent<PageComponentProps> = (
             setInvitationLinkFor({
               teamMemberId: item.id,
               isEmailNotSent: false,
+              isEmailBounced: false,
             });
           }
 
@@ -219,6 +222,9 @@ const UserViewTeams: FunctionComponent<PageComponentProps> = (
                 isEmailNotSent:
                   !cannotSendEmail(serverEmail) &&
                   Boolean(invitationEmailsNotSent.getNotSent(item)),
+                isEmailBounced:
+                  !cannotSendEmail(serverEmail) &&
+                  invitationEmailsNotSent.getNotSent(item)?.isBounced === true,
               });
             },
           }),
@@ -307,6 +313,7 @@ const UserViewTeams: FunctionComponent<PageComponentProps> = (
         <InvitationLinkModal
           teamMemberId={invitationLinkFor.teamMemberId}
           isEmailNotSent={invitationLinkFor.isEmailNotSent}
+          isEmailBounced={invitationLinkFor.isEmailBounced}
           onClose={() => {
             setInvitationLinkFor(null);
           }}

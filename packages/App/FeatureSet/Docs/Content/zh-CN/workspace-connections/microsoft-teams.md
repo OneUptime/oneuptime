@@ -315,7 +315,7 @@ Microsoft 拒绝了发布，因为机器人不在该团队中。将应用添加�
 :::
 
 :::details Microsoft Teams 卡片或规则显示异常
-当 Microsoft Teams 拒绝 OneUptime 为项目发布的每条消息时，项目的 Microsoft Teams 卡片会显示 **异常**，并说明从何时开始以及 Microsoft Teams 返回了什么：Teams 管理员阻止了该应用（`403 BotDisabledByAdmin`），或者连接失去了访问权限（`401`、`403`）。OneUptime 会在 Microsoft 拒绝第一条消息时发现这一点。每次发生这种情况时，项目所有者和项目管理员都会收到一封电子邮件，**配置健康** 也会列出它。如果应用被阻止，请在 Teams 管理中心解除阻止，然后在卡片上按 **重新连接**，这会再次请求 Microsoft 365 管理员授予同意：通知规则会被保留。
+当 Microsoft Teams 拒绝 OneUptime 为项目发布的每条消息时，项目的 Microsoft Teams 卡片会显示 **异常**，并说明从何时开始以及 Microsoft Teams 返回了什么：Teams 管理员阻止了该应用（`403 BotDisabledByAdmin`），或者连接失去了访问权限（`403`，或来自 Microsoft Graph 的 `401`）。OneUptime 会在 Microsoft 拒绝第一条消息时发现这一点。每次发生这种情况时，项目所有者和项目管理员都会收到一封电子邮件，**配置健康** 也会列出它。如果应用被阻止，请在 Teams 管理中心解除阻止，然后在卡片上按 **重新连接**，这会再次请求 Microsoft 365 管理员授予同意：通知规则会被保留。当 Bot Framework 拒绝服务器自己的机器人时（`401`、`BotNotRegistered`），所有项目的消息都会失败，重新连接也无济于事：卡片保持原样，Admin Dashboard 中的 OneUptime 健康状况会说明服务器管理员需要修复什么。
 
 如果某条规则的团队或频道因为应用不在该团队中或频道已被删除而拒绝它发布的消息，该规则会在其卡片上和 **通知规则** 中显示 **异常**，并附上 Microsoft 返回的内容。请将应用添加到该团队，或在规则中选择其他频道。下一条成功发到那里的消息会清除该状态，编辑规则也会清除它。Microsoft 繁忙（`429`、`503`）时不会标记任何内容。
 :::

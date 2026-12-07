@@ -26,7 +26,7 @@ C'est le disque le plus plein qui compte : sur un cluster, c'est le disque le pl
 | 5 points sous le seuil (75 %) | De nouveau sain. La prochaine fois que le disque se remplit, vous êtes de nouveau prévenu. |
 | Sous 85 % après une notification de panne | Une notification de panne indique que le disque a de nouveau de la place. |
 
-Chaque e-mail ne part qu'une fois. Une notification de panne part au plus une fois par heure.
+Chaque e-mail ne part qu'une fois. La notification de panne qui indique que le disque a de nouveau de la place part dans les 5 minutes, et toute autre au plus une fois par heure.
 
 C'est activé pour chaque serveur, nouveau ou mis à niveau. Un serveur mis à niveau depuis une version où c'était désactivé l'active : voir [Mise à niveau](/docs/installation/upgrading#autres-changements-en-18).
 

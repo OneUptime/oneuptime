@@ -668,7 +668,11 @@ describe("RunWorkflow hands each step the workflow it runs for", () => {
         "configuredArguments",
         "executeWorkflow",
         "getRemainingExecutionTimeInMs",
+        // Whether this step is re-entering from a durable suspend (e.g. approval).
+        "isResume",
         "log",
+        // Canvas node identifier for this step: no person in it either.
+        "nodeId",
         "onError",
         "projectId",
         // What the run acts as (#9695): the default permissions, here.

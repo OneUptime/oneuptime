@@ -21,6 +21,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  *     projects): pressed or pointed at, it says why, as the project's Email
  *     Log words it, and - every reader here being a master admin, whom the
  *     row hands the link - that they can still join with it;
+ *   - Email Bounced, when the mail service took it and the person's own
+ *     mail server then refused it for good (#13093): their mail server's
+ *     answer, and - email working - to check the address, then use Resend
+ *     Invitation, which the row offers;
  *   - Invitation Sent, otherwise.
  */
 
@@ -60,7 +64,12 @@ const PendingInvitationPill: FunctionComponent<ComponentProps> = (
   return (
     <InvitationEmailNotSentPill
       statusMessage={props.notSent.statusMessage}
-      advice={INVITATION_EMAIL_NOT_SENT_COPY.forMasterAdmin}
+      isBounced={props.notSent.isBounced}
+      advice={
+        props.notSent.isBounced
+          ? INVITATION_EMAIL_NOT_SENT_COPY.checkAddress
+          : INVITATION_EMAIL_NOT_SENT_COPY.forMasterAdmin
+      }
     />
   );
 };

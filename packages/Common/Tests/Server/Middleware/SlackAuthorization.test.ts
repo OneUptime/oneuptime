@@ -446,9 +446,87 @@ describe("SlackAuthorization.isAuthorizedSlackRequest", () => {
         next,
       );
 
-      expect(slackRequest.mock.calls).toEqual([[false]]);
+      // Its body was not read, so it names no workspace.
+      expect(slackRequest.mock.calls).toEqual([[false, []]]);
       expect(next).not.toHaveBeenCalled();
     });
+
+    /*
+     * Only a refused request that names a Slack workspace a project here is
+     * connected to says anything of the signing secret (#13058), so a
+     * refused one is told with the workspaces its body names.
+     */
+    test.each([
+      [
+        "a slash command: its workspace",
+        { team_id: "T123", command: "/oneuptime" },
+        ["T123"],
+      ],
+      [
+        "a slash command in an Enterprise organization: its workspace, then the organization",
+        { team_id: "T123", enterprise_id: "E456", command: "/oneuptime" },
+        ["T123", "E456"],
+      ],
+      [
+        "a button press: its payload's workspace and organization",
+        {
+          payload: JSON.stringify({
+            type: "block_actions",
+            team: { id: "T123" },
+            enterprise: { id: "E456" },
+          }),
+        },
+        ["T123", "E456"],
+      ],
+      [
+        "an event for the organization's installation: the organization first",
+        {
+          type: "event_callback",
+          team_id: "T123",
+          authorizations: [
+            {
+              enterprise_id: "E456",
+              team_id: null,
+              is_enterprise_install: true,
+            },
+          ],
+        },
+        ["E456", "T123"],
+      ],
+      ["a payload that is not JSON: none", { payload: "{not json" }, []],
+      ["a payload that is JSON but no object: none", { payload: "[1]" }, []],
+    ])(
+      "a refused request names the Slack workspaces of %s",
+      async (_label: string, body: unknown, workspaceIds: Array<string>) => {
+        const slackRequest: jest.SpiedFunction<
+          typeof WorkspaceAppOutcomes.slackRequest
+        > = jest
+          .spyOn(WorkspaceAppOutcomes, "slackRequest")
+          .mockResolvedValue(undefined);
+        const req: OneUptimeRequest = buildRequest(
+          sign(TIMESTAMP, `${RAW_BODY}&tampered=1`),
+          RAW_BODY,
+        );
+
+        Object.assign(req, { body: body });
+
+        await SlackAuthorization.isAuthorizedSlackRequest(req, res, next);
+
+        expect(slackRequest.mock.calls).toEqual([[false, workspaceIds]]);
+        expect(next).not.toHaveBeenCalled();
+      },
+    );
+
+    test.each([
+      ["nothing", undefined],
+      ["text", "team_id=T123"],
+      ["a list", [{ team_id: "T123" }]],
+    ])(
+      "a body that is %s names no workspace",
+      (_label: string, body: unknown) => {
+        expect(SlackAuthorization.getNamedWorkspaceIds(body)).toEqual([]);
+      },
+    );
 
     test.each([
       ["a stale request", sign("1", RAW_BODY), "1"],
