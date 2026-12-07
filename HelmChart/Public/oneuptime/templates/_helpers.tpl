@@ -5826,6 +5826,21 @@ CRDs to be applied by hand first. See postgresql-cnpg-cluster.yaml.
 {{- end -}}
 
 {{/*
+The same for the Altinity operator's ClickHouseInstallation (#13023): "true"
+when the release renders it (oneuptime.altinity.installationRendered), the API
+server does not serve clickhouse.altinity.com/v1 yet, and the chart is
+rendered against a real cluster. A new install has the operator's CRDs from
+its subchart's crds/ directory, which Helm applies before it renders, so this
+is an upgrade that turns the operator on and the built-in ClickHouse off at
+once. See clickhouse-altinity-chi.yaml.
+*/}}
+{{- define "oneuptime.altinity.applyAfterInstall" -}}
+{{- if and (include "oneuptime.altinity.installationRendered" .) (not (.Capabilities.APIVersions.Has "clickhouse.altinity.com/v1")) -}}
+{{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 KEDA ScaledObject template for metric-based autoscaling
 Usage: include "oneuptime.kedaScaledObject" (dict "ServiceName" "service-name" "Release" .Release "Values" .Values "MetricsConfig" {...})
 

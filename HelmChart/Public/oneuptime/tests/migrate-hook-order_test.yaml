@@ -337,3 +337,104 @@ tests:
       - equal:
           path: metadata.annotations["helm.sh/hook"]
           value: post-install
+
+  - it: applies the ClickHouseInstallation from a hook, before the migrate Job, when a switch to the operator cannot map it yet
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+      migrate.hook: true
+    asserts:
+      - template: templates/clickhouse-altinity-chi.yaml
+        containsDocument:
+          kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          name: ou-clickhouse-altinity
+          any: true
+        not: true
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.name
+          value: ou-altinity-apply
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-6"
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["altinity.yaml"]
+          pattern: "kind: ClickHouseInstallation\\n"
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: Role
+        equal:
+          path: rules
+          value:
+            - apiGroups: ["clickhouse.altinity.com"]
+              resources: ["clickhouseinstallations"]
+              verbs: ["get", "list", "create", "update", "patch"]
+      - template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-upgrade
+
+  - it: renders the ClickHouseInstallation in the release once the cluster serves the operator's API
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    set:
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+    template: templates/clickhouse-altinity-chi.yaml
+    asserts:
+      - containsDocument:
+          kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          name: ou-clickhouse-altinity
+          any: true
+      - containsDocument:
+          kind: Job
+          apiVersion: batch/v1
+          name: ou-altinity-apply
+          any: true
+        not: true
