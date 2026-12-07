@@ -42,9 +42,9 @@ import path from "path";
  *     pages (drawnActionLabel). Menu paths ("A → B → C") are drawn segment by
  *     segment.
  *   - The database type and driver, the browser a new monitor starts on,
- *     the HTTP methods, the inbound email provider and the status page
- *     providers have no Dashboard locale key: every language's Dashboard
- *     shows them in English, so every translation names them in English
+ *     the inbound email provider and the status page providers have no
+ *     Dashboard locale key: every language's Dashboard shows them in
+ *     English, so every translation names them in English
  *     (SHOWN_IN_ENGLISH). When the Dashboard gains a key for one, a test
  *     below fails until the pages name it as drawn. The text and number
  *     conditions (Equal To, Not Contains, Is Empty) gained theirs in
@@ -52,7 +52,10 @@ import path from "path";
  *     conditions (Result Value, SQL Is Online, Email Received, Not Recieved
  *     In Minutes, Evaluates To True) theirs in 31eadaee92e, worded in every
  *     language in f155e8e0998: they are labels now, drawn like any other
- *     (DocsCriteriaConditions holds every page to the conditions).
+ *     (DocsCriteriaConditions holds every page to the conditions). The
+ *     HTTP methods the heartbeat URL accepts, GET and POST, gained theirs
+ *     with the SMS and call providers' forms (#13352), drawn the same in
+ *     every language: they are labels now too.
  *   - The Admin Dashboard's own locale draws the one Admin Dashboard setting
  *     the Incoming Email page names (ADMIN_DASHBOARD_LABELS).
  *
@@ -124,11 +127,6 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
   [SYNTHETIC_MONITOR]: [
     // The Browser Type list's option a new monitor starts on (BrowserType).
     "Chromium",
-  ],
-  [INCOMING_REQUEST_MONITOR]: [
-    // The HTTP methods the heartbeat URL accepts.
-    "GET",
-    "POST",
   ],
   [INCOMING_EMAIL_MONITOR]: [
     // The inbound email provider, by its product name.
