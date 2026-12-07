@@ -87,6 +87,8 @@ interface CodeRepositoryResponse {
   testCommand?: string | null;
   servicePathInRepository: string | null;
   gitHubAppInstallationId: string | null;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | null;
 }
 
 interface CodeRepositoriesResponse {
@@ -113,6 +115,8 @@ interface SubjectTaskDetailsResponse {
   infrastructureFix?: unknown;
   // A service's telemetry leaks fixed in its code (FixSensitiveDataInTelemetry) only.
   telemetryLeakFix?: unknown;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | null;
 }
 
 interface RepositoryTokenResponse {
@@ -228,6 +232,8 @@ export interface CodeRepositoryInfo {
   testCommand: string | null;
   servicePathInRepository: string | null;
   gitHubAppInstallationId: string | null;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
 }
 
 /*
@@ -272,6 +278,8 @@ export interface SubjectTaskDetails {
    * every other recipe.
    */
   telemetryLeakFix?: TelemetryLeakFixTaskContext | null | undefined;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
 }
 
 export interface RepositoryToken {
@@ -559,6 +567,8 @@ export interface GitHubTaskDetails {
    * repair failing CI checks on an open AI-authored pull request (#13179).
    */
   ciRepair?: GitHubTaskCiRepair | null | undefined;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
 }
 
 export interface GitHubReviewCommentInput {
@@ -808,6 +818,10 @@ export default class BackendAPI {
         testCommand: repo.testCommand || null,
         servicePathInRepository: repo.servicePathInRepository,
         gitHubAppInstallationId: repo.gitHubAppInstallationId,
+        ...(typeof repo.memoryBrief === "string" &&
+        repo.memoryBrief.trim().length > 0
+          ? { memoryBrief: repo.memoryBrief }
+          : {}),
       };
     });
   }
@@ -869,6 +883,10 @@ export default class BackendAPI {
             testCommand: repo.testCommand || null,
             servicePathInRepository: repo.servicePathInRepository,
             gitHubAppInstallationId: repo.gitHubAppInstallationId,
+            ...(typeof repo.memoryBrief === "string" &&
+            repo.memoryBrief.trim().length > 0
+              ? { memoryBrief: repo.memoryBrief }
+              : {}),
           };
         },
       ),
@@ -880,6 +898,10 @@ export default class BackendAPI {
         data.infrastructureFix,
       ),
       telemetryLeakFix: getTelemetryLeakFixTaskContext(data.telemetryLeakFix),
+      ...(typeof data.memoryBrief === "string" &&
+      data.memoryBrief.trim().length > 0
+        ? { memoryBrief: data.memoryBrief }
+        : {}),
     };
   }
 
@@ -1509,6 +1531,10 @@ export default class BackendAPI {
       filesTruncated: Boolean(data.filesTruncated),
       comments: data.comments || [],
       ciRepair: data.ciRepair || null,
+      ...(typeof data.memoryBrief === "string" &&
+      data.memoryBrief.trim().length > 0
+        ? { memoryBrief: data.memoryBrief }
+        : {}),
     };
   }
 
@@ -1549,7 +1575,7 @@ export default class BackendAPI {
       );
     }
 
-    return {
+    const normalized: CodeTaskAgentDetails = {
       ...data,
       workingBranch: data.workingBranch || null,
       pullRequest: data.pullRequest || null,
@@ -1560,6 +1586,15 @@ export default class BackendAPI {
         context: data.request.context || [],
       },
     };
+
+    if (
+      typeof data.memoryBrief !== "string" ||
+      data.memoryBrief.trim().length === 0
+    ) {
+      delete normalized.memoryBrief;
+    }
+
+    return normalized;
   }
 
   /*
