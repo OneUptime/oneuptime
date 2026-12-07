@@ -1474,7 +1474,8 @@ ${PROVISION_SSL_CERTIFICATE_DIRECTIVE}
 ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # HTTP/2 for HOST over TLS, which OTLP over gRPC needs: "on" unless the
     # NGINX_HTTP2 setting says off (envsubst-on-templates.sh says why one
-    # would). Only the PROVISION_SSL listen above negotiates it: on 7849 the
+    # would). Only the TLS listen above, there with PROVISION_SSL or your own
+    # certificate (SSL_CERTIFICATE_FILE), negotiates it: on 7849 the
     # status-page default server decides, and leaves it off.
     http2  ${NGINX_HTTP2};
 
@@ -2168,7 +2169,8 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # so a plaintext (h2c) exporter's connection preface is parsed as an
         # HTTP/1.x request and refused with a 400. Over TLS, ALPN is settled
         # by the server the SNI names, which is this one for the primary host
-        # when PROVISION_SSL is on, and offers h2 unless NGINX_HTTP2 is off.
+        # when PROVISION_SSL is on or SSL_CERTIFICATE_FILE serves your own
+        # certificate, and offers h2 unless NGINX_HTTP2 is off.
         # Without TLS, OTLP/gRPC has a port of its own: 4317, the server at
         # the end of this file (#12977).
         client_max_body_size 4M;

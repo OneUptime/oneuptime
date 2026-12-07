@@ -821,7 +821,7 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-TLS가 없으면 익스포터와 OneUptime 사이 네트워크에 있는 누구나 수집 키와 텔레메트리를 읽을 수 있으므로, 포트 4317은 신뢰하는 네트워크에서만 사용하세요. 인터넷을 거칠 때는 gRPC를 TLS로 보내세요. OneUptime이 자체 인증서를 받는다면(`PROVISION_SSL=true`) 포트 443으로, 그렇지 않으면 자체 프록시를 통해 보냅니다.
+Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime serves its address over HTTPS itself, with a Let's Encrypt certificate (`PROVISION_SSL=true`) or [your own](#use-your-own-certificate) (`SSL_CERTIFICATE_FILE`), or through your own proxy.
 
 ### 자체 프록시를 통해
 

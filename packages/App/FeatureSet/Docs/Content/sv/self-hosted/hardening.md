@@ -226,7 +226,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 
 ### Turn HTTP/2 off until you can upgrade
 
-Gatewayen talar HTTP/2 bara på HTTPS-porten för installationens egen adress, och bara när den själv terminerar TLS för den adressen: med `PROVISION_SSL=true` på Docker Compose, eller `ssl.provision: true` på Kubernetes. När en egen lastbalanserare eller ingress terminerar TLS framför den talar gatewayen bara HTTP/1.1.
+The gateway speaks HTTP/2 on the HTTPS port of your install's own address only when it terminates TLS for that address itself, with a Let's Encrypt certificate (`PROVISION_SSL=true` on Docker Compose, `ssl.provision: true` on Kubernetes) or your own (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), and without TLS on its OTLP over gRPC port, 4317. When a load balancer or ingress of your own terminates TLS in front of it, the gateway speaks HTTP/1.1 only on the HTTPS port.
 
 Så när nginx rättar en sårbarhet i HTTP/2 och du inte kan uppgradera OneUptime än stänger du av HTTP/2 på en gateway som terminerar TLS. Att uppgradera är lösningen, och den här inställningen stänger HTTP/2 tills du kan. Till exempel rättade nginx 1.30.7 CVE-2026-123007 och CVE-2026-123633, som lät vem som helst som kan nå gatewayen krascha dess arbetsprocesser, och möjligen köra kod i dem. En gateway med en äldre nginx har båda, och kommer från en version som inte har den här inställningen än: uppgradera den.
 

@@ -413,7 +413,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `HOME_PORT` |  | text | `80` |  | npm start / helm upgrade |
 | `NGINX_LISTEN_ADDRESS` | Where the ingress listens inside its container. | text |  | `nginx.listenAddress` | npm start / helm upgrade |
 | `NGINX_LISTEN_OPTIONS` |  | text |  | `nginx.listenOptions` | npm start / helm upgrade |
-| `NGINX_HTTP2` | HTTP/2 for HOST on the ingress's HTTPS port, which it serves itself only with PROVISION_SSL=true, and on ONEUPTIME_OTLP_GRPC_PORT. | on or off |  | `nginx.http2` | npm start / helm upgrade |
+| `NGINX_HTTP2` | HTTP/2 for HOST on the ingress's HTTPS port, which it serves itself only with PROVISION_SSL=true or your own certificate (SSL_CERTIFICATE_FILE), and on... | on or off |  | `nginx.http2` | npm start / helm upgrade |
 | `NGINX_WORKER_PROCESSES` |  | text |  |  | npm start / helm upgrade |
 | `NGINX_UPSTREAM_KEEPALIVE` | The ingress's connections to the app. | true or false |  | `nginx.upstreamKeepalive.enabled` | npm start / helm upgrade |
 | `NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS` |  | a whole number |  | `nginx.upstreamKeepalive.connections` | npm start / helm upgrade |

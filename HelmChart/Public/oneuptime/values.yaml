@@ -586,7 +586,8 @@ nginx:
   listenAddress: ""
   listenOptions: ""
   # HTTP/2 for host on the gateway's HTTPS port, which the gateway serves itself
-  # only with ssl.provision: true, and on ports.otlpGrpc. OTLP over gRPC needs
+  # only with ssl.provision: true or your own certificate
+  # (ssl.certificate.existingSecret), and on ports.otlpGrpc. OTLP over gRPC needs
   # it. false turns it off there, and changes nothing else: OTLP over gRPC
   # stops, while OTLP over HTTP and browsers keep working over HTTP/1.1. Turn
   # it off when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade

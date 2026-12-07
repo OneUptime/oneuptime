@@ -332,7 +332,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "TLS on port 443",
       COMPOSE,
-      "send gRPC over TLS: to port 443 when OneUptime gets its own certificate (`PROVISION_SSL=true`)",
+      "send gRPC over TLS: to port 443 when OneUptime serves its address over HTTPS itself",
     ),
     fact(
       "with a certificate from Let's Encrypt",

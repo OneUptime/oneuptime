@@ -821,7 +821,7 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-Sans TLS, n'importe qui sur le réseau entre l'exportateur et OneUptime peut lire la clé d'ingestion et la télémétrie : utilisez donc le port 4317 sur un réseau de confiance. Par Internet, envoyez le gRPC sur TLS : vers le port 443 quand OneUptime obtient son propre certificat (`PROVISION_SSL=true`), ou via votre propre proxy.
+Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime serves its address over HTTPS itself, with a Let's Encrypt certificate (`PROVISION_SSL=true`) or [your own](#use-your-own-certificate) (`SSL_CERTIFICATE_FILE`), or through your own proxy.
 
 ### Via votre propre proxy
 
