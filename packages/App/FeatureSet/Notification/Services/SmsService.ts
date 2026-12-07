@@ -4,8 +4,14 @@ import {
   SMSDefaultCostInCents,
   SMSHighRiskCostInCents,
   getCallAndSmsGateway,
+  getGlobalSmsProviderConfig,
   getTwilioConfig,
 } from "../Config";
+import { ensureDefaultCallAndSmsProvidersRegistered } from "../Providers/RegisterDefaultProviders";
+import SmsProviderRegistry from "../Providers/SmsProviderRegistry";
+import { ISmsProvider, SmsProviderSendResult } from "../Providers/ISmsProvider";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import CallAndSmsGatewayService, {
   CallAndSmsGatewayResult,
 } from "./CallAndSmsGatewayService";
@@ -92,6 +98,7 @@ export default class SmsService {
     options: {
       projectId?: ObjectID | undefined; // project id for sms log
       customTwilioConfig?: TwilioConfig | undefined;
+      customProviderConfig?: ResolvedCallAndSmsProviderConfig | undefined;
       isSensitive?: boolean; // if true, message will not be logged
       userOnCallLogTimelineId?: ObjectID | undefined;
       incidentId?: ObjectID | undefined;
@@ -172,6 +179,7 @@ export default class SmsService {
     options: {
       projectId?: ObjectID | undefined; // project id for sms log
       customTwilioConfig?: TwilioConfig | undefined;
+      customProviderConfig?: ResolvedCallAndSmsProviderConfig | undefined;
       isSensitive?: boolean; // if true, message will not be logged
       userOnCallLogTimelineId?: ObjectID | undefined;
       incidentId?: ObjectID | undefined;
@@ -262,18 +270,39 @@ export default class SmsService {
        * this SMS then goes as it would without it, through the server's own
        * account, and is paid for as such.
        */
-      const customTwilioConfig: TwilioConfig | undefined =
-        TwilioPhoneNumbers.canSend(
-          options.customTwilioConfig,
-          TwilioMessageKind.SMS,
-        )
-          ? options.customTwilioConfig
+      ensureDefaultCallAndSmsProvidersRegistered();
+
+      const customNonTwilioProvider:
+        | ResolvedCallAndSmsProviderConfig
+        | undefined =
+        options.customProviderConfig &&
+        options.customProviderConfig.providerType !==
+          CallAndSmsProviderType.Twilio
+          ? options.customProviderConfig
           : undefined;
 
-      isServersOwnSms = !customTwilioConfig;
+      const resolvedCustomTwilioInput: TwilioConfig | undefined =
+        options.customProviderConfig?.providerType ===
+        CallAndSmsProviderType.Twilio
+          ? options.customProviderConfig.twilioConfig
+          : options.customTwilioConfig;
 
-      const shouldChargeForSMS: boolean =
-        IsBillingEnabled && !customTwilioConfig;
+      const customTwilioConfig: TwilioConfig | undefined =
+        !customNonTwilioProvider &&
+        TwilioPhoneNumbers.canSend(
+          resolvedCustomTwilioInput,
+          TwilioMessageKind.SMS,
+        )
+          ? resolvedCustomTwilioInput
+          : undefined;
+
+      const hasProjectConfig: boolean = Boolean(
+        customNonTwilioProvider || customTwilioConfig,
+      );
+
+      isServersOwnSms = !hasProjectConfig;
+
+      const shouldChargeForSMS: boolean = IsBillingEnabled && !hasProjectConfig;
 
       // What it costs, in whole cents: every segment is charged.
       const smsCostInUSDCents: number = shouldChargeForSMS
@@ -379,17 +408,60 @@ export default class SmsService {
        * Twilio account. A server that sends through its gateway sends
        * nothing through Twilio.
        */
-      const gateway: CallAndSmsGateway | null = customTwilioConfig
-        ? null
-        : await getCallAndSmsGateway();
+      const globalNonTwilioProvider: ResolvedCallAndSmsProviderConfig | null =
+        hasProjectConfig ? null : await getGlobalSmsProviderConfig();
 
-      const twilioConfig: TwilioConfig | null = gateway
-        ? null
-        : customTwilioConfig || (await getTwilioConfig(TwilioMessageKind.SMS));
+      const activeNonTwilioProvider:
+        | ResolvedCallAndSmsProviderConfig
+        | undefined =
+        customNonTwilioProvider &&
+        customNonTwilioProvider.providerType !== CallAndSmsProviderType.Gateway
+          ? customNonTwilioProvider
+          : globalNonTwilioProvider &&
+              globalNonTwilioProvider.providerType !==
+                CallAndSmsProviderType.Gateway
+            ? globalNonTwilioProvider
+            : undefined;
 
-      if (gateway) {
-        dispatch.setProvider(NotificationDeliveryProvider.SmsAndCallGateway);
+      const gateway: CallAndSmsGateway | null = activeNonTwilioProvider
+        ? null
+        : customNonTwilioProvider?.providerType ===
+              CallAndSmsProviderType.Gateway && customNonTwilioProvider.gateway
+          ? customNonTwilioProvider.gateway
+          : hasProjectConfig
+            ? null
+            : globalNonTwilioProvider?.providerType ===
+                  CallAndSmsProviderType.Gateway &&
+                globalNonTwilioProvider.gateway
+              ? globalNonTwilioProvider.gateway
+              : await getCallAndSmsGateway();
+
+      const twilioConfig: TwilioConfig | null =
+        activeNonTwilioProvider || gateway
+          ? null
+          : customTwilioConfig ||
+            (await getTwilioConfig(TwilioMessageKind.SMS));
+
+      if (activeNonTwilioProvider) {
+        smsLog.providerType = activeNonTwilioProvider.providerType;
+        dispatch.setProvider(
+          NotificationDeliveryMetrics.getCallAndSmsProvider(
+            activeNonTwilioProvider.providerType,
+          ),
+          customNonTwilioProvider
+            ? NotificationProviderConfig.Project
+            : NotificationProviderConfig.Global,
+        );
+      } else if (gateway) {
+        smsLog.providerType = CallAndSmsProviderType.Gateway;
+        dispatch.setProvider(
+          NotificationDeliveryProvider.SmsAndCallGateway,
+          customNonTwilioProvider
+            ? NotificationProviderConfig.Project
+            : NotificationProviderConfig.Global,
+        );
       } else if (twilioConfig) {
+        smsLog.providerType = CallAndSmsProviderType.Twilio;
         dispatch.setProvider(
           NotificationDeliveryProvider.Twilio,
           customTwilioConfig
@@ -398,7 +470,7 @@ export default class SmsService {
         );
       }
 
-      if (!gateway && !twilioConfig) {
+      if (!activeNonTwilioProvider && !gateway && !twilioConfig) {
         /*
          * Nobody has filled in Twilio credentials in Global Settings (or the
          * caller passed a project-level config that is empty, or one used
@@ -599,12 +671,16 @@ export default class SmsService {
        * We only track delivery for project-scoped sends (which is when logs persist).
        */
       let statusCallbackUrl: string | undefined = undefined;
+      let gatewayStatusCallbackUrl: string | undefined = undefined;
 
       if (options.projectId) {
         smsLog.status = SmsStatus.Sending;
 
-        // Only Twilio calls back with a delivery status; a gateway does not.
-        if (Host && !gateway) {
+        const shouldAttachStatusCallback: boolean = Boolean(
+          Host && (!gateway || gateway.enableStatusCallback === true),
+        );
+
+        if (shouldAttachStatusCallback) {
           smsLog.statusCallbackToken = ObjectID.generate().toString();
         }
 
@@ -617,34 +693,87 @@ export default class SmsService {
         smsLogId = createdSmsLog.id;
 
         if (Host && smsLogId && smsLog.statusCallbackToken) {
-          /*
-           * Nginx rewrites the external /notification path to /api/notification,
-           * which is where the SMS router (and the /status-callback route) is mounted.
-           * It says whose Twilio account the SMS goes out on, for the delivery
-           * metrics (StatusCallbackProviderConfig), and asks Twilio to send
-           * it again when this server could not take it (StatusCallbackRetry).
-           */
-          statusCallbackUrl = withRetryOnServerError(
-            withProviderConfig(
-              `${HttpProtocol}${Host}/notification/sms/status-callback/${smsLogId.toString()}/${smsLog.statusCallbackToken}`,
-              customTwilioConfig
-                ? NotificationProviderConfig.Project
-                : NotificationProviderConfig.Global,
-            ),
-          );
+          if (gateway) {
+            gatewayStatusCallbackUrl = `${HttpProtocol}${Host}/notification/call-and-sms-gateway/status-callback/sms/${smsLogId.toString()}/${smsLog.statusCallbackToken}`;
+          } else {
+            statusCallbackUrl = withRetryOnServerError(
+              withProviderConfig(
+                `${HttpProtocol}${Host}/notification/sms/status-callback/${smsLogId.toString()}/${smsLog.statusCallbackToken}`,
+                hasProjectConfig
+                  ? NotificationProviderConfig.Project
+                  : NotificationProviderConfig.Global,
+              ),
+            );
+          }
         }
       }
 
-      if (gateway) {
-        /*
-         * The gateway is handed the message as written, as Twilio would
-         * be, with its id - the SMS log's, when there is one - and, for an
-         * on-call page, the links that act on it (CustomChannelActionToken).
-         */
+      if (activeNonTwilioProvider) {
+        const providerImpl: ISmsProvider | undefined = SmsProviderRegistry.get(
+          activeNonTwilioProvider.providerType,
+        );
+
+        if (!providerImpl) {
+          throw new BadDataException(
+            `SMS provider "${activeNonTwilioProvider.providerType}" is not registered.`,
+          ).asUserError();
+        }
+
+        hasReachedProvider = true;
+
+        const providerResult: SmsProviderSendResult =
+          await providerImpl.sendSms({
+            to,
+            message,
+            config: activeNonTwilioProvider,
+            smsLogId: smsLogId || undefined,
+            projectId: project?.id || options.projectId,
+            projectName: project?.name,
+            isSensitive: Boolean(options.isSensitive),
+            statusCallbackUrl,
+            actions: options.userOnCallLogTimelineId
+              ? await CustomChannelActionToken.getActionLinks(
+                  options.userOnCallLogTimelineId,
+                )
+              : undefined,
+          });
+
+        if (providerResult.fromNumber) {
+          smsLog.fromNumber = providerResult.fromNumber;
+        }
+
+        if (providerResult.providerMessageId) {
+          smsLog.providerMessageId = providerResult.providerMessageId;
+        }
+
+        if (providerResult.errorCode) {
+          smsLog.errorCode = providerResult.errorCode;
+        }
+
+        smsLog.status = providerResult.status;
+        smsLog.statusMessage = providerResult.statusMessage;
+        isTakenByProvider = !SmsService.isFailureStatus(smsLog.status);
+
+        if (SmsService.isFailureStatus(smsLog.status)) {
+          dispatch.markFailed();
+        } else {
+          dispatch.markSucceeded();
+
+          if (isServersOwnSms) {
+            await ServerSendingOutcomes.recordSucceeded(
+              ServerSendingChannel.SMS,
+              to.toString(),
+            );
+          }
+        }
+      } else if (gateway) {
+        const gatewayMessageId: string = (
+          smsLogId || ObjectID.generate()
+        ).toString();
         const payload: ReturnType<typeof buildCallAndSmsGatewayMessagePayload> =
           buildCallAndSmsGatewayMessagePayload({
             event: CallAndSmsGatewayEvent.Sms,
-            id: (smsLogId || ObjectID.generate()).toString(),
+            id: gatewayMessageId,
             sentAt: OneUptimeDate.getCurrentDate(),
             to: to.toString(),
             message: message,
@@ -658,6 +787,7 @@ export default class SmsService {
                   options.userOnCallLogTimelineId,
                 )
               : undefined,
+            statusCallbackUrl: gatewayStatusCallbackUrl,
           });
 
         // Handed to the gateway from here on.
@@ -683,14 +813,12 @@ export default class SmsService {
 
         dispatch.markSucceeded();
 
-        /*
-         * The server's own SMS went out (ServerSendingStatus): to this
-         * number too, so a refusal of it kept before is taken off (#12941).
-         */
-        await ServerSendingOutcomes.recordSucceeded(
-          ServerSendingChannel.SMS,
-          to.toString(),
-        );
+        if (isServersOwnSms) {
+          await ServerSendingOutcomes.recordSucceeded(
+            ServerSendingChannel.SMS,
+            to.toString(),
+          );
+        }
 
         smsLog.status = SmsStatus.Sent;
         smsLog.statusMessage = result.message;
@@ -731,6 +859,7 @@ export default class SmsService {
           SmsService.mapProviderStatusToSmsStatus(twillioMessage.status) ||
           SmsStatus.Sent;
         smsLog.statusMessage = getMessageIdStatusMessage(twillioMessage.sid);
+        smsLog.providerMessageId = twillioMessage.sid;
         isTakenByProvider = !SmsService.isFailureStatus(smsLog.status);
 
         // Accepted - unless Twilio answered with a status that already failed.
@@ -906,6 +1035,9 @@ export default class SmsService {
               status: smsLog.status!,
               statusMessage: smsLog.statusMessage!,
               smsCostInUSDCents: smsLog.smsCostInUSDCents!,
+              ...(smsLog.providerMessageId
+                ? { providerMessageId: smsLog.providerMessageId }
+                : {}),
               ...(smsLog.errorCode ? { errorCode: smsLog.errorCode } : {}),
               ...(smsLog.attempts ? { attempts: smsLog.attempts } : {}),
             },

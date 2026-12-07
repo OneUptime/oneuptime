@@ -52,6 +52,12 @@ describe("FixProductionCheckHelper.forTaskType", () => {
     ).toBe(FixProductionCheck.TelemetryLeak);
   });
 
+  test("a frontend RUM UX fix is watched as RumUx (#13208)", () => {
+    expect(FixProductionCheckHelper.forTaskType(CodeFixTaskType.FixRumUx)).toBe(
+      FixProductionCheck.RumUx,
+    );
+  });
+
   test("a FinOps-to-Code right-sizing pull request is watched as a cost optimization (#13211)", () => {
     expect(
       FixProductionCheckHelper.forTaskType(CodeFixTaskType.FixCostOptimization),
@@ -74,6 +80,7 @@ describe("FixProductionCheckHelper.forTaskType", () => {
       CodeFixTaskType.ImproveTracing,
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
+      CodeFixTaskType.FixRumUx,
       CodeFixTaskType.FixCostOptimization,
       CodeFixTaskType.FixLlmQuality,
     ];
@@ -132,6 +139,7 @@ describe("FixProductionCheckHelper.fromDatabaseValue", () => {
       "Profile",
       "LogPattern",
       "MetricHealth",
+      "RumUx",
       "CostOptimization",
       "LlmQuality",
     ]);
@@ -206,6 +214,16 @@ describe("FixProductionCheckHelper.forInsightType", () => {
     ]) {
       expect(FixProductionCheckHelper.forInsightType(llmType)).toBe(
         FixProductionCheck.LlmQuality,
+      );
+    }
+
+    for (const rumUxType of [
+      AIInsightType.RumFrustrationSpike,
+      AIInsightType.RumWebVitalsRegression,
+      AIInsightType.ProductFunnelDrop,
+    ]) {
+      expect(FixProductionCheckHelper.forInsightType(rumUxType)).toBe(
+        FixProductionCheck.RumUx,
       );
     }
   });

@@ -407,6 +407,8 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 其他代码会连同 Entra 自己给出的第一句话一起显示。下一次成功的登录会清除该发现：下一条发布的消息，或下一次每小时检查。
 
+当 OneUptime 健康状况显示 Bot Framework 拒绝了 Microsoft Teams 机器人时，说明 Entra 已让机器人登录，但 Bot Framework 以 `401` 或 `BotNotRegistered` 拒绝了它的消息：Azure Bot 不接受这些设置所指定的应用。请在 Azure 门户中打开该 Azure Bot：其 **Configuration** 必须显示 `MICROSOFT_TEAMS_APP_CLIENT_ID` 作为 **Microsoft App ID**、`MICROSOFT_TEAMS_APP_TENANT_ID` 作为 **App Tenant ID**，其应用类型必须为 **Single Tenant**，如[第 4 步](#第-4-步创建-bot-service)所述；其 **Channels** 必须包含 **Microsoft Teams**，如[第 5 步](#第-5-步为机器人添加-microsoft-teams-频道)所述。所有项目都以这一个机器人发布消息，因此不会为此标记任何项目的 Microsoft Teams 卡片：重新连接也无济于事。下一条成功发出的消息会清除这一发现。
+
 当服务器设置显示 OneUptime 无法检查 Microsoft Teams 应用时，说明 Entra 没有给出任何回复：出站代理或网络拒绝了请求，或者 Entra 不可用。这并不能说明凭据有问题。请检查服务器能否访问 `login.microsoftonline.com`（在 US Government 云中为 `login.microsoftonline.us`），有出站代理时则通过它访问：机器人会沿代理的路线获取它的令牌。
 
 ### 连接未完成

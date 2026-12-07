@@ -412,6 +412,43 @@ describe("FindingAlerts: a finding told of", () => {
     });
   });
 
+  test("that clears minutes after it was told is told so on the next look, not an hour after (#13065)", () => {
+    const result: FindingAlertPlan = plan({
+      periods: [
+        period({
+          key: MIGRATION,
+          openedMinutesAgo: 15,
+          closedMinutesAgo: 2,
+        }),
+      ],
+      state: toldFailing(5, 15),
+    });
+
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]!.change).toBe(FindingAlertChange.Cleared);
+  });
+
+  test("whose clear no channel took is tried again an hour later, not on every look", () => {
+    const tried: FindingAlertState = {
+      [MIGRATION]: {
+        ...toldFailing(30, 40)[MIGRATION]!,
+        triedAt: minutesAgo(5),
+      },
+    };
+    const periods: Array<InstallationHealthHistoryPeriod> = [
+      period({ key: MIGRATION, openedMinutesAgo: 40, closedMinutesAgo: 20 }),
+    ];
+
+    expect(plan({ periods: periods, state: tried }).messages).toEqual([]);
+    expect(
+      plan({
+        periods: periods,
+        state: tried,
+        now: atMinutes(SERVER_ALERT_MIN_INTERVAL_MS / 60000 - 5),
+      }).messages,
+    ).toHaveLength(1);
+  });
+
   test("that cleared and came back before that was told is one finding, told once", () => {
     const state: FindingAlertState = toldFailing(30, 40);
     const result: FindingAlertPlan = plan({

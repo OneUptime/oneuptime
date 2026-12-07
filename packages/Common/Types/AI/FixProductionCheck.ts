@@ -42,6 +42,10 @@ import CodeFixTaskType from "./CodeFixTaskType";
  *     MetricMissingRequestMetrics, MetricDrift). Cardinality falls,
  *     histogram buckets fit, missing metrics arrive, or drift recovers in
  *     the deployed fix.
+ *   - RumUx: a fix of a frontend UX regression (FixRumUx,
+ *     RumFrustrationSpike, RumWebVitalsRegression, ProductFunnelDrop).
+ *     Post-deploy frustration rate falls, p75 LCP/INP/CLS improves, or
+ *     funnel step conversion recovers in the deployed release.
  *   - CostOptimization: a FinOps-to-Code right-sizing pull request
  *     (FixCostOptimization, #13211) updating Terraform, Helm, Kustomize, or
  *     Kubernetes manifests. Verifies BOTH realized cost/request reduction AND
@@ -74,6 +78,7 @@ enum FixProductionCheck {
   Profile = "Profile",
   LogPattern = "LogPattern",
   MetricHealth = "MetricHealth",
+  RumUx = "RumUx",
   CostOptimization = "CostOptimization",
   LlmQuality = "LlmQuality",
 }
@@ -105,6 +110,9 @@ export class FixProductionCheckHelper {
       // A service's telemetry leaks, fixed in its code (#10367).
       case CodeFixTaskType.FixSensitiveDataInTelemetry:
         return FixProductionCheck.TelemetryLeak;
+      // A frontend RUM UX regression fix (#13208).
+      case CodeFixTaskType.FixRumUx:
+        return FixProductionCheck.RumUx;
       // IaC / Kubernetes right-sizing pull request (#13211).
       case CodeFixTaskType.FixCostOptimization:
         return FixProductionCheck.CostOptimization;
@@ -152,6 +160,10 @@ export class FixProductionCheckHelper {
       case AIInsightType.LlmToolLoop:
       case AIInsightType.LlmCostRegression:
         return FixProductionCheck.LlmQuality;
+      case AIInsightType.RumFrustrationSpike:
+      case AIInsightType.RumWebVitalsRegression:
+      case AIInsightType.ProductFunnelDrop:
+        return FixProductionCheck.RumUx;
       default:
         return null;
     }

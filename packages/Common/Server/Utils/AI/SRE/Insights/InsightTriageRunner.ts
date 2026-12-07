@@ -22,6 +22,7 @@ import {
 } from "../../Chat/ObservabilityAssistant";
 import ToolResultSerializer from "../../Toolbox/Serializer";
 import logger from "../../../Logger";
+import McpEventBroadcaster from "../../../Mcp/McpEventBroadcaster";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import { findLabelledValues } from "../../LabelledAnswerLines";
 import ToolOutputPager from "../../Chat/ToolOutputPager";
@@ -858,6 +859,27 @@ export default class InsightTriageRunner {
       insight.insightType !== AIInsightType.TraceLatencyRegression &&
       insight.insightType !== AIInsightType.DeployRegression &&
       !isFixedByTelemetryLane;
+
+    if (classification === ExceptionAIClassification.CodeFault) {
+      void McpEventBroadcaster.publishCodeFaultInsight({
+        projectId: insight.projectId,
+        insightId: insight.id,
+        ...(insight.insightType ? { insightType: insight.insightType } : {}),
+        ...(insight.severity ? { severity: insight.severity } : {}),
+        ...(insight.telemetryServiceId
+          ? { serviceId: insight.telemetryServiceId }
+          : {}),
+        ...(insight.serviceName ? { serviceName: insight.serviceName } : {}),
+        ...(insight.title ? { title: insight.title } : {}),
+        ...(insight.telemetryExceptionId
+          ? { telemetryExceptionId: insight.telemetryExceptionId }
+          : {}),
+        ...(insight.traceId ? { traceId: insight.traceId } : {}),
+        ...(insight.occurrenceCount !== undefined
+          ? { occurrenceCount: insight.occurrenceCount }
+          : {}),
+      });
+    }
 
     if (
       classification === ExceptionAIClassification.CodeFault &&

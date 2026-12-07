@@ -149,7 +149,11 @@ export class Service extends DatabaseService<Model> {
     if (
       !TwilioPhoneNumbers.canSend(projectTwilioConfig, TwilioMessageKind.SMS) &&
       (project.smsOrCallCurrentBalanceInUSDCents as number) <= 100 &&
-      IsBillingEnabled
+      IsBillingEnabled &&
+      !(await ProjectCallSMSConfigService.getProjectDefaultNonTwilioProviderConfig(
+        createBy.data.projectId!,
+        TwilioMessageKind.SMS,
+      ))
     ) {
       throw new BadDataException(
         getProjectBalanceTooLowMessage(ProjectNotificationChannel.SMS),
@@ -238,7 +242,11 @@ export class Service extends DatabaseService<Model> {
         TwilioMessageKind.SMS,
       ) &&
       (project.smsOrCallCurrentBalanceInUSDCents as number) <= 100 &&
-      IsBillingEnabled
+      IsBillingEnabled &&
+      !(await ProjectCallSMSConfigService.getProjectDefaultNonTwilioProviderConfig(
+        projectId,
+        TwilioMessageKind.SMS,
+      ))
     ) {
       return getProjectBalanceTooLowMessage(ProjectNotificationChannel.SMS);
     }

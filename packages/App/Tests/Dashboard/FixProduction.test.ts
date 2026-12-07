@@ -131,6 +131,12 @@ describe("FIX_PRODUCTION_CHECK_LABELS", () => {
         "Improved in production",
         "No improvement after the fix",
       ],
+      // Frontend RUM UX regressions (#13208).
+      [
+        FixProductionCheck.RumUx,
+        "Improved in production",
+        "No improvement after the fix",
+      ],
       // FinOps-to-Code right-sizing verification (#13211).
       [
         FixProductionCheck.CostOptimization,

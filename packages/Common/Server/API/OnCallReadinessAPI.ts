@@ -462,6 +462,14 @@ function serializeMethod(method: ReadinessMethod): JSONObject {
     maskedIdentifier: method.maskedIdentifier,
     isVerified: method.isVerified,
     /*
+     * An administrator added this number, and this server pages it before its owner
+     * verifies it (#11265): the Dashboard draws it as reaching the responder, marked
+     * Unverified, as the status worked out here counts it (#13084). Facts about the row,
+     * not the number, each sent only when it is so, as isUndelivered is.
+     */
+    ...(method.isAddedByAdmin === true ? { isAddedByAdmin: true } : {}),
+    ...(method.isUsableUnverified === true ? { isUsableUnverified: true } : {}),
+    /*
      * The last pages sent to it were not delivered (#12946): a fact about the pages, not
      * the number, sent only when it is so - so every other method reads as it always did.
      */
@@ -497,6 +505,14 @@ function serializeUserReadiness(readiness: UserReadiness): JSONObject {
     methods: readiness.methods.map(serializeMethod),
     coverage: readiness.coverage.map(serializeCoverageCell),
     reasons: readiness.reasons,
+    /*
+     * The project asks people on call for a phone method (#7449) and this responder has
+     * none: the Readiness page's "No phone method" pill, its export, the setup reminder
+     * and the notification bell read it here (#13084). Sent only when it is so.
+     */
+    ...(readiness.isMissingPhoneMethod === true
+      ? { isMissingPhoneMethod: true }
+      : {}),
     reachedVia: readiness.reachedVia,
     /*
      * The teams that page this responder, ids flattened to strings like every other id

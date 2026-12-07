@@ -5,6 +5,7 @@ import {
 import {
   WhoIsToldBreakKind,
   WhoIsToldFix,
+  WhoIsToldPersonProblem,
 } from "../../../Types/Monitor/WhoIsTold";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -128,7 +129,7 @@ const DOCUMENTED: Readonly<
     fixes: [WhoIsToldFix.OnCallPolicy],
   },
   [WhoIsToldBreakKind.PersonUnreachable]: {
-    row: "Someone a policy pages can't be reached: they opted out, have no verified method, or have no rule for the severity in a project that doesn't fall back.",
+    row: "Someone a policy pages can't be reached: they opted out, have no verified method, are paged only on numbers whose last pages were not delivered, or have no rule for the severity in a project that doesn't fall back.",
     fixes: [WhoIsToldFix.OnCallReadiness],
   },
   [WhoIsToldBreakKind.ChannelOff]: {
@@ -145,10 +146,46 @@ const DOCUMENTED: Readonly<
   },
 };
 
+/*
+ * Each reason the card gives for someone a policy pages who can't be
+ * reached, and the words of the row that say it. A person whose only
+ * channels are off is the switch's break (ChannelOff's row), never theirs
+ * (getWhoIsToldBreaks).
+ */
+const PERSON_PROBLEM_WORDS: Readonly<
+  Record<
+    Exclude<WhoIsToldPersonProblem, WhoIsToldPersonProblem.ChannelsOff>,
+    string
+  >
+> = {
+  [WhoIsToldPersonProblem.OptedOut]: "they opted out",
+  [WhoIsToldPersonProblem.NoVerifiedMethod]: "have no verified method",
+  [WhoIsToldPersonProblem.PagesNotDelivered]:
+    "are paged only on numbers whose last pages were not delivered",
+  [WhoIsToldPersonProblem.NoRuleNoFallback]:
+    "have no rule for the severity in a project that doesn't fall back",
+};
+
 describe("the docs' breaks are the card's", () => {
   const rows: Array<Array<string>> = tableRows(
     between(section(), BREAKS_HEADING, "\n\n" + "An alert that"),
   );
+
+  test("the row for someone who can't be reached names every reason the card gives for it", () => {
+    expect(
+      [
+        ...Object.keys(PERSON_PROBLEM_WORDS),
+        WhoIsToldPersonProblem.ChannelsOff,
+      ].sort(),
+    ).toEqual(Object.values(WhoIsToldPersonProblem).sort());
+
+    for (const [problem, words] of Object.entries(PERSON_PROBLEM_WORDS)) {
+      expect([
+        problem,
+        DOCUMENTED[WhoIsToldBreakKind.PersonUnreachable].row,
+      ]).toEqual([problem, expect.stringContaining(words)]);
+    }
+  });
 
   test("every break the card can show is a row, and no row is anything else", () => {
     expect(Object.keys(DOCUMENTED).sort()).toEqual(

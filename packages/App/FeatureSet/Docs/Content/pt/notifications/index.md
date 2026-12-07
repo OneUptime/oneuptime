@@ -93,7 +93,7 @@ Quando você está em uma política de plantão e a sua configuração não est�
 
 Um acionamento pode chegar até você para um tipo e uma gravidade para os quais você não tem regra: por exemplo, uma gravidade adicionada depois que você entrou. O OneUptime aciona você mesmo assim, pelo que você verificou:
 
-1. Cada método gratuito que você tem: dispositivos push, endereços de e-mail, Slack, Microsoft Teams e Mattermost.
+1. Cada método gratuito que você tem: dispositivos push, endereços de e-mail, Slack, Microsoft Teams e Mattermost. Slack e Microsoft Teams só são usados enquanto a conexão do projeto com eles funcionar.
 2. Se você não tem nenhum desses, um método pago, nesta ordem: SMS, uma chamada telefônica, WhatsApp, Telegram. É o primeiro que você verificou, em um canal que o projeto ativou.
 3. Se você também não tem nenhum desses, um webhook.
 

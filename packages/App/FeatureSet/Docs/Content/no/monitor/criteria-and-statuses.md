@@ -202,7 +202,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | En vaktpolicy når ingen akkurat nå. | **Åpne vaktpolicy** |
 | En vaktpolicy når ingen akkurat nå på et senere eskaleringsnivå. | **Åpne vaktpolicy** |
 | En vaktpolicy har gjentakelse slått på med 0 gjentakelser, så den stopper etter én runde. | **Åpne vaktpolicy** |
-| Noen som en policy tilkaller, kan ikke nås: vedkommende har reservert seg, har ingen verifisert metode, eller har ingen regel for alvorlighetsgraden i et prosjekt uten reserveløsning. | **Åpne beredskap** |
+| Noen som en policy tilkaller, kan ikke nås: vedkommende har reservert seg, har ingen verifisert metode, tilkalles bare på numre der de siste tilkallingene ikke ble levert, eller har ingen regel for alvorlighetsgraden i et prosjekt uten reserveløsning. | **Åpne beredskap** |
 | SMS, anrop, WhatsApp eller Telegram er slått av i prosjektet. | **Åpne varslingskanaler** |
 | Prosjektet har ingen saldo igjen til SMS og anrop (OneUptime Cloud). | **Åpne fakturering** |
 | Serveren kan ikke sende e-post eller SMS eller ringe ennå. | **Åpne Admin-dashbordet**, for serverens administratorer |

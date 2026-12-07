@@ -109,6 +109,14 @@ export const FIX_PRODUCTION_CHECK_LABELS: Record<
       "No improvement after the fix",
     ),
   },
+  // Frontend RUM UX regressions: frustration, Web Vitals, funnels (#13208).
+  [FixProductionCheck.RumUx]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Improved in production"),
+    [FixProductionStatus.Regressed]: translationKey(
+      "No improvement after the fix",
+    ),
+  },
   // FinOps-to-Code right-sizing verification (#13211).
   [FixProductionCheck.CostOptimization]: {
     ...WAITING,

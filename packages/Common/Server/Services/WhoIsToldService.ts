@@ -278,6 +278,17 @@ import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
  */
 
 /*
+ * What the fallback picks of a person's methods, by channel, in the order
+ * it sends them (getFallbackRuleChannels) - and of those, the channels by
+ * which it picks only numbers whose last pages were not delivered
+ * (getFallbackRuleUndeliveredChannels, #13085).
+ */
+interface FallbackChannels {
+  channels: Array<OnCallPageChannel>;
+  undelivered: Array<OnCallPageChannel>;
+}
+
+/*
  * What is read once per project and shared by every monitor a resolve asks
  * about: one (resolve) or all of them (resolveProject). The maps fill as
  * the monitors are resolved, so a policy's first level and a person's
@@ -367,11 +378,17 @@ interface ProjectContext {
   previews: Map<string, OnCallTestPagePreviewPerson>;
   verifiedChannels: Map<string, Array<OnCallPageChannel>>;
   /*
+   * Each person's numbers whose last pages were not delivered, by person,
+   * as the lower-cased ids of their rows: what On-Call Readiness marks
+   * isUndelivered (#12946), read with their verified methods (#13085).
+   */
+  undeliveredMethodIds: Map<string, Set<string>>;
+  /*
    * What the fallback picks of a person's methods, by person and kind of
    * page (readFallbackChannels): read once however many severities,
    * policies and monitors reach them.
    */
-  fallbackChannels: Map<string, Array<OnCallPageChannel>>;
+  fallbackChannels: Map<string, FallbackChannels>;
   /*
    * Workspace notification rules and enabled workflows, read once per
    * project (empty when isForBreaksOnly).
@@ -832,11 +849,6 @@ export function canServerSendBy(
   );
 }
 
-/*
- * The channels of what the fallback picked (getFallbackRules), in the order
- * it sends them: each picked rule read as a test page's preview reads a
- * rule (getPreviewMethodsOfRule), each channel once.
- */
 // The resources a page lists that reach the monitor, by the page's id.
 function getPageResources(
   reached: ResolvedIncidentStatusPages,
@@ -942,6 +954,11 @@ export function canReadPrivateRecord(data: {
   });
 }
 
+/*
+ * The channels of what the fallback picked (getFallbackRules), in the order
+ * it sends them: each picked rule read as a test page's preview reads a
+ * rule (getPreviewMethodsOfRule), each channel once.
+ */
 export function getFallbackRuleChannels(
   rules: ReadonlyArray<FallbackRule>,
 ): Array<OnCallPageChannel> {
@@ -959,6 +976,40 @@ export function getFallbackRuleChannels(
   }
 
   return channels;
+}
+
+/*
+ * The channels by which the fallback picked only numbers whose last pages
+ * were not delivered (#13085), as On-Call Readiness marks them - by the id
+ * of each number's row, as getPreviewMethodsOfRule tells them. A channel
+ * with one pick still delivered is not among them.
+ */
+export function getFallbackRuleUndeliveredChannels(data: {
+  rules: ReadonlyArray<FallbackRule>;
+  undeliveredMethodIds: ReadonlySet<string>;
+}): Array<OnCallPageChannel> {
+  const undelivered: Array<OnCallPageChannel> = [];
+  const delivered: Array<OnCallPageChannel> = [];
+
+  for (const picked of data.rules) {
+    for (const method of getPreviewMethodsOfRule({
+      rule: picked.rule,
+      showAddresses: false,
+      undeliveredMethodIds: data.undeliveredMethodIds,
+    })) {
+      const list: Array<OnCallPageChannel> = method.isUndelivered
+        ? undelivered
+        : delivered;
+
+      if (!list.includes(method.channel)) {
+        list.push(method.channel);
+      }
+    }
+  }
+
+  return undelivered.filter((channel: OnCallPageChannel): boolean => {
+    return !delivered.includes(channel);
+  });
 }
 
 export class WhoIsToldService {
@@ -2083,10 +2134,7 @@ export class WhoIsToldService {
     });
 
     for (const person of data.readiness || []) {
-      project.verifiedChannels.set(
-        person.userId.toString(),
-        this.verifiedChannelsOf(person),
-      );
+      this.keepReadiness({ context: project, person: person });
     }
 
     await this.readOwnersOfProject({
@@ -2228,7 +2276,8 @@ export class WhoIsToldService {
       people: new Map<string, WhoIsToldPerson>(),
       previews: new Map<string, OnCallTestPagePreviewPerson>(),
       verifiedChannels: new Map<string, Array<OnCallPageChannel>>(),
-      fallbackChannels: new Map<string, Array<OnCallPageChannel>>(),
+      undeliveredMethodIds: new Map<string, Set<string>>(),
+      fallbackChannels: new Map<string, FallbackChannels>(),
       workspaceRules: workspaceRules,
       workflows: workflows,
       alertGroupingRules: alertGroupingRules,
@@ -3769,7 +3818,8 @@ export class WhoIsToldService {
    * Every verified method of these people, by channel, read once from
    * Readiness: for somebody with no rule for a severity whose fallback picks
    * nothing, a verified method on a channel the project switched off names
-   * the switch to turn on (getWhoIsToldPersonReach).
+   * the switch to turn on (getWhoIsToldPersonReach). And their numbers whose
+   * last pages were not delivered, as Readiness marks them (#13085).
    */
   private static async readVerifiedChannels(data: {
     context: ResolveContext;
@@ -3796,11 +3846,39 @@ export class WhoIsToldService {
     }
 
     for (const person of readiness) {
-      data.context.verifiedChannels.set(
-        person.userId.toString(),
-        this.verifiedChannelsOf(person),
-      );
+      this.keepReadiness({ context: data.context, person: person });
     }
+  }
+
+  /*
+   * What the card reads of a person's Readiness: their verified methods, by
+   * channel, and the ids of their numbers whose last pages were not
+   * delivered - Readiness's own verdict (isUndelivered, #12946), never
+   * worked out a second time here, so the card, Readiness, the bell and
+   * Setup health say alike whether a page reaches them (#13085).
+   */
+  private static keepReadiness(data: {
+    context: ProjectContext;
+    person: UserReadiness;
+  }): void {
+    const userId: string = data.person.userId.toString();
+
+    data.context.verifiedChannels.set(
+      userId,
+      this.verifiedChannelsOf(data.person),
+    );
+    data.context.undeliveredMethodIds.set(
+      userId,
+      new Set<string>(
+        data.person.methods
+          .filter((method: ReadinessMethod): boolean => {
+            return method.isUndelivered === true;
+          })
+          .map((method: ReadinessMethod): string => {
+            return method.methodId.toString().toLowerCase();
+          }),
+      ),
+    );
   }
 
   // A person's verified methods, by channel.
@@ -3842,6 +3920,11 @@ export class WhoIsToldService {
     let preview: OnCallTestPagePreviewPerson | undefined =
       data.context.previews.get(previewKey);
 
+    // Their numbers whose last pages were not delivered, as Readiness marks them (#13085).
+    const undeliveredMethodIds: Set<string> =
+      data.context.undeliveredMethodIds.get(data.userId.toString()) ||
+      new Set<string>();
+
     if (!preview) {
       preview = await OnCallTestPageService.getPersonPreview({
         projectId: data.context.projectId,
@@ -3852,6 +3935,7 @@ export class WhoIsToldService {
         reachedThrough: data.reachedThrough,
         project: data.context.project,
         isEpisode: data.isEpisode,
+        undeliveredMethodIds: undeliveredMethodIds,
       });
 
       data.context.previews.set(previewKey, preview);
@@ -3862,15 +3946,16 @@ export class WhoIsToldService {
      * project falls back: a page goes to what the fallback picks of their
      * methods (#7528), read only then.
      */
-    const fallbackChannels: Array<OnCallPageChannel> =
+    const fallback: FallbackChannels =
       preview.hasNoRule && !preview.isOptedOut && data.context.isFallbackEnabled
         ? await this.readFallbackChannels({
             context: data.context,
             userId: data.userId,
             kind: data.kind,
             isEpisode: data.isEpisode,
+            undeliveredMethodIds: undeliveredMethodIds,
           })
-        : [];
+        : { channels: [], undelivered: [] };
 
     const person: WhoIsToldPerson = {
       userId: data.userId.toString(),
@@ -3883,7 +3968,8 @@ export class WhoIsToldService {
         ruleMethods: preview.methods,
         hasNoRule: preview.hasNoRule,
         isOptedOut: preview.isOptedOut,
-        fallbackChannels: fallbackChannels,
+        fallbackChannels: fallback.channels,
+        undeliveredFallbackChannels: fallback.undelivered,
         verifiedChannels:
           data.context.verifiedChannels.get(data.userId.toString()) || [],
         isFallbackEnabled: data.context.isFallbackEnabled,
@@ -3917,6 +4003,9 @@ export class WhoIsToldService {
    * The channels of a person's rules for a severity that notify as their
    * page starts (#8860): after no minutes, on a verified method, by a
    * channel the project has on - each once, in the order the rules send.
+   * Not a number whose last pages were not delivered (#13085): its text
+   * goes out, and nothing says it reaches them, so it is not what tells
+   * them of the record before the owners' Created email does.
    */
   public static getChannelsAtOnce(data: {
     methods: ReadonlyArray<{
@@ -3924,6 +4013,7 @@ export class WhoIsToldService {
       isVerified: boolean;
       notifyAfterMinutes: number;
       isFallback?: boolean | undefined;
+      isUndelivered?: boolean | undefined;
     }>;
     channelsOff: ReadonlyArray<OnCallPageChannel>;
   }): Array<OnCallPageChannel> {
@@ -3933,6 +4023,7 @@ export class WhoIsToldService {
       if (
         method.isVerified &&
         !method.isFallback &&
+        method.isUndelivered !== true &&
         Number(method.notifyAfterMinutes || 0) <= 0 &&
         !data.channelsOff.includes(method.channel) &&
         !channels.includes(method.channel)
@@ -3951,37 +4042,47 @@ export class WhoIsToldService {
    * card can never say more or less than a page sends: every free verified
    * method, or else one paid one on a channel the project has on, or else a
    * webhook (#7528). Read without sending anything, once per person and
-   * kind - a page's severity does not change what it picks.
+   * kind - a page's severity does not change what it picks. With it, the
+   * channels by which it picks only numbers whose last pages were not
+   * delivered (#13085): it picks such a number as any other, and pages it.
    */
   private static async readFallbackChannels(data: {
     context: ResolveContext;
     userId: ObjectID;
     kind: OnCallTestPageRecordKind;
     isEpisode: boolean;
-  }): Promise<Array<OnCallPageChannel>> {
+    undeliveredMethodIds: ReadonlySet<string>;
+  }): Promise<FallbackChannels> {
     const ruleType: NotificationRuleType = getOnCallPageRuleType({
       kind: data.kind,
       isEpisode: data.isEpisode,
     });
     const key: string = `${data.userId.toString()}|${ruleType}`;
-    const known: Array<OnCallPageChannel> | undefined =
+    const known: FallbackChannels | undefined =
       data.context.fallbackChannels.get(key);
 
     if (known) {
       return known;
     }
 
-    const channels: Array<OnCallPageChannel> = getFallbackRuleChannels(
+    const rules: Array<FallbackRule> =
       await UserNotificationRuleService.getFallbackRules({
         projectId: data.context.projectId,
         userId: data.userId,
         ruleType: ruleType,
+      });
+
+    const fallback: FallbackChannels = {
+      channels: getFallbackRuleChannels(rules),
+      undelivered: getFallbackRuleUndeliveredChannels({
+        rules: rules,
+        undeliveredMethodIds: data.undeliveredMethodIds,
       }),
-    );
+    };
 
-    data.context.fallbackChannels.set(key, channels);
+    data.context.fallbackChannels.set(key, fallback);
 
-    return channels;
+    return fallback;
   }
 
   /*

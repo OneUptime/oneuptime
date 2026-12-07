@@ -81,6 +81,10 @@ describe("FixProductionCheckPicker.forRun", () => {
     [AIInsightType.LlmBadAnswerSpike, FixProductionCheck.LlmQuality],
     [AIInsightType.LlmToolLoop, FixProductionCheck.LlmQuality],
     [AIInsightType.LlmCostRegression, FixProductionCheck.LlmQuality],
+    // RUM UX regressions (#13208)
+    [AIInsightType.RumFrustrationSpike, FixProductionCheck.RumUx],
+    [AIInsightType.RumWebVitalsRegression, FixProductionCheck.RumUx],
+    [AIInsightType.ProductFunnelDrop, FixProductionCheck.RumUx],
   ])(
     "maps CodeRequest run triggered by %s insight to %s",
     async (
@@ -250,6 +254,12 @@ describe("FixProductionCheckPicker.forRun", () => {
         taskType: CodeFixTaskType.FixLlmQuality,
       }),
     ).toBe(FixProductionCheck.LlmQuality);
+    expect(
+      await FixProductionCheckPicker.forRun({
+        aiRunId: RUN_ID,
+        taskType: CodeFixTaskType.FixRumUx,
+      }),
+    ).toBe(FixProductionCheck.RumUx);
     expect(
       await FixProductionCheckPicker.forRun({
         aiRunId: RUN_ID,

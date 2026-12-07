@@ -1958,6 +1958,39 @@ describe("the deletion preview's arithmetic", () => {
     expect(document.body.textContent).not.toContain(
       "will have no verified notification method left",
     );
+    expect(document.body.textContent).not.toContain(
+      "numbers whose last pages were not delivered",
+    );
+  });
+
+  /*
+   * #13085: the server counts a number whose last pages were not delivered
+   * as reaching nobody, as On-Call Readiness does (#12946). Keeping only
+   * such numbers leaves verified methods behind, and nothing known to reach
+   * the person: the dialog says that, not that a method is left.
+   */
+  test("somebody left with only numbers whose last pages were not delivered is told so", async () => {
+    await renderPage();
+
+    respondWithDeletionImpact({
+      rulesDeletedCount: 1,
+      coverageLostCount: 0,
+      verifiedMethodCountAfterDeletion: 1,
+      reachability: "NotReachable",
+      isFallbackEnabled: true,
+      isTruncated: false,
+    });
+
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
+
+    const preview: HTMLElement = await screen.findByTestId("deletion-preview");
+
+    expect(preview.textContent).toContain(
+      `The only methods ${TARGET_USER_FIRST_NAME} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.`,
+    );
+    expect(preview.textContent).not.toContain(
+      "will have no verified notification method left",
+    );
   });
 
   test("a truncated count admits it is a lower bound", async () => {

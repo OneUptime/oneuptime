@@ -407,6 +407,8 @@ Før boten poster for et prosjekt, logger den inn i Microsoft Entra ID med `MICR
 
 Enhver annen kode vises med Entras egen første setning. Funnet forsvinner ved den neste påloggingen som virker: det neste innlegget, eller den neste sjekken hver time.
 
+Når OneUptime-tilstand sier at Bot Framework har avvist Microsoft Teams-boten, har Entra logget boten inn, men Bot Framework har avvist meldingene dens med `401` eller `BotNotRegistered`: Azure Bot-en tar ikke imot appen disse innstillingene angir. Åpne Azure Bot-en i Azure Portal: **Configuration** må vise `MICROSOFT_TEAMS_APP_CLIENT_ID` som **Microsoft App ID** og `MICROSOFT_TEAMS_APP_TENANT_ID` som **App Tenant ID**, og apptypen må være **Single Tenant**, som i [Trinn 4](#trinn-4-opprett-en-bot-service); **Channels** må inneholde **Microsoft Teams**, som i [Trinn 5](#trinn-5-legg-til-microsoft-teams-kanalen-på-boten). Alle prosjekter publiserer som denne ene boten, så ingen prosjekters Microsoft Teams-kort blir markert for det: Å koble til på nytt ville ikke hjelpe. Funnet forsvinner ved den neste meldingen som går gjennom.
+
 Når Serveroppsett sier at OneUptime ikke kunne sjekke Microsoft Teams-appen, kom det ikke noe svar fra Entra: Den utgående proxyen eller nettverket avviste forespørselen, eller Entra var utilgjengelig. Det sier ingenting om legitimasjonen. Sjekk at serveren når `login.microsoftonline.com` (`login.microsoftonline.us` i en US Government-sky), gjennom den utgående proxyen når den har en: Boten ber om tokenene sine via proxyens rute.
 
 ### Tilkoblingen ble ikke fullført

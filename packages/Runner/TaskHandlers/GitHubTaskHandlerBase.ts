@@ -215,6 +215,8 @@ export default abstract class GitHubTaskHandlerBase extends BaseTaskHandler {
      * and test a change (CodeAgentTask.skipsChangeChecks).
      */
     skipsChangeChecks?: boolean | undefined;
+    // Server-assembled episodic memory brief for this repository (#13191).
+    memoryBrief?: string | undefined;
   }): Promise<CodeAgentResult> {
     const codeAgentTask: CodeAgentTask = {
       workingDirectory: data.repositoryPath,
@@ -222,6 +224,7 @@ export default abstract class GitHubTaskHandlerBase extends BaseTaskHandler {
       // No timeoutMs: the agent keeps to the run's time limit, which the server gives it.
       ...(data.productionTelemetry ? { productionTelemetry: true } : {}),
       ...(data.skipsChangeChecks ? { skipsChangeChecks: true } : {}),
+      ...(data.memoryBrief ? { memoryBrief: data.memoryBrief } : {}),
     };
 
     const result: CodeAgentResult = await data.agent.executeTask(codeAgentTask);

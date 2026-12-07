@@ -477,6 +477,8 @@ export function hasProjectAutoFollowUpOptIn(
     case FixProductionCheck.TelemetryLeak:
     case FixProductionCheck.StoreConfiguration:
       return Boolean(project.enableAutomaticDataSecurityAi === true);
+    case FixProductionCheck.RumUx:
+      return Boolean(project.enableInsightFixTasks === true);
     case FixProductionCheck.CostOptimization:
       return false;
     case FixProductionCheck.LlmQuality:
@@ -1032,6 +1034,14 @@ export default class FixRegressionFollowUp {
       };
     }
 
+    if (fix.productionBaseline?.externalWatch?.postVerdictComment === false) {
+      return {
+        posted: false,
+        skippedReason:
+          "Verdict comments are disabled for this external pull request watch.",
+      };
+    }
+
     // Dedupe 1: DB evidence already records a comment for this exact status.
     const existingComment: FixProductionVerdictCommentEvidence | undefined =
       fix.productionBaseline?.verdictComment;
@@ -1239,6 +1249,18 @@ export default class FixRegressionFollowUp {
         enqueued: false,
         outcome: FixRegressionFollowUpOutcome.Error,
         reason: "Fix is missing id or projectId.",
+      };
+    }
+
+    if (
+      !fix.aiRunId &&
+      fix.productionBaseline?.externalWatch?.registeredByExternalAgent
+    ) {
+      return {
+        enqueued: false,
+        outcome: FixRegressionFollowUpOutcome.NotOptedIn,
+        reason:
+          "Externally registered pull request watches do not trigger automatic Round-2 fixes.",
       };
     }
 

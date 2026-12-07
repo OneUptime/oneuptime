@@ -175,6 +175,8 @@ const TOKEN_SIGNING_KEY_USERS: Array<string> = [
   "packages/Common/Server/Utils/TokenSigningKey.ts",
   // Derives, under a label of its own, the key Mattermost button contexts are signed with.
   "packages/Common/Server/Utils/Workspace/Mattermost/MattermostActionContext.ts",
+  // Derives, under a label of its own, the key a unified approval card button's action is signed with (#13304).
+  "packages/Common/Server/Utils/Workspace/UnifiedApprovalCardBuilder.ts",
   // Derives, under a label of its own, the key a public note approval button's value is signed with.
   "packages/Common/Server/Utils/Workspace/WorkspacePublicNoteApproval.ts",
   // Derives, under a label of its own, the key a playbook step approval button's value is signed with (#10341).
