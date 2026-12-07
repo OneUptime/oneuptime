@@ -586,7 +586,7 @@ export default class GitHubCommits {
    * Needs contents: read.
    */
   @CaptureSpan()
-  public static async getCommitWithPatches(data: {
+  public static async getCommitFilesWithPatches(data: {
     token: string;
     owner: string;
     repository: string;

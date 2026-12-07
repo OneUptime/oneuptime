@@ -1434,7 +1434,7 @@ export default class CodeRepositoryLessonStore {
           sha: string,
         ): Promise<Array<ChangedFileSnapshot>> => {
           const files: Array<CodeHostChangedFile> = await api.call(() => {
-            return gitLab.getCommitWithPatches({ project, sha });
+            return gitLab.getCommitFilesWithPatches({ project, sha });
           });
           return files.map((file: CodeHostChangedFile): ChangedFileSnapshot => {
             return {
@@ -1608,7 +1608,7 @@ export default class CodeRepositoryLessonStore {
         sha: string,
       ): Promise<Array<ChangedFileSnapshot>> => {
         const read: { files: Array<GitHubChangedFileWithPatch> } =
-          await GitHubCommits.getCommitWithPatches({
+          await GitHubCommits.getCommitFilesWithPatches({
             token,
             owner: data.organizationName,
             repository: data.repositoryName,

@@ -52,6 +52,7 @@ import GitHubWebhookEvents, {
   GitHubWebhookRepository,
 } from "../../CodeRepository/GitHub/GitHubWebhookEvents";
 import logger from "../../Logger";
+import McpEventBroadcaster from "../../Mcp/McpEventBroadcaster";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import CiFailureLogSanitizer, {
   CiFailureSection,
@@ -1045,6 +1046,33 @@ export default class CiFailureAutoRepair {
       logger.debug(
         `Skipping CI failure auto-repair for PR #${pullRequest.pullRequestNumber} (${gateDecision.outcome}): ${gateDecision.reason}`,
       );
+
+      if (
+        gateDecision.outcome === CiFailureAutoRepairOutcome.MaxAttemptsReached
+      ) {
+        const repoFullName: string | undefined =
+          codeRepository.organizationName && codeRepository.repositoryName
+            ? `${codeRepository.organizationName}/${codeRepository.repositoryName}`
+            : undefined;
+
+        void McpEventBroadcaster.publishCiFailure({
+          projectId,
+          pullRequestNumber: pullRequest.pullRequestNumber,
+          ...(pullRequest.pullRequestUrl
+            ? { pullRequestUrl: pullRequest.pullRequestUrl.toString() }
+            : {}),
+          pullRequestRecordId: pullRequest.id,
+          codeRepositoryId: codeRepository.id,
+          ...(repoFullName ? { repositoryFullName: repoFullName } : {}),
+          ...(data.headSha ? { headSha: data.headSha } : {}),
+          ...(data.webhookFailure?.name
+            ? { failingCheckNames: [data.webhookFailure.name] }
+            : {}),
+          attemptNumber: existingSummary.priorRepairAttempts,
+          maxAttempts: MAX_CI_REPAIR_ATTEMPTS,
+        });
+      }
+
       return {
         enqueued: false,
         outcome: gateDecision.outcome,
@@ -1240,6 +1268,29 @@ export default class CiFailureAutoRepair {
           );
         }
       }
+
+      // Best-effort closed-loop MCP event wakeup for external coding agents.
+      const repoFullName: string | undefined =
+        codeRepository.organizationName && codeRepository.repositoryName
+          ? `${codeRepository.organizationName}/${codeRepository.repositoryName}`
+          : undefined;
+
+      void McpEventBroadcaster.publishCiFailure({
+        projectId,
+        pullRequestNumber: pullRequest.pullRequestNumber,
+        ...(pullRequest.pullRequestUrl
+          ? { pullRequestUrl: pullRequest.pullRequestUrl.toString() }
+          : {}),
+        pullRequestRecordId: pullRequest.id,
+        ...(createdRun.id ? { aiRunId: createdRun.id } : {}),
+        codeRepositoryId: codeRepository.id,
+        ...(repoFullName ? { repositoryFullName: repoFullName } : {}),
+        failingCheckNames,
+        ...(resolvedHeadSha ? { headSha: resolvedHeadSha } : {}),
+        attemptNumber,
+        maxAttempts: MAX_CI_REPAIR_ATTEMPTS,
+        failureSummary,
+      });
 
       return {
         enqueued: true,

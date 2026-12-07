@@ -112,6 +112,29 @@ const isShippedSecretValue = (value) => {
 };
 
 /*
+ * The cluster key's file, as OneUptime's pods read the key (#12881,
+ * Common/Server/Utils/SecretFiles.ts): the file ONEUPTIME_SECRET_FILE names,
+ * which wins over ONEUPTIME_SECRET. The chart mounts it here as in their pods
+ * when the top-level extraEnv sets it (#13114). readKey reads it without the
+ * spaces and line breaks around it, and keeps why it could not.
+ */
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+let keyFileError = "";
+
+function readKey(file) {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch (error) {
+    // Its message, which starts with its code: ENOENT, EACCES.
+    keyFileError = ((error && error.message) || String(error)).replace(
+      /\s+/g,
+      " ",
+    );
+    return "";
+  }
+}
+
+/*
  * A fetch's answer: { status, body }, or { error } once timeoutMs have gone
  * by or it failed. A timer, not a signal on the request: ClusterKeyGuard
  * holds the request that presents the cluster key to its method, headers,
@@ -235,8 +258,8 @@ function bodyOf(report) {
 
 // 3. OneUptime's answer to the report, or null when it was not asked.
 async function tellOneUptime(report) {
-  // The cluster key, as every OneUptime pod is given it.
-  const secret = process.env.ONEUPTIME_SECRET || "";
+  // The cluster key, as every OneUptime pod reads it: from its file, when one is named.
+  const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
   const hostChecksUrl = `${settings.appUrl}${HOST_CHECKS_PATH}`;
   // JSON: fetch names its type from the Blob's.
   const body = new Blob([JSON.stringify(bodyOf(report))], {
@@ -264,6 +287,20 @@ async function tellOneUptime(report) {
 
 // Why OneUptime Health was not told, and what to do, from its answer.
 function problemOf(response) {
+  if (!response && keyFileError) {
+    return {
+      problem: `OneUptime Health was not told what the cluster's doctor found: the cluster key's file, ${keyFile} (ONEUPTIME_SECRET_FILE), could not be read (${keyFileError}).`,
+      fix: "The chart mounts the top-level extraVolumeMounts that hold that path in the doctor's pod, as in OneUptime's: check that they put the file there, readable by the user OneUptime runs as.",
+    };
+  }
+
+  if (!response && keyFile) {
+    return {
+      problem: `OneUptime Health was not told what the cluster's doctor found: the cluster key in ${keyFile} (ONEUPTIME_SECRET_FILE) is empty or a value OneUptime ships, and OneUptime refuses that from every caller.`,
+      fix: `Put a long random value, such as the output of openssl rand -hex 32, where that file comes from, such as your secret store. Then restart OneUptime's pods, which read it only as they start: ${kubectl("rollout restart deployment")}.`,
+    };
+  }
+
   if (!response) {
     return {
       problem:
@@ -277,6 +314,13 @@ function problemOf(response) {
       problem:
         "This OneUptime does not take the doctor's reports yet, so OneUptime Health does not show what the cluster's doctor sees.",
       fix: "Upgrade OneUptime with helm upgrade, or turn the doctor off with doctor.schedule.enabled: false.",
+    };
+  }
+
+  if ((response.status === 400 || response.status === 401) && keyFile) {
+    return {
+      problem: `OneUptime did not take the report (HTTP ${response.status}): it did not accept the cluster key this pod read from ${keyFile} (ONEUPTIME_SECRET_FILE), as the app pods read it, so OneUptime Health was not told what the cluster's doctor found.`,
+      fix: `The app pods run with the key the file held when they started, and it holds another now. Restart OneUptime's pods so that each reads it again: ${kubectl("rollout restart deployment")}.`,
     };
   }
 

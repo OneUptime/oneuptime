@@ -535,7 +535,6 @@
   "Kubernetes events for this job in the last 24 hours.",
   "Kubernetes events for this namespace in the last 24 hours.",
   "Kubernetes events for this statefulset in the last 24 hours.",
-  "LLM calls",
   "Labels ",
   "Labels to Attach",
   "Last refreshed",
