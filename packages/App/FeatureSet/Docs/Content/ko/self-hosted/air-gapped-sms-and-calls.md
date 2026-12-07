@@ -1,6 +1,6 @@
 # 에어갭 환경 SMS 및 통화
 
-아웃바운드 인터넷 연결이 전혀 없는 에어갭, 기밀 또는 제한된 프라이빗 네트워크 안에서 온콜 SMS, 호출기, 대화형 음성 통화 알림을 운영하세요. OneUptime에는 온프레미스 셀룰러 모뎀, 통신사 SMSC, 병원 호출기, 로컬 SIP PBX를 위한 네이티브 프로토콜이 내장되어 있습니다.
+아웃바운드 인터넷 연결이 전혀 없는 에어갭, 기밀 또는 제한된 프라이빗 네트워크 안에서 온콜 SMS, 호출기, 대화형 음성 통화로 경고를 보내세요. OneUptime에는 온프레미스 셀룰러 모뎀, 통신사 SMSC, 병원 호출기, 로컬 SIP PBX를 위한 네이티브 프로토콜이 내장되어 있습니다.
 
 :::cards
 - [아키텍처](#아키텍처): 클라우드 API 없이 오프라인 SMS와 음성 통화가 온콜 담당자에게 전달되는 방식.
@@ -14,7 +14,7 @@
 
 에어갭 네트워크에서 OneUptime은 오프라인 SMS 또는 호출기 전송 방식과 독립형 **SIP Voice Gateway** 컨테이너(`oneuptime/sip-voice-gateway`)를 결합합니다. 모든 네트워크 홉은 프라이빗 LAN 또는 VPC 내부에 머물며, 모든 음성 합성은 Piper ONNX 또는 eSpeak-NG로 로컬에서 실행됩니다.
 
-```mermaid title="에어갭 환경 SMS 및 음성 알림"
+```mermaid title="에어갭 환경 SMS 및 음성 경고"
 flowchart TB
     App["OneUptime 앱"]
     Smpp["SMPP SMSC 또는<br/>SMSEagle 모뎀"]

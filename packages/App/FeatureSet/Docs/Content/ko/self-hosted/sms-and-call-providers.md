@@ -7,7 +7,7 @@ OneUptime은 퍼블릭 클라우드 CPaaS 플랫폼, 하이퍼스케일러, 에�
 - [조합 라우팅](#조합-라우팅): 전역 또는 프로젝트별로 원하는 SMS 공급자와 음성 공급자를 자유롭게 조합합니다.
 - [대시보드에서 구성](#대시보드에서-구성): 서버 기본값이나 프로젝트별 공급자 자격 증명을 설정합니다.
 - [환경 변수 및 Helm 재정의](#환경-변수-및-helm-재정의): Docker Compose 또는 Helm으로 공급자 라우팅을 코드로 관리합니다.
-- [에어갭 환경 SMS 및 통화](/docs/self-hosted/air-gapped-sms-and-calls): SMPP, SNPP, 셀룰러 모뎀 또는 SIP를 사용해 인터넷 연결 없이 알림을 운영합니다.
+- [에어갭 환경 SMS 및 통화](/docs/self-hosted/air-gapped-sms-and-calls): SMPP, SNPP, 셀룰러 모뎀 또는 SIP를 사용해 인터넷 연결 없이 경고를 보냅니다.
 :::
 
 ## 조합 라우팅
