@@ -916,10 +916,13 @@ describe("one meaning per key", () => {
    * Russian (Вызов), a payment in Arabic (الدفع) - and so did Team
    * Compliance's Call channel. They look up the phone call's and the push
    * notification's own keys, as Notification Settings' columns do, and no
-   * place that draws the words looks the bare ones up any more.
+   * place that draws the words looks the bare ones up any more. The tabs
+   * take their names from NOTIFICATION_LOGS_TAB_NAMES, which links into the
+   * page share (#13163).
    */
   test("the Notification Logs' Call and Push tabs, and Team Compliance's Call channel, look up a phone call and a push notification, never the bare words", () => {
-    const TABS: string = "Components/NotificationLogs/NotificationLogsTabs.tsx";
+    const TABS: string =
+      "Components/NotificationLogs/NotificationLogsTabQuery.ts";
     const COMPLIANCE: string = "packages/Common/Types/Team/ComplianceRule.ts";
 
     expect(filesLookingUp("Call (phone call)")).toEqual(
