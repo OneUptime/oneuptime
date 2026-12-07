@@ -8,6 +8,10 @@ import {
   KUBECTL_WRITE_NAMESPACES_ENV,
   RUNNER_POD_NAMESPACE_ENV,
 } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
+import {
+  MCP_PROXY_STDIO_ALLOWLIST_ENV_VAR,
+  parseMcpStdioAllowlist,
+} from "Common/Types/AI/ExternalMcpServer/McpRunnerProxy";
 import logger from "Common/Server/Utils/Logger";
 import GlobalRunnerMode from "./Utils/GlobalRunnerMode";
 import {
@@ -419,6 +423,16 @@ export const MAX_OUTPUT_BYTES: number = 50_000;
  * everything kept here is readable by the investigation.
  */
 export const MAX_KUBECTL_OUTPUT_BYTES: number = 1_000_000;
+
+/*
+ * Executables approved for stdio external MCP proxy calls on this Runner
+ * (issue #13206). Empty by default (fail-closed): stdio MCP calls are refused
+ * unless the operator explicitly lists allowed executables in
+ * ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST.
+ */
+export const MCP_STDIO_ALLOWLIST: Array<string> = parseMcpStdioAllowlist(
+  process.env[MCP_PROXY_STDIO_ALLOWLIST_ENV_VAR],
+);
 
 // Health/metrics port (KEDA reads the code-fix queue depth from here).
 export const PORT: Port = new Port(

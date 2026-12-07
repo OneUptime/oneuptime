@@ -617,6 +617,9 @@ const AIInsightViewPage: FunctionComponent<
       trace: insight.evidence?.trace,
       log: insight.evidence?.log,
       metric: insight.evidence?.metric,
+      rumFrustration: insight.evidence?.rumFrustration,
+      rumWebVitals: insight.evidence?.rumWebVitals,
+      productFunnel: insight.evidence?.productFunnel,
     });
   }, [insight, serviceIdString, telemetryExceptionId]);
 

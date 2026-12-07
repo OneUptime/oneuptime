@@ -466,6 +466,74 @@ export default class ConnectedServices {
       string,
       ServiceBlastRadius
     >();
+    const graph: {
+      connectedByService: Map<string, Set<string>>;
+      dependentsByService: Map<string, Set<string>>;
+      hasAnyServiceEdge: boolean;
+    } = await ConnectedServices.readServiceGraph(data);
+
+    if (!graph.hasAnyServiceEdge) {
+      return result;
+    }
+
+    for (const [serviceId, connectedSet] of graph.connectedByService) {
+      result.set(serviceId, {
+        connectedServiceCount: connectedSet.size,
+        dependentServiceCount:
+          graph.dependentsByService.get(serviceId)?.size || 0,
+      });
+    }
+
+    return result;
+  }
+
+  /*
+   * Per-service 1-hop Service Map adjacency in a single bounded batch: for
+   * each requested service id that has at least one connected project Service
+   * (either caller or callee), returns the set of connected service ids
+   * (excluding the service itself and excluding non-Service nodes).
+   */
+  @CaptureSpan()
+  public static async readAdjacentServiceIdsByServiceId(data: {
+    projectId: ObjectID;
+    serviceIds: Iterable<string>;
+  }): Promise<Map<string, Set<string>>> {
+    const result: Map<string, Set<string>> = new Map<string, Set<string>>();
+    const graph: {
+      connectedByService: Map<string, Set<string>>;
+      dependentsByService: Map<string, Set<string>>;
+      hasAnyServiceEdge: boolean;
+    } = await ConnectedServices.readServiceGraph(data);
+
+    if (!graph.hasAnyServiceEdge) {
+      return result;
+    }
+
+    for (const [serviceId, connectedSet] of graph.connectedByService) {
+      if (connectedSet.size > 0) {
+        result.set(serviceId, connectedSet);
+      }
+    }
+
+    return result;
+  }
+
+  private static async readServiceGraph(data: {
+    projectId: ObjectID;
+    serviceIds: Iterable<string>;
+  }): Promise<{
+    connectedByService: Map<string, Set<string>>;
+    dependentsByService: Map<string, Set<string>>;
+    hasAnyServiceEdge: boolean;
+  }> {
+    const connectedByService: Map<string, Set<string>> = new Map<
+      string,
+      Set<string>
+    >();
+    const dependentsByService: Map<string, Set<string>> = new Map<
+      string,
+      Set<string>
+    >();
     const requestedIds: Array<string> = [];
     const requestedSet: Set<string> = new Set<string>();
 
@@ -483,7 +551,11 @@ export default class ConnectedServices {
     }
 
     if (requestedIds.length === 0) {
-      return result;
+      return {
+        connectedByService,
+        dependentsByService,
+        hasAnyServiceEdge: false,
+      };
     }
 
     const items: Array<InventoryItem> = await InventoryItemService.findBy({
@@ -520,7 +592,11 @@ export default class ConnectedServices {
     }
 
     if (keys.length === 0) {
-      return result;
+      return {
+        connectedByService,
+        dependentsByService,
+        hasAnyServiceEdge: false,
+      };
     }
 
     const [calls, callers]: [
@@ -552,7 +628,11 @@ export default class ConnectedServices {
     ]);
 
     if (calls.length === 0 && callers.length === 0) {
-      return result;
+      return {
+        connectedByService,
+        dependentsByService,
+        hasAnyServiceEdge: false,
+      };
     }
 
     const neighbourKeys: Set<string> = new Set<string>();
@@ -593,15 +673,6 @@ export default class ConnectedServices {
         }
       }
     }
-
-    const connectedByService: Map<string, Set<string>> = new Map<
-      string,
-      Set<string>
-    >();
-    const dependentsByService: Map<string, Set<string>> = new Map<
-      string,
-      Set<string>
-    >();
 
     for (const serviceId of entityKeyToServiceId.values()) {
       if (requestedSet.has(serviceId)) {
@@ -659,18 +730,11 @@ export default class ConnectedServices {
       }
     }
 
-    if (!hasAnyServiceEdge) {
-      return result;
-    }
-
-    for (const [serviceId, connectedSet] of connectedByService) {
-      result.set(serviceId, {
-        connectedServiceCount: connectedSet.size,
-        dependentServiceCount: dependentsByService.get(serviceId)?.size || 0,
-      });
-    }
-
-    return result;
+    return {
+      connectedByService,
+      dependentsByService,
+      hasAnyServiceEdge,
+    };
   }
 
   /*

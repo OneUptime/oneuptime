@@ -414,6 +414,9 @@ export default class ProductionReviewRunner {
         touched,
         profile,
         now,
+        commitReader: host.getCommitReader ? host.getCommitReader() : null,
+        baseCommitSha: pullRequest.diffRefs?.baseSha,
+        baseRefName: pullRequest.baseRefName,
       });
 
     /*

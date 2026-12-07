@@ -18,7 +18,11 @@ import logger from "../../../Logger";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import TelemetryAiRules from "../../TelemetryAi/TelemetryAiRules";
 import { TelemetryAiLane } from "../../../../../Types/AI/TelemetryAi";
-import { DeployRegressionResponseEvidence } from "../../../../../Types/AI/AIInsightEvidence";
+import {
+  AIInsightCorrelationEvidence,
+  DeployRegressionResponseEvidence,
+} from "../../../../../Types/AI/AIInsightEvidence";
+import InsightCorrelator from "../../../../../Utils/AI/InsightCorrelator";
 import DeployRegressionResponder, {
   DeployRegressionResponseResult,
 } from "./DeployRegressionResponder";
@@ -80,6 +84,21 @@ export default class InsightFixRouting {
       if (project.enableAi === false) {
         logger.debug(
           `AI insights: not routing a fix for insight ${insight.id.toString()} — AI is disabled for the project.`,
+        );
+        return {};
+      }
+
+      /*
+       * Correlated Insight Episode dedupe (#13195): when multi-detector
+       * findings collapse into one episode, only the primary root finding
+       * dispatches an automated fix/rollback — secondary siblings stay linked
+       * via evidence.correlation without opening redundant pull requests.
+       */
+      if (InsightCorrelator.isDuplicateFixSuppressed(insight.evidence)) {
+        const correlation: AIInsightCorrelationEvidence | undefined =
+          insight.evidence?.correlation;
+        logger.debug(
+          `AI insights: not routing a fix for correlated secondary insight ${insight.id.toString()} (episode ${correlation?.episodeKey || "unknown"}, primary ${correlation?.primaryFingerprint || "unknown"}) — coordinated fix dispatch belongs to the episode primary.`,
         );
         return {};
       }

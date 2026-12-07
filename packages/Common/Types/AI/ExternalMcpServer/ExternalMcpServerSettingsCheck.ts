@@ -1,5 +1,11 @@
 import ExternalMcpServerAuthType from "./ExternalMcpServerAuthType";
 import {
+  MCP_RUNNER_PROXY_METADATA_KEY,
+  ValidationResult,
+  McpRunnerProxyConfig,
+  validateMcpRunnerProxyConfig,
+} from "./McpRunnerProxy";
+import {
   MAX_EXTERNAL_MCP_HEADER_NAME_CHARS,
   MAX_EXTERNAL_MCP_HEADER_VALUE_CHARS,
   MAX_EXTERNAL_MCP_SECRET_CHARS,
@@ -191,9 +197,29 @@ export function getExternalMcpServerHeadersProblem(
     return "Add at least one header, such as X-API-Key, with its value.";
   }
 
-  const entries: Array<[string, unknown]> = Object.entries(
+  const rawEntries: Array<[string, unknown]> = Object.entries(
     value as Record<string, unknown>,
   );
+
+  // Validate optional Runner proxy metadata stored in the encrypted headers JSONB column.
+  const entries: Array<[string, unknown]> = [];
+
+  for (const [rawName, rawValue] of rawEntries) {
+    if (rawName === MCP_RUNNER_PROXY_METADATA_KEY) {
+      if (rawValue !== undefined && rawValue !== null) {
+        const proxyCheck: ValidationResult<McpRunnerProxyConfig> =
+          validateMcpRunnerProxyConfig(rawValue);
+
+        if (!proxyCheck.ok) {
+          return proxyCheck.error;
+        }
+      }
+
+      continue;
+    }
+
+    entries.push([rawName, rawValue]);
+  }
 
   if (entries.length === 0) {
     return "Add at least one header, such as X-API-Key, with its value.";
