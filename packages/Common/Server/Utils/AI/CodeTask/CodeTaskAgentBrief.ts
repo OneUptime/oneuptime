@@ -11,6 +11,7 @@ import ExceptionStackFrameEnricher, {
   EnrichedExceptionStackTrace,
 } from "../../Telemetry/ExceptionStackFrameEnricher";
 import ToolResultSerializer from "../Toolbox/Serializer";
+import CodeAgentMemoryContextBuilder from "../CodeFix/CodeAgentMemoryContextBuilder";
 import PromptText from "../../../../Utils/AI/PromptText";
 import CodeTaskOrigin, { CodeTaskOriginSubjects } from "./CodeTaskOrigin";
 import CodeTaskThread, {
@@ -162,10 +163,22 @@ export default class CodeTaskAgentBrief {
 
     const earlierTurns: Array<AIRun> = before.turns;
 
-    const [pullRequests, people, subjects]: [
+    const candidateFilePaths: Array<string> =
+      CodeTaskAgentBrief.collectCandidateFilePaths({
+        request,
+        task,
+        earlierTurns,
+      });
+    const serviceIds: Array<string> = CodeTaskAgentBrief.collectServiceIds({
+      request,
+      task,
+    });
+
+    const [pullRequests, people, subjects, memoryBrief]: [
       Array<AIAgentTaskPullRequest>,
       Map<string, CodeTaskPersonJSON>,
       CodeTaskOriginSubjects,
+      string,
     ] = await Promise.all([
       /*
        * Every pull request of the task, not only the turns read: the one a
@@ -187,6 +200,27 @@ export default class CodeTaskAgentBrief {
         runs: [task],
         props: { isRoot: true },
       }),
+      data.repository.id
+        ? CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+            projectId,
+            codeRepositoryId: data.repository.id,
+            repositoryName:
+              data.repository.repositoryName ||
+              data.repository.name ||
+              undefined,
+            candidateFilePaths,
+            serviceIds,
+            serviceName: task.taskContext?.serviceName || undefined,
+            excludeIncidentId:
+              run.triggeredByIncidentId ||
+              task.triggeredByIncidentId ||
+              undefined,
+            excludeAlertId:
+              run.triggeredByAlertId || task.triggeredByAlertId || undefined,
+            excludeRunId: run.id || undefined,
+            excludeCodeTaskId: task.id || undefined,
+          })
+        : Promise.resolve(""),
     ]);
 
     const workingPullRequest: AIAgentTaskPullRequest | null =
@@ -271,7 +305,61 @@ export default class CodeTaskAgentBrief {
        */
       omittedTurns:
         capped.omitted + before.olderTurnsLeftOut * ENTRIES_PER_REPLY_TURN,
+      ...(memoryBrief ? { memoryBrief } : {}),
     };
+  }
+
+  private static collectCandidateFilePaths(data: {
+    request: CodeTaskRequest;
+    task: AIRun;
+    earlierTurns: Array<AIRun>;
+  }): Array<string> {
+    const paths: Array<string> = [];
+
+    for (const item of data.request.context || []) {
+      if (item.path) {
+        paths.push(item.path);
+      }
+
+      if (item.fileName) {
+        paths.push(item.fileName);
+      }
+    }
+
+    for (const loc of data.task.taskContext?.codeLocations || []) {
+      if (loc.filePath) {
+        paths.push(loc.filePath);
+      }
+    }
+
+    for (const turn of data.earlierTurns) {
+      for (const file of turn.taskOutcome?.filesChanged || []) {
+        if (file?.path) {
+          paths.push(file.path);
+        }
+      }
+    }
+
+    return paths;
+  }
+
+  private static collectServiceIds(data: {
+    request: CodeTaskRequest;
+    task: AIRun;
+  }): Array<string> {
+    const ids: Array<string> = [];
+
+    for (const item of data.request.context || []) {
+      if (item.serviceId) {
+        ids.push(item.serviceId);
+      }
+    }
+
+    if (data.task.taskContext?.telemetryServiceId) {
+      ids.push(data.task.taskContext.telemetryServiceId);
+    }
+
+    return ids;
   }
 
   /*

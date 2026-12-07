@@ -1,7 +1,10 @@
 import TelemetryExceptionService from "../Services/TelemetryExceptionService";
 import ServiceService from "../Services/ServiceService";
 import CodeRepositoryService from "../Services/CodeRepositoryService";
-import { RepoResolution } from "../Utils/CodeRepository/StackTraceRepoResolver";
+import {
+  extractCandidatePathsFromStackTrace,
+  RepoResolution,
+} from "../Utils/CodeRepository/StackTraceRepoResolver";
 import AIRunService from "../Services/AIRunService";
 import IncidentService from "../Services/IncidentService";
 import AlertService from "../Services/AlertService";
@@ -64,6 +67,7 @@ import OpenPullRequestCap, {
 import CodeFixAgentCompletion, {
   AgentCompletionResult,
 } from "../Utils/AI/CodeFix/CodeFixAgentCompletion";
+import CodeAgentMemoryContextBuilder from "../Utils/AI/CodeFix/CodeAgentMemoryContextBuilder";
 import {
   LLMMessage,
   LLMToolCall,
@@ -979,6 +983,29 @@ export default class AIAgentDataAPI {
             );
           }
 
+          const exceptionCandidatePaths: Array<string> = [
+            ...extractCandidatePathsFromStackTrace(exception.stackTrace || ""),
+            ...(resolution.servicePathInRepository
+              ? [resolution.servicePathInRepository]
+              : []),
+          ];
+
+          const exceptionMemoryBrief: string = repository.id
+            ? await CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+                projectId: exception.projectId,
+                codeRepositoryId: repository.id,
+                repositoryName:
+                  repository.repositoryName || repository.name || undefined,
+                candidateFilePaths: exceptionCandidatePaths,
+                ...(exception.primaryEntityId
+                  ? { serviceIds: [exception.primaryEntityId] }
+                  : {}),
+                serviceName: service?.name || undefined,
+                excludeRunId:
+                  AIAgentDataAPI.getNamedRunId(data["taskId"]) || undefined,
+              })
+            : "";
+
           logger.debug(
             `Resolved repository ${resolution.organizationName}/${resolution.repositoryName} for exception ${exceptionId.toString()} via ${resolution.method}: ${resolution.evidence}`,
             getLogAttributesFromRequest(req as any),
@@ -1000,6 +1027,9 @@ export default class AIAgentDataAPI {
                   repository.gitHubAppInstallationId || null,
                 resolutionMethod: resolution.method,
                 resolutionEvidence: resolution.evidence,
+                ...(exceptionMemoryBrief
+                  ? { memoryBrief: exceptionMemoryBrief }
+                  : {}),
               },
             ],
           });
@@ -1226,8 +1256,28 @@ export default class AIAgentDataAPI {
               });
             }
 
+            const improvementMemoryBrief: string = repository.id
+              ? await CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+                  projectId: run.projectId,
+                  codeRepositoryId: repository.id,
+                  repositoryName:
+                    repository.repositoryName || repository.name || undefined,
+                  candidateFilePaths: resolution.servicePathInRepository
+                    ? [resolution.servicePathInRepository]
+                    : [],
+                  ...(taskContext.telemetryServiceId
+                    ? { serviceIds: [taskContext.telemetryServiceId] }
+                    : {}),
+                  serviceName: improvementServiceName || undefined,
+                  excludeRunId: run.id || undefined,
+                })
+              : "";
+
             return Response.sendJsonObjectResponse(req, res, {
               ...basePayload,
+              ...(improvementMemoryBrief
+                ? { memoryBrief: improvementMemoryBrief }
+                : {}),
               repositories: [
                 {
                   id: repository.id!.toString(),
@@ -1316,8 +1366,20 @@ export default class AIAgentDataAPI {
               });
             }
 
+            const infraMemoryBrief: string = repository.id
+              ? await CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+                  projectId: run.projectId,
+                  codeRepositoryId: repository.id,
+                  repositoryName:
+                    repository.repositoryName || repository.name || undefined,
+                  candidateFilePaths: fix.paths || [],
+                  excludeRunId: run.id || undefined,
+                })
+              : "";
+
             return Response.sendJsonObjectResponse(req, res, {
               ...basePayload,
+              ...(infraMemoryBrief ? { memoryBrief: infraMemoryBrief } : {}),
               repositories: [
                 {
                   id: repository.id!.toString(),
@@ -1404,8 +1466,21 @@ export default class AIAgentDataAPI {
               });
             }
 
+            const leakMemoryBrief: string = repository.id
+              ? await CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+                  projectId: run.projectId,
+                  codeRepositoryId: repository.id,
+                  repositoryName:
+                    repository.repositoryName || repository.name || undefined,
+                  candidateFilePaths: fix.folder ? [fix.folder] : [],
+                  serviceName: fix.serviceName || undefined,
+                  excludeRunId: run.id || undefined,
+                })
+              : "";
+
             return Response.sendJsonObjectResponse(req, res, {
               ...basePayload,
+              ...(leakMemoryBrief ? { memoryBrief: leakMemoryBrief } : {}),
               repositories: [
                 {
                   id: repository.id!.toString(),
@@ -1545,6 +1620,29 @@ export default class AIAgentDataAPI {
               });
             }
 
+            const perfCandidatePaths: Array<string> = [
+              ...(taskContext.codeLocations || [])
+                .map((location: { filePath?: string }): string => {
+                  return location.filePath || "";
+                })
+                .filter(Boolean),
+              ...(resolution.servicePathInRepository
+                ? [resolution.servicePathInRepository]
+                : []),
+            ];
+
+            const perfMemoryBrief: string = repository.id
+              ? await CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+                  projectId: run.projectId,
+                  codeRepositoryId: repository.id,
+                  repositoryName:
+                    repository.repositoryName || repository.name || undefined,
+                  candidateFilePaths: perfCandidatePaths,
+                  serviceName: serviceName || undefined,
+                  excludeRunId: run.id || undefined,
+                })
+              : "";
+
             logger.debug(
               `Resolved repository ${resolution.organizationName}/${resolution.repositoryName} for ${taskType} task ${taskId.toString()} via ${resolution.method}: ${resolution.evidence}`,
               getLogAttributesFromRequest(req as any),
@@ -1552,6 +1650,7 @@ export default class AIAgentDataAPI {
 
             return Response.sendJsonObjectResponse(req, res, {
               ...basePayload,
+              ...(perfMemoryBrief ? { memoryBrief: perfMemoryBrief } : {}),
               repositories: [
                 {
                   id: repository.id!.toString(),
@@ -1775,6 +1874,29 @@ export default class AIAgentDataAPI {
             });
           }
 
+          const subjectMemoryBrief: string = repository.id
+            ? await CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+                projectId: run.projectId,
+                codeRepositoryId: repository.id,
+                repositoryName:
+                  repository.repositoryName || repository.name || undefined,
+                candidateFilePaths: resolution.servicePathInRepository
+                  ? [resolution.servicePathInRepository]
+                  : [],
+                serviceName: serviceName || undefined,
+                // Never pass a private incident/alert as a lookup seed; still exclude it from recall.
+                incidentId: subjectIsPrivate
+                  ? undefined
+                  : run.triggeredByIncidentId || undefined,
+                alertId: subjectIsPrivate
+                  ? undefined
+                  : run.triggeredByAlertId || undefined,
+                excludeIncidentId: run.triggeredByIncidentId || undefined,
+                excludeAlertId: run.triggeredByAlertId || undefined,
+                excludeRunId: run.id || undefined,
+              })
+            : "";
+
           logger.debug(
             `Resolved repository ${resolution.organizationName}/${resolution.repositoryName} for ${taskType} task ${taskId.toString()} via ${resolution.method}: ${resolution.evidence}`,
             getLogAttributesFromRequest(req as any),
@@ -1788,6 +1910,7 @@ export default class AIAgentDataAPI {
             // The Runner keeps a private record out of the pull request.
             [SUBJECT_IS_PRIVATE_FIELD]: subjectIsPrivate,
             projectId: run.projectId.toString(),
+            ...(subjectMemoryBrief ? { memoryBrief: subjectMemoryBrief } : {}),
             repositories: [
               {
                 id: repository.id!.toString(),
