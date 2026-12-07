@@ -69,7 +69,7 @@ import Select from "Common/Server/Types/Database/Select";
 import IncomingEmailWorkflowDelivery from "../../Services/IncomingEmailWorkflowDelivery";
 import OnCallPageTiming from "Common/Server/Utils/OnCall/OnCallPageTiming";
 import { PingFallbackUtil } from "Common/Types/Probe/PingFallback";
-import ProbeRaisedLogLevel from "../../Utils/ProbeRaisedLogLevel";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 
 /*
  * A RESULT HELD TO ITS SENDER, OR REFUSED ONCE (issue #8424).
@@ -216,7 +216,7 @@ async function keepPingFallback(data: {
   let isGlobalProbe: boolean | null = null;
 
   try {
-    isGlobalProbe = await ProbeRaisedLogLevel.isGlobalProbe(
+    isGlobalProbe = await GlobalProbeReader.isGlobalProbe(
       data.reportingProbeId,
     );
   } catch (err) {

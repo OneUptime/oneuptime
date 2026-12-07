@@ -9,7 +9,7 @@
  * without it and marked as a global probe's, for a monitor's check and a
  * monitor test's alike, and the API never hands it to a project. Whether
  * the probe is a global probe is read once for each probe
- * (ProbeRaisedLogLevel.isGlobalProbe, spied on here). A read that fails
+ * (GlobalProbeReader.isGlobalProbe, spied on here). A read that fails
  * keeps the result all the same, without the self-check and saying nothing
  * of whose it is. A result with no fallback asks nothing.
  *
@@ -61,10 +61,10 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 import { processProbeFromQueue } from "../../FeatureSet/Telemetry/Jobs/ProbeIngest/ProcessProbeIngest";
 import { ProbeIngestJobData } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
-import ProbeRaisedLogLevel from "../../FeatureSet/Telemetry/Utils/ProbeRaisedLogLevel";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import MonitorTestService from "Common/Server/Services/MonitorTestService";
 import logger from "Common/Server/Utils/Logger";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import PingFallback, {
@@ -156,7 +156,7 @@ function keptCheck(): ProbeMonitorResponse {
   return monitorResource.mock.calls[0]![0] as ProbeMonitorResponse;
 }
 
-let isGlobalProbe: SpyInstance<typeof ProbeRaisedLogLevel.isGlobalProbe>;
+let isGlobalProbe: SpyInstance<typeof GlobalProbeReader.isGlobalProbe>;
 
 beforeEach(() => {
   monitorResource.mockClear();
@@ -164,7 +164,7 @@ beforeEach(() => {
   mergeStepProbeResponse.mockResolvedValue(true as never);
   warnMock.mockClear();
   isGlobalProbe = jest
-    .spyOn(ProbeRaisedLogLevel, "isGlobalProbe")
+    .spyOn(GlobalProbeReader, "isGlobalProbe")
     .mockResolvedValue(true);
 });
 
