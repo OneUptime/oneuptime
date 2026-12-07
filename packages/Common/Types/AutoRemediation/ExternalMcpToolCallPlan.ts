@@ -1,5 +1,16 @@
 import { JSONObject } from "../JSON";
 import {
+  McpCompensatingRollbackPlan,
+  McpCompensatingToolBinding,
+  McpCompensatingToolBindingEntry,
+  parseMcpCompensatingRollbackPlan,
+  parseMcpCompensatingToolBinding,
+  parseMcpCompensatingToolBindingEntries,
+  serializeMcpCompensatingRollbackPlan,
+  serializeMcpCompensatingToolBinding,
+  serializeMcpCompensatingToolBindingEntries,
+} from "./CompensatingAction";
+import {
   TelemetryVerificationBaseline,
   TelemetryVerificationBaselineUtil,
 } from "./TelemetryVerificationBaseline";
@@ -57,6 +68,10 @@ export interface ExternalMcpToolCall {
   errorMessage?: string | undefined;
   startedAt?: string | undefined; // ISO 8601
   completedAt?: string | undefined; // ISO 8601
+  // Explicit marker if a read-only call was recorded: always skipped during rollback.
+  wasReadOnly?: boolean | undefined;
+  // Optional compensating undo tool declaration for this write call.
+  compensatingAction?: McpCompensatingToolBinding | undefined;
 }
 
 export interface ExternalMcpToolCallPlan {
@@ -67,6 +82,17 @@ export interface ExternalMcpToolCallPlan {
    * compares live post-remediation signals against one immutable baseline.
    */
   telemetryVerificationBaseline?: TelemetryVerificationBaseline | undefined;
+  /*
+   * Optional plan-level compensating undo tool declarations mapping write
+   * tools on the plan's MCP servers to deterministic undo tool calls.
+   */
+  compensatingBindings?: Array<McpCompensatingToolBindingEntry> | undefined;
+  /*
+   * Persisted compensating rollback execution state for this plan (written
+   * after verification fails, guarded by a single-shot CAS). Does not affect
+   * RemediationPlanFingerprint.
+   */
+  compensatingRollback?: McpCompensatingRollbackPlan | undefined;
 }
 
 // How much of each answer is kept on the suggestion.
@@ -124,6 +150,9 @@ export class ExternalMcpToolCallPlanUtil {
         continue;
       }
 
+      const compensatingAction: McpCompensatingToolBinding | null =
+        parseMcpCompensatingToolBinding(entry["compensatingAction"], toolName);
+
       calls.push({
         sequence:
           typeof entry["sequence"] === "number"
@@ -146,6 +175,8 @@ export class ExternalMcpToolCallPlanUtil {
         errorMessage: readString(entry["errorMessage"], 2000),
         startedAt: readString(entry["startedAt"], 40),
         completedAt: readString(entry["completedAt"], 40),
+        ...(entry["wasReadOnly"] === true ? { wasReadOnly: true } : {}),
+        ...(compensatingAction ? { compensatingAction } : {}),
       });
     }
 
@@ -155,11 +186,24 @@ export class ExternalMcpToolCallPlanUtil {
       (value as JSONObject)["telemetryVerificationBaseline"],
     );
 
+    const compensatingBindings:
+      | Array<McpCompensatingToolBindingEntry>
+      | undefined = parseMcpCompensatingToolBindingEntries(
+      (value as JSONObject)["compensatingBindings"],
+    );
+
+    const compensatingRollback: McpCompensatingRollbackPlan | undefined =
+      parseMcpCompensatingRollbackPlan(
+        (value as JSONObject)["compensatingRollback"],
+      );
+
     return {
       calls,
       ...(telemetryVerificationBaseline
         ? { telemetryVerificationBaseline }
         : {}),
+      ...(compensatingBindings ? { compensatingBindings } : {}),
+      ...(compensatingRollback ? { compensatingRollback } : {}),
     };
   }
 
@@ -170,7 +214,15 @@ export class ExternalMcpToolCallPlanUtil {
         const callJson: JSONObject = {};
 
         for (const [key, value] of Object.entries(call)) {
-          if (value !== undefined) {
+          if (value === undefined) {
+            continue;
+          }
+
+          if (key === "compensatingAction") {
+            callJson[key] = serializeMcpCompensatingToolBinding(
+              value as McpCompensatingToolBinding,
+            );
+          } else {
             callJson[key] = value as JSONObject[keyof JSONObject];
           }
         }
@@ -184,6 +236,18 @@ export class ExternalMcpToolCallPlanUtil {
         TelemetryVerificationBaselineUtil.toJSON(
           plan.telemetryVerificationBaseline,
         );
+    }
+
+    if (plan.compensatingBindings && plan.compensatingBindings.length > 0) {
+      json["compensatingBindings"] = serializeMcpCompensatingToolBindingEntries(
+        plan.compensatingBindings,
+      );
+    }
+
+    if (plan.compensatingRollback) {
+      json["compensatingRollback"] = serializeMcpCompensatingRollbackPlan(
+        plan.compensatingRollback,
+      );
     }
 
     return json;

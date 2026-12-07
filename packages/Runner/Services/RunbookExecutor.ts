@@ -7,6 +7,7 @@ import SSHExecutor from "./SSHExecutor";
 import KubernetesExecutor from "./KubernetesExecutor";
 import KubectlExecutor from "./KubectlExecutor";
 import KubectlScriptExecutor from "./KubectlScriptExecutor";
+import McpProxyExecutor from "./McpProxyExecutor";
 import { runBash } from "../Utils/RunBash";
 import JavaScriptSandbox from "../Utils/JavaScriptSandbox/SandboxProcess";
 import { getJavaScriptStepOutcome } from "../Utils/JavaScriptSandbox/JavaScriptStepResult";
@@ -376,6 +377,32 @@ function prepareStep(job: ClaimedJob): PreparedStep {
         );
       }
     }
+  }
+
+  /*
+   * McpProxy: a framed external MCP JSON-RPC call routed through this
+   * project's Runner to a private-VPC HTTP/SSE endpoint or an allowlisted
+   * stdio MCP server (issue #13206). Global Runners and kubernetes-agent
+   * Runners already refused this stepType above (and McpProxyExecutor
+   * re-checks both as defense in depth).
+   */
+  if (job.stepType === RunbookStepType.McpProxy) {
+    const mcpPayload: JSONObject | undefined = job.payload;
+
+    if (!mcpPayload) {
+      return refuseStep("MCP proxy job arrived without its request payload.");
+    }
+
+    return {
+      isRefused: false,
+      run: (): Promise<ExecResult> => {
+        return McpProxyExecutor.execute({
+          payload: mcpPayload,
+          credential: job.credential,
+          timeoutInMs: job.timeoutInMs,
+        });
+      },
+    };
   }
 
   /*
