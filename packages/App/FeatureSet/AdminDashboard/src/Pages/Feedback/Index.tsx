@@ -419,7 +419,7 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
           <div className="flex flex-wrap items-center gap-2.5">
             {rated > 0 ? (
               <div
-                className="hidden h-2 w-16 overflow-hidden rounded-full bg-amber-300 sm:block"
+                className="max-sm:hidden h-2 w-16 overflow-hidden rounded-full bg-amber-300 sm:block"
                 aria-hidden="true"
               >
                 <div
@@ -695,6 +695,7 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
               placeholder="Search comments, pages, or versions..."
               ariaLabel="Search"
               dataTestId="admin-feedback-search"
+              isSearchOrFilter={true}
             />
           </div>
 

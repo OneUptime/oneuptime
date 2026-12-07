@@ -311,6 +311,8 @@ export interface OversizedChecksTableResult {
 }
 
 export interface OversizedStoredChecksSummary {
+  // Tables whose walk the run worked on, the failed ones among them.
+  tables: number;
   rowsTrimmed: number;
   rowsReplacedByMarkers: number;
   storedBytesBefore: number;
@@ -732,6 +734,7 @@ export default class OversizedStoredChecks {
     };
 
     const summary: OversizedStoredChecksSummary = {
+      tables: 0,
       rowsTrimmed: 0,
       rowsReplacedByMarkers: 0,
       storedBytesBefore: 0,
@@ -761,6 +764,8 @@ export default class OversizedStoredChecks {
         summary.isCutShort = true;
         return summary;
       }
+
+      summary.tables += 1;
 
       try {
         const result: OversizedChecksTableResult = await this.trimTable({

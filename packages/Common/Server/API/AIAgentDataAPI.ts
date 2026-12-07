@@ -47,13 +47,25 @@ import CodeFixTaskContext, {
   getInfrastructureFixFolder,
   getInfrastructureFixTaskContext,
   getInvestigationCodeFixTaskSnapshot,
+  getLlmQualityFixFolder,
+  getLlmQualityFixTaskContext,
+  getRumUxFixStackTrace,
+  getRumUxFixStartFiles,
+  getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   ImplicatedSpan,
   InfrastructureFixTaskContext,
   InvestigationCodeFixTaskSnapshot,
+  LlmQualityFixTaskContext,
+  MAX_RUM_UX_BROWSER_ERRORS,
   PerformanceFinding,
+  RumUxFixTaskContext,
+  RumUxLinkedBrowserError,
   TelemetryLeakFixTaskContext,
 } from "../../Types/AI/CodeFixTaskContext";
+import CodeRepositoryLessonStore from "../Utils/AI/CodeFix/CodeRepositoryLessonStore";
+import { RankedCodeRepositoryLesson } from "../../Types/AI/CodeRepositoryLesson";
+import LlmConversationPrivacy from "../Utils/LlmObservability/LlmConversationPrivacy";
 import SpanTreeAnalyzer from "../../Utils/Traces/SpanTreeAnalyzer";
 import {
   sanitizeExceptionMessage,
@@ -1508,6 +1520,147 @@ export default class AIAgentDataAPI {
           }
 
           /*
+           * Frontend RUM UX regression fix (FixRumUx, #13208): route, failing
+           * selector/component hint, frustration breakdown, Web Vitals, funnel
+           * evidence, and linked browser JS/network errors. Linked JS errors
+           * are source-mapped server-side via ExceptionStackFrameEnricher so
+           * the Runner receives original frontend file paths and snippets.
+           */
+          if (taskType === CodeFixTaskType.FixRumUx) {
+            const fix: RumUxFixTaskContext | null = getRumUxFixTaskContext(
+              run.taskContext?.rumUxFix,
+            );
+
+            if (!fix) {
+              return Response.sendErrorResponse(
+                req,
+                res,
+                new BadDataException(
+                  "This RUM UX fix has no stored UX evidence: the task has nothing to work from.",
+                ),
+              );
+            }
+
+            const enrichedFix: RumUxFixTaskContext =
+              await AIAgentDataAPI.enrichRumUxBrowserErrors({
+                projectId: run.projectId,
+                fix,
+              });
+
+            let repository: CodeRepository | null = null;
+            let servicePathInRepository: string | null =
+              enrichedFix.folder || null;
+            let resolutionMethod: string = "only-repository";
+            let resolutionEvidence: string = `The repository for ${enrichedFix.rumApplicationName || "the RUM application"}.`;
+
+            if (run.codeRepositoryId) {
+              repository = await CodeRepositoryService.findOneBy({
+                query: {
+                  _id: run.codeRepositoryId.toString(),
+                  projectId: run.projectId,
+                },
+                select: {
+                  _id: true,
+                  name: true,
+                  repositoryHostedAt: true,
+                  organizationName: true,
+                  repositoryName: true,
+                  mainBranchName: true,
+                  setupCommand: true,
+                  buildCommand: true,
+                  testCommand: true,
+                  gitHubAppInstallationId: true,
+                },
+                props: { isRoot: true },
+              });
+            } else {
+              const syntheticStackTrace: string | null =
+                getRumUxFixStackTrace(enrichedFix) ||
+                getPerformanceStackTrace(run.taskContext?.codeLocations);
+              const resolution: RepoResolution | null =
+                await CodeRepositoryService.resolveRepositoryForException({
+                  projectId: run.projectId,
+                  stackTrace: syntheticStackTrace,
+                  serviceName:
+                    enrichedFix.rumApplicationName ||
+                    run.taskContext?.serviceName ||
+                    null,
+                  allowance: getRunRepositoryAllowance(run.taskContext),
+                });
+
+              if (resolution) {
+                repository = await CodeRepositoryService.findOneById({
+                  id: new ObjectID(resolution.codeRepositoryId),
+                  select: {
+                    _id: true,
+                    name: true,
+                    repositoryHostedAt: true,
+                    organizationName: true,
+                    repositoryName: true,
+                    mainBranchName: true,
+                    setupCommand: true,
+                    buildCommand: true,
+                    testCommand: true,
+                    gitHubAppInstallationId: true,
+                  },
+                  props: { isRoot: true },
+                });
+                servicePathInRepository =
+                  enrichedFix.folder || resolution.servicePathInRepository;
+                resolutionMethod = resolution.method;
+                resolutionEvidence = resolution.evidence;
+              }
+            }
+
+            const analysisMarkdown: string =
+              ToolResultSerializer.redactAndOmitEmbeddedData(
+                enrichedFix.summary || enrichedFix.title,
+              ).text;
+
+            const basePayload: JSONObject = {
+              subjectType: "rum",
+              subjectTitle: enrichedFix.title,
+              analysisMarkdown,
+              serviceName: enrichedFix.rumApplicationName || null,
+              projectId: run.projectId.toString(),
+              rumUxFix: enrichedFix as unknown as JSONObject,
+            };
+
+            if (!repository) {
+              return Response.sendJsonObjectResponse(req, res, {
+                ...basePayload,
+                repositories: [],
+                resolutionError:
+                  "Could not resolve a frontend repository for this RUM UX fix task. Connect the right repository in Code.",
+              });
+            }
+
+            return Response.sendJsonObjectResponse(req, res, {
+              ...basePayload,
+              repositories: [
+                {
+                  id: repository.id!.toString(),
+                  name: repository.name || "",
+                  repositoryHostedAt: repository.repositoryHostedAt || "",
+                  organizationName: repository.organizationName || "",
+                  repositoryName: repository.repositoryName || "",
+                  mainBranchName: repository.mainBranchName || "main",
+                  // None for a global Runner, which runs no repository command.
+                  ...CodeFixAgentAuth.getRepositoryCommands(
+                    aiAgent,
+                    repository,
+                  ),
+                  servicePathInRepository,
+                  gitHubAppInstallationId:
+                    repository.gitHubAppInstallationId || null,
+                  resolutionMethod,
+                  resolutionEvidence,
+                },
+              ],
+            });
+          }
+
+          /*
            * FinOps-to-Code IaC / Kubernetes right-sizing pull request
            * (FixCostOptimization, #13211): target sizing, safety headroom
            * floors, and DeclaredCodeOwner file hints were captured at trigger
@@ -1592,6 +1745,211 @@ export default class AIAgentDataAPI {
                     repository.gitHubAppInstallationId || null,
                   resolutionMethod: "only-repository",
                   resolutionEvidence: `The repository that declares ${fix.resourceName} (${fix.managedAs || fix.codeKind || "infrastructure code"}).`,
+                },
+              ],
+            });
+          }
+
+          /*
+           * Self-improving AI app golden-eval & prompt/tool/routing fix
+           * (FixLlmQuality, #13210): carries privacy-redacted clustered failure
+           * signatures (never raw prompts/completions/PII), enforces
+           * LlmConversationPrivacy fail-closed, and forwards repository memory
+           * lessons when available.
+           */
+          if (taskType === CodeFixTaskType.FixLlmQuality) {
+            const fix: LlmQualityFixTaskContext | null =
+              getLlmQualityFixTaskContext(run.taskContext?.llmQualityFix);
+
+            if (!fix) {
+              return Response.sendErrorResponse(
+                req,
+                res,
+                new BadDataException(
+                  "This LLM quality fix has no stored privacy-redacted failure summary: the task has nothing to work from.",
+                ),
+              );
+            }
+
+            if (fix.serviceId) {
+              const restrictedServiceIds: Array<string> =
+                await LlmConversationPrivacy.getRestrictedServiceIds(
+                  run.projectId,
+                );
+              const normalizedServiceId: string = fix.serviceId
+                .trim()
+                .toLowerCase();
+
+              if (
+                restrictedServiceIds.some((id: string): boolean => {
+                  return id.trim().toLowerCase() === normalizedServiceId;
+                })
+              ) {
+                return Response.sendErrorResponse(
+                  req,
+                  res,
+                  new BadDataException(
+                    "This service's AI conversations are restricted and cannot be used to open automated code-fix pull requests.",
+                  ),
+                );
+              }
+            }
+
+            let repository: CodeRepository | null = null;
+            let resolutionMethod: string = "only-repository";
+            let resolutionEvidence: string = `The repository pinned for ${fix.serviceName || fix.model || "this AI application"}.`;
+            let resolvedSubdir: string | null = getLlmQualityFixFolder(
+              fix.targetPaths,
+            );
+
+            if (run.codeRepositoryId) {
+              repository = await CodeRepositoryService.findOneBy({
+                query: {
+                  _id: run.codeRepositoryId.toString(),
+                  projectId: run.projectId,
+                },
+                select: {
+                  _id: true,
+                  name: true,
+                  repositoryHostedAt: true,
+                  organizationName: true,
+                  repositoryName: true,
+                  mainBranchName: true,
+                  setupCommand: true,
+                  buildCommand: true,
+                  testCommand: true,
+                  gitHubAppInstallationId: true,
+                },
+                props: { isRoot: true },
+              });
+            } else {
+              const syntheticStackTrace: string | null =
+                fix.targetPaths && fix.targetPaths.length > 0
+                  ? fix.targetPaths
+                      .map((filePath: string): string => {
+                        return `    at llm (${filePath}:1:1)`;
+                      })
+                      .join("\n")
+                  : null;
+              const resolution: RepoResolution | null =
+                await CodeRepositoryService.resolveRepositoryForException({
+                  projectId: run.projectId,
+                  stackTrace: syntheticStackTrace,
+                  serviceName: fix.serviceName || null,
+                  allowance: getRunRepositoryAllowance(run.taskContext),
+                });
+
+              if (resolution) {
+                repository = await CodeRepositoryService.findOneBy({
+                  query: {
+                    _id: resolution.codeRepositoryId,
+                    projectId: run.projectId,
+                  },
+                  select: {
+                    _id: true,
+                    name: true,
+                    repositoryHostedAt: true,
+                    organizationName: true,
+                    repositoryName: true,
+                    mainBranchName: true,
+                    setupCommand: true,
+                    buildCommand: true,
+                    testCommand: true,
+                    gitHubAppInstallationId: true,
+                  },
+                  props: { isRoot: true },
+                });
+                resolutionMethod = resolution.method;
+                resolutionEvidence = resolution.evidence;
+                resolvedSubdir =
+                  resolvedSubdir || resolution.servicePathInRepository;
+              }
+            }
+
+            let memoryBrief: string | undefined;
+
+            if (repository?.id) {
+              try {
+                const topLessons: Array<RankedCodeRepositoryLesson> =
+                  await CodeRepositoryLessonStore.getTopLessonsForFiles(
+                    run.projectId,
+                    repository.id,
+                    fix.targetPaths || [],
+                    6,
+                    { includeUnmatchedFiles: true },
+                  );
+
+                if (topLessons.length > 0) {
+                  const briefLines: Array<string> = topLessons.map(
+                    (ranked: RankedCodeRepositoryLesson): string => {
+                      const category: string = ranked.lesson.category;
+                      const summary: string =
+                        ToolResultSerializer.redactAndOmitEmbeddedData(
+                          ranked.lesson.summary,
+                        ).text.trim();
+                      const guidance: string =
+                        ToolResultSerializer.redactAndOmitEmbeddedData(
+                          ranked.lesson.guidance,
+                        ).text.trim();
+
+                      return guidance && guidance !== summary
+                        ? `- [${category}] ${summary}: ${guidance}`
+                        : `- [${category}] ${summary}`;
+                    },
+                  );
+
+                  memoryBrief = briefLines.join("\n").slice(0, 4000);
+                }
+              } catch (lessonError) {
+                logger.debug(
+                  `FixLlmQuality: could not load repository lessons for repo ${repository.id.toString()}: ${lessonError}`,
+                  getLogAttributesFromRequest(req as any),
+                );
+              }
+            }
+
+            const basePayload: JSONObject = {
+              subjectType: "service",
+              subjectTitle: fix.title,
+              analysisMarkdown: ToolResultSerializer.redactAndOmitEmbeddedData(
+                fix.request,
+              ).text,
+              serviceName: fix.serviceName || null,
+              projectId: run.projectId.toString(),
+              llmQualityFix: fix as unknown as JSONObject,
+              ...(memoryBrief ? { memoryBrief } : {}),
+            };
+
+            if (!repository) {
+              return Response.sendJsonObjectResponse(req, res, {
+                ...basePayload,
+                repositories: [],
+                resolutionError: run.codeRepositoryId
+                  ? "The repository this LLM quality fix was asked in is no longer connected to the project. Connect it again in Code, then ask for the fix pull request again."
+                  : "No connected repository matched this AI service. Connect the repository in Code or specify the target repository, then try again.",
+              });
+            }
+
+            return Response.sendJsonObjectResponse(req, res, {
+              ...basePayload,
+              repositories: [
+                {
+                  id: repository.id!.toString(),
+                  name: repository.name || "",
+                  repositoryHostedAt: repository.repositoryHostedAt || "",
+                  organizationName: repository.organizationName || "",
+                  repositoryName: repository.repositoryName || "",
+                  mainBranchName: repository.mainBranchName || "main",
+                  // None for a global Runner, which runs no repository command.
+                  ...CodeFixAgentAuth.getRepositoryCommands(
+                    aiAgent,
+                    repository,
+                  ),
+                  servicePathInRepository: resolvedSubdir,
+                  gitHubAppInstallationId:
+                    repository.gitHubAppInstallationId || null,
+                  resolutionMethod,
+                  resolutionEvidence,
                 },
               ],
             });
@@ -2902,5 +3260,93 @@ export default class AIAgentDataAPI {
         inputSchema: toolObject["inputSchema"] as JSONObject,
       };
     });
+  }
+
+  /*
+   * Enriches linked browser JS errors on a FixRumUx task context with uploaded
+   * source maps via ExceptionStackFrameEnricher (#13208), redacting error
+   * text/snippets and promoting resolved in-app file paths into startFiles.
+   * Fail-safe: source-map lookup failures fall back cleanly to raw traces.
+   */
+  public static async enrichRumUxBrowserErrors(data: {
+    projectId: ObjectID;
+    fix: RumUxFixTaskContext;
+  }): Promise<RumUxFixTaskContext> {
+    const rawErrors: Array<RumUxLinkedBrowserError> = (
+      data.fix.browserErrors || []
+    ).slice(0, MAX_RUM_UX_BROWSER_ERRORS);
+
+    if (rawErrors.length === 0) {
+      return data.fix;
+    }
+
+    const enrichedErrors: Array<RumUxLinkedBrowserError> = [];
+
+    for (const err of rawErrors) {
+      const redactedMessage: string =
+        ToolResultSerializer.redactAndOmitEmbeddedData(
+          sanitizeExceptionMessage(err.message),
+        ).text;
+      const sanitizedStack: string | undefined = err.stackTrace
+        ? ToolResultSerializer.redactAndOmitEmbeddedData(
+            sanitizeStackTrace(err.stackTrace),
+          ).text
+        : undefined;
+
+      let resolvedFrames: Array<ResolvedStackFrame> | undefined =
+        err.resolvedFrames;
+      let sourceCodeContext: string | undefined = err.sourceCodeContext
+        ? ToolResultSerializer.redactAndOmitEmbeddedData(err.sourceCodeContext)
+            .text
+        : undefined;
+
+      if (err.stackTrace && (!resolvedFrames || resolvedFrames.length === 0)) {
+        try {
+          const enriched: EnrichedExceptionStackTrace =
+            await ExceptionStackFrameEnricher.enrich({
+              projectId: data.projectId,
+              serviceId: data.fix.rumApplicationId,
+              serviceVersion: err.release || data.fix.appVersion,
+              fallbackServiceVersion: data.fix.previousAppVersion,
+              stackTrace: err.stackTrace,
+            });
+
+          if (enriched.resolvedCount > 0) {
+            resolvedFrames = enriched.frames;
+            const formattedSnippets: string =
+              ExceptionStackFrameEnricher.formatSourceSnippets(enriched.frames);
+            if (formattedSnippets) {
+              sourceCodeContext =
+                ToolResultSerializer.redactAndOmitEmbeddedData(
+                  formattedSnippets,
+                ).text;
+            }
+          }
+        } catch (error) {
+          logger.debug(
+            `FixRumUx: source-map enrichment skipped for browser error in project ${data.projectId.toString()}: ${error}`,
+          );
+        }
+      }
+
+      enrichedErrors.push({
+        ...err,
+        message: redactedMessage,
+        ...(sanitizedStack ? { stackTrace: sanitizedStack } : {}),
+        ...(resolvedFrames ? { resolvedFrames } : {}),
+        ...(sourceCodeContext ? { sourceCodeContext } : {}),
+      });
+    }
+
+    const nextFix: RumUxFixTaskContext = {
+      ...data.fix,
+      browserErrors: enrichedErrors,
+    };
+    const startFiles: Array<string> = getRumUxFixStartFiles(nextFix);
+
+    return {
+      ...nextFix,
+      ...(startFiles.length > 0 ? { startFiles } : {}),
+    };
   }
 }

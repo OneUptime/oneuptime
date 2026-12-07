@@ -425,6 +425,8 @@
     "Subscribers & Announcements": "مشترکان و اطلاعیه‌ها",
     "One Status Page per Audience": "یک صفحه وضعیت برای هر مخاطب",
     "Twilio Integration": "یکپارچه‌سازی Twilio",
+    "SMS and Call Providers": "ارائه‌دهندگان پیامک و تماس",
+    "Air-Gapped SMS and Calls": "پیامک و تماس در شبکه ایزوله",
     "Monitor Templates": "قالب‌های مانیتور",
     "Criteria & Statuses": "معیارها و وضعیت‌ها",
     "Monitor Groups": "گروه‌های مانیتور",

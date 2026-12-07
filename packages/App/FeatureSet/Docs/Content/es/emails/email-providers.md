@@ -264,7 +264,7 @@ Cuando el correo del servidor deja de funcionar, ninguna sonda global informa, u
 - El **Correo de notificación admin** recibe los avisos de todo salvo del propio correo.
 - Cuando ninguno de estos acepta un mensaje, como en un servidor nuevo cuyo push aún no llega a ningún dispositivo, lo recibe la dirección de correo propia de cada administrador maestro, salvo que trate del correo.
 
-Un mensaje nunca pasa por el canal que se detuvo, así que un mensaje sobre el correo nunca va por correo, y nunca por un canal por el que el servidor no puede enviar en ese momento. Cada cambio se avisa como mucho una vez por hora, y algo que sigue sin funcionar, una vez al día, con cuánto tiempo lleva así. Nunca se avisa a los miembros de los proyectos.
+Un mensaje nunca pasa por el canal que se detuvo, así que un mensaje sobre el correo nunca va por correo, y nunca por un canal por el que el servidor no puede enviar en ese momento. Que algo vuelve a funcionar se avisa en la siguiente comprobación de OneUptime, en menos de 5 minutos. Cualquier otro cambio espera hasta que pase una hora desde el último mensaje sobre lo mismo, y algo que sigue sin funcionar se avisa una vez al día, con cuánto tiempo lleva así. Nunca se avisa a los miembros de los proyectos.
 
 Un aviso sobre las réplicas de App las nombra, dice desde hace cuánto rechazan el trabajo de las sondas y a cuántas sondas. Solo se avisa de que vuelven a repartir el trabajo cuando ninguna ha rechazado durante media hora, así que una réplica que se detiene y arranca una y otra vez se avisa una sola vez. Estado de OneUptime en el Panel de administración las muestra en **Reparto de trabajo a las sondas**, con cuándo empezó, en tu zona horaria y con tu formato de hora.
 
@@ -276,7 +276,7 @@ OneUptime también les avisa, de la misma manera, cuando una sonda global deja d
 
 También se avisa cuando dejan de salir los SMS, las llamadas, las notificaciones push, WhatsApp y Telegram del propio servidor, nunca a través del que se detuvo. Un mensaje sobre SMS o llamadas da el código de error de Twilio y lo que significa.
 
-También se avisa de una copia de seguridad que falla, o de que no se haya hecho ninguna en una semana, como lo dice **Configuración del servidor** en el Admin Dashboard, y de cualquier otra cosa que Estado de OneUptime encuentre por arreglar: cuando la han visto dos comprobaciones, una vez al día mientras siga y cuando se arregla, con cuánto duró. Lo que un correo de capacidad ya contó a todos los administradores maestros no se les vuelve a enviar por correo.
+También se avisa de una copia de seguridad que falla, o de que no se haya hecho ninguna en una semana, como lo dice **Configuración del servidor** en el Admin Dashboard, y de cualquier otra cosa que Estado de OneUptime encuentre por arreglar: cuando la han visto dos comprobaciones, una vez al día mientras siga y cuando se arregla, con cuánto duró. Cuando las copias de seguridad programadas de la Edición Enterprise se detienen, el mensaje dice por qué, y si un administrador maestro las desactivó, se envía una sola vez, no cada día. Lo que un correo de capacidad ya contó a todos los administradores maestros no se les vuelve a enviar por correo.
 
 Debajo de sus opciones, la tarjeta enumera todo lo que avisa, cuándo lo hizo por última vez y adónde va su siguiente mensaje. Dice a cuántos dispositivos llega el push, y advierte cuando nadie se enteraría de que el correo se detuvo. **Enviar prueba** envía una prueba por cada vía elegida, y dice qué hizo cada una.
 

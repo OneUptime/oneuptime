@@ -662,13 +662,20 @@ describe("MeteredPlan:ReportTelemetryMeteredPlan", () => {
       expect(mockLocks.release).not.toHaveBeenCalled();
     });
 
-    test("that cannot be taken at all: the run reports nothing", async () => {
+    /*
+     * Valkey not answering is no other run: this run reported nothing, and
+     * ends as failed rather than as one that went fine (#13050).
+     */
+    test("that cannot be taken at all: the run reports nothing, and fails, saying why", async () => {
       mockLocks.refuse = new Error("Redis client is not connected");
 
-      await runJob();
+      await expect(runJob()).rejects.toThrow(
+        "MeteredPlan:ReportTelemetryMeteredPlan: could not take the run's lock in Valkey, so this run did none of its work: Redis client is not connected",
+      );
 
       expect(mockFindBy).not.toHaveBeenCalled();
       expect(mockReported).toEqual([]);
+      expect(mockLocks.release).not.toHaveBeenCalled();
     });
 
     test("is given back when the run fails, and the run fails its job", async () => {

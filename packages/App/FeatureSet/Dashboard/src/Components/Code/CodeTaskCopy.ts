@@ -130,9 +130,15 @@ export const CODE_TASK_RECIPE_LABELS: Record<string, string> = {
   [CodeFixTaskType.FixSensitiveDataInTelemetry]: translationKey(
     "Fix Sensitive Data in Telemetry",
   ),
+  // A frontend RUM UX regression fix (#13208).
+  [CodeFixTaskType.FixRumUx]: translationKey("Fix UX Regression"),
   // FinOps-to-Code right-sizing pull request (#13211).
   [CodeFixTaskType.FixCostOptimization]: translationKey(
     "Optimize Infrastructure Cost",
+  ),
+  // Self-improving AI app golden-eval & prompt/tool/routing fix (#13210).
+  [CodeFixTaskType.FixLlmQuality]: translationKey(
+    "Fix AI Quality and Eval Regression",
   ),
 };
 

@@ -64,6 +64,8 @@ const BUILT_AT_RUN_TIME = {
     "the HELP_AND_SUPPORT_... settings, each in the app's environment",
   "ServerEmailEnvironment.ts":
     "the GLOBAL_EMAIL_... settings, each in the app's environment",
+  "ServerCallAndSmsEnvironment.ts":
+    "the GLOBAL_SMS_PROVIDER... and GLOBAL_CALL_PROVIDER... settings, each in the app's environment",
   // The ClickHouse page's settings, which a new server starts with (#12783).
   "ClickhouseCapacitySeed.ts":
     "the CLICKHOUSE_CAPACITY_NOTIFICATION_... and CLICKHOUSE_DATA_PRUNING_... settings, each in the app's environment",

@@ -1119,6 +1119,24 @@ const UserViewNotificationMethods: FunctionComponent<
               <></>
             )}
 
+            {/*
+             * The same, when verified methods are left but each is a number
+             * whose last pages were not delivered: the server counts those as
+             * reaching nobody, as On-Call Readiness does (#13085), and says
+             * NotReachable with methods left. An older server never does.
+             */}
+            {deletionPreview.verifiedMethodCountAfterDeletion > 0 &&
+            deletionPreview.reachability === "NotReachable" ? (
+              <p className="mt-2 font-medium text-red-700">
+                {translator.translateTemplate(
+                  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.",
+                  { name: firstName },
+                )}
+              </p>
+            ) : (
+              <></>
+            )}
+
             {deletionPreview.isTruncated ? (
               <p className="mt-2 text-xs text-gray-500">
                 {translator.translateText(

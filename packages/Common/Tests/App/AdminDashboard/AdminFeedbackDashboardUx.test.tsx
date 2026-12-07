@@ -499,9 +499,12 @@ describe("FeedbackHelpers pure view-model logic", () => {
     });
   });
 
-  test("formats percentages in English and Persian", () => {
+  test("formats percentages in English and Persian, and Arabic in Latin digits", () => {
     expect(formatFeedbackPercent(82, "en")).toBe("82%");
     expect(formatFeedbackPercent(82, "fa")).toContain("۸۲");
+    // A pinned locale (getNumberLocale), for every region of Arabic too.
+    expect(formatFeedbackPercent(82, "ar")).toContain("82");
+    expect(formatFeedbackPercent(82, "ar-EG")).toContain("82");
   });
 });
 

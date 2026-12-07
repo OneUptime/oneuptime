@@ -991,7 +991,7 @@ describe("McpClient timeouts and cancellation (#13148)", () => {
 
   test("cancelling a Streamable HTTP callTool via AbortSignal fails as cancelled rather than TimedOut", async () => {
     const server: FakeMcpServer = await startFake({
-      mode: "streamable-json",
+      sse: false,
       callDelayMs: 5000,
     });
     const mcp: McpClient = createClient(server.url("/mcp"), {
@@ -1023,7 +1023,7 @@ describe("McpClient timeouts and cancellation (#13148)", () => {
 
   test("pre-aborted signal fails immediately before sending to the server", async () => {
     const server: FakeMcpServer = await startFake({
-      mode: "streamable-json",
+      sse: false,
     });
     const mcp: McpClient = createClient(server.url("/mcp"));
     const controller: AbortController = new AbortController();
@@ -1044,7 +1044,7 @@ describe("McpClient timeouts and cancellation (#13148)", () => {
 
   test("HTTP+SSE callTool honors a per-call timeoutMs longer than client.callTimeoutMs and supports AbortSignal cancellation", async () => {
     const server: FakeMcpServer = await startFake({
-      mode: "sse",
+      streamable: false,
       callDelayMs: 150,
     });
     // Short default client timeout (50ms) overridden by per-call timeoutMs (2000ms).
@@ -1062,7 +1062,7 @@ describe("McpClient timeouts and cancellation (#13148)", () => {
     // And aborting an in-flight SSE tool call cancels immediately without reporting TimedOut.
     const slowServer: FakeMcpServer = await FakeMcpServer.start({
       tools: TOOLS,
-      mode: "sse",
+      streamable: false,
       callDelayMs: 5000,
     });
     const slowClient: McpClient = new McpClient({

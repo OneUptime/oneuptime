@@ -1,4 +1,5 @@
 import RunCron from "App/FeatureSet/Workers/Utils/Cron";
+import CronRunReport from "App/FeatureSet/Workers/Utils/CronRunReport";
 import OneUptimeDate from "Common/Types/Date";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
@@ -7,7 +8,9 @@ import {
 } from "Common/Server/EnvironmentConfig";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
-import MarketplaceUsageReporter from "../MarketplaceUsageReporter";
+import MarketplaceUsageReporter, {
+  MarketplaceUsageRunResult,
+} from "../MarketplaceUsageReporter";
 
 /*
  * Reports the last hour of every marketplace-billed project - its plan's
@@ -21,6 +24,11 @@ import MarketplaceUsageReporter from "../MarketplaceUsageReporter";
  * A run starts no purchase once its time limit has passed, and the next run
  * starts with the purchases it did not reach (#12556): each of them is
  * billed then for all the time since its last report.
+ *
+ * A purchase whose report failed - Valkey not reached for its lock, the
+ * database, its marketplace - fails the run once the others are reported,
+ * saying how many (#13242): while Valkey is down, no run ends as one that
+ * went fine.
  */
 RunCron(
   "Marketplace:ReportUsage",
@@ -29,7 +37,10 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(50),
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     if (!IsBillingEnabled) {
       logger.debug(
         "Marketplace:ReportUsage Billing is not enabled. Skipping job.",
@@ -37,9 +48,17 @@ RunCron(
       return;
     }
 
-    await MarketplaceUsageReporter.reportAll({
-      jobName: "Marketplace:ReportUsage",
-      deadline: deadline,
+    const run: MarketplaceUsageRunResult =
+      await MarketplaceUsageReporter.reportAll({
+        jobName: "Marketplace:ReportUsage",
+        deadline: deadline,
+      });
+
+    report.partial({
+      failed: run.failed,
+      done: run.started - run.failed,
+      what: "purchases",
+      error: run.firstError,
     });
   },
 );

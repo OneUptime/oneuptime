@@ -81,7 +81,58 @@ describe("CronRunReport", () => {
 
     report.partial({ failed: 2, done: Number.NaN, what: "rows" });
 
-    expect(report.getFailure()?.message).toBe("2 of 2 rows failed");
+    // The 3 and 3 rows done before count; the NaN is none.
+    expect(report.getFailure()?.message).toBe("2 of 8 rows failed");
+  });
+
+  test("the same items told a page at a time are added up, with the first error kept (#13052)", () => {
+    const report: CronRunReport = new CronRunReport();
+
+    report.partial({ failed: 0, done: 100, what: "monitors" });
+    report.partial({
+      failed: 2,
+      done: 98,
+      what: "monitors",
+      error: new Error("connection terminated"),
+    });
+    report.partial({ failed: 0, done: 40, what: "status check stamps" });
+    report.partial({
+      failed: 1,
+      done: 19,
+      what: "monitors",
+      error: new Error("deadlock detected"),
+    });
+
+    expect(report.hasFailed()).toBe(true);
+    expect(report.getFailure()?.message).toBe(
+      "3 of 220 monitors failed, the first: connection terminated",
+    );
+  });
+
+  test("pages told with no failure are no failure", () => {
+    const report: CronRunReport = new CronRunReport();
+
+    report.partial({ failed: 0, done: 100, what: "monitors" });
+    report.partial({ failed: 0, done: 20, what: "monitors" });
+
+    expect(report.hasFailed()).toBe(false);
+    expect(report.getFailure()).toBeNull();
+  });
+
+  test("a page that kept no error leaves the first a later page kept", () => {
+    const report: CronRunReport = new CronRunReport();
+
+    report.partial({ failed: 1, done: 9, what: "episodes" });
+    report.partial({
+      failed: 1,
+      done: 9,
+      what: "episodes",
+      error: new Error("statement timeout"),
+    });
+
+    expect(report.getFailure()?.message).toBe(
+      "2 of 20 episodes failed, the first: statement timeout",
+    );
   });
 
   test("a long message is cut short, and an empty one still says something", () => {

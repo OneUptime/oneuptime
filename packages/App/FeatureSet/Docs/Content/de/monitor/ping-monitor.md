@@ -150,7 +150,7 @@ Der DNS-Server der Sonde kennt den Hostnamen nicht. Prüfen Sie den Namen, oder 
 :::details Paketverlust und Jitter sind leer
 Die Sonde, die die Prüfung ausgeführt hat, kann keine Pings senden und hat deshalb stattdessen den TCP-Port `80` geprüft, der beides nicht misst. Führen Sie den Monitor auf einer Sonde aus, die ICMP senden darf.
 
-Das Ergebnis der Prüfung sagt das unter **Geprüft mit**, mit dem Grund der Sonde. Um einer [benutzerdefinierten Sonde](/docs/probe/custom-probe) ihre Pings zurückzugeben, gewähren Sie ihrem Container `CAP_NET_RAW` oder setzen Sie `net.ipv4.ping_group_range` und starten Sie sie dann neu; wo ihr Netzwerk ICMP blockiert, erlauben Sie ausgehendes ICMP von ihr. Die Seite der Sonde zeigt unter **Selbstprüfungen**, ob sie Pings senden kann.
+Das Ergebnis der Prüfung sagt das unter **Geprüft mit**, mit dem Grund der Sonde. Um einer [benutzerdefinierten Sonde](/docs/probe/custom-probe) ihre Pings zurückzugeben, gewähren Sie ihrem Container `CAP_NET_RAW` oder setzen Sie `net.ipv4.ping_group_range` und starten Sie sie dann neu; wo ihr Netzwerk ICMP blockiert, erlauben Sie ausgehendes ICMP von ihr. Die Seite der Sonde zeigt unter **Selbstprüfungen**, ob sie Pings senden kann. Eine globale Sonde betreibt, wer Ihren OneUptime-Server betreibt, nicht Ihr Projekt, daher nennt ihr Ergebnis keinen Grund: Wählen Sie unter **Konfiguration → Sonden & Intervall** eine andere Sonde, etwa eine benutzerdefinierte Sonde, die Pings senden kann.
 :::
 
 ## Nächste Schritte

@@ -1,4 +1,5 @@
 import { forEachKeysetPage, forEachWithConcurrency } from "./BatchedWork";
+import CronRunReport from "./CronRunReport";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
@@ -20,7 +21,9 @@ import { StateListType } from "Common/Utils/StateOrder";
  * page costs one query for its rules, one for the states of projects not
  * seen yet this run, and ONE aggregate query that counts each episode's
  * members and how many of them are unresolved. Only the episodes that
- * change are written, a few at a time (forEachWithConcurrency).
+ * change are written, a few at a time (forEachWithConcurrency), and the
+ * ones whose write failed are told to the run's report: the run ends as
+ * failed (#13052), and they are tried again next minute.
  */
 
 export const EPISODE_AUTO_RESOLVE_PAGE_SIZE: number = 200;
@@ -176,6 +179,8 @@ export interface EpisodeAutoResolveResult {
 export default async function runEpisodeAutoResolve(data: {
   kind: EpisodeAutoResolveKind;
   deadline?: JobDeadline | undefined;
+  // The run's report: the episodes whose write failed are told to it.
+  report: CronRunReport;
 }): Promise<EpisodeAutoResolveResult> {
   const { kind } = data;
 
@@ -295,6 +300,8 @@ export default async function runEpisodeAutoResolve(data: {
          * open for the next run.
          */
         deadline: data.deadline,
+        report: data.report,
+        what: "episodes",
         work: async (item: {
           episode: AutoResolveEpisode;
           decision: EpisodeAutoResolveDecision;

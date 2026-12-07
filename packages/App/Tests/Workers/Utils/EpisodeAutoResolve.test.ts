@@ -55,6 +55,7 @@ import runEpisodeAutoResolve, {
   decideEpisodeAutoResolve,
   getEpisodeMemberCountsSql,
 } from "../../../FeatureSet/Workers/Utils/EpisodeAutoResolve";
+import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
 
 const NOW: Date = new Date("2026-11-14T10:00:00.000Z");
 const RESOLVED_ORDER: number = 3;
@@ -356,9 +357,12 @@ class FakeDatabase {
 }
 
 let db: FakeDatabase;
+// The run's report, as the job hands it on from RunCron.
+let report: CronRunReport;
 
 beforeEach(() => {
   db = new FakeDatabase();
+  report = new CronRunReport();
   jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
     return new Date(NOW);
   });
@@ -383,10 +387,12 @@ describe("every open episode, a page at a time", () => {
 
     const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
       kind: db.kind(),
+      report,
     });
 
     expect(result.episodesChecked).toBe(2345);
     expect(result.episodesResolved).toBe(2345);
+    expect(report.hasFailed()).toBe(false);
     expect(db.resolved).toHaveLength(2345);
     // The 1,001st and the last: never reached when the job read "the first 1,000".
     expect(db.resolved).toContain(id("eeeeeeee", 1000).toString());
@@ -416,7 +422,7 @@ describe("every open episode, a page at a time", () => {
       });
     }
 
-    await runEpisodeAutoResolve({ kind: db.kind() });
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
 
     expect(db.episodeReads).toEqual([
       { afterId: null, limit: EPISODE_AUTO_RESOLVE_PAGE_SIZE },
@@ -458,7 +464,7 @@ describe("every open episode, a page at a time", () => {
       });
     }
 
-    await runEpisodeAutoResolve({ kind: db.kind() });
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
 
     expect(db.aggregateQueries).toHaveLength(3);
     expect(db.ruleReads).toEqual([
@@ -499,7 +505,7 @@ describe("every open episode, a page at a time", () => {
       memberOrders: [RESOLVED_ORDER],
     });
 
-    await runEpisodeAutoResolve({ kind: db.kind() });
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
 
     expect(db.ruleReads).toHaveLength(0);
     expect(db.resolved).toEqual([id("eeeeeeee", 1).toString()]);
@@ -508,6 +514,7 @@ describe("every open episode, a page at a time", () => {
   test("a run with no open episodes reads one empty page and nothing else", async () => {
     const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
       kind: db.kind(),
+      report,
     });
 
     expect(result.episodesChecked).toBe(0);
@@ -541,7 +548,7 @@ describe("every open episode, a page at a time", () => {
       resolvedAt: null,
     });
 
-    await runEpisodeAutoResolve({ kind: db.kind() });
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
 
     expect(db.aggregateQueries[0]!.params[0]).toEqual([
       id("eeeeeeee", 1).toString(),
@@ -572,7 +579,7 @@ describe("writing", () => {
       });
     };
 
-    await runEpisodeAutoResolve({ kind: db.kind() });
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
 
     expect(db.resolved).toHaveLength(60);
     expect(db.mostWritesInFlight).toBe(EPISODE_AUTO_RESOLVE_WRITE_CONCURRENCY);
@@ -602,7 +609,7 @@ describe("writing", () => {
       memberOrders: [RESOLVED_ORDER, RESOLVED_ORDER + 1],
     });
 
-    await runEpisodeAutoResolve({ kind: db.kind() });
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
 
     expect(db.stamps).toEqual([
       { episodeId: id("eeeeeeee", 2).toString(), at: null },
@@ -626,6 +633,7 @@ describe("writing", () => {
 
     const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
       kind: db.kind(),
+      report,
     });
 
     expect(db.resolved.sort()).toEqual(
@@ -634,6 +642,13 @@ describe("writing", () => {
     expect(result.episodesResolved).toBe(2);
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining(id("eeeeeeee", 1).toString()),
+    );
+    /*
+     * And the run ends as failed, saying how many failed, where it used to
+     * end as one that went fine (#13052).
+     */
+    expect(report.getFailure()?.message).toBe(
+      `1 of 3 episodes failed, the first: could not resolve ${id("eeeeeeee", 1).toString()}`,
     );
   });
 });
@@ -666,6 +681,7 @@ describe("its deadline", () => {
 
     const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
       kind: db.kind(),
+      report,
       deadline,
     });
 
@@ -676,9 +692,11 @@ describe("its deadline", () => {
     expect(db.resolved.length).toBeLessThanOrEqual(
       EPISODE_AUTO_RESOLVE_WRITE_CONCURRENCY * 2,
     );
+    // The episodes the deadline left are no failure: the next run gets to them.
+    expect(report.hasFailed()).toBe(false);
 
     // The next run takes up what is left.
-    await runEpisodeAutoResolve({ kind: db.kind() });
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
     expect(db.resolved).toHaveLength(EPISODE_AUTO_RESOLVE_PAGE_SIZE * 3);
   });
 
@@ -688,6 +706,7 @@ describe("its deadline", () => {
 
     const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
       kind: db.kind(),
+      report,
       deadline,
     });
 
@@ -760,7 +779,7 @@ describe("the aggregate query", () => {
     });
     db.members[db.members.length - 1]!.deleted = true;
 
-    await runEpisodeAutoResolve({ kind: db.kind() });
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
 
     expect(db.resolved.sort()).toEqual(
       [id("eeeeeeee", 1).toString(), id("eeeeeeee", 2).toString()].sort(),

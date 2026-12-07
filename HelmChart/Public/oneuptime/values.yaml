@@ -282,7 +282,7 @@ image:
 
   ## Image references that replace the ones this chart builds, by image:
   ## app, nginx, probe, runner, home, test, postgres, clickhouse,
-  ## clickhouseKeeper, valkey, pgbouncer, vllm, clamav, kubectl. Each is either a full
+  ## clickhouseKeeper, valkey, pgbouncer, vllm, clamav, sipVoiceGateway, kubectl. Each is either a full
   ## reference, or {registry, repository, tag | digest} (registry optional).
   ## The marketplace editions of this chart point them at the marketplace's own
   ## registry; on Microsoft Marketplace, global.azure.images does the same.
@@ -2651,6 +2651,36 @@ twilio:
   # See https://oneuptime.com/docs/self-hosted/twilio-integration#projects-that-choose-their-own-voice
   letProjectsChooseCallVoice:
 
+# Override the server's SMS provider independently of voice calls (mix-and-match).
+# Supported values: twilio, gateway, http-template, smpp, snpp,
+# aws-end-user-messaging, aws-sns, telnyx, vonage, plivo, azure-acs, sinch.
+# Leave provider empty to configure in Admin Dashboard > Settings > Call and SMS.
+smsProvider:
+  provider:
+  # Non-secret JSON object for the chosen SMS provider.
+  configJson:
+  # Secret JSON object for the chosen SMS provider. Kept in <release>-integrations
+  # Secret, or omit and name an existingSecret below.
+  secretsJson:
+  existingSecret:
+    name:
+    secretsKey: secretsJson
+
+# Override the server's voice call provider independently of SMS (mix-and-match).
+# Supported values: twilio, gateway, http-template, aws-end-user-messaging,
+# telnyx, vonage, plivo, azure-acs, sinch, sip-voice-gateway.
+# Leave provider empty to configure in Admin Dashboard > Settings > Call and SMS.
+callProvider:
+  provider:
+  # Non-secret JSON object for the chosen call provider.
+  configJson:
+  # Secret JSON object for the chosen call provider. Kept in <release>-integrations
+  # Secret, or omit and name an existingSecret below.
+  secretsJson:
+  existingSecret:
+    name:
+    secretsKey: secretsJson
+
 # How this server sends its own email - what Admin Dashboard > Settings >
 # Emails otherwise sets up. Set serverType, and the settings are the ones these
 # values describe: the ones saved in the Admin Dashboard are not used, and the
@@ -4855,6 +4885,53 @@ clamav:
   # twice that for the seconds it takes to reload them after each update.
   # Empty: requests 100m CPU and 1536Mi memory, and a 4Gi memory limit, with
   # or without a scale profile (see app.resources).
+  resources:
+  nodeSelector: {}
+  affinity: {}
+  tolerations: []
+  podSecurityContext: {}
+  containerSecurityContext: {}
+
+# Standalone offline SIP Voice Gateway (packages/SipVoiceGateway) for air-gapped
+# on-call phone calls over your local SIP PBX (Asterisk, FreePBX, Cisco CUCM,
+# Avaya, 3CX, FreeSWITCH) with offline Piper ONNX or eSpeak-NG speech synthesis.
+# Disabled by default.
+sipVoiceGateway:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: oneuptime/sip-voice-gateway
+    # Empty uses .Values.image.tag (or .Chart.AppVersion).
+    tag: ""
+    pullPolicy: IfNotPresent
+  port: 3500
+  # HMAC-SHA256 shared secret verified on X-OneUptime-Signature. Kept in
+  # <release>-integrations Secret, or omit and name an existingSecret below.
+  gatewaySecret: ""
+  existingSecret:
+    name: ""
+    gatewaySecretKey: gatewaySecret
+    sipPasswordKey: sipPassword
+  sip:
+    pbxHost: ""
+    pbxPort: 5060
+    # udp, tcp or tls
+    transport: udp
+    domain: ""
+    username: ""
+    password: ""
+    fromNumber: ""
+    localIp: ""
+  tts:
+    # auto (Piper if .onnx models are mounted, else eSpeak-NG), piper, espeak-ng, or synthetic
+    engine: auto
+    # Optional existing PersistentVolumeClaim containing offline Piper .onnx voices, mounted at /voices.
+    voicesPvcName: ""
+  rtp:
+    portMin: 10000
+    portMax: 10200
+    # Enable hostNetwork when your on-premises SIP PBX requires direct RTP reachability.
+    hostNetwork: false
   resources:
   nodeSelector: {}
   affinity: {}

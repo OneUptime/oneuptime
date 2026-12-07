@@ -37,10 +37,8 @@ describe("Mix-and-match ServerChannelSetup, ServerSendingSettings & ServerSetupC
     ).toBeNull();
 
     // Missing SMPP password should flag SMS only, leaving Call ready
-    const missingSmppPass: ServerChannelSetupSettings = {
-      ...config,
-      smsProviderSecrets: undefined,
-    };
+    const missingSmppPass: ServerChannelSetupSettings = { ...config };
+    delete missingSmppPass.smsProviderSecrets;
     expect(
       ServerChannelSetup.getSetUpProblem(
         ServerSendingChannel.SMS,

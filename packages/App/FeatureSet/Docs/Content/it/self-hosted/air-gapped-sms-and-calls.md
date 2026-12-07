@@ -1,0 +1,135 @@
+# SMS e chiamate in rete isolata
+
+Esegui avvisi di reperibilità tramite SMS, cercapersone e chiamate vocali interattive all'interno di reti private isolate, classificate o soggette a restrizioni senza alcuna connettività Internet in uscita. OneUptime include protocolli nativi per modem cellulari on-premises, SMSC di telecomunicazioni, cercapersone ospedalieri e centralini PBX SIP locali.
+
+:::cards
+- [Architettura](#architettura): Come SMS e chiamate vocali offline raggiungono il personale reperibile senza API cloud.
+- [Gateway SMS hardware](#gateway-sms-hardware): Inviare SMS e chiamate tramite SMSEagle o router cellulari Teltonika RUTOS.
+- [SMPP v3.4 nativo](#smpp-v34-nativo): Connettersi direttamente a un SMSC interno o di operatore su TCP o TLS.
+- [Cercapersone SNPP nativi](#cercapersone-snpp-nativi): Avvisare gli operatori tramite terminali di paging on-premises RFC 1861.
+- [SIP Voice Gateway offline](#sip-voice-gateway-offline): Effettuare chiamate DTMF interattive tramite Wazo Platform, Asterisk, FreePBX, Cisco CUCM o Avaya.
+:::
+
+## Architettura
+
+In una rete isolata, OneUptime abbina un trasporto offline per SMS o cercapersone al contenitore autonomo **SIP Voice Gateway** (`oneuptime/sip-voice-gateway`). Ogni hop di rete resta all'interno della tua LAN privata o VPC e tutta la sintesi vocale viene eseguita localmente con Piper ONNX o eSpeak-NG.
+
+```mermaid title="Avvisi SMS e vocali in rete isolata"
+flowchart TB
+    App["Applicazione OneUptime"]
+    Smpp["SMSC SMPP o<br/>modem SMSEagle"]
+    SipGw["SIP Voice Gateway<br/>Piper TTS locale"]
+    Pbx["PBX SIP locale<br/>Asterisk o CUCM"]
+    Phone["Telefono reperibilità<br/>SMS e voce"]
+    App -->|"SMPP o HTTP"| Smpp
+    App -->|"HTTP firmato"| SipGw
+    SipGw -->|"SIP e G.711 RTP"| Pbx
+    Smpp --> Phone
+    Pbx --> Phone
+```
+
+## Gateway SMS hardware
+
+Usa il provider **Modello HTTP** per comunicare direttamente con gateway cellulari hardware on-premises tramite HTTP o HTTPS con CA privata:
+
+- **SMSEagle** (appliance NXS, MHD e LXS): seleziona il preset `SMSEagle`, inserisci l'URL dell'appliance (ad esempio `https://10.0.0.25`) e fornisci il token di accesso API. Supporta sia SMS (`api/v2/messages/sms`) sia chiamate vocali TTS o con squillo (`api/v2/calls/tts`).
+- **Teltonika RUTOS** (router cellulari RUT241, RUT956, RUTX11): seleziona il preset `Teltonika`, inserisci l'indirizzo del router e fornisci le credenziali di accesso.
+- **Appliance HTTP / REST personalizzate**: definisci URL, intestazioni, metodo e modelli di corpo JSON o form personalizzati con le variabili `{{to}}`, `{{message}}`, `{{from}}`, `{{acknowledgeUrl}}`, `{{escalateUrl}}` e `{{resolveUrl}}`.
+
+Per certificati interni autofirmati, incolla il certificato della tua CA interna in **Certificato CA personalizzato** (`customCaPem`). Tutte le richieste rimangono nella tua rete privata tramite il client HTTP privato con DNS pinning di OneUptime.
+
+## SMPP v3.4 nativo
+
+Connettiti direttamente a un SMSC aziendale interno, a un core privato LTE/5G o a un collegamento MPLS di operatore tramite il client transceiver SMPP v3.4 in Node puro di OneUptime:
+
+- Supporta TCP (porta predefinita `2775`) e TLS (porta predefinita `2776`) con verifica PEM di CA interna personalizzata.
+- Negozia automaticamente la codifica GSM-7 e Unicode UCS-2 e suddivide gli avvisi lunghi in segmenti concatenati UDH multiparte.
+- Mantiene bind persistenti in pool con keep-alive `enquire_link` e analizza in tempo reale le ricevute di consegna `deliver_sm` (DLR) per aggiornare `SmsLog` e le cronologie di reperibilità.
+
+Configuralo in **Admin Dashboard > Impostazioni > Chiamate e SMS** selezionando **SMPP** e inserendo `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber` e, facoltativamente, `customCaPem`.
+
+## Cercapersone SNPP nativi
+
+Per ospedali, stabilimenti produttivi e impianti di servizi pubblici che utilizzano terminali di paging on-premises (Spok, Amcom, PageGate), seleziona **SNPP (Cercapersone)** nella scheda **Provider SMS**:
+
+- Implementa RFC 1861 livelli 1/2 (`PAGE`, `MESS`, `SEND`, `QUIT`, oltre all'autenticazione opzionale `LOGI` e alla priorità `LEVE`) su TCP (porta `444`) o TLS.
+- Instrada gli avvisi agli ID numerici o alfanumerici dei cercapersone configurati nel numero di telefono di notifica di ciascun operatore reperibile.
+
+## SIP Voice Gateway offline
+
+Il contenitore autonomo **SIP Voice Gateway** (`packages/SipVoiceGateway`) trasforma qualsiasi PBX SIP on-premises (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) in un provider vocale OneUptime completamente interattivo senza chiamate TTS cloud né CPaaS:
+
+- **Segnalazione:** SIP RFC 3261 su UDP, TCP o TLS con autenticazione Digest MD5 RFC 2617 e SHA-256 RFC 7616.
+- **Media:** streaming RTP RFC 3550 a 8 kHz G.711 PCMU (`PT 0`) e PCMA (`PT 8`).
+- **DTMF interattivo:** acquisisce sia pacchetti `telephone-event` RFC 4733 sia toni audio in banda tramite algoritmo di Goertzel con interruzione immediata della riproduzione (`1` Riconosci, `2` Escala, `3` Risolvi).
+- **Sintesi vocale offline:** utilizza modelli vocali neurali Piper ONNX locali montati in `/voices` quando disponibili, passando automaticamente alla sintesi multilingue integrata eSpeak-NG come fallback.
+- **Autenticazione:** tutte le richieste `/call`, `/test`, i link di azione e i webhook di stato delle chiamate sono firmati con HMAC-SHA256 (`X-OneUptime-Signature`).
+
+### Distribuire il SIP Voice Gateway
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+COMPOSE_PROFILES=sip-voice-gateway
+
+# SIP Voice Gateway container settings
+SIP_VOICE_GATEWAY_SECRET=replace-with-random-hmac-secret
+SIP_PBX_HOST=10.0.0.10
+SIP_PBX_PORT=5060
+SIP_TRANSPORT=udp
+SIP_USERNAME=oneuptime-trunk
+SIP_PASSWORD=replace-with-sip-password
+SIP_FROM_NUMBER=+14155550100
+
+# Route OneUptime voice calls to the sidecar
+GLOBAL_CALL_PROVIDER=sip-voice-gateway
+GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"sharedSecret":"replace-with-random-hmac-secret"}'
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  existingSecret:
+    name: oneuptime-sip-gateway-secret
+    gatewaySecretKey: gatewaySecret
+    sipPasswordKey: sipPassword
+  sip:
+    pbxHost: "10.0.0.10"
+    pbxPort: 5060
+    transport: udp
+    username: "oneuptime-trunk"
+    fromNumber: "+14155550100"
+  tts:
+    engine: auto
+    # Optional PVC containing offline Piper .onnx voice models mounted at /voices
+    voicesPvcName: ""
+  rtp:
+    portMin: 10000
+    portMax: 10200
+    hostNetwork: false
+
+callProvider:
+  provider: "sip-voice-gateway"
+  configJson: '{"gatewayUrl":"http://oneuptime-sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+  existingSecret:
+    name: oneuptime-call-provider-secret
+    secretsKey: secretsJson
+```
+:::
+
+> [!TIP]
+> Se il tuo PBX SIP viene eseguito all'esterno del cluster Kubernetes e richiede traffico media UDP RTP bidirezionale diretto senza NAT, imposta `sipVoiceGateway.rtp.hostNetwork: true` e assegna a `sipVoiceGateway.sip.localIp` l'IP del nodo raggiungibile dal PBX.
+
+### Installare voci neurali Piper offline
+
+L'immagine del contenitore include **eSpeak-NG** preinstallato, quindi le chiamate vocali funzionano subito senza file aggiuntivi. Per una sintesi vocale neurale naturale offline, inserisci qualsiasi file di modello Piper `.onnx` e il corrispondente file di metadati `.onnx.json` nel volume `/voices` (ad esempio `en_US-lessac-medium.onnx`). Verifica i modelli rilevati effettuando una richiesta `GET /voices` al contenitore del gateway.
+
+## Passaggi successivi
+
+:::cards
+- [Provider SMS e chiamate](/docs/self-hosted/sms-and-call-providers): Confrontare tutti i 13 provider cloud e self-hosted e l'instradamento combinato.
+- [Installazione air-gapped](/docs/installation/air-gapped): Creare bundle e mirror delle immagini dei contenitori OneUptime in un ambiente offline.
+- [Accesso alla rete privata](/docs/self-hosted/private-network-access): Configurare liste consentite e CA personalizzate per endpoint interni.
+- [Gateway per SMS e chiamate](/docs/self-hosted/sms-and-call-gateway): Creare un adattatore webhook JSON personalizzato quando necessario.
+:::

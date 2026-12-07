@@ -463,9 +463,9 @@ describe("the ChatGPT plugin package", () => {
   });
 
   describe("its skills", () => {
-    test("are three to five, each with the name and description ChatGPT and Codex read", () => {
-      expect(SKILLS.length).toBeGreaterThanOrEqual(3);
-      expect(SKILLS.length).toBeLessThanOrEqual(5);
+    test("include the core setup/triage and closed-loop skills, each with the name and description ChatGPT and Codex read", () => {
+      expect(SKILLS.length).toBeGreaterThanOrEqual(8);
+      expect(SKILLS.length).toBeLessThanOrEqual(12);
 
       for (const skill of SKILLS) {
         const name: unknown = skill.frontmatter["name"];

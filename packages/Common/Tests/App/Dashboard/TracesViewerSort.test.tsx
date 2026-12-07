@@ -9,6 +9,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -239,7 +240,8 @@ afterEach(() => {
 
 describe("TraceListHeader component", () => {
   test("renders Span, Duration, and Time with accessible button semantics and aria-sort", () => {
-    const onSortChange: jest.Mock = jest.fn();
+    const onSortChange: Mock<(field: TraceSortField) => void> =
+      jest.fn<(field: TraceSortField) => void>();
 
     render(
       <TraceListHeader

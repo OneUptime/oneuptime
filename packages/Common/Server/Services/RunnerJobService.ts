@@ -1656,12 +1656,14 @@ export class Service extends DatabaseService<Model> {
     isConnectionTest?: boolean | undefined;
   }): Promise<Model> {
     if (!data.projectId) {
-      throw new BadDataException("projectId is required for an MCP proxy job.");
+      throw new BadDataException(
+        "An MCP proxy job needs the project it belongs to.",
+      );
     }
 
     if (!data.targetAgentId) {
       throw new BadDataException(
-        "targetAgentId is required to proxy an MCP request through a Runner.",
+        "An MCP proxy job needs the Runner to send its request through. Select one of your project's own Runners.",
       );
     }
 

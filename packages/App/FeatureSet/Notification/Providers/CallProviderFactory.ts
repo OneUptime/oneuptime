@@ -3,6 +3,7 @@ import CallProviderType from "Common/Types/Call/CallProviderType";
 import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import TwilioCallProvider from "./TwilioCallProvider";
+import { ensureDefaultCallAndSmsProvidersRegistered } from "./RegisterDefaultProviders";
 import { getTwilioConfig, CallProvider } from "../Config";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -27,6 +28,12 @@ export default class CallProviderFactory {
     this.customBuilders.set(providerType, builder);
   }
 
+  public static hasIncomingProvider(
+    providerType: CallAndSmsProviderType,
+  ): boolean {
+    return this.customBuilders.has(providerType);
+  }
+
   public static getProviderForResolvedConfig(
     resolvedConfig: ResolvedCallAndSmsProviderConfig,
   ): ICallProvider {
@@ -36,6 +43,10 @@ export default class CallProviderFactory {
       }
 
       return new TwilioCallProvider(resolvedConfig.twilioConfig);
+    }
+
+    if (!this.customBuilders.has(resolvedConfig.providerType)) {
+      ensureDefaultCallAndSmsProvidersRegistered();
     }
 
     const builder: IncomingCallProviderBuilder | undefined =

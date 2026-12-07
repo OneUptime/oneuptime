@@ -60,6 +60,7 @@ import {
   ServerSendingState,
   ServerSendingStatusAnswer,
 } from "Common/Types/ServerSending/ServerSendingStatus";
+import { ServerSetupBackupScheduleStop } from "Common/Types/ServerSetup/ServerSetupBackupSchedule";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
   afterEach,
@@ -459,7 +460,7 @@ describe("email that stops working", () => {
     expect(updateOneById).not.toHaveBeenCalled();
   });
 
-  test("working again is told once more, after the hour since the last message", async () => {
+  test("working again is told once more, on the next run after the message that it stopped (#13065)", async () => {
     await runAt(NOW, standing());
     await runAt(
       later(5),
@@ -467,12 +468,8 @@ describe("email that stops working", () => {
     );
     sent = [];
 
-    // Back within the hour: it waits.
+    // Back fifteen minutes on: told now, not an hour after it was told it stopped.
     await runAt(later(20), standing());
-    expect(sent).toEqual([]);
-
-    // Still working once the hour is over: told.
-    await runAt(later(5 + SERVER_ALERT_MIN_INTERVAL_MS / 60000), standing());
 
     expect(
       sent.map((one: Sent): string => {
@@ -480,6 +477,20 @@ describe("email that stops working", () => {
       }),
     ).toEqual(["push", "sms"]);
     expect(sent[0]!.text).toContain("works again");
+
+    // Failing again within the hour of that: it waits for the hour.
+    sent = [];
+    await runAt(
+      later(30),
+      standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+    );
+    expect(sent).toEqual([]);
+
+    await runAt(
+      later(20 + SERVER_ALERT_MIN_INTERVAL_MS / 60000),
+      standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+    );
+    expect(sent.length).toBeGreaterThan(0);
   });
 
   // #12788: one message when it stops, one a day while it stays.
@@ -680,7 +691,7 @@ describe("a global probe falling behind", () => {
     ).toMatchObject({ told: ServerAlertCondition.Failing });
   });
 
-  test("still behind five minutes on says nothing more and writes nothing; keeping up again is told once the hour is over", async () => {
+  test("still behind five minutes on says nothing more and writes nothing; keeping up again is told on the next run (#13065)", async () => {
     await behindAt(NOW, []);
     await behindAt(later(5), BEHIND);
     sent = [];
@@ -690,11 +701,8 @@ describe("a global probe falling behind", () => {
     expect(sent).toEqual([]);
     expect(updateOneById).not.toHaveBeenCalled();
 
-    // Caught up within the hour: it waits.
+    // Caught up fifteen minutes after the message: told on that run.
     await behindAt(later(20), []);
-    expect(sent).toEqual([]);
-
-    await behindAt(later(5 + SERVER_ALERT_MIN_INTERVAL_MS / 60000), []);
 
     expect(
       sent.map((one: Sent): string => {
@@ -956,7 +964,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     clickhouseBackpressure: { isFailing: false },
   };
 
-  test("Valkey pressure, PostgreSQL connection saturation, and ClickHouse backpressure transition alerts and recover after an hour", async () => {
+  test("Valkey pressure, PostgreSQL connection saturation, and ClickHouse backpressure transition alerts and recover on the next run", async () => {
     getAnswer.mockResolvedValue(standing() as never);
     readBehind.mockResolvedValue([] as never);
 
@@ -1025,17 +1033,9 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     expect(sent).toEqual([]);
     expect(updateOneById).not.toHaveBeenCalled();
 
-    // Recovering within the hour waits.
+    // Recovering within the hour is sent for all three subjects on that run (#13065).
     await tellMasterAdmins({
       now: later(30),
-      senders,
-      clusterSignals: HEALTHY_CLUSTER,
-    });
-    expect(sent).toEqual([]);
-
-    // Once the hour passes, recovery is sent for all three subjects.
-    await tellMasterAdmins({
-      now: new Date(later(5).getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
       senders,
       clusterSignals: HEALTHY_CLUSTER,
     });
@@ -1057,7 +1057,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
   /*
    * #12784: no server takes the jobs of paging, notifications and the
    * scheduled jobs. Told once, by every channel master admins chose;
-   * working again told once more, once the hour of the last message is over.
+   * working again told once more, on the next run after that (#13065).
    */
   test("background work that stops is told once, and its coming back once more", async () => {
     getAnswer.mockResolvedValue(standing() as never);
@@ -1787,6 +1787,95 @@ describe("backups, and what OneUptime Health finds to fix (#12788)", () => {
       (stored.serverAlertState as JSONObject)[ServerAlertSubject.Backups],
     ).toBeUndefined();
   });
+
+  /*
+   * #13089: the Enterprise Edition's scheduled backups that stop making
+   * backups are told once they stop, with why, and once more when backups
+   * work again. Turned off by a master admin, they are told once, and not
+   * a day on: one of them chose it. The license, or a schedule that runs
+   * late, is told a day on too, as anything that stays stopped is.
+   */
+  test.each<[ServerSetupBackupScheduleStop, string, boolean]>([
+    [
+      ServerSetupBackupScheduleStop.Unlicensed,
+      "Scheduled backups of oneuptime.acme.io stopped: the license no longer includes backups. The last one finished 8 hours ago. See Server Setup in the Admin Dashboard.",
+      true,
+    ],
+    [
+      ServerSetupBackupScheduleStop.TurnedOff,
+      "Scheduled backups of oneuptime.acme.io were turned off. The last one finished 8 hours ago. See Server Setup in the Admin Dashboard.",
+      false,
+    ],
+    [
+      ServerSetupBackupScheduleStop.Late,
+      "The last scheduled backup of oneuptime.acme.io finished 8 hours ago, longer ago than its schedule allows. See Server Setup in the Admin Dashboard.",
+      true,
+    ],
+  ])(
+    "scheduled backups that stopped (%s) are told with why",
+    async (
+      stop: ServerSetupBackupScheduleStop,
+      text: string,
+      isRemindedDaily: boolean,
+    ) => {
+      readBackupsSignal.mockResolvedValue(BACKED_UP as never);
+      await runAt(NOW, standing());
+      expect(sent).toEqual([]);
+
+      readBackupsSignal.mockResolvedValue({
+        ...BACKED_UP,
+        isFailing: true,
+        isStale: true,
+        scheduleStop: stop,
+      } as never);
+      await runAt(later(5), standing());
+
+      expect(channels()).toEqual([
+        "push",
+        "sms +15550100",
+        "email ops@example.test",
+      ]);
+      expect(sent[0]).toEqual({
+        channel: "push",
+        title: "Backups of oneuptime.acme.io stopped",
+        text: text,
+        clickAction: "/admin/health",
+      });
+      expect(sent[1]!.text).toBe(text);
+
+      // A day on, stopped still.
+      sent = [];
+      await runAt(
+        new Date(later(5).getTime() + SERVER_ALERT_REMINDER_MS),
+        standing(),
+      );
+
+      expect(pushTitles()).toEqual(
+        isRemindedDaily
+          ? ["Still, after 24 hours: Backups of oneuptime.acme.io stopped"]
+          : [],
+      );
+
+      // Backed up again, or a master admin's word that it is: told once.
+      sent = [];
+      readBackupsSignal.mockResolvedValue({
+        isFailing: false,
+        isStale: false,
+        reason: null,
+        lastBackupAt: null,
+        isConfirmed: true,
+      } as never);
+      await runAt(
+        new Date(later(5).getTime() + 2 * SERVER_ALERT_REMINDER_MS),
+        standing(),
+      );
+
+      expect(pushTitles()).toEqual(["Backups of oneuptime.acme.io work again"]);
+      expect(sent[0]!.text).toBe(
+        "A master admin confirmed oneuptime.acme.io is backed up.",
+      );
+    },
+  );
 
   test("a finding to fix is told once it opens, and once it clears with how long it lasted, kept under findings", async () => {
     await runAt(NOW, standing());

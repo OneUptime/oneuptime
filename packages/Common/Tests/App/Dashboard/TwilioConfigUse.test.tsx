@@ -946,6 +946,7 @@ describe("the table's Used For column", () => {
       }),
     ).toEqual([
       "Name",
+      "Provider",
       "Used For",
       "Phone Numbers",
       "Project Default",

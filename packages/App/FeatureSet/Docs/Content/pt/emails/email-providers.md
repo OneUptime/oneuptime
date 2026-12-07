@@ -264,7 +264,7 @@ Quando o e-mail do servidor deixa de funcionar, nenhuma sonda global reporta, um
 - O **E-mail de notificação do admin** fica sabendo de tudo, menos do próprio e-mail.
 - Quando nenhum desses aceita uma mensagem, como em um servidor novo cujo push ainda não alcança nenhum dispositivo, o endereço de e-mail de cada administrador mestre a recebe, a menos que ela seja sobre o e-mail.
 
-Uma mensagem nunca passa pelo canal que parou, então uma mensagem sobre o e-mail nunca vai por e-mail, e nunca por um canal pelo qual o servidor não consegue enviar agora. Uma mudança é avisada no máximo uma vez por hora para cada um, e algo que continua quebrado, uma vez por dia, com há quanto tempo. Os membros dos projetos nunca são avisados.
+Uma mensagem nunca passa pelo canal que parou, então uma mensagem sobre o e-mail nunca vai por e-mail, e nunca por um canal pelo qual o servidor não consegue enviar agora. Que algo voltou a funcionar é avisado na próxima verificação do OneUptime, em até 5 minutos. Qualquer outra mudança espera até passar uma hora desde a última mensagem sobre a mesma coisa, e algo que continua quebrado é avisado uma vez por dia, com há quanto tempo. Os membros dos projetos nunca são avisados.
 
 Um aviso sobre as réplicas do App diz quais são, há quanto tempo recusam o trabalho às sondas e a quantas sondas. Só se avisa que voltaram a distribuir o trabalho depois que nenhuma recusou por meia hora, então uma réplica que para e volta sem parar é avisada uma vez só. A Integridade do OneUptime no Painel do administrador as lista em **Distribuição de trabalho às sondas**, com quando começou, no seu fuso horário e no seu formato de hora.
 
@@ -276,7 +276,7 @@ O OneUptime também os avisa, da mesma forma, quando uma sonda global para de re
 
 O SMS, as chamadas telefônicas, as notificações push, o WhatsApp e o Telegram do próprio servidor também são avisados quando deixam de sair, nunca pelo que parou. Uma mensagem sobre SMS ou chamadas dá o código de erro do Twilio e o que ele significa.
 
-Um backup que falha, ou nenhum feito em uma semana, também é avisado, como diz a **Configuração do servidor** no Admin Dashboard, assim como qualquer outra coisa que a Integridade do OneUptime encontre para corrigir: depois que duas verificações a viram, uma vez por dia enquanto continuar, e uma vez quando for corrigida, com quanto tempo durou. O que um e-mail de capacidade já disse a todos os administradores mestres não é enviado a eles de novo por e-mail.
+Um backup que falha, ou nenhum feito em uma semana, também é avisado, como diz a **Configuração do servidor** no Admin Dashboard, assim como qualquer outra coisa que a Integridade do OneUptime encontre para corrigir: depois que duas verificações a viram, uma vez por dia enquanto continuar, e uma vez quando for corrigida, com quanto tempo durou. Quando os backups agendados da Edição Enterprise param, a mensagem diz por quê, e quando um administrador mestre os desativou, ela é enviada uma vez, não todo dia. O que um e-mail de capacidade já disse a todos os administradores mestres não é enviado a eles de novo por e-mail.
 
 Abaixo das escolhas, o cartão lista tudo o que ele avisa, quando avisou pela última vez e para onde vai a próxima mensagem dele. Ele diz quantos dispositivos o push alcança, e avisa quando ninguém seria avisado de que o e-mail parou. **Enviar teste** envia um teste por cada forma escolhida e diz o que cada uma fez.
 

@@ -27,6 +27,11 @@
  *
  * A run whose whole body fails just throws: it needs no report. A failed run
  * is not run again: the next scheduled run is the retry.
+ *
+ * A run that works through its items a page at a time tells each page's
+ * count as it goes, under the same name, and the report adds them up: "3 of
+ * 1200 monitors failed", not one part a page (forEachWithConcurrency,
+ * #13052).
  */
 
 // How much of an error's message a summary of several failures keeps.
@@ -56,10 +61,19 @@ function toCount(value: number): number {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
+// What a run told of one kind of item, added up over its pages.
+interface PartialCount {
+  failed: number;
+  done: number;
+  // The first of their errors the run kept; undefined when it kept none.
+  error: unknown;
+}
+
 export default class CronRunReport {
   private failures: number = 0;
   private firstError: unknown = undefined;
-  private partialFailures: Array<string> = [];
+  // By the items' name, in the order the run first told of them.
+  private partialCounts: Map<string, PartialCount> = new Map();
 
   /*
    * A part of the run failed - a step, or all it did - and the run goes on
@@ -76,7 +90,9 @@ export default class CronRunReport {
 
   /*
    * Of the items the run worked on, `failed` failed and `done` were done:
-   * "3 of 120 projects failed". Nothing is reported when none failed.
+   * "3 of 120 projects failed". Nothing is reported when none failed. Told
+   * again under the same name - the next page of the same items - the
+   * counts are added to the ones told before, and the first error is kept.
    */
   public partial(data: {
     failed: number;
@@ -87,31 +103,60 @@ export default class CronRunReport {
     error?: unknown;
   }): void {
     const failed: number = toCount(data.failed);
+    const done: number = toCount(data.done);
+    const counted: PartialCount | undefined = this.partialCounts.get(data.what);
 
-    if (failed === 0) {
+    if (!counted) {
+      this.partialCounts.set(data.what, {
+        failed: failed,
+        done: done,
+        error: failed > 0 ? data.error : undefined,
+      });
       return;
     }
 
-    const total: number = failed + toCount(data.done);
+    if (failed > 0 && counted.error === undefined) {
+      counted.error = data.error;
+    }
 
-    this.partialFailures.push(
-      `${failed} of ${total} ${data.what} failed${
-        data.error === undefined ? "" : `, the first: ${describe(data.error)}`
-      }`,
-    );
+    counted.failed += failed;
+    counted.done += done;
   }
 
   public hasFailed(): boolean {
-    return this.failures > 0 || this.partialFailures.length > 0;
+    return this.failures > 0 || this.getPartialFailures().length > 0;
+  }
+
+  // "3 of 120 projects failed, the first: ...", for each kind of item that failed.
+  private getPartialFailures(): Array<string> {
+    const lines: Array<string> = [];
+
+    for (const [what, counted] of this.partialCounts) {
+      if (counted.failed === 0) {
+        continue;
+      }
+
+      lines.push(
+        `${counted.failed} of ${counted.failed + counted.done} ${what} failed${
+          counted.error === undefined
+            ? ""
+            : `, the first: ${describe(counted.error)}`
+        }`,
+      );
+    }
+
+    return lines;
   }
 
   // The error the run ends with, or null when nothing failed.
   public getFailure(): Error | null {
-    if (!this.hasFailed()) {
+    const partialFailures: Array<string> = this.getPartialFailures();
+
+    if (this.failures === 0 && partialFailures.length === 0) {
       return null;
     }
 
-    if (this.failures === 1 && this.partialFailures.length === 0) {
+    if (this.failures === 1 && partialFailures.length === 0) {
       return this.firstError instanceof Error
         ? this.firstError
         : new Error(describe(this.firstError));
@@ -127,7 +172,7 @@ export default class CronRunReport {
       );
     }
 
-    parts.push(...this.partialFailures);
+    parts.push(...partialFailures);
 
     return new Error(parts.join("; "));
   }

@@ -1586,6 +1586,7 @@ export default class CodeRepositoryLessonExtractor {
     if (
       lowerCheck === FixProductionCheck.TelemetryLeak.toLowerCase() ||
       lowerCheck === FixProductionCheck.StoreConfiguration.toLowerCase() ||
+      lowerCheck === FixProductionCheck.LlmQuality.toLowerCase() ||
       REGRESSION_DOMAIN_INVARIANT_REGEX.test(lowerSummary)
     ) {
       return CodeRepositoryLessonCategory.DomainInvariant;

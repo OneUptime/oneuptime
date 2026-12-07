@@ -4,6 +4,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import logger, { LogAttributes } from "../Logger";
 import { CreatedFollowUpProgress } from "./CreatedFollowUpSteps";
+import { QUEUE_JOB_READY_AT_KEY } from "../../../Types/Queue/QueueJobReadyAt";
 
 /*
  * WHAT A NEW INCIDENT OR ALERT SETS OFF, RUN AS A DURABLE, BOUNDED QUEUE JOB
@@ -111,6 +112,13 @@ export interface RecordCreatedFollowUpJobData extends JSONObject {
    * record's service.
    */
   context: JSONObject;
+  /*
+   * Once the rest is handed over: when, in milliseconds since the epoch
+   * (QUEUE_JOB_READY_AT_KEY). The job waits for a worker from then, which
+   * neither the time it was added nor its delay says, so OneUptime Health
+   * reads how long it has waited from this (#13072).
+   */
+  readyAt?: number | undefined;
 }
 
 export enum HandOverResult {
@@ -343,6 +351,7 @@ export class RecordCreatedFollowUpHandle {
       await job.updateData({
         ...(job.data as JSONObject),
         stage: RecordCreatedFollowUpStage.Rest,
+        [QUEUE_JOB_READY_AT_KEY]: Date.now(),
       });
       await job.promote();
 
