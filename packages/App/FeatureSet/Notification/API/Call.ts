@@ -7,6 +7,7 @@ import {
 } from "../Providers/Plivo/PlivoDeliveryCallback";
 import { processAzureAcsCallEventsWebhook } from "../Providers/AzureAcs/AzureAcsEventCallback";
 import { processSinchVoiceCallback } from "../Providers/Sinch/SinchDeliveryCallback";
+import { processSipVoiceGatewayStatusCallback } from "../Providers/SipVoiceGateway/SipVoiceGatewayCallback";
 import {
   CallOutcome,
   getCallOutcome,
@@ -1187,6 +1188,36 @@ router.post(
           body: (req.body || {}) as JSONObject,
         });
       res.status(outcome.statusCode).json(outcome.svaml);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/sip-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const signatureHeader: string | undefined =
+        typeof req.headers["x-oneuptime-signature"] === "string"
+          ? req.headers["x-oneuptime-signature"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processSipVoiceGatewayStatusCallback({
+          callLogIdRaw,
+          token,
+          rawBody,
+          signatureHeader,
+          body: (req.body || {}) as JSONObject,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
     }
