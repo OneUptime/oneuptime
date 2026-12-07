@@ -652,6 +652,13 @@ OneUptime also checks that the certificate names the host it connects to
 (`host`): connect by a name the certificate holds, not by an address it does
 not.
 
+ClickHouse's and Valkey's certificates are always checked: no setting accepts
+one that does not pass. When one does not, give the CA that signed it, unless a
+public CA did; set `host` to a name the certificate holds (`openssl s_client
+-connect <host>:<port> -servername <host> </dev/null | openssl x509 -noout -ext
+subjectAltName` prints them); or give the server a certificate for the name
+OneUptime connects by, which cert-manager can issue from a CA of your own.
+
 ### Check PostgreSQL's certificate
 
 ClickHouse's and Valkey's certificates are always checked. PostgreSQL's is
@@ -700,6 +707,14 @@ externalPostgres:
 `externalClickhouse.tls.existingSecret` and `externalValkey.tls.existingSecret`
 read the same keys. Set the Secret, or `ca`, `cert` and `key`, not both: the
 chart refuses both.
+
+With PgBouncer in front of PostgreSQL (`pgbouncer.enabled`, or a `scale`
+profile that turns it on), OneUptime's pods reach PostgreSQL through it.
+PgBouncer checks the certificate as OneUptime does, with the same CA, and
+presents the same client certificate and key to a server that asks for one,
+such as Cloud SQL with trusted client certificates required, or
+`clientcert=verify-full` in `pg_hba.conf`. The migrate Job connects directly,
+with the same.
 
 ---
 

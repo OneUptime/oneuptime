@@ -87,6 +87,12 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   changes nothing. Keep the data's major version before you upgrade, as
   [PostgreSQL on Helm before 18.1.0](https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810)
   says.
+- **Unreleased (after 18.3.0)** — **PgBouncer presents your PostgreSQL's
+  client certificate.** With `externalPostgres.ssl.cert` and `key` (or
+  `existingSecret`'s `certKey` and `keyKey`), PgBouncer in front of
+  PostgreSQL now presents them to a server that asks for one, where such a
+  server turned it away and only the migrate Job connected. See
+  [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
 - **Unreleased (after 18.3.0)** — **The bundled ClickHouse restarts once on
   this upgrade**, and with `clickhouseOperator.altinity` its pods and
   ClickHouse Keeper's do. Their pods now carry `appname: oneuptime`, as
