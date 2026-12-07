@@ -43,24 +43,26 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
     );
   });
 
-  test("getQueueStats reports all 13 queues including repeatable scheduler counts", async () => {
+  test("getQueueStats reports all 13 queues with separated delayed and scheduled counts", async () => {
     jest
       .spyOn(Queue, "getQueueStats")
       .mockImplementation(async (queueName: QueueName): Promise<QueueStats> => {
-        const repeatable: number =
+        const scheduled: number =
           queueName === QueueName.Worker
             ? 127
             : queueName === QueueName.WorkerCritical
               ? 12
               : 0;
+        const delayed: number = queueName === QueueName.Workflow ? 11 : 1;
         return {
           waiting: 2,
           active: 1,
           completed: 5,
           failed: 0,
-          delayed: repeatable + 1,
-          repeatable,
-          total: 9 + repeatable,
+          delayed,
+          scheduled,
+          repeatable: scheduled,
+          total: 8 + delayed + scheduled,
         };
       });
 
@@ -82,7 +84,8 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
       active: 1,
       completed: 5,
       failed: 0,
-      delayed: 128,
+      delayed: 1,
+      scheduled: 127,
       repeatable: 127,
       total: 136,
       error: false,
@@ -91,16 +94,19 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
     const criticalRow: JSONObject | undefined = stats.find((row: unknown) => {
       return (row as JSONObject)["name"] === QueueName.WorkerCritical;
     }) as JSONObject | undefined;
+    expect(criticalRow?.["scheduled"]).toBe(12);
     expect(criticalRow?.["repeatable"]).toBe(12);
+    expect(criticalRow?.["delayed"]).toBe(1);
   });
 
-  test("getQueueDiagnostics reports all 13 queues including repeatable counts", async () => {
+  test("getQueueDiagnostics reports all 13 queues with separated delayed and scheduled counts", async () => {
     jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
       waiting: 1,
       active: 0,
       completed: 0,
       failed: 0,
-      delayed: 15,
+      delayed: 1,
+      scheduled: 14,
       repeatable: 14,
       total: 16,
     });
@@ -111,7 +117,12 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
     expect(diagnostics).toHaveLength(13);
     expect(
       diagnostics.every((row: unknown) => {
-        return (row as JSONObject)["repeatable"] === 14;
+        const entry: JSONObject = row as JSONObject;
+        return (
+          entry["delayed"] === 1 &&
+          entry["scheduled"] === 14 &&
+          entry["repeatable"] === 14
+        );
       }),
     ).toBe(true);
   });
