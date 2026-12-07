@@ -50,6 +50,9 @@ export default class CallAndSmsConfigJSON {
       result["gateway"] = {
         url: config.gateway.url,
         secret: config.gateway.secret,
+        ...(config.gateway.enableStatusCallback === true
+          ? { enableStatusCallback: true }
+          : {}),
       };
     }
 
@@ -115,6 +118,9 @@ export default class CallAndSmsConfigJSON {
         result.gateway = {
           url: gw["url"].trim(),
           secret: typeof gw["secret"] === "string" ? gw["secret"] : "",
+          ...(gw["enableStatusCallback"] === true
+            ? { enableStatusCallback: true }
+            : {}),
         };
       }
     }
