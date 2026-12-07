@@ -246,7 +246,7 @@ export default class ArgoRolloutsAdapter implements ProgressiveDeliveryAdapter {
 
     if (kubectlVerdict.tier === KubectlCommandTier.Denied) {
       throw new BadDataException(
-        `Generated Argo Rollouts kubectl command was denied by KubectlPolicy: ${kubectlVerdict.reason}`,
+        `OneUptime's kubectl command policy refused the command built to change the Argo Rollouts rollout "${rolloutName}" (${kubectlVerdict.reason}), so nothing was changed. Check the rollout's name and namespace.`,
       );
     }
 
@@ -286,7 +286,9 @@ export default class ArgoRolloutsAdapter implements ProgressiveDeliveryAdapter {
     }
 
     if (!request.projectId || !request.projectId.trim()) {
-      throw new BadDataException("projectId is required.");
+      throw new BadDataException(
+        "The rollout action names no project. Send the ID of the project the rollout belongs to.",
+      );
     }
 
     if (
