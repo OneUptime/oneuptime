@@ -592,9 +592,7 @@ export async function executeMcpToolCall(data: {
   }
 }
 
-async function checkIsCancelled(
-  ctx: StepExecutionContext,
-): Promise<boolean> {
+async function checkIsCancelled(ctx: StepExecutionContext): Promise<boolean> {
   if (!ctx.isCancelled) {
     return false;
   }

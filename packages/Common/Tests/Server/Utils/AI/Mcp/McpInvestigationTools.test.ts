@@ -355,11 +355,9 @@ describe("McpInvestigationTools.forRunbookStep (#13147)", () => {
 
     expect(tools).not.toBeNull();
     expect(
-      tools!.extraTools.map(
-        (t: ObservabilityAssistantExtraTool): string => {
-          return t.definition.name;
-        },
-      ),
+      tools!.extraTools.map((t: ObservabilityAssistantExtraTool): string => {
+        return t.definition.name;
+      }),
     ).toEqual(["list_mcp_tools", "call_mcp_tool", "read_tool_output"]);
     expect(tools!.instructions).toContain("# External MCP servers");
     expect(tools!.instructions).toContain("- AWS");
@@ -449,9 +447,7 @@ describe("McpInvestigationTools.forRemediationRule", () => {
     }
 
     expect(kit).not.toBeNull();
-    expect(allowances).toEqual([
-      { isEveryServer: false, serverIds: [AWS_ID] },
-    ]);
+    expect(allowances).toEqual([{ isEveryServer: false, serverIds: [AWS_ID] }]);
   });
 
   test("allows every enabled server when the rule names none", async () => {
@@ -478,9 +474,7 @@ describe("McpInvestigationTools.forRemediationRule", () => {
 
   test("fails closed (returns null) if the rule was deleted or cannot be read", async () => {
     servers = [server(AWS_ID, "AWS")];
-    jest
-      .spyOn(AutoRemediationRuleService, "findOneBy")
-      .mockResolvedValue(null);
+    jest.spyOn(AutoRemediationRuleService, "findOneBy").mockResolvedValue(null);
 
     expect(
       await McpInvestigationTools.forRemediationRule({
