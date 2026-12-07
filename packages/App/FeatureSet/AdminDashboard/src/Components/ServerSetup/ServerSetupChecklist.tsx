@@ -110,6 +110,7 @@ export const SERVER_SETUP_COPY: {
     chooseWhoCanSignUp: string;
     keepSignupsOpen: string;
     turnOnTwoFactor: string;
+    requireTwoFactorOfMasterAdmins: string;
     setUpSmsAndCalls: string;
     useEmailAndPushOnly: string;
     seeGlobalProbes: string;
@@ -158,6 +159,8 @@ export const SERVER_SETUP_COPY: {
     keepSignupsOpen: "Keep sign-ups open",
     // Each master admin turns it on on their own profile (#12782).
     turnOnTwoFactor: "Turn it on in your profile",
+    // Or the server requires it of every master admin (#13125).
+    requireTwoFactorOfMasterAdmins: "Require it of every master admin",
     setUpSmsAndCalls: "Set up SMS and calls",
     useEmailAndPushOnly: "Use email and push only",
     seeGlobalProbes: "See global probes",
@@ -619,6 +622,12 @@ export const getServerSetupRow: (data: {
           kind: "guide",
           title: SERVER_SETUP_COPY.actions.turnOnTwoFactor,
           url: MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+        });
+        // Settings > Authentication, where the server requires it (#13125).
+        actions.push({
+          kind: "route",
+          title: SERVER_SETUP_COPY.actions.requireTwoFactorOfMasterAdmins,
+          route: route(PageMap.SETTINGS_AUTHENTICATION),
         });
       }
       break;

@@ -402,6 +402,10 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
       "registration",
       "disable signup",
       "authentication",
+      // Requiring it of every master admin (#13125).
+      "two-factor",
+      "2fa",
+      "mfa",
     ],
   },
   {
