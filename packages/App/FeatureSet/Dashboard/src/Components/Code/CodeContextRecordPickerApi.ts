@@ -112,22 +112,24 @@ export interface ExceptionHeading {
 export const UNTITLED_EXCEPTION_LABEL: string =
   translationKey("Untitled exception");
 
-export const shortenRecordLabel: (text: string, maxLength?: number) => string =
-  (
-    text: string,
-    maxLength: number = CODE_CONTEXT_RECORD_CHIP_MAX_LENGTH,
-  ): string => {
-    const collapsed: string = text.split(/\s+/).join(" ").trim();
+export const shortenRecordLabel: (
+  text: string,
+  maxLength?: number,
+) => string = (
+  text: string,
+  maxLength: number = CODE_CONTEXT_RECORD_CHIP_MAX_LENGTH,
+): string => {
+  const collapsed: string = text.split(/\s+/).join(" ").trim();
 
-    if (collapsed.length <= maxLength) {
-      return collapsed;
-    }
+  if (collapsed.length <= maxLength) {
+    return collapsed;
+  }
 
-    const cut: string = collapsed.substring(0, maxLength);
-    const lastSpace: number = cut.lastIndexOf(" ");
+  const cut: string = collapsed.substring(0, maxLength);
+  const lastSpace: number = cut.lastIndexOf(" ");
 
-    return `${(lastSpace > maxLength / 2 ? cut.substring(0, lastSpace) : cut).trimEnd()}…`;
-  };
+  return `${(lastSpace > maxLength / 2 ? cut.substring(0, lastSpace) : cut).trimEnd()}…`;
+};
 
 const readDate: (value: unknown) => Date | undefined = (
   value: unknown,
@@ -190,14 +192,15 @@ export const formatExceptionHeading: (
   exception: Pick<TelemetryException, "exceptionType" | "message">,
 ): ExceptionHeading => {
   const rawType: string = (exception.exceptionType || "").trim();
-  const firstLine: string = (exception.message || "")
-    .split(/\r?\n/)
-    .map((line: string): string => {
-      return line.trim();
-    })
-    .find((line: string): boolean => {
-      return line.length > 0;
-    }) || "";
+  const firstLine: string =
+    (exception.message || "")
+      .split(/\r?\n/)
+      .map((line: string): string => {
+        return line.trim();
+      })
+      .find((line: string): boolean => {
+        return line.length > 0;
+      }) || "";
 
   if (rawType && firstLine) {
     const prefixWithColon: string = `${rawType}:`;
@@ -466,14 +469,15 @@ export const formatMonitorRecordItem: (
 
   const rawName: string = (monitor.name || "").trim();
   const hasName: boolean = rawName.length > 0;
-  const description: string = (monitor.description || "")
-    .split(/\r?\n/)
-    .map((line: string): string => {
-      return line.trim();
-    })
-    .find((line: string): boolean => {
-      return line.length > 0;
-    }) || "";
+  const description: string =
+    (monitor.description || "")
+      .split(/\r?\n/)
+      .map((line: string): string => {
+        return line.trim();
+      })
+      .find((line: string): boolean => {
+        return line.length > 0;
+      }) || "";
 
   const isDisabled: boolean = Boolean(monitor.disableActiveMonitoring);
   const statusName: string = monitor.currentMonitorStatus?.name?.trim() || "";
@@ -634,9 +638,11 @@ export const fetchCodeContextRecords: (data: {
       .map((row: TelemetryException): CodeContextRecordItem | null => {
         return formatExceptionRecordItem(row, serviceById);
       })
-      .filter((item: CodeContextRecordItem | null): item is CodeContextRecordItem => {
-        return item !== null;
-      });
+      .filter(
+        (item: CodeContextRecordItem | null): item is CodeContextRecordItem => {
+          return item !== null;
+        },
+      );
     const totalCount: number =
       typeof result.count === "number" ? result.count : items.length;
 
@@ -686,9 +692,11 @@ export const fetchCodeContextRecords: (data: {
 
     const items: Array<CodeContextRecordItem> = (result.data || [])
       .map(formatIncidentRecordItem)
-      .filter((item: CodeContextRecordItem | null): item is CodeContextRecordItem => {
-        return item !== null;
-      });
+      .filter(
+        (item: CodeContextRecordItem | null): item is CodeContextRecordItem => {
+          return item !== null;
+        },
+      );
     const totalCount: number =
       typeof result.count === "number" ? result.count : items.length;
 
@@ -737,9 +745,11 @@ export const fetchCodeContextRecords: (data: {
 
     const items: Array<CodeContextRecordItem> = (result.data || [])
       .map(formatAlertRecordItem)
-      .filter((item: CodeContextRecordItem | null): item is CodeContextRecordItem => {
-        return item !== null;
-      });
+      .filter(
+        (item: CodeContextRecordItem | null): item is CodeContextRecordItem => {
+          return item !== null;
+        },
+      );
     const totalCount: number =
       typeof result.count === "number" ? result.count : items.length;
 
@@ -775,9 +785,11 @@ export const fetchCodeContextRecords: (data: {
 
   const items: Array<CodeContextRecordItem> = (result.data || [])
     .map(formatMonitorRecordItem)
-    .filter((item: CodeContextRecordItem | null): item is CodeContextRecordItem => {
-      return item !== null;
-    });
+    .filter(
+      (item: CodeContextRecordItem | null): item is CodeContextRecordItem => {
+        return item !== null;
+      },
+    );
   const totalCount: number =
     typeof result.count === "number" ? result.count : items.length;
 

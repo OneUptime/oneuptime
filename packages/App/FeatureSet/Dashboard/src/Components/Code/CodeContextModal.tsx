@@ -197,7 +197,7 @@ const CodeContextModal: FunctionComponent<ComponentProps> = (
       id: record.id,
     });
     const fallbackLabel: string = record.isTitleTranslatable
-      ? translator.translateText(record.title)
+      ? translator.translateText(record.title) || record.title
       : translator.translateTemplate(kind.label);
     const label: string = record.chipLabel || fallbackLabel;
 

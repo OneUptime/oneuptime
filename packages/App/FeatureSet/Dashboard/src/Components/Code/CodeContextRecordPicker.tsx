@@ -26,10 +26,7 @@ import { PHONE_SHEET_FILLED_ATTRIBUTE } from "Common/UI/Components/Modal/Modal";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import API from "Common/UI/Utils/API/API";
-import {
-  Translator,
-  translationKey,
-} from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import React, {
@@ -209,6 +206,8 @@ const CodeContextRecordPicker: FunctionComponent<ComponentProps> = (
     setSearchText("");
     setDebouncedSearch("");
     setExceptionFilter("unresolved");
+    setItems([]);
+    setHasMore(false);
     setActiveIndex(-1);
   }, [props.kind]);
 
@@ -351,7 +350,11 @@ const CodeContextRecordPicker: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    if (event.key === "Enter" && activeIndex >= 0 && activeIndex < items.length) {
+    if (
+      event.key === "Enter" &&
+      activeIndex >= 0 &&
+      activeIndex < items.length
+    ) {
       const target: CodeContextRecordItem | undefined = items[activeIndex];
 
       if (target && !isRowDisabled(target)) {
@@ -362,12 +365,11 @@ const CodeContextRecordPicker: FunctionComponent<ComponentProps> = (
   };
 
   const hasSearch: boolean = searchText.trim().length > 0;
-  const searchPlaceholder: string = translator.translateText(
-    copy.searchPlaceholder,
-  );
-  const kindLabel: string = translator.translateText(
-    CODE_TASK_CONTEXT_KINDS[props.kind].label,
-  );
+  const searchPlaceholder: string =
+    translator.translateText(copy.searchPlaceholder) || copy.searchPlaceholder;
+  const kindLabel: string =
+    translator.translateText(CODE_TASK_CONTEXT_KINDS[props.kind].label) ||
+    CODE_TASK_CONTEXT_KINDS[props.kind].label;
   const kindIcon: IconProp = CODE_TASK_CONTEXT_KINDS[props.kind].icon;
 
   const renderRow: (
@@ -383,7 +385,7 @@ const CodeContextRecordPicker: FunctionComponent<ComponentProps> = (
     const isActive: boolean = index === activeIndex;
 
     const displayTitle: string = item.isTitleTranslatable
-      ? translator.translateText(item.title)
+      ? translator.translateText(item.title) || item.title
       : item.title;
 
     const codeDirection: "ltr" | "rtl" | undefined = item.isCodeTitle
