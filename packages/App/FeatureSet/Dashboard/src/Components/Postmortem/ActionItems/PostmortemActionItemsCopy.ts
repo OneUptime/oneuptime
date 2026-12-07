@@ -44,6 +44,8 @@ export const POSTMORTEM_ACTION_ITEMS_COPY: {
   reopen: string;
   pullRequest: string;
   monitor: string;
+  link: string;
+  linkHelp: string;
   assignTitle: string;
   assignDescription: string;
   ownerField: string;
@@ -116,6 +118,10 @@ export const POSTMORTEM_ACTION_ITEMS_COPY: {
   reopen: translationKey("Reopen"),
   pullRequest: translationKey("Pull request #{{number}}"),
   monitor: translationKey("Monitor"),
+  link: translationKey("Link"),
+  linkHelp: translationKey(
+    "Where the work is tracked: its issue or task in any tracker. Tracking the note's action items fills it in from the link each action names.",
+  ),
   assignTitle: translationKey("Assign Action Item"),
   assignDescription: translationKey("Pick a person to own {{title}}."),
   ownerField: translationKey("Owner"),
@@ -211,6 +217,7 @@ export const POSTMORTEM_ACTION_ITEMS_TEST_IDS: {
   closedLine: string;
   codeTask: string;
   monitor: string;
+  link: string;
   more: string;
   empty: string;
   error: string;
@@ -232,6 +239,7 @@ export const POSTMORTEM_ACTION_ITEMS_TEST_IDS: {
   closedLine: "postmortem-action-item-closed",
   codeTask: "postmortem-action-item-code-task",
   monitor: "postmortem-action-item-monitor",
+  link: "postmortem-action-item-link",
   more: "postmortem-action-item-more",
   empty: "postmortem-action-items-empty",
   error: "postmortem-action-items-error",

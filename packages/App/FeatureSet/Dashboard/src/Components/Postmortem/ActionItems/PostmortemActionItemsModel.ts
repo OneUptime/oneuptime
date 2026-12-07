@@ -1,4 +1,5 @@
 import IncidentPostmortemActionItem from "Common/Models/DatabaseModels/IncidentPostmortemActionItem";
+import URL from "Common/Types/API/URL";
 import Select from "Common/Types/BaseDatabase/Select";
 import ColumnLength from "Common/Types/Database/ColumnLength";
 import PostmortemActionItemStatus, {
@@ -28,6 +29,7 @@ export const POSTMORTEM_ACTION_ITEM_SELECT: Select<IncidentPostmortemActionItem>
     _id: true,
     title: true,
     description: true,
+    link: true,
     status: true,
     dueDate: true,
     closedAt: true,
@@ -69,6 +71,60 @@ export function readNewActionItemTitle(value: string): string | null {
   }
 
   return title;
+}
+
+/*
+ * Where an item's work is tracked, as its row links to it: the item's link
+ * and the words the row shows for it, the address without its scheme. None
+ * when the item has no link, or keeps one URL cannot read.
+ */
+export interface ActionItemLink {
+  url: URL;
+  text: string;
+}
+
+export function getActionItemLink(
+  item: Pick<IncidentPostmortemActionItem, "link">,
+): ActionItemLink | null {
+  const value: unknown = item.link;
+  let url: URL | null = null;
+
+  if (value instanceof URL) {
+    url = value;
+  } else if (typeof value === "string" && value.trim()) {
+    try {
+      url = URL.fromString(value.trim());
+    } catch {
+      url = null;
+    }
+  }
+
+  if (!url || url.isMalformed()) {
+    return null;
+  }
+
+  const address: string = url.toString();
+
+  return {
+    url: url,
+    text: address.replace(/^[a-z][a-z0-9+.-]{0,30}:(?:\/\/)?/i, "") || address,
+  };
+}
+
+/*
+ * The link the edit form sends: none when its field is empty, else the
+ * address as URL reads it - the form has already refused one URL cannot.
+ */
+export function readActionItemLinkInput(value: unknown): URL | null {
+  if (value instanceof URL) {
+    return value;
+  }
+
+  if (typeof value !== "string" || !value.trim()) {
+    return null;
+  }
+
+  return URL.fromString(value.trim());
 }
 
 export interface ActionItemProgress {

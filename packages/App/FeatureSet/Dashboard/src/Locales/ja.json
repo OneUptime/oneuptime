@@ -58263,6 +58263,7 @@
   "Where the time goes, what to fix first, and what the colours mean.": "時間の使われ方、最初に直すべき箇所、色の意味。",
   "Where the traffic went.": "トラフィックの行き先。",
   "Where the values it names appear in your logs and traces from {{start}} to {{end}}.": "{{start}} から {{end}} までのログとトレースで、示されている値が現れる場所。",
+  "Where the work is tracked: its issue or task in any tracker. Tracking the note's action items fills it in from the link each action names.": "作業を追跡している場所です。任意のトラッカーにある課題やタスクを指定します。ノートのアクションアイテムを追跡すると、各アクションに書かれたリンクから入力されます。",
   "Where they came from (whole range)": "流入元（範囲全体）",
   "Where they overlap, that one is used, as it names who covers.": "重なっている間は、代理する人を指定しているため、もう一方が使われます。",
   "Where they overlap, that one is used, as it starts first.": "重なっている間は、先に開始するため、もう一方が使われます。",

@@ -7,6 +7,7 @@ import Incident from "../../Models/DatabaseModels/Incident";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
 import Model from "../../Models/DatabaseModels/IncidentPostmortemActionItem";
 import Monitor from "../../Models/DatabaseModels/Monitor";
+import URL from "../../Types/API/URL";
 import CountBy from "../Types/Database/CountBy";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -72,6 +73,25 @@ const MONITOR_KEYS: Array<string> = ["monitorId", "monitor"];
  * one feed line, not one each.
  */
 export const TRACKED_FROM_NOTE_FLAG: string = "isTrackedFromPostmortemNote";
+
+/*
+ * The address an action names in the note, as its item's link: none when it
+ * names none, or when URL refuses it, so a link that cannot be kept never
+ * stops the item being tracked.
+ */
+export const toTrackedActionItemLink: (
+  linkUrl: string | undefined,
+) => URL | undefined = (linkUrl: string | undefined): URL | undefined => {
+  if (!linkUrl) {
+    return undefined;
+  }
+
+  try {
+    return URL.fromString(linkUrl);
+  } catch {
+    return undefined;
+  }
+};
 
 // An action item's columns its hooks look at, as they were before a change.
 interface ActionItemBeforeChange {
@@ -529,8 +549,8 @@ export class Service extends ProjectReferencesService<Model> {
    * TRACK THE ACTION ITEMS THE POSTMORTEM'S NOTE LISTS: each item of its
    * Action Items section (PostmortemNoteActionItems) the incident does not
    * track yet becomes an action item - done when the note ticked it off,
-   * due on the day the note gives, in the reader's time zone. Said in one
-   * feed line.
+   * due on the day the note gives, in the reader's time zone, linked to the
+   * address its action names. Said in one feed line.
    *
    * As the person asking: they must read the incident (a private one, as
    * its team), and every item is created with their permissions, so it is
@@ -599,6 +619,12 @@ export class Service extends ProjectReferencesService<Model> {
         if (dueDate) {
           item.dueDate = dueDate;
         }
+      }
+
+      const link: URL | undefined = toTrackedActionItemLink(noteItem.linkUrl);
+
+      if (link) {
+        item.link = link;
       }
 
       trackedItems.push(

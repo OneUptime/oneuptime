@@ -4,6 +4,7 @@ import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
+import URL from "../../Types/API/URL";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
@@ -272,6 +273,33 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     type: ColumnType.Markdown,
   })
   public description?: string = undefined;
+
+  /*
+   * Where the work is tracked outside OneUptime: the item's issue or task in
+   * whatever tracker the team takes its work from. Tracking a note's action
+   * items sets it from the first link the action names
+   * (PostmortemNoteActionItems), so "[OPS-12](https://...) Alert on pool
+   * usage" keeps its address instead of only its words.
+   */
+  @ColumnAccessControl({
+    create: createPermissions,
+    read: readPermissions,
+    update: updatePermissions,
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongURL,
+    title: "Link",
+    description:
+      "Where the work is tracked: its issue or task in a tracker. Tracking a note's action items sets it from the first link each action names.",
+    example: "https://tracker.example.com/browse/OPS-1234",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.LongURL,
+    transformer: URL.getDatabaseTransformer(),
+  })
+  public link?: URL = undefined;
 
   @ColumnAccessControl({
     create: createPermissions,

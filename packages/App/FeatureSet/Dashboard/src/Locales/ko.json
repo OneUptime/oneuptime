@@ -58263,6 +58263,7 @@
   "Where the time goes, what to fix first, and what the colours mean.": "시간이 어디에 쓰이는지, 무엇부터 고칠지, 색이 무엇을 뜻하는지.",
   "Where the traffic went.": "트래픽이 간 곳.",
   "Where the values it names appear in your logs and traces from {{start}} to {{end}}.": "{{start}}부터 {{end}}까지 로그와 트레이스에서 가리키는 값이 나타나는 곳입니다.",
+  "Where the work is tracked: its issue or task in any tracker. Tracking the note's action items fills it in from the link each action names.": "작업을 추적하는 곳: 어떤 트래커에서든 해당 이슈나 작업입니다. 노트의 조치 항목을 추적하면 각 항목에 적힌 링크로 채워집니다.",
   "Where they came from (whole range)": "직전 페이지 (전체 범위)",
   "Where they overlap, that one is used, as it names who covers.": "겹치는 동안에는 대신할 사람을 지정하고 있으므로 다른 재정의가 사용됩니다.",
   "Where they overlap, that one is used, as it starts first.": "겹치는 동안에는 먼저 시작하므로 다른 재정의가 사용됩니다.",
