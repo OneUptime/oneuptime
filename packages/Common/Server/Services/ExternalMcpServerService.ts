@@ -467,6 +467,7 @@ export class Service extends DatabaseService<Model> {
   public async findServersForRun(data: {
     projectId: ObjectID;
     allowance: ExternalMcpServerAllowance;
+    includeTools?: boolean | undefined;
   }): Promise<Array<Model>> {
     if (
       !data.allowance.isEveryServer &&
@@ -489,7 +490,9 @@ export class Service extends DatabaseService<Model> {
               ),
             }),
       },
-      select: EXTERNAL_MCP_SERVER_CONNECTION_SELECT,
+      select: data.includeTools
+        ? { ...EXTERNAL_MCP_SERVER_CONNECTION_SELECT, tools: true }
+        : EXTERNAL_MCP_SERVER_CONNECTION_SELECT,
       limit: LIMIT_MAX,
       skip: 0,
       props: { isRoot: true },

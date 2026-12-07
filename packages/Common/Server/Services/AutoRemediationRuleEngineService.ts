@@ -204,6 +204,13 @@ export const MAX_CLUSTER_REMEDIATION_ROUNDS_PER_SUBJECT: number = 2;
 export const MAX_RESOURCE_REMEDIATION_ROUNDS_PER_SUBJECT: number = 2;
 
 /*
+ * - External MCP remediation gets at most two rounds per subject: the first
+ *   MCP fix, then one Suggest-mode follow-up round after verification fails
+ *   and compensating rollback settles.
+ */
+export const MAX_MCP_REMEDIATION_ROUNDS_PER_SUBJECT: number = 2;
+
+/*
  * How a matched rule fixes the signal. A rule saved without the column (an
  * older API client) reads as OneUptime AI, the column's default.
  */
@@ -4239,6 +4246,126 @@ class AutoRemediationRuleEngineServiceClass {
     } catch (error) {
       logger.error(
         `AutoRemediationRuleEngine: follow-up resource remediation failed: ${error}`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+      return false;
+    }
+  }
+
+  /*
+   * A follow-up round after an External MCP remediation ran and verification
+   * failed: starts a Round-2 McpToolCalls proposal (always Suggest mode so a
+   * human approves before any second-round external tool writes run), capped
+   * by MAX_MCP_REMEDIATION_ROUNDS_PER_SUBJECT. Called by RemediationVerifier
+   * once compensating rollback settles; never throws.
+   */
+  @CaptureSpan()
+  public async startFollowUpMcpRemediation(data: {
+    projectId: ObjectID;
+    autoRemediationRuleId?: ObjectID | undefined;
+    incidentId?: ObjectID | undefined;
+    alertId?: ObjectID | undefined;
+    forceSuggest?: boolean | undefined;
+    forceSuggestReason?: string | undefined;
+  }): Promise<boolean> {
+    try {
+      const project: Project | null = await ProjectService.findOneById({
+        id: data.projectId,
+        select: { enableAi: true },
+        props: { isRoot: true },
+      });
+
+      if (!project || project.enableAi === false) {
+        return false;
+      }
+
+      const linkage: SubjectLinkage = {
+        incidentId: data.incidentId,
+        alertId: data.alertId,
+      };
+
+      if (!linkage.incidentId && !linkage.alertId) {
+        return false;
+      }
+
+      const priorRounds: number = (
+        await AutoRemediationSuggestionService.countBy({
+          query: {
+            ...(linkage.incidentId
+              ? { incidentId: linkage.incidentId }
+              : { alertId: linkage.alertId! }),
+            suggestionType: AutoRemediationSuggestionType.McpToolCalls,
+          },
+          props: { isRoot: true },
+        })
+      ).toNumber();
+
+      if (priorRounds >= MAX_MCP_REMEDIATION_ROUNDS_PER_SUBJECT) {
+        logger.debug(
+          `AutoRemediationRuleEngine: MCP remediation already used ${priorRounds} round(s) on this subject; not starting another follow-up.`,
+          { projectId: data.projectId.toString() } as LogAttributes,
+        );
+        return false;
+      }
+
+      let rule: AutoRemediationRule | null = null;
+      let allowance: ExternalMcpServerAllowance = EVERY_EXTERNAL_MCP_SERVER;
+
+      if (data.autoRemediationRuleId) {
+        rule = await AutoRemediationRuleService.findOneById({
+          id: data.autoRemediationRuleId,
+          select: {
+            _id: true,
+            projectId: true,
+            name: true,
+            isEnabled: true,
+            fixes: true,
+            executionMode: true,
+            verificationWindowMinutes: true,
+            autoResolveOnVerifiedRecovery: true,
+            llmProviderId: true,
+            externalMcpServers: { _id: true },
+          },
+          props: { isRoot: true },
+        });
+
+        if (
+          !rule ||
+          rule.projectId?.toString() !== data.projectId.toString() ||
+          rule.isEnabled === false ||
+          rule.fixes === false
+        ) {
+          return false;
+        }
+
+        const serverIds: Array<string> = readExternalMcpServerIds(
+          rule.externalMcpServers,
+        );
+        allowance =
+          serverIds.length === 0
+            ? EVERY_EXTERNAL_MCP_SERVER
+            : { isEveryServer: false, serverIds };
+      }
+
+      if (
+        !(await this.mayFixThroughMcpServers({
+          projectId: data.projectId,
+          allowance,
+        }))
+      ) {
+        return false;
+      }
+
+      return await this.startMcpFix({
+        projectId: data.projectId,
+        rule,
+        linkage,
+        // Round-2 MCP follow-up always proposes for human approval.
+        executionMode: AutoRemediationExecutionMode.Suggest,
+      });
+    } catch (error) {
+      logger.error(
+        `AutoRemediationRuleEngine: follow-up MCP remediation failed: ${error}`,
         { projectId: data.projectId.toString() } as LogAttributes,
       );
       return false;
