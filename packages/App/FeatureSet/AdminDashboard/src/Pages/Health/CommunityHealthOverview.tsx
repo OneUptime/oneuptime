@@ -29,14 +29,14 @@ export const EVERY_EDITION_HEALTH_TOOLS: ReadonlyArray<HealthTool> = [
     title: "Capacity",
     description:
       "What this server could run out of, and the setting that gives it more room.",
-    icon: IconProp.ChartPie,
+    icon: IconProp.Gauge,
     page: PageMap.HEALTH_CAPACITY,
   },
   {
     title: "ClickHouse",
     description:
       "Disk usage per node, capacity notifications and automatic pruning.",
-    icon: IconProp.Database,
+    icon: IconProp.ChartBarSquare,
     page: PageMap.HEALTH_CLICKHOUSE,
   },
   {
@@ -55,13 +55,13 @@ export const EVERY_EDITION_HEALTH_TOOLS: ReadonlyArray<HealthTool> = [
   {
     title: "Migrations",
     description: "Database schema migration status and history.",
-    icon: IconProp.Database,
+    icon: IconProp.WrenchScrewdriver,
     page: PageMap.HEALTH_MIGRATIONS,
   },
   {
     title: "Support Bundle",
     description: "Download a diagnostic bundle to share with support.",
-    icon: IconProp.File,
+    icon: IconProp.Archive,
     page: PageMap.HEALTH_SUPPORT_BUNDLE,
   },
 ];

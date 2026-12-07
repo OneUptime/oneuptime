@@ -271,7 +271,7 @@ const HostViewSideMenu: FunctionComponent<ComponentProps> = (
                 { modelId: props.modelId },
               ),
             }}
-            icon={IconProp.Cog6Tooth}
+            icon={IconProp.SquareStack}
           />
         ) : (
           <></>
@@ -298,7 +298,7 @@ const HostViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Terminal}
+          icon={IconProp.Logs}
         />
         {/*
          * The security events naming this host, beside the logs they are
@@ -327,7 +327,7 @@ const HostViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
         <SideMenuItem
           link={{
@@ -434,7 +434,7 @@ const HostViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
         <SideMenuItem
           link={{

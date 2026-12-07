@@ -266,7 +266,7 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
     {
       title: "Diagnostic Logs",
       description: "Recent application and datastore diagnostic output.",
-      icon: IconProp.List,
+      icon: IconProp.DocumentMagnifyingGlass,
       route: route(PageMap.HEALTH_LOGS),
     },
     {
