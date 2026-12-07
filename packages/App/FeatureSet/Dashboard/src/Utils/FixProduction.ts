@@ -119,6 +119,16 @@ export const FIX_PRODUCTION_CHECK_LABELS: Record<
       "Cost or reliability regressed",
     ),
   },
+  // Self-improving AI app golden-eval & prompt/tool/routing verification (#13210).
+  [FixProductionCheck.LlmQuality]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey(
+      "AI quality improved in production",
+    ),
+    [FixProductionStatus.Regressed]: translationKey(
+      "AI quality or latency regressed",
+    ),
+  },
 };
 
 // The fields of a verdict its words are chosen by.

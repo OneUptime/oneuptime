@@ -69483,5 +69483,18 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Annuncio: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Annuncio: {{announcementTitle}}",
+  "AI quality fixes verified": "AI quality fixes verified",
+  "AI quality improved in production": "AI quality improved in production",
+  "AI quality or latency regressed": "AI quality or latency regressed",
+  "Call Provider": "Call Provider",
+  "Call Provider Configuration": "Call Provider Configuration",
+  "Call Provider Secrets": "Call Provider Secrets",
+  "Fix AI Quality and Eval Regression": "Fix AI Quality and Eval Regression",
+  "Provider Call ID": "Provider Call ID",
+  "Provider Configuration": "Provider Configuration",
+  "Provider Secrets": "Provider Secrets",
+  "SMS Provider": "SMS Provider",
+  "SMS Provider Configuration": "SMS Provider Configuration",
+  "SMS Provider Secrets": "SMS Provider Secrets"
 }

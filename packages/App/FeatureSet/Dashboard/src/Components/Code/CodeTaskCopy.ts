@@ -134,6 +134,10 @@ export const CODE_TASK_RECIPE_LABELS: Record<string, string> = {
   [CodeFixTaskType.FixCostOptimization]: translationKey(
     "Optimize Infrastructure Cost",
   ),
+  // Self-improving AI app golden-eval & prompt/tool/routing fix (#13210).
+  [CodeFixTaskType.FixLlmQuality]: translationKey(
+    "Fix AI Quality and Eval Regression",
+  ),
 };
 
 export function getRecipeLabel(recipe: string | undefined): string {
