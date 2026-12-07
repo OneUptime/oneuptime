@@ -7,20 +7,22 @@
  *
  * It reads what `pg_restore --data-only --table=...` writes of the dump on
  * its standard input, and answers 0 (the key check, or the credentials,
- * decrypt with ENCRYPTION_SECRET), 3 (they do not: restore.sh stops) or 2
- * (it cannot tell). packages/Common's InstanceEncryptionKeyCheckService
- * tests hold it to the server's own encryption; these hold it to the
- * format pg_restore writes and to its answers.
+ * decrypt with the keys in config.env), 3 (they do not: restore.sh stops),
+ * 4 (a backup made during a rotation of ENCRYPTION_SECRET, and config.env
+ * holds only one of its two keys: restore.sh stops) or 2 (it cannot tell).
+ * packages/Common's InstanceEncryptionKeyCheckService tests hold it to the
+ * server's own encryption; these hold it to the format pg_restore writes
+ * and to its answers.
  */
 
 const crypto = require("crypto");
+const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = path.resolve(
-  __dirname,
-  "..",
-  "..",
+  REPO_ROOT,
   "Scripts",
   "Install",
   "EncryptionKeyCheck.js",
@@ -28,11 +30,14 @@ const SCRIPT = path.resolve(
 const {
   ENCRYPTION_KEY_CHECK_TEXT,
   KEY_CHECK_TABLE,
+  ROTATION_KEY_CHECK_COLUMN,
+  PENDING_REHASH_TABLE,
   SAMPLE_TABLES,
   MAX_SAMPLE,
   EXIT_MATCHES,
   EXIT_CANNOT_TELL,
   EXIT_DOES_NOT_MATCH,
+  EXIT_NEEDS_BOTH_KEYS,
   passphraseOf,
   decryptStrict,
   readDump,
@@ -106,10 +111,25 @@ const DUMP_HEADER = [
   "",
 ].join("\n");
 
-const keyCheckData = (keyCheck) => {
+/*
+ * The key check's row. `rotationKeyCheck` is the column a rotation of
+ * ENCRYPTION_SECRET writes (#12875): left out, the row is a backup's from
+ * before that column; null is the column with nothing in it.
+ */
+const keyCheckData = (keyCheck, rotationKeyCheck) => {
+  const withRotation = rotationKeyCheck !== undefined;
+
   return tableData(
     KEY_CHECK_TABLE,
-    ["_id", "createdAt", "updatedAt", "deletedAt", "version", "keyCheck"],
+    [
+      "_id",
+      "createdAt",
+      "updatedAt",
+      "deletedAt",
+      "version",
+      "keyCheck",
+      ...(withRotation ? ["rotationKeyCheck"] : []),
+    ],
     [
       [
         "00000000-0000-0000-0000-000000000000",
@@ -118,8 +138,56 @@ const keyCheckData = (keyCheck) => {
         "\\N",
         "1",
         keyCheck,
+        ...(withRotation
+          ? [rotationKeyCheck === null ? "\\N" : rotationKeyCheck]
+          : []),
       ],
     ],
+  );
+};
+
+// The rotation's list of credentials not hashed again yet, `count` rows of it.
+const pendingRehashData = (count) => {
+  const rows = [];
+
+  for (let index = 0; index < count; index++) {
+    rows.push([
+      `2222222${index % 10}-0000-0000-0000-00000000000${index % 10}`,
+      "2026-12-01 10:00:00+00",
+      "2026-12-01 10:00:00+00",
+      "\\N",
+      "1",
+      "\\N",
+      "\\N",
+      "\\N",
+      "\\N",
+      "\\N",
+      "\\N",
+      index % 2 === 0 ? "User" : "ApiKey",
+      index % 2 === 0 ? "password" : "apiKey",
+      `3333333${index % 10}-0000-0000-0000-00000000000${index % 10}`,
+    ]);
+  }
+
+  return tableData(
+    PENDING_REHASH_TABLE,
+    [
+      "_id",
+      "createdAt",
+      "updatedAt",
+      "deletedAt",
+      "version",
+      "createdByActorType",
+      "createdByActorId",
+      "lastModifiedAt",
+      "lastModifiedByActorType",
+      "lastModifiedByActorId",
+      "lastModifiedByUserId",
+      "credentialTable",
+      "credentialColumn",
+      "credentialId",
+    ],
+    rows,
   );
 };
 
@@ -139,28 +207,31 @@ const globalConfigData = (credentials) => {
   );
 };
 
-const runScript = (input, secret) => {
+const runScript = (input, secret, previousSecret) => {
   return spawnSync(process.execPath, [SCRIPT], {
     input: input,
     encoding: "utf8",
     env: Object.assign(
       { PATH: process.env.PATH },
       secret === undefined ? {} : { ENCRYPTION_SECRET: secret },
+      previousSecret === undefined
+        ? {}
+        : { ENCRYPTION_SECRET_PREVIOUS: previousSecret },
     ),
   });
 };
 
 describe("the restore's key check decrypts as OneUptime does", () => {
   test("a credential crypto-js encrypted reads with its key, and not with another", () => {
-    expect(
-      decryptStrict(CRYPTO_JS_CIPHERTEXT, passphraseOf("right-key")),
-    ).toBe("smtp-password");
-    expect(
-      decryptStrict(CRYPTO_JS_CIPHERTEXT, passphraseOf("wrong-key")),
-    ).toBe(null);
+    expect(decryptStrict(CRYPTO_JS_CIPHERTEXT, passphraseOf("right-key"))).toBe(
+      "smtp-password",
+    );
+    expect(decryptStrict(CRYPTO_JS_CIPHERTEXT, passphraseOf("wrong-key"))).toBe(
+      null,
+    );
   });
 
-  test("an empty ENCRYPTION_SECRET is OneUptime's: \"secret\"", () => {
+  test('an empty ENCRYPTION_SECRET is OneUptime\'s: "secret"', () => {
     expect(passphraseOf("")).toEqual(passphraseOf("secret"));
     expect(passphraseOf(undefined)).toEqual(passphraseOf("secret"));
     expect(passphraseOf(" secret")).not.toEqual(passphraseOf("secret"));
@@ -182,7 +253,7 @@ describe("the restore's key check decrypts as OneUptime does", () => {
     }
   });
 
-  test("a wrong key reads none of 200 values, where the lenient read would give \"\"", () => {
+  test('a wrong key reads none of 200 values, where the lenient read would give ""', () => {
     const passphrase = passphraseOf("wrong-key");
 
     for (let index = 0; index < 200; index++) {
@@ -207,7 +278,43 @@ describe("it reads what pg_restore writes", () => {
 
     expect(dump).toEqual({
       keyCheck: keyCheck,
+      rotationKeyCheck: null,
+      hasRotationColumn: false,
+      pendingRehash: 0,
       sample: [CRYPTO_JS_CIPHERTEXT],
+    });
+  });
+
+  test("the key check of a rotation, and how many credentials its list holds, never as credentials (#13025)", () => {
+    const keyCheck = encrypt(ENCRYPTION_KEY_CHECK_TEXT, "old-key");
+    const rotationKeyCheck = encrypt(ENCRYPTION_KEY_CHECK_TEXT, "new-key");
+    const dump = readDump(
+      [
+        DUMP_HEADER,
+        keyCheckData(keyCheck, rotationKeyCheck),
+        pendingRehashData(3),
+        globalConfigData([CRYPTO_JS_CIPHERTEXT]),
+      ].join(""),
+    );
+
+    expect(dump).toEqual({
+      keyCheck: keyCheck,
+      rotationKeyCheck: rotationKeyCheck,
+      hasRotationColumn: true,
+      pendingRehash: 3,
+      sample: [CRYPTO_JS_CIPHERTEXT],
+    });
+    // No rotation yet: the column is there, and empty.
+    expect(
+      readDump(
+        DUMP_HEADER + keyCheckData(keyCheck, null) + pendingRehashData(0),
+      ),
+    ).toEqual({
+      keyCheck: keyCheck,
+      rotationKeyCheck: null,
+      hasRotationColumn: true,
+      pendingRehash: 0,
+      sample: [],
     });
   });
 
@@ -225,17 +332,49 @@ describe("it reads what pg_restore writes", () => {
   });
 
   test("nothing, or a check that is NULL: no check and no credential", () => {
-    expect(readDump("")).toEqual({ keyCheck: null, sample: [] });
-    expect(readDump(DUMP_HEADER + keyCheckData("\\N"))).toEqual({
+    const nothing = {
       keyCheck: null,
+      rotationKeyCheck: null,
+      hasRotationColumn: false,
+      pendingRehash: 0,
       sample: [],
-    });
+    };
+
+    expect(readDump("")).toEqual(nothing);
+    expect(readDump(DUMP_HEADER + keyCheckData("\\N"))).toEqual(nothing);
   });
 
   test("the tables restore.sh asks pg_restore for are those the server samples first", () => {
     expect(KEY_CHECK_TABLE).toBe("InstanceEncryptionKeyCheck");
     expect(SAMPLE_TABLES.length).toBeGreaterThan(0);
     expect(new Set(SAMPLE_TABLES).size).toBe(SAMPLE_TABLES.length);
+    expect(SAMPLE_TABLES).not.toContain(PENDING_REHASH_TABLE);
+  });
+
+  // Common/Server/Utils/EncryptionSecretRotation names them so (#12875).
+  test("the rotation's key check and list are where a rotation writes them", () => {
+    expect(
+      fs.readFileSync(
+        path.join(
+          REPO_ROOT,
+          "packages/Common/Server/Utils/EncryptionSecretRotation/RotationTables.ts",
+        ),
+        "utf8",
+      ),
+    ).toContain(
+      `export const PENDING_REHASH_TABLE: string = "${PENDING_REHASH_TABLE}";`,
+    );
+    expect(
+      fs.readFileSync(
+        path.join(
+          REPO_ROOT,
+          "packages/Common/Server/Utils/EncryptionSecretRotation/EncryptionSecretRotation.ts",
+        ),
+        "utf8",
+      ),
+    ).toContain(
+      `UPDATE "${KEY_CHECK_TABLE}" SET "${ROTATION_KEY_CHECK_COLUMN}" = $2 WHERE "_id" = $1`,
+    );
   });
 });
 
@@ -290,7 +429,10 @@ describe("what it answers", () => {
       line: "None of the 2 stored credentials read from this backup decrypt with ENCRYPTION_SECRET in config.env.",
     });
     expect(
-      judge(withCredentials(["right-key", "old-key", "right-key"]), "right-key"),
+      judge(
+        withCredentials(["right-key", "old-key", "right-key"]),
+        "right-key",
+      ),
     ).toEqual({
       exitCode: EXIT_CANNOT_TELL,
       line: "1 of the 3 stored credentials read from this backup do not decrypt with ENCRYPTION_SECRET in config.env, and the others do: they will read as empty after the restore.",
@@ -302,6 +444,189 @@ describe("what it answers", () => {
       exitCode: EXIT_CANNOT_TELL,
       line: "This backup holds no key check and no stored credential to read, so it cannot say whether ENCRYPTION_SECRET in config.env is its key.",
     });
+  });
+});
+
+/*
+ * A rotation of ENCRYPTION_SECRET (#12875) runs OneUptime with the new key
+ * as ENCRYPTION_SECRET and the one it replaces as ENCRYPTION_SECRET_PREVIOUS,
+ * and encrypts the data again table by table. It writes the key check with
+ * the new key only once it has finished; meanwhile rotationKeyCheck holds
+ * the new one. A backup made in between holds values under both keys, and
+ * restores with both, as OneUptime reads it (#13025).
+ */
+describe("a backup made during a rotation of ENCRYPTION_SECRET (#13025)", () => {
+  const OLD = "old-key";
+  const NEW = "new-key";
+  const checkOf = (secret) => {
+    return encrypt(ENCRYPTION_KEY_CHECK_TEXT, secret);
+  };
+  // A backup's dump: its key check, its rotation's (if any), and the rotation's list.
+  const backup = (keyCheck, rotationKeyCheck, pendingRehash) => {
+    return readDump(
+      DUMP_HEADER +
+        keyCheckData(
+          checkOf(keyCheck),
+          rotationKeyCheck ? checkOf(rotationKeyCheck) : null,
+        ) +
+        pendingRehashData(pendingRehash || 0),
+    );
+  };
+  const BOTH_KEYS =
+    "OneUptime reads the backup while both keys are set: keep both set, and once the restore is done, run npm run rotate-encryption-secret -- --apply, which encrypts again with ENCRYPTION_SECRET what the restored data holds under ENCRYPTION_SECRET_PREVIOUS.";
+
+  test("made during the rotation, onto the config.env that has both keys: it matches, and says to keep both", () => {
+    expect(judge(backup(OLD, NEW), NEW, OLD)).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: `This backup was made during a rotation of ENCRYPTION_SECRET, and config.env holds both of its keys: its key check decrypts with ENCRYPTION_SECRET_PREVIOUS, the key the rotation replaced, and the rotation's key check with ENCRYPTION_SECRET, the key it went to. ${BOTH_KEYS}`,
+    });
+  });
+
+  test("with only the key the rotation replaced as ENCRYPTION_SECRET - what restore.sh used to advise: it needs both keys, as what was encrypted again would read as empty", () => {
+    const line =
+      "This backup was made during a rotation of ENCRYPTION_SECRET, and config.env does not hold the key the rotation went to: its key check decrypts with ENCRYPTION_SECRET in config.env, the key the rotation replaced, and the rotation's key check with no key in config.env. What the rotation had already encrypted again would read as empty.";
+
+    expect(judge(backup(OLD, NEW), OLD)).toEqual({
+      exitCode: EXIT_NEEDS_BOTH_KEYS,
+      line: line,
+    });
+    expect(judge(backup(OLD, NEW), OLD, "a-third-key").exitCode).toBe(
+      EXIT_NEEDS_BOTH_KEYS,
+    );
+  });
+
+  test("with only the key the rotation went to: it needs both keys, as what was not encrypted again yet would read as empty", () => {
+    expect(judge(backup(OLD, NEW), NEW)).toEqual({
+      exitCode: EXIT_NEEDS_BOTH_KEYS,
+      line: "This backup was made during a rotation of ENCRYPTION_SECRET, and config.env does not hold the key the rotation replaced: the rotation's key check decrypts with ENCRYPTION_SECRET in config.env, the key it went to, and its key check with no key in config.env. What the rotation had not encrypted again yet would read as empty.",
+    });
+    expect(judge(backup(OLD, NEW), NEW, "a-third-key").exitCode).toBe(
+      EXIT_NEEDS_BOTH_KEYS,
+    );
+  });
+
+  test("a backup of the key config.env holds as ENCRYPTION_SECRET_PREVIOUS: it matches, saying which key, and that both stay", () => {
+    expect(judge(backup(OLD), NEW, OLD)).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: `ENCRYPTION_SECRET_PREVIOUS in config.env is the key this backup was encrypted with: its key check decrypts with it. ${BOTH_KEYS}`,
+    });
+    // A backup from before the rotation column, the same.
+    expect(
+      judge(readDump(DUMP_HEADER + keyCheckData(checkOf(OLD))), NEW, OLD)
+        .exitCode,
+    ).toBe(EXIT_MATCHES);
+  });
+
+  test("a rotation that had finished reads with its new key, as any backup", () => {
+    expect(judge(backup(NEW, NEW), NEW)).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: "ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.",
+    });
+  });
+
+  test("neither key: it does not match, naming both, and what a rotation needs", () => {
+    expect(judge(backup(OLD, NEW), "a-third-key", "a-fourth-key")).toEqual({
+      exitCode: EXIT_DOES_NOT_MATCH,
+      line: "This backup's key check decrypts with neither ENCRYPTION_SECRET nor ENCRYPTION_SECRET_PREVIOUS in config.env. The installation that made it had begun a rotation of ENCRYPTION_SECRET: if the rotation had not finished, the backup needs ENCRYPTION_SECRET_PREVIOUS too, as that installation had it.",
+    });
+    expect(judge(backup(OLD), "a-third-key")).toEqual({
+      exitCode: EXIT_DOES_NOT_MATCH,
+      line: "This backup's key check does not decrypt with ENCRYPTION_SECRET in config.env.",
+    });
+  });
+
+  test("ENCRYPTION_SECRET_PREVIOUS empty, or ENCRYPTION_SECRET itself, is no key, as OneUptime reads it", () => {
+    for (const previous of ["", NEW, undefined]) {
+      expect(judge(backup(OLD), NEW, previous).exitCode).toBe(
+        EXIT_DOES_NOT_MATCH,
+      );
+    }
+
+    // An empty ENCRYPTION_SECRET is "secret", and so is no previous key.
+    expect(judge(backup("secret"), "", "secret")).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: "ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.",
+    });
+  });
+
+  test("credentials not hashed again yet: ENCRYPTION_SECRET_PREVIOUS must stay set after the restore, or be set", () => {
+    const listed =
+      "This backup lists 3 passwords, API keys or tokens not presented since its rotation of ENCRYPTION_SECRET began, which may still be hashed with the key that rotation replaced:";
+
+    // Made after the re-encryption, before ENCRYPTION_SECRET_PREVIOUS was taken out.
+    expect(judge(backup(NEW, NEW, 3), NEW, OLD)).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: `ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.\n${listed} keep ENCRYPTION_SECRET_PREVIOUS set to that key after the restore, until npm run rotate-encryption-secret lists nothing left to hash again (or you have reissued what it lists).`,
+    });
+    expect(judge(backup(NEW, NEW, 3), NEW)).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: `ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.\n${listed} each is refused, and a user signs in only after resetting their password, unless ENCRYPTION_SECRET_PREVIOUS in config.env is set to that key until npm run rotate-encryption-secret lists nothing left to hash again.`,
+    });
+    expect(judge(backup(OLD, NEW, 1), NEW, OLD).line).toContain(
+      "\nThis backup lists 1 password, API key or token not presented since its rotation of ENCRYPTION_SECRET began,",
+    );
+    // Not when it stops: the keys come first.
+    expect(judge(backup(OLD, NEW, 3), NEW).line).not.toContain(
+      "This backup lists",
+    );
+  });
+
+  test("without a check, a credential either key reads reads", () => {
+    const credentials = (secrets) => {
+      return readDump(
+        DUMP_HEADER +
+          globalConfigData(
+            secrets.map((secret, index) => {
+              return encrypt(`password-${index}`, secret);
+            }),
+          ),
+      );
+    };
+
+    expect(judge(credentials([NEW, OLD, NEW]), NEW, OLD)).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: `The 3 stored credentials read from this backup decrypt with the keys in config.env, 1 of them only with ENCRYPTION_SECRET_PREVIOUS. ${BOTH_KEYS}`,
+    });
+    expect(judge(credentials([NEW, NEW]), NEW, OLD).line).toBe(
+      "ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: the 2 stored credentials read decrypt with it.",
+    );
+    expect(judge(credentials([OLD, OLD]), NEW, "a-third-key")).toEqual({
+      exitCode: EXIT_DOES_NOT_MATCH,
+      line: "None of the 2 stored credentials read from this backup decrypt with ENCRYPTION_SECRET or ENCRYPTION_SECRET_PREVIOUS in config.env.",
+    });
+    expect(judge(credentials([NEW, "a-third-key"]), NEW, OLD)).toEqual({
+      exitCode: EXIT_CANNOT_TELL,
+      line: "1 of the 2 stored credentials read from this backup do not decrypt with ENCRYPTION_SECRET or ENCRYPTION_SECRET_PREVIOUS in config.env, and the others do: they will read as empty after the restore.",
+    });
+  });
+
+  /*
+   * restore.sh --rollback (#12887) restores a backup for the release that
+   * made it, and that release reads it. One from before rotations - its
+   * backup has no rotationKeyCheck column - reads ENCRYPTION_SECRET only:
+   * a backup only ENCRYPTION_SECRET_PREVIOUS reads would start it with a
+   * key it cannot read, so the check tries ENCRYPTION_SECRET only, as it
+   * did before.
+   */
+  test("going back to a release from before rotations, ENCRYPTION_SECRET only, as that release reads it", () => {
+    const beforeRotations = readDump(DUMP_HEADER + keyCheckData(checkOf(OLD)));
+
+    expect(judge(beforeRotations, NEW, OLD, { rollback: true })).toEqual({
+      exitCode: EXIT_DOES_NOT_MATCH,
+      line: "This backup's key check does not decrypt with ENCRYPTION_SECRET in config.env. The release this rollback goes back to is from before rotations of ENCRYPTION_SECRET, and reads ENCRYPTION_SECRET only: ENCRYPTION_SECRET_PREVIOUS was not tried.",
+    });
+    expect(judge(beforeRotations, OLD, NEW, { rollback: true })).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: "ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.",
+    });
+    // A release that knows rotations reads both; so does the installed one.
+    expect(judge(backup(OLD), NEW, OLD, { rollback: true }).exitCode).toBe(
+      EXIT_MATCHES,
+    );
+    expect(judge(beforeRotations, NEW, OLD).exitCode).toBe(EXIT_MATCHES);
+    expect(judge(beforeRotations, NEW, OLD, { rollback: false }).exitCode).toBe(
+      EXIT_MATCHES,
+    );
   });
 });
 
@@ -329,7 +654,52 @@ describe("restore.sh runs it with config.env's ENCRYPTION_SECRET", () => {
     );
   });
 
-  test("no ENCRYPTION_SECRET is OneUptime's empty one, \"secret\"", () => {
+  test("and its ENCRYPTION_SECRET_PREVIOUS: a backup made during a rotation matches with both keys, and needs both, exit 4 (#13025)", () => {
+    const duringRotation =
+      DUMP_HEADER +
+      keyCheckData(
+        encrypt(ENCRYPTION_KEY_CHECK_TEXT, "old-key"),
+        encrypt(ENCRYPTION_KEY_CHECK_TEXT, "new-key"),
+      ) +
+      pendingRehashData(2);
+    const both = runScript(duringRotation, "new-key", "old-key");
+
+    expect(both.status).toBe(EXIT_MATCHES);
+    expect(both.stdout).toContain(
+      "This backup was made during a rotation of ENCRYPTION_SECRET, and config.env holds both of its keys:",
+    );
+    expect(both.stdout).toContain("\nThis backup lists 2 passwords,");
+    expect(runScript(duringRotation, "old-key").status).toBe(
+      EXIT_NEEDS_BOTH_KEYS,
+    );
+    expect(runScript(duringRotation, "new-key").status).toBe(
+      EXIT_NEEDS_BOTH_KEYS,
+    );
+  });
+
+  test("--rollback, for a release from before rotations: ENCRYPTION_SECRET only", () => {
+    const beforeRotations =
+      DUMP_HEADER + keyCheckData(encrypt(ENCRYPTION_KEY_CHECK_TEXT, "old-key"));
+    const rollback = spawnSync(process.execPath, [SCRIPT, "--rollback"], {
+      input: beforeRotations,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        ENCRYPTION_SECRET: "new-key",
+        ENCRYPTION_SECRET_PREVIOUS: "old-key",
+      },
+    });
+
+    expect(rollback.status).toBe(EXIT_DOES_NOT_MATCH);
+    expect(rollback.stdout).toContain(
+      "ENCRYPTION_SECRET_PREVIOUS was not tried.",
+    );
+    expect(runScript(beforeRotations, "new-key", "old-key").status).toBe(
+      EXIT_MATCHES,
+    );
+  });
+
+  test('no ENCRYPTION_SECRET is OneUptime\'s empty one, "secret"', () => {
     const shipped =
       DUMP_HEADER + keyCheckData(encrypt(ENCRYPTION_KEY_CHECK_TEXT, "secret"));
 
