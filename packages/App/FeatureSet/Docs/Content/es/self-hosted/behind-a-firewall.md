@@ -21,7 +21,7 @@ El envío nunca necesita acceso entrante: OneUptime se conecta hacia fuera con t
 | Alguien vincula su cuenta de Telegram | Telegram | Sí, o sondea Telegram y no permitas nada |
 | Alguien hace clic en un botón de un mensaje de Slack o Microsoft Teams | Slack o Microsoft | No: ninguno de los dos publica direcciones fijas |
 | WhatsApp informa de que un mensaje se entregó o se leyó | Meta | No: Meta no publica direcciones fijas |
-| The server's mail service reports that an email bounced, was marked as spam or was delivered | Amazon SNS, SendGrid, Mailgun, Postmark or Resend | Only where the mail service publishes the addresses it posts from |
+| El servicio de correo del servidor informa de que un correo rebotó, se marcó como spam o se entregó | Amazon SNS, SendGrid, Mailgun, Postmark o Resend | Solo donde el servicio de correo publica las direcciones desde las que envía |
 
 Un servidor autoalojado habla directamente con estos proveedores, nunca a través de los servidores de OneUptime, así que no hay ninguna lista de direcciones de OneUptime que permitir.
 
@@ -80,9 +80,9 @@ Cuando una persona de guardia pulsa 1 durante una llamada para reconocer el avis
 
 Las alertas y su reconocimiento no necesitan nada entrante. Meta envía los acuses de entrega y de lectura a `/api/notification/whatsapp/webhook`; sin ellos, el registro de WhatsApp de OneUptime no puede mostrar si un mensaje se entregó, se leyó o falló después de que Meta lo aceptara. Meta firma cada petición y no publica direcciones fijas.
 
-### Email
+### Correo electrónico
 
-Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Enviar correo no necesita nada entrante. Para leer los rebotes y las quejas de spam, el servicio de correo del servidor los envía a `POST /api/notification/email/events/<mail service>`, como `/api/notification/email/events/sendgrid`; sin ellos, un correo que rebotó después de que el servicio de correo lo aceptara se queda en **Éxito** en el Registro de correos. Cada servicio de correo firma sus eventos, y OneUptime rechaza cualquier evento que no esté firmado con lo que guardaste: consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#read-bounces-and-spam-complaints).
 
 ### Slack y Microsoft Teams
 
