@@ -13,14 +13,24 @@ import {
   SimilarException,
   SimilarExceptionReason,
 } from "Common/Types/Telemetry/SimilarExceptions";
+import {
+  createInitialTelemetryAiSteps,
+  EXCEPTION_DUPLICATE_STEP_ORDER,
+  TelemetryAiProgressStep,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+  upsertTelemetryAiProgressStep,
+} from "Common/Types/Telemetry/TelemetryAiProgress";
 import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import Icon from "Common/UI/Components/Icon/Icon";
+import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
-import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -28,16 +38,23 @@ import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
+  MutableRefObject,
   ReactElement,
   useEffect,
+  useRef,
   useState,
 } from "react";
+import { mergeExceptionInto } from "../../Utils/ExceptionMerge";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import {
+  isTelemetryAiAbortError,
+  postTelemetryAiStream,
+} from "../../Utils/TelemetryAiStream";
 import useAiOffered from "../../Utils/UseAiOffered";
+import InvestigationStatusBadge from "../AI/InvestigationStatusBadge";
 import AppLink from "../AppLink/AppLink";
-import { mergeExceptionInto } from "../../Utils/ExceptionMerge";
-import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import TelemetryAiActivityPanel from "./TelemetryAiActivityPanel";
 
 /*
  * OTHER EXCEPTIONS THAT LOOK LIKE THIS ONE, ON ITS OVERVIEW.
@@ -47,10 +64,11 @@ import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence
  * out, the same function of your code, or most of the same words
  * (SimilarExceptionsReader) - each a link, with its status, and shows only
  * when there are some. Check with OneUptime AI asks which of them are the
- * same bug (ExceptionDuplicateChecker); not offered while AI is off. The
- * model's words are plain text. One it calls "Likely the same bug", in the
- * same service, can be merged into this exception (TelemetryExceptionMerge)
- * by someone who may edit exceptions, after a confirmation.
+ * same bug (ExceptionDuplicateChecker) while streaming live progress steps;
+ * not offered while AI is off. The model's words are plain text. One it calls
+ * "Likely the same bug", in the same service, can be merged into this
+ * exception (TelemetryExceptionMerge) by someone who may edit exceptions,
+ * after a confirmation.
  */
 
 export const SIMILAR_ROUTE_PREFIX: string = "/telemetry-exception/similar";
@@ -70,11 +88,10 @@ const VERDICT_LABELS: Record<DuplicateVerdictKind, string> = {
   [DuplicateVerdictKind.Different]: translationKey("A different bug"),
 };
 
-const VERDICT_CLASSES: Record<DuplicateVerdictKind, string> = {
-  [DuplicateVerdictKind.Duplicate]: "bg-rose-50 text-rose-700 ring-rose-600/20",
-  [DuplicateVerdictKind.Related]:
-    "bg-amber-50 text-amber-800 ring-amber-600/20",
-  [DuplicateVerdictKind.Different]: "bg-gray-50 text-gray-600 ring-gray-500/20",
+const VERDICT_TONES: Record<DuplicateVerdictKind, PillTone> = {
+  [DuplicateVerdictKind.Duplicate]: PillTone.Danger,
+  [DuplicateVerdictKind.Related]: PillTone.Warning,
+  [DuplicateVerdictKind.Different]: PillTone.Neutral,
 };
 
 export interface ComponentProps {
@@ -106,6 +123,10 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
     null,
   );
   const [isChecking, setIsChecking] = useState<boolean>(false);
+  const [startedAtMs, setStartedAtMs] = useState<number | undefined>(undefined);
+  const [progressSteps, setProgressSteps] = useState<
+    Array<TelemetryAiProgressStep>
+  >([]);
   const [error, setError] = useState<string | undefined>(undefined);
   // The duplicate a merge is being confirmed for.
   const [mergeCandidate, setMergeCandidate] = useState<
@@ -114,11 +135,28 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
   const [isMerging, setIsMerging] = useState<boolean>(false);
   const [mergeError, setMergeError] = useState<string | undefined>(undefined);
 
+  const abortControllerRef: MutableRefObject<AbortController | null> =
+    useRef<AbortController | null>(null);
+  const isMountedRef: MutableRefObject<boolean> = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+
+    return () => {
+      isMountedRef.current = false;
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
   useEffect(() => {
     let isCurrent: boolean = true;
 
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     setSimilar([]);
     setVerdicts(null);
+    setIsChecking(false);
+    setProgressSteps([]);
     setError(undefined);
 
     const load: () => Promise<void> = async (): Promise<void> => {
@@ -160,25 +198,55 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
     return <></>;
   }
 
+  const cancelCheck: () => void = (): void => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsChecking(false);
+    setProgressSteps([]);
+  };
+
   const check: () => Promise<void> = async (): Promise<void> => {
+    abortControllerRef.current?.abort();
+    const controller: AbortController = new AbortController();
+    abortControllerRef.current = controller;
+
+    const initialSteps: Array<TelemetryAiProgressStep> =
+      upsertTelemetryAiProgressStep(
+        createInitialTelemetryAiSteps(EXCEPTION_DUPLICATE_STEP_ORDER),
+        {
+          id: TelemetryAiStepId.ReadSimilarExceptions,
+          status: TelemetryAiStepStatus.Running,
+        },
+      );
+    let latestSteps: Array<TelemetryAiProgressStep> = initialSteps;
+
     setIsChecking(true);
+    setStartedAtMs(Date.now());
+    setProgressSteps(initialSteps);
     setError(undefined);
 
     try {
-      const response: HTTPErrorResponse | HTTPResponse<JSONObject> =
-        await API.post({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `${SIMILAR_AI_CHECK_ROUTE_PREFIX}/${exceptionId}`,
-          ),
-          data: {},
-          headers: ModelAPI.getCommonHeaders(),
-        });
+      const data: JSONObject = await postTelemetryAiStream({
+        url: URL.fromString(APP_API_URL.toString()).addRoute(
+          `${SIMILAR_AI_CHECK_ROUTE_PREFIX}/${exceptionId}`,
+        ),
+        data: {},
+        headers: ModelAPI.getCommonHeaders(),
+        signal: controller.signal,
+        onStep: (step: TelemetryAiProgressStep): void => {
+          if (!isMountedRef.current || controller.signal.aborted) {
+            return;
+          }
 
-      if (response instanceof HTTPErrorResponse) {
-        throw response;
+          latestSteps = upsertTelemetryAiProgressStep(latestSteps, step);
+          setProgressSteps(latestSteps);
+        },
+      });
+
+      if (!isMountedRef.current || controller.signal.aborted) {
+        return;
       }
 
-      const data: JSONObject = response.data as JSONObject;
       const nextSimilar: Array<SimilarException> = readSimilarExceptions(
         data["similar"],
       );
@@ -188,11 +256,27 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
       }
 
       setVerdicts(readDuplicateVerdicts(data["verdicts"]));
+      setProgressSteps([]);
     } catch (err) {
-      setError(API.getFriendlyMessage(err));
-    }
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        isTelemetryAiAbortError(err)
+      ) {
+        return;
+      }
 
-    setIsChecking(false);
+      setProgressSteps([]);
+      setError(API.getFriendlyMessage(err));
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+
+      if (isMountedRef.current) {
+        setIsChecking(false);
+      }
+    }
   };
 
   const merge: (candidate: SimilarException) => Promise<void> = async (
@@ -230,24 +314,29 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
   };
 
   const checkButton: ReactElement = isAiOffered ? (
-    <Button
-      title={
-        isChecking
-          ? translationKey("Checking…")
-          : verdicts
+    isChecking ? (
+      <InvestigationStatusBadge
+        text="Checking…"
+        indicator="live"
+        ariaLabel="Duplicate check status"
+        testId="exception-similar-ai-status"
+      />
+    ) : (
+      <Button
+        title={
+          verdicts
             ? translationKey("Check again")
             : translationKey("Check with OneUptime AI")
-      }
-      icon={IconProp.Sparkles}
-      buttonStyle={ButtonStyleType.NORMAL}
-      buttonSize={ButtonSize.Small}
-      isLoading={isChecking}
-      disabled={isChecking}
-      dataTestId="exception-similar-ai-check"
-      onClick={() => {
-        void check();
-      }}
-    />
+        }
+        icon={IconProp.Sparkles}
+        buttonStyle={ButtonStyleType.NORMAL}
+        buttonSize={ButtonSize.Small}
+        dataTestId="exception-similar-ai-check"
+        onClick={() => {
+          void check();
+        }}
+      />
+    )
   ) : (
     <></>
   );
@@ -258,15 +347,33 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
       description="Other exceptions that look like this one: the same message once the values are taken out, the same function of your code, or most of the same words."
       rightElement={checkButton}
     >
-      <div data-testid="exception-similar">
+      <div className="space-y-3" data-testid="exception-similar">
+        {isChecking ? (
+          <TelemetryAiActivityPanel
+            steps={progressSteps}
+            fallbackTitle="Checking similar exceptions…"
+            startedAtMs={startedAtMs}
+            onCancel={cancelCheck}
+            isCompact={true}
+            dataTestId="exception-similar-ai-progress"
+          />
+        ) : (
+          <></>
+        )}
         {error ? (
-          <p
-            className="mb-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700"
+          <div
+            className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
             role="alert"
             data-testid="exception-similar-error"
           >
-            <ErrorInSentence message={error} showWhereToLook={true} />
-          </p>
+            <Icon
+              icon={IconProp.Alert}
+              className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-600"
+            />
+            <p className="min-w-0 flex-1 break-words">
+              <ErrorInSentence message={error} showWhereToLook={true} />
+            </p>
+          </div>
         ) : (
           <></>
         )}
@@ -314,18 +421,16 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
                       <></>
                     )}
                     {verdict ? (
-                      <span
-                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${VERDICT_CLASSES[verdict.verdict]}`}
-                        data-testid="exception-similar-verdict"
-                      >
-                        {translator.translateText(
-                          VERDICT_LABELS[verdict.verdict],
-                        )}
-                      </span>
+                      <Pill
+                        dataTestId="exception-similar-verdict"
+                        text={VERDICT_LABELS[verdict.verdict]}
+                        tone={VERDICT_TONES[verdict.verdict]}
+                        isDotHidden={true}
+                      />
                     ) : (
                       <></>
                     )}
-                    <span className="ml-auto text-xs tabular-nums text-gray-500">
+                    <span className="ms-auto text-xs tabular-nums text-gray-500">
                       {translator.translatePlural(
                         {
                           one: "{{count}} occurrence",
@@ -350,7 +455,7 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
                   )}
                 </AppLink>
                 {isMergeable ? (
-                  <div className="flex-shrink-0 pr-2">
+                  <div className="flex-shrink-0 pe-2">
                     <Button
                       title="Merge"
                       icon={IconProp.Link}
