@@ -5,7 +5,10 @@ import AIInvestigationEngine, {
 import AIInvestigationQueue from "../../../../../Server/Utils/AI/SRE/InvestigationQueue";
 import InstrumentationTaskTrigger from "../../../../../Server/Utils/AI/SRE/InstrumentationTaskTrigger";
 import { ConfidenceSignal } from "../../../../../Server/Utils/AI/SRE/ConfidenceSignal";
-import { ObservabilityAssistantResult } from "../../../../../Server/Utils/AI/Chat/ObservabilityAssistant";
+import {
+  ObservabilityAssistantExtraTool,
+  ObservabilityAssistantResult,
+} from "../../../../../Server/Utils/AI/Chat/ObservabilityAssistant";
 import AIInsightService from "../../../../../Server/Services/AIInsightService";
 import ProjectService from "../../../../../Server/Services/ProjectService";
 import TelemetryExceptionService from "../../../../../Server/Services/TelemetryExceptionService";
@@ -1698,9 +1701,11 @@ describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
       "# External MCP servers\n- Kubernetes",
     );
     expect(
-      capturedRequest?.extraTools?.map((t) => {
-        return t.definition.name;
-      }),
+      capturedRequest?.extraTools?.map(
+        (t: ObservabilityAssistantExtraTool): string => {
+          return t.definition.name;
+        },
+      ),
     ).toEqual(["list_mcp_tools", "read_tool_output"]);
     expect(closeSpy).toHaveBeenCalledTimes(1);
 

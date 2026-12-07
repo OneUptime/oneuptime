@@ -5,7 +5,9 @@ import {
   CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
 } from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpToolNames";
+import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
+import { LLMToolDefinition } from "../../../../../Server/Utils/LLM/LLMService";
 import ExternalMcpServerCheck from "../../../../../Server/Utils/AI/Mcp/ExternalMcpServerCheck";
 import ExternalMcpServerConnection from "../../../../../Server/Utils/AI/Mcp/ExternalMcpServerConnection";
 import McpRunToolkit, {
@@ -139,7 +141,10 @@ describe("McpRunToolkit: runbook AI step purpose (#13147)", () => {
     ]);
     expect(toolNames).not.toContain(CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME);
 
-    const callDef = toolByName(kit, CALL_MCP_TOOL_TOOL_NAME).definition;
+    const callDef: LLMToolDefinition = toolByName(
+      kit,
+      CALL_MCP_TOOL_TOOL_NAME,
+    ).definition;
     expect(callDef.description).toContain("Call one tool marked [reads only]");
 
     const addendum: string = kit.buildPersonaAddendum();
@@ -152,7 +157,7 @@ describe("McpRunToolkit: runbook AI step purpose (#13147)", () => {
   });
 
   test("list_mcp_tools shows read-only tools and admin-marked tools, hides non-read-only tools with runbook wording", async () => {
-    const invokeSchema = {
+    const invokeSchema: JSONObject = {
       type: "object",
       properties: { agent: { type: "string" } },
     };
@@ -221,7 +226,7 @@ describe("McpRunToolkit: runbook AI step purpose (#13147)", () => {
   });
 
   test("call_mcp_tool runs read-only and marked tools, and refuses mutating, unmarked, and lapsed-mark tools", async () => {
-    const invokeSchema = {
+    const invokeSchema: JSONObject = {
       type: "object",
       properties: { query: { type: "string" } },
     };

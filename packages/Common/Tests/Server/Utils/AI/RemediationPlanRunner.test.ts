@@ -42,7 +42,14 @@ import RunbookTriggerType from "../../../../Types/Runbook/RunbookTriggerType";
 import AiResourceType from "../../../../Types/ResourceAiAgent/AiResourceType";
 import { EXPLAIN_NO_FIX_TOOL_NAME } from "../../../../Types/AutoRemediation/RemediationRound";
 import { EXPLAIN_NO_RUNBOOK_RULE } from "../../../../Server/Utils/AI/Remediation/RemediationRoundRun";
-import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 import McpInvestigationTools from "../../../../Server/Utils/AI/Mcp/McpInvestigationTools";
 import McpRunToolkit from "../../../../Server/Utils/AI/Mcp/McpRunToolkit";
 import ReadAudienceReader from "../../../../Server/Utils/ReadAudience/ReadAudienceReader";
@@ -1824,7 +1831,9 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
       jest
         .spyOn(AutoRemediationRuleService, "findOneBy")
         .mockResolvedValue(null);
-      const forRuleSpy = jest
+      const forRuleSpy: jest.SpiedFunction<
+        typeof McpInvestigationTools.forRemediationRule
+      > = jest
         .spyOn(McpInvestigationTools, "forRemediationRule")
         .mockResolvedValue(fakeToolkit);
 
@@ -1865,7 +1874,11 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
             return t.definition.name;
           },
         ),
-      ).toEqual([EXPLAIN_NO_FIX_TOOL_NAME, "list_mcp_tools", "read_tool_output"]);
+      ).toEqual([
+        EXPLAIN_NO_FIX_TOOL_NAME,
+        "list_mcp_tools",
+        "read_tool_output",
+      ]);
       expect(closeSpy).toHaveBeenCalledTimes(1);
 
       // Error path: close() still runs in finally.

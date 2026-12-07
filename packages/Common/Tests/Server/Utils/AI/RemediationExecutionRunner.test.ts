@@ -68,7 +68,14 @@ import AIAgentRunLimitsHelper, {
 import RunnerJobStatus from "../../../../Types/Runbook/RunnerJobStatus";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
-import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 import GitOpsInspector from "../../../../Server/Utils/AI/Remediation/GitOpsInspector";
 import McpInvestigationTools from "../../../../Server/Utils/AI/Mcp/McpInvestigationTools";
 import McpRunToolkit from "../../../../Server/Utils/AI/Mcp/McpRunToolkit";
@@ -3673,7 +3680,9 @@ describe("RemediationExecutionRunner: external MCP read-only tools during diagno
     } as unknown as McpRunToolkit;
 
     mockHappyPathLoads();
-    const forRuleSpy = jest
+    const forRuleSpy: jest.SpiedFunction<
+      typeof McpInvestigationTools.forRemediationRule
+    > = jest
       .spyOn(McpInvestigationTools, "forRemediationRule")
       .mockResolvedValue(fakeToolkit);
     const request: { get: () => InvestigationRequest } = captureRequest();
