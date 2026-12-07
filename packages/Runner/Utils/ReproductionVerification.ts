@@ -59,7 +59,11 @@ import FixReproductionStatus, {
  *      try/finally check.
  */
 
-export type ReproductionSubject = "exception" | "incident" | "performance";
+export type ReproductionSubject =
+  | "exception"
+  | "incident"
+  | "performance"
+  | "llm-quality";
 
 export enum ReproductionPhaseState {
   Initial = "Initial",
@@ -1433,6 +1437,9 @@ export default class ReproductionVerification {
     } else if (options.subject === "performance") {
       targetDescription =
         "the measured performance defect (for example, asserting bounded query/call counts instead of an N+1 loop, or confirming independent operations execute concurrently rather than sequentially)";
+    } else if (options.subject === "llm-quality") {
+      targetDescription =
+        "the clustered production LLM failure mode via a deterministic offline golden eval regression test (using synthetic, privacy-safe fixtures with mocked/stubbed LLM responses and zero live API calls or end-user PII)";
     } else {
       targetDescription =
         "the defective behavior identified by the analysis above";

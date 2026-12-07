@@ -69624,5 +69624,9 @@
   "Use TLS": "使用 TLS",
   "Voice Application Key": "语音应用密钥",
   "Voice Application Secret": "语音应用密文",
-  "Webhook Public Key": "Webhook 公钥"
+  "Webhook Public Key": "Webhook 公钥",
+  "AI quality fixes verified": "AI quality fixes verified",
+  "AI quality improved in production": "AI quality improved in production",
+  "AI quality or latency regressed": "AI quality or latency regressed",
+  "Fix AI Quality and Eval Regression": "Fix AI Quality and Eval Regression"
 }

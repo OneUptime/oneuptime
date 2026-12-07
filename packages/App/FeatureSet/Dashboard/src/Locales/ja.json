@@ -69624,5 +69624,9 @@
   "Use TLS": "TLSを使用",
   "Voice Application Key": "音声アプリケーションキー",
   "Voice Application Secret": "音声アプリケーションシークレット",
-  "Webhook Public Key": "Webhook公開鍵"
+  "Webhook Public Key": "Webhook公開鍵",
+  "AI quality fixes verified": "AI quality fixes verified",
+  "AI quality improved in production": "AI quality improved in production",
+  "AI quality or latency regressed": "AI quality or latency regressed",
+  "Fix AI Quality and Eval Regression": "Fix AI Quality and Eval Regression"
 }

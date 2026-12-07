@@ -69624,5 +69624,9 @@
   "Use TLS": "استفاده از TLS",
   "Voice Application Key": "کلید برنامه صوتی",
   "Voice Application Secret": "رمز برنامه صوتی",
-  "Webhook Public Key": "کلید عمومی وب‌هوک"
+  "Webhook Public Key": "کلید عمومی وب‌هوک",
+  "AI quality fixes verified": "AI quality fixes verified",
+  "AI quality improved in production": "AI quality improved in production",
+  "AI quality or latency regressed": "AI quality or latency regressed",
+  "Fix AI Quality and Eval Regression": "Fix AI Quality and Eval Regression"
 }

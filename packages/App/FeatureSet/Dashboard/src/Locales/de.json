@@ -69624,5 +69624,9 @@
   "Use TLS": "TLS verwenden",
   "Voice Application Key": "Sprach-Anwendungsschlüssel",
   "Voice Application Secret": "Sprach-Anwendungsgeheimnis",
-  "Webhook Public Key": "Öffentlicher Webhook-Schlüssel"
+  "Webhook Public Key": "Öffentlicher Webhook-Schlüssel",
+  "AI quality fixes verified": "AI quality fixes verified",
+  "AI quality improved in production": "AI quality improved in production",
+  "AI quality or latency regressed": "AI quality or latency regressed",
+  "Fix AI Quality and Eval Regression": "Fix AI Quality and Eval Regression"
 }

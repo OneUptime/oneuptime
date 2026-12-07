@@ -12,10 +12,12 @@ import {
   CostOptimizationFixTaskContext,
   getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
+  getLlmQualityFixTaskContext,
   getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
   ImplicatedSpan,
+  LlmQualityFixTaskContext,
   PerformanceFinding,
   RumUxFixTaskContext,
   TelemetryLeakFixTaskContext,
@@ -131,6 +133,10 @@ interface SubjectTaskDetailsResponse {
   memoryBrief?: string | null;
   // FinOps-to-Code right-sizing PR (FixCostOptimization) only.
   costOptimizationFix?: unknown;
+  // Self-improving AI app golden-eval & prompt/tool/routing PR (FixLlmQuality) only.
+  llmQualityFix?: unknown;
+  // Optional server-curated repository memory brief (redacted lessons).
+  memoryBrief?: string | null;
 }
 
 interface RepositoryTokenResponse {
@@ -312,6 +318,17 @@ export interface SubjectTaskDetails {
    * and DeclaredCodeOwner hints. None for every other recipe.
    */
   costOptimizationFix?: CostOptimizationFixTaskContext | null | undefined;
+  /*
+   * Self-improving AI app regression fix (FixLlmQuality, #13210) only:
+   * clustered, privacy-redacted LLM failure signatures for golden-eval
+   * synthesis and prompt/tool/max-tokens/routing PRs. None for other recipes.
+   */
+  llmQualityFix?: LlmQualityFixTaskContext | null | undefined;
+  /*
+   * Optional redacted repository memory brief (past verified repository
+   * lessons) forwarded into the code agent's context when available.
+   */
+  memoryBrief?: string | null | undefined;
 }
 
 export interface RepositoryToken {
@@ -938,6 +955,11 @@ export default class BackendAPI {
       costOptimizationFix: getCostOptimizationFixTaskContext(
         data.costOptimizationFix,
       ),
+      llmQualityFix: getLlmQualityFixTaskContext(data.llmQualityFix),
+      memoryBrief:
+        typeof data.memoryBrief === "string" && data.memoryBrief.trim()
+          ? data.memoryBrief.trim()
+          : null,
     };
   }
 
