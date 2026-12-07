@@ -34,7 +34,7 @@ const {
 } = require("./RollbackCheck");
 const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
-const { PRIVATE_MODE } = require("./ConfigFileAccess");
+const { PRIVATE_MODE, unreadableFindingOf } = require("./ConfigFileAccess");
 const { checkBeforeUpdate } = require("./OldImages");
 const { scheduleBackups } = require("./BackupSchedule");
 const { askTheApp } = require("./DoctorInContainers");
@@ -149,6 +149,8 @@ const {
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
+// What the operator ran, unless npm run upgrade or npm run rollback runs this.
+const UPDATE_COMMAND = "npm run update";
 
 // The branches of the release channels APP_TAG names (#12895).
 const RELEASE_BRANCH = "release";
@@ -1951,6 +1953,10 @@ const goingBack = (options) => {
  * the disk check and before the backup. facts: { from, runs, targetVersion,
  * pendingMigrations() }. beforeChanges resolves to false to stop the update,
  * having said why.
+ *
+ * `command`: what the operator ran, which a line that says what to run
+ * again names - npm run update unless npm run upgrade or npm run rollback
+ * says otherwise.
  */
 const run = async (options) => {
   const given = options || {};
@@ -1963,6 +1969,37 @@ const run = async (options) => {
     given.argv !== undefined ? given.argv : process.argv.slice(2),
     env,
   );
+  const rollback = given.rollback || null;
+
+  // npm run upgrade says its own (Upgrade.js, #12894).
+  if (!rollback && given.heading !== false) {
+    log("Updating OneUptime:");
+  }
+
+  /*
+   * A config.env this user cannot read (#13038): someone else's, as in a
+   * folder several people run the scripts in, private to its owner
+   * (ConfigFileAccess.js). Every read of it below would find no setting at
+   * all - no APP_TAG, so neither the channel nor the edition - and the merge
+   * would stop on EACCES once the checkout had moved, leaving the checkout on
+   * the new release and config.env on the old. So it stops here, before
+   * anything moves, saying whose it is and what to run.
+   */
+  const unreadable = unreadableFindingOf(
+    path.join(cwd, "config.env"),
+    given.command || UPDATE_COMMAND,
+    { fileSystem: given.fileSystem, uid: given.uid, platform: given.platform },
+  );
+
+  if (unreadable) {
+    log(
+      stop(
+        `${unreadable.message} Nothing was updated or restarted, and the checkout is where it was.`,
+      ),
+    );
+    log(`    ${unreadable.fix}`);
+    return 1;
+  }
 
   const checkoutVersion = readPackageVersion(cwd, fileSystem);
   const appTag = readConfigSetting(cwd, "APP_TAG", fileSystem);
@@ -1972,13 +2009,7 @@ const run = async (options) => {
       ? ENTERPRISE_TAG_PREFIX
       : "";
 
-  const rollback = given.rollback || null;
   const restoring = rollback && rollback.restore ? rollback.backup : null;
-
-  // npm run upgrade says its own (Upgrade.js, #12894).
-  if (!rollback && given.heading !== false) {
-    log("Updating OneUptime:");
-  }
 
   // A release bundle in place of GitHub and Docker Hub, checked before anything moves (#12978).
   const bundle =

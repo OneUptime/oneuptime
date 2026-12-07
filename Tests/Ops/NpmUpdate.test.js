@@ -51,6 +51,10 @@ const {
 } = require("../../Scripts/Install/BreakingChanges");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
 const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
+const { USERS, othersConfig } = require("./Utils/ConfigFileSystems");
+
+// root reads every file: only another user can see a file it may not read.
+const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const INSTALL_DIR = path.join(REPO_ROOT, "Scripts", "Install");
@@ -245,9 +249,13 @@ async function runUpdate(directory, options) {
       typeof given.preUpgradeBackup === "function"
         ? given.preUpgradeBackup(git)
         : given.preUpgradeBackup,
-    // npm run upgrade's heading and checks (Upgrade.js, #12894).
+    // npm run upgrade's heading, name and checks (Upgrade.js, #12894).
     heading: given.heading,
+    command: given.command,
     beforeChanges: given.beforeChanges,
+    // A config.env as another user sees it (#13038): a file system and a user of the test's own.
+    fileSystem: given.fileSystem,
+    uid: given.uid,
     argv: given.argv || [],
     env: given.env || {},
     // A release bundle's (#12978): this server's processor, and Docker's load.
@@ -2538,6 +2546,102 @@ describe("merging config.env", () => {
       expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
         "HOST=x\n",
       );
+    });
+  });
+});
+
+/*
+ * #13038: config.env is its owner's alone (mode 600, #12881). Run by another
+ * user, npm run update read it as empty - no APP_TAG, so neither the channel
+ * nor the edition - moved the checkout, then stopped on a raw EACCES at the
+ * merge: the checkout on the new release, config.env on the old one.
+ */
+describe("a config.env this user cannot read (#13038)", () => {
+  const CONFIG = "APP_TAG=enterprise-release\nHOST=oneuptime.example.com\n";
+
+  test("another user's: says whose it is and what to run, before anything is fetched or moved", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+        fileSystem: othersConfig(directory),
+        uid: USERS.bob,
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines).toEqual([
+        "Updating OneUptime:",
+        "  ✗ config.env is here, but bob cannot read it: it belongs to alice, with mode 600. It holds OneUptime's passwords and keys, so only its owner reads it. Nothing was updated or restarted, and the checkout is where it was.",
+        "    Run npm run update as alice, or make config.env yours: sudo chown bob config.env",
+      ]);
+      expect(result.git.commands()).toEqual([]);
+      expect(result.backups).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        CONFIG,
+      );
+    });
+  });
+
+  test("npm run upgrade's: names npm run upgrade, under its own heading", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+        fileSystem: othersConfig(directory),
+        uid: USERS.bob,
+        heading: false,
+        command: "npm run upgrade",
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines).toEqual([
+        "  ✗ config.env is here, but bob cannot read it: it belongs to alice, with mode 600. It holds OneUptime's passwords and keys, so only its owner reads it. Nothing was updated or restarted, and the checkout is where it was.",
+        "    Run npm run upgrade as alice, or make config.env yours: sudo chown bob config.env",
+      ]);
+      expect(result.git.commands()).toEqual([]);
+    });
+  });
+
+  // root reads it whatever its mode.
+  (IS_ROOT ? test.skip : test)(
+    "this user's own, with a mode that lets nobody read it: says how to read it again",
+    () => {
+      return inWorkspace("18.3.0", CONFIG, async (directory) => {
+        const configPath = path.join(directory, "config.env");
+
+        fs.chmodSync(configPath, 0o000);
+
+        try {
+          const result = await runUpdate(directory, {
+            running: "18.3.0",
+            rules: behindUpstream("18.4.0"),
+          });
+
+          expect(result.code).toBe(1);
+          expect(result.out.lines).toEqual([
+            "Updating OneUptime:",
+            "  ✗ config.env is here, but its mode, 000, lets nobody read it. Nothing was updated or restarted, and the checkout is where it was.",
+            "    Run chmod 600 config.env: then only you can.",
+          ]);
+          expect(moved(result.git)).toEqual([]);
+        } finally {
+          fs.chmodSync(configPath, 0o600);
+        }
+
+        expect(fs.readFileSync(configPath, "utf8")).toBe(CONFIG);
+      });
+    },
+  );
+
+  test("one it can read goes on to move the checkout and merge config.env", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+      });
+
+      expect(result.code).toBe(0);
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
     });
   });
 });
