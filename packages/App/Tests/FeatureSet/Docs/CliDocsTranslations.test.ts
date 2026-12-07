@@ -56,6 +56,7 @@ import {
   linesLaidOutBackwards,
   listItemCount,
   navTitle,
+  numbersIn,
   prose,
   strayMarkers,
   tableShape,
@@ -136,14 +137,6 @@ const NAMES_LONGEST_FIRST: Array<string> = [...PRODUCT_NAMES].sort(
 );
 
 const ONLY_CODE: RegExp = /^`[^`]+`$/;
-/*
- * A number as a table states it: 5, 1.5. A translation may write its
- * language's decimal mark or digit group.
- */
-const NUMBER: RegExp = /\d+(?:\.\d+)?/g;
-// \s takes the no-break spaces French and others group digits with.
-const DIGIT_GROUP: RegExp = /(\d)[\s.,'٬](\d{3})(?!\d)/g;
-const DECIMAL_MARK: RegExp = /(\d)[,٫](\d)/g;
 const RIGHT_ARROW: string = "→";
 const INLINE_CODE_SPAN: RegExp = /`[^`\n]*`/g;
 const LINK_TARGET: RegExp = /\]\([^)\s]*\)/g;
@@ -243,36 +236,6 @@ function outsideBoldSpans(row: Array<string>): string {
   return boldSpans(text).reduce((rest: string, span: string): string => {
     return rest.split(`**${span}**`).join(" ");
   }, text);
-}
-
-/*
- * A text with its numbers' digit groups joined: 1,000,000 to 1000000. One
- * pass joins every other group (a match takes the digit the next one
- * needs), so it runs until nothing changes.
- */
-function withoutDigitGroups(text: string): string {
-  let joined: string = text;
-  let previous: string = "";
-
-  while (joined !== previous) {
-    previous = joined;
-    joined = joined.replace(DIGIT_GROUP, "$1$2");
-  }
-
-  return joined;
-}
-
-// The numbers a text states, code left out.
-function numbersIn(text: string): Array<string> {
-  return Array.from(
-    withoutDigitGroups(toLatinDigits(text.replace(INLINE_CODE_SPAN, " ")))
-      .replace(DECIMAL_MARK, "$1.$2")
-      .matchAll(NUMBER),
-  )
-    .map((match: RegExpMatchArray): string => {
-      return match[0];
-    })
-    .sort();
 }
 
 /*

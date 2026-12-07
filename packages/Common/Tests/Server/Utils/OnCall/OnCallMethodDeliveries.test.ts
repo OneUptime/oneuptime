@@ -35,6 +35,10 @@ jest.mock("../../../../Server/Utils/Logger");
  * only for methods whose last pages all failed as they were sent - the
  * code Twilio refused a send with is kept on its log alone. Bounded, and
  * never in the way: a read that fails leaves every method usable.
+ *
+ * An email address is read so too (#13086): a bounce the server's own mail
+ * service reported is written onto the notification of the email's page,
+ * which names the address in its own column.
  */
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
@@ -83,6 +87,26 @@ function undelivered(code: string): Partial<StoredNotification> {
   };
 }
 
+// What a bounce the mail service reported writes on an email's notification (EmailEventRecorder).
+function bounced(
+  code: string | undefined,
+  answer: string | undefined,
+): Partial<StoredNotification> {
+  return {
+    status: UserNotificationStatus.Error,
+    statusMessage: getProviderDeliveryStatusMessage({
+      status: "Bounced",
+      errorCode: code,
+      providerError: answer,
+    }),
+  };
+}
+
+const MAILBOX_GONE: Partial<StoredNotification> = bounced(
+  "5.1.1",
+  "550 5.1.1 The email account that you tried to reach does not exist",
+);
+
 const DELIVERED: Partial<StoredNotification> = {
   status: UserNotificationStatus.Sent,
   statusMessage: getProviderDeliveryStatusMessage({
@@ -112,6 +136,10 @@ function page(
 }
 
 function columnOf(methodType: ReadinessMethodType): string {
+  if (methodType === ReadinessMethodType.Email) {
+    return "userEmailId";
+  }
+
   return methodType === ReadinessMethodType.SMS
     ? "userSmsId"
     : "userWhatsAppId";
@@ -155,9 +183,10 @@ beforeEach(() => {
         string,
         unknown
       >;
-      const column: string = query["userSmsId"]
-        ? "userSmsId"
-        : "userWhatsAppId";
+      const column: string =
+        ["userSmsId", "userEmailId"].find((each: string): boolean => {
+          return Boolean(query[each]);
+        }) || "userWhatsAppId";
       const methodIds: Array<string> = idsIn(query[column]);
 
       return notifications
@@ -257,10 +286,31 @@ describe("what is read, and how much", () => {
     const smsA: ReadinessMethod = method(ReadinessMethodType.SMS);
     const smsB: ReadinessMethod = method(ReadinessMethodType.SMS);
     const whatsApp: ReadinessMethod = method(ReadinessMethodType.WhatsApp);
+    const email: ReadinessMethod = method(ReadinessMethodType.Email);
 
-    await read([smsA, smsB, whatsApp, method(ReadinessMethodType.Email)]);
+    await read([
+      smsA,
+      smsB,
+      whatsApp,
+      email,
+      method(ReadinessMethodType.Call),
+      method(ReadinessMethodType.Push),
+    ]);
 
-    expect(notificationFindBy).toHaveBeenCalledTimes(2);
+    expect(notificationFindBy).toHaveBeenCalledTimes(3);
+
+    // The email address's, by the column that names it (#13086).
+    const emailRead: FindBy<UserOnCallLogTimeline> = notificationFindBy.mock
+      .calls[2]![0] as FindBy<UserOnCallLogTimeline>;
+
+    expect(
+      idsIn((emailRead.query as Record<string, unknown>)["userEmailId"]),
+    ).toEqual([email.methodId.toString().toLowerCase()]);
+    expect(emailRead.select).toMatchObject({
+      status: true,
+      statusMessage: true,
+      userEmailId: true,
+    });
 
     const smsRead: FindBy<UserOnCallLogTimeline> = notificationFindBy.mock
       .calls[0]![0] as FindBy<UserOnCallLogTimeline>;
@@ -292,9 +342,9 @@ describe("what is read, and how much", () => {
 
   test("no method of a channel judged: nothing is read", async () => {
     await read([
-      method(ReadinessMethodType.Email),
       method(ReadinessMethodType.Call),
       method(ReadinessMethodType.Push),
+      method(ReadinessMethodType.Telegram),
     ]);
 
     expect(notificationFindBy).not.toHaveBeenCalled();
@@ -317,6 +367,58 @@ describe("what is read, and how much", () => {
     page(sms, 100, undelivered("30003"));
 
     expect((await read([sms])).size).toBe(1);
+  });
+});
+
+describe("an email address whose last emails bounced (#13086)", () => {
+  test("its last 3 bounced for the address's reason: it no longer gets her pages, with the mail server's code", async () => {
+    const email: ReadinessMethod = method(ReadinessMethodType.Email, {
+      maskedIdentifier: "a•••@acme.test",
+    });
+
+    page(email, 300, MAILBOX_GONE);
+    page(email, 200, MAILBOX_GONE);
+    page(email, 100, MAILBOX_GONE);
+
+    expect(
+      (await read([email])).get(email.methodId.toString().toLowerCase()),
+    ).toEqual({ pageCount: 3, codes: ["550 5.1.1"] });
+    // Only an SMS's refused send keeps its code on a log.
+    expect(smsLogFindBy).not.toHaveBeenCalled();
+  });
+
+  test("an email sent since and not reported bounced makes it usable again", async () => {
+    const email: ReadinessMethod = method(ReadinessMethodType.Email);
+
+    page(email, 400, MAILBOX_GONE);
+    page(email, 300, MAILBOX_GONE);
+    page(email, 200, MAILBOX_GONE);
+    page(email, 10, {
+      status: UserNotificationStatus.Sent,
+      statusMessage: "Email sent.",
+    });
+
+    expect((await read([email])).size).toBe(0);
+  });
+
+  test("never on bounces that are not the address's, or emails refused as they were sent", async () => {
+    const refusedAsSpam: ReadinessMethod = method(ReadinessMethodType.Email);
+    const refusedAsSent: ReadinessMethod = method(ReadinessMethodType.Email);
+
+    for (const minutesAgo of [30, 20, 10]) {
+      page(
+        refusedAsSpam,
+        minutesAgo,
+        bounced("5.7.1", "550 5.7.1 Message rejected as spam"),
+      );
+      page(refusedAsSent, minutesAgo, {
+        status: UserNotificationStatus.Error,
+        statusMessage: "Connection timeout",
+      });
+    }
+
+    expect((await read([refusedAsSpam, refusedAsSent])).size).toBe(0);
+    expect(smsLogFindBy).not.toHaveBeenCalled();
   });
 });
 

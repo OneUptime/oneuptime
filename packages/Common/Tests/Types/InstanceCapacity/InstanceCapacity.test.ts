@@ -43,6 +43,8 @@ import {
   getTemplatePlaceholders,
   Translator,
 } from "../../../Types/Translator";
+import { TRANSLATED_LANGUAGES } from "../../../Scripts/I18n/ServerLocales";
+import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
 import { readAdminDashboardLocale } from "../../Helpers/AdminDashboardLocales";
 
 /*
@@ -1570,6 +1572,49 @@ describe("what a check says, in the reader's language", () => {
     expect(said.measure).not.toMatch(/[0-9]/);
     expect(said.measure).toContain("Worker");
   });
+
+  /*
+   * The server's files held "{{count}} second" as a key of its own, and no
+   * "{{count}} seconds_one", so the email said "1 Sekunden" in German where
+   * the Capacity page said "1 Sekunde" (#13096).
+   */
+  test("a wait of a second reads German's and French's singular in the email", () => {
+    const formatIn: (language: string, seconds: number) => string = (
+      language: string,
+      seconds: number,
+    ): string => {
+      return InstanceCapacityUtil.formatDuration(
+        seconds * 1000,
+        getServerTranslator(language, { readByAPerson: true }),
+      );
+    };
+
+    expect(formatIn("de", 1)).toBe("1 Sekunde");
+    expect(formatIn("de", 30)).toBe("30 Sekunden");
+    expect(formatIn("fr", 1)).toBe("1 seconde");
+    expect(formatIn("fr", 30)).toBe("30 secondes");
+  });
+
+  test.each(TRANSLATED_LANGUAGES)(
+    "%s words a wait under a minute in the email as the Capacity page does",
+    (language: string) => {
+      const email: Translator = getServerTranslator(language, {
+        readByAPerson: true,
+      });
+      const page: Translator = adminTranslator(language);
+
+      // 21 is "one" in Russian and 2 "two" in Arabic: each the page's form.
+      for (const seconds of [1, 2, 5, 21, 30]) {
+        expect([
+          seconds,
+          InstanceCapacityUtil.formatDuration(seconds * 1000, email),
+        ]).toEqual([
+          seconds,
+          InstanceCapacityUtil.formatDuration(seconds * 1000, page),
+        ]);
+      }
+    },
+  );
 
   test("every word a check can say is in every admin locale, with its placeholders", () => {
     const keys: Array<string> = [

@@ -69,7 +69,7 @@ Hver metode du verifiserer senere, får de samme reglene: en regel for hver alvo
 
 | Seksjon | Hva den sjekker |
 | --- | --- |
-| **So we can reach you** | Du har en metode, hver metode du har lagt til er verifisert, minst én av dem er på en kanal prosjektet har slått på, og ingen er et nummer der de siste tilkallingene ikke ble levert |
+| **So we can reach you** | Du har en metode, hver metode du har lagt til er verifisert, minst én av dem er på en kanal prosjektet har slått på, og ingen er et nummer eller en e-postadresse der de siste tilkallingene ikke ble levert |
 | **How you want to be paged** | Hver alvorlighetsgrad har en regel, på hver av de fire fanene i **Slik når man meg** |
 | **Staying informed** | Du får vite når en vakt starter, og bak hver kanal du har slått på i **Varslingsinnstillinger**, står en verifisert metode |
 | **Nice to have** | Et nummer for innkommende anrop, Slack- og Microsoft Teams-kontoene dine, en kalenderlenke og profilfeltene dine |
@@ -82,7 +82,7 @@ Hver metode du verifiserer senere, får de samme reglene: en regel for hver alvo
 | --- | --- |
 | **Alt er klart** | Tilkallinger når deg, og det er ingenting igjen å gjøre |
 | **Noen ting må fortsatt settes opp** | En alvorlighetsgrad har ingen regel, eller et steg er ikke gjort ennå |
-| **Ingenting kan nå deg ennå** | Ingen av metodene dine kan brukes: ingen er verifisert, eller hver verifisert metode er på en kanal dette prosjektet har slått av, eller er et nummer der de siste tilkallingene ikke ble levert |
+| **Ingenting kan nå deg ennå** | Ingen av metodene dine kan brukes: ingen er verifisert, eller hver verifisert metode er på en kanal dette prosjektet har slått av, eller er et nummer eller en e-postadresse der de siste tilkallingene ikke ble levert |
 | **Du er satt opp og har ikke vakt akkurat nå** | Alt er klart for dagen en policy nevner deg |
 
 Så lenge et steg gjenstår, åpner **Brukerinnstillinger** på denne sjekklisten, og på **Varslingsmetoder** når ingenting vesentlig gjenstår. En lenke til en annen side i **Brukerinnstillinger** åpner fortsatt den siden.

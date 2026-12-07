@@ -390,7 +390,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-제공업체가 TLS 설정을 요구하면 `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY`를 설정하세요. 필요한 것만 채우면 됩니다.
+제공업체가 TLS를 요구하면 `DATABASE_SSL_ENABLED=true`와 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`를 설정해 OneUptime이 데이터베이스의 인증서를 검사하게 하세요. 인증서에 서명한 CA는 Azure Database for PostgreSQL처럼 공개 CA가 서명한 경우가 아니면 `DATABASE_SSL_CA`에 넣으세요. Amazon RDS와 Google Cloud SQL에는 자체 CA가 있습니다([제공업체별로 필요한 CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). `DATABASE_SSL_CERT`와 `DATABASE_SSL_KEY`는 클라이언트 인증서를 요구할 때만 설정하세요.
 @tab Kubernetes
 릴리스가 사용하는 `values.yaml`에서 차트의 PostgreSQL을 끄고 관리형 PostgreSQL을 지정하세요:
 
@@ -405,7 +405,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-제공업체가 TLS를 요구하면 `externalPostgres.ssl.enabled: true`를 설정하고, 인증 기관을 `externalPostgres.ssl.ca`에 넣으세요.
+제공업체가 TLS를 요구하면 `externalPostgres.ssl.enabled: true`와 `externalPostgres.ssl.verify: true`를 설정해 OneUptime이 데이터베이스의 인증서를 검사하게 하고, 공개 CA가 서명한 경우가 아니면 서명한 CA를 `externalPostgres.ssl.ca`에 넣으세요([제공업체별로 필요한 CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). `externalPostgres.ssl.cert`와 `externalPostgres.ssl.key`는 클라이언트 인증서를 요구할 때만 설정하세요.
 :::
 
 ### 관리형 PostgreSQL로 복원하기
@@ -454,10 +454,12 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
+| `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |
 | `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`, or `externalClickhouse.password` |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
 | `VALKEY_PASSWORD` | `valkey.auth.password`, or `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
+| `VALKEY_TLS_ENABLED`, `VALKEY_TLS_CA` | `externalValkey.tls.enabled`, `externalValkey.tls.ca` |
 | 엔터프라이즈 에디션의 `APP_TAG` 또는 `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
 | `PROVISION_SSL`, `LETS_ENCRYPT_NOTIFICATION_EMAIL`, `LETS_ENCRYPT_ACCOUNT_KEY` | `ssl.provision`, `letsEncrypt.email`, `letsEncrypt.accountKey` |
 | `GLOBAL_EMAIL_*` | `email.*` |

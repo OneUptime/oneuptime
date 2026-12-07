@@ -215,7 +215,7 @@ az container create \
     "OTEL_EXPORTER_OTLP_HEADERS=x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN"
 ```
 
-`host` 감지기의 `host.name`(컨테이너 그룹의 호스트 이름)이 인스턴스 이름이 됩니다. 컨테이너 그룹은 ECS 태스크처럼 여러 컨테이너를 실행하므로 여기서도 사이드카 Collector를 쓸 수 있습니다. [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps)의 `detectors: [env]`와 `OTEL_RESOURCE_ATTRIBUTES` 조합을 쓰세요. 이 사이드카가 그룹 식별자를 가진 `container.cpu.utilization`과 `container.memory.usage`를 보내면 **CPU**와 **메모리** 타일도 채워집니다.
+`host` 감지기의 `host.name`(컨테이너 그룹의 호스트 이름)이 인스턴스 이름이 됩니다. 컨테이너 그룹은 ECS 태스크처럼 여러 컨테이너를 실행하므로 여기서도 사이드카 컬렉터를 쓸 수 있습니다. [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps)의 `detectors: [env]`와 `OTEL_RESOURCE_ATTRIBUTES` 조합을 쓰세요. 이 사이드카가 그룹 식별자를 가진 `container.cpu.utilization`과 `container.memory.usage`를 보내면 **CPU**와 **메모리** 타일도 채워집니다.
 
 :::steps
 1. **Azure portal → Container Instances → + Create**. **Basics** 탭에서 리소스 그룹, 이름, 리전, 이미지를 입력합니다.

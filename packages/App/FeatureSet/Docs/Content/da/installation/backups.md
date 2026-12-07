@@ -227,7 +227,7 @@ En sikkerhedskopi, der er skrevet, er endnu ikke en sikkerhedskopi, der kan gend
 
 Øvelsen kører på sikkerhedskopiernes tidspunkt på deres **Ugedag**, søndag, medmindre du har sat ugentlige sikkerhedskopier til en anden dag. Den venter på den sikkerhedskopi, der kører da, så den gendanner den sikkerhedskopi. Siden Sikkerhedskopier viser, hvornår øvelsen kører, ved siden af tidsplanen.
 
-En øvelse kræver plads til en kopi mere af dataene. PostgreSQLs midlertidige database fylder lige så meget på PostgreSQL-serverens disk som databasen. ClickHouse gendannes kun, når dens disk har omkring 1.25 gange sikkerhedskopiens størrelse fri. Ellers siger trinnet hvorfor, og øvelsen gendanner og tjekker kun PostgreSQL.
+En øvelse kræver plads til en kopi mere af dataene. PostgreSQLs midlertidige database fylder lige så meget på PostgreSQL-serverens disk som databasen. ClickHouse gendannes kun, når dens disk har omkring 1,25 gange sikkerhedskopiens størrelse fri. Ellers siger trinnet hvorfor, og øvelsen gendanner og tjekker kun PostgreSQL.
 
 Statuskortet viser, hvordan den seneste øvelse gik, **Gendannelsesøvelser** viser hver øvelse, og **Se trin** viser, hvad hvert trin fandt. En øvelse, der mislykkes, sendes på e-mail til hver masteradministrator. Serveropsætning i Admin Dashboard viser, hvornår en øvelse sidst blev bestået, og hvor lang tid gendannelsen tog. Er øvelser slået til, og ingen er bestået i 30 dage, siger den, at det ikke er bevist, at sikkerhedskopierne kan gendannes, og OneUptime-tilstand advarer.
 

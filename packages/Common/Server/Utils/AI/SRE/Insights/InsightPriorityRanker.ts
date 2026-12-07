@@ -1435,7 +1435,7 @@ export default class InsightPriorityRanker {
     }
 
     const wantedNames: Set<string> = new Set<string>(data.serviceNames);
-    const oldestAllowedMs: number = OneUptimeDate.addRemoveDays(
+    const oldestAllowedMs: number = OneUptimeDate.addRemoveDurationInDays(
       data.now,
       -1 * COST_ANOMALY_LOOKBACK_DAYS,
     ).getTime();

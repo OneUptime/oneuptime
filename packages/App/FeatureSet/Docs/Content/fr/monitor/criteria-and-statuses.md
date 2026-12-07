@@ -202,7 +202,7 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | Une politique d'astreinte n'atteint personne en ce moment. | **Ouvrir la politique d'astreinte** |
 | Une politique d'astreinte n'atteint personne en ce moment à un niveau d'escalade ultérieur. | **Ouvrir la politique d'astreinte** |
 | Une politique d'astreinte a la répétition activée avec 0 répétition, elle s'arrête donc après un passage. | **Ouvrir la politique d'astreinte** |
-| Une personne qu'une politique alerte est injoignable : elle s'est désinscrite, n'a aucune méthode vérifiée, n'est alertée que sur des numéros dont les dernières alertes n'ont pas été livrées, ou n'a aucune règle pour la gravité dans un projet sans solution de repli. | **Ouvrir la disponibilité** |
+| Une personne qu'une politique alerte est injoignable : elle s'est désinscrite, n'a aucune méthode vérifiée, n'est alertée que là où ses dernières alertes n'ont pas été livrées, ou n'a aucune règle pour la gravité dans un projet sans solution de repli. | **Ouvrir la disponibilité** |
 | Les SMS, les appels, WhatsApp ou Telegram sont désactivés dans le projet. | **Ouvrir les canaux de notification** |
 | Le projet n'a plus de solde pour les SMS et les appels (OneUptime Cloud). | **Ouvrir la facturation** |
 | Le serveur ne peut pas encore envoyer d'e-mails ni de SMS, ni passer d'appels. | **Ouvrir le tableau de bord admin**, pour les administrateurs du serveur |

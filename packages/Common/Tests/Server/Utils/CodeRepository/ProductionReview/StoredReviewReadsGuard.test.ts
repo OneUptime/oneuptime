@@ -99,6 +99,18 @@ const READERS: Record<string, Classification> = {
     kind: "oneUptimesOwn",
     why: "The outcome a status change writes onto a run (attemptStatusTransition's set): written, never read for a person.",
   },
+  "packages/Common/Server/Utils/AI/CodeFix/AutoMergeEligibilityGate.ts": {
+    kind: "oneUptimesOwn",
+    why: "Decides whether OneUptime may merge a pull request on its own, from the newest review's head commit, fork flag, sensitive-data scan and SLO freeze: it reads none of the review's incidents, and serves the review to no person.",
+  },
+  "packages/Common/Server/Utils/AI/CodeFix/CodeAgentMemoryContextBuilder.ts": {
+    kind: "readsNoReview",
+    why: "What the coding agent is told of a repository's earlier fixes: the files each one's run changed - never a review.",
+  },
+  "packages/Common/Server/Utils/AI/CodeFix/CodeRepositoryLessonStore.ts": {
+    kind: "readsNoReview",
+    why: "The lessons a fix's pull request leaves its repository's memory: the files its run changed - never a review.",
+  },
   "packages/Common/Server/Utils/AI/CodeTask/CodeTaskAgentBrief.ts": {
     kind: "readsNoReview",
     why: "What the AI is told of a task's earlier turns: their reply and the files they changed - never a review, and never for a person.",

@@ -187,3 +187,60 @@ tests:
           content:
             name: CHART_FINDINGS_FILE
             value: /etc/oneuptime/chart-findings/findings.json
+
+  # Behind PgBouncer the app pods have no TLS settings of their own, so
+  # OneUptime Health's database-tls-unverified, built from them, never saw
+  # PgBouncer's unchecked server_tls_sslmode: only helm install's notes said
+  # it (#13106).
+  - it: says PgBouncer does not check the certificate of a PostgreSQL of yours, as NOTES.txt does
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.password: secret
+      externalPostgres.ssl.enabled: true
+      externalPostgres.ssl.ca: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+      pgbouncer.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING: OneUptime connects to your PostgreSQL over TLS without checking its certificate, and so does PgBouncer \(server_tls_sslmode require\)'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|pgbouncer-tls-unverified\|PgBouncer connects to your PostgreSQL with server_tls_sslmode require, which does not check its certificate, [^|\n]*\|Set externalPostgres\.ssl\.verify: true and run helm upgrade: [^|\n]*(\n|$)'
+
+  - it: says a pgbouncer.serverTls.sslmode that does not verify, though OneUptime checks the certificate
+    templates:
+      - templates/chart-findings.yaml
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.password: secret
+      externalPostgres.ssl.enabled: true
+      externalPostgres.ssl.verify: true
+      pgbouncer.enabled: true
+      pgbouncer.serverTls.sslmode: prefer
+    asserts:
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|pgbouncer-tls-unverified\|PgBouncer connects to your PostgreSQL with server_tls_sslmode prefer, [^|\n]*\|Set pgbouncer\.serverTls\.sslmode to verify-full, or leave it empty, [^|\n]*(\n|$)'
+
+  - it: leaves PgBouncer that checks the certificate, and the app's own connection, to OneUptime Health
+    templates:
+      - templates/chart-findings.yaml
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.password: secret
+      externalPostgres.ssl.enabled: true
+      externalPostgres.ssl.verify: true
+      pgbouncer.enabled: true
+    asserts:
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'pgbouncer-tls-unverified'

@@ -252,8 +252,23 @@ spec:
   release takes it over in the next upgrade
   (oneuptime.altinity.installationRendered).
 */}}
+{{- /*
+  An upgrade that switches straight to the operator (clickhouse.enabled:
+  false, as HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md does by
+  hand) on a cluster that does not serve its API yet: the operator's CRDs
+  arrive in the subchart's pre-upgrade hook, after Helm has mapped every
+  object of the upgrade, so the installation in the release stopped it with
+  `no matches for kind "ClickHouseInstallation"` (#13023). In exactly that
+  upgrade the installation goes into a post-upgrade hook that applies it once
+  the API serves it, just before the migrate Job, which waits for it; the
+  next upgrade takes it into the release, as for CloudNativePG.
+*/}}
 {{- if include "oneuptime.altinity.installationRendered" . }}
+{{- if eq (include "oneuptime.altinity.applyAfterInstall" .) "true" }}
+{{- include "oneuptime.applyWhenServedJob" (dict "Root" . "Key" "altinity" "Manifest" (include "oneuptime.altinity.installation" .) "ApiGroup" "clickhouse.altinity.com" "Resources" (list "clickhouseinstallations") "What" "the ClickHouseInstallation" "Crd" "clickhouseinstallations.clickhouse.altinity.com" "Weight" (sub (atoi (include "oneuptime.migrate.hookWeight" .)) 1)) }}
+{{- else }}
 {{- include "oneuptime.altinity.installation" . }}
+{{- end }}
 {{- end }}
 {{- if include "oneuptime.clickhouse.onAltinity" . }}
 {{- $altinity := .Values.clickhouseOperator.altinity }}

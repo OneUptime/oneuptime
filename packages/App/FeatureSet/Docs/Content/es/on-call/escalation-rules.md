@@ -88,10 +88,10 @@ Un incidente, una alerta o un episodio que se crea ya reconocido o resuelto —r
 
 Un nivel que no tiene a nadie a quien avisar cuando se llega a él se pasa de inmediato: se avisa al siguiente nivel en el acto, sin esperar. Es un nivel sin destinatarios, y uno cuyos destinatarios no dejan a nadie a quien avisar en ese momento: un equipo sin miembros, una programación sin nadie de guardia, o personas ausentes sin nadie que las cubra, que han dejado el proyecto o a las que no se puede localizar de ningún modo. Cuando ningún nivel tiene a nadie a quien avisar, la política se detiene de inmediato y no se repite.
 
-También se pasa de inmediato un nivel del que no se entregó ningún aviso. Cuando el operador o el servicio de push informa de que fallaron todos los avisos que envió un nivel (un SMS no entregado, una llamada que falló, una notificación push que el teléfono nunca recibió) y a las personas a las que avisó no les queda nada por enviar, se avisa de inmediato al siguiente nivel, sin agotar la espera del nivel. El feed del incidente o de la alerta lo indica. El nivel espera como antes cuando alguno de sus avisos todavía puede llegar a alguien:
+También se pasa de inmediato un nivel del que no se entregó ningún aviso. Cuando el operador, el servicio de push o el servicio de correo informa de que fallaron todos los avisos que envió un nivel (un SMS no entregado, una llamada que falló, una notificación push que el teléfono nunca recibió, un correo que rebotó) y a las personas a las que avisó no les queda nada por enviar, se avisa de inmediato al siguiente nivel, sin agotar la espera del nivel. El feed del incidente o de la alerta lo indica. El nivel espera como antes cuando alguno de sus avisos todavía puede llegar a alguien:
 
 - un aviso del que todavía no se ha informado, o que todavía se está enviando;
-- un correo que el servidor de correo aceptó: OneUptime no puede saber si llegó, así que cuenta como entregado;
+- un correo que el servidor de correo aceptó, salvo que el servicio de correo propio del servidor informe de que rebotó, cosa que hace una vez configurado para ello: consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#leer-los-rebotes-y-las-quejas-de-spam). De un correo enviado a través del servidor SMTP propio de un proyecto nunca llega ningún informe, así que cuenta como entregado;
 - una llamada que sonó pero no se contestó: llegó al teléfono;
 - una persona cuyas reglas todavía tienen algo que enviar, como una llamada a los 5 minutos o una notificación que se repite hasta que se reconoce.
 

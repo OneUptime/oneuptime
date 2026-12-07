@@ -44,7 +44,7 @@ Miljönyckeln är `azure_container_apps|<subscription id>|eastus`.
 
 ## Välj hur telemetrin lämnar appen
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar-collector |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | Extra container | Ingen | `otel-collector` i appen, som delar replikens CPU och minne |
 | Sätter attributen | SDK:t och `OTEL_RESOURCE_ATTRIBUTES` på appen | Collectorn, för allt som passerar |
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 SDK:ts `OTEL_EXPORTER_OTLP_HEADERS` vill ha hela headern `name=value`, så hemligheten innehåller den.
-@tab Sidecar collector
+@tab Sidecar-collector
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ Eller i portalen:
 1. Öppna **Application → Containers → Edit and deploy**, välj din container på fliken **Container** och klicka på **Edit**.
 2. Under **Environment variables** lägger du till varje variabel ovan med källan **Manual entry**, och `OTEL_EXPORTER_OTLP_HEADERS` med källan **Reference a secret**, som pekar på `oneuptime-otlp-headers`.
 3. Klicka på **Save**.
-@tab Sidecar collector
+@tab Sidecar-collector
 En sidecar körs i samma replik, så den ser samma `CONTAINER_APP_NAME` och `CONTAINER_APP_REPLICA_NAME`. Dess detektor `azurecontainerapps` gör om dem till `cloud.provider`, `cloud.platform`, `service.name` och `azure.container_app.instance.id`, och dess detektor `env` läser `cloud.region` och `cloud.account.id` från `OTEL_RESOURCE_ATTRIBUTES` i collectorns egen miljö. Applikationen exporterar bara till `http://localhost:4318`.
 
 Exportera appens definition, lägg till collectorn i `template.containers` och tillämpa den:

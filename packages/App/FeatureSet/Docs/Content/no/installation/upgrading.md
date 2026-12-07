@@ -165,6 +165,9 @@ Også en mindre versjon kan ha endringer som ikke er bakoverkompatible, ikke bar
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`, til og med 18.4.0 | tom | Når den er tom, gjenoppretter `npm run restore` den nyeste sikkerhetskopien, og viser når den ble laget, før den spør. | Setter den nye standardverdien |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` og `1610612736`, til og med 18.4.0 | tom | `probe-1` tilpasser de syntetiske sjekkene sine til minnegrensen sin, som `npm start` gir den på en server med mindre enn 16 GB så lenge begge er tomme. | Sier fra, og lar dem være |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` og `1610612736`, til og med 18.4.0 | tom | `probe-2` tilpasser de syntetiske sjekkene sine til en minnegrense du gir den, og uten en kjører den som før. | Setter den nye standardverdien |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, til og med 18.4.0 | `true` | Over TLS godtar OneUptime bare et sertifikat som CA-en i `DATABASE_SSL_CA`, eller en offentlig CA, har signert for `DATABASE_HOST`. | Setter den nye standardverdien, med mindre `config.env` slår på TLS til PostgreSQL: da sier den fra, og lar den være |
+
+The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#oppdater-hurtigstarten) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 For å beholde en gammel standardverdi nevner du innstillingen i `ONEUPTIME_KEEP_OLD_DEFAULTS` i `config.env`, med komma mellom to, som i `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`, eller setter den til `true` for å beholde alle. `npm run update` lar da de innstillingene være, og `npm run doctor` viser dem ikke lenger. For å beholde alle for én enkelt oppdatering kjører du `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`.
 
@@ -216,7 +219,9 @@ postgresql:
     tag: "17"
 ```
 
-Med CloudNativePG viser `SHOW server_version;` i `psql` på klyngens primærinstans versjonen, og `postgresOperator.cnpg.imageName` beholder den, som i `ghcr.io/cloudnative-pg/postgresql:18`. Hvis du oppgraderte først og PostgreSQL ikke starter, nevner loggen versjonen som laget dataene: Sett taggen til den, og kjør `helm upgrade` på nytt. PostgreSQL endrer ingenting i data den ikke starter på.
+Hvis du oppgraderte først, stopper PostgreSQL-poden i `Init:Error` før PostgreSQL starter, og `kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version` nevner taggen som skal settes: Sett den, og kjør `helm upgrade` på nytt. Ingenting i dataene endres.
+
+Med CloudNativePG viser `SHOW server_version;` i `psql` på klyngens primærinstans versjonen, og `postgresOperator.cnpg.imageName` beholder den, som i `ghcr.io/cloudnative-pg/postgresql:18`: `helm upgrade` avviser en eldre, nevner imaget som skal beholdes, og endrer ingenting.
 
 #### Dine egne datalagre
 

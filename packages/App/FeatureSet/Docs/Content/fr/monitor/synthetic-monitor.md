@@ -40,7 +40,7 @@ Les navigateurs sont Chromium et Firefox.
 
 ## Avant de commencer
 
-- Une **sonde** qui atteint votre application web. Utilisez une [sonde personnalisée](/docs/probe/custom-probe) pour une application à l'intérieur de votre réseau. L'image Docker de la sonde inclut Chromium et Firefox ; une sonde exécutée hors de Docker doit les avoir installés.
+- Une **sonde** qui atteint votre application web. Utilisez une [sonde personnalisée](/docs/probe/custom-probe) pour une application à l'intérieur de votre réseau, avec son réglage de réseau privé activé : le navigateur d'un moniteur synthétique et ses requêtes HTTP n'atteignent des adresses privées que sur une sonde dont l'opérateur les a autorisées, et jamais les adresses de loopback, link-local ou de métadonnées cloud. L'image Docker de la sonde inclut Chromium et Firefox ; une sonde exécutée hors de Docker doit les avoir installés.
 - Chaque mot de passe ou jeton dont le parcours a besoin, stocké comme [secret de moniteur](/docs/monitor/monitor-secrets).
 
 ## Créer un moniteur synthétique
@@ -269,7 +269,7 @@ Dans les modèles d'incident et d'alerte, chaque exécution se trouve dans `{{sy
 | `https` | L'équivalent HTTPS de la façade `http` côté client. |
 | `Buffer`, `setTimeout`, `setInterval` | Et leurs fonctions `clear`. |
 
-Le script s'exécute dans un worker de navigateur, pas dans Node.js, et ne peut pas ouvrir ses propres connexions réseau : `fetch`, `XMLHttpRequest` et `WebSocket` sont bloqués. Utilisez `axios` pour les requêtes HTTP.
+Le script s'exécute dans un worker de navigateur, pas dans Node.js, et ne peut pas ouvrir ses propres connexions réseau : `fetch`, `XMLHttpRequest` et `WebSocket` sont bloqués. Utilisez `axios` pour les requêtes HTTP. Tout ce que charge le navigateur et chaque requête HTTP du script passent par la sonde, qui les soumet à sa politique de réseau privé, celle à laquelle sont soumis les moniteurs API et Site web. Une navigation qu'elle refuse échoue avec la raison comme erreur du script, et le refus est nommé dans le journal de l'exécution.
 
 ## Limites
 

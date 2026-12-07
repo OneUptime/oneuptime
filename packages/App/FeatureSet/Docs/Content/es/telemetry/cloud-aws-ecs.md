@@ -47,7 +47,7 @@ La clave de entorno es `aws_ecs|123456789012|us-east-1`. El ID de tarea nombra u
 
 ## Elegir cómo sale la telemetría de la tarea
 
-| | Sidecar collector | SDK direct |
+| | Colector sidecar | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | Contenedor adicional | `otel-collector` en cada tarea | Ninguno |
 | CPU y memoria por tarea | Sí, del receptor `awsecscontainermetrics` | No |
@@ -65,7 +65,7 @@ La mayoría de los equipos usa el colector sidecar: pone los atributos `cloud.*`
 > El token es un secreto. Guárdelo en AWS Secrets Manager y haga referencia a él desde la definición de tarea con `secrets` y `valueFrom`. Un token en una entrada `environment` normal es visible para cualquiera que pueda leer la definición de tarea, y aparece en cada salida de `describe-task-definition` y en cada diff de CloudFormation.
 
 :::tabs
-@tab Sidecar collector
+@tab Colector sidecar
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ Si una clave de KMS administrada por el cliente cifra el secreto, el rol tambié
 ### Añadir los ajustes a la definición de tarea
 
 :::tabs
-@tab Sidecar collector
+@tab Colector sidecar
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → seleccione la familia → **Create new revision**.
 2. En **Container - 1** (su aplicación), despliegue **Environment variables** y añada las variables de la aplicación de abajo.
 3. **+ Add container**: nombre `otel-collector`, imagen `otel/opentelemetry-collector-contrib:latest` (fije una versión cuando funcione), **Essential container: No**. En **Docker configuration → Command** escriba `--config=env:OTEL_COLLECTOR_CONFIG`.

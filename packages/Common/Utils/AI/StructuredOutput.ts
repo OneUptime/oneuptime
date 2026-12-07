@@ -1,4 +1,9 @@
 import { JSONArray, JSONObject, JSONValue } from "../../Types/JSON";
+import {
+  describePatternProblem,
+  getLinearRegExp,
+} from "../LinearRegExp/PatternCache";
+import { PatternWorkLimitError } from "../LinearRegExp/PatternProblem";
 
 export const MAX_OUTPUT_SCHEMA_BYTES: number = 32_768;
 export const MAX_SCHEMA_DEPTH: number = 16;
@@ -276,11 +281,19 @@ function validateSchemaNode(
     if (NESTED_QUANTIFIER_PATTERN.test(pattern)) {
       return `${path}.pattern: unsafe nested quantifier regex is not allowed.`;
     }
+    /*
+     * A schema's pattern is written by a project's people - the output
+     * schema of a Runbook's or a Workflow's AI step - so it is compiled as it
+     * will run: on the linear-time matcher, which refuses a back-reference.
+     */
     try {
-      // Validate regex compiles cleanly.
-      new RegExp(pattern);
-    } catch {
-      return `${path}.pattern: invalid regular expression.`;
+      getLinearRegExp(pattern);
+    } catch (error: unknown) {
+      const problem: string | null = describePatternProblem(error);
+
+      return problem === null
+        ? `${path}.pattern: invalid regular expression.`
+        : `${path}.pattern: ${problem}`;
     }
   }
 
@@ -894,16 +907,21 @@ function validateValueRecursive(
       );
     }
     if (typeof schema["pattern"] === "string") {
+      // A project's pattern: run on the linear-time matcher, as it was saved.
       try {
-        const regex: RegExp = new RegExp(schema["pattern"]);
-        if (!regex.test(value)) {
+        if (!getLinearRegExp(schema["pattern"]).test(value)) {
           pushError(
             path,
             `string does not match pattern /${schema["pattern"]}/`,
           );
         }
-      } catch {
-        pushError(path, "invalid regex pattern in schema");
+      } catch (error: unknown) {
+        pushError(
+          path,
+          error instanceof PatternWorkLimitError
+            ? `string could not be checked against pattern /${schema["pattern"]}/ within the work a check may take`
+            : "invalid regex pattern in schema",
+        );
       }
     }
     if (typeof schema["format"] === "string") {

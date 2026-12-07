@@ -3014,7 +3014,7 @@ describe("WhoIsToldService", () => {
         userName: "Ana Lopez",
         problem: WhoIsToldPersonProblem.PagesNotDelivered,
         message:
-          "Ana Lopez is paged only on numbers whose last pages were not delivered, so a page won't reach them.",
+          "Ana Lopez is paged only where their last pages were not delivered, so a page won't reach them.",
       });
     });
 

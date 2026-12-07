@@ -804,7 +804,9 @@ function getReportedDeliveryStatus(
  *     nothing after they take a message, so a sent notification's log
  *     holds its last status - the email's Success, Telegram's Sent. (A
  *     mail service whose events the server reads says later whether an
- *     email bounced, #12950: that is on the email's own log row only.);
+ *     email arrived, #12950: a delivery or a complaint is on the email's
+ *     own log row only, and a bounce is written onto the notification as
+ *     an Error too, #13086, which says more than its log.);
  *   - an SMS or a call the server's own gateway took, and a call Twilio
  *     said was answered: the notification keeps the line its log keeps
  *     (the call's status callback writes it on both);
