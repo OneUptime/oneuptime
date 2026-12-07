@@ -69721,5 +69721,6 @@
   "{{enabled}} of {{total}} repositories": "{{enabled}} من {{total}} مستودعات",
   "{{lane}} updated to {{level}}": "تم تحديث {{lane}} إلى {{level}}",
   "{{rate}}% verified": "تم التحقق بنسبة {{rate}}%",
-  "{{received}}/{{required}} approvals": "الموافقات: {{received}}/{{required}}"
+  "{{received}}/{{required}} approvals": "الموافقات: {{received}}/{{required}}",
+  "LLM Quality & Eval Fixes": "LLM Quality & Eval Fixes"
 }
