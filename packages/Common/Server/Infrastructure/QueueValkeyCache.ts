@@ -134,7 +134,9 @@ export default class QueueValkeyCache {
     const client: ClientType | null = JobDataRedis.getConnectedClient();
 
     if (!client) {
-      throw new DatabaseNotConnectedException("Queue Valkey is not connected");
+      throw new DatabaseNotConnectedException(
+        "OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.",
+      );
     }
 
     return client;

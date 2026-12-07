@@ -462,7 +462,9 @@ describe("runWithInstanceHealthLease, with the queues on a Valkey of their own",
 
   test("takes it in the cache Valkey when the queue Valkey cannot be asked — the standby timer while the queues are away", async () => {
     queueTake.mockRejectedValue(
-      new DatabaseNotConnectedException("Queue Valkey is not connected"),
+      new DatabaseNotConnectedException(
+        "OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.",
+      ),
     );
     setStringIfNotExists.mockResolvedValue(true);
     deleteKeyIfValue.mockResolvedValue(true);
@@ -487,7 +489,9 @@ describe("runWithInstanceHealthLease, with the queues on a Valkey of their own",
 
   test("skips quietly when the queue Valkey cannot be asked and another replica holds it in the cache Valkey", async () => {
     queueTake.mockRejectedValue(
-      new DatabaseNotConnectedException("Queue Valkey is not connected"),
+      new DatabaseNotConnectedException(
+        "OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.",
+      ),
     );
     setStringIfNotExists.mockResolvedValue(false);
     let ran: boolean = false;

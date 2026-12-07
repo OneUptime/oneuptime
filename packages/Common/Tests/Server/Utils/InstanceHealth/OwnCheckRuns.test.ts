@@ -228,7 +228,11 @@ describe("with the queues on a Valkey of their own", () => {
     separateValkeys();
     jest
       .spyOn(QueueValkeyCache, "getString")
-      .mockRejectedValue(new Error("Queue Valkey is not connected"));
+      .mockRejectedValue(
+        new Error(
+          "OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.",
+        ),
+      );
     jest
       .spyOn(GlobalCache, "getString")
       .mockResolvedValue(minutesAgo(20).toISOString());
@@ -242,7 +246,11 @@ describe("with the queues on a Valkey of their own", () => {
     separateValkeys();
     jest
       .spyOn(QueueValkeyCache, "getString")
-      .mockRejectedValue(new Error("Queue Valkey is not connected"));
+      .mockRejectedValue(
+        new Error(
+          "OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.",
+        ),
+      );
     jest
       .spyOn(GlobalCache, "getString")
       .mockRejectedValue(new Error("Cache is not connected"));
@@ -250,7 +258,7 @@ describe("with the queues on a Valkey of their own", () => {
     await expect(
       OwnCheckRuns.getLastRun(OwnCheck.ServerAlerts),
     ).rejects.toThrow(
-      "the queue Valkey: Queue Valkey is not connected; the cache Valkey: Cache is not connected",
+      "the queue Valkey: OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.; the cache Valkey: Cache is not connected",
     );
   });
 

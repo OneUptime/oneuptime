@@ -191,7 +191,9 @@ describe("the queue Valkey's strings", () => {
     for (const call of calls) {
       const attempt: Promise<unknown> = call();
       await expect(attempt).rejects.toThrow(DatabaseNotConnectedException);
-      await expect(attempt).rejects.toThrow("Queue Valkey is not connected");
+      await expect(attempt).rejects.toThrow(
+        "OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.",
+      );
     }
 
     expect(cacheTake).not.toHaveBeenCalled();
