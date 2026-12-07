@@ -589,7 +589,7 @@ const HostSystemdUnits: FunctionComponent<
           }}
           aria-label={translator
             .translateText("Search units...")
-            .replace(/[…]+$|\.{3}$/, "")
+            ?.replace(/[…]+$|\.{3}$/, "")
             .trim()}
           placeholder={translator.translateText("Search units...")}
           className="w-full rounded-md border border-gray-200 bg-gray-50 py-1.5 ps-8 pe-2.5 text-sm placeholder-gray-400 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400"

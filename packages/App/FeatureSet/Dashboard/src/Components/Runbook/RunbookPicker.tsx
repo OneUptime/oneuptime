@@ -478,7 +478,7 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
                 type="text"
                 aria-label={translator
                   .translateText("Search runbooks...")
-                  .replace(/[…]+$|\.{3}$/, "")
+                  ?.replace(/[…]+$|\.{3}$/, "")
                   .trim()}
                 placeholder={translator.translateText("Search runbooks...")}
                 value={pickerSearch}
