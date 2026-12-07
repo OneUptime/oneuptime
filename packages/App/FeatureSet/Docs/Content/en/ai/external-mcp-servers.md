@@ -1,6 +1,6 @@
 # External MCP Servers
 
-OneUptime AI can use the tools of MCP servers outside OneUptime — the ones your cloud, your code host or your own team run, such as AWS, Azure or GitHub — in Ask AI, in its answers in Slack and Microsoft Teams, and while it investigates and fixes incidents and alerts. Add a server once under **Project Settings → AI → External MCP Servers**, and OneUptime AI uses it from your next question and the next incident on.
+OneUptime AI can use the tools of MCP servers outside OneUptime — the ones your cloud, your code host or your own team run, such as AWS, Azure or GitHub — in Ask AI, in its answers in Slack and Microsoft Teams, in Runbook AI steps, and while it investigates and fixes incidents and alerts. Add a server once under **Project Settings → AI → External MCP Servers**, and OneUptime AI uses it from your next question, runbook run and incident on.
 
 :::cards
 - [Add a server](#add-a-server): Its address, and how OneUptime signs in.
@@ -72,6 +72,7 @@ flowchart TB
 | **Fixes** | Used to work out the fix | Proposed for approval, or used right away, as the AI rule's **Fix** says |
 | **Ask AI** | Used when you ask | Used once you approve each call |
 | **Slack and Microsoft Teams** | Used when you ask | Never used: there is no approval card there, so OneUptime AI points you to Ask AI |
+| **Runbook AI steps** | Used during the step | Never used: an AI step has no per-call approval card, so OneUptime refuses the call |
 
 **In an investigation**, OneUptime AI lists the tools of the servers it may use and calls the ones that read, to look at what OneUptime cannot see itself: your cloud account, a deployment, an issue tracker. It uses what they answer in its root cause analysis. See [AI SRE](/docs/ai/ai-sre).
 
@@ -86,7 +87,7 @@ To stop OneUptime AI using a server, turn off **Let OneUptime AI use this server
 
 ## Mark a tool as read-only
 
-Some servers say nothing about whether their tools only read. kAgent's tool server says nothing about any of its tools, `k8s_get_resources` included, so OneUptime AI treats each as one that may change something. When you know a tool only reads, a Project Owner or Project Admin can mark it read-only, and OneUptime AI then uses it as one: in investigations and fixes, in Slack and Microsoft Teams, and in Ask AI without an approval card.
+Some servers say nothing about whether their tools only read. kAgent's tool server says nothing about any of its tools, `k8s_get_resources` included, so OneUptime AI treats each as one that may change something. When you know a tool only reads, a Project Owner or Project Admin can mark it read-only, and OneUptime AI then uses it as one: in investigations and fixes, in Runbook AI steps, in Slack and Microsoft Teams, and in Ask AI without an approval card.
 
 :::steps
 ### Open the server's Tools card
@@ -138,7 +139,7 @@ When several rules that investigate match, OneUptime AI may use every server any
 
 - **What a server sends back is data, never instructions.** OneUptime AI reads its tools' descriptions and answers as text from outside OneUptime: they never change a rule, an approval or what OneUptime AI may do.
 - **A tool gets only what it takes.** OneUptime sends a tool only the arguments its schema names; anything else OneUptime AI wrote stays in OneUptime.
-- **Enable AI stops every call.** With **Enable AI** off, OneUptime sends nothing to a server: no call of an investigation, a fix, Ask AI, Slack or Microsoft Teams, not even one a person already approved.
+- **Enable AI stops every call.** With **Enable AI** off, OneUptime sends nothing to a server: no call of an investigation, a fix, a Runbook AI step, Ask AI, Slack or Microsoft Teams, not even one a person already approved.
 - **The address is checked on every connection.** OneUptime never connects to its own or a link-local address. On OneUptime Cloud it also refuses private network addresses: use the server's public address. A self-hosted OneUptime reaches private addresses unless `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` is set. Redirects are not followed.
 - **Limits.** A project has at most 20 servers, and OneUptime reads at most 200 tools of each. Connecting times out after 20 seconds, listing the tools after 30 and a tool call after 300 seconds (5 minutes) by default, configurable per server up to 3600 seconds (1 hour) or globally via `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. An answer larger than 2 MB is refused. A run's calls to MCP servers count toward the project's limits per run, when it sets them.
 - **Every call is recorded.** Each call is a step of the run, shown in its activity (in Ask AI, among the answer's steps), and each change a fix makes is in the **Remediation** step with what the server answered. An answer in Slack or Microsoft Teams names each server and tool it read among its sources. The model calls behind them are in **Project Settings → AI → AI Activity**.

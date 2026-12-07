@@ -1,6 +1,6 @@
 # 外部 MCP 伺服器
 
-OneUptime AI 在詢問 AI 中、在 Slack 和 Microsoft Teams 中作答時，以及在調查和修正事件與警示時，可以使用 OneUptime 之外的 MCP 伺服器的工具——由您的雲端、程式碼託管平台或您自己的團隊執行的伺服器，例如 AWS、Azure 或 GitHub。在 **專案設定 → 人工智慧 → 外部 MCP 伺服器** 中新增一次伺服器，OneUptime AI 就會從您的下一個問題和下一個事件起使用它。
+OneUptime AI 在詢問 AI 中、在 Slack 和 Microsoft Teams 中作答時、在 Runbook AI 步驟中，以及在調查和修正事件與警示時，可以使用 OneUptime 之外的 MCP 伺服器的工具——由您的雲端、程式碼託管平台或您自己的團隊執行的伺服器，例如 AWS、Azure 或 GitHub。在 **專案設定 → 人工智慧 → 外部 MCP 伺服器** 中新增一次伺服器，OneUptime AI 就會從您的下一個問題、下一次 Runbook 執行和下一個事件起使用它。
 
 :::cards
 - [新增伺服器](#新增伺服器): 伺服器的位址，以及 OneUptime 如何登入。
@@ -72,6 +72,7 @@ flowchart TB
 | **修正** | 用於擬定修正方案 | 依照 AI 規則的 **修正** 設定，提交核准或立即使用 |
 | **詢問 AI** | 在您要求時使用 | 在您核准每次呼叫後使用 |
 | **Slack 和 Microsoft Teams** | 在您要求時使用 | 從不使用：那裡沒有核准卡片，因此 OneUptime AI 會引導您前往詢問 AI |
+| **Runbook AI 步驟** | 在步驟執行期間使用 | 從不使用：AI 步驟沒有逐次呼叫的核准卡片，因此 OneUptime 會拒絕呼叫 |
 
 **在調查中**，OneUptime AI 會列出它可以使用的伺服器的工具，並呼叫唯讀工具，查看 OneUptime 本身看不到的內容：您的雲端帳戶、一次部署、一個問題追蹤器。它會在根本原因分析中使用這些工具的回應。請參閱 [AI SRE](/docs/ai/ai-sre)。
 
@@ -86,7 +87,7 @@ flowchart TB
 
 ## 將工具標記為唯讀
 
-有些伺服器不會說明它們的工具是否只讀取。kAgent 的工具伺服器對它的任何工具都沒有說明，包括 `k8s_get_resources`，因此 OneUptime AI 會把每個工具都視為可能變更內容的工具。當您確定某個工具只讀取時，專案擁有者或專案管理員可以將其標記為唯讀，之後 OneUptime AI 就會把它當作唯讀工具使用：在調查和修正中、在 Slack 和 Microsoft Teams 中，以及在詢問 AI 中無需核准卡片。
+有些伺服器不會說明它們的工具是否只讀取。kAgent 的工具伺服器對它的任何工具都沒有說明，包括 `k8s_get_resources`，因此 OneUptime AI 會把每個工具都視為可能變更內容的工具。當您確定某個工具只讀取時，專案擁有者或專案管理員可以將其標記為唯讀，之後 OneUptime AI 就會把它當作唯讀工具使用：在調查和修正中、在 Runbook AI 步驟中、在 Slack 和 Microsoft Teams 中，以及在詢問 AI 中無需核准卡片。
 
 :::steps
 ### 開啟伺服器的工具卡片
@@ -138,7 +139,7 @@ OneUptime AI 在 Slack 和 Microsoft Teams 中的回答同樣可以為提問的�
 
 - **伺服器傳回的是資料，絕不是指令。** OneUptime AI 會把工具的描述和回應當作來自 OneUptime 外部的文字來讀取：它們絕不會變更規則、核准或 OneUptime AI 可以做的事。
 - **工具只會收到它接受的內容。** OneUptime 只會把工具的 schema 中宣告的參數傳送給它；OneUptime AI 寫下的其他任何內容都留在 OneUptime 中。
-- **啟用 AI 開關可以停止所有呼叫。** 當 **啟用 AI** 關閉時，OneUptime 不會向伺服器傳送任何內容：調查、修正、詢問 AI、Slack 或 Microsoft Teams 的呼叫都不會傳送，即使是已經有人核准的呼叫也不會。
+- **啟用 AI 開關可以停止所有呼叫。** 當 **啟用 AI** 關閉時，OneUptime 不會向伺服器傳送任何內容：調查、修正、Runbook AI 步驟、詢問 AI、Slack 或 Microsoft Teams 的呼叫都不會傳送，即使是已經有人核准的呼叫也不會。
 - **每次連線都會檢查位址。** OneUptime 從不連線到自身位址或鏈路本地位址。在 OneUptime Cloud 上，它還會拒絕私人網路位址：請使用伺服器的公開位址。自行託管的 OneUptime 可以連線到私人位址，除非設定了 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`。它不會跟隨重新導向。
 - **限制。** 一個專案最多有 20 台伺服器，OneUptime 每台伺服器最多讀取 200 個工具。連線在 20 秒後逾時，列出工具在 30 秒後逾時，工具呼叫預設在 300 秒（5 分鐘）後逾時，可依伺服器個別設定至最多 3600 秒（1 小時）或透過 `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS` 全域設定。超過 2 MB 的回應會被拒絕。一次執行對 MCP 伺服器的呼叫計入專案設定的每次執行限制（如有）。
 - **每次呼叫都會被記錄。** 每次呼叫都是執行中的一個步驟，顯示在其活動中（在詢問 AI 中，顯示在回答的各個步驟中）；修正所做的每項變更都顯示在 **補救** 步驟中，並附有伺服器的回應。在 Slack 或 Microsoft Teams 中的回答會在其來源中列出它讀取過的每台伺服器和每個工具。其背後的模型呼叫位於 **專案設定 → 人工智慧 → AI 活動**。
