@@ -448,25 +448,25 @@ Die Prüfung `server-health` schlägt fehl, wenn der Server einen Befund zum Beh
 
 Mit `--json` hat die Prüfung `server-health` eine Liste `findings`, jeder Eintrag mit der stabilen `id` des Servers (etwa `postgres` oder `setup-email`), `level` (`fix` oder `warn`), `title`, `sentence`, `fix` und `link` (die Seite des Admin-Dashboards oder die Anleitung, wo er behoben wird), sowie eine Liste `unchecked` der Prüfungen, die nicht laufen konnten, jede mit `check`, `title` und `sentence`.
 
-With `--compose` or `--kubernetes`, it checks an installation itself, with no API key. `--compose` runs the checks of `npm run doctor` in the folder OneUptime was installed in with Docker Compose, the one given or the current one: that folder's own checks, so always those of the release installed there. `--kubernetes` checks the Helm release that `kubectl` reaches, on any computer with `kubectl`, Windows included, with no bash, jq or curl: each pod and why one does not start or keeps restarting, the nodes they run on, the migrate Job of an upgrade, the PersistentVolumeClaims, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, asked inside the app pod, and whether the address people open reaches this OneUptime from your computer with a certificate it trusts. `--context` names the kubectl context there, as `--kube-context` does. `diagnose.sh` still checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+Mit `--compose` oder `--kubernetes` prüft er eine Installation selbst, ohne API-Schlüssel. `--compose` führt die Prüfungen von `npm run doctor` in dem Ordner aus, in dem OneUptime mit Docker Compose installiert wurde, dem angegebenen oder dem aktuellen: die eigenen Prüfungen dieses Ordners, also immer die des dort installierten Releases. `--kubernetes` prüft das Helm-Release, das `kubectl` erreicht, auf jedem Rechner mit `kubectl`, Windows eingeschlossen, ohne bash, jq oder curl: jeden Pod und warum einer nicht startet oder immer wieder neu startet, die Nodes, auf denen sie laufen, den Migrations-Job eines Upgrades, die PersistentVolumeClaims, das Autoscaling, was das Chart in Ihren Werten gefunden hat, was OneUptime an sich selbst für falsch hält, im App-Pod erfragt, und ob die Adresse, die Personen öffnen, dieses OneUptime von Ihrem Rechner aus mit einem Zertifikat erreicht, dem er vertraut. `--context` nennt dort den kubectl-Kontext, wie `--kube-context`. `diagnose.sh` prüft weiterhin die Datenbanken aus ihren Pods heraus, die Ressourcennutzung und den Ingress und schreibt das Support-Paket.
 
-Both print what they found worst first, each finding with its fix, under the ids `npm run doctor` and `diagnose.sh` give them, and what OneUptime says is wrong with itself in the same words. With `--json` both print the run as one JSON document of one shape, the one `Scripts/Install/DoctorReport.schema.json` describes, whose `tool` is `npm-run-doctor` for `--compose` and `oneuptime-doctor` for `--kubernetes`. With `-q` they print nothing when all is well, and otherwise only what needs attention. Both exit with `0` when nothing needs fixing, `1` when something does, and `2` when the checks, or some of them, could not run, as `npm run doctor` and `diagnose.sh` do.
+Beide geben aus, was sie gefunden haben, das Schlimmste zuerst, jeden Befund mit seiner Behebung, unter den IDs, die `npm run doctor` und `diagnose.sh` ihnen geben, und was OneUptime an sich selbst für falsch hält, in denselben Worten. Mit `--json` geben beide den Lauf als ein JSON-Dokument einer einzigen Form aus, der, die `Scripts/Install/DoctorReport.schema.json` beschreibt, dessen `tool` `npm-run-doctor` für `--compose` und `oneuptime-doctor` für `--kubernetes` ist. Mit `-q` geben sie nichts aus, wenn alles in Ordnung ist, und sonst nur, was Aufmerksamkeit braucht. Beide enden mit `0`, wenn nichts zu beheben ist, und mit `1`, wenn etwas zu beheben ist. `--compose` endet nur dann mit `2`, wenn der Doctor selbst nicht laufen oder nicht zu Ende kommen konnte, wie `npm run doctor`: bei einer Option, die er nicht annimmt, einem Ordner, in dem kein OneUptime installiert ist, einem Support-Paket, das er nicht schreiben konnte, oder einem eigenen Fehler. Eine Prüfung von OneUptime selbst, die nicht laufen konnte, wird dort aufgeführt und ändert den Code nicht. `--kubernetes` endet mit `2`, wenn nichts zu beheben ist, aber eine Prüfung nicht laufen konnte oder gar keine, wie `diagnose.sh`: Er hat eine Option bekommen, die er nicht annimmt, es gibt kein `kubectl`, der Cluster ist nicht erreichbar, er kann nicht erkennen, in welchem Namespace OneUptime läuft, Kubernetes hat eine Berechtigung nicht erteilt, die eine Prüfung braucht, `kubectl` konnte nicht lesen, was eine Prüfung braucht, `--component` nennt eine Komponente, die OneUptime nicht ausführt, oder eine Prüfung von OneUptime selbst konnte nicht laufen.
 
-| Option | Required | What it is | Default |
+| Option | Erforderlich | Was es ist | Standard |
 | --- | --- | --- | --- |
-| `--compose [folder]` | No | Check the OneUptime installed with Docker Compose in this folder, with the checks of `npm run doctor` | The current folder |
-| `--kubernetes` | No | Check the OneUptime Helm release that `kubectl` reaches | |
-| `-n, --namespace <namespace>` | No | With `--kubernetes`: the namespace OneUptime runs in | The namespace of the pods labelled `appname=oneuptime` |
-| `-r, --release <release>` | No | With `--kubernetes`: the Helm release | Read from the app pod's labels |
-| `--kube-context <context>` | No | With `--kubernetes`: the kubectl context to use | The current context |
-| `--component <component>` | No | With `--kubernetes`: read the logs of this component only, such as `app` or `nginx` | Every component |
-| `--all` | No | List the checks that passed too | |
-| `--logs` | No | Show the errors each component logged | |
-| `--since <duration>` | No | With `--logs`: how far back to read, such as `30m`, `6h` or `2d` | `1h` |
-| `--reference <reference>` | No | With `--compose`: show the log lines that name the reference an error message gave | |
-| `--fix` | No | With `--compose`: offer each fix it can make, and make it when you answer yes | |
-| `--yes` | No | With `--fix`: make every fix it offers without asking | |
-| `--bundle` | No | With `--compose`: also write one archive to attach to a support request. On Kubernetes, `diagnose.sh --bundle` writes it | |
+| `--compose [folder]` | Nein | Das mit Docker Compose in diesem Ordner installierte OneUptime prüfen, mit den Prüfungen von `npm run doctor` | Der aktuelle Ordner |
+| `--kubernetes` | Nein | Das Helm-Release von OneUptime prüfen, das `kubectl` erreicht | |
+| `-n, --namespace <namespace>` | Nein | Mit `--kubernetes`: der Namespace, in dem OneUptime läuft | Der Namespace der Pods mit dem Label `appname=oneuptime` |
+| `-r, --release <release>` | Nein | Mit `--kubernetes`: das Helm-Release | Aus den Labels des App-Pods gelesen |
+| `--kube-context <context>` | Nein | Mit `--kubernetes`: der zu verwendende kubectl-Kontext | Der aktuelle Kontext |
+| `--component <component>` | Nein | Mit `--kubernetes`: nur die Logs dieser Komponente lesen, etwa `app` oder `nginx` | Jede Komponente |
+| `--all` | Nein | Auch die bestandenen Prüfungen auflisten | |
+| `--logs` | Nein | Die Fehler zeigen, die jede Komponente protokolliert hat | |
+| `--since <duration>` | Nein | Mit `--logs`: wie weit zurück gelesen wird, etwa `30m`, `6h` oder `2d` | `1h` |
+| `--reference <reference>` | Nein | Mit `--compose`: die Logzeilen zeigen, die die Referenz nennen, die eine Fehlermeldung angab | |
+| `--fix` | Nein | Mit `--compose`: jede Behebung anbieten, die er vornehmen kann, und sie vornehmen, wenn Sie mit Ja antworten | |
+| `--yes` | Nein | Mit `--fix`: jede angebotene Behebung ohne Nachfrage vornehmen | |
+| `--bundle` | Nein | Mit `--compose`: außerdem ein Archiv schreiben, das Sie einer Supportanfrage anhängen. Auf Kubernetes schreibt es `diagnose.sh --bundle` | |
 
 ### `oneuptime logs`
 

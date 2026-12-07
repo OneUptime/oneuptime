@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### Set ENCRYPTION_SECRET back to it
 
-With Docker Compose, put it in `config.env` and run `npm start`. With Kubernetes, set `encryptionSecret` (or the Secret you give the chart) to it and run `helm upgrade`.
+With Docker Compose, put it in `config.env` and run `npm start`. With Kubernetes, set `encryptionSecret` (or the Secret you give the chart) to it and run `helm upgrade`. When `ENCRYPTION_SECRET_FILE` names a file, OneUptime reads the key from that file instead, and only as it starts: put the value in that file, or in the secret store it comes from, then restart OneUptime (`npm start`, or `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Without that value, the stored credentials cannot be read back. To start OneUptime with the key it has anyway, set `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: in `config.env` with Docker Compose, or in the chart's `extraEnv` with Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+With the key in a file that `ENCRYPTION_SECRET_FILE` names, take the value from that file's secret store instead.
+
 ### Run the pods with both keys
 
 Set the new key (`encryptionSecret`, or the Secret `externalSecrets.encryptionSecret` names), name the old one, and upgrade:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Wait for every pod to run the new release: a pod that still runs with only the old key writes values the rotation has to find again.
+
+With the key in a file, which wins over `encryptionSecret`, leave `encryptionSecret` as it is: name the old key, upgrade, and wait for every pod to run the new release. Then put the new key in the file's secret store, and restart the pods, which read the file only as they start: `kubectl rollout restart deployment -n <namespace>`. The rotation Job reads the same file.
 
 ### Run the rotation Job
 

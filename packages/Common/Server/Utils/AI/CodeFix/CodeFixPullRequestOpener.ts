@@ -6,15 +6,27 @@ import {
   CodeHostHttpError,
   CodeHostHttpErrorKind,
 } from "../../CodeRepository/CodeHost/CodeHostHttp";
-import { CodeHostOpenedPullRequest } from "../../CodeRepository/CodeHost/CodeHostTypes";
+import {
+  CodeHostOpenedPullRequest,
+  CodeHostReviewerRequestResult,
+} from "../../CodeRepository/CodeHost/CodeHostTypes";
+import CodeOwnersResolver, {
+  ResolvedCodeOwners,
+} from "../../CodeRepository/CodeOwnersResolver";
 import GitHubUtil, {
+  GitHubFileContent,
   GitHubOpenedFixPullRequest,
 } from "../../CodeRepository/GitHub/GitHub";
 import GitHubInstallationBinding from "../../CodeRepository/GitHub/GitHubInstallationBinding";
+import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTaskPullRequest";
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
 import FixVerificationStatus from "../../../../Types/AI/FixVerificationStatus";
+import {
+  FixReproductionEvidence,
+  parseFixReproductionEvidence,
+} from "../../../../Types/AI/FixReproductionStatus";
 import {
   CodeHost,
   CodeHostUrl,
@@ -60,6 +72,10 @@ export const MAX_PULL_REQUEST_TITLE_LENGTH: number = 255;
 // The longest branch name read: what Git and every host take.
 export const MAX_BRANCH_NAME_LENGTH: number = 255;
 
+// Bounds for changedFiles accepted from a Runner for CODEOWNERS reviewer requests.
+export const MAX_CHANGED_FILES_FOR_REVIEWERS: number = 200;
+export const MAX_CHANGED_FILE_PATH_LENGTH: number = 1000;
+
 const BODY_TRUNCATION_NOTICE: string =
   "\n\n---\n\n> _This description was truncated because it exceeded the maximum pull request description length._";
 
@@ -72,6 +88,11 @@ export interface FixPullRequestRequest {
   body: string;
   runnerVerificationStatus?: FixVerificationStatus | undefined;
   runnerVerificationSummary?: string | undefined;
+  reproductionEvidence?: FixReproductionEvidence | undefined;
+  // Repository-relative file paths modified by the fix (used for CODEOWNERS reviewer requests).
+  changedFiles?: Array<string> | undefined;
+  // Set false to disable automatic CODEOWNERS reviewer requests. Default: true.
+  requestCodeOwnersReview?: boolean | undefined;
 }
 
 // A pull request OneUptime opened, or found open, for a fix.
@@ -84,6 +105,9 @@ export interface OpenedFixPullRequest {
   title: string;
   // False when it was open already, and this is the one found.
   isNew: boolean;
+  // Populated when CODEOWNERS reviewers were requested on a newly opened PR.
+  requestedReviewers?: Array<string> | undefined;
+  requestedTeamReviewers?: Array<string> | undefined;
 }
 
 export default class CodeFixPullRequestOpener {
@@ -125,6 +149,14 @@ export default class CodeFixPullRequestOpener {
     const body: unknown = data["body"];
     const status: unknown = data["runnerVerificationStatus"];
     const summary: unknown = data["runnerVerificationSummary"];
+    const reproductionEvidence: FixReproductionEvidence | undefined =
+      parseFixReproductionEvidence(data["reproductionEvidence"]) ?? undefined;
+    const changedFiles: Array<string> | undefined =
+      CodeFixPullRequestOpener.readChangedFiles(data["changedFiles"]);
+    const requestCodeOwnersReview: boolean | undefined =
+      typeof data["requestCodeOwnersReview"] === "boolean"
+        ? (data["requestCodeOwnersReview"] as boolean)
+        : undefined;
 
     return {
       codeRepositoryId: new ObjectID(codeRepositoryId),
@@ -141,7 +173,46 @@ export default class CodeFixPullRequestOpener {
         : undefined,
       runnerVerificationSummary:
         typeof summary === "string" ? summary : undefined,
+      ...(reproductionEvidence ? { reproductionEvidence } : {}),
+      ...(changedFiles ? { changedFiles } : {}),
+      ...(requestCodeOwnersReview !== undefined
+        ? { requestCodeOwnersReview }
+        : {}),
     };
+  }
+
+  private static readChangedFiles(value: unknown): Array<string> | undefined {
+    if (!Array.isArray(value)) {
+      return undefined;
+    }
+
+    const files: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const entry of value) {
+      if (typeof entry !== "string") {
+        continue;
+      }
+
+      const trimmed: string = entry.trim();
+
+      if (
+        !trimmed ||
+        trimmed.length > MAX_CHANGED_FILE_PATH_LENGTH ||
+        seen.has(trimmed)
+      ) {
+        continue;
+      }
+
+      seen.add(trimmed);
+      files.push(trimmed);
+
+      if (files.length >= MAX_CHANGED_FILES_FOR_REVIEWERS) {
+        break;
+      }
+    }
+
+    return files.length > 0 ? files : undefined;
   }
 
   /*
@@ -313,6 +384,25 @@ export default class CodeFixPullRequestOpener {
       isNew = false;
     }
 
+    let reviewerResult: CodeHostReviewerRequestResult | null = null;
+
+    if (
+      isNew &&
+      request.requestCodeOwnersReview !== false &&
+      request.changedFiles &&
+      request.changedFiles.length > 0 &&
+      repository.projectId
+    ) {
+      reviewerResult =
+        await CodeFixPullRequestOpener.requestReviewersOnCodeHost({
+          repository,
+          api,
+          pullRequestNumber: opened.number,
+          baseRefName: request.baseRefName,
+          changedFiles: request.changedFiles,
+        });
+    }
+
     return {
       id: opened.id,
       number: opened.number,
@@ -323,7 +413,108 @@ export default class CodeFixPullRequestOpener {
         }/${opened.number}`,
       title: request.title,
       isNew,
+      ...(reviewerResult && reviewerResult.requestedReviewers.length > 0
+        ? { requestedReviewers: reviewerResult.requestedReviewers }
+        : {}),
+      ...(reviewerResult && reviewerResult.requestedTeamReviewers.length > 0
+        ? { requestedTeamReviewers: reviewerResult.requestedTeamReviewers }
+        : {}),
     };
+  }
+
+  /*
+   * Best-effort CODEOWNERS reviewer request for a newly opened GitLab MR or
+   * Forgejo/Gitea PR. Never throws so PR creation always succeeds.
+   */
+  private static async requestReviewersOnCodeHost(data: {
+    repository: CodeRepository;
+    api: CodeHostConnectionApi;
+    pullRequestNumber: number;
+    baseRefName: string;
+    changedFiles: ReadonlyArray<string>;
+  }): Promise<CodeHostReviewerRequestResult | null> {
+    try {
+      const resolved: ResolvedCodeOwners =
+        await CodeOwnersResolver.resolveForPaths({
+          projectId: data.repository.projectId!,
+          repository: data.repository,
+          branchName: data.baseRefName,
+          filePaths: data.changedFiles,
+          excludeHandles: data.api.accountLogin ? [data.api.accountLogin] : [],
+          readFile: async (filePath: string): Promise<string | null> => {
+            if (data.api.gitLab) {
+              const file: { content: string } | null = await data.api.call(
+                () => {
+                  return data.api.gitLab!.getFileContent({
+                    project: data.api.gitLabProject,
+                    webUrl: data.api.webUrl,
+                    ref: data.baseRefName,
+                    filePath,
+                  });
+                },
+              );
+
+              return file ? file.content : null;
+            }
+
+            if (data.api.forgejo) {
+              const file: { content: string } | null = await data.api.call(
+                () => {
+                  return data.api.forgejo!.getFileContent({
+                    owner: data.api.owner,
+                    name: data.api.name,
+                    ref: data.baseRefName,
+                    filePath,
+                  });
+                },
+              );
+
+              return file ? file.content : null;
+            }
+
+            return null;
+          },
+        });
+
+      if (
+        resolved.reviewers.length === 0 &&
+        resolved.teamReviewers.length === 0
+      ) {
+        return null;
+      }
+
+      if (data.api.gitLab) {
+        return await data.api.call(() => {
+          return data.api.gitLab!.requestPullRequestReviewers({
+            project: data.api.gitLabProject,
+            iid: data.pullRequestNumber,
+            reviewers: resolved.reviewers,
+          });
+        });
+      }
+
+      if (data.api.forgejo) {
+        return await data.api.call(() => {
+          return data.api.forgejo!.requestPullRequestReviewers({
+            owner: data.api.owner,
+            name: data.api.name,
+            number: data.pullRequestNumber,
+            reviewers: resolved.reviewers,
+            teamReviewers: resolved.teamReviewers,
+          });
+        });
+      }
+
+      return null;
+    } catch (error) {
+      logger.warn(
+        `CodeFixPullRequestOpener: best-effort CODEOWNERS reviewer request failed for PR #${data.pullRequestNumber}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+
+      return null;
+    }
   }
 
   /*
@@ -365,13 +556,98 @@ export default class CodeFixPullRequestOpener {
         body: data.request.body,
       });
 
+    let reviewerResult: CodeHostReviewerRequestResult | null = null;
+
+    if (
+      opened.isNew &&
+      data.request.requestCodeOwnersReview !== false &&
+      data.request.changedFiles &&
+      data.request.changedFiles.length > 0 &&
+      repository.projectId
+    ) {
+      reviewerResult = await CodeFixPullRequestOpener.requestReviewersOnGitHub({
+        installationId: boundInstallationId,
+        repository,
+        pullRequestNumber: opened.number,
+        baseRefName: data.request.baseRefName,
+        changedFiles: data.request.changedFiles,
+        authorLogin: opened.authorLogin,
+      });
+    }
+
     return {
       id: opened.id,
       number: opened.number,
       htmlUrl: opened.htmlUrl,
       title: opened.title,
       isNew: opened.isNew,
+      ...(reviewerResult && reviewerResult.requestedReviewers.length > 0
+        ? { requestedReviewers: reviewerResult.requestedReviewers }
+        : {}),
+      ...(reviewerResult && reviewerResult.requestedTeamReviewers.length > 0
+        ? { requestedTeamReviewers: reviewerResult.requestedTeamReviewers }
+        : {}),
     };
+  }
+
+  /*
+   * Best-effort CODEOWNERS reviewer request for a newly opened GitHub PR.
+   * Never throws so PR creation always succeeds.
+   */
+  private static async requestReviewersOnGitHub(data: {
+    installationId: string;
+    repository: CodeRepository;
+    pullRequestNumber: number;
+    baseRefName: string;
+    changedFiles: ReadonlyArray<string>;
+    authorLogin?: string | undefined;
+  }): Promise<CodeHostReviewerRequestResult | null> {
+    try {
+      const resolved: ResolvedCodeOwners =
+        await CodeOwnersResolver.resolveForPaths({
+          projectId: data.repository.projectId!,
+          repository: data.repository,
+          branchName: data.baseRefName,
+          filePaths: data.changedFiles,
+          excludeHandles: data.authorLogin ? [data.authorLogin] : [],
+          readFile: async (filePath: string): Promise<string | null> => {
+            const file: GitHubFileContent | null =
+              await GitHubUtil.getFileContent({
+                installationId: data.installationId,
+                organizationName: data.repository.organizationName!,
+                repositoryName: data.repository.repositoryName!,
+                branchName: data.baseRefName,
+                filePath,
+              });
+
+            return file ? file.content : null;
+          },
+        });
+
+      if (
+        resolved.reviewers.length === 0 &&
+        resolved.teamReviewers.length === 0
+      ) {
+        return null;
+      }
+
+      return await GitHubUtil.requestPullRequestReviewers({
+        installationId: data.installationId,
+        organizationName: data.repository.organizationName!,
+        repositoryName: data.repository.repositoryName!,
+        pullRequestNumber: data.pullRequestNumber,
+        reviewers: resolved.reviewers,
+        teamReviewers: resolved.teamReviewers,
+      });
+    } catch (error) {
+      logger.warn(
+        `CodeFixPullRequestOpener: best-effort GitHub CODEOWNERS reviewer request failed for PR #${data.pullRequestNumber}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+
+      return null;
+    }
   }
 
   /*

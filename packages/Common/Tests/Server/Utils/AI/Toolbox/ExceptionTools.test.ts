@@ -1,5 +1,13 @@
 import TelemetryException from "../../../../../Models/DatabaseModels/TelemetryException";
 import TelemetryExceptionService from "../../../../../Server/Services/TelemetryExceptionService";
+import TelemetrySourceMapService from "../../../../../Server/Services/TelemetrySourceMapService";
+import ExceptionStackFrameEnricher from "../../../../../Server/Utils/Telemetry/ExceptionStackFrameEnricher";
+import {
+  MinifiedStackFrame,
+  ResolveStackTraceResult,
+  ResolvedStackFrame,
+} from "../../../../../Types/Telemetry/SourceMap";
+import SourceMapResolver from "../../../../../Server/Utils/Telemetry/SourceMapResolver";
 import AIToolbox, {
   ToolCallOutcome,
 } from "../../../../../Server/Utils/AI/Toolbox/Index";
@@ -91,6 +99,10 @@ function exception(data: {
   lastSeenAt?: Date;
   isResolved?: boolean;
   fingerprint?: string;
+  primaryEntityId?: ObjectID;
+  stackTrace?: string;
+  firstSeenInRelease?: string;
+  lastSeenInRelease?: string;
 }): TelemetryException {
   const result: TelemetryException = new TelemetryException();
   result._id = exceptionId.toString();
@@ -115,6 +127,18 @@ function exception(data: {
   if (data.fingerprint !== undefined) {
     result.fingerprint = data.fingerprint;
   }
+  if (data.primaryEntityId !== undefined) {
+    result.primaryEntityId = data.primaryEntityId;
+  }
+  if (data.stackTrace !== undefined) {
+    result.stackTrace = data.stackTrace;
+  }
+  if (data.firstSeenInRelease !== undefined) {
+    result.firstSeenInRelease = data.firstSeenInRelease;
+  }
+  if (data.lastSeenInRelease !== undefined) {
+    result.lastSeenInRelease = data.lastSeenInRelease;
+  }
   return result;
 }
 
@@ -133,10 +157,12 @@ function lastSeenBound(spy: jest.SpyInstance, index: number = 0): Date {
 }
 
 beforeEach(() => {
+  ExceptionStackFrameEnricher.clearCache();
   jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
 });
 
 afterEach(() => {
+  ExceptionStackFrameEnricher.clearCache();
   jest.restoreAllMocks();
 });
 
@@ -164,6 +190,10 @@ describe("top_exceptions", () => {
       firstSeenAt: true,
       lastSeenAt: true,
       isResolved: true,
+      primaryEntityId: true,
+      stackTrace: true,
+      firstSeenInRelease: true,
+      lastSeenInRelease: true,
     });
 
     const query: JSONObject = call["query"] as JSONObject;
@@ -391,6 +421,132 @@ describe("top_exceptions", () => {
     await expect(TopExceptionsTool.execute({}, context())).rejects.toThrow(
       "database down",
     );
+  });
+
+  test("enriches minified JS/TS exceptions with resolved source paths, functions, and redacted snippets for the LLM", async () => {
+    const serviceId: ObjectID = new ObjectID(
+      "22222222-2222-4222-8222-222222222222",
+    );
+    const fixtureMap: string = JSON.stringify({
+      version: 3,
+      file: "main.abc123.js",
+      names: ["greet", "name", "onSelect"],
+      sources: ["webpack://storefront/./src/greet.ts"],
+      sourcesContent: [
+        [
+          "export function greet(user) {",
+          "  const name = user.name;",
+          "  return name;",
+          "}",
+          "",
+          "export function onSelect(item) {",
+          '  const password = "secretValue99";',
+          "  return greet(item.owner);",
+          "}",
+        ].join("\n"),
+      ],
+      mappings: "AAAgBA,oBACRC,yBAIQC,eACPF",
+    });
+
+    jest.spyOn(TelemetryExceptionService, "findBy").mockResolvedValue([
+      exception({
+        exceptionType: "TypeError",
+        message: "Cannot read properties of undefined (reading 'owner')",
+        occuranceCount: 150,
+        primaryEntityId: serviceId,
+        lastSeenInRelease: "web-2.0.0",
+        stackTrace:
+          "TypeError: Cannot read properties of undefined\n    at e.onSelect (https://shop.example.com/assets/main.abc123.js:1:46)",
+      }),
+    ]);
+
+    jest
+      .spyOn(TelemetrySourceMapService, "resolveFramesForService")
+      .mockImplementation(
+        async (data: {
+          projectId: ObjectID;
+          serviceId: ObjectID;
+          serviceVersion: string;
+          frames: Array<MinifiedStackFrame>;
+        }): Promise<ResolveStackTraceResult> => {
+          const resolved: Array<ResolvedStackFrame> =
+            SourceMapResolver.resolveFrames(data.frames, [
+              { bundlePath: "assets/main.abc123.js", content: fixtureMap },
+            ]);
+          return {
+            frames: resolved,
+            resolvedCount: resolved.filter((f: ResolvedStackFrame): boolean => {
+              return f.resolved;
+            }).length,
+            sourceMapCount: 1,
+            sourceMapsSkippedForSize: 0,
+          };
+        },
+      );
+
+    const result: ToolExecutionResult = await TopExceptionsTool.execute(
+      {},
+      context(),
+    );
+
+    expect(result.dataForLlm).toContain(
+      "topFrame=src/greet.ts:6:17 (onSelect)",
+    );
+    expect(result.dataForLlm).toContain(
+      "resolvedFrames=src/greet.ts:6:17 (onSelect)",
+    );
+    expect(result.dataForLlm).toContain("sourceSnippet=");
+    expect(result.dataForLlm).toContain("export function onSelect(item)");
+    // Secrets inside sourcesContent must never egress to the model.
+    expect(result.dataForLlm).not.toContain("secretValue99");
+    // Widget items remain clean and compact.
+    expect(
+      (result.widget?.data.items || [])[0]!["sourceSnippet"],
+    ).toBeUndefined();
+  });
+
+  test("falls back cleanly to raw topFrame when no source map exists for the release", async () => {
+    const serviceId: ObjectID = new ObjectID(
+      "22222222-2222-4222-8222-222222222223",
+    );
+    jest.spyOn(TelemetryExceptionService, "findBy").mockResolvedValue([
+      exception({
+        exceptionType: "TypeError",
+        message: "boom",
+        occuranceCount: 12,
+        primaryEntityId: serviceId,
+        lastSeenInRelease: "web-unmapped",
+        stackTrace: "TypeError: boom\n    at e (dist/main.a8f1b2.js:1:48219)",
+      }),
+    ]);
+    jest
+      .spyOn(TelemetrySourceMapService, "resolveFramesForService")
+      .mockResolvedValue({
+        frames: [
+          {
+            functionName: "e",
+            fileName: "dist/main.a8f1b2.js",
+            lineNumber: 1,
+            columnNumber: 48219,
+            inApp: true,
+            resolved: false,
+          },
+        ],
+        resolvedCount: 0,
+        sourceMapCount: 0,
+        sourceMapsSkippedForSize: 0,
+      });
+
+    const result: ToolExecutionResult = await TopExceptionsTool.execute(
+      {},
+      context(),
+    );
+
+    expect(result.dataForLlm).toContain(
+      "topFrame=dist/main.a8f1b2.js:1:48219 (e)",
+    );
+    expect(result.dataForLlm).not.toContain("resolvedFrames=");
+    expect(result.dataForLlm).not.toContain("sourceSnippet=");
   });
 });
 

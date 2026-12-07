@@ -447,7 +447,11 @@ const CodeTaskList: FunctionComponent<ComponentProps> = (
     selectedIds.size > 0 || retryResult ? (
       <div
         data-testid="code-task-list-bulk"
-        className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-100 bg-gray-50 px-4 py-2 text-sm sm:px-5"
+        className={`flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-2.5 text-sm sm:px-5 ${
+          selectedIds.size > 0
+            ? "border-indigo-200 bg-indigo-50"
+            : "border-gray-200 bg-gray-50"
+        }`}
       >
         <span role="status" className="min-w-0">
           {selectedIds.size > 0 ? (
@@ -692,7 +696,7 @@ const CodeTaskList: FunctionComponent<ComponentProps> = (
         })}
       </ul>
       {count > tasks.length ? (
-        <div className="border-t border-gray-100 px-4 py-3 text-center">
+        <div className="border-t border-gray-100 bg-gray-50 px-4 py-3 text-center">
           <button
             type="button"
             data-testid="code-task-list-more"
@@ -938,9 +942,9 @@ export const CodeTaskRow: FunctionComponent<CodeTaskRowProps> = (
         key="repository"
         data-testid="code-task-row-repository"
         title={props.repositoryName}
-        className="inline-flex min-w-0 items-center gap-1 text-gray-600"
+        className="inline-flex min-w-0 items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 font-medium text-gray-700"
       >
-        <span className="inline-flex flex-shrink-0 text-gray-400">
+        <span className="inline-flex flex-shrink-0 text-gray-500">
           <CodeHostMark
             provider={props.repositoryHost?.provider}
             hostProduct={props.repositoryHost?.hostProduct}
@@ -976,7 +980,7 @@ export const CodeTaskRow: FunctionComponent<CodeTaskRowProps> = (
       <span
         key="pull-request"
         data-testid="code-task-row-pull-request"
-        className="inline-flex items-center gap-1"
+        className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 font-medium text-gray-700"
       >
         <GitPullRequestMark className="h-3 w-3 flex-shrink-0" />
         {translator.translateTemplate(
@@ -1059,20 +1063,20 @@ export const CodeTaskRow: FunctionComponent<CodeTaskRowProps> = (
           aria-label={translator.translateTemplate("Select {{name}}", {
             name: title,
           })}
-          className="ml-4 mt-3.5 h-4 w-4 flex-shrink-0 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 sm:ml-5"
+          className="ml-4 mt-4 h-4 w-4 flex-shrink-0 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 sm:ml-5"
         />
       ) : props.hasSelectColumn ? (
         <span
           aria-hidden="true"
           data-testid="code-task-row-select-space"
-          className="ml-4 mt-3.5 h-4 w-4 flex-shrink-0 sm:ml-5"
+          className="ml-4 mt-4 h-4 w-4 flex-shrink-0 sm:ml-5"
         />
       ) : (
         <></>
       )}
       <Link
         to={getTaskRoute(task.id)}
-        className={`group flex min-w-0 flex-1 items-start gap-3 py-3 pr-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:bg-gray-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 sm:pr-5 ${
+        className={`group flex min-w-0 flex-1 items-start gap-3 py-3.5 pr-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:bg-gray-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 sm:pr-5 ${
           hasBoxColumn ? "pl-3" : "pl-4 sm:pl-5"
         }`}
       >
@@ -1085,7 +1089,8 @@ export const CodeTaskRow: FunctionComponent<CodeTaskRowProps> = (
           <p
             data-testid="code-task-row-title"
             dir={titleDirection}
-            className={`line-clamp-2 break-words text-sm font-medium leading-5 text-gray-900 sm:line-clamp-1${
+            title={title}
+            className={`line-clamp-2 break-words text-sm font-medium leading-5 text-gray-900 transition-colors group-hover:text-indigo-600 sm:line-clamp-1${
               titleDirection
                 ? ` ${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
                 : ""
@@ -1095,28 +1100,30 @@ export const CodeTaskRow: FunctionComponent<CodeTaskRowProps> = (
           </p>
           <CodeMetaList
             dataTestId="code-task-row-meta"
-            className="mt-1 text-xs text-gray-500"
+            className="mt-1.5 text-xs text-gray-500"
             items={meta}
           />
           {failure ? (
-            <p
-              data-testid="code-task-row-error"
-              dir={failureDirection}
-              className={`mt-1 line-clamp-2 break-words text-xs text-red-700${
-                failureDirection
-                  ? ` ${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
-                  : ""
-              }`}
-            >
-              <IsolatedText text={failure} />
-            </p>
+            <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5">
+              <p
+                data-testid="code-task-row-error"
+                dir={failureDirection}
+                className={`line-clamp-2 break-words text-xs leading-5 text-red-700${
+                  failureDirection
+                    ? ` ${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
+                    : ""
+                }`}
+              >
+                <IsolatedText text={failure} />
+              </p>
+            </div>
           ) : (
             <></>
           )}
           {props.notTriedAgainReason ? (
             <p
               data-testid="code-task-row-not-tried-again"
-              className="mt-1 break-words text-xs font-medium text-red-800"
+              className="mt-1.5 break-words text-xs font-medium text-red-800"
             >
               {translator.translateTemplate(CODE_TASK_ROW_NOT_TRIED_AGAIN, {
                 reason: errorInSentence(props.notTriedAgainReason),
@@ -1150,7 +1157,7 @@ export const CodeTaskRow: FunctionComponent<CodeTaskRowProps> = (
             data-testid="code-task-row-retry-button"
             disabled={props.isRetrying}
             onClick={props.onRetry}
-            className={`rounded-md bg-white px-2.5 py-1 text-xs font-medium text-gray-700 shadow-sm ring-1 ring-inset ring-gray-300 ${getHandDrawnButtonStateClassName(
+            className={`rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-gray-700 shadow-sm ring-1 ring-inset ring-gray-300 ${getHandDrawnButtonStateClassName(
               {
                 isBusy: props.isRetrying,
                 hoverClassName: "hover:bg-gray-50",
@@ -1174,6 +1181,16 @@ export const CodeTaskRow: FunctionComponent<CodeTaskRowProps> = (
  * language, at any width the list is given - so the filters never wrap
  * beside it.
  */
+const CODE_TASK_FILTER_DOT_CLASS_NAMES: Partial<
+  Record<CodeTaskListFilter, string>
+> = {
+  [CodeTaskListFilter.InProgress]: "bg-indigo-500",
+  [CodeTaskListFilter.WaitingForYou]: "bg-amber-500",
+  [CodeTaskListFilter.PullRequestOpen]: "bg-purple-500",
+  [CodeTaskListFilter.Failed]: "bg-red-500",
+  [CodeTaskListFilter.Done]: "bg-emerald-500",
+};
+
 const CodeTaskListToolbar: FunctionComponent<{
   filter: CodeTaskListFilter;
   counts: CodeTaskListCountsJSON | null;
@@ -1194,17 +1211,20 @@ const CodeTaskListToolbar: FunctionComponent<{
   return (
     <div
       data-testid="code-task-list-toolbar"
-      className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-gray-100 px-4 py-3 sm:px-5"
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 border-b border-gray-200 bg-gray-50 px-4 py-3 sm:px-5"
     >
       <div
         role="group"
         aria-label={translator.translateText("Filter tasks")}
-        className="flex flex-wrap gap-1.5"
+        className="flex flex-wrap items-center gap-1.5"
       >
         {CODE_TASK_LIST_FILTERS.map(
           (entry: { filter: CodeTaskListFilter; label: string }) => {
             const isActive: boolean = entry.filter === props.filter;
             const count: number | undefined = props.counts?.[entry.filter];
+            const dotClassName: string | undefined =
+              CODE_TASK_FILTER_DOT_CLASS_NAMES[entry.filter];
+            const isZero: boolean = count === 0;
 
             return (
               <button
@@ -1217,16 +1237,30 @@ const CodeTaskListToolbar: FunctionComponent<{
                 }}
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   isActive
-                    ? "bg-indigo-50 text-indigo-700 ring-indigo-600/30"
-                    : "bg-white text-gray-600 ring-gray-200 hover:bg-gray-50"
+                    ? "bg-indigo-50 text-indigo-700 shadow-sm ring-indigo-600/30"
+                    : isZero
+                      ? "bg-white text-gray-500 ring-gray-200 hover:bg-gray-100 hover:text-gray-700"
+                      : "bg-white text-gray-700 ring-gray-200 hover:bg-gray-100 hover:text-gray-900"
                 }`}
               >
+                {dotClassName ? (
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${
+                      isZero && !isActive ? "bg-gray-400" : dotClassName
+                    }`}
+                  />
+                ) : (
+                  <></>
+                )}
                 {translator.translateText(entry.label)}
                 {count !== undefined ? (
                   <span
                     data-testid="code-task-filter-count"
-                    className={`tabular-nums ${
-                      isActive ? "text-indigo-600" : "text-gray-500"
+                    className={`rounded-full px-1.5 text-xs tabular-nums ${
+                      isActive
+                        ? "bg-indigo-100 text-indigo-700"
+                        : "bg-gray-100 text-gray-600"
                     }`}
                   >
                     {translator.formatNumber(count)}
@@ -1241,12 +1275,13 @@ const CodeTaskListToolbar: FunctionComponent<{
       </div>
       {/*
         The search as every table's: a magnifier, and an x that empties it.
-        It takes the rest of the filters' line, and a line of its own (the
-        list's width) once that rest is narrower than 12rem.
+        It takes the rest of the filters' line (capped on extra-wide screens
+        so it stays balanced on the right), and a full-width line of its own
+        once that rest is narrower than 12rem.
       */}
       <label
         data-testid="code-task-list-search-box"
-        className="flex h-8 min-w-[12rem] flex-1 cursor-text items-center gap-2 rounded-md bg-white px-2.5 shadow-sm ring-1 ring-inset ring-gray-300 focus-within:ring-2 focus-within:ring-indigo-600"
+        className="flex h-8 min-w-[12rem] flex-1 cursor-text items-center gap-2 rounded-lg bg-white px-2.5 shadow-sm ring-1 ring-inset ring-gray-300 focus-within:ring-2 focus-within:ring-indigo-600 2xl:max-w-sm"
       >
         <Icon
           icon={IconProp.Search}

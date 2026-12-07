@@ -17,10 +17,7 @@ import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
 import Response from "Common/Server/Utils/Response";
 import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInstallKind";
 import { AddressCheckResult } from "Common/Types/InstallationHealth/AddressCheck";
-import {
-  InstallationHealthTlsCertificateIssue,
-  InstallationHealthUploadedCertificates,
-} from "Common/Types/InstallationHealth/InstallationHealth";
+import { InstallationHealthTlsCertificateIssue } from "Common/Types/InstallationHealth/InstallationHealth";
 import {
   NetworkCheckResult,
   NetworkCheckService,
@@ -28,6 +25,7 @@ import {
 } from "Common/Types/InstallationHealth/NetworkCheck";
 import NetworkPageUtil, {
   NetworkPageAnswer,
+  NetworkPageCustomDomainCertificates,
   NetworkPageCustomDomainCounts,
   NetworkPageVisitors,
 } from "Common/Types/InstallationHealth/NetworkPage";
@@ -142,7 +140,7 @@ export const runNetworkCheck: () => Promise<NetworkCheckResult> =
  * (#12982), each within NETWORK_PAGE_READ_TIMEOUT_MS: one that fails or
  * takes longer is null, and the page says it could not be read, so the page
  * answers within seconds whatever is slow. AdminHealth hands them over:
- * they are OneUptime Health's own readers.
+ * OneUptime Health's own readers, and the custom domains' counts.
  */
 export interface NetworkPageReaders {
   // The last address check, while it is fresh: never a new one.
@@ -150,8 +148,10 @@ export interface NetworkPageReaders {
   servedCertificate: () => Promise<ServedCertificateFact | null>;
   visitors: () => Promise<NetworkPageVisitors | null>;
   customDomainCounts: () => Promise<NetworkPageCustomDomainCounts | null>;
+  // Every custom domain's certificates, counted (#13012: never HOST's alone).
+  customDomainCertificates: () => Promise<NetworkPageCustomDomainCertificates | null>;
+  // HOST's own certificate, as What needs attention reads it.
   tlsCertificateIssues: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
-  uploadedCertificatesExpiring: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
 }
 
 export const NETWORK_PAGE_READ_TIMEOUT_MS: number = 5 * 1000;
@@ -208,8 +208,8 @@ export const readNetworkPage: (data: {
     servedCertificate,
     visitors,
     customDomainCounts,
+    customDomainCertificates,
     tlsCertificateIssues,
-    uploadedCertificatesExpiring,
   ] = await Promise.all([
     data.address
       ? Promise.resolve(data.address)
@@ -229,13 +229,13 @@ export const readNetworkPage: (data: {
       data.readers.customDomainCounts,
       "the custom domains",
     ),
+    readWithin<NetworkPageCustomDomainCertificates>(
+      data.readers.customDomainCertificates,
+      "the custom domains' certificates",
+    ),
     readWithin<Array<InstallationHealthTlsCertificateIssue>>(
       data.readers.tlsCertificateIssues,
-      "the certificates OneUptime got",
-    ),
-    readWithin<Array<InstallationHealthUploadedCertificates>>(
-      data.readers.uploadedCertificatesExpiring,
-      "the uploaded certificates",
+      "HOST's certificate",
     ),
   ]);
 
@@ -249,8 +249,8 @@ export const readNetworkPage: (data: {
       servedCertificate: servedCertificate,
       visitors: visitors,
       customDomainCounts: customDomainCounts,
+      customDomainCertificates: customDomainCertificates,
       tlsCertificateIssues: tlsCertificateIssues,
-      uploadedCertificatesExpiring: uploadedCertificatesExpiring,
       network: data.network,
     },
     readAt: new Date(),

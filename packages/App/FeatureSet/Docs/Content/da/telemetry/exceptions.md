@@ -169,7 +169,7 @@ AI har først brug for tre ting: en LLM-udbyder, et forbundet lager (på GitHub,
 
 ## Find og ret nye og stigende undtagelser med AI
 
-Hvert 15. minut gennemgår OneUptime dine undtagelser for nye, for dem, der pludselig sker langt oftere, og for tjenester, hvis undtagelser ikke har noget stack trace, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request for dem, den kan rette. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hvert 15. minut gennemgår OneUptime dine undtagelser for nye, for dem, der pludselig sker langt oftere, og for tjenester, hvis undtagelser ikke har noget stack trace, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request for dem, den kan rette, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
 | Fund | Hvornår OneUptime opretter det | Pull requesten |
 | --- | --- | --- |
@@ -183,13 +183,13 @@ OneUptime AI åbner kun selv en for en undtagelse, der er rejst i din egen kode:
 
 ### Slå det til
 
-**Undtagelser → AI → Indstillinger** rummer kontakten **Find og ret nye og stigende undtagelser**, der er slået til for nye projekter. Mens den er slået fra, hører nye og stigende undtagelser som før til AI-indsigter: se [AI SRE](/docs/ai/ai-sre#indsigter-proaktiv-detektion). Er **Aktivér AI** slået fra, findes de stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et lager forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert lager ændres på den Runner, som lageret vælger i Kode.
+**Undtagelser → AI → Indstillinger** rummer to kontakter: **Find nye og stigende undtagelser**, der er slået til som standard for alle projekter (skrivebeskyttet; ændrer ingen kode), og **Ret nye og stigende undtagelser med pull requests**, der er slået fra, indtil du slår den til. Mens **Find nye og stigende undtagelser** er slået fra, hører nye og stigende undtagelser som før til AI-indsigter: se [AI SRE](/docs/ai/ai-sre#indsigter-proaktiv-detektion). Er **Aktivér AI** slået fra, findes de stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et lager forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert lager ændres på den Runner, som lageret vælger i Kode.
 
 OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), én for hvert fund, og aldrig flere end et lagers grænse for åbne AI-pull requests.
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks hver undtagelse, den finder, og åbner en pull request for hver, den kan rette. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI straks hver undtagelse, den finder, og åbner en pull request for hver, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |

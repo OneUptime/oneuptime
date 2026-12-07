@@ -10,11 +10,11 @@ OneUptime 每 5 分鐘檢查一次自己：它的資料庫、它的背景工作�
 - [ClickHouse 健康狀態](#clickhouse-健康狀態): 被拒絕的寫入、mutation、parts、它的磁碟和它的結構描述。
 - [遙測與時鐘](#遙測與時鐘): 被拒絕的遙測資料，以及不一致的時鐘。
 - [探測器](#探測器): 批次處理、Ping、合成瀏覽器和副本。
-- [Address and certificates](#位址與憑證): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
-- [設定、授權與訊息傳遞](#設定授權與訊息傳遞): 環境變數、啟動時的移轉、主要管理員的雙重驗證、Enterprise 授權、訊息傳遞與自訂管道，以及 Slack 和 Microsoft Teams。
-- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
+- [位址與憑證](#位址與憑證): 訪客位址、即時更新、OneUptime 前方的代理、TLS，以及你自己的憑證授權單位。
+- [設定、授權與訊息傳遞](#設定授權與訊息傳遞): 環境變數、啟動遷移、主要管理員的雙重驗證、Enterprise 授權、訊息傳遞與自訂管道，以及 Slack 和 Microsoft Teams。
+- [從主機和叢集看到的](#從主機和叢集看到的): 排程的 doctor 在伺服器或叢集中發現的問題，以及它的報告何時停止。
 - [無法執行的檢查](#無法執行的檢查): OneUptime 無法讀取它要檢查的內容時。
-- [有專屬指南的發現](#有專屬指南的發現): 移轉與升級、背景和排程工作、處理程序和版本、ClickHouse 被拒絕的寫入和保留期、密鑰、心跳、網路、Twilio 的回呼，以及更新。
+- [有專屬指南的發現](#有專屬指南的發現): 遷移與升級、背景和排程工作、處理程序和版本、ClickHouse 被拒絕的寫入和保留期、密鑰、心跳、網路、Twilio 的回呼，以及更新。
 :::
 
 ## 開始之前
@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL 已接近 `max_connections`。一旦每條連線都被占用，它就會拒絕新連線，而請求和背景工作都會失敗。
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+OneUptime 健康狀態會把每條連線與 OneUptime 的角色能開啟的連線數相比，並在它的發現、**健康狀態 > 容量** 和其電子郵件，以及故障通知中，以同一條規則判斷。從 80% 起值得查看：容量頁面會說它接近上限，並以電子郵件通知主要管理員。從 90% 起是需要修正的問題：容量電子郵件會標示為嚴重，並發出故障通知。連線數回到 80% 以下後，通知會說明問題已結束。
 
 :::tabs
 @tab Docker Compose
@@ -209,7 +209,7 @@ echo "SELECT pg_terminate_backend(<blocking_pid>);" | kubectl exec -i my-oneupti
 
 ### PostgreSQL 長時間交易
 
-某個交易已開啟超過一小時，因此 vacuum 無法移除它可能仍看得到的資料列：資料表及其索引會不斷變大，查詢也會變慢。OneUptime 自己的工作階段無法讓交易開啟這麼久，但它資料庫的其他用戶端可以：在 `BEGIN` 之後一直開著的 `psql`、執行很久的 `pg_dump`、報表工具、沒有人認可的已準備的交易，或備援伺服器或取用端已落後的複寫槽。發現會指出是哪一個：工作階段（附上處理程序 ID）、已準備的交易（附上 gid），或複寫槽。超過 6 小時，或讓 vacuum 落後超過 1 億個交易 ID 時，就是需要修正的問題。除非備份或還原卡住了，否則請讓它執行完畢，而且絕不要結束正在執行 OneUptime 移轉的工作階段：中途被結束的移轉會在下次啟動時重新開始。
+某個交易已開啟超過一小時，因此 vacuum 無法移除它可能仍看得到的資料列：資料表及其索引會不斷變大，查詢也會變慢。OneUptime 自己的工作階段無法讓交易開啟這麼久，但它資料庫的其他用戶端可以：在 `BEGIN` 之後一直開著的 `psql`、執行很久的 `pg_dump`、報表工具、沒有人認可的已準備的交易，或備援伺服器或取用端已落後的複寫槽。發現會指出是哪一個：工作階段（附上處理程序 ID）、已準備的交易（附上 gid），或複寫槽。超過 6 小時，或讓 vacuum 落後超過 1 億個交易 ID 時，就是需要修正的問題。除非備份或還原卡住了，否則請讓它執行完畢，而且絕不要結束正在執行 OneUptime 遷移的工作階段：中途被結束的遷移會在下次啟動時重新開始。
 
 :::tabs
 @tab Docker Compose
@@ -470,9 +470,9 @@ chart 的 Valkey 以 `noeviction` 啟動：如果你設定了 `valkey.commonConf
 
 ### Valkey 記憶體
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey 已接近它的 `maxmemory` 上限，或根本沒有設定上限。一旦滿了，它就會拒絕寫入：背景工作無法排入佇列，遙測資料也會被拒絕。
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+OneUptime 健康狀態會在它的發現、**健康狀態 > 容量** 和其電子郵件，以及故障通知中，以同一條規則判斷。從 `maxmemory` 的 70% 起值得查看：容量頁面會說它接近上限，並以電子郵件通知主要管理員。從 85% 起是需要修正的問題：OneUptime 在這時會拒絕遙測資料（`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`；當你把它設得更低時，從它自己的那一行起就是需要修正的問題），容量電子郵件會標示為嚴重，並發出故障通知。Valkey 回到 70% 以下後，通知會說明問題已結束。沒有 `maxmemory` 的 Valkey 也值得查看：它會一直增長，直到其伺服器的記憶體耗盡，然後被終止。
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey 已丟棄鍵值以騰出空間，連帶丟棄了背景工作、速率限制計數器或鎖定。這會在淘汰策略不是 `noeviction` 且記憶體已滿時發生。請兩者都修正，如 [Valkey 淘汰策略](#valkey-淘汰策略) 和 [Valkey 記憶體](#valkey-記憶體) 所示。
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey 會計算它從啟動以來淘汰的鍵值數。OneUptime 健康狀態會告訴你它在最近 30 分鐘內淘汰了多少，並附上啟動以來的數量：它每隔幾分鐘就會在 Valkey 中保存一次 Valkey 計數器的讀數，並加以比較。最後一次淘汰的半小時後，該發現就會消失，故障通知也一樣，不需要重新啟動 Valkey。沒有較早的讀數時，啟動不到一小時的 Valkey 上的計數會算作最近發生；執行較久的 Valkey 上的計數則不會說明，因為 OneUptime 無法判斷它是何時發生的。
 
 :::tabs
 @tab Docker Compose
@@ -510,7 +510,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 Valkey 因為達到 `maxclients` 而拒絕了連線。應用程式、背景工作程式和探測器的每條連線都算在內。
 
-As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
+與淘汰的鍵值一樣，OneUptime 健康狀態會告訴你它在最近 30 分鐘內拒絕了多少，而該發現會在最後一次拒絕的半小時後消失。在這段時間內達到 100 次起，就是需要修正的問題。
 
 :::tabs
 @tab Docker Compose
@@ -551,13 +551,13 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 磁碟區已滿：調高 `valkey.master.persistence.size`，然後執行 `helm upgrade`。
 :::
 
-### Valkey restarted
+### Valkey 已重新啟動
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+保存 OneUptime 佇列的 Valkey 在最近一天內重新啟動過：它的容器或 Pod 被重新啟動、因記憶體而被終止或被移到另一個節點，或它的伺服器重新開機。Valkey 預設不在磁碟上保存任何內容，因此它回來時是空的，而在其中等待的每項工作都會遺失：尚未傳送的通知（例如剛開啟之事件的電子郵件、簡訊和電話）、工作流程執行、等待輪到它們的重試，以及尚未處理的監測器結果和遙測資料。排程工作不會遺失：Valkey 恢復後，每台 OneUptime 伺服器都會重新新增它們。
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+該發現會在一天內說明 Valkey 重新啟動的時間。當 Valkey 保存了 append-only 檔案時，它會說明排入佇列的工作已保留。當 Valkey 在 OneUptime 執行時遺失了它所保存的內容，OneUptime 也會記錄哪些佇列有工作以及數量，而遺失遙測資料的發現和「停機和遺失的遙測資料」卡片會列出它們。
 
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+保留工作是有代價的：Valkey 會把每個變更寫入磁碟，寫入每秒同步一次的 append-only 檔案，這會佔用磁碟空間，並在慢速磁碟上增加一點延遲。在 Kubernetes 上，它的記憶體上限也會設得較低，以便為重寫檔案留出空間。
 
 :::tabs
 @tab Docker Compose
@@ -567,7 +567,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+若要在重新啟動後保留排入佇列的工作，請在 `config.env` 中設定 `VALKEY_APPEND_ONLY=yes`，然後執行 `npm start`。Valkey 會重新啟動一次以開啟此功能，而這次重新啟動不會保留它所保存的內容。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
@@ -575,7 +575,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | gr
 kubectl describe pod my-oneuptime-valkey-0
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+若要在重新啟動後保留排入佇列的工作，請讓佇列在一個獨立、保存在磁碟上的 Valkey 上執行（`valkey.queue.enabled: true`），或在快速的磁碟上設定 `valkey.master.persistence.enabled: true`，然後執行 `helm upgrade`。Kubernetes 不允許升級為 Valkey StatefulSet 新增磁碟區，因此在那之前，請刪除 StatefulSet 並讓它的 Pod 繼續執行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
 :::
 
 ## ClickHouse 健康狀態
@@ -680,7 +680,7 @@ kubectl get pvc
 
 ### ClickHouse 結構描述
 
-每次升級都會讓 ClickHouse 的資料表與該版本的模型同步。同步只會新增：類型與模型不同的欄位會保持原樣，而無法建立的具體化檢視會被略過，因此該檢視所填入的遙測資料會停止填入。OneUptime 健康狀態的 **移轉** 頁面會列出最近一次同步無法完成的項目。該版本的資料移轉仍可能變更它。當沒有剩下任何資料移轉時，請在 OneUptime 的 GitHub 上開一個 issue，附上該頁面列出的內容：變更欄位或重建檢視是資料移轉的工作。
+每次升級都會讓 ClickHouse 的資料表與該版本的模型同步。同步只會新增：類型與模型不同的欄位會保持原樣，而無法建立的具體化檢視會被略過，因此該檢視所填入的遙測資料會停止填入。OneUptime 健康狀態的 **遷移** 頁面會列出最近一次同步無法完成的項目。該版本的資料遷移仍可能變更它。當沒有剩下任何資料遷移時，請在 OneUptime 的 GitHub 上開一個 issue，附上該頁面列出的內容：變更欄位或重建檢視是資料遷移的工作。
 
 :::tabs
 @tab Docker Compose
@@ -941,7 +941,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## 位址與憑證
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+Admin Dashboard 中 **OneUptime 健康狀態** 下的 **網路與網域** 會在一個頁面上顯示本節檢查的內容，以及每個失敗項目的修正方法：以訪客開啟的方式開啟你的位址（它的名稱、它連到 OneUptime 時使用的主機名稱和 HTTPS、WebSocket、50 MB 的請求、透過 gRPC 的 OTLP、HSTS 以及大家拿到的憑證）、OneUptime 如何區分訪客的位址、各專案自訂網域的數量、其中憑證無法續約或即將到期的數量及原因，以及其設定所使用的、伺服器外部的每個服務（直接連線或透過你的對外代理伺服器）。它只會詢問你的設定所指定的主機。它只統計自訂網域的數量，不列出任何一個：每個網域都屬於其專案，該專案的 **設定健康狀況** 會說明它出了什麼問題。開啟頁面會顯示檢查上次的發現，並在過去一天內沒有執行過時執行它們；**再次執行** 會立即執行它們。**複製以提供給支援** 會複製全部內容，而支援套件在 `networkAndDomains` 中也包含相同的內容。
 
 ### 共用訪客位址
 
@@ -961,7 +961,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#使用你自己的反向代理) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) shows.
+`TRUSTED_PROXY_HOPS=2` 會計算你的代理和 OneUptime 的 ingress：每多一個會附加到 `X-Forwarded-For` 的代理（例如 CDN），就加一。然後執行 `npm start`。代理位於另一台機器上時，請用防火牆讓只有該代理能連到連接埠 80 和 443。[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理) 有每個步驟。自行結束每條連線的負載平衡器（例如 DigitalOcean 或 Hetzner 的）不會加上 `X-Forwarded-For`：請讓它傳送 PROXY 協定，並設定 `INGRESS_PROXY_PROTOCOL=true`，在 `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` 中填入它的位址，如 [在傳送 PROXY 協定的負載平衡器之後](/docs/installation/docker-compose#在傳送-proxy-協定的負載平衡器之後) 所示。
 @tab Kubernetes
 當 chart 的閘道 Service 是 `LoadBalancer` 或 `NodePort` 時，請在通往閘道的路上保留每位訪客的位址。在你的 Helm values 中設定以下內容，然後執行 `helm upgrade`：
 
@@ -973,12 +973,12 @@ nginx:
 
 在你自己的 ingress 控制器（`ingress.enabled`）後面時，請改為在控制器自己的 Service 上設定 `externalTrafficPolicy: Local`。chart 會讓閘道的 Service 成為內部 Service，使控制器成為唯一入口，並為控制器的類別設定 `trustedProxyHops`。
 
-A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
+自行結束連線的負載平衡器（例如 AWS Classic Load Balancer）無論政策為何都會顯示它自己的位址：請讓它傳送 PROXY 協定，並設定 `nginx.proxyProtocol.enabled: true`，在 `nginx.proxyProtocol.trustedAddresses` 中填入它的位址，如 chart 指南中的 [在傳送 PROXY 協定的負載平衡器之後](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) 所示；或在前方放置一個能讀取 PROXY 協定的 ingress 控制器，並透過 chart 的 Ingress 讓大家進來。不要為了彌補共用位址而調高 `trustedProxyHops`：超過訪客實際經過的代理後，它讀取的是訪客自己寫入的項目。
 :::
 
 ### 即時更新
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+頁面會透過連到 `/realtime/socket` 的連線自行更新。OneUptime 前方的代理若不傳遞 `Upgrade` 和 `Connection` 標頭，會讓 WebSocket 無法運作；會關閉保持開啟之連線的代理會切斷它們；把一個頁面的長輪詢請求分散到不同 App 伺服器的代理會破壞備援機制。當一整天的連線都沒有任何 WebSocket 時，OneUptime 會說明前方的代理阻擋了 WebSocket，並附上 [位址檢查](#oneuptime-前方的代理) 上次指出的代理的修正方法；只要有一條 WebSocket 連線就會清除它。
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ Pages update on their own through a connection to `/realtime/socket`. A proxy in
 OneUptime 的閘道會傳遞 WebSocket。在你自己的 ingress 控制器後面時，請把它的讀取和傳送逾時調高到一分鐘以上，並讓它傳遞 WebSocket：請參閱 [即時更新無法到達瀏覽器](/docs/installation/kubernetes#即時更新無法到達瀏覽器)。
 :::
 
-### The proxy in front of OneUptime
+### OneUptime 前方的代理
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+`npm run doctor` 和 `diagnose.sh` 會讓 OneUptime 像瀏覽器和匯出器一樣，透過前方的任何東西開啟大家使用的位址。每個無法通過的項目都是一項發現，並附上要在回應的那個代理中變更的那一行：
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#through-your-own-proxy) shows.
+- **主機名稱。** OneUptime 依 `Host` 標頭區分它自己的位址、狀態頁面和自訂網域，因此代理必須傳遞瀏覽器送出的那一個。Nginx：`proxy_set_header Host $host;`。Apache：`ProxyPreserveHost On`。
+- **HTTPS。** 結束 TLS 的代理必須傳送 `X-Forwarded-Proto: https`，否則 OneUptime 會寫出 `http://` 連結，也不會在 HTTPS 上保留登入 Cookie。Nginx：`proxy_set_header X-Forwarded-Proto $scheme;`。
+- **WebSocket。** 即時更新會在 `/realtime/` 上開啟 WebSocket。沒有它時，頁面會退回長輪詢，這比較慢，而且需要每個頁面的請求都到達同一台 App 伺服器。Nginx：`proxy_http_version 1.1;`、`proxy_set_header Upgrade $http_upgrade;` 和 `proxy_set_header Connection "upgrade";`。Cloudflare：**Network** 下的 **WebSockets**。
+- **50 MB 的請求。** OneUptime 接受最大 50 MB 的請求：附件、探測器的螢幕截圖、遙測資料批次。除非另行設定，Nginx 會拒絕超過 1 MB 的請求：`client_max_body_size 50M;`。ingress-nginx：註解 `nginx.ingress.kubernetes.io/proxy-body-size: 50m`。
+- **透過 gRPC 的 OTLP。** 除非匯出器會把 OTLP 透過 gRPC 傳送到這個位址，否則不需要變更。這時代理必須支援 HTTP/2，並把 `/opentelemetry.proto.collector.` 轉送到連接埠 4317，如 [透過你自己的代理](/docs/installation/docker-compose#透過你自己的代理) 所示。
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+OneUptime 會從代理的回應辨別它：它的 `Server` 和 `Via` 標頭，以及它的錯誤頁面。Nginx、ingress-nginx、Apache、Caddy、Traefik、HAProxy、Cloudflare，以及 AWS 和 Google Cloud 的負載平衡器各有自己的那一行；其他代理則會得到常見代理的那幾行。這項檢查會透過代理傳送約 55 MB 的資料，OneUptime 不會保留其中任何內容。伺服器自己的 `HOST`（例如 `localhost`）不會被檢查。
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#設定代理) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+在你的代理中變更發現所指出的那一行，重新載入代理，然後再次執行 `npm run doctor`。[設定代理](/docs/installation/docker-compose#設定代理) 提供了讓所有內容都能通過的 Caddy 和 Nginx 設定。沒有你自己的代理時，回應的是 OneUptime 的 ingress，它會讓所有內容通過。
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#檢查你的安裝) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+`diagnose.sh` 會從 app Pod 透過發行前方的任何東西執行這項檢查：[檢查你的安裝](/docs/installation/kubernetes#檢查你的安裝) 說明如何取得它。chart 的閘道會讓所有內容通過，`nginx` 類別的 ingress 控制器（`ingress.enabled`）搭配 chart 在其 Ingress 上設定的註解也一樣。對於其他類別，請把其控制器需要的內容加到 Helm values 的 `ingress.annotations` 中，然後執行 `helm upgrade`，並再次執行 `diagnose.sh`。叢集前方的負載平衡器或 CDN 則在它自己的主控台中設定。
 :::
 
 ### TLS 憑證
@@ -1037,18 +1037,18 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 ### TLS 憑證驗證
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` 會關閉 OneUptime 建立的每條 HTTPS 連線的憑證檢查，讓網路上的任何人都能讀取並變更它傳送的內容。請改為以一項設定信任你的網路所使用的憑證授權單位：[信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#信任你自己的憑證授權單位) 有每個步驟。
 
 :::tabs
 @tab Docker Compose
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
+從設定它的 `docker-compose.override.yml` 中移除 `NODE_TLS_REJECT_UNAUTHORIZED`：`config.env` 不會把它（以及 `NODE_EXTRA_CA_CERTS`）傳給任何容器。把你的憑證授權單位的憑證放在伺服器上的 PEM 檔案中，並在 `config.env` 中以 `TRUSTED_CA_CERTIFICATES_FILE` 指定它。然後執行 `npm start`。
 @tab Kubernetes
-Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
+把 `ssl.skipVerification` 設為 `false`，並從所有 `extraEnv` 中移除 `NODE_TLS_REJECT_UNAUTHORIZED`。在 `ssl.trustedCaBundle` 中提供你的憑證授權單位的憑證，它會把憑證掛載到每個執行 OneUptime 程式碼的 Pod 中。然後執行 `helm upgrade`。
 :::
 
-### Your own certificate authority
+### 你自己的憑證授權單位
 
-OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+除了公開的憑證授權單位之外，OneUptime 也會信任提供給它的你自己的憑證授權單位：用於 SMTP 轉送伺服器、SSO 提供者、Webhook、受監測的網站，或檢查 TLS 的代理伺服器。該發現會說明它們所在的檔案無法讀取或不含任何憑證，因此 OneUptime 會拒絕由它們簽署的伺服器；或說明其中某個即將到期或已經到期。
 
 :::tabs
 @tab Docker Compose
@@ -1057,7 +1057,7 @@ grep TRUSTED_CA_CERTIFICATES_FILE config.env
 openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
 ```
 
-The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+第二個指令會列出 `TRUSTED_CA_CERTIFICATES_FILE` 所指定檔案中的憑證：先列出每個憑證的到期時間，再列出其主體。請把你的憑證授權單位的憑證以 PEM 格式放進該檔案（包括續約後的憑證），並讓所有人都能讀取它（`chmod 644`）。然後重新啟動 OneUptime：先執行 `npm stop`，再執行 `npm start`。`npm run doctor` 也會檢查這個檔案。
 @tab Kubernetes
 ```bash
 helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
@@ -1065,36 +1065,10 @@ kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca
 openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
 ```
 
-The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+最後一個指令會列出憑證套件中的憑證：先列出每個憑證的到期時間，再列出其主體；使用 `ssl.trustedCaBundle.pem` 時，請自行把它們放進 `ca.pem`；使用 `ca.crt` 以外的鍵時，請以它取代 `ca\.crt`。請把你的憑證授權單位的憑證以 PEM 格式放進憑證套件中（包括續約後的憑證）。然後執行 `helm upgrade`；當憑證套件是你自己的 ConfigMap 或 Secret 時，請重新啟動 OneUptime 的 Pod：它們會在啟動時讀取它。
 :::
 
-[Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
-
-### 自訂網域憑證
-
-OneUptime 會為專案新增的每個自訂網域向 Let's Encrypt 訂購憑證，並自行更新。當某個網域的訂購持續失敗時，發現會指出它，並依原因在哪一方分開列出：
-
-- 只有該網域的專案才能修正的原因，例如它的 DNS 或 CAA 記錄：這台伺服器上不需要變更任何東西。在其專案的 **自訂網域** 頁面上，該網域的 **狀態** 會說明原因，而 OneUptime 會持續嘗試。
-- 這台伺服器這一方的原因，例如 Let's Encrypt 無法連到的連接埠 80，或從這裡無法連到 Let's Encrypt：每次訂購都會在網域旁記錄 Let's Encrypt 的原因。修正它之後，OneUptime 會自行更新這些憑證。
-
-專案上傳的憑證只能由專案自己更新：它會在其 **自訂網域** 頁面上傳更新後的憑證。
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-當 `worker` 容器在執行時，也請閱讀 `npm run logs --services=worker`。對網際網路開放這台伺服器的連接埠 80，並讓它能連到 Let's Encrypt。
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-使用 `worker.enabled` 時，也請閱讀 `kubectl logs deploy/my-oneuptime-worker`。讓 Let's Encrypt 能透過你的負載平衡器或 ingress 連到連接埠 80，並讓 Pod 能連到 Let's Encrypt。
-:::
+[信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#信任你自己的憑證授權單位) 有每個步驟。
 
 ## 設定、授權與訊息傳遞
 
@@ -1118,9 +1092,9 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 '<SETTING>'
 修正你 Helm values 中的值，然後執行 `helm upgrade`。
 :::
 
-### 啟動時的移轉
+### 啟動遷移
 
-OneUptime 每次啟動時，以及在 Kubernetes 上的每個 migrate Job 中，它的啟動移轉會套用環境所設定的內容，例如 `GLOBAL_LLM_PROVIDER_*` 的 LLM 提供者。失敗的移轉會被略過，讓 OneUptime 仍能啟動，而它要套用的內容並未套用。它的錯誤會顯示在 OneUptime 健康狀態的 **移轉** 頁面上和日誌中，指出要修正的內容，最常見的是某個設定。一旦移轉執行時不再失敗，發現就會消失。
+OneUptime 每次啟動時，以及在 Kubernetes 上的每個 migrate Job 中，它的啟動遷移會套用環境所設定的內容，例如 `GLOBAL_LLM_PROVIDER_*` 的 LLM 提供者。失敗的遷移會被略過，讓 OneUptime 仍能啟動，而它要套用的內容並未套用。它的錯誤會顯示在 OneUptime 健康狀態的 **遷移** 頁面上和日誌中，指出要修正的內容，最常見的是某個設定。一旦遷移執行時不再失敗，發現就會消失。
 
 :::tabs
 @tab Docker Compose
@@ -1128,14 +1102,14 @@ OneUptime 每次啟動時，以及在 Kubernetes 上的每個 migrate Job 中，
 npm run logs --services=app | grep -A 5 "Startup Migration Failed"
 ```
 
-修正 `config.env` 中的設定，然後執行 `npm start`：OneUptime 會在啟動時執行它的啟動移轉。
+修正 `config.env` 中的設定，然後執行 `npm start`：OneUptime 會在啟動時執行它的啟動遷移。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -A 5 "Startup Migration Failed"
 kubectl rollout restart deployment/my-oneuptime-app
 ```
 
-修正你 Helm values 中的值並執行 `helm upgrade`，或在沒有任何值變更時，重新啟動應用程式 Pod：每個 Pod 都會在啟動時執行啟動移轉。
+修正你 Helm values 中的值並執行 `helm upgrade`，或在沒有任何值變更時，重新啟動應用程式 Pod：每個 Pod 都會在啟動時執行啟動遷移。
 :::
 
 ### 主要管理員的雙重驗證
@@ -1314,16 +1288,16 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
 :::
 
-## Seen from the host and the cluster
+## 從主機和叢集看到的
 
-OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+OneUptime 從內部檢查自己，因此看不到自身不斷重新啟動的容器、正在填滿的伺服器磁碟，或從未啟動的 Pod。排程的 doctor 會從外部檢查這些，並把它發現的問題回報給 OneUptime 健康狀態：在 Docker Compose 上位於 **從主機看到的** 下，在 Kubernetes 上位於 **從叢集看到的** 下，每一項都附有它上次回報的時間。需要修正的發現會通知主要管理員一次，就像 OneUptime 自己的發現一樣。報告包含每項發現的說明和修正方法，絕不包含日誌行或設定。
 
-- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
-- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+- 在 Docker Compose 上，`npm start` 會排程每 15 分鐘執行一次 `npm run doctor -- --report`，使用 systemd 計時器，無法使用 systemd 時則使用 cron 行。`config.env` 中的 `DOCTOR_SCHEDULE` 指定執行頻率：`5m`、`10m`、`15m`、`30m` 或 `1h`，或 `off`。
+- 在 Kubernetes 上，Helm chart 的 doctor CronJob 每 15 分鐘在 OneUptime 的命名空間中執行一次 `diagnose.sh`。它的角色會讀取那裡的 OneUptime Pod、事件（event）、Job、Deployment、磁碟區宣告和自動調整器，但不會讀取密鑰、日誌，也不會開啟 shell。Helm values 中的 `doctor.schedule.everyMinutes` 指定執行頻率，`doctor.schedule.enabled: false` 則會關閉它。
 
-### Seen from the host or the cluster
+### 從主機或叢集看到的
 
-Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+每項發現都會說明 doctor 發現了什麼，以及修正方法。執行 doctor 以查看每項的完整內容：
 
 :::tabs
 @tab Docker Compose
@@ -1331,23 +1305,23 @@ Each finding gives what the doctor found, and its fix. Run the doctor to see eac
 npm run doctor
 ```
 
-Fix what it says. The next report leaves out what is fixed, and the finding goes.
+依它說的修正。下一份報告會略過已修正的項目，該發現就會消失。
 @tab Kubernetes
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+依它說的修正。CronJob 的下一份報告會略過已修正的項目，該發現就會消失。
 :::
 
-### No report from the scheduled doctor
+### 沒有來自排程 doctor 的報告
 
-OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+超過排程間隔的兩倍時間沒有收到報告時，OneUptime 健康狀態會說明這一點：在收到報告之前，只有主機或叢集才看得到的問題都不會被檢查。
 
 :::tabs
 @tab Docker Compose
-See whether the schedule runs, and why a run did not report:
+查看排程是否有執行，以及某次執行為何沒有回報：
 
 ```bash
 systemctl status oneuptime-doctor.timer
@@ -1355,16 +1329,16 @@ journalctl -u oneuptime-doctor.service -n 50
 npm run doctor -- --report
 ```
 
-Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+沒有 systemd 時，`crontab -l` 會顯示它的那一行，以 root 執行時則是 `/etc/cron.d/oneuptime-doctor`。`npm start` 會恢復排程。若要停止它，請在 `config.env` 中設定 `DOCTOR_SCHEDULE=off`，然後執行 `npm start`。
 @tab Kubernetes
-See the CronJob's last runs, and read one's log:
+查看 CronJob 最近的執行，並讀取其中一次的日誌：
 
 ```bash
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
 
-To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
+若要停止它，請在 Helm values 中把 `doctor.schedule.enabled` 設為 `false`，然後執行 `helm upgrade`。OneUptime 健康狀態會在最後一份報告的 7 天後停止等待它的報告。
 :::
 
 ## 無法執行的檢查
@@ -1388,7 +1362,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 
 | 發現 | 指南 |
 | --- | --- |
-| 資料庫移轉失敗或仍在執行，以及中途停止的升級 | [再次執行移轉](/docs/installation/upgrading#再次執行移轉) |
+| 資料庫遷移失敗或仍在執行，以及中途停止的升級 | [再次執行遷移](/docs/installation/upgrading#再次執行遷移) |
 | 背景工作、佇列工作程式、排程工作，以及 OneUptime 自己的檢查 | [沒有伺服器處理佇列時](/docs/self-hosted/architecture#沒有伺服器處理佇列時) |
 | 持續失敗的背景工作 | [背景工作持續失敗時](/docs/self-hosted/architecture#背景工作持續失敗時) |
 | 不執行、持續失敗或被略過的排程工作 | [排程工作停止或持續失敗時](/docs/self-hosted/architecture#排程工作停止或持續失敗時) |
@@ -1412,5 +1386,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | 無法到達這台伺服器的 Twilio 回呼 | [從私有部署發布回呼](/docs/self-hosted/twilio-integration#從私有部署發布回呼) |
 | Kubernetes 上的 Helm chart | [chart 警告的內容](/docs/installation/kubernetes#chart-警告的內容) |
 | 遙測寫入 | [預設值已變更的設定](/docs/installation/upgrading#預設值已變更的設定) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#更新快速開始) |
+| 版本、進行中的升級，以及由較新版本遷移過的資料庫 | [升級](/docs/installation/upgrading)，在獨立快速開始上則為 [更新快速開始](/docs/installation/docker-compose#更新快速開始) |
 | 資料存放區版本：比 OneUptime 執行所需的版本舊、已達生命週期終點，或比 OneUptime 測試過的版本新 | [資料存放區版本](/docs/installation/upgrading#資料存放區版本) |

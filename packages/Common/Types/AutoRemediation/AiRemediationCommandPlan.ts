@@ -19,6 +19,7 @@ import {
 } from "../ResourceAiAgent/ResourceAiAccess";
 import {
   AiRemediationCommandGitOps,
+  AiRemediationGitOpsLastingFix,
   AiRemediationGitOpsUtil,
   AiRemediationRevertWatch,
 } from "./AiRemediationGitOps";
@@ -26,6 +27,10 @@ import {
   parseRemediationTrackRecord,
   RemediationTrackRecord,
 } from "./RemediationTrackRecord";
+import {
+  TelemetryVerificationBaseline,
+  TelemetryVerificationBaselineUtil,
+} from "./TelemetryVerificationBaseline";
 import {
   OpenStackChangeReach,
   parseStoredOpenStackChangeReach,
@@ -270,6 +275,12 @@ export interface AiRemediationCommand {
    */
   revertWatch?: AiRemediationRevertWatch | undefined;
   /*
+   * Kubectl only: when GitOpsLastingFixTrigger resolves the owning GitOps
+   * repository (on temporary-mutation detection or controller putBackAt) and
+   * enqueues or proposes a lasting GitOps manifest/Helm/Kustomize PR.
+   */
+  gitOpsLastingFix?: AiRemediationGitOpsLastingFix | undefined;
+  /*
    * A change proposed for approval, on a resource whose agent can dry-run
    * it (a cloud account's Cloud AI agent): the latest dry run of it.
    * Absent when none was asked for.
@@ -313,6 +324,12 @@ export interface AiRemediationCommandPlan {
    * recovery sweep resumes it instead of leaving the cluster half-reverted.
    */
   rollbackHeartbeatAt?: string | undefined;
+  /*
+   * Pre-remediation telemetry / SLO snapshot captured for monitor-less
+   * subjects (TelemetryRemediationVerifier) so every verification sweep
+   * compares live post-remediation signals against one immutable baseline.
+   */
+  telemetryVerificationBaseline?: TelemetryVerificationBaseline | undefined;
 }
 
 /*
@@ -739,6 +756,14 @@ export class AiRemediationCommandPlanUtil {
     if (typeof json["rollbackHeartbeatAt"] === "string") {
       plan.rollbackHeartbeatAt = json["rollbackHeartbeatAt"];
     }
+    const telemetryVerificationBaseline:
+      | TelemetryVerificationBaseline
+      | undefined = TelemetryVerificationBaselineUtil.parse(
+      json["telemetryVerificationBaseline"],
+    );
+    if (telemetryVerificationBaseline) {
+      plan.telemetryVerificationBaseline = telemetryVerificationBaseline;
+    }
 
     return plan;
   }
@@ -815,18 +840,21 @@ export class AiRemediationCommandPlanUtil {
     };
   }
 
-  // A stored Kubectl step's GitOps facts and revert watch, when well-formed.
+  // A stored Kubectl step's GitOps facts, revert watch and lasting-fix link, when well-formed.
   private static parseKubectlFacts(
     obj: JSONObject,
-  ): Pick<AiRemediationCommand, "gitOps" | "revertWatch"> {
+  ): Pick<AiRemediationCommand, "gitOps" | "revertWatch" | "gitOpsLastingFix"> {
     const gitOps: AiRemediationCommandGitOps | undefined =
       AiRemediationGitOpsUtil.parseCommandGitOps(obj["gitOps"]);
     const revertWatch: AiRemediationRevertWatch | undefined =
       AiRemediationGitOpsUtil.parseRevertWatch(obj["revertWatch"]);
+    const gitOpsLastingFix: AiRemediationGitOpsLastingFix | undefined =
+      AiRemediationGitOpsUtil.parseLastingFix(obj["gitOpsLastingFix"]);
 
     return {
       ...(gitOps ? { gitOps } : {}),
       ...(revertWatch ? { revertWatch } : {}),
+      ...(gitOpsLastingFix ? { gitOpsLastingFix } : {}),
     };
   }
 

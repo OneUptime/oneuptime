@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 Draait u al een reverse proxy, zoals Caddy, Nginx of een load balancer? Houd `PROVISION_SSL=false`, zet `HTTP_PROTOCOL=https` en `TRUSTED_PROXY_HOPS=2`, en lees [Uw eigen reverse proxy gebruiken](/docs/installation/docker-compose#uw-eigen-reverse-proxy-gebruiken).
 
-Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
+Hebt u al een certificaat, van uw eigen certificeringsinstantie, een wildcardcertificaat of een dat u hebt gekocht? Houd `PROVISION_SSL=false` en lees [Uw eigen certificaat gebruiken](/docs/installation/docker-compose#uw-eigen-certificaat-gebruiken).
 @tab Kubernetes
 Zet deze waarden in `values.yaml` en pas ze daarna toe:
 
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Wilt u TLS liever beëindigen bij een eigen ingress-controller, laat dan `ssl.provision` uit, stel `httpProtocol: https` in, en stel `ingress.enabled: true` in met de `ingress.className` van uw controller. De chart maakt de Service van zijn gateway dan intern en stelt `trustedProxyHops` in, zodat OneUptime het eigen adres van elke bezoeker ziet.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+Wilt u in plaats daarvan een certificaat serveren dat u al hebt, laat dan `ssl.provision` uit en noem in `ssl.certificate.existingSecret` een `kubernetes.io/tls`-Secret dat het bevat: zie [Uw eigen certificaat gebruiken](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Het is gelukt als** `https://oneuptime.example.com` opent zonder certificaatwaarschuwing. Het eerste certificaat komt meestal binnen een paar minuten. Probeert u OneUptime op `localhost`? Sla deze stap over: een certificaat vraagt een domeinnaam. Vanaf dan controleert OneUptime-gezondheid in het Admin Dashboard het certificaat dat mensen op dit adres krijgen, wie het ook aanbiedt, en mailt het de hoofdbeheerders wanneer browsers het weigeren of wanneer het bijna verloopt. Een server die zijn eigen adres niet kan openen, achter hairpin-NAT of split DNS, zegt dat hij het niet kon controleren: een SSL-certificaatmonitor op het adres, in welk project ook, bewaakt het certificaat dan van buitenaf.
@@ -110,7 +110,7 @@ Open de registratielink met het installatietoken van uw server, en maak een acco
 
 ## De server afmaken
 
-De pagina **Serverinstelling** van het Admin Dashboard, op `/admin/setup`, somt op wat een nieuwe server nodig heeft, het belangrijkste eerst. E-mail, HTTPS en wie zich mag registreren zijn verplicht. Tweefactorauthenticatie voor elke hoofdbeheerder, sms en oproepen, een globale sonde, back-ups en updatecontroles worden aanbevolen: elke hoofdbeheerder zet tweefactorauthenticatie aan in het eigen profiel in het Dashboard, en tot die tijd noemen de checklist en de pagina OneUptime-gezondheid wie dat nog niet heeft gedaan. Elk punt heeft een knop die de plek opent waar het wordt ingesteld, en `npm start` eindigt met het adres van deze pagina.
+De pagina **Serverinstelling** van het Admin Dashboard, op `/admin/setup`, somt op wat een nieuwe server nodig heeft, het belangrijkste eerst. E-mail, HTTPS en wie zich mag registreren zijn verplicht. Tweefactorauthenticatie voor elke hoofdbeheerder, sms en oproepen, een globale sonde, back-ups en updatecontroles worden aanbevolen: elke hoofdbeheerder zet tweefactorauthenticatie aan in het eigen profiel in het Dashboard, en tot die tijd noemen de checklist en de pagina OneUptime-gezondheid wie dat nog niet heeft gedaan. Elk punt heeft een knop die de plek opent waar het wordt ingesteld, en `npm start` eindigt met het adres van deze pagina. Eén keer per dag, en binnen vijf minuten nadat hun instellingen zijn opgeslagen, vraagt OneUptime de providers van e-mail, sms en oproepen, WhatsApp en Telegram of ze de inloggegevens van deze server nog accepteren, zonder iets te versturen. Deze pagina en de instellingenpagina's van WhatsApp en Telegram zeggen wanneer ze voor het laatst zijn gecontroleerd, en een kanaal waarvan de provider ze weigerde, staat als mislukt, in de woorden van de provider, zoals in OneUptime-gezondheid.
 
 :::steps
 ### E-mail instellen

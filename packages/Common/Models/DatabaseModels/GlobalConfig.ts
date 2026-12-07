@@ -32,6 +32,11 @@ import {
   CallAndSmsProvider,
   DEFAULT_CALL_AND_SMS_PROVIDER,
 } from "../../Types/CallAndSMS/CallAndSmsProvider";
+import {
+  CALL_CAPABLE_PROVIDER_TYPES,
+  CallAndSmsProviderType,
+  SMS_CAPABLE_PROVIDER_TYPES,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import { Column, Entity } from "typeorm";
 
 /*
@@ -877,6 +882,120 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public callAndSmsGatewaySecret?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: [...SMS_CAPABLE_PROVIDER_TYPES],
+    title: "SMS Provider",
+    description:
+      "Independent provider used to send server SMS messages. When unset, falls back to Send SMS and Calls Through.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    unique: false,
+  })
+  public smsProvider?: CallAndSmsProviderType = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: [...CALL_CAPABLE_PROVIDER_TYPES],
+    title: "Call Provider",
+    description:
+      "Independent provider used to place server voice calls. When unset, falls back to Send SMS and Calls Through.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    unique: false,
+  })
+  public callProvider?: CallAndSmsProviderType = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "SMS Provider Configuration",
+    description:
+      "Non-secret settings for the configured server SMS providers, keyed by provider type.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public smsProviderConfig?: JSONObject = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "SMS Provider Secrets",
+    description:
+      "Encrypted credentials for the configured server SMS providers, keyed by provider type.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public smsProviderSecrets?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Call Provider Configuration",
+    description:
+      "Non-secret settings for the configured server voice call providers, keyed by provider type.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public callProviderConfig?: JSONObject = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Call Provider Secrets",
+    description:
+      "Encrypted credentials for the configured server voice call providers, keyed by provider type.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public callProviderSecrets?: string = undefined;
 
   @ColumnAccessControl({
     create: [],

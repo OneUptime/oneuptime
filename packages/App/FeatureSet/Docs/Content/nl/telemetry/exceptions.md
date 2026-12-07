@@ -169,7 +169,7 @@ AI heeft eerst drie dingen nodig: een LLM-provider, een gekoppelde repository (o
 
 ## Nieuwe en stijgende uitzonderingen vinden en oplossen met AI
 
-Elke 15 minuten doorzoekt OneUptime uw uitzonderingen op nieuwe, op uitzonderingen die plotseling veel vaker optreden en op services waarvan de uitzonderingen geen stacktrace hebben, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request voor elk inzicht dat het kan oplossen. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
+Elke 15 minuten doorzoekt OneUptime uw uitzonderingen op nieuwe, op uitzonderingen die plotseling veel vaker optreden en op services waarvan de uitzonderingen geen stacktrace hebben, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request voor elk inzicht dat het kan oplossen wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
 | Bevinding | Wanneer OneUptime die vastlegt | De pull request |
 | --- | --- | --- |
@@ -183,13 +183,13 @@ OneUptime AI opent er alleen zelf een voor een uitzondering die in uw eigen code
 
 ### Inschakelen
 
-**Uitzonderingen → AI → Instellingen** bevat de schakelaar **Nieuwe en stijgende uitzonderingen vinden en oplossen**, die voor nieuwe projecten aan staat. Zolang die uit staat, horen nieuwe en stijgende uitzonderingen zoals voorheen bij de AI-inzichten: zie [AI SRE](/docs/ai/ai-sre#inzichten-proactieve-detectie). Staat **AI inschakelen** uit, dan worden ze nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
+**Uitzonderingen → AI → Instellingen** bevat twee schakelaars: **Nieuwe en stijgende uitzonderingen vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Nieuwe en stijgende uitzonderingen oplossen met pull requests**, uit totdat u deze aanzet. Zolang **Nieuwe en stijgende uitzonderingen vinden** uit staat, horen nieuwe en stijgende uitzonderingen zoals voorheen bij de AI-inzichten: zie [AI SRE](/docs/ai/ai-sre#inzichten-proactieve-detectie). Staat **AI inschakelen** uit, dan worden ze nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
 OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 
-Zonder regel onderzoekt OneUptime AI elke uitzondering die het vindt meteen en opent een pull request voor elke uitzondering die het kan oplossen. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
+Zonder regel onderzoekt OneUptime AI elke gevonden uitzondering meteen en opent voor elke uitzondering die het kan oplossen een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
 
 | Stap | Wat die beslist |
 | --- | --- |

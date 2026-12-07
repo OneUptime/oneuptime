@@ -280,37 +280,37 @@ App रेप्लिका के बारे में संदेश उ�
 
 अपने विकल्पों के नीचे, कार्ड वह सब कुछ सूचीबद्ध करता है जिसके बारे में वह बताता है, आख़िरी बार कब बताया, और उसका अगला संदेश कहाँ जाएगा। यह बताता है कि पुश कितने डिवाइस तक पहुँचता है, और तब चेतावनी देता है जब ईमेल रुकने के बारे में किसी को नहीं बताया जाएगा। **परीक्षण भेजें** चुने गए हर तरीके से एक परीक्षण भेजता है, और बताता है कि हर एक का क्या हुआ।
 
-### A weekly summary
+### साप्ताहिक सारांश
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+हर सोमवार सुबह, सर्वर के समय से 08:00 और 09:00 के बीच, हर मास्टर एडमिन और **एडमिन सूचना ईमेल** को एक ईमेल मिलता है, जो OneUptime स्वास्थ्य के हफ़्ते का सारांश देता है:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- हर दिन का स्वास्थ्य स्कोर: उसकी जाँचों में से उनका हिस्सा जिनमें ठीक करने को कुछ नहीं था;
+- क्या अब भी खुला है, और हफ़्ते में क्या खुला और साफ़ हुआ, पहले वह जिसे ठीक करना है और फिर जो सबसे लंबा चला: इनमें से पाँच, हर एक उस पेज के लिंक के साथ जहाँ उसे ठीक किया जाता है, और बाकी के लिए OneUptime स्वास्थ्य का एक लिंक;
+- जो अपनी मौजूदा रफ़्तार से 30 दिनों के भीतर खत्म हो जाएगा, जैसे कोई ClickHouse डिस्क या Valkey की मेमोरी;
+- OneUptime की नई रिलीज़, जब कोई आ चुकी हो।
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+यह तभी भेजा जाता है जब कहने को कुछ हो: जिस हफ़्ते कुछ भी खुला न हो, कुछ भी खुला या साफ़ न हुआ हो और कुछ भी खत्म न हो रहा हो, उस हफ़्ते कुछ नहीं जाता। इसे रोकने के लिए **आउटेज सूचनाएँ** कार्ड पर **साप्ताहिक स्वास्थ्य डाइजेस्ट** बंद करें। जब तक कोई मास्टर एडमिन यह न चुने, यह सेल्फ़-होस्टेड सर्वर पर चालू रहता है और OneUptime Cloud पर बंद।
 
-### Send them somewhere else too
+### इन्हें कहीं और भी भेजें
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+**आउटेज सूचनाएँ** कार्ड के नीचे, **अलर्ट गंतव्य** में, ऐसी 10 तक जगहें जोड़ें जहाँ हर आउटेज सूचना भी जाती है, ताकि OneUptime की देखभाल करने वाले लोगों को इसकी ख़बर वहीं मिले जहाँ वे पहले से काम करते हैं:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **वेबहुक**: हर इवेंट URL पर JSON के रूप में भेजा जाता है, एक साझा सीक्रेट से हस्ताक्षरित। [वेबहुक के इवेंट](#वेबहुक-के-इवेंट) देखें।
+- **Slack** और **Microsoft Teams**: किसी चैनल का इनकमिंग वेबहुक, या किसी Teams वर्कफ़्लो का URL जो किसी चैनल में पोस्ट करता है। संदेश वही कहता है जो ईमेल कहता है, OneUptime स्वास्थ्य और गाइड के लिंक के साथ।
+- **PagerDuty**: किसी सेवा की Events API v2 इंटीग्रेशन कुंजी, US या EU क्षेत्र में। हर चीज़ एक घटना खोलती है, जो उसके खत्म होने पर हल हो जाती है।
+- **Opsgenie**: किसी टीम के API इंटीग्रेशन की कुंजी, US या EU क्षेत्र में। हर चीज़ एक अलर्ट खोलती है, जो उसके खत्म होने पर बंद हो जाता है।
+- **कोई दूसरा OneUptime या OneUptime Cloud**: उसका URL, और उस प्रोजेक्ट की API कुंजी जिसमें अलर्ट खोलने हैं।
+- **इस सर्वर का कोई प्रोजेक्ट**।
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+इस सर्वर के किसी प्रोजेक्ट के बजाय कोई दूसरा OneUptime या OneUptime Cloud चुनें। जब यह सर्वर बंद होता है, तो इस पर का प्रोजेक्ट भी बंद होता है, और वह अपने ऑन-कॉल को इसी सर्वर के अपने ईमेल, SMS, कॉल और पुश से पेज करता है। इसलिए इस सर्वर के किसी प्रोजेक्ट को कभी उस बारे में संदेश नहीं भेजा जाता जो उसे पेज करने से रोक देगा: इस सर्वर का ईमेल, SMS, कॉल, पुश, WhatsApp, Telegram, कस्टम सूचना चैनल, बैकग्राउंड काम, Valkey या PostgreSQL कनेक्शन।
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+किसी OneUptime प्रोजेक्ट को हर चीज़ के लिए एक अलर्ट मिलता है, प्रोजेक्ट की सबसे गंभीर अलर्ट गंभीरता पर, `oneuptime-server` लेबल के साथ, ताकि प्रोजेक्ट के अलर्ट ऑन-कॉल नियम उस लेबल के लिए जिसका भी नाम लेते हैं, उसे पेज कर सकें। किसी ऑन-कॉल नीति को भी पेज करने के लिए उसकी ID दें। चीज़ खत्म होने पर अलर्ट हल हो जाता है।
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+जो गंतव्य कोई संदेश नहीं लेता, वह किसी दूसरे गंतव्य को उसे पाने से नहीं रोकता। जब किसी एक गंतव्य ने संदेश ले लिया, तो वह मास्टर एडमिन के अपने ईमेल पर नहीं जाता। हल होने का जो संदेश कोई गंतव्य नहीं लेता, वह 5 मिनट बाद फिर भेजा जाता है। किसी गंतव्य की पंक्ति पर **परीक्षण भेजें** उसे एक परीक्षण भेजता है, जो वहाँ तुरंत हल हो जाता है जहाँ वह कोई घटना या अलर्ट खोलता है, और बताता है कि वह पहुँचा या नहीं और, अगर नहीं, तो पाने वाले ने क्या जवाब दिया।
 
-#### A webhook's events
+#### वेबहुक के इवेंट
 
-Each event is a `POST` of JSON:
+हर इवेंट JSON का एक `POST` है:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` `opened`, `reminder` (जब तक चीज़ बनी रहे, दिन में एक बार), `cleared` या `test` होता है।
+- `findingKey` चीज़ का नाम बताता है: OneUptime स्वास्थ्य का कोई निष्कर्ष, या `outage:` और जो रुका, जैसे `outage:email`।
+- `level` `fix` या `warn` होता है। `fix` बताता है कि क्या करना है, और तब खाली होता है जब `words` यह बता देता है।
+- `adminUrl` वह पेज खोलता है जहाँ चीज़ ठीक की जाती है, या OneUptime स्वास्थ्य। `guideUrl` उसकी गाइड खोलता है, या `null` होता है।
+- `X-OneUptime-Event` हेडर भी इवेंट का नाम बताता है, जैसे `server-alert.opened`।
+- `X-OneUptime-Signature` हेडर `sha256=` और बॉडी का HMAC-SHA256 है, hex में, साझा सीक्रेट को कुंजी बनाकर। इवेंट पर कुछ करने से पहले इसे बॉडी से, जैसी वह पहुँची, मिलाकर जाँचें:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+इवेंट मिलते ही 2xx से जवाब दें। जो पाने वाला 429 या 5xx से जवाब देता है, उसे इवेंट फिर भेजा जाता है, ज़्यादा से ज़्यादा दो बार, 1 सेकंड और फिर 2 सेकंड बाद, या जब वह `Retry-After` देता है तो उतनी देर बाद, 5 सेकंड तक।
 
 ## समस्या निवारण
 

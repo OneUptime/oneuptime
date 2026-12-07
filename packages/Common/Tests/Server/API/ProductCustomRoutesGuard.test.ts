@@ -986,6 +986,33 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       DECLARED_CODE_CHANGES_PATH: READ,
     },
   },
+  // Unified Approval Inbox (#13219): consolidates reads and engine-scoped decisions across all approval engines.
+  "packages/Common/Server/API/UnifiedApprovalAPI.ts": {
+    products: [
+      ProductKey.Incidents,
+      ProductKey.Alerts,
+      ProductKey.Runbooks,
+      ProductKey.SecurityEvents,
+      ProductKey.ScheduledMaintenance,
+      ProductKey.AIChat,
+      ProductKey.Workflows,
+    ],
+    leftAlone: {
+      UNIFIED_APPROVAL_LIST_PATH: READ,
+      UNIFIED_APPROVAL_DECIDE_PATH:
+        "Refused inside UnifiedApprovalService once the target engine and record are resolved (RemediationFixProducts for AutoRemediation, ServerProducts.assertProductIsOn for RunbookStep, SecurityPlaybook, PublicNote, AskAi, and Workflow).",
+    },
+  },
+  // Canary gate endpoints for Argo Rollouts, Flagger, and CI/CD (#13216): read-only statistical telemetry evaluation.
+  "packages/Common/Server/API/CanaryGateAPI.ts": {
+    products: [ProductKey.Services],
+    leftAlone: {
+      CANARY_GATE_EVALUATE_PATH:
+        "It only reads: evaluates canary vs baseline telemetry to answer promote, hold, or abort.",
+      CANARY_GATE_FLAGGER_PATH:
+        "It only reads: Flagger webhook canary gate that evaluates canary telemetry and answers HTTP 200 or failure status.",
+    },
+  },
   "packages/Common/Server/API/IncidentAlertAiActivityAPI.ts": {
     products: [ProductKey.Incidents, ProductKey.Alerts],
     leftAlone: {
@@ -1045,11 +1072,33 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       '"/code-fix-run/logs/:runId"': READ,
     },
   },
+  // Regressed fix actions: open a Git revert PR or queue a Round-2 code fix (#13180).
+  "packages/Common/Server/API/AIAgentTaskPullRequestAPI.ts": {
+    products: [ProductKey.Code],
+    leftAlone: {},
+  },
   "packages/Common/Server/API/GitHubAPI.ts": {
     products: [ProductKey.Code],
     leftAlone: {
       '"/github/webhook"':
         "GitHub calls it, with its App's events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+    },
+  },
+  "packages/Common/Server/API/CodeHostWebhookAPI.ts": {
+    products: [ProductKey.Code],
+    leftAlone: {
+      '"/gitlab/webhook"':
+        "GitLab calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitlab/webhook/:codeRepositoryId"':
+        "GitLab calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/forgejo/webhook"':
+        "Forgejo calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/forgejo/webhook/:codeRepositoryId"':
+        "Forgejo calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitea/webhook"':
+        "Gitea calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitea/webhook/:codeRepositoryId"':
+        "Gitea calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
     },
   },
   // A rule's table is its product's: any product's rule can be run.
@@ -1470,15 +1519,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       {
         /*
          * #9762: clearing the sign-in settings of everyone the server's SSO
-         * requirement covers. #10864-#10866: where the server sends its
-         * people for help (Settings > Help and Support).
-         */
-        /*
+         * requirement covers. (Help and Support moved to ee/Server/HelpAndSupport.)
          * #12787: Send Test, on the Emails page's Outage Notifications card.
          * #12789: its alert destinations - add one, remove one, and Send
          * Test to one.
          */
-        "packages/Common/Server/API/GlobalConfigAPI.ts": 12,
+        "packages/Common/Server/API/GlobalConfigAPI.ts": 11,
         /*
          * #12952: Move Monitors, a master admin's move of every monitor of
          * one global probe to another, beside the global probes' list.
@@ -1522,7 +1568,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * as, for a master admin - so it reads, and is no decision here.
          */
         "packages/App/FeatureSet/Notification/API/ServerTestSend.ts": 4,
-        "packages/App/FeatureSet/Notification/API/CallAndSmsGateway.ts": 1,
+        "packages/App/FeatureSet/Notification/API/CallAndSmsGateway.ts": 2,
       },
     ),
     ...decided(
@@ -1557,8 +1603,14 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          */
         "packages/App/FeatureSet/Notification/API/EmailEvents.ts": 1,
         "packages/App/FeatureSet/Notification/API/Webhook.ts": 1,
-        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 3,
-        "packages/App/FeatureSet/Notification/API/Telegram.ts": 3,
+        /*
+         * #13268 and #13173: the Admin Dashboard's set-up of the server's own
+         * WhatsApp and Telegram - connect, check the connection or the bot,
+         * the webhook, the templates - for a master admin only, as its test
+         * send is: how every product's messages go, of no one product.
+         */
+        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 7,
+        "packages/App/FeatureSet/Notification/API/Telegram.ts": 7,
         "packages/App/FeatureSet/Notification/API/PushRelay.ts": 2,
         /*
          * #7378: SMTPConfig.ts also registers GET /aws-role-setup - what a

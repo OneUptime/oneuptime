@@ -22,8 +22,8 @@ export default class PublicPermission {
   /*
    * Whether checkIfUserIsLoggedIn refuses the props: the table is not
    * Public for the request, and the caller presented neither a session nor
-   * an API key. The plan a read needs is not read for them
-   * (CallerPlan.withPlanFor): the read refuses them before it weighs one.
+   * an API key. The plan a read or write needs is not read for them
+   * (CallerPlan.withPlanFor): each refuses them before it weighs one.
    */
   public static isRefusedAsNotSignedIn(
     modelType: DatabaseBaseModelType,

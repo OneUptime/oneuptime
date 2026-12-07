@@ -68,15 +68,15 @@ bash diagnose.sh
 
 Het vindt de release en de namespace ervan zelf; noem ze met `--namespace` en `--release` als dat niet lukt. Zolang OneUptime niet antwoordt, downloadt u het script van `https://oneuptime.com/install/diagnose`, dat van de nieuwste versie, dat ook eerdere versies controleert. Het eindigt met `1` als er iets moet worden opgelost, en met `2` als het een controle niet kon uitvoeren.
 
-### Check it without bash
+### Controleren zonder bash
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+Op een computer zonder bash, Windows inbegrepen, controleert de [OneUptime-CLI](/docs/cli/index) de release met alleen `kubectl`:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+De CLI vindt de release en de namespace ervan zoals `diagnose.sh` dat doet, en neemt `--namespace`, `--release`, `--context`, `--logs` en `--json` aan zoals dat script. Hij controleert wat als eerste misgaat, met de ID's die `diagnose.sh` aan zijn bevindingen geeft en dezelfde exitcodes: elke pod en waarom er een niet start, de nodes, de migrate-Job van een upgrade, de volumes, autoscaling, wat de chart in uw waarden vond, wat er volgens OneUptime zelf met OneUptime mis is, en het adres dat mensen openen, vanaf uw computer. `diagnose.sh` controleert daarnaast de databases van binnen hun pods, het resourcegebruik en de ingress, en schrijft het ondersteuningspakket.
 
 ## Een back-up van uw gegevens maken
 

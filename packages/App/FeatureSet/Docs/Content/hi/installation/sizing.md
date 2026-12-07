@@ -204,7 +204,7 @@ ClickHouse के वॉल्यूम [स्टोरेज फ़ॉर्�
 
 टेलीमेट्री की मात्रा एप्लिकेशन लॉग की विस्तार-मात्रा, नेमस्पेस की संख्या, स्क्रेप अंतराल और कहीं DEBUG लॉगिंग चालू है या नहीं, इसके हिसाब से बहुत बदलती है। ऊपर के स्तरों को शुरुआती बिंदु मानें: **अपने वातावरण से कम से कम चार हफ़्ते तक डेटा इकट्ठा करें**, हर सिग्नल के लिए रोज़ के असली GB मापें, फिर असली डेटा के आधार पर प्रतिधारण और स्टोरेज का आकार तय करें।
 
-Once OneUptime runs, **Admin Dashboard → OneUptime Health → Capacity** measures this for you, under **Capacity plan**. It adds up the telemetry each of the last 30 days took, works out what ClickHouse's disk settles at, and holds both, with the capacity checks, to the starting tiers above. It names the `scale` profile that fits, says what it measured and over which days, and prints the change: on Kubernetes, a `helm upgrade` that sets `scale` and, when ClickHouse's volume has no room for half again as much as its data settles at, the volume's size; on Docker Compose, the `config.env` lines to add before `npm start`.
+OneUptime चलने के बाद, **एडमिन डैशबोर्ड → OneUptime स्वास्थ्य → क्षमता** आपके लिए इसे **क्षमता योजना** के अंतर्गत मापता है। यह पिछले 30 दिनों में से हर दिन की टेलीमेट्री जोड़ता है, हिसाब लगाता है कि ClickHouse की डिस्क किस स्तर पर स्थिर होगी, और क्षमता जाँचों के साथ दोनों को ऊपर के शुरुआती स्तरों से मिलाता है। यह ठीक बैठने वाली `scale` प्रोफ़ाइल का नाम बताता है, बताता है कि उसने क्या और किन दिनों में मापा, और बदलाव छापता है: Kubernetes पर, एक `helm upgrade` जो `scale` सेट करता है और, जब ClickHouse के वॉल्यूम में उसके डेटा के स्थिर स्तर के डेढ़ गुने के लिए जगह न हो, तो वॉल्यूम का आकार; Docker Compose पर, `npm start` से पहले जोड़ने के लिए `config.env` की पंक्तियाँ।
 
 ## अगले कदम
 

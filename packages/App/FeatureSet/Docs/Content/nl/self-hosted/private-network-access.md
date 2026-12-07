@@ -12,7 +12,7 @@ Deze pagina legt uit hoe u dat bewust en beperkt toestaat. Drie schakelaars bepa
 | --- | --- | --- |
 | Workflows, projectwebhooks, gebruikerswebhooks voor de dienst | De omgeving van de **API-server** | Privéadressen geweigerd |
 | Gegevensbronnen, LLM-providers, SMTP-servers, OIDC-discovery en andere verbindingen | De omgeving van de **API-server** | Privéadressen toegestaan |
-| **Monitors** van het type API, Website, Externe statuspagina en Aangepaste JavaScript-code | De eigen omgeving van de **sonde** | Privéadressen geweigerd |
+| **Monitors** van het type API, Website, Externe statuspagina, Aangepaste JavaScript-code en Synthetische monitor | De eigen omgeving van de **sonde** | Privéadressen geweigerd |
 
 ```mermaid title="Drie schakelaars, elk voor een eigen soort verbinding"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Gegevensbronnen,<br/>LLM-providers,<br/>SMTP en andere<br/>verbindingen"]
     end
     subgraph Probe["Elke sonde"]
-        Monitors["Monitors van het<br/>type API, Website,<br/>External<br/>Status Page en<br/>Custom<br/>JavaScript Code"]
+        Monitors["Monitors van het<br/>type API, Website,<br/>Externe statuspagina,<br/>Aangepaste JavaScript-code<br/>en Synthetische monitor"]
     end
     Private["Uw privénetwerk"]
     Webhooks -->|"standaard uit"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"standaard uit"| Private
 ```
 
-Netwerkeigen monitortypen zoals Ping, Port, SSL-certificaat, DNS, DNSSEC, SNMP / Netwerkapparaat, SQL-query, Databasegezondheid, Synthetic en Network Path gebruiken hun eigen transport. De instelling op deze pagina regelt de HTTP-transporten die willekeurige antwoordinhoud naar een project terugsturen: monitors van het type API, Website, Externe statuspagina en Aangepaste JavaScript-code.
+Netwerkeigen monitortypen zoals Ping, Port, SSL-certificaat, DNS, DNSSEC, SNMP / Netwerkapparaat, SQL-query, Databasegezondheid en Network Path gebruiken hun eigen transport. De instelling op deze pagina regelt de verzoeken die willekeurige antwoordinhoud naar een project terugsturen: monitors van het type API, Website, Externe statuspagina, Aangepaste JavaScript-code en Synthetische monitor, zowel de browser van een synthetische monitor als de HTTP-verzoeken van zijn script.
 
 :::cards
 - [Webhooks en workflows](#webhooks-en-workflows): Laat een webhook in uw netwerk posten.
@@ -170,7 +170,7 @@ De eigen services van OneUptime worden altijd rechtstreeks bereikt, wat `NO_PROX
 
 Om te zien wat de server gebruikt, opent u het Ondersteuningspakket in het Admin-dashboard. De `outboundProxy` ervan noemt de proxy met host en poort, nooit met gebruikersnaam of wachtwoord, en somt de hosts op die rechtstreeks worden bereikt, wat `NO_PROXY` ook zegt.
 
-To see what gets through, open **Network & domains** under **OneUptime-gezondheid** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+Om te zien wat erdoor komt, opent u in het Admin-dashboard **Netwerk en domeinen** onder **OneUptime-gezondheid** en kiest u **Opnieuw uitvoeren**. De kaart **Uitgaand** maakt verbinding met elke dienst die uw instellingen gebruiken, zoals de eigen verzoeken van OneUptime dat doen, en zegt per dienst of de verbinding rechtstreeks of via de proxy ging, en wat haar tegenhield: een naam die niet wordt omgezet, een firewall die de verbinding weigert of laat vallen, de proxy die de tunnel weigert (`407` als hij de gebruikersnaam en het wachtwoord niet aannam), of een certificaat dat is ondertekend door een instantie die de server niet vertrouwt.
 
 ## Uw eigen certificeringsinstantie vertrouwen
 
@@ -196,7 +196,7 @@ Bij Docker Compose staat het bestand op de server, en koppelt Docker Compose het
 
 ## Sondes en monitors
 
-Vier monitortypen zijn betrokken: **API**, **Website**, **Externe statuspagina** en **Aangepaste JavaScript-code**. Op een standaardsonde kunnen ze openbare HTTP(S)-doelen bereiken, maar ze weigeren privéadresruimte. Monitors van het type API, Website en Externe statuspagina valideren en pinnen DNS-resultaten voor elke verbinding en valideren elke omleiding opnieuw; Aangepaste JavaScript-code past hetzelfde adresbeleid toe in de brug van zijn sandbox.
+Vijf monitortypen zijn betrokken: **API**, **Website**, **Externe statuspagina**, **Aangepaste JavaScript-code** en **Synthetische monitor**. Op een standaardsonde kunnen ze openbare HTTP(S)-doelen bereiken, maar ze weigeren privéadresruimte. Monitors van het type API, Website en Externe statuspagina valideren en pinnen DNS-resultaten voor elke verbinding en valideren elke omleiding opnieuw; Aangepaste JavaScript-code past hetzelfde adresbeleid toe in de brug van zijn sandbox; de browser van een synthetische monitor en de HTTP-verzoeken van zijn script gaan allemaal via een proxy op de sonde die het beleid toepast op elke pagina, elk verzoek, elke WebSocket en elke omleiding, en die alleen verbinding maakt met het adres dat hij heeft gecontroleerd; een navigatie die hij weigert, mislukt met de reden als fout van het script, en wordt genoemd in het log van de uitvoering.
 
 De schakelaar wordt gelezen door het **sondeproces uit zijn eigen omgeving**, niet uit die van de API-server, en elke sonde leest hem: de sondes die met Docker Compose worden meegeleverd, de sondes die de Helm-chart uitrolt en elke [eigen sonde](/docs/probe/custom-probe) die u zelf draait. Wie een sonde uitrolt, beheert de omgeving ervan en weet welk netwerk die sonde kan zien – een eigen sonde is meestal een andere machine, vaak beheerd door iemand anders, en hij leest nooit de configuratie van de API-server.
 
@@ -241,7 +241,7 @@ Voer de workflow of monitor opnieuw uit. Wordt hij nog steeds geweigerd, dan noe
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ – een privé- (eigen) sonde heeft de monitor uitgevoerd, en zijn schakelaar staat uit. Let op: dit stelt u in op de sonde, niet op de API-server.
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ – een meegeleverde (globale) sonde heeft de monitor uitgevoerd, en zijn schakelaar staat uit. Zet hem voor die sonde aan zoals hierboven beschreven als elk project op de instantie dat netwerk mag bereiken; kies anders een privésonde voor de monitor.
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ – een globale sonde met `BILLING_ENABLED=true` in zijn omgeving heeft de monitor uitgevoerd. Automatisch geregistreerde globale sondes blijven daar alleen openbaar, wat hun schakelaar ook zegt; rol een privésonde uit binnen het netwerk van het doel en kies die voor de monitor.
-- _"Monitor target host ... could not be reached."_ – een monitor van het type API, Website of Externe statuspagina waarvan het doel een **hostnaam** is, meldt dit zowel wanneer de naam naar een geweigerd adres wordt omgezet als wanneer DNS mislukt, zodat een monitor niet kan worden gebruikt om in kaart te brengen welke interne namen bestaan. De foutdetails die erbij worden getoond, noemen in beide gevallen `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`; ze zeggen niet welk geval zich voordeed. Wijst de naam naar een privéadres, controleer dan in het opstartlog van de sonde zijn beleid voor privénetwerken; staat het uit, dan is de oplossing dezelfde als bij de meldingen hierboven. Met `LOG_LEVEL=DEBUG` logt de sonde ook de exacte reden voor elke geweigerde naam.
+- _"Monitor target host ... could not be reached."_ – een monitor van het type API, Website, Externe statuspagina of Synthetische monitor waarvan het doel een **hostnaam** is, meldt dit zowel wanneer de naam naar een geweigerd adres wordt omgezet als wanneer DNS mislukt, zodat een monitor niet kan worden gebruikt om in kaart te brengen welke interne namen bestaan. De foutdetails die erbij worden getoond, noemen in beide gevallen `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`; ze zeggen niet welk geval zich voordeed. Wijst de naam naar een privéadres, controleer dan in het opstartlog van de sonde zijn beleid voor privénetwerken; staat het uit, dan is de oplossing dezelfde als bij de meldingen hierboven. Met `LOG_LEVEL=DEBUG` logt de sonde ook de exacte reden voor elke geweigerde naam.
 - _"Request URL could not be reached."_ – dezelfde regel voor een monitor van het type **Aangepaste JavaScript-code**: een script dat een **hostnaam** opvraagt, krijgt dit zowel wanneer de naam naar een geweigerd adres wordt omgezet als wanneer DNS mislukt. Met `LOG_LEVEL=DEBUG` logt de sonde de exacte reden.
 - _"Webhook URL could not be reached."_ of, vanuit een workflow, _"Request URL could not be reached."_ – de instantie draait met `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (of `BILLING_ENABLED=true`), dus een geweigerde **hostnaam** wordt niet verklaard: hij werd naar een geweigerd adres omgezet of helemaal niet. Met `LOG_LEVEL=DEBUG` logt de app of de worker welke van de twee, en het adres.
 - _"...points to a private, loopback, or link-local address and is not allowed."_ – het doel zit in het verboden niveau. Noem voor een webhook de exacte host of CIDR in `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` als u hem echt nodig hebt. Voor een monitor is er geen uitzondering.
@@ -252,7 +252,7 @@ Voer de workflow of monitor opnieuw uit. Wordt hij nog steeds geweigerd, dan noe
 Dit openzetten verandert echt wat uw OneUptime-instantie kan worden gemaakt te bereiken, dus het loont om er bewust mee om te gaan:
 
 - **Geef de voorkeur aan de allowlist boven de algemene schakelaar.** `mattermost.internal` noemen is een veel kleinere toestemming dan elk RFC-1918-adres openzetten.
-- **Wie een workflow of een monitor van het type API, Website, External Status Page of Custom JavaScript Code kan maken, of een abonnee aan een statuspagina kan toevoegen, kan alles bereiken wat u hebt toegestaan.** Behandel het lidmaatschap van die projecten daarnaar.
+- **Wie een workflow of een monitor van het type API, Website, Externe statuspagina, Aangepaste JavaScript-code of Synthetische monitor kan maken, of een abonnee aan een statuspagina kan toevoegen, kan alles bereiken wat u hebt toegestaan.** Behandel het lidmaatschap van die projecten daarnaar.
 - **De antwoordtekst komt terug.** Een API-component in een workflow geeft de status, headers en body terug in het workflowlog, dus een toegestane host is leesbaar, niet alleen beschrijfbaar.
 - **Omleidingen worden nooit gevolgd** bij webhookverzoeken, dus een toegestane openbare host kan de server niet met een tweede sprong naar een interne host doorsturen.
 - **OneUptime maakt verbinding met het adres dat het heeft gecontroleerd.** De hostnaam van een webhook wordt één keer opgezocht, wanneer de URL wordt gecontroleerd, en het verzoek gaat naar een adres dat die opzoeking heeft goedgekeurd; een naam die een moment later iets anders antwoordt (DNS-rebinding), krijgt de verbinding dus nooit. TLS controleert het certificaat nog steeds tegen de naam in de URL.

@@ -40,7 +40,8 @@
  * reports its runs on Docker Compose (Scripts/Install/BackupScriptRun.js):
  * to the app's own address - its Service, as the chart names it to every
  * pod (SERVER_APP_HOSTNAME, APP_PORT), or else the app in its own pod - with
- * the key the pod holds (ONEUPTIME_SECRET), URI-encoded as the app presents
+ * the key the pod holds (ONEUPTIME_SECRET, or the file ONEUPTIME_SECRET_FILE
+ * names, as the app reads it: #13114), URI-encoded as the app presents
  * and compares its own, and never a key OneUptime ships, which it refuses
  * from every caller. A redirect is not followed. ClusterKeyGuard holds it to
  * that (CLUSTER_KEY_ROUTE_TOOL_CALLERS); App's
@@ -121,6 +122,25 @@ const errorText = (error) => {
       : "";
 
   return `${code}${message}`.replace(/\s+/g, " ");
+};
+
+/*
+ * The cluster key's file, as OneUptime reads the key (#12881,
+ * Common/Server/Utils/SecretFiles.ts): the file ONEUPTIME_SECRET_FILE names,
+ * which wins over ONEUPTIME_SECRET - in the app's pod, and in the chart's
+ * CronJob, which mounts it as the app's pods when the top-level extraEnv
+ * sets it (#13114). readKey reads it without the spaces and line breaks
+ * around it, and keeps why it could not.
+ */
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+let keyFileError = "";
+const readKey = (file) => {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch (error) {
+    keyFileError = errorText(error);
+    return "";
+  }
 };
 
 /*
@@ -491,6 +511,13 @@ const describeAnswer = (answer, what) => {
     };
   }
 
+  if (answer && answer.status >= 400 && answer.status < 500 && keyFile) {
+    return {
+      line: `OneUptime did not take being told that ${what} (${answerOf(answer)}). A key it refuses, read from ${keyFile} (ONEUPTIME_SECRET_FILE) as the app's pods read it, means the file holds another key than when they started: restart them, so that each reads it again (kubectl rollout restart deployment).`,
+      code: 1,
+    };
+  }
+
   if (answer && answer.status >= 400 && answer.status < 500) {
     return {
       line: `OneUptime did not take being told that ${what} (${answerOf(answer)}). A key it refuses means this pod and the app's read different values of oneuptimeSecret: see that they read the same Secret.`,
@@ -512,7 +539,9 @@ const run = async (given) => {
   const argv = given.argv || [];
   const print = given.print || console.log;
   const request = given.request || defaultRequest;
-  const secret = process.env.ONEUPTIME_SECRET || "";
+  const secret = keyFile
+    ? readKey(keyFile)
+    : process.env.ONEUPTIME_SECRET || "";
 
   const decided =
     argv[0] === "cloudnativepg"
@@ -543,6 +572,22 @@ const run = async (given) => {
     print(said.line);
 
     return said.code;
+  }
+
+  if (keyFileError) {
+    print(
+      `OneUptime was not told that ${decided.what}: the cluster key's file, ${keyFile} (ONEUPTIME_SECRET_FILE), could not be read (${keyFileError}). Check that the top-level extraVolumeMounts that hold that path put it there in this pod, readable by the user OneUptime runs as.`,
+    );
+
+    return 1;
+  }
+
+  if (keyFile) {
+    print(
+      `OneUptime was not told that ${decided.what}: the cluster key in ${keyFile} (ONEUPTIME_SECRET_FILE) is empty or a value OneUptime ships, and OneUptime refuses that from every caller. Put a long random value where that file comes from, such as your secret store, then restart OneUptime's pods, which read it only as they start: kubectl rollout restart deployment.`,
+    );
+
+    return 1;
   }
 
   print(

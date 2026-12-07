@@ -40,7 +40,7 @@ sequenceDiagram
 
 Öffnen Sie **Monitore → Einstellungen → Sonden** und klicken Sie auf **Sonde erstellen**. Geben Sie ihr einen **Name** und eine **Beschreibung**: beide sind Pflicht. Unter **Weitere Felder** finden Sie das **Sondenlogo**, **Zu neuen Monitoren hinzufügen**, womit jeder neue Monitor mit dieser Sonde als Auswahl beginnt, und **Beschriftungen**.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+Auf einem selbst gehosteten OneUptime kann ein Master-Administrator stattdessen eine globale Sonde erstellen, die jedes Projekt nutzen kann, im Admin-Dashboard unter **Einstellungen > Globale Sonden**. Dort ist **Zu neuen Monitoren hinzufügen** unter **Weitere Felder** eingeschaltet: Neue Monitore beginnen mit ausgewählter Sonde, außer in einem Projekt, das auf dieser Seite **Globale Sonden zu neuen Monitoren hinzufügen** ausgeschaltet hat. Um die Sonde den bereits vorhandenen Monitoren hinzuzufügen, wählen Sie in ihrem Menü **Zu bestehenden Monitoren hinzufügen**, das sagt, wie viele Monitore das sind, bevor es die Sonde hinzufügt. Es fügt sie jedem Monitor hinzu, den eine Sonde prüft, aber nicht in diesen Projekten und nicht einem Monitor für ein Netzwerkgerät, der die Sonde seines Geräts behält. Ein Monitor, dem jemand die Sonde entfernt hat, bekommt sie zurück.
 
 ### ID und Schlüssel kopieren
 
@@ -180,7 +180,7 @@ Monitore, die Sonden nicht prüfen (Manuell, Eingehende Anfrage, Eingehende E-Ma
 
 Eine Sonde betreibt das Release des Images, aus dem sie gestartet wurde. Um sie zu aktualisieren, starten Sie sie mit derselben Sonden-ID und demselben Schlüssel erneut aus dem Image des Releases, das OneUptime betreibt, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. Das Image `oneuptime/probe:release` ist immer das neueste Release, das neuer sein kann als ein selbst gehostetes OneUptime.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+Eine Sonde eines Servers, der dem stabilen Kanal folgt, kann stattdessen `oneuptime/probe:stable` betreiben, das neueste stabile Release: siehe [Release-Kanäle](/docs/installation/upgrading#release-kanäle).
 
 :::tabs
 @tab Docker

@@ -58,7 +58,7 @@ Der Collector ist standardmäßig eingeschaltet. Seine Einstellungen sind Umgebu
 | PROBE_SFLOW_RECEIVER_PORT           | Der sFlow-Port; `0` beendet das Lauschen darauf                     | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | Angenommene Datagramme pro Minute, über alle Geräte und Ports       | 6000    |
 
-On `probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, set the first four in `config.env` as `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` and `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT`, then run `npm start`.
+Auf `probe-1`, der Sonde, die ein selbst gehostetes OneUptime mit Docker Compose betreibt, setzen Sie die ersten vier in `config.env` als `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` und `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` und führen dann `npm start` aus.
 
 Diese 6.000 Datagramme pro Minute teilen sich alle Geräte, die an die Sonde exportieren. Bei Hunderten von Geräten erhöhen Sie `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` oder verteilen die Geräte auf mehrere Sonden: Datagramme über dem Limit werden verworfen, und das Protokoll der Sonde sagt, wie viele (siehe [Fehlerbehebung](#fehlerbehebung)). Eine Meraki-Umgebung braucht gar keinen Export: siehe [Cisco Meraki ohne NetFlow](#cisco-meraki-ohne-netflow).
 

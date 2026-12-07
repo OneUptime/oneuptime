@@ -2,6 +2,9 @@
 
 Direcione a ajuda que o OneUptime oferece para a sua própria equipe: o endereço de suporte, o chat e a página de ajuda que as pessoas veem, o destino de **Dar feedback**, o que o login único diz a quem precisa de um convite e os avisos para baixar o app móvel. Cada um pode continuar com o do OneUptime, apontar para um endereço ou link seu, ou ficar oculto.
 
+> [!NOTE]
+> A personalização de Ajuda e suporte faz parte da [OneUptime Enterprise Edition](/docs/self-hosted/enterprise). A Community Edition não tem a página **Ajuda e suporte**, e todos os locais usam os padrões do OneUptime.
+
 :::cards
 - [Alterar para onde vai a ajuda](#alterar-para-onde-vai-a-ajuda): Uma página no Admin Dashboard.
 - [O que cada configuração altera](#o-que-cada-configuração-altera): Cada lugar, seu padrão e suas opções.
@@ -120,6 +123,10 @@ helpAndSupport:
 - Cada valor é verificado como a página o verifica. Um valor que seria recusado, como um link `javascript:`, fica de fora, e a página e o log do servidor dizem por quê. Os outros são definidos mesmo assim.
 - Deixe um valor vazio para manter o padrão do OneUptime. `true` e `false` também funcionam para as duas chaves.
 - A página indica cada item definido pela configuração do servidor, até você alterá-lo.
+
+## Sem licença
+
+Após o teste ou período de carência, sem uma licença válida ou com uma licença que não inclua essas configurações, não é possível alterá-las e todos os locais voltam aos padrões do OneUptime. Suas configurações salvas são mantidas e voltam a valer assim que uma licença é ativada. Na imagem Community Edition, os padrões do OneUptime sempre se aplicam: os valores salvos permanecem no banco de dados e voltam a valer quando você alternar de volta.
 
 ## Próximos passos
 

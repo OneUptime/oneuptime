@@ -25,11 +25,11 @@ export const metricTooltipContent: (
   translator: Translator,
 ): ReactElement => {
   return (
-    <div className="text-left py-0.5">
-      <div className="text-xs font-semibold text-gray-900 mb-1">
+    <div className="text-start py-0.5">
+      <div className="text-xs font-semibold text-gray-900 dark:text-slate-100 mb-1">
         {translator.translateText(info.title) || info.title}
       </div>
-      <div className="text-xs text-gray-600 leading-relaxed">
+      <div className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">
         {translator.translateText(info.body) || info.body}
       </div>
     </div>
@@ -71,7 +71,7 @@ export const MetricInfoTip: FunctionComponent<MetricInfoTipProps> = (
   const translator: Translator = useTranslator();
   return (
     <MetricInfoWrap info={props.info}>
-      <span className="ml-1 inline-flex items-center align-middle text-gray-400 hover:text-gray-600 cursor-help">
+      <span className="ms-1 inline-flex items-center align-middle text-gray-400 hover:text-gray-600 dark:text-slate-400 dark:hover:text-slate-200 cursor-help">
         <Icon
           icon={IconProp.InformationCircle}
           className="h-3.5 w-3.5"

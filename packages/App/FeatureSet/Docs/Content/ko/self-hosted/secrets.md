@@ -28,7 +28,7 @@
 - **복호화되면**: 알릴 것이 없습니다.
 - **복호화되지 않으면**: OneUptime이 시작하지 않으므로 잘못된 키로 쓰이는 것이 없습니다. `OFF`를 제외한 모든 `LOG_LEVEL`에서 로그가 한 줄로 그 이유를 알려 주며, `npm run doctor`와 `diagnose.sh`도 알려 줍니다.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+이 확인이 생기기 전의 릴리스를 실행한 설치에는 아직 확인용 텍스트가 없습니다. 그런 설치는 처음 시작할 때 대신 저장된 자격 증명의 표본을 읽고, 그 모두가 `ENCRYPTION_SECRET`으로 복호화될 때만 확인용 텍스트를 씁니다. 복호화되지 않으면 Admin Dashboard의 **OneUptime 상태** 페이지와 로그가 `ENCRYPTION_SECRET`이 그 키가 아니라고 알려 주며, OneUptime은 그래도 시작합니다.
 
 `npm run restore`는 무엇이든 바꾸기 전에 같은 방식으로 백업을 확인하며, 엔터프라이즈 에디션의 복원은 다른 `ENCRYPTION_SECRET`으로 만든 백업을 복원하기 전에 확인란을 선택하게 합니다.
 
@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET을 그 값으로 되돌리기
 
-Docker Compose에서는 그 값을 `config.env`에 넣고 `npm start`를 실행하세요. Kubernetes에서는 `encryptionSecret`(또는 차트에 넘겨준 Secret)을 그 값으로 설정하고 `helm upgrade`를 실행하세요.
+Docker Compose에서는 그 값을 `config.env`에 넣고 `npm start`를 실행하세요. Kubernetes에서는 `encryptionSecret`(또는 차트에 넘겨준 Secret)을 그 값으로 설정하고 `helm upgrade`를 실행하세요. `ENCRYPTION_SECRET_FILE`이 파일을 지정하면 OneUptime은 대신 그 파일에서 키를 읽으며, 시작할 때만 읽습니다. 그 값을 그 파일이나 파일을 가져오는 시크릿 저장소에 넣은 다음 OneUptime을 다시 시작하세요(`npm start` 또는 `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 그 값이 없으면 저장된 자격 증명을 다시 읽을 수 없습니다. 그래도 지금 있는 키로 OneUptime을 시작하려면 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`를 설정하세요. Docker Compose에서는 `config.env`에, Kubernetes에서는 차트의 `extraEnv`에 설정합니다:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+키가 `ENCRYPTION_SECRET_FILE`이 지정하는 파일에 있다면, 대신 그 파일의 시크릿 저장소에서 값을 가져오세요.
+
 ### 두 키로 파드 실행하기
 
 새 키(`encryptionSecret`, 또는 `externalSecrets.encryptionSecret`이 가리키는 Secret)를 설정하고, 이전 키를 지정한 다음 업그레이드하세요:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 모든 파드가 새 릴리스를 실행할 때까지 기다리세요. 아직 이전 키만으로 실행되는 파드가 쓰는 값은 교체가 다시 찾아야 합니다.
+
+키가 `encryptionSecret`보다 우선하는 파일에 있다면 `encryptionSecret`은 그대로 두세요. 이전 키를 지정하고 업그레이드한 다음, 모든 파드가 새 릴리스를 실행할 때까지 기다리세요. 그런 다음 새 키를 파일의 시크릿 저장소에 넣고 파드를 다시 시작하세요(`kubectl rollout restart deployment -n <namespace>`). 파드는 시작할 때만 파일을 읽기 때문입니다. 교체 Job도 같은 파일을 읽습니다.
 
 ### 교체 Job 실행하기
 

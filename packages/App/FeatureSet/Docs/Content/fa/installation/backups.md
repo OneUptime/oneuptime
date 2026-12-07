@@ -22,10 +22,10 @@ flowchart TB
 
 - **سازگار.** PostgreSQL در یک تراکنش دامپ می‌شود، پس دامپ همان پایگاه داده است که در یک لحظه بود، در حالی که OneUptime به کار خود ادامه می‌دهد. ClickHouse از هر جدول به همان صورتی پشتیبان می‌گیرد که هنگام خواندن بخش‌هایش بود.
 - **مستقیم به مقصد.** خروجی `pg_dump` همزمان با نوشته شدن به فضای ذخیره‌سازی جریان می‌یابد، و ClickHouse نسخهٔ پشتیبان خودش را خودش در فضای ذخیره‌سازی می‌نویسد. هر قدر هم داده‌ها بزرگ باشند، چیزی روی دیسک سرور نوشته نمی‌شود.
-- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
+- **بررسی‌شده.** پیش از آنکه یک نسخهٔ پشتیبان به شمار آید، دامپ در مقصد باید همان اندازه‌ای را داشته باشد که نوشته شد، `pg_restore` باید فهرست مطالب دامپ را از مقصد بازخوانی کند، و رکورد ClickHouse از نسخهٔ پشتیبانش باید آنجا باشد. این نشان می‌دهد که دامپ یک آرشیو کامل `pg_dump` است، نه اینکه داده‌هایش بازیابی می‌شوند: یک [تمرین بازیابی](#تمرینهای-بازیابی) این را نشان می‌دهد. SHA-256 دامپ همراه نسخهٔ پشتیبان نگه داشته می‌شود، و بازیابی پیش از جایگزین کردن هر چیزی آن را بررسی می‌کند. پشتیبان‌گیری‌ای که ناموفق شود یا لغو شود آنچه را نوشته بود حذف می‌کند، پس مقصد فقط نسخه‌های پشتیبان کامل را نگه می‌دارد.
 - **رمزگذاری‌شده.** نسخه‌های پشتیبان از طریق HTTPS به فضای ذخیره‌سازی می‌روند، مگر اینکه یک نقطهٔ پایانی `http://` وارد کنید. Amazon S3، Google Cloud Storage، Azure Blob Storage و Cloudflare R2 هر چیزی را که ذخیره می‌کنند رمزگذاری می‌کنند؛ در فضای ذخیره‌سازی دیگر، رمزگذاری در حالت سکون را برای باکت روشن کنید. اطلاعات ورود مقصد رمزگذاری‌شده نگه داشته می‌شوند و دیگر هرگز نشان داده نمی‌شوند.
-- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
-- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
+- **یکی در هر زمان.** در هر زمان فقط یک پشتیبان‌گیری، بازیابی یا تمرین بازیابی روی کل نصب اجرا می‌شود. بقیه منتظر نوبت خود می‌مانند: پشتیبان‌گیری زمان‌بندی‌شده‌ای که موعدش در حین اجرای دیگری فرا برسد، پس از پایان آن آغاز می‌شود.
+- **اجرای دوباره پس از راه‌اندازی مجدد.** وقتی OneUptime در حین یک پشتیبان‌گیری زمان‌بندی‌شده دوباره راه‌اندازی شود، چنان‌که در ارتقا رخ می‌دهد، آنچه پشتیبان‌گیری نوشته بود حذف می‌شود و پشتیبان‌گیری ۱۰ دقیقه بعد دوباره اجرا می‌شود. فقط یک بار دوباره اجرا می‌شود: اگر آن اجرا هم نیمه‌کاره بماند، پشتیبان‌گیری بعدی طبق زمان‌بندی اجرا می‌شود.
 
 هر نسخهٔ پشتیبان پوشهٔ جداگانه‌ای درون پوشهٔ مقصد است (`oneuptime/backups/` مگر اینکه پوشهٔ دیگری انتخاب کنید)، که به نام زمان شروعش به UTC نام‌گذاری می‌شود:
 
@@ -162,11 +162,11 @@ Amazon S3 هر فایلی را که نگه می‌دارد رمزنگاری می
 | **روز هفته** | روزی که پشتیبان‌گیری هفتگی اجرا می‌شود. |
 | **نگهداری نسخه‌های پشتیبان (روز)** | از 1 تا 3650 روز. 30 مگر اینکه تغییرش دهید. |
 | **از ClickHouse هم پشتیبان بگیر** | روشن، مگر اینکه خاموشش کنید. از PostgreSQL همیشه پشتیبان گرفته می‌شود. |
-| **Weekly restore drill** | Under **فیلدهای بیشتر**. Off unless you turn it on. See [Restore drills](#restore-drills). |
+| **تمرین بازیابی هفتگی** | زیر **فیلدهای بیشتر**. خاموش، مگر اینکه روشنش کنید. [تمرین‌های بازیابی](#تمرینهای-بازیابی) را ببینید. |
 
 پس از هر پشتیبان‌گیری، نسخه‌های پشتیبانی که بیش از **نگهداری نسخه‌های پشتیبان (روز)** پیش شروع شده‌اند، از مقصد و از فهرست حذف می‌شوند، به‌جز جدیدترین نسخهٔ پشتیبان موفق که هر قدر هم قدیمی باشد نگه داشته می‌شود. پس خاموش کردن پشتیبان‌گیری یا منقضی شدن پروانه، هرگز شما را بدون نسخهٔ پشتیبانی برای بازیابی نمی‌گذارد.
 
-With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+با پشتیبان‌گیری زمان‌بندی‌شدهٔ روشن، ارتقایی که مهاجرت‌های پایگاه داده برای اجرا دارد ابتدا از PostgreSQL پشتیبان می‌گیرد، که با عنوان **پیش از ارتقا** فهرست می‌شود: [نسخهٔ پشتیبانی که پیش از ارتقا گرفته می‌شود](/docs/installation/upgrading#نسخهٔ-پشتیبانی-که-پیش-از-ارتقا-گرفته-میشود) را ببینید. جدیدترین این نسخه‌ها هم، هر قدر قدیمی باشد، نگه داشته می‌شود تا وقتی نسخهٔ پشتیبان ارتقای بعدی موفق شود.
 
 **خاموش کردن پشتیبان‌گیری زمان‌بندی‌شده** در منوی کارت وضعیت، زمان‌بندی را متوقف می‌کند. **اکنون پشتیبان بگیر** همچنان کار می‌کند و هیچ نسخهٔ پشتیبانی حذف نمی‌شود. **روشن کردن** زمان‌بندی را دوباره شروع می‌کند.
 
@@ -212,24 +212,24 @@ OneUptime تا لحظهٔ جابه‌جایی با داده‌های فعلی ک
 اطلاعات ورودی که OneUptime ذخیره می‌کند، مانند کلید یک مقصد، با `ENCRYPTION_SECRET` رمزنگاری شده‌اند. پیش از بازیابی، همان `ENCRYPTION_SECRET` را که نسخهٔ پشتیبان با آن ساخته شده تنظیم کنید، وگرنه آن اطلاعات ورود بعداً قابل خواندن نیستند، ورود با رمز عبور ناموفق می‌شود، و ممکن است OneUptime تا وقتی این کار را نکنید دوباره راه نیفتد. برای اینکه با این حال بازیابی‌اش کنید، در پنجرهٔ بازیابی کادری را که همین را می‌گوید تیک بزنید.
 :::
 
-## Restore drills
+## تمرین‌های بازیابی
 
-A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **فیلدهای بیشتر** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+نسخهٔ پشتیبانی که نوشته شد هنوز نسخهٔ پشتیبانی نیست که بازیابی می‌شود. **تمرین بازیابی هفتگی** را، زیر **فیلدهای بیشتر** جایی که انتخاب می‌کنید پشتیبان‌گیری کی اجرا شود، روشن کنید، و OneUptime هفته‌ای یک بار جدیدترین نسخهٔ پشتیبانی را که موفق بوده بازیابی می‌کند، همان‌گونه که یک بازیابی می‌کند، اما در پایگاه‌های دادهٔ موقتی کنار پایگاه‌های دادهٔ فعال. هیچ چیزی که OneUptime از آن استفاده می‌کند تغییر نمی‌کند، و پایگاه‌های دادهٔ موقت، چه تمرین موفق شود چه ناموفق، حذف می‌شوند.
 
-| Step | What happens |
+| گام | چه رخ می‌دهد |
 | --- | --- |
-| **بررسی نسخهٔ پشتیبان** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
-| **بازیابی PostgreSQL** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
-| **بازیابی ClickHouse** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
-| **پاک‌سازی** | The scratch databases are dropped. |
+| **بررسی نسخهٔ پشتیبان** | جدیدترین نسخهٔ پشتیبانی که موفق بوده در مقصد است، بی‌تغییر، و این نصب می‌تواند آن را بازیابی کند. |
+| **بازیابی PostgreSQL** | دامپ در یک پایگاه دادهٔ موقت بازیابی می‌شود، SHA-256 آن بررسی می‌شود، و پروژه‌ها، کاربران، مانیتورها و صفحه‌های وضعیتش شمرده و با شمار آن‌ها در نسخهٔ پشتیبان سنجیده می‌شوند. |
+| **بازیابی ClickHouse** | تله‌متری در یک پایگاه دادهٔ موقت بازیابی می‌شود، و جدول‌ها و ردیف‌هایش شمرده می‌شوند. |
+| **پاک‌سازی** | پایگاه‌های دادهٔ موقت حذف می‌شوند. |
 
-The drill runs at the backups' time on their **روز هفته**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+تمرین در ساعت پشتیبان‌گیری‌ها و در روزی که **روز هفته** آن‌ها تعیین می‌کند اجرا می‌شود، یعنی یکشنبه، مگر اینکه پشتیبان‌گیری هفتگی را روی روز دیگری گذاشته باشید. منتظر پشتیبان‌گیری‌ای می‌ماند که در آن زمان اجرا می‌شود، تا همان نسخهٔ پشتیبان را بازیابی کند. صفحهٔ پشتیبان‌گیری، کنار زمان‌بندی، نشان می‌دهد تمرین کی اجرا می‌شود.
 
-A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+تمرین برای نسخهٔ دومی از داده‌ها به جا نیاز دارد. پایگاه دادهٔ موقت PostgreSQL به اندازهٔ خود پایگاه داده روی سرور PostgreSQL دیسک می‌گیرد. ClickHouse فقط وقتی بازیابی می‌شود که دیسکش حدود 1.25 برابر اندازهٔ نسخهٔ پشتیبان فضای آزاد داشته باشد. در غیر این صورت گام دلیلش را می‌گوید، و تمرین فقط PostgreSQL را بازیابی و بررسی می‌کند.
 
-The status card shows how the last drill went, **Restore Drills** lists every drill, and **مشاهدهٔ مراحل** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+کارت وضعیت نشان می‌دهد آخرین تمرین چگونه پیش رفت، **تمرین‌های بازیابی** همهٔ تمرین‌ها را فهرست می‌کند، و **مشاهدهٔ مراحل** نشان می‌دهد هر گام چه یافت. تمرینی که ناموفق شود به همهٔ مدیران ارشد ایمیل می‌شود. راه‌اندازی سرور، در Admin Dashboard، نشان می‌دهد آخرین تمرین کی موفق شد و بازیابی چقدر طول کشید. وقتی تمرین‌ها روشن‌اند و در ۳۰ روز هیچ‌کدام موفق نشده است، می‌گوید که بازیابی‌پذیری نسخه‌های پشتیبان ثابت نشده است، و سلامت OneUptime هشدار می‌دهد.
 
-A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+تمرین، مانند یک پشتیبان‌گیری تازه، به پروانه‌ای نیاز دارد که پشتیبان‌گیری را در بر بگیرد. وقتی OneUptime در حین یک تمرین دوباره راه‌اندازی شود، پایگاه‌های دادهٔ موقتش حذف می‌شوند، و تمرین بعدی یک هفته بعد اجرا می‌شود. چنین تمرینی می‌گوید که نتوانست اجرا شود، همان‌طور که تمرینی که هیچ نسخهٔ پشتیبانی برای بازیابی نیافت یا نتوانست پایگاه دادهٔ موقتش را بسازد می‌گوید: چیزی دربارهٔ نسخهٔ پشتیبان نمی‌گوید، و راه‌اندازی سرور آن را بازیابی ناموفق به شمار نمی‌آورد.
 
 ## انتقال به سرور جدید
 
@@ -253,7 +253,7 @@ A drill needs a license that includes backups, as a new backup does. When OneUpt
 
 ## وقتی پشتیبان‌گیری ناموفق است
 
-The status card says **آخرین پشتیبان‌گیری ناموفق بود**, with the error, and **مشاهدهٔ مراحل** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
+کارت وضعیت می‌گوید **آخرین پشتیبان‌گیری ناموفق بود**، با خطا، و **مشاهدهٔ مراحل** نشان می‌دهد در کدام گام متوقف شد و چرا. هر مدیر ارشد هم، تا وقتی پشتیبان‌گیری‌ها همچنان ناموفق‌اند، حداکثر هر ۱۲ ساعت یک بار ایمیلی می‌گیرد. بازیابی یا تمرین بازیابی ناموفق همیشه ایمیل می‌شود.
 
 ## عیب‌یابی
 
@@ -266,7 +266,7 @@ ClickHouse خودش به فضای ذخیره‌سازی وصل می‌شود. ا
 :::
 
 :::details بازیابی PostgreSQL به یک تغییر نیاز دارد
-A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
+یک بازیابی، و یک تمرین بازیابی، پایگاه داده‌ای می‌سازد، که کاربر پایگاه دادهٔ OneUptime باید اجازهٔ این کار را داشته باشد. این را روی PostgreSQL به‌عنوان یک superuser اجرا کنید، با `DATABASE_USERNAME` خودتان به‌جای `oneuptime`، سپس دوباره بازیابی کنید:
 
 ```sql
 ALTER USER oneuptime CREATEDB;

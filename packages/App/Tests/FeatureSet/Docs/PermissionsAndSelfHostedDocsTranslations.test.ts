@@ -504,6 +504,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Status pages show Powered by OneUptime again.",
     "Scheduled backups stop.",
     "Custom channels stop.",
+    "Help and Support returns to OneUptime's defaults.",
     "Single sign-on.",
     "Core monitoring is never affected",
     "Master admins can always sign in with their password.",

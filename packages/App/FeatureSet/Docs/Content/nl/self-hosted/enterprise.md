@@ -53,6 +53,7 @@ Deze pagina beschrijft wat elke editie bevat, hoe u de Enterprise Edition draait
 | [Back-ups](/docs/installation/backups) van PostgreSQL en ClickHouse naar uw eigen opslag, volgens een schema, met terugzetten | Nee | Ja | Niet van toepassing |
 | [Aangepaste meldingskanalen](/docs/self-hosted/custom-notification-channels): mensen oproepen via uw eigen dienst, zoals de app van uw bedrijf | Nee | Ja | Niet van toepassing |
 | [Sessieduur](/docs/self-hosted/session-length): hoe lang mensen aangemeld blijven, en hoe lang zonder OneUptime te gebruiken | Nee | Ja | Niet van toepassing |
+| [Hulp en ondersteuning](/docs/self-hosted/help-and-support): richt ondersteunings-e-mail, chat, hulplinks, feedback, meldingen voor de mobiele app en aanmeldberichten op uw eigen team | Nee | Ja | Niet van toepassing |
 | Capaciteitsweergave van ClickHouse, capaciteitsalerts en automatisch opschonen van de schijf | Ja | Ja | Niet van toepassing |
 | OneUptime-gezondheid: wat aandacht vraagt, capaciteit met e-mailalerts, storingsmeldingen en het gezondheidslogboek | Ja | Ja | Niet van toepassing |
 | Migratiestatus, ondersteuningspakket, diagnoselogboeken, globale sondes, wachten op PostgreSQL-locks, waarom achtergrondtaken mislukten, wat wanneer aandacht vroeg, en wat er op de server is veranderd, in het Admin Dashboard | Ja | Ja | Niet van toepassing |
@@ -198,6 +199,7 @@ Wat stopt als een licentie afloopt:
 - **Statuspagina's tonen weer Powered by OneUptime.** Een pagina die de regel verbergt, toont hem tot er een licentie is geactiveerd. De instelling blijft bewaard.
 - **Geplande back-ups stoppen.** Er wordt geen nieuwe back-up gemaakt. Back-ups die al zijn gemaakt, blijven op hun bestemming, en u kunt ze nog steeds terugzetten en verwijderen.
 - **Aangepaste kanalen stoppen.** Er wordt geen oproep of melding naar een aangepast kanaal gestuurd, en in bereikbaarheidsregels wordt er geen aangeboden. De kanalen en de regels die ze gebruiken, blijven bewaard, en u kunt een kanaal nog steeds verwijderen.
+- **Hulp en ondersteuning keert terug naar de standaardwaarden van OneUptime.** Elke link en elk bericht toont de standaardwaarde van OneUptime totdat een licentie is geactiveerd. Uw opgeslagen instellingen blijven bewaard.
 
 Wat **niet** stopt:
 
@@ -224,6 +226,7 @@ Uw configuratie blijft in de database. Terugwisselen naar de Enterprise-image he
 - **Statuspagina's tonen weer Powered by OneUptime.** De instelling blijft in de database en verbergt de regel weer als u terugwisselt.
 - **Aangepaste rollen, IP-toelatingslijsten en toegangsbeheer voor statuspagina's blijven gelden.** Hun instellingen tonen een upgradeprompt, met wat nog is ingesteld en een knop om het te verwijderen.
 - **De sessieduur geldt niet meer.** Elke aanmelding duurt zo lang als in de Community Edition. De duur blijft in de database staan en geldt weer wanneer u terugschakelt.
+- **Hulp en ondersteuning keert terug naar de standaardwaarden van OneUptime.** Uw opgeslagen instellingen blijven in de database staan en gelden weer zodra u terugschakelt.
 - **Enterprise-instellingspagina's tonen een upgradeprompt.** Via de API kunt u de enterpriseconfiguratie nog lezen en verwijderen en een SCIM-bearertoken opnieuw instellen, maar niets anders aanmaken of wijzigen. Auditlogging kan niet worden ingeschakeld.
 - **De enterprise Health-dashboards, de Query Console en de Health-alerts voor PostgreSQL en Valkey stoppen.** Capaciteitsbewaking en opschoning van ClickHouse, de migratiestatus en de supportbundel blijven werken.
 

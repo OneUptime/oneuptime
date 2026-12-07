@@ -204,7 +204,7 @@ Chart 內建的資料儲存預設以 **單一執行個體** 執行，在每個 `
 
 遙測資料量會因應用程式記錄的詳細程度、命名空間數量、擷取間隔以及是否在某處開啟了 DEBUG 記錄而相差極大。請把上面的級別當作起點：**從您的環境中至少收集四週的資料**，測量每種訊號每天的實際 GB 數，再根據真實資料決定保留期和儲存規模。
 
-Once OneUptime runs, **Admin Dashboard → OneUptime Health → Capacity** measures this for you, under **Capacity plan**. It adds up the telemetry each of the last 30 days took, works out what ClickHouse's disk settles at, and holds both, with the capacity checks, to the starting tiers above. It names the `scale` profile that fits, says what it measured and over which days, and prints the change: on Kubernetes, a `helm upgrade` that sets `scale` and, when ClickHouse's volume has no room for half again as much as its data settles at, the volume's size; on Docker Compose, the `config.env` lines to add before `npm start`.
+OneUptime 執行後，**Admin Dashboard → OneUptime 健康狀態 → 容量** 會在 **容量規劃** 下替您測量這些數字。它會加總最近 30 天每天的遙測資料用量，算出 ClickHouse 的磁碟最終會穩定在多少，並將兩者連同容量檢查一起對照上面的起始級別。它會指出適合的 `scale` 設定檔，說明它測量了什麼、涵蓋哪些天，並輸出要做的變更：在 Kubernetes 上，是設定 `scale` 的 `helm upgrade`，以及在 ClickHouse 的磁碟區容納不下其資料穩定量再多一半時，磁碟區的大小；在 Docker Compose 上，則是在 `npm start` 之前要加入的 `config.env` 行。
 
 ## 後續步驟
 

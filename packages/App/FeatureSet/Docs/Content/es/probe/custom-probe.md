@@ -40,7 +40,7 @@ sequenceDiagram
 
 Abra **Monitores → Ajustes → Sondas** y haga clic en **Crear Sonda**. Dele un **Nombre** y una **Descripción**: ambos son obligatorios. **Más campos** contiene el **Logotipo de la sonda**, **Añadir a los monitores nuevos**, que hace que cada monitor nuevo empiece con esta sonda seleccionada, y las **Etiquetas**.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+En un OneUptime autoalojado, un administrador maestro puede crear en su lugar una sonda global, que puede usar cualquier proyecto, en el Admin Dashboard, en **Ajustes > Sondas globales**. Allí, **Añadir a los monitores nuevos**, en **Más campos**, empieza activado: los monitores nuevos empiezan con la sonda seleccionada, salvo en un proyecto que haya desactivado **Añadir sondas globales a los monitores nuevos** en esta página. Para poner la sonda en los monitores que ya existen, elige **Añadir a los monitores existentes** en su menú, que dice cuántos monitores son antes de añadir la sonda. La añade a todos los monitores que comprueba una sonda, pero no en esos proyectos, ni a un monitor creado para un dispositivo de red, que conserva la sonda de su dispositivo. Un monitor al que alguien le quitó la sonda la recupera.
 
 ### Copiar su ID y su clave
 
@@ -180,7 +180,7 @@ Los monitores que las sondas no comprueban (Manual, Solicitud entrante, Correo e
 
 Una sonda ejecuta la versión de la imagen desde la que se inició. Para actualizarla, vuelva a iniciarla con el mismo ID y la misma clave de sonda desde la imagen de la versión que ejecuta OneUptime, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. La imagen `oneuptime/probe:release` es siempre la versión más reciente, que puede ser más nueva que la de un OneUptime autoalojado.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+Una sonda de un servidor que sigue el canal estable puede ejecutar en su lugar `oneuptime/probe:stable`, la versión estable más reciente: consulta [Canales de versiones](/docs/installation/upgrading#canales-de-versiones).
 
 :::tabs
 @tab Docker

@@ -37,10 +37,10 @@ import {
   orderFramesInnermostFirst,
   orderStackTraceDisplayItems,
   parseRawStackTraceLines,
-  shortenFramePath,
   tokenizeSourceLine,
 } from "../../Utils/StackTracePresentation";
 import ExceptionSegmentedControl from "./ExceptionSegmentedControl";
+import StackFrameLocation from "./StackFrameLocation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   translatableTerm,
@@ -289,13 +289,18 @@ const FrameDetailPanel: FunctionComponent<FrameDetailPanelProps> = ({
                 {translator.translateText(row.label)}
               </dt>
               <dd className="flex min-w-0 flex-1 items-center gap-2">
-                <span
-                  className={`min-w-0 flex-1 break-all text-sm text-gray-900 ${
-                    row.isMono ? "font-mono text-[13px]" : ""
-                  }`}
-                >
-                  {row.value}
-                </span>
+                {row.isMono ? (
+                  <bdi
+                    dir="ltr"
+                    className="min-w-0 flex-1 break-all font-mono text-[13px] text-gray-900"
+                  >
+                    {row.value}
+                  </bdi>
+                ) : (
+                  <span className="min-w-0 flex-1 break-all text-sm text-gray-900">
+                    {row.value}
+                  </span>
+                )}
                 {row.copyable && (
                   <CopyTextButton
                     textToBeCopied={row.value}
@@ -363,9 +368,6 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
   const location: string = formatFrameLocation(displayLocation, {
     shorten: true,
   });
-  const fullLocation: string = formatFrameLocation(displayLocation, {
-    shorten: false,
-  });
   const packageName: string | null = frame.inApp
     ? null
     : getFramePackageName(frame.fileName);
@@ -408,7 +410,8 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
 
         <span className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
           <span className="min-w-0 flex-1">
-            <span
+            <bdi
+              dir="ltr"
               className={`block truncate font-mono text-sm ${
                 isTopAppFrame
                   ? "font-semibold text-red-800"
@@ -419,15 +422,17 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
               data-testid="stack-frame-function"
             >
               {displayLocation.functionName || "<anonymous>"}
-            </span>
+            </bdi>
             {location && (
-              <span
-                className="mt-0.5 block truncate font-mono text-xs text-gray-500"
-                title={fullLocation}
-                data-testid="stack-frame-location"
-              >
-                {location}
-              </span>
+              <StackFrameLocation
+                location={displayLocation}
+                shorten={true}
+                variant={
+                  isTopAppFrame ? "crash" : frame.inApp ? "default" : "muted"
+                }
+                className="mt-0.5 block truncate text-xs"
+                dataTestId="stack-frame-location"
+              />
             )}
           </span>
 
@@ -990,20 +995,22 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
           <div className="-mx-5 border-y border-gray-100 md:-mx-6">
             {(headline || crashLocation) && (
               <div
-                className="flex items-start gap-3 border-b border-gray-100 bg-red-50/60 px-4 py-3 md:px-6"
+                className="flex items-start gap-3 border-b border-gray-100 border-l-[3px] border-l-red-500 bg-red-50/50 px-4 py-3.5 md:px-6"
                 data-testid="stack-trace-crash-point"
               >
-                <Icon
-                  icon={IconProp.Error}
-                  className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600"
-                />
+                <div
+                  className="mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-red-100 text-red-700 ring-1 ring-inset ring-red-200"
+                  aria-hidden="true"
+                >
+                  <Icon icon={IconProp.Error} className="h-3.5 w-3.5" />
+                </div>
                 <div className="min-w-0 flex-1 text-sm">
                   {headline && (
                     <p
                       className="break-words font-mono text-[13px] font-medium text-red-900"
                       data-testid="stack-trace-headline"
                     >
-                      {headline}
+                      <bdi dir="ltr">{headline}</bdi>
                     </p>
                   )}
                   {crashLocation && (
@@ -1016,17 +1023,22 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
                           template="{{function}} in {{file}}"
                           slots={{
                             function: (
-                              <span className="font-mono font-semibold">
+                              <bdi
+                                dir="ltr"
+                                className="font-mono font-semibold"
+                              >
                                 {crashLocation.functionName || "<anonymous>"}
-                              </span>
+                              </bdi>
                             ),
                             file: (
-                              <span className="font-mono">
-                                {shortenFramePath(crashLocation.fileName)}
-                                {crashLocation.lineNumber > 0
-                                  ? `:${crashLocation.lineNumber}`
-                                  : ""}
-                              </span>
+                              <StackFrameLocation
+                                location={{
+                                  ...crashLocation,
+                                  columnNumber: undefined,
+                                }}
+                                shorten={true}
+                                variant="crash"
+                              />
                             ),
                           }}
                           renderText={(text: string): ReactElement => {
@@ -1034,9 +1046,9 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
                           }}
                         />
                       ) : (
-                        <span className="font-mono font-semibold">
+                        <bdi dir="ltr" className="font-mono font-semibold">
                           {crashLocation.functionName || "<anonymous>"}
-                        </span>
+                        </bdi>
                       )}
                     </p>
                   )}
@@ -1048,6 +1060,19 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
                     </p>
                   )}
                 </div>
+                {crashLocation?.fileName &&
+                  crashLocation.fileName !== "<anonymous>" && (
+                    <CopyTextButton
+                      textToBeCopied={formatFrameLocation(crashLocation, {
+                        shorten: false,
+                      })}
+                      iconOnly={true}
+                      size="xs"
+                      variant="ghost"
+                      title="Copy file location"
+                      className="flex-shrink-0 border-red-200 bg-white/80 text-red-700 hover:bg-white hover:text-red-900"
+                    />
+                  )}
               </div>
             )}
 

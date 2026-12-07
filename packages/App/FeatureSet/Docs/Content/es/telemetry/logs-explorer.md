@@ -137,7 +137,7 @@ Seleccione un error principal para ver qué ocurría a su alrededor: cuándo pas
 
 ## Encontrar y corregir con IA registros de error, faltantes o ruidosos
 
-Cada hora OneUptime revisa los registros de la última hora de cada servicio en busca de errores que registra una y otra vez, fallos que no registra y líneas que inundan sus registros, y anota lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request para corregirlo. Nunca se fusiona nada: su equipo revisa cada pull request.
+Cada hora OneUptime revisa los registros de la última hora de cada servicio en busca de errores que registra una y otra vez, fallos que no registra y líneas que inundan sus registros, y anota lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request para corregirlo cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
 
 OneUptime anota tres tipos de hallazgo:
 
@@ -153,13 +153,13 @@ La IA de OneUptime abre por su cuenta la pull request de un registro de error so
 
 ### Activarlo
 
-**Registros → IA → Ajustes** contiene el interruptor **Encontrar y corregir registros de error, faltantes o ruidosos**, activado en los proyectos nuevos. Con **Habilitar IA** desactivado, los registros de error, faltantes o ruidosos se siguen encontrando, pero la IA de OneUptime no hace nada con ellos. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
+**Registros → IA → Ajustes** contiene dos interruptores: **Encontrar registros de error, faltantes o ruidosos**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Corregir registros de error, faltantes o ruidosos con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, los registros de error, faltantes o ruidosos se siguen encontrando, pero la IA de OneUptime no hace nada con ellos. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
 La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), para toda la telemetría que corrige, una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
 
 ### Reglas de IA
 
-Sin reglas, la IA de OneUptime analiza de inmediato cada problema que encuentra en sus registros y abre una pull request para cada uno que pueda corregir. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus registros y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |

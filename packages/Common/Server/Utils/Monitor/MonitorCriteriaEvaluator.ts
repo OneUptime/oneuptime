@@ -2817,6 +2817,10 @@ ${incomingRequestGrouping.rootCauseNote}
     let allFiltersMet: boolean = true;
 
     for (const criteriaFilter of input.criteriaInstance.data?.filters || []) {
+      if (!criteriaFilter) {
+        continue;
+      }
+
       /*
        * A filter that keeps a match history is judged over its window here,
        * from that history: what the window held is its message whether or

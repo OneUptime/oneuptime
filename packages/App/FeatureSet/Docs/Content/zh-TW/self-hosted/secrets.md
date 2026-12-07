@@ -28,7 +28,7 @@
 - **能解密**：沒有任何訊息。
 - **無法解密**：OneUptime 不會啟動，因此不會用錯誤的金鑰寫入任何東西。它的日誌會用一行說明原因（`LOG_LEVEL` 為 `OFF` 以外的任何值時都會），`npm run doctor` 和 `diagnose.sh` 也會說明。
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+在這項檢查之前就執行過某個版本的安裝，還沒有已知文字。它第一次啟動時會改為讀取它所儲存的部分認證資訊作為樣本，並且只有在每一項都能以 `ENCRYPTION_SECRET` 解密時，才會寫入已知文字。無法全部解密時，Admin Dashboard 的 **OneUptime 健康狀態** 頁面和日誌會說明 `ENCRYPTION_SECRET` 不是正確的金鑰，而 OneUptime 仍會啟動。
 
 `npm run restore` 會在做出任何變更之前以相同方式檢查備份，而 Enterprise Edition 的還原在還原以另一個 `ENCRYPTION_SECRET` 建立的備份之前，會要求你勾選一個方塊。
 
@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### 將 ENCRYPTION_SECRET 設回該值
 
-使用 Docker Compose 時，把它放進 `config.env` 並執行 `npm start`。使用 Kubernetes 時，把 `encryptionSecret`（或你提供給 chart 的 Secret）設為該值，然後執行 `helm upgrade`。
+使用 Docker Compose 時，把它放進 `config.env` 並執行 `npm start`。使用 Kubernetes 時，把 `encryptionSecret`（或你提供給 chart 的 Secret）設為該值，然後執行 `helm upgrade`。當 `ENCRYPTION_SECRET_FILE` 指定了一個檔案時，OneUptime 會改從該檔案讀取金鑰，而且只在啟動時讀取：把該值放進那個檔案，或放進該檔案所來自的密鑰儲存庫，然後重新啟動 OneUptime（`npm start`，或 `kubectl rollout restart deployment -n <namespace>`）。
 :::
 
 沒有那個值，就無法讀回已儲存的認證資訊。若仍要用現有的金鑰啟動 OneUptime，請設定 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`：使用 Docker Compose 時設定在 `config.env` 中，使用 Kubernetes 時設定在 chart 的 `extraEnv` 中：
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+如果金鑰存放在 `ENCRYPTION_SECRET_FILE` 指定的檔案中，請改從該檔案的密鑰儲存庫取得這個值。
+
 ### 讓 Pod 同時以兩把金鑰執行
 
 設定新金鑰（`encryptionSecret`，或 `externalSecrets.encryptionSecret` 指定的 Secret），指定舊金鑰，然後升級：
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 等待每個 Pod 都執行新的發行：仍只以舊金鑰執行的 Pod 寫入的值，輪替必須再次找出來。
+
+如果金鑰存放在檔案中，而該檔案優先於 `encryptionSecret`，請讓 `encryptionSecret` 保持不變：指定舊金鑰、升級，並等待每個 Pod 都執行新的發行。接著把新金鑰放進該檔案的密鑰儲存庫，並重新啟動這些 Pod，因為它們只在啟動時讀取該檔案：`kubectl rollout restart deployment -n <namespace>`。輪替 Job 也讀取同一個檔案。
 
 ### 執行輪替 Job
 

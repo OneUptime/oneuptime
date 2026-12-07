@@ -329,7 +329,7 @@ describe("a run goes round every project once", () => {
       projectAt(2, { enableAiInsights: false }),
       projectAt(3, {
         enableAiInsights: false,
-        enableAutomaticLogRemediation: true,
+        enableLogInsights: true,
       }),
     ];
     serveProjects(projects);
@@ -591,7 +591,7 @@ describe("a project's hourly and daily looks run on its own first scan of the pe
   });
 
   function profilesProject(index: number): Project {
-    return projectAt(index, { enableAutomaticProfileRemediation: true });
+    return projectAt(index, { enableProfileInsights: true });
   }
 
   test("a project reached late in the hour still gets its hourly look - and only once that hour", async () => {

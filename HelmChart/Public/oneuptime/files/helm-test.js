@@ -40,6 +40,7 @@
 
 "use strict";
 
+const fs = require("fs");
 const http = require("http");
 const https = require("https");
 const net = require("net");
@@ -142,6 +143,25 @@ const isShippedSecretValue = (value) => {
     trimmed.indexOf("please-change-this") !== -1
   );
 };
+
+/*
+ * The cluster key's file, as OneUptime's pods read the key (#12881,
+ * Common/Server/Utils/SecretFiles.ts): the file ONEUPTIME_SECRET_FILE names,
+ * which wins over ONEUPTIME_SECRET. The chart mounts it here as in their pods
+ * when the top-level extraEnv sets it (#13114). readKey reads it without the
+ * spaces and line breaks around it, and keeps why it could not.
+ */
+const keyFile = String(env.ONEUPTIME_SECRET_FILE || "").trim();
+let keyFileError = "";
+
+function readKey(file) {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch (error) {
+    keyFileError = (error && error.message) || String(error);
+    return "";
+  }
+}
 
 /*
  * One request that presents no key: { status, body } or { error }. A
@@ -360,8 +380,8 @@ function oneLine(text) {
 
 // 2. What OneUptime says is wrong with itself. Returns how many it said to fix.
 async function checkDoctor() {
-  // The cluster key, as every OneUptime pod is given it.
-  const secret = process.env.ONEUPTIME_SECRET || "";
+  // The cluster key, as every OneUptime pod reads it: from its file, when one is named.
+  const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
   const doctorUrl = `${settings.appUrl}${DOCTOR_PATH}`;
   let response = null;
 
@@ -393,6 +413,24 @@ async function checkDoctor() {
     );
   }
 
+  if (!response && keyFileError) {
+    report(
+      "stop",
+      `Could not ask OneUptime what is wrong: the cluster key's file, ${keyFile} (ONEUPTIME_SECRET_FILE), could not be read (${oneLine(keyFileError)}).`,
+      "The chart mounts the top-level extraVolumeMounts that hold that path in this test's pod, as in OneUptime's: check that they put the file there, readable by the user OneUptime runs as, then run helm test again.",
+    );
+    return 1;
+  }
+
+  if (!response && keyFile) {
+    report(
+      "stop",
+      `Could not ask OneUptime what is wrong: the cluster key in ${keyFile} (ONEUPTIME_SECRET_FILE) is empty or a value OneUptime ships, and OneUptime refuses that from every caller.`,
+      `Put a long random value, such as the output of openssl rand -hex 32, where that file comes from, such as your secret store. Then restart OneUptime's pods, which read it only as they start: ${kubectl("rollout restart deployment")}, and run helm test again.`,
+    );
+    return 1;
+  }
+
   if (!response) {
     report(
       "stop",
@@ -409,6 +447,15 @@ async function checkDoctor() {
       "Upgrade OneUptime with helm upgrade.",
     );
     return 0;
+  }
+
+  if ((response.status === 400 || response.status === 401) && keyFile) {
+    report(
+      "stop",
+      `OneUptime did not accept the cluster key this test presents (from ${keyFile}, ONEUPTIME_SECRET_FILE, as the app pods read it), so it would not say what is wrong.`,
+      `The app pods run with the key the file held when they started, and it holds another now. Restart OneUptime's pods so that each reads it again: ${kubectl("rollout restart deployment")}, then run helm test again.`,
+    );
+    return 1;
   }
 
   if (response.status === 400 || response.status === 401) {

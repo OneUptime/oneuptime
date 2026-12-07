@@ -55,6 +55,11 @@ export interface ComponentProps {
   isTooltipTranslated?: boolean | undefined;
   ariaLabelledby?: string | undefined;
   /*
+   * Additional element ids that describe a switch whose description sits
+   * outside Toggle (for example, a right-aligned settings row).
+   */
+  ariaDescribedby?: string | undefined;
+  /*
    * The name of a switch with no title beside it - in a table row, or as the
    * value of a filter - where what it is for is written somewhere else.
    * Ignored when there is a title or `ariaLabelledby`.
@@ -307,6 +312,10 @@ const Toggle: FunctionComponent<ComponentProps> = (
   });
 
   const describedBy: Array<string> = [];
+
+  if (props.ariaDescribedby) {
+    describedBy.push(props.ariaDescribedby);
+  }
 
   if (hasDescription) {
     describedBy.push(descriptionId);

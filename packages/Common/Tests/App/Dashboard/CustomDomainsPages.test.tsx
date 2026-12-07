@@ -832,6 +832,35 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
       expect(errorOf(VERIFIED)).toBeNull();
     });
 
+    test("exposes semantic state attributes and error callout colors for expired, failing, renewal-failed, and issued certificates (#13012)", async () => {
+      renderWithCertificateTrouble();
+      await loadCertificates(certificatesOfTheTroubledRows());
+
+      expect(
+        within(rowOf(FAILING)).getByTestId(STATUS_TEST_IDS.status),
+      ).toHaveAttribute("data-state", CustomDomainState.CertificateFailed);
+      expect(
+        within(rowOf(FAILING)).getByTestId(STATUS_TEST_IDS.certificateError),
+      ).toHaveClass("border-red-200", "bg-red-50", "text-red-700");
+
+      expect(
+        within(rowOf(EXPIRED)).getByTestId(STATUS_TEST_IDS.status),
+      ).toHaveAttribute("data-state", CustomDomainState.CertificateExpired);
+
+      expect(
+        within(rowOf(RENEWAL_FAILED)).getByTestId(STATUS_TEST_IDS.status),
+      ).toHaveAttribute("data-state", CustomDomainState.RenewalFailed);
+      expect(
+        within(rowOf(RENEWAL_FAILED)).getByTestId(
+          STATUS_TEST_IDS.certificateError,
+        ),
+      ).toHaveClass("border-amber-200", "bg-amber-50", "text-amber-700");
+
+      expect(
+        within(rowOf(PROVISIONED)).getByTestId(STATUS_TEST_IDS.status),
+      ).toHaveAttribute("data-state", CustomDomainState.CertificateIssued);
+    });
+
     test("a failing order and an expired certificate offer DNS Setup, whose Check now tries again", async () => {
       renderWithCertificateTrouble();
       await loadCertificates(certificatesOfTheTroubledRows());

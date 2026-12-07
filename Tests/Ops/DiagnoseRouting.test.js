@@ -32,8 +32,12 @@ const DIAGNOSE = path.join(REPO_ROOT, "HelmChart/Public/diagnose.sh");
  *   ingress   the Ingress's class|annotated class|backend|body size|F5 body size,
  *             or null for none
  *   ingressError  what kubectl says when it cannot read the Ingress
- *   hops      the app Deployment's TRUSTED_PROXY_HOPS
+ *   hops      the app Deployment's TRUSTED_PROXY_HOPS, or undefined for none
+ *   hopsLines its TRUSTED_PROXY_HOPS entries as the read prints them, a
+ *             line each, VALUE|VALUE FROM (instead of hops)
+ *   hopsError what kubectl says when it cannot read the Deployment
  *   service   the gateway Service's type|externalIPs, or null for none
+ *   serviceError  what kubectl says when it cannot read the Service
  * and returns the script's output and the findings it added.
  */
 const runRouting = (cluster) => {
@@ -41,17 +45,48 @@ const runRouting = (cluster) => {
   const write = (name, text) => {
     fs.writeFileSync(path.join(directory, name), text || "");
   };
+  const failingRead = (name, notFound) => {
+    return [
+      '      if [ -s "' +
+        directory +
+        "/" +
+        name +
+        '-error.txt" ]; then cat "' +
+        directory +
+        "/" +
+        name +
+        '-error.txt" >&2; return 1; fi',
+      '      if [ ! -s "' +
+        directory +
+        "/" +
+        name +
+        ".txt\" ]; then echo '" +
+        notFound +
+        "' >&2; return 1; fi",
+    ];
+  };
 
   try {
     write("ingress.txt", cluster.ingress);
     write("ingress-error.txt", cluster.ingressError || "");
-    write("hops.txt", cluster.hops === undefined ? "" : String(cluster.hops));
+    write(
+      "hops.txt",
+      cluster.hopsLines !== undefined
+        ? cluster.hopsLines
+        : cluster.hops === undefined
+          ? ""
+          : `${cluster.hops}|\n`,
+    );
+    write("deployment-error.txt", cluster.hopsError || "");
     write("service.txt", cluster.service);
+    write("service-error.txt", cluster.serviceError || "");
 
     const script = [
       `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
       "NAMESPACE=oneuptime",
       "RELEASE=oneuptime",
+      // kubectl's errors, as kc keeps them for kube_error.
+      `KUBE_ERR_FILE="${directory}/kube-error.txt"`,
       "kc() {",
       '  echo "$@" >> "' + directory + '/kc-args.txt"',
       '  case "$1 $2 $3" in',
@@ -65,9 +100,14 @@ const runRouting = (cluster) => {
         directory +
         '/ingress.txt" ]; then echo \'Error from server (NotFound): ingresses.networking.k8s.io "oneuptime-ingress" not found\' >&2; return 1; fi',
       '      cat "' + directory + '/ingress.txt" ;;',
-      '    "get deployment oneuptime-app") cat "' + directory + '/hops.txt" ;;',
+      '    "get deployment oneuptime-app")',
+      ...failingRead("deployment", "").slice(0, 1),
+      '      cat "' + directory + '/hops.txt" ;;',
       '    "get service oneuptime-nginx")',
-      '      if [ ! -s "' + directory + '/service.txt" ]; then return 1; fi',
+      ...failingRead(
+        "service",
+        'Error from server (NotFound): services "oneuptime-nginx" not found',
+      ),
       '      cat "' + directory + '/service.txt" ;;',
       "    *) return 1 ;;",
       "  esac",
@@ -152,9 +192,9 @@ describeWithBash("diagnose.sh says how visitors reach OneUptime", () => {
     expect(result.stdout).toContain(
       "OK    The Ingress lets ingress-nginx pass request bodies of up to 50m",
     );
-    // It asks for exactly what it reads.
+    // It asks for exactly what it reads: each entry's value, or where it comes from.
     expect(result.kcArgs).toContain(
-      'get deployment oneuptime-app -o jsonpath={.spec.template.spec.containers[0].env[?(@.name=="TRUSTED_PROXY_HOPS")].value}',
+      'get deployment oneuptime-app -o jsonpath={range .spec.template.spec.containers[0].env[?(@.name=="TRUSTED_PROXY_HOPS")]}{.value}|{.valueFrom}{"\\n"}{end}',
     );
   });
 
@@ -250,7 +290,24 @@ describeWithBash("diagnose.sh says how visitors reach OneUptime", () => {
     );
   });
 
-  test("a gateway Service it cannot read is said so, and the hops are not judged", () => {
+  // #13100: listed under COULD NOT CHECK, so the run exits 2, with kubectl's reason.
+  test("a gateway Service it cannot read is a check that could not run, and the hops are not judged", () => {
+    const result = runRouting({
+      ingress: "nginx||oneuptime-nginx|50m|",
+      hops: 1,
+      serviceError:
+        'Error from server (Forbidden): services "oneuptime-nginx" is forbidden: User "x" cannot get resource "services"',
+    });
+
+    expect(result.findings).toEqual([
+      `SKIP|ingress|Could not read the Service oneuptime-nginx the Ingress forwards to, so TRUSTED_PROXY_HOPS was not checked (Error from server (Forbidden): services "oneuptime-nginx" is forbidden: User "x" cannot get resource "services")|Run this again. If kubectl's error says Kubernetes refused it, the Role in the chart's docs/troubleshooting.md gives all this script needs.`,
+    ]);
+    // The body size is the Ingress's own check, and is still said.
+    expect(result.stdout).not.toContain("OK    TRUSTED_PROXY_HOPS");
+    expect(result.stdout).not.toContain("takes visitors around");
+  });
+
+  test("a gateway Service that is not there is said, and nothing is judged", () => {
     const result = runRouting({
       ingress: "nginx||oneuptime-nginx|50m|",
       hops: 1,
@@ -259,20 +316,103 @@ describeWithBash("diagnose.sh says how visitors reach OneUptime", () => {
 
     expect(result.findings).toEqual([]);
     expect(result.stdout).toContain(
-      "Could not read the Service oneuptime-nginx the Ingress forwards to, so this does not check TRUSTED_PROXY_HOPS",
+      "No Service oneuptime-nginx, which the Ingress forwards to, so this does not check TRUSTED_PROXY_HOPS",
     );
   });
 
-  test("a hop count it cannot read is said so", () => {
+  test("a hop count it cannot read is a check that could not run", () => {
     const result = runRouting({
       ingress: "nginx||oneuptime-nginx|50m|",
+      hopsError:
+        "Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded while awaiting headers)",
+      service: "ClusterIP|",
+    });
+
+    expect(result.findings).toEqual([
+      "SKIP|ingress|Could not read TRUSTED_PROXY_HOPS from the Deployment oneuptime-app, so it was not checked (Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded while awaiting headers))|Run this again. If kubectl's error says Kubernetes refused it, the Role in the chart's docs/troubleshooting.md gives all this script needs.",
+    ]);
+    expect(result.stdout).not.toContain("OK    TRUSTED_PROXY_HOPS");
+  });
+
+  // #13100: never a value it did not read, where a value past 1 is critical.
+  test("a gateway exposed around the proxy, with a hop count it cannot read: the exposure, stating no value", () => {
+    const result = runRouting({
+      ingress: "nginx||oneuptime-nginx|50m|",
+      hopsError:
+        'Error from server (Forbidden): deployments.apps "oneuptime-app" is forbidden: User "x" cannot get resource "deployments"',
+      service: "LoadBalancer|",
+    });
+
+    expect(result.findings).toEqual([
+      expect.stringMatching(
+        /^SKIP\|ingress\|Could not read TRUSTED_PROXY_HOPS from the Deployment oneuptime-app, so it was not checked \(Error from server \(Forbidden\)/,
+      ),
+      "WARN|ingress|The gateway's own Service, oneuptime-nginx (LoadBalancer), takes visitors from outside the cluster around your ingress controller. With TRUSTED_PROXY_HOPS above 1, whoever connects to it directly chooses the address OneUptime sees; at 1, OneUptime sees everyone who comes through the controller at one address.|Point DNS records, the CNAME records of status pages and dashboards on custom domains, probes and OpenTelemetry exporters at your ingress controller. Then run helm upgrade with nginx.service.type=ClusterIP and without nginx.service.externalIPs: the chart then sets trustedProxyHops from ingress.className.",
+    ]);
+    expect(result.stdout).not.toContain("stays at");
+  });
+
+  test("a Deployment that is not there is said, and the hops are not judged", () => {
+    const result = runRouting({
+      ingress: "nginx||oneuptime-nginx|50m|",
+      hopsError:
+        'Error from server (NotFound): deployments.apps "oneuptime-app" not found',
       service: "ClusterIP|",
     });
 
     expect(result.findings).toEqual([]);
     expect(result.stdout).toContain(
-      "Could not read TRUSTED_PROXY_HOPS from the Deployment oneuptime-app",
+      "No Deployment oneuptime-app, so TRUSTED_PROXY_HOPS is not known",
     );
+  });
+
+  test("unset, blank or no whole number, it is OneUptime's default, 1, and judged so", () => {
+    for (const [hopsLines, said] of [
+      ["", "The Deployment oneuptime-app sets no TRUSTED_PROXY_HOPS"],
+      ["|\n", "The Deployment oneuptime-app sets no TRUSTED_PROXY_HOPS"],
+      ["two|\n", 'TRUSTED_PROXY_HOPS is "two", not a whole number'],
+    ]) {
+      const result = runRouting({
+        ingress: "nginx||oneuptime-nginx|50m|",
+        hopsLines: hopsLines,
+        service: "ClusterIP|",
+      });
+
+      expect(result.stdout).toContain(said);
+      expect(result.stdout).toContain("so OneUptime uses its default, 1");
+      expect(result.findings).toEqual([
+        expect.stringMatching(
+          /^WARN\|ingress\|TRUSTED_PROXY_HOPS is 1, below the 2 that visitors/,
+        ),
+      ]);
+    }
+  });
+
+  test("set twice, the last value is the one the app runs with", () => {
+    const result = runRouting({
+      ingress: "nginx||oneuptime-nginx|50m|",
+      hopsLines: "1|\n2|\n",
+      service: "ClusterIP|",
+    });
+
+    expect(result.findings).toEqual([]);
+    expect(result.stdout).toContain(
+      "OK    TRUSTED_PROXY_HOPS is 2 behind the Ingress",
+    );
+  });
+
+  test("taken from a Secret or ConfigMap, it is not known: said, and not judged", () => {
+    const result = runRouting({
+      ingress: "nginx||oneuptime-nginx|50m|",
+      hopsLines: '2|\n|{"configMapKeyRef":{"key":"hops","name":"edge"}}\n',
+      service: "ClusterIP|",
+    });
+
+    expect(result.findings).toEqual([]);
+    expect(result.stdout).toContain(
+      "TRUSTED_PROXY_HOPS comes from a Secret or ConfigMap (valueFrom), which this does not read, so it is not known",
+    );
+    expect(result.stdout).not.toContain("OK    TRUSTED_PROXY_HOPS");
   });
 
   test("ingress-nginx's own 1m limit is a warning", () => {

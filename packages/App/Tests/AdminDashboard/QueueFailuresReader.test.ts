@@ -67,6 +67,7 @@ const stats: (failed: number, waiting: number) => QueueStats = (
     completed: 0,
     failed,
     delayed: 0,
+    scheduled: 0,
     repeatable: 0,
     total: failed + waiting,
   };

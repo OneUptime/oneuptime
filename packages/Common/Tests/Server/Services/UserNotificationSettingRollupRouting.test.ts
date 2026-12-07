@@ -600,6 +600,65 @@ describe("UserNotificationSettingService.sendUserNotification - rollup routing",
       );
     });
 
+    test.each([
+      [
+        NotificationSettingEventType.SEND_INCIDENT_CREATED_OWNER_NOTIFICATION,
+        "",
+      ],
+      [
+        NotificationSettingEventType.SEND_ALERT_CREATED_OWNER_NOTIFICATION,
+        "?tab=alerts",
+      ],
+      [
+        NotificationSettingEventType.SEND_MONITOR_STATUS_CHANGED_OWNER_NOTIFICATION,
+        "?tab=monitoring",
+      ],
+      [
+        NotificationSettingEventType.SEND_STATUS_PAGE_CREATED_OWNER_NOTIFICATION,
+        "?tab=status-pages",
+      ],
+      [
+        NotificationSettingEventType.SEND_SCHEDULED_MAINTENANCE_CREATED_OWNER_NOTIFICATION,
+        "?tab=scheduled-maintenance",
+      ],
+      [
+        NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS,
+        "?tab=on-call",
+      ],
+      [
+        NotificationSettingEventType.SEND_WHEN_USER_ON_CALL_SHIFT_IS_REASSIGNED,
+        "?tab=on-call",
+      ],
+      [
+        NotificationSettingEventType.SEND_SECURITY_CASE_OPENED_NOTIFICATION,
+        "?tab=security",
+      ],
+    ])(
+      "deep-links notificationPreferencesUrl for %s with suffix %s",
+      async (
+        eventType: NotificationSettingEventType,
+        expectedSuffix: string,
+      ) => {
+        jest
+          .spyOn(DatabaseConfig, "getDashboardUrl")
+          .mockResolvedValue(
+            URL.fromString("https://oneuptime.example.com/dashboard"),
+          );
+
+        const data: SendUserNotificationData = notificationData({
+          eventType: eventType,
+        });
+
+        await UserNotificationSettingService.sendUserNotification(data);
+
+        const sent: EmailEnvelope = sendMail.mock
+          .calls[0]?.[0] as EmailEnvelope;
+        expect(sent.vars["notificationPreferencesUrl"]).toBe(
+          `https://oneuptime.example.com/dashboard/${PROJECT_ID.toString()}/user-settings/notification-settings${expectedSuffix}`,
+        );
+      },
+    );
+
     test("does not mistake the preferences URL for the resource link in a rollup", async () => {
       deferEveryEmail();
       const data: SendUserNotificationData = notificationData();

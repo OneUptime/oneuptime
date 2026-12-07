@@ -228,6 +228,18 @@ const COVERED: Record<string, Coverage> = {
       drawnBy: "Pages/Settings/CallSMS/Index",
       suitesDir: "packages/Common/Tests/App/AdminDashboard",
     },
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Telegram/Index.tsx":
+    {
+      suites: ["AdminTelegramSettingsPage.test.tsx"],
+      drawnBy: "Pages/Settings/Telegram/Index",
+      suitesDir: "packages/Common/Tests/App/AdminDashboard",
+    },
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/WhatsApp/Index.tsx":
+    {
+      suites: ["AdminWhatsAppSettingsPage.test.tsx"],
+      drawnBy: "Pages/Settings/WhatsApp/Index",
+      suitesDir: "packages/Common/Tests/App/AdminDashboard",
+    },
   "ee/AdminDashboard/SessionLength/SessionLengthSettingsPage.tsx": {
     suites: ["SessionLength/SessionLengthSettingsPage.test.tsx"],
     drawnBy: "AdminDashboard/SessionLength/SessionLengthSettingsPage",

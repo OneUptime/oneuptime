@@ -246,10 +246,11 @@ describe("InsightTriage.enqueueInsightTriage - a telemetry lane's problem", () =
     } as unknown as AIInsight;
   }
 
-  test("the lane's switch decides, read with the project", async () => {
+  test("the lane's insights switch decides, read with the project, even while PR fixing is off", async () => {
     const findProject: jest.SpyInstance = mockProject({
       enableAiInsights: false,
-      enableAutomaticProfileRemediation: true,
+      enableProfileInsights: true,
+      enableAutomaticProfileRemediation: false,
     });
     mockProvider(true);
     mockNonTerminalTriageRunCount(0);
@@ -266,16 +267,18 @@ describe("InsightTriage.enqueueInsightTriage - a telemetry lane's problem", () =
     expect(findProject).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({
+          enableProfileInsights: true,
           enableAutomaticProfileRemediation: true,
         }),
       }),
     );
   });
 
-  test("the lane's switch off: no triage, whatever AI Insights says", async () => {
+  test("the lane's insights switch off: no triage, whatever AI Insights or the fix switch says", async () => {
     mockProject({
       enableAiInsights: true,
-      enableAutomaticProfileRemediation: false,
+      enableProfileInsights: false,
+      enableAutomaticProfileRemediation: true,
     });
     const enqueue: jest.SpyInstance = jest.spyOn(
       AIInvestigationQueue,
@@ -291,7 +294,7 @@ describe("InsightTriage.enqueueInsightTriage - a telemetry lane's problem", () =
   });
 
   test("the provider the rules pick is the run's, and decided on when it starts", async () => {
-    mockProject({ enableAutomaticProfileRemediation: true });
+    mockProject({ enableProfileInsights: true });
     const provider: jest.SpyInstance = mockProvider(false);
     mockNonTerminalTriageRunCount(0);
     const enqueue: jest.SpyInstance = jest
@@ -315,7 +318,7 @@ describe("InsightTriage.enqueueInsightTriage - a telemetry lane's problem", () =
   });
 
   test("AI off for the project: no triage, lane or not", async () => {
-    mockProject({ enableAi: false, enableAutomaticProfileRemediation: true });
+    mockProject({ enableAi: false, enableProfileInsights: true });
     const enqueue: jest.SpyInstance = jest.spyOn(
       AIInvestigationQueue,
       "enqueue",
@@ -348,13 +351,12 @@ describe("InsightTriage.enqueueInsightTriage - a kind Exceptions' AI section sha
   async function isEnqueued(data: {
     insightType: AIInsightType;
     enableAiInsights: boolean;
-    enableAutomaticExceptionRemediation: boolean;
+    enableExceptionInsights: boolean;
   }): Promise<boolean> {
     jest.restoreAllMocks();
     const findProject: jest.SpyInstance = mockProject({
       enableAiInsights: data.enableAiInsights,
-      enableAutomaticExceptionRemediation:
-        data.enableAutomaticExceptionRemediation,
+      enableExceptionInsights: data.enableExceptionInsights,
     });
     mockProvider(true);
     mockNonTerminalTriageRunCount(0);
@@ -372,6 +374,7 @@ describe("InsightTriage.enqueueInsightTriage - a kind Exceptions' AI section sha
       expect.objectContaining({
         select: expect.objectContaining({
           enableAiInsights: true,
+          enableExceptionInsights: true,
           enableAutomaticExceptionRemediation: true,
         }),
       }),
@@ -380,7 +383,7 @@ describe("InsightTriage.enqueueInsightTriage - a kind Exceptions' AI section sha
     return enqueue.mock.calls.length === 1;
   }
 
-  test("the section's switch on: it counts, whatever AI Insights says", async () => {
+  test("the section's insights switch on: it counts, whatever AI Insights says", async () => {
     for (const insightType of [
       AIInsightType.NewException,
       AIInsightType.ExceptionSpike,
@@ -389,13 +392,13 @@ describe("InsightTriage.enqueueInsightTriage - a kind Exceptions' AI section sha
         await isEnqueued({
           insightType,
           enableAiInsights: false,
-          enableAutomaticExceptionRemediation: true,
+          enableExceptionInsights: true,
         }),
       ).toBe(true);
     }
   });
 
-  test("the section's switch off: AI Insights' switch counts, as it always did", async () => {
+  test("the section's insights switch off: AI Insights' switch counts, as it always did", async () => {
     for (const insightType of [
       AIInsightType.NewException,
       AIInsightType.ExceptionSpike,
@@ -404,14 +407,14 @@ describe("InsightTriage.enqueueInsightTriage - a kind Exceptions' AI section sha
         await isEnqueued({
           insightType,
           enableAiInsights: true,
-          enableAutomaticExceptionRemediation: false,
+          enableExceptionInsights: false,
         }),
       ).toBe(true);
       expect(
         await isEnqueued({
           insightType,
           enableAiInsights: false,
-          enableAutomaticExceptionRemediation: false,
+          enableExceptionInsights: false,
         }),
       ).toBe(false);
     }
@@ -422,14 +425,14 @@ describe("InsightTriage.enqueueInsightTriage - a kind Exceptions' AI section sha
       await isEnqueued({
         insightType: AIInsightType.ExceptionMissingStackTrace,
         enableAiInsights: true,
-        enableAutomaticExceptionRemediation: false,
+        enableExceptionInsights: false,
       }),
     ).toBe(false);
     expect(
       await isEnqueued({
         insightType: AIInsightType.ExceptionMissingStackTrace,
         enableAiInsights: false,
-        enableAutomaticExceptionRemediation: true,
+        enableExceptionInsights: true,
       }),
     ).toBe(true);
   });

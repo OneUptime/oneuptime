@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
+探測器共用伺服器本身的網路，因此每個探測器只在 `127.0.0.1` 上、以自己的連接埠提供其指標：請設定 `GLOBAL_PROBE_1_PROMETHEUS_PORT`（第二個探測器則設定 `GLOBAL_PROBE_2_PROMETHEUS_PORT`），並設定 `DISABLE_TELEMETRY_FOR_PROBE=false` 開啟它們的遙測。同一台伺服器上的 Prometheus 會在這些連接埠上抓取 `127.0.0.1`。
 
 #### Grafana 儀表板
 
@@ -399,7 +399,7 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
+| `oneuptime.redis.reconnect.count` | 計數器 | `1` | `redis.client` | 與 Valkey 的重新連線，依 `redis.client` 區分：`primary`、佇列使用的 `bullmq`、在佇列工作之外新增的工作所使用的 `bullmq-fail-fast`（佇列 Valkey 無法使用時，這些工作會被拒絕），或佇列中的工作從另一個佇列 Valkey 讀取資料時使用的 `job-data` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | 用戶端連線到 Valkey 時為 `1`，未連線時為 `0` |
 | `oneuptime.cache.request.count` | 計數器 | `1` | `cache.tier`, `outcome` | 快取查詢，依 `cache.tier` 和 `outcome` 區分：`hit`、`miss` 或 `error` |
 | `oneuptime.cache.eviction.count` | 計數器 | `1` | `cache.tier`, `reason` | 記憶體內快取捨棄或拒絕的項目，依 `reason` 區分 |
@@ -529,7 +529,7 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 | `probe.scheduling.running` | Gauge | `1` | `lane` | 目前在這台 `app` 伺服器上執行中的探測器工作請求 |
 | `probe.scheduling.slot_wait` | 直方圖 | `ms` | `lane` | 每個探測器請求等待名額的時間 |
 | `probe.scheduling.refused.count` | 計數器 | `1` | `lane`, `reason` | 以忙碌回應的探測器請求，依 `reason` 區分：`queue-full` 或 `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
+| `probe.scheduling.reconnect.count` | 計數器 | `1` | `lane` | 因為請求正在等待此 `app` 伺服器上的空位，而要求探測器重新連線的回應，讓它接下來的請求能到達有空位的伺服器，依 `lane` 區分 |
 | `probe.dispatch.lag` | 直方圖 | `ms` | — | 每個監測器在到期後多久才交給其探測器：延遲一整個間隔以上就是略過了一次檢查 |
 | `probe.monitor_test.wait` | 直方圖 | `ms` | — | 每次「測試監測器」執行等待探測器的時間 |
 
@@ -563,7 +563,7 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 | `oneuptime.realtime.rooms.active` | Gauge | `1` | — | 它們目前追蹤的記錄種類 |
 | `oneuptime.realtime.pending_events` | Gauge | `1` | — | 目前等待傳送的變更 |
 | `oneuptime.realtime.join.count` | 計數器 | `1` | `oneuptime.realtime.outcome` | 追蹤記錄的請求，依結果區分 |
-| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
+| `oneuptime.realtime.connection.count` | 計數器 | `1` | `oneuptime.realtime.transport` | 即時更新連線，依開啟時使用的傳輸方式區分（`websocket`、`polling`），以及從長輪詢改用 WebSocket 的連線（`upgraded`） |
 | `oneuptime.realtime.event.count` | 計數器 | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | 已排入佇列、已傳送或已捨棄的變更，依資料表、變更種類和結果區分 |
 | `oneuptime.realtime.cluster.rpc.duration` | 直方圖 | `ms` | `oneuptime.realtime.outcome` | 伺服器之間互相得知誰在追蹤某項變更所花的時間 |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | 計數器 | `1` | — | 其中逾時的次數 |

@@ -1,4 +1,6 @@
 import { IncidentAlertAiSubjectKind } from "./IncidentAlertAiLogs";
+import FixProductionStatus from "./FixProductionStatus";
+import { FixReproductionEvidence } from "./FixReproductionStatus";
 
 /*
  * What a merged fix's production check measured before the fix
@@ -79,6 +81,8 @@ export interface TelemetryFixBaseline {
   // The spans and logs the service (or the project) sent in the window.
   spanCount: number;
   logCount: number;
+  // The originating telemetry insight (e.g. TraceMissingTracing), resolved or reopened with the fix.
+  insightId?: string | undefined;
   // ISO-8601: the window read, the week before the merge.
   from: string;
   to: string;
@@ -185,12 +189,242 @@ export interface StoreConfigurationFixBaseline {
   notAppliedToldAt?: string | undefined;
 }
 
+// Profile: the function a ProfileHotspot fix optimizes, and its own-code share before merge.
+export interface ProfileFixBaseline {
+  // The service whose profiles are read, and whose deploys ship the fix.
+  serviceId: string;
+  // The slow function and its file, as the profiler names them.
+  functionName: string;
+  fileName: string;
+  // Profile selection passed to ProfileEvidence.resolveKind ("cpu", "wall", etc.).
+  profileType: string;
+  // Profile category ("cpu", "wall", etc.), used in human-readable summaries.
+  category: string;
+  // The ProfileHotspot insight that opened the fix, resolved or reopened with it.
+  insightId?: string | undefined;
+  // 0-100: the function's own-code share of the service's window before merge.
+  ownShare: number;
+  // Total samples in the service's profile window before merge.
+  windowSampleCount: number;
+  // Samples through the function before merge.
+  functionSampleCount: number;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
+// What a LogPattern production check measures.
+export enum LogPatternFixKind {
+  ErrorPattern = "ErrorPattern",
+  NoisyPattern = "NoisyPattern",
+  ErrorLogSpike = "ErrorLogSpike",
+  NoTraceContext = "NoTraceContext",
+  SilentFailures = "SilentFailures",
+}
+
+// LogPattern: the log problem before merge, and its baseline reading.
+export interface LogPatternFixBaseline {
+  kind: LogPatternFixKind;
+  // The service whose logs are measured; absent for project-wide ErrorLogSpike.
+  serviceId?: string | undefined;
+  // The originating log insight, resolved or reopened with the fix.
+  insightId?: string | undefined;
+  // ErrorPattern / NoisyPattern: sanitized message pattern and search text.
+  pattern?: string | undefined;
+  searchText?: string | undefined;
+  // SilentFailures: the failing operation whose requests wrote no logs.
+  operationName?: string | undefined;
+  /*
+   * Baseline counts over [from, to]:
+   * - ErrorPattern / ErrorLogSpike: matching error occurrences (matchedCount).
+   * - NoisyPattern: matching lines (matchedCount) out of sampled/total lines (totalCount).
+   * - NoTraceContext: traced logs (matchedCount) out of total logs (totalCount).
+   * - SilentFailures: failed traces with logs (matchedCount) out of failed traces sampled (totalCount).
+   */
+  matchedCount: number;
+  totalCount: number;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
+// What a MetricHealth production check measures.
+export enum MetricHealthFixKind {
+  HighCardinalityAttribute = "HighCardinalityAttribute",
+  HighCardinalityName = "HighCardinalityName",
+  HistogramBuckets = "HistogramBuckets",
+  MissingMetrics = "MissingMetrics",
+  MissingRequestMetrics = "MissingRequestMetrics",
+  MetricDrift = "MetricDrift",
+}
+
+// MetricHealth: the metric problem before merge, and its baseline reading.
+export interface MetricHealthFixBaseline {
+  kind: MetricHealthFixKind;
+  // The service whose metrics (or spans) are read; absent only if MetricDrift had no entity.
+  serviceId?: string | undefined;
+  // The originating metric insight, resolved or reopened with the fix.
+  insightId?: string | undefined;
+  // HighCardinalityAttribute, HistogramBuckets, MetricDrift: the metric name.
+  metricName?: string | undefined;
+  // HighCardinalityAttribute: the high-cardinality attribute key.
+  attributeKey?: string | undefined;
+  // HighCardinalityName: the collapsed name pattern ("job.{id}.duration").
+  namePattern?: string | undefined;
+  // HistogramBuckets: detected bucket problem ("BelowSmallestBucket" | "AboveLargestBucket" | "NoBuckets").
+  bucketProblem?: string | undefined;
+  /*
+   * Baseline figures over [from, to]:
+   * - HighCardinalityAttribute: baselineValue = distinct attribute values; sampleCount = data points.
+   * - HighCardinalityName: baselineValue = distinct matching metric names; sampleCount = service data points.
+   * - HistogramBuckets: baselineValue = problem bucket share (0-100); sampleCount = histogram observations.
+   * - MissingMetrics / MissingRequestMetrics: baselineValue = 0; sampleCount = service spans.
+   * - MetricDrift: baselineValue = drifted recent mean; targetValue = prior healthy mean; sampleCount = samples.
+   */
+  baselineValue: number;
+  targetValue?: number | undefined;
+  sampleCount: number;
+  // HistogramBuckets: true when the baseline histogram had no explicit buckets.
+  hasNoBuckets?: boolean | undefined;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
+// OperationFailure: a failing trace operation's span & error counts before merge (TraceFailingOperation).
+export interface OperationFailureFixBaseline {
+  serviceId: string;
+  spanName: string;
+  insightId?: string | undefined;
+  spanCount: number;
+  failedSpanCount: number;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
+// MissingStackTrace: a service's exception counts with and without stack traces before merge (ExceptionMissingStackTrace).
+export interface MissingStackTraceFixBaseline {
+  serviceId: string;
+  insightId?: string | undefined;
+  totalCount: number;
+  withStackTraceCount: number;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
+// Which kind of resource a CostOptimization production watch tracks.
+export enum CostOptimizationBaselineKind {
+  KubernetesWorkload = "KubernetesWorkload",
+  CloudResource = "CloudResource",
+}
+
+/*
+ * CostOptimization (#13211): pre-merge cost/allocation and reliability
+ * baseline captured once on the first check after a right-sizing PR merges,
+ * then compared post-deploy against both realized savings and reliability
+ * guardrails (OOMKills, CPU throttling, p99 latency).
+ */
+export interface CostOptimizationFixBaseline {
+  kind: CostOptimizationBaselineKind;
+  // Human-readable target label (workload/container or cloud resource name).
+  targetName: string;
+  // Kubernetes coordinates, when kind is KubernetesWorkload.
+  kubernetesClusterId?: string | undefined;
+  clusterName?: string | undefined;
+  namespace?: string | undefined;
+  controllerKind?: string | undefined;
+  controllerName?: string | undefined;
+  containerName?: string | undefined;
+  // Cloud resource coordinates, when kind is CloudResource.
+  cloudAccountId?: string | undefined;
+  cloudResourceId?: string | undefined;
+  resourceId?: string | undefined;
+  // Telemetry service linked to this workload/resource for p99 latency guardrails.
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  // Expected cost or allocation reduction in percent (0-100).
+  expectedSavingsPercent: number;
+  // Pre-merge cost and request allocation baseline figures over [from, to].
+  baselineCpuRequestCores?: number | undefined;
+  baselineMemoryRequestBytes?: number | undefined;
+  baselineMonthlyCostUsd?: number | undefined;
+  costSampleCount: number;
+  // Pre-merge reliability guardrail baseline figures over [from, to].
+  baselineOomKillCount: number;
+  baselineCpuThrottlingPercent?: number | undefined;
+  baselineCpuThrottlingSamples?: number | undefined;
+  baselineP99LatencyMs?: number | undefined;
+  baselineLatencySpanCount?: number | undefined;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
+/*
+ * Production verdict comment posted back on the merged pull request once
+ * FixProductionVerifier settles a terminal Verified or Regressed verdict
+ * (Issue #13180). Persisted inside productionBaseline JSONB so comments are
+ * deduplicated (and edited in place if Verified later becomes Regressed)
+ * without Postgres schema changes.
+ */
+export interface FixProductionVerdictCommentEvidence {
+  status: FixProductionStatus;
+  commentId: number;
+  commentUrl?: string | undefined;
+  posting: "Review" | "Link";
+  postedAt: string;
+}
+
+/*
+ * Git revert pull request opened directly via CodeHostWriter or queued via
+ * CodeTaskRuns for a regressed merged fix (Issue #13180).
+ */
+export interface FixProductionRevertEvidence {
+  mode: "Opened" | "Queued";
+  branchName?: string | undefined;
+  pullRequestUrl?: string | undefined;
+  pullRequestNumber?: number | undefined;
+  commitSha?: string | undefined;
+  aiRunId?: string | undefined;
+  triggeredByUserId?: string | undefined;
+  createdAt: string;
+}
+
+/*
+ * Bounded Round-2 code-fix run queued after a merged fix regressed in
+ * production (Issue #13180). Automatic follow-ups are capped at 1 per
+ * original fix.
+ */
+export interface FixProductionFollowUpEvidence {
+  aiRunId: string;
+  trigger: "automatic" | "manual";
+  triggeredByUserId?: string | undefined;
+  queuedAt: string;
+}
+
 export interface FixProductionBaseline {
   performance?: PerformanceFixBaseline | undefined;
   recurrence?: RecurrenceFixBaseline | undefined;
   telemetry?: TelemetryFixBaseline | undefined;
   telemetryLeak?: TelemetryLeakFixBaseline | undefined;
   storeConfiguration?: StoreConfigurationFixBaseline | undefined;
+  profile?: ProfileFixBaseline | undefined;
+  logPattern?: LogPatternFixBaseline | undefined;
+  metricHealth?: MetricHealthFixBaseline | undefined;
+  operationFailure?: OperationFailureFixBaseline | undefined;
+  missingStackTrace?: MissingStackTraceFixBaseline | undefined;
+  costOptimization?: CostOptimizationFixBaseline | undefined;
+  verdictComment?: FixProductionVerdictCommentEvidence | undefined;
+  revert?: FixProductionRevertEvidence | undefined;
+  round2FollowUp?: FixProductionFollowUpEvidence | undefined;
+  /*
+   * Pre-PR Red-to-Green reproduction verification evidence recorded when the
+   * pull request opens (issue #13198). Preserved when a post-merge production
+   * baseline is written alongside it.
+   */
+  reproduction?: FixReproductionEvidence | undefined;
 }
 
 export default FixProductionBaseline;

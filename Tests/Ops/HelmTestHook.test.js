@@ -811,6 +811,143 @@ describeWithHelm("helm test checks OneUptime from inside the cluster", () => {
     ).toEqual([]);
   });
 
+  /*
+   * #13114: OneUptime's pods read the cluster key from the file
+   * ONEUPTIME_SECRET_FILE names, which wins over ONEUPTIME_SECRET (#12881).
+   * The chart hands the test that entry of the top-level extraEnv, with the
+   * mount that holds the file, and the test reads the key there too.
+   */
+  describe("with the cluster key in the file ONEUPTIME_SECRET_FILE names", () => {
+    const KEY_FILE_VALUES = {
+      extraVolumes: [
+        {
+          name: "oneuptime-secrets",
+          csi: {
+            driver: "secrets-store.csi.k8s.io",
+            readOnly: true,
+            volumeAttributes: { secretProviderClass: "oneuptime-secrets" },
+          },
+        },
+      ],
+      extraVolumeMounts: [
+        {
+          name: "oneuptime-secrets",
+          mountPath: "/mnt/secrets",
+          readOnly: true,
+        },
+      ],
+      extraEnv: [
+        {
+          name: "ONEUPTIME_SECRET_FILE",
+          value: "/mnt/secrets/oneuptime-secret",
+        },
+      ],
+    };
+
+    // The file, where the test can write it: the chart's path is the pod's.
+    function keyFileHolding(text) {
+      const file = path.join(
+        fs.mkdtempSync(path.join(workDir, "key-")),
+        "oneuptime-secret",
+      );
+      fs.writeFileSync(file, text);
+      return file;
+    }
+
+    function postsOf(app) {
+      return app.requests.filter((request) => {
+        return request.method === "POST";
+      });
+    }
+
+    test("it presents the key in that file, not the chart's ONEUPTIME_SECRET", async () => {
+      const { pod } = renderTestHook(KEY_FILE_VALUES);
+      const app = await started(appPod(NEW_SERVER));
+      const nginx = await started(gateway("localhost"));
+
+      expect(envOf(pod).ONEUPTIME_SECRET_FILE).toBe(
+        "/mnt/secrets/oneuptime-secret",
+      );
+
+      const { code, output } = await runPod(
+        pod,
+        {
+          ONEUPTIME_TEST_APP_URL: app.url,
+          ONEUPTIME_TEST_GATEWAY_URL: nginx.url,
+        },
+        {
+          ONEUPTIME_SECRET: "the-chart-s-own-key",
+          // With the line break a secret store's file ends with.
+          ONEUPTIME_SECRET_FILE: keyFileHolding(`${CLUSTER_KEY}\n`),
+        },
+      );
+
+      expect({ code, output }).toEqual({
+        code: 0,
+        output: expect.stringContaining("OneUptime passed helm test."),
+      });
+      expect(
+        postsOf(app).map((request) => {
+          return request.clusterKey;
+        }),
+      ).toEqual([encodeURIComponent(CLUSTER_KEY)]);
+    });
+
+    test("a file it cannot read fails the test and names the file, rather than presenting ONEUPTIME_SECRET", async () => {
+      const { pod } = renderTestHook(KEY_FILE_VALUES);
+      const app = await started(appPod(NEW_SERVER));
+      const nginx = await started(gateway("localhost"));
+      const missing = path.join(workDir, "no-such-key-file");
+
+      const { code, output } = await runPod(
+        pod,
+        {
+          ONEUPTIME_TEST_APP_URL: app.url,
+          ONEUPTIME_TEST_GATEWAY_URL: nginx.url,
+        },
+        { ONEUPTIME_SECRET: CLUSTER_KEY, ONEUPTIME_SECRET_FILE: missing },
+      );
+
+      expect(code).toBe(1);
+      expect(output).toContain(
+        `✗ Could not ask OneUptime what is wrong: the cluster key's file, ${missing} (ONEUPTIME_SECRET_FILE), could not be read (ENOENT`,
+      );
+      expect(output).toContain(
+        "The chart mounts the top-level extraVolumeMounts that hold that path in this test's pod",
+      );
+      expect(postsOf(app)).toEqual([]);
+    });
+
+    test("a key in the file that the app refuses says to restart every OneUptime pod, which read it as they start", async () => {
+      const { pod } = renderTestHook(KEY_FILE_VALUES);
+      const app = await started(appPod(NEW_SERVER));
+      const nginx = await started(gateway("localhost"));
+      const file = keyFileHolding("a-key-rotated-in-the-store\n");
+
+      const { code, output } = await runPod(
+        pod,
+        {
+          ONEUPTIME_TEST_APP_URL: app.url,
+          ONEUPTIME_TEST_GATEWAY_URL: nginx.url,
+        },
+        { ONEUPTIME_SECRET: CLUSTER_KEY, ONEUPTIME_SECRET_FILE: file },
+      );
+
+      expect(code).toBe(1);
+      expect(output).toContain(
+        `✗ OneUptime did not accept the cluster key this test presents (from ${file}, ONEUPTIME_SECRET_FILE, as the app pods read it)`,
+      );
+      expect(output).toContain(
+        `kubectl rollout restart deployment --namespace ${NAMESPACE}`,
+      );
+      expect(
+        postsOf(app).map((request) => {
+          return request.clusterKey;
+        }),
+      ).toEqual([encodeURIComponent("a-key-rotated-in-the-store")]);
+    });
+  });
+
   test("a server without the doctor is said to be checked only by its addresses", async () => {
     const { pod } = renderTestHook({});
     const app = await started(

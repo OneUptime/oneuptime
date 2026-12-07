@@ -2,7 +2,7 @@ import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTas
 import AIInsight from "../../../../Models/DatabaseModels/AIInsight";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import Service from "../../../../Models/DatabaseModels/Service";
-import AIInsightStatus from "../../../../Types/AI/AIInsightStatus";
+import { TraceInsightEvidence } from "../../../../Types/AI/AIInsightEvidence";
 import AIInsightType from "../../../../Types/AI/AIInsightType";
 import { PerformanceFinding } from "../../../../Types/AI/CodeFixTaskContext";
 import { PerformanceFixBaseline } from "../../../../Types/AI/FixProductionBaseline";
@@ -11,7 +11,7 @@ import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import AIInsightService from "../../../Services/AIInsightService";
 import ServiceService from "../../../Services/ServiceService";
-import logger from "../../Logger";
+import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import {
   FixProductionVerdict,
@@ -206,7 +206,7 @@ export default class PerformanceFixWatch {
       }
     }
 
-    const verdict: FixProductionVerdict = decidePerformanceVerdict({
+    const targetVerdict: FixProductionVerdict = decidePerformanceVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       baseline: { spanCount: baseline.spanCount, p99Ms: baseline.p99Ms },
@@ -217,6 +217,15 @@ export default class PerformanceFixWatch {
         await PerformanceFixWatch.serviceNameOf(fix, baseline),
       ),
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -282,6 +291,27 @@ export default class PerformanceFixWatch {
           insightId: insight.id!,
         };
       }
+
+      if (insight?.insightType === AIInsightType.TraceSlowOperation) {
+        const trace: TraceInsightEvidence | undefined = insight.evidence?.trace;
+        const serviceId: ObjectID | undefined =
+          insight.telemetryServiceId ||
+          (trace?.serviceId && ObjectID.isValidUUID(trace.serviceId)
+            ? new ObjectID(trace.serviceId)
+            : undefined);
+
+        if (serviceId) {
+          return {
+            serviceId,
+            serviceName: insight.serviceName || undefined,
+            spanName:
+              trace?.operationName ||
+              operationOfFinding(trace?.performanceFindings?.[0]) ||
+              undefined,
+            insightId: insight.id!,
+          };
+        }
+      }
     }
 
     const finding: PerformanceFinding | undefined =
@@ -332,43 +362,7 @@ export default class PerformanceFixWatch {
     insightId: ObjectID;
     status: FixProductionStatus;
   }): Promise<void> {
-    try {
-      const insight: AIInsight | null = await AIInsightService.findOneBy({
-        query: {
-          _id: data.insightId.toString(),
-          projectId: data.fix.projectId!,
-        },
-        select: { _id: true, status: true },
-        props: { isRoot: true },
-      });
-
-      if (!insight?.id || insight.status === AIInsightStatus.Dismissed) {
-        return;
-      }
-
-      const next: AIInsightStatus | null =
-        data.status === FixProductionStatus.Verified
-          ? insight.status === AIInsightStatus.Resolved
-            ? null
-            : AIInsightStatus.Resolved
-          : insight.status === AIInsightStatus.ActionRequired
-            ? null
-            : AIInsightStatus.ActionRequired;
-
-      if (!next) {
-        return;
-      }
-
-      await AIInsightService.updateOneById({
-        id: insight.id,
-        data: { status: next },
-        props: { isRoot: true },
-      });
-    } catch (error) {
-      logger.error(
-        `Fix verification: could not update insight ${data.insightId.toString()} after fix pull request ${data.fix.id?.toString()} was decided: ${error}`,
-      );
-    }
+    await FixProductionVerifier.markInsight(data);
   }
 
   private static operationLabelOf(

@@ -21,8 +21,17 @@ export interface CoalescedRefreshTimers {
 }
 
 const SYSTEM_TIMERS: CoalescedRefreshTimers = {
+  /*
+   * The interval is a span of time, not a time of day: a clock that only
+   * moves forward, as UseLiveRows' pointer rest is. On the wall clock
+   * (Date.now()), a computer's clock set back an hour held the next refresh
+   * for that hour - the header's counts, a live list, Ask AI's answer.
+   */
   now: (): number => {
-    return Date.now();
+    return typeof performance !== "undefined" &&
+      typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
   },
   setTimeout: (callback: () => void, delayInMs: number): unknown => {
     return setTimeout(callback, delayInMs);

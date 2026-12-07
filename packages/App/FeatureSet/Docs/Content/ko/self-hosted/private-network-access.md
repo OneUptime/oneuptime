@@ -170,7 +170,7 @@ OneUptime 자체 서비스는 `NO_PROXY`가 무엇이든 항상 직접 연결되
 
 서버가 무엇을 쓰는지 보려면 관리자 대시보드에서 지원 번들을 여세요. 그 `outboundProxy`는 프록시를 호스트와 포트로 알려 줄 뿐 사용자 이름이나 비밀번호는 절대 보여 주지 않으며, `NO_PROXY`가 무엇이든 직접 연결되는 호스트를 나열합니다.
 
-To see what gets through, open **Network & domains** under **OneUptime 상태** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+무엇이 통과하는지 보려면 관리자 대시보드에서 **OneUptime 상태** 아래의 **네트워크 및 도메인**을 열고 **다시 실행**을 선택하세요. 그 **아웃바운드** 카드는 OneUptime 자체 요청과 같은 방식으로 설정이 사용하는 각 서비스에 연결하고, 서비스마다 직접 연결되었는지 프록시를 거쳤는지, 그리고 무엇이 막았는지 알려 줍니다. 주소로 확인되지 않는 이름, 연결을 거부하거나 버리는 방화벽, 터널을 거부하는 프록시(사용자 이름과 비밀번호를 받아들이지 않았으면 `407`), 서버가 신뢰하지 않는 기관이 서명한 인증서 같은 것입니다.
 
 ## 자체 인증 기관 신뢰하기
 
@@ -196,7 +196,7 @@ Docker Compose에서는 파일이 서버에 있고, Docker Compose가 OneUptime�
 
 ## 프로브와 모니터
 
-영향을 받는 모니터 유형은 **API**, **웹사이트**, **외부 상태 페이지**, **사용자 지정 JavaScript 코드**의 네 가지입니다. 기본 프로브에서 이들은 공개 HTTP(S) 대상에는 접근할 수 있지만 프라이빗 주소 공간은 거부합니다. API, Website, 외부 상태 페이지 모니터는 연결마다 DNS 결과를 검증하고 고정하며, 리디렉션마다 다시 검증합니다. 사용자 지정 JavaScript 코드는 샌드박스 브리지에서 같은 주소 정책을 적용합니다.
+영향을 받는 모니터 유형은 **API**, **웹사이트**, **외부 상태 페이지**, **사용자 지정 JavaScript 코드**, **합성 모니터**의 다섯 가지입니다. 기본 프로브에서 이들은 공개 HTTP(S) 대상에는 접근할 수 있지만 프라이빗 주소 공간은 거부합니다. API, 웹사이트, 외부 상태 페이지 모니터는 연결마다 DNS 결과를 검증하고 고정하며, 리디렉션마다 다시 검증합니다. 사용자 지정 JavaScript 코드는 샌드박스 브리지에서 같은 주소 정책을 적용합니다. 합성 모니터의 브라우저와 스크립트의 HTTP 요청은 모두 프로브의 프록시를 거쳐 나가며, 이 프록시는 모든 페이지, 요청, WebSocket, 리디렉션에 정책을 적용하고 검사한 주소로만 연결합니다. 프록시가 거부한 탐색은 그 이유를 스크립트의 오류로 내며 실패하고, 실행 로그에도 나옵니다.
 
 스위치는 API 서버의 환경이 아니라 **프로브 프로세스가 자체 환경에서** 읽으며, 모든 프로브가 이를 읽습니다. Docker Compose에 번들로 포함된 프로브, Helm 차트가 배포하는 프로브, 그리고 직접 실행하는 모든 [사용자 지정 프로브](/docs/probe/custom-probe)가 그렇습니다. 프로브를 배포하는 사람이 그 환경을 관리하며, 그 프로브가 어떤 네트워크를 볼 수 있는지 아는 당사자입니다. 사용자 지정 프로브는 보통 다른 머신이고, 다른 사람이 운영하는 경우가 많으며, API 서버의 구성을 절대 읽지 않습니다.
 
