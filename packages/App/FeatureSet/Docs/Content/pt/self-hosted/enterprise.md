@@ -53,6 +53,7 @@ Esta página explica o que cada edição inclui, como executar a Enterprise Edit
 | [Backups](/docs/installation/backups) do PostgreSQL e do ClickHouse em um armazenamento próprio, com agendamento e restauração | Não | Sim | Não se aplica |
 | [Canais de notificação personalizados](/docs/self-hosted/custom-notification-channels): acionar as pessoas pelo seu próprio serviço, como o app da sua empresa | Não | Sim | Não se aplica |
 | [Duração da sessão](/docs/self-hosted/session-length): por quanto tempo as pessoas permanecem conectadas, e por quanto tempo sem usar o OneUptime | Não | Sim | Não se aplica |
+| [Ajuda e suporte](/docs/self-hosted/help-and-support): direcione e-mail de suporte, chat, links de ajuda, feedback, avisos do aplicativo móvel e mensagens de login para sua própria equipe | Não | Sim | Não se aplica |
 | Visão de capacidade do ClickHouse, alertas de capacidade e limpeza automática de disco | Sim | Sim | Não se aplica |
 | Status das migrações, pacote de suporte e sondas globais no painel do administrador | Sim | Sim | Não se aplica |
 | Gestão da licença Enterprise, de assentos e de instâncias | Não | Sim | Não se aplica |
@@ -197,6 +198,7 @@ O que para quando uma licença expira:
 - **As páginas de status voltam a mostrar Powered by OneUptime.** Uma página que oculta a linha a mostra até que uma licença seja ativada. A configuração é mantida.
 - **Os backups agendados param.** Nenhum backup novo é feito. Os backups já feitos continuam no destino, e você ainda pode restaurá-los e excluí-los.
 - **Os canais personalizados param.** Nenhum alerta ou notificação é enviado a um canal personalizado, e nenhum é oferecido nas regras de plantão. Os canais e as regras que os usam são mantidos, e você ainda pode excluir um canal.
+- **Ajuda e suporte volta aos padrões do OneUptime.** Cada link e mensagem mostra o padrão do OneUptime até que uma licença seja ativada. Suas configurações salvas são mantidas.
 
 O que **não** para:
 
@@ -223,6 +225,7 @@ A sua configuração fica no banco de dados. Voltar para a imagem Enterprise res
 - **As páginas de status voltam a mostrar Powered by OneUptime.** A configuração fica no banco de dados e oculta a linha de novo quando você volta.
 - **Funções personalizadas, listas de IPs permitidos e controles de acesso das páginas de status continuam valendo.** As configurações deles mostram um convite para fazer upgrade, com o que ainda está configurado e um botão para remover.
 - **As durações da sessão deixam de valer.** Cada entrada dura o mesmo que na Community Edition. As durações ficam no banco de dados e voltam a valer quando você voltar.
+- **Ajuda e suporte volta aos padrões do OneUptime.** Suas configurações salvas permanecem no banco de dados e voltam a valer quando você alternar de volta.
 - **As páginas de configurações enterprise mostram um convite para fazer upgrade.** Pela API você ainda pode ler e excluir a configuração enterprise e redefinir um token bearer do SCIM, mas não criar nem alterar mais nada. O registro de auditoria não pode ser ativado.
 - **Os painéis Health enterprise, a Query Console e os alertas de saúde do PostgreSQL e do Valkey param.** O monitoramento de capacidade e a limpeza do ClickHouse, o status das migrações e o pacote de suporte continuam funcionando.
 

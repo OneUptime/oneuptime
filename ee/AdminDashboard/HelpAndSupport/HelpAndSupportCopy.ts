@@ -11,7 +11,7 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  *
  * Kept free of React so the page and its tests read these exact strings.
  * Each is a key of the Admin Dashboard's locales, in every language
- * (Tests/App/AdminDashboard/AdminHelpAndSupportLocales).
+ * (ee/Tests/UI/HelpAndSupport/HelpAndSupportLocales.test.ts).
  *
  * The page reads like a short checklist of what people see: each place
  * that offers help, in the card of where it is, says where it appears,

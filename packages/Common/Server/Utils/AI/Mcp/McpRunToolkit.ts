@@ -1,7 +1,6 @@
 import ExternalMcpServer from "../../../../Models/DatabaseModels/ExternalMcpServer";
 import { ExternalMcpServerFailureKind } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
 import {
-  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
   MAX_EXTERNAL_MCP_ARGUMENTS_CHARS,
   MAX_EXTERNAL_MCP_TOOL_DESCRIPTION_CHARS,
   MAX_EXTERNAL_MCP_TOOL_SCHEMA_CHARS,
@@ -43,6 +42,7 @@ import { ToolCallOutcome } from "../Toolbox/Index";
 import { ToolArgs } from "../Toolbox/ToolTypes";
 import ExternalMcpServerCheck from "./ExternalMcpServerCheck";
 import ExternalMcpServerConnection from "./ExternalMcpServerConnection";
+import { resolveExternalMcpToolCallTimeoutMs } from "./ExternalMcpTimeouts";
 import {
   McpServerHandshake,
   McpToolCallResultJson,
@@ -1119,7 +1119,8 @@ export default class McpRunToolkit {
       result = await connection.callTool({
         name: tool.name,
         arguments: request.arguments,
-        timeoutMs: this.getCallTimeoutMs(data.call),
+        timeoutMs: this.getCallTimeoutMs(state, data.call),
+        ...(data.call?.signal ? { signal: data.call.signal } : {}),
       });
     } catch (error) {
       const message: string = this.describeError(state, error);
@@ -1443,12 +1444,19 @@ export default class McpRunToolkit {
   }
 
   /*
-   * How long one call may take: the call time limit, and never past the
-   * run's deadline - the one the toolkit was built with, or the one the
-   * loop hands the call (an Ask AI turn's clock starts again when it
+   * How long one call may take: the server's configured tool call timeout (or
+   * the deployment's EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS default), and never
+   * past the run's deadline - the one the toolkit was built with, or the one
+   * the loop hands the call (an Ask AI turn's clock starts again when it
    * resumes) - whichever is earlier.
    */
-  private getCallTimeoutMs(call?: ExtraToolCall | undefined): number {
+  private getCallTimeoutMs(
+    state: ServerState,
+    call?: ExtraToolCall | undefined,
+  ): number {
+    const baseTimeoutMs: number = resolveExternalMcpToolCallTimeoutMs({
+      serverTimeoutInSeconds: state.server.toolCallTimeoutInSeconds,
+    });
     const deadlines: Array<number> = [
       this.options.runDeadlineAtMs,
       call?.runDeadlineAtMs,
@@ -1457,15 +1465,12 @@ export default class McpRunToolkit {
     });
 
     if (deadlines.length === 0) {
-      return EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS;
+      return baseTimeoutMs;
     }
 
     return Math.max(
       1000,
-      Math.min(
-        EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
-        Math.min(...deadlines) - Date.now(),
-      ),
+      Math.min(baseTimeoutMs, Math.min(...deadlines) - Date.now()),
     );
   }
 
