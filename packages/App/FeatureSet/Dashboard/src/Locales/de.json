@@ -69031,5 +69031,9 @@
   "off hours": "bereitschaftsfrei",
   "{{count}} in off hours": "{{count}} bereitschaftsfrei",
   "{{count}} in off hours_one": "{{count}} bereitschaftsfrei",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}} % der Bereitschaftszeiten in den nächsten {{window}} abgedeckt"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}} % der Bereitschaftszeiten in den nächsten {{window}} abgedeckt",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise-Lizenz erforderlich: Einstellungen für Hilfe und Support können nicht geändert werden, und die Standardwerte von OneUptime werden angezeigt.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Ihre Enterprise-Lizenz enthält keine Einstellungen für Hilfe und Support: Sie können nicht geändert werden, und die Standardwerte von OneUptime werden angezeigt.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Keine gültige Enterprise-Lizenz: Links für Hilfe und Support kehren zu den Standardwerten von OneUptime zurück, wenn die Test- oder Kulanzfrist endet.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Jede Stelle zeigt die Standardlinks und -meldungen von OneUptime. Ihre gespeicherten Einstellungen bleiben erhalten und gelten wieder, sobald eine Lizenz aktiviert ist."
 }

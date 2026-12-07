@@ -69031,5 +69031,9 @@
   "off hours": "uden for vagttid",
   "{{count}} in off hours": "{{count}} uden for vagttid",
   "{{count}} in off hours_one": "{{count}} uden for vagttid",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}} % af vagttiderne dækket de næste {{window}}"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}} % af vagttiderne dækket de næste {{window}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise-licens påkrævet: indstillinger for hjælp og support kan ikke ændres, og OneUptimes standardindstillinger vises.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Din Enterprise-licens omfatter ikke indstillinger for hjælp og support: de kan ikke ændres, og OneUptimes standardindstillinger vises.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Ingen gyldig Enterprise-licens: links til hjælp og support vender tilbage til OneUptimes standardindstillinger, når prøve- eller henstandsperioden slutter.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Hvert sted viser OneUptimes standardlinks og -beskeder. Dine gemte indstillinger bevares og gælder igen, så snart en licens er aktiveret."
 }

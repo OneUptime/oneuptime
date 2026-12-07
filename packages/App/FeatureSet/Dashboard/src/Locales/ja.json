@@ -69031,5 +69031,9 @@
   "off hours": "オンコール時間外",
   "{{count}} in off hours": "オンコール時間外 {{count}} 件",
   "{{count}} in off hours_one": "オンコール時間外 {{count}} 件",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "今後 {{window}} のオンコール時間の {{percent}}% をカバー"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "今後 {{window}} のオンコール時間の {{percent}}% をカバー",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise ライセンスが必要です。ヘルプとサポートの設定は変更できず、OneUptime の既定値が表示されます。",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "お使いの Enterprise ライセンスにはヘルプとサポートの設定が含まれていません。変更できず、OneUptime の既定値が表示されます。",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "有効な Enterprise ライセンスがありません。試用期間または猶予期間が終わると、ヘルプとサポートのリンクは OneUptime の既定値に戻ります。",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "すべての箇所に OneUptime の既定のリンクとメッセージが表示されます。保存済みの設定は保持され、ライセンスが有効になるとすぐに再び適用されます。"
 }

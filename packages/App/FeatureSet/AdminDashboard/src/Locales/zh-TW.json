@@ -5058,5 +5058,12 @@
   "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "此伺服器保留每個監測器的狀態變更和動態的時間長度。運行時間和 SLO 都是據此計算的。較舊的記錄每天都會刪除，且無法復原。",
   "Edit Monitor Status History Retention": "編輯監測器狀態歷史保留",
   "Status Changes": "狀態變化",
-  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "監測器的目前狀態和最近 90 天的變更始終保留。任何時長都會保留 SLO 所衡量的資料；更早的運行時間只按保留的記錄計算。"
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "監測器的目前狀態和最近 90 天的變更始終保留。任何時長都會保留 SLO 所衡量的資料；更早的運行時間只按保留的記錄計算。",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "在管理儀表板中啟用或續訂 Enterprise 授權，即可再次變更。",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "在管理儀表板中啟用包含此功能的授權，即可再次變更。",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "在無授權安裝的 {{trialDays}} 天試用期內，或授權到期後的 {{graceDays}} 天寬限期內，這裡的一切都可以變更。期限結束後：{{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "需要 Enterprise 授權：無法變更說明與支援設定，將顯示 OneUptime 的預設值。",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "你的 Enterprise 授權不包含說明與支援設定：無法變更這些設定，將顯示 OneUptime 的預設值。",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "沒有有效的 Enterprise 授權：試用期或寬限期結束後，說明與支援連結將恢復為 OneUptime 的預設值。",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "每個位置都會顯示 OneUptime 的預設連結與訊息。你儲存的設定會被保留，啟用授權後會立即重新生效。"
 }

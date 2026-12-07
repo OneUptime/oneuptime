@@ -69031,5 +69031,9 @@
   "off hours": "fora do horário",
   "{{count}} in off hours": "{{count}} fora do horário",
   "{{count}} in off hours_one": "{{count}} fora do horário",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}}% do horário de plantão coberto nos próximos {{window}}"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}}% do horário de plantão coberto nos próximos {{window}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Licença Enterprise necessária: as configurações de ajuda e suporte não podem ser alteradas e os padrões do OneUptime são exibidos.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Sua licença Enterprise não inclui as configurações de ajuda e suporte: elas não podem ser alteradas e os padrões do OneUptime são exibidos.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Nenhuma licença Enterprise válida: os links de ajuda e suporte voltam aos padrões do OneUptime quando o teste ou o período de carência termina.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Cada local mostra os links e mensagens padrão do OneUptime. Suas configurações salvas são mantidas e voltam a valer assim que uma licença é ativada."
 }

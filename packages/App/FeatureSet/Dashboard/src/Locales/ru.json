@@ -69031,5 +69031,9 @@
   "off hours": "вне дежурства",
   "{{count}} in off hours": "Вне дежурства: {{count}}",
   "{{count}} in off hours_one": "{{count}} вне дежурства",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "Покрыто {{percent}}% часов дежурства на ближайшие {{window}}"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "Покрыто {{percent}}% часов дежурства на ближайшие {{window}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Требуется лицензия Enterprise: настройки помощи и поддержки нельзя изменить, и показываются значения OneUptime по умолчанию.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Ваша лицензия Enterprise не включает настройки помощи и поддержки: их нельзя изменить, и показываются значения OneUptime по умолчанию.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Нет действующей лицензии Enterprise: ссылки помощи и поддержки вернутся к значениям OneUptime по умолчанию, когда закончится пробный или льготный период.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "В каждом месте показываются стандартные ссылки и сообщения OneUptime. Сохранённые настройки сохраняются и снова начнут действовать, как только активируется лицензия."
 }

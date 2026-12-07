@@ -69031,5 +69031,9 @@
   "off hours": "당번 시간 외",
   "{{count}} in off hours": "당번 시간 외 {{count}}개",
   "{{count}} in off hours_one": "당번 시간 외 {{count}}개",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "앞으로 {{window}} 동안 당번 시간의 {{percent}}% 담당"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "앞으로 {{window}} 동안 당번 시간의 {{percent}}% 담당",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise 라이선스 필요: 도움말 및 지원 설정을 변경할 수 없으며 OneUptime 기본값이 표시됩니다.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Enterprise 라이선스에 도움말 및 지원 설정이 포함되어 있지 않습니다. 변경할 수 없으며 OneUptime 기본값이 표시됩니다.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "유효한 Enterprise 라이선스 없음: 평가판 또는 유예 기간이 끝나면 도움말 및 지원 링크가 OneUptime 기본값으로 돌아갑니다.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "모든 위치에 OneUptime 기본 링크와 메시지가 표시됩니다. 저장된 설정은 유지되며 라이선스가 활성화되면 즉시 다시 적용됩니다."
 }

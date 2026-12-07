@@ -69031,5 +69031,9 @@
   "off hours": "ऑन-कॉल समय से बाहर",
   "{{count}} in off hours": "{{count}} ऑन-कॉल समय से बाहर",
   "{{count}} in off hours_one": "{{count}} ऑन-कॉल समय से बाहर",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "अगले {{window}} में ऑन-कॉल समय का {{percent}}% कवर"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "अगले {{window}} में ऑन-कॉल समय का {{percent}}% कवर",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise लाइसेंस आवश्यक है: सहायता और समर्थन सेटिंग्स बदली नहीं जा सकतीं, और OneUptime के डिफ़ॉल्ट दिखाए जाते हैं।",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "आपके Enterprise लाइसेंस में सहायता और समर्थन सेटिंग्स शामिल नहीं हैं: इन्हें बदला नहीं जा सकता, और OneUptime के डिफ़ॉल्ट दिखाए जाते हैं।",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "कोई मान्य Enterprise लाइसेंस नहीं: ट्रायल या ग्रेस अवधि खत्म होने पर सहायता और समर्थन लिंक OneUptime के डिफ़ॉल्ट पर लौट जाते हैं।",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "हर जगह OneUptime के डिफ़ॉल्ट लिंक और संदेश दिखते हैं। आपकी सहेजी गई सेटिंग्स सुरक्षित रहती हैं और लाइसेंस सक्रिय होते ही फिर से लागू हो जाती हैं।"
 }
