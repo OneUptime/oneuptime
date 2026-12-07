@@ -2353,14 +2353,24 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "infrastructure/change/agent-images": [
     fact(
-      "Docker Hub, ghcr.io and quay.io",
+      "Docker Hub, ghcr.io, quay.io and public.ecr.aws",
       "agents/ProxmoxAgent/docker-compose.yml",
       "image: prompve/prometheus-pve-exporter:latest",
     ),
     fact(
-      "Docker Hub, ghcr.io and quay.io",
+      "Docker Hub, ghcr.io, quay.io and public.ecr.aws",
       "agents/StorageArrayAgent/docker-compose.yml",
       "image: quay.io/purestorage/pure-fa-om-exporter",
+    ),
+    fact(
+      "Docker Hub, ghcr.io, quay.io and public.ecr.aws",
+      "agents/StorageArrayAgent/powerstore-exporter.Dockerfile",
+      "FROM public.ecr.aws/docker/library/busybox:",
+    ),
+    fact(
+      "builds Dell's PowerStore exporter on the busybox named in powerstore-exporter.Dockerfile",
+      "agents/StorageArrayAgent/docker-compose.yml",
+      "dockerfile: powerstore-exporter.Dockerfile",
     ),
     fact(
       "OpenStack and storage array agents run stock images",

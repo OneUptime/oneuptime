@@ -143,6 +143,16 @@ export default class TelegramVerificationToken {
     return crypto.randomBytes(TOKEN_RANDOM_BYTES).toString("hex");
   }
 
+  /*
+   * Generate a cryptographically strong webhook secret accepted by Telegram's
+   * setWebhook API (1-256 characters of [A-Za-z0-9_-]) and our own strict
+   * strength check (32-100 characters). 32 random bytes base64url-encoded gives
+   * 43 URL-safe characters with 256 bits of entropy.
+   */
+  public static mintWebhookSecret(): string {
+    return crypto.randomBytes(TOKEN_RANDOM_BYTES).toString("base64url");
+  }
+
   public static isWebhookSecretStrong(secret: unknown): secret is string {
     if (typeof secret !== "string") {
       return false;
