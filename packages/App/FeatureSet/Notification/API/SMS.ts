@@ -3,6 +3,7 @@ import SmsService from "../Services/SmsService";
 import { processAwsSmsStatusCallback } from "../Providers/Aws/AwsDeliveryCallback";
 import { processTelnyxSmsStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
 import { processVonageSmsStatusCallback } from "../Providers/Vonage/VonageDeliveryCallback";
+import { processPlivoSmsStatusCallback } from "../Providers/Plivo/PlivoDeliveryCallback";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
@@ -754,6 +755,44 @@ router.post(
           rawBody,
           body: (req.body || {}) as JSONObject,
           authorizationHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/plivo-status-callback/:smsLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const smsLogIdRaw: string = (req.params["smsLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const proto: string =
+        typeof req.headers["x-forwarded-proto"] === "string"
+          ? req.headers["x-forwarded-proto"]
+          : req.protocol || "https";
+      const host: string =
+        typeof req.headers["host"] === "string" ? req.headers["host"] : "";
+      const fullUrl: string = host
+        ? `${proto}://${host}${req.originalUrl || req.url}`
+        : req.originalUrl || req.url;
+
+      const outcome: { statusCode: number; message: string } =
+        await processPlivoSmsStatusCallback({
+          smsLogIdRaw,
+          token,
+          fullUrl,
+          body: (req.body || {}) as JSONObject,
+          signatureHeader:
+            typeof req.headers["x-plivo-signature-v3"] === "string"
+              ? req.headers["x-plivo-signature-v3"]
+              : undefined,
+          nonce:
+            typeof req.headers["x-plivo-signature-v3-nonce"] === "string"
+              ? req.headers["x-plivo-signature-v3-nonce"]
+              : undefined,
         });
       res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
