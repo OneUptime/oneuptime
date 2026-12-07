@@ -105,9 +105,14 @@ jest.mock("../../../../Server/EnvironmentConfig", () => {
   };
 });
 
+// What afterEach needs of a spy: to put the method back.
+interface RestorableSpy {
+  mockRestore: () => void;
+}
+
 describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)", () => {
   let redis: InMemoryRedis;
-  let spies: Array<SpyInstance> = [];
+  let spies: Array<RestorableSpy> = [];
 
   beforeEach(() => {
     redis = useInMemoryRedis();
@@ -116,15 +121,16 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
       return "-----BEGIN CERTIFICATE-----\nissued\n-----END CERTIFICATE-----";
     };
 
-    const findOneSpy: SpyInstance = jest
-      .spyOn(AcmeCertificateService, "findOneBy")
-      .mockResolvedValue(null as never);
+    const findOneSpy: SpyInstance<typeof AcmeCertificateService.findOneBy> =
+      jest
+        .spyOn(AcmeCertificateService, "findOneBy")
+        .mockResolvedValue(null as never);
 
-    const updateSpy: SpyInstance = jest
+    const updateSpy: SpyInstance<typeof AcmeCertificateService.updateBy> = jest
       .spyOn(AcmeCertificateService, "updateBy")
       .mockResolvedValue(0 as never);
 
-    const createSpy: SpyInstance = jest
+    const createSpy: SpyInstance<typeof AcmeCertificateService.create> = jest
       .spyOn(AcmeCertificateService, "create")
       .mockImplementation((async (createBy: { data: unknown }) => {
         return createBy.data;
@@ -146,7 +152,7 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
   test("bounds acme.axios HTTP timeout/retries and acme.Client backoff attempts", async () => {
     const outcome: CertificateOrderOutcome = await GreenlockUtil.orderCert({
       domain: "status.fast.example.com",
-      reason: CertificateOrderReason.NewCertificate,
+      reason: CertificateOrderReason.FirstCertificate,
       validateCname: async (): Promise<boolean> => {
         return true;
       },
@@ -216,7 +222,7 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
         try {
           await GreenlockUtil.orderCert({
             domain: "blackhole.example.com",
-            reason: CertificateOrderReason.NewCertificate,
+            reason: CertificateOrderReason.FirstCertificate,
             validateCname: async (): Promise<boolean> => {
               return true;
             },
@@ -257,7 +263,7 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
 
     const outcome: CertificateOrderOutcome = await GreenlockUtil.orderCert({
       domain: "skipped.example.com",
-      reason: CertificateOrderReason.NewCertificate,
+      reason: CertificateOrderReason.FirstCertificate,
       validateCname: async (): Promise<boolean> => {
         return true;
       },
@@ -274,7 +280,9 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
     });
     const orderedDomains: Array<string> = [];
 
-    const findCertsSpy: SpyInstance = jest
+    const findCertsSpy: SpyInstance<
+      typeof GreenlockUtil.findCertificatesByDomain
+    > = jest
       .spyOn(GreenlockUtil, "findCertificatesByDomain")
       .mockResolvedValue(new Map());
     spies.push(findCertsSpy);

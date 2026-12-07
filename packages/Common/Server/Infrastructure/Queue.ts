@@ -137,6 +137,35 @@ export function splitDelayedAndScheduledCounts(
  */
 export const MAX_JOBS_PER_BULK_ADD: number = 1000;
 
+/*
+ * A failed job, whole: what getFailedJobsWithDetails reads of each, for the
+ * master admin's health pages and the support bundle.
+ */
+export interface FailedJobDetail {
+  id: string;
+  name: string;
+  data: JSONObject;
+  opts: JSONObject;
+  returnValue: unknown;
+  progress: number | Record<string, unknown> | null;
+  failedReason: string;
+  stackTrace: Array<string>;
+  logs: Array<string>;
+  attemptsMade: number;
+  attemptsStarted: number | null;
+  stalledCounter: number | null;
+  priority: number | null;
+  delay: number | null;
+  createdAt: Date | null;
+  processedOn: Date | null;
+  finishedOn: Date | null;
+  queueQualifiedName: string | null;
+  repeatJobKey: string | null;
+  deduplicationId: string | null;
+  processedBy: string | null;
+  parentKey: string | null;
+}
+
 export interface QueueBulkJobInput {
   jobId: string;
   jobName: string;
@@ -2235,61 +2264,13 @@ export default class Queue {
       start?: number;
       end?: number;
     },
-  ): Promise<
-    Array<{
-      id: string;
-      name: string;
-      data: JSONObject;
-      opts: JSONObject;
-      returnValue: unknown;
-      progress: number | Record<string, unknown> | null;
-      failedReason: string;
-      stackTrace: Array<string>;
-      logs: Array<string>;
-      attemptsMade: number;
-      attemptsStarted: number | null;
-      stalledCounter: number | null;
-      priority: number | null;
-      delay: number | null;
-      createdAt: Date | null;
-      processedOn: Date | null;
-      finishedOn: Date | null;
-      queueQualifiedName: string | null;
-      repeatJobKey: string | null;
-      deduplicationId: string | null;
-      processedBy: string | null;
-      parentKey: string | null;
-    }>
-  > {
+  ): Promise<Array<FailedJobDetail>> {
     const queue: BullQueue = this.getQueue(queueName);
     const start: number = options?.start || 0;
     const end: number = options?.end ?? 100;
     const failed: Job[] = await queue.getFailed(start, end);
 
-    const results: Array<{
-      id: string;
-      name: string;
-      data: JSONObject;
-      opts: JSONObject;
-      returnValue: unknown;
-      progress: number | Record<string, unknown> | null;
-      failedReason: string;
-      stackTrace: Array<string>;
-      logs: Array<string>;
-      attemptsMade: number;
-      attemptsStarted: number | null;
-      stalledCounter: number | null;
-      priority: number | null;
-      delay: number | null;
-      createdAt: Date | null;
-      processedOn: Date | null;
-      finishedOn: Date | null;
-      queueQualifiedName: string | null;
-      repeatJobKey: string | null;
-      deduplicationId: string | null;
-      processedBy: string | null;
-      parentKey: string | null;
-    }> = [];
+    const results: Array<FailedJobDetail> = [];
 
     for (const job of failed) {
       // Per-job log lines are best-effort — older jobs may have none.
