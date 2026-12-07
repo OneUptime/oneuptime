@@ -13,6 +13,9 @@ import TelnyxCallProvider from "./Telnyx/TelnyxCallProvider";
 import VonageSmsProvider from "./Vonage/VonageSmsProvider";
 import VonageOutboundCallProvider from "./Vonage/VonageOutboundCallProvider";
 import VonageCallProvider from "./Vonage/VonageCallProvider";
+import PlivoSmsProvider from "./Plivo/PlivoSmsProvider";
+import PlivoOutboundCallProvider from "./Plivo/PlivoOutboundCallProvider";
+import PlivoCallProvider from "./Plivo/PlivoCallProvider";
 import CallProviderFactory, {
   IncomingCallProviderBuilder,
 } from "./CallProviderFactory";
@@ -62,12 +65,14 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registerSmsIfMissing(AmazonSnsSmsProvider);
   registerSmsIfMissing(TelnyxSmsProvider);
   registerSmsIfMissing(VonageSmsProvider);
+  registerSmsIfMissing(PlivoSmsProvider);
 
   registerCallIfMissing(GatewayOutboundCallProvider);
   registerCallIfMissing(HttpTemplateCallProvider);
   registerCallIfMissing(AwsEndUserMessagingCallProvider);
   registerCallIfMissing(TelnyxOutboundCallProvider);
   registerCallIfMissing(VonageOutboundCallProvider);
+  registerCallIfMissing(PlivoOutboundCallProvider);
 
   registerIncomingIfMissing(
     CallAndSmsProviderType.Telnyx,
@@ -79,6 +84,12 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
     CallAndSmsProviderType.Vonage,
     (config: ResolvedCallAndSmsProviderConfig): ICallProvider => {
       return new VonageCallProvider(config);
+    },
+  );
+  registerIncomingIfMissing(
+    CallAndSmsProviderType.Plivo,
+    (config: ResolvedCallAndSmsProviderConfig): ICallProvider => {
+      return new PlivoCallProvider(config);
     },
   );
 }
