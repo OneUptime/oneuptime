@@ -75,6 +75,17 @@ and cluster, so a GitOps tool sees no change.
   "fix" "Check each name against the settings reference, https://oneuptime.com/docs/self-hosted/settings-reference (npm run config -- check --kubernetes names the setting each probably means), correct or delete it, and run helm upgrade."
 ) -}}
 {{- end -}}
+{{- /* ACTION RECOMMENDED -- LOG_LEVEL in extraEnv overrides logLevel for some pods (_log-level.tpl). */ -}}
+{{- $hiddenLogLevels := include "oneuptime.logLevel.inExtraEnv" . | fromJson -}}
+{{- if $hiddenLogLevels.lines -}}
+{{- $findings = append $findings (dict
+  "id" "log-level-in-extra-env"
+  "severity" "warn"
+  "setting" (first $hiddenLogLevels.settings)
+  "words" (printf "A LOG_LEVEL in extraEnv overrides logLevel for some pods, so changing logLevel or a service's own logLevel does nothing for them: %s" (join " " $hiddenLogLevels.lines))
+  "fix" "Put the level in logLevel, or in the service's own logLevel (app.logLevel, worker.logLevel, criticalWorker.logLevel, telemetryWriter.logLevel, ingest.logLevel, globalRunner.logLevel, probes.<name>.logLevel), take LOG_LEVEL out of extraEnv, and run helm upgrade. To log more for a while without a rollout, raise a service's level in the Admin Dashboard: OneUptime Health > Diagnostic Logs."
+) -}}
+{{- end -}}
 {{- /*
   ACTION REQUIRED -- <release>-nginx is a second way in to OneUptime, around
   your ingress controller or Gateway; WARNING -- trustedProxyHops is below
@@ -226,8 +237,8 @@ and cluster, so a GitOps tool sees no change.
 ) -}}
 {{- end -}}
 {{- end -}}
-{{- /* ACTION RECOMMENDED -- OneUptime sees visitors at a node's address. */ -}}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) -}}
+{{- /* ACTION RECOMMENDED -- OneUptime sees visitors at a node's address: when NOTES.txt says so, which a gateway that takes the PROXY protocol does not. */ -}}
+{{- if include "oneuptime.gateway.visitorsAtNode" . -}}
 {{- $findings = append $findings (dict
   "id" "visitor-addresses-at-node"
   "severity" "warn"

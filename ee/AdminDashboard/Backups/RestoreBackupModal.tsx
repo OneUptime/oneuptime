@@ -555,9 +555,22 @@ const RestoreBackupModal: FunctionComponent<ComponentProps> = (
                 {translator.translateText(BackupsCopy.restoreWhileRunningText)}
               </p>
               {includesPostgres ? (
-                <p className="mt-1">
-                  {translator.translateText(BackupsCopy.restoreSignInText)}
-                </p>
+                <>
+                  <p className="mt-1">
+                    {translator.translateText(BackupsCopy.restoreSignInText)}
+                  </p>
+                  <p
+                    className="mt-1"
+                    data-testid="restore-backup-settings-kept"
+                  >
+                    {translator.translateText(
+                      BackupsCopy.restoreBackupSettingsText,
+                    )}{" "}
+                    {translator.translateText(
+                      BackupsCopy.restoreBackupCredentialsText,
+                    )}
+                  </p>
+                </>
               ) : (
                 <></>
               )}

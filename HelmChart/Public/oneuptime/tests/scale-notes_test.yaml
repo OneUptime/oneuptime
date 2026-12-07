@@ -106,6 +106,48 @@ tests:
         notMatchRegexRaw:
           pattern: 'Sizing: no scale profile'
 
+  - it: says when the chart-wide placement values narrowed the nodes scale auto chose from (#13076)
+    set:
+      scale: auto
+      nodeSelector:
+        pool: oneuptime
+      tolerations:
+        - key: dedicated
+          operator: Exists
+          effect: NoSchedule
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: shared
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: oneuptime-1
+            labels:
+              pool: oneuptime
+          spec: &dedicated
+            taints:
+              - key: dedicated
+                value: oneuptime
+                effect: NoSchedule
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: oneuptime-2
+            labels:
+              pool: oneuptime
+          spec: *dedicated
+          status: *eight-vcpus
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n\nSizing: scale: auto chose medium, from 2 nodes of 3 that OneUptime can run on, given nodeSelector and tolerations, with 15\.8 CPUs and 57\.9 GiB of memory to allocate \(medium from 15 CPUs and 28Gi of memory; small below that\)\. '
+
   - it: says which profile scale auto keeps, and what it chose it from
     set:
       scale: auto

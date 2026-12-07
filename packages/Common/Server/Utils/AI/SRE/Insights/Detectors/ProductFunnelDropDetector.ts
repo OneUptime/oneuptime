@@ -40,6 +40,7 @@ import {
 import { SQL, Statement } from "../../../../AnalyticsDatabase/Statement";
 import logger from "../../../../Logger";
 import RumProductAnalyticsEventReadService from "../../../../RumProductAnalytics/RumProductAnalyticsEventReadService";
+import { primaryEntityTypeIs } from "../../../../Telemetry/PrimaryEntityTypeCondition";
 import {
   InsightCandidate,
   InsightDetector,
@@ -883,10 +884,11 @@ export default class ProductFunnelDropDetector implements InsightDetector {
       type: TableColumnType.ObjectID,
       value: data.projectId,
     }}
-      AND primaryEntityType = ${{
-        type: TableColumnType.Text,
-        value: ServiceType.RealUserMonitor,
-      }}
+      AND `;
+
+    statement.append(primaryEntityTypeIs(ServiceType.RealUserMonitor));
+    statement.append(
+      SQL`
       AND primaryEntityId IN (${{
         type: TableColumnType.ObjectID,
         value: new Includes(data.rumApplicationIds),
@@ -899,7 +901,8 @@ export default class ProductFunnelDropDetector implements InsightDetector {
         type: TableColumnType.DateTime64,
         value: data.now,
       }}
-    GROUP BY primaryEntityId`;
+    GROUP BY primaryEntityId`,
+    );
 
     statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
     return statement;

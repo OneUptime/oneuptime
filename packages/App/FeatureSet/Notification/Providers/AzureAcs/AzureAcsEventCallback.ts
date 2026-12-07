@@ -1,0 +1,524 @@
+import crypto from "crypto";
+import CallLog from "Common/Models/DatabaseModels/CallLog";
+import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
+import SmsLog from "Common/Models/DatabaseModels/SmsLog";
+import CallLogService from "Common/Server/Services/CallLogService";
+import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
+import SmsLogService from "Common/Server/Services/SmsLogService";
+import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryProvider,
+  NotificationDeliveryStatus,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import CallStatus, {
+  isCallStatusBeforeAnOutcome,
+} from "Common/Types/Call/CallStatus";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
+import { parseProviderSecretsJSON } from "Common/Types/CallAndSMS/ProviderSecretMerge";
+import LIMIT_MAX from "Common/Types/Database/LimitMax";
+import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
+import SmsStatus from "Common/Types/SmsStatus";
+import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
+import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
+import { getGlobalChannelProviderConfig } from "../../Config";
+import ProviderHttpClient from "../../Utils/ProviderHttpClient";
+import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
+import {
+  AzureAcsCallSessionState,
+  loadAzureAcsCallState,
+  terminateAzureAcsCall,
+  triggerAzureAcsConnectedAction,
+} from "./AzureAcsCallProvider";
+
+const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
+  SmsStatus.Delivered,
+  SmsStatus.Undelivered,
+  SmsStatus.Failed,
+];
+
+const AZURE_DTMF_TONE_TO_DIGIT: Readonly<Record<string, string>> = {
+  zero: "0",
+  one: "1",
+  two: "2",
+  three: "3",
+  four: "4",
+  five: "5",
+  six: "6",
+  seven: "7",
+  eight: "8",
+  nine: "9",
+  star: "*",
+  pound: "#",
+};
+
+export function mapAzureDtmfTonesToDigits(
+  tones: ReadonlyArray<string>,
+): string {
+  return tones
+    .map((tone: string): string => {
+      const normalized: string = tone.trim().toLowerCase();
+      return AZURE_DTMF_TONE_TO_DIGIT[normalized] || tone.trim();
+    })
+    .join("");
+}
+
+export function mapAzureSmsDeliveryStatus(
+  raw: string | undefined,
+): SmsStatus | null {
+  switch ((raw || "").trim().toLowerCase()) {
+    case "delivered":
+      return SmsStatus.Delivered;
+    case "expired":
+    case "optedout":
+    case "undeliverable":
+      return SmsStatus.Undelivered;
+    case "failed":
+      return SmsStatus.Failed;
+    case "pending":
+    case "accepted":
+      return SmsStatus.Sent;
+    default:
+      return null;
+  }
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA: Buffer = Buffer.from(a, "utf8");
+  const bufB: Buffer = Buffer.from(b, "utf8");
+
+  if (bufA.length !== bufB.length || bufA.length === 0) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function verifyAzureEventGridToken(token: string): Promise<boolean> {
+  const clean: string = (token || "").trim();
+
+  if (!clean) {
+    return false;
+  }
+
+  const candidates: Array<string> = [];
+  const globalSms: ResolvedCallAndSmsProviderConfig | null =
+    await getGlobalChannelProviderConfig(TwilioMessageKind.SMS);
+
+  if (
+    globalSms?.providerType ===
+      CallAndSmsProviderType.AzureCommunicationServices &&
+    typeof globalSms.providerSecrets?.["webhookSecret"] === "string" &&
+    globalSms.providerSecrets["webhookSecret"].trim()
+  ) {
+    candidates.push(globalSms.providerSecrets["webhookSecret"].trim());
+  }
+
+  const projectConfigs: Array<ProjectCallSMSConfig> =
+    await ProjectCallSMSConfigService.findBy({
+      query: {
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+      },
+      select: { providerSecrets: true },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+  for (const cfg of projectConfigs) {
+    const parsed: JSONObject = parseProviderSecretsJSON(cfg.providerSecrets);
+    if (
+      typeof parsed["webhookSecret"] === "string" &&
+      parsed["webhookSecret"].trim()
+    ) {
+      candidates.push(parsed["webhookSecret"].trim());
+    }
+  }
+
+  for (const expected of candidates) {
+    if (timingSafeEqualStr(clean, expected)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+async function findAzureAcsAccessKey(data: {
+  endpoint: string;
+  projectId?: ObjectID | undefined;
+}): Promise<string | null> {
+  const targetEndpoint: string = data.endpoint
+    .replace(/\/+$/, "")
+    .toLowerCase();
+
+  const globalCall: ResolvedCallAndSmsProviderConfig | null =
+    await getGlobalChannelProviderConfig(TwilioMessageKind.Call);
+
+  if (
+    globalCall?.providerType ===
+      CallAndSmsProviderType.AzureCommunicationServices &&
+    typeof globalCall.providerConfig?.["endpoint"] === "string" &&
+    globalCall.providerConfig["endpoint"].replace(/\/+$/, "").toLowerCase() ===
+      targetEndpoint &&
+    typeof globalCall.providerSecrets?.["accessKey"] === "string"
+  ) {
+    return globalCall.providerSecrets["accessKey"];
+  }
+
+  if (data.projectId) {
+    const projectConfigs: Array<ProjectCallSMSConfig> =
+      await ProjectCallSMSConfigService.findBy({
+        query: {
+          projectId: data.projectId,
+          providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        },
+        select: { providerConfig: true, providerSecrets: true },
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: { isRoot: true },
+      });
+
+    for (const cfg of projectConfigs) {
+      const ep: unknown = cfg.providerConfig?.["endpoint"];
+      const parsed: JSONObject = parseProviderSecretsJSON(cfg.providerSecrets);
+
+      if (
+        typeof ep === "string" &&
+        ep.replace(/\/+$/, "").toLowerCase() === targetEndpoint &&
+        typeof parsed["accessKey"] === "string"
+      ) {
+        return parsed["accessKey"];
+      }
+    }
+  }
+
+  return null;
+}
+
+export async function processAzureEventGridSmsWebhook(data: {
+  token: string;
+  events: Array<JSONObject>;
+}): Promise<{
+  statusCode: number;
+  jsonBody?: JSONObject | undefined;
+  text?: string | undefined;
+}> {
+  const authorized: boolean = await verifyAzureEventGridToken(data.token);
+
+  if (!authorized) {
+    return { statusCode: 403, text: "Forbidden" };
+  }
+
+  for (const event of data.events) {
+    const eventType: string = String(event["eventType"] || event["type"] || "");
+    const eventData: JSONObject = (event["data"] || {}) as JSONObject;
+
+    // 1. Azure Event Grid Subscription Validation Handshake
+    if (eventType === "Microsoft.EventGrid.SubscriptionValidationEvent") {
+      const validationCode: string = String(eventData["validationCode"] || "");
+      return {
+        statusCode: 200,
+        jsonBody: { validationResponse: validationCode },
+      };
+    }
+
+    // 2. SMS Delivery Report
+    if (eventType === "Microsoft.Communication.SMSDeliveryReportReceived") {
+      const deliveryStatusRaw: string = String(
+        eventData["deliveryStatus"] || "",
+      );
+      const nextStatus: SmsStatus | null =
+        mapAzureSmsDeliveryStatus(deliveryStatusRaw);
+
+      if (!nextStatus) {
+        continue;
+      }
+
+      const tag: string =
+        typeof eventData["tag"] === "string" ? eventData["tag"].trim() : "";
+      const messageId: string =
+        typeof eventData["messageId"] === "string"
+          ? eventData["messageId"].trim()
+          : "";
+
+      let smsLog: SmsLog | null = null;
+
+      if (tag) {
+        try {
+          smsLog = await SmsLogService.findOneById({
+            id: new ObjectID(tag),
+            select: {
+              _id: true,
+              status: true,
+              userOnCallLogTimelineId: true,
+              createdAt: true,
+            },
+            props: { isRoot: true },
+          });
+        } catch {
+          smsLog = null;
+        }
+      }
+
+      if (!smsLog && messageId) {
+        smsLog = await SmsLogService.findOneBy({
+          query: { providerMessageId: messageId },
+          select: {
+            _id: true,
+            status: true,
+            userOnCallLogTimelineId: true,
+            createdAt: true,
+          },
+          props: { isRoot: true },
+        });
+      }
+
+      if (!smsLog || !smsLog.id) {
+        continue;
+      }
+
+      if (
+        smsLog.status &&
+        FINAL_SMS_STATUSES.includes(smsLog.status) &&
+        !FINAL_SMS_STATUSES.includes(nextStatus)
+      ) {
+        continue;
+      }
+
+      const details: string =
+        typeof eventData["deliveryStatusDetails"] === "string"
+          ? eventData["deliveryStatusDetails"].trim()
+          : "";
+      const statusMessage: string = details
+        ? `Azure ACS reported SMS status: ${deliveryStatusRaw} (${details}).`
+        : `Azure ACS reported SMS status: ${deliveryStatusRaw}.`;
+
+      await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
+        id: smsLog.id,
+        data: {
+          status: nextStatus,
+          statusMessage,
+        },
+        expectedData: {
+          status: smsLog.status!,
+        },
+      });
+
+      if (FINAL_SMS_STATUSES.includes(nextStatus)) {
+        NotificationDeliveryMetrics.recordDelivery({
+          channel: NotificationDeliveryChannel.SMS,
+          provider: NotificationDeliveryProvider.AzureCommunicationServices,
+          isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
+          status:
+            nextStatus === SmsStatus.Delivered
+              ? NotificationDeliveryStatus.Delivered
+              : nextStatus === SmsStatus.Undelivered
+                ? NotificationDeliveryStatus.Undelivered
+                : NotificationDeliveryStatus.Failed,
+          timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+            smsLog.createdAt,
+          ),
+        });
+      }
+
+      if (smsLog.userOnCallLogTimelineId) {
+        if (nextStatus === SmsStatus.Delivered) {
+          await recordProviderReport({
+            userOnCallLogTimelineId: smsLog.userOnCallLogTimelineId,
+            status: UserNotificationStatus.Sent,
+            statusMessage,
+          });
+        } else if (
+          nextStatus === SmsStatus.Undelivered ||
+          nextStatus === SmsStatus.Failed
+        ) {
+          await recordProviderReport({
+            userOnCallLogTimelineId: smsLog.userOnCallLogTimelineId,
+            status: UserNotificationStatus.Error,
+            statusMessage,
+          });
+        }
+      }
+    }
+  }
+
+  return { statusCode: 200, text: "OK" };
+}
+
+export async function processAzureAcsCallEventsWebhook(data: {
+  callLogIdRaw: string;
+  token: string;
+  events: Array<JSONObject>;
+}): Promise<{ statusCode: number; message: string }> {
+  let callLogId: ObjectID;
+
+  try {
+    callLogId = new ObjectID(data.callLogIdRaw);
+  } catch {
+    return { statusCode: 200, message: "OK" };
+  }
+
+  const callLog: CallLog | null = await CallLogService.findOneById({
+    id: callLogId,
+    select: {
+      _id: true,
+      projectId: true,
+      status: true,
+      statusCallbackToken: true,
+      userOnCallLogTimelineId: true,
+      createdAt: true,
+    },
+    props: { isRoot: true },
+  });
+
+  if (!callLog) {
+    return { statusCode: 200, message: "OK" };
+  }
+
+  if (
+    !callLog.statusCallbackToken ||
+    !isStatusCallbackTokenValid(callLog.statusCallbackToken, data.token)
+  ) {
+    return { statusCode: 403, message: "Forbidden" };
+  }
+
+  const state: AzureAcsCallSessionState | null = await loadAzureAcsCallState(
+    callLogId.toString(),
+  );
+  const accessKey: string | null = state
+    ? await findAzureAcsAccessKey({
+        endpoint: state.endpoint,
+        projectId: callLog.projectId,
+      })
+    : null;
+
+  for (const event of data.events) {
+    const eventType: string = String(event["type"] || event["eventType"] || "");
+    const eventData: JSONObject = (event["data"] || {}) as JSONObject;
+    const callConnectionId: string = String(
+      eventData["callConnectionId"] || "",
+    );
+
+    if (eventType === "Microsoft.Communication.CallConnected") {
+      if (state && accessKey && callConnectionId) {
+        await triggerAzureAcsConnectedAction({
+          state,
+          callConnectionId,
+          accessKey,
+        });
+      }
+
+      if (callLog.status && isCallStatusBeforeAnOutcome(callLog.status)) {
+        await CallLogService.compareAndSetColumnsByIdWithoutHooks({
+          id: callLogId,
+          data: {
+            status: CallStatus.Success,
+            statusMessage: "Azure ACS call connected.",
+          },
+          expectedData: { status: callLog.status },
+        });
+      }
+      continue;
+    }
+
+    if (eventType === "Microsoft.Communication.RecognizeCompleted") {
+      const dtmfResult: JSONObject | undefined =
+        eventData["dtmfResult"] && typeof eventData["dtmfResult"] === "object"
+          ? (eventData["dtmfResult"] as JSONObject)
+          : undefined;
+      const tones: Array<string> = Array.isArray(dtmfResult?.["tones"])
+        ? (dtmfResult!["tones"] as Array<string>)
+        : [];
+      const digits: string = mapAzureDtmfTonesToDigits(tones);
+
+      if (digits && state?.gatherResponseUrl) {
+        // Deliver captured DTMF digits to OneUptime's existing keypad handler URL.
+        await ProviderHttpClient.request({
+          providerName: "Azure ACS DTMF Bridge",
+          mode: "private",
+          url: state.gatherResponseUrl,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: new globalThis.URLSearchParams({ Digits: digits }).toString(),
+          maxAttempts: 1,
+        });
+      }
+
+      if (state && accessKey && callConnectionId) {
+        await terminateAzureAcsCall({
+          endpoint: state.endpoint,
+          callConnectionId,
+          accessKey,
+        });
+      }
+      continue;
+    }
+
+    if (eventType === "Microsoft.Communication.PlayCompleted") {
+      if (state && accessKey && callConnectionId) {
+        await terminateAzureAcsCall({
+          endpoint: state.endpoint,
+          callConnectionId,
+          accessKey,
+        });
+      }
+      continue;
+    }
+
+    if (eventType === "Microsoft.Communication.CreateCallFailed") {
+      const resultInfo: JSONObject = (eventData["resultInformation"] ||
+        {}) as JSONObject;
+      const code: number = Number(resultInfo["code"] || 0);
+      const subCode: number = Number(resultInfo["subCode"] || 0);
+      const callStatus: CallStatus =
+        code === 486 || subCode === 486
+          ? CallStatus.Busy
+          : code === 480 || code === 408
+            ? CallStatus.MissedCall
+            : CallStatus.Error;
+      const deliveryStatus: NotificationDeliveryStatus =
+        callStatus === CallStatus.Error
+          ? NotificationDeliveryStatus.Failed
+          : NotificationDeliveryStatus.NotAnswered;
+      const notificationStatus: UserNotificationStatus =
+        callStatus === CallStatus.Error
+          ? UserNotificationStatus.Error
+          : UserNotificationStatus.NotAnswered;
+
+      const statusMessage: string = `Azure ACS call failed (${String(resultInfo["message"] || code || "unknown")}).`;
+
+      if (callLog.status && isCallStatusBeforeAnOutcome(callLog.status)) {
+        await CallLogService.compareAndSetColumnsByIdWithoutHooks({
+          id: callLogId,
+          data: { status: callStatus, statusMessage },
+          expectedData: { status: callLog.status },
+        });
+      }
+
+      NotificationDeliveryMetrics.recordDelivery({
+        channel: NotificationDeliveryChannel.Call,
+        provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+        status: deliveryStatus,
+        timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+          callLog.createdAt,
+        ),
+      });
+
+      if (callLog.userOnCallLogTimelineId) {
+        await recordProviderReport({
+          userOnCallLogTimelineId: callLog.userOnCallLogTimelineId,
+          status: notificationStatus,
+          statusMessage,
+        });
+      }
+    }
+  }
+
+  return { statusCode: 200, message: "OK" };
+}

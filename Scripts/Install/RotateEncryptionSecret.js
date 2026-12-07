@@ -5,6 +5,11 @@ const crypto = require("crypto");
 const fs = require("fs");
 const readline = require("readline");
 const { readSettings, assignedKeyOf } = require("./ReplacePlaceholderSecrets");
+const {
+  writeFileAtomically,
+  notWrittenReasonOf,
+  notWrittenFixOf,
+} = require("./WriteConfig");
 
 /*
  * WHY
@@ -29,7 +34,9 @@ const { readSettings, assignedKeyOf } = require("./ReplacePlaceholderSecrets");
  *      two-factor backup code voided - and asks before going on;
  *   3. copies config.env beside it (config.env.before-encryption-secret-
  *      rotation-<time>), then sets ENCRYPTION_SECRET to a new random key
- *      and ENCRYPTION_SECRET_PREVIOUS to the key it replaces;
+ *      and ENCRYPTION_SECRET_PREVIOUS to the key it replaces, writing each
+ *      file whole or not at all (WriteConfig.js, #13029): a full disk
+ *      leaves config.env as it was, and stops the rotation there;
  *   4. restarts OneUptime with both (docker compose up -d): it reads what
  *      either key encrypted, and writes with the new one only;
  *   5. encrypts every stored value again with the new key
@@ -283,9 +290,6 @@ const run = async (args, effects) => {
 
     const contents = effects.readFile(configPath);
     const backupPath = backupPathOf(configPath, effects.now());
-
-    effects.writeFile(backupPath, contents);
-
     const newSecret = effects.newSecret();
     const rotated = withSetting(
       withSetting(contents, SETTING, newSecret),
@@ -294,7 +298,15 @@ const run = async (args, effects) => {
       SETTING,
     );
 
-    effects.writeFile(configPath, rotated);
+    try {
+      effects.writeFile(backupPath, contents);
+      effects.writeFile(configPath, rotated);
+    } catch (error) {
+      effects.warn(
+        `${configPath} could not be changed, so it is as it was and ${SETTING} was not rotated: ${notWrittenReasonOf(error)}. ${notWrittenFixOf(error, "npm run rotate-encryption-secret -- --apply")}`,
+      );
+      return EXIT_FAILED;
+    }
 
     effects.log("");
     effects.log(
@@ -377,8 +389,9 @@ if (require.main === module) {
     readFile: (path) => {
       return fs.readFileSync(path, "utf8");
     },
+    // Whole or not at all; a new file, the copy, private (#13029).
     writeFile: (path, contents) => {
-      fs.writeFileSync(path, contents, { mode: 0o600 });
+      writeFileAtomically(path, contents, { mode: 0o600 });
     },
     exists: (path) => {
       return fs.existsSync(path);

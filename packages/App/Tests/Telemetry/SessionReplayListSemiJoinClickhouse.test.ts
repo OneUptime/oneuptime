@@ -764,22 +764,22 @@ function variantsFor(background: {
     },
     {
       name: "user, late identify",
-      filters: { identifiedUserKey: K_JANE },
+      filters: { identifiedUserKeys: [K_JANE] },
       limit: 3,
     },
     {
       name: "user of superseded versions",
-      filters: { identifiedUserKey: K_FORMER },
+      filters: { identifiedUserKeys: [K_FORMER] },
       limit: 3,
     },
     {
       name: "user of newest versions",
-      filters: { identifiedUserKey: K_OTHER },
+      filters: { identifiedUserKeys: [K_OTHER] },
       limit: 2,
     },
     {
       name: "user, with the label searched",
-      filters: { identifiedUserKey: K_OTHER, search: "other@" },
+      filters: { identifiedUserKeys: [K_OTHER], search: "other@" },
       limit: 2,
     },
     {
@@ -829,7 +829,7 @@ function variantsFor(background: {
     },
     {
       name: "background user",
-      filters: { identifiedUserKey: background.identifiedUserKey },
+      filters: { identifiedUserKeys: [background.identifiedUserKey] },
       limit: 2,
     },
     { name: "rare route", filters: { route: background.rareRoute }, limit: 50 },
@@ -1049,7 +1049,7 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
   });
 
   test("a provisional header without the key and a finalized one with it is found by the key", async () => {
-    expect(await listedIds({ identifiedUserKey: K_JANE })).toEqual([
+    expect(await listedIds({ identifiedUserKeys: [K_JANE] })).toEqual([
       SESSIONS.lateIdentify,
     ]);
     expect(await listedIds({ visitorId: V_JANE, hasError: true })).toEqual([
@@ -1068,7 +1068,7 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
 
   test("a session whose older version matches and whose newest does not is not found", async () => {
     // Whatever the older version said, and whatever start time it carried.
-    expect(await listedIds({ identifiedUserKey: K_FORMER })).toEqual([]);
+    expect(await listedIds({ identifiedUserKeys: [K_FORMER] })).toEqual([]);
     expect(await listedIds({ route: `${ORIGIN}/old` })).toEqual([]);
     expect(await listedIds({ customSignalName: "Checkout error" })).toEqual([]);
     expect(await listedIds({ visitorId: V_SHARED, hasError: true })).toEqual(
@@ -1082,7 +1082,7 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
      * sessions whose finalized header names the same person.
      */
     const walked: WalkedList = await walkList(
-      { name: "", filters: { identifiedUserKey: K_OTHER }, limit: 50 },
+      { name: "", filters: { identifiedUserKeys: [K_OTHER] }, limit: 50 },
       "startTime",
       false,
     );
@@ -1319,10 +1319,10 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
       { kind: "visitor", visitorId: V_MANY },
       { kind: "visitor", visitorId: V_SKEW },
       { kind: "visitor", visitorId: background.visitorId },
-      { kind: "user", identifiedUserKey: K_OTHER },
-      { kind: "user", identifiedUserKey: K_FORMER },
-      { kind: "user", identifiedUserKey: K_JANE },
-      { kind: "user", identifiedUserKey: background.identifiedUserKey },
+      { kind: "user", identifiedUserKeys: [K_OTHER] },
+      { kind: "user", identifiedUserKeys: [K_FORMER] },
+      { kind: "user", identifiedUserKeys: [K_JANE] },
+      { kind: "user", identifiedUserKeys: [background.identifiedUserKey] },
     ];
 
     for (const scope of scopes) {
@@ -1356,7 +1356,7 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
         rumApplicationId: new ObjectID(APPLICATION),
         startTime: windowStart,
         endTime: windowEnd,
-        scope: { kind: "user", identifiedUserKey: K_FORMER },
+        scope: { kind: "user", identifiedUserKeys: [K_FORMER] },
       });
     const many: UserFlowJourneysResponseDto =
       await SessionReplayUserFlowReadService.readJourneys({
@@ -1624,11 +1624,11 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
       { scope: { kind: "visitor", visitorId: V_MANY }, maxSessions: 3 },
       { scope: { kind: "visitor", visitorId: V_SKEW }, maxSessions: undefined },
       {
-        scope: { kind: "user", identifiedUserKey: K_JANE },
+        scope: { kind: "user", identifiedUserKeys: [K_JANE] },
         maxSessions: undefined,
       },
       {
-        scope: { kind: "user", identifiedUserKey: K_FORMER },
+        scope: { kind: "user", identifiedUserKeys: [K_FORMER] },
         maxSessions: undefined,
       },
       {

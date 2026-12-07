@@ -1,6 +1,8 @@
 # scale: auto (#12916): the chart chooses small or medium from the CPU and
-# memory that the nodes OneUptime can run on have to allocate, once, and keeps
-# the choice in the ConfigMap <release>-scale-auto, so upgrades never change
+# memory that the nodes OneUptime can run on have to allocate - with the
+# chart-wide nodeSelector, affinity and tolerations, where they are set
+# (#13076) - once, and keeps the choice in the ConfigMap
+# <release>-scale-auto, so upgrades never change
 # it (templates/_scale.tpl). kubernetesProvider stands in for the cluster: its
 # Nodes, and the ConfigMap an earlier install left. Without one, as under
 # helm template, lookup sees nothing, and auto runs small.
@@ -459,3 +461,480 @@ tests:
         equal:
           path: metadata.namespace
           value: oneuptime
+
+  # --- The chart-wide placement values (#13076) --------------------------------
+  # nodeSelector, affinity's required node affinity and tolerations say where
+  # OneUptime's pods run, so auto sizes from those nodes: a pool set aside for
+  # OneUptime with a taint and a label, not the other workloads' nodes.
+  - it: sizes from a tainted pool set aside for OneUptime, with tolerations for its taint and a nodeSelector for its label
+    set:
+      scale: auto
+      nodeSelector:
+        pool: oneuptime
+      tolerations:
+        - key: dedicated
+          operator: Equal
+          value: oneuptime
+          effect: NoSchedule
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: shared-1
+            labels:
+              pool: general
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: shared-2
+            labels:
+              pool: general
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: oneuptime-1
+            labels:
+              pool: oneuptime
+          spec: &dedicated
+            taints:
+              - key: dedicated
+                value: oneuptime
+                effect: NoSchedule
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: oneuptime-2
+            labels:
+              pool: oneuptime
+          spec: *dedicated
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: oneuptime-3
+            labels:
+              pool: oneuptime
+          spec: *dedicated
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: medium
+            chosenFrom: 3 nodes of 5 that OneUptime can run on, given nodeSelector and tolerations, with 23.7 CPUs and 86.8 GiB of memory to allocate
+
+  - it: leaves out the nodes nodeSelector does not choose, so a small pool is not sized as the whole cluster
+    set:
+      scale: auto
+      nodeSelector:
+        pool: oneuptime
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: big-1
+            labels:
+              pool: general
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: big-2
+            labels:
+              pool: general
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: small-1
+            labels:
+              pool: oneuptime
+          status: *four-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 1 node of 3 that OneUptime can run on, given nodeSelector, with 3.9 CPUs and 14.2 GiB of memory to allocate
+
+  - it: counts the nodes that meet one of affinity's required node selector terms
+    set:
+      scale: auto
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: pool
+                    operator: In
+                    values: [oneuptime, oneuptime-spare]
+                  - key: spot
+                    operator: DoesNotExist
+              - matchFields:
+                  - key: metadata.name
+                    operator: In
+                    values: [named]
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: in-pool
+            labels:
+              pool: oneuptime
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: in-spare
+            labels:
+              pool: oneuptime-spare
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: spot
+            labels:
+              pool: oneuptime
+              spot: "true"
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: elsewhere
+            labels:
+              pool: general
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: named
+          status: *four-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: medium
+            chosenFrom: 3 nodes of 5 that OneUptime can run on, given affinity, with 19.7 CPUs and 72.1 GiB of memory to allocate
+
+  - it: compares a label as a number for Gt and Lt, and leaves out a node whose label is not one
+    set:
+      scale: auto
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: example.com/cores
+                    operator: Gt
+                    values: ["8"]
+                  - key: example.com/cores
+                    operator: Lt
+                    values: ["64"]
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: cores-16
+            labels:
+              example.com/cores: "16"
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: cores-8
+            labels:
+              example.com/cores: "8"
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: cores-64
+            labels:
+              example.com/cores: "64"
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: cores-many
+            labels:
+              example.com/cores: many
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 1 node of 4 that OneUptime can run on, given affinity, with 7.9 CPUs and 28.9 GiB of memory to allocate
+
+  - it: matches a toleration as Kubernetes does - Exists without a key takes every key, and its effect has to be the taint's
+    set:
+      scale: auto
+      tolerations:
+        - operator: Exists
+          effect: NoSchedule
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: any-key
+          spec:
+            taints:
+              - key: example.com/reserved
+                value: batch
+                effect: NoSchedule
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: other-effect
+          spec:
+            taints:
+              - key: example.com/reserved
+                effect: NoExecute
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 1 node of 2 that OneUptime can run on, given tolerations, with 7.9 CPUs and 28.9 GiB of memory to allocate
+
+  - it: tolerates a taint with Equal, the operator left out, only for the same value
+    set:
+      scale: auto
+      tolerations:
+        - key: dedicated
+          value: oneuptime
+          effect: NoSchedule
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: ours
+          spec: *dedicated
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: theirs
+          spec:
+            taints:
+              - key: dedicated
+                value: batch
+                effect: NoSchedule
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data.chosenFrom
+          value: 1 node of 2 that OneUptime can run on, given tolerations, with 7.9 CPUs and 28.9 GiB of memory to allocate
+
+  - it: chooses small, saying which values left the nodes out, when none is one OneUptime can run on
+    set:
+      scale: auto
+      nodeSelector:
+        pool: oneuptime
+      tolerations:
+        - key: dedicated
+          operator: Exists
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-1
+            labels:
+              pool: general
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: node-2
+            labels:
+              pool: general
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 2 nodes, none of which OneUptime can run on (cordoned, not ready, tainted with no matching toleration, or left out by nodeSelector)
+
+  - it: leaves a service's own nodeSelector out of it, as the docs say
+    set:
+      scale: auto
+      app.nodeSelector:
+        pool: oneuptime
+    kubernetesProvider: *three-nodes
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: medium
+            chosenFrom: 3 nodes OneUptime can run on, with 23.7 CPUs and 86.8 GiB of memory to allocate
+
+  # Every pod pins kubernetes.io/os: linux (oneuptime.nodeSelector), as every
+  # image the chart runs is built for Linux only. A Windows node of a mixed
+  # cluster (AKS's or EKS's Windows node pools) runs none of them, and was
+  # counted all the same, so its CPUs could choose a profile the Linux nodes
+  # have no room for.
+  - it: leaves out a Windows node of a mixed cluster, which runs none of the pods, and says the Linux nodes are what it chose from
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-1
+            labels:
+              kubernetes.io/os: linux
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-2
+            labels:
+              kubernetes.io/os: linux
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: windows-1
+            labels:
+              kubernetes.io/os: windows
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: windows-2
+            labels:
+              kubernetes.io/os: windows
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 2 Linux nodes of 4 that OneUptime can run on, with 7.8 CPUs and 28.4 GiB of memory to allocate
+
+  - it: names the other values that narrowed the nodes beside it
+    set:
+      scale: auto
+      nodeSelector:
+        pool: oneuptime
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-1
+            labels:
+              kubernetes.io/os: linux
+              pool: oneuptime
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-2
+            labels:
+              kubernetes.io/os: linux
+              pool: general
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: windows-1
+            labels:
+              kubernetes.io/os: windows
+              pool: oneuptime
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 1 Linux node of 3 that OneUptime can run on, given nodeSelector, with 3.9 CPUs and 14.2 GiB of memory to allocate
+
+  - it: says not Linux among the reasons when no node is one OneUptime can run on
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: windows-1
+            labels:
+              kubernetes.io/os: windows
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-cordoned
+            labels:
+              kubernetes.io/os: linux
+          spec:
+            unschedulable: true
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 2 nodes, none of which OneUptime can run on (cordoned, not ready, tainted, or not Linux)
+
+  - it: keeps counting a node with no OS label, as it always did
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: unlabelled
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-1
+            labels:
+              kubernetes.io/os: linux
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: medium
+            chosenFrom: 2 nodes OneUptime can run on, with 15.8 CPUs and 57.9 GiB of memory to allocate

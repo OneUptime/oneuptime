@@ -57,6 +57,8 @@ const VersionSettings: SettingGroupDefinition = {
       type: SettingType.String,
       description: "Lets npm run update skip a major release.",
       readBy: [SettingReader.App, SettingReader.Scripts],
+      // On Kubernetes, migrate.allowMajorSkip sets it on the migrate Job.
+      forOneRunOf: "npm run update",
     },
     {
       name: "SKIP_PRE_UPGRADE_BACKUP",

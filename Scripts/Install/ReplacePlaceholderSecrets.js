@@ -4,6 +4,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const { ok, warn: warnLine, listed } = require("./StartOutput");
+const { writeFileAtomically } = require("./WriteConfig");
 const {
   VAPID_PUBLIC_KEY_SETTING,
   VAPID_PRIVATE_KEY_SETTING,
@@ -432,7 +433,19 @@ const replacePlaceholderSecrets = (
         eol === "\r\n" ? `${assignment}\r` : assignment,
       );
     } else {
-      replacedLines.push(eol === "\r\n" ? `${assignment}\r` : assignment);
+      /*
+       * No final newline (#13236): the old last line now ends as the
+       * file's other lines do, and the new one, last, ends with nothing,
+       * as the old one did. Given a lone CR after it, a file saved on
+       * Windows was left with one LF among its CRLFs and a CR at its end.
+       */
+      const last = replacedLines.length - 1;
+
+      if (eol === "\r\n" && !replacedLines[last].endsWith("\r")) {
+        replacedLines[last] = `${replacedLines[last]}\r`;
+      }
+
+      replacedLines.push(assignment);
     }
   }
 
@@ -635,7 +648,7 @@ const init = (options = {}) => {
   }
 
   try {
-    fileSystem.writeFileSync(path, vapid.contents);
+    writeFileAtomically(path, vapid.contents, { fileSystem: fileSystem });
   } catch (error) {
     warn(
       result.replaced.length > 0

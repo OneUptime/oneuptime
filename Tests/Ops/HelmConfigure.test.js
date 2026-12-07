@@ -643,6 +643,22 @@ describeWithHelm("configure.sh and the size", () => {
       { ready: false },
       "small",
     ],
+    /*
+     * Every pod pins kubernetes.io/os: linux, so a Windows node of a mixed
+     * cluster runs none of them: it was counted all the same.
+     */
+    [
+      "at its threshold, beside one that runs Windows",
+      0,
+      { os: "windows" },
+      "medium",
+    ],
+    [
+      "a millicore short of it, beside one that runs Windows",
+      1,
+      { os: "windows" },
+      "small",
+    ],
   ])(
     "scale: auto's choice follows the chart's thresholds: nodes %s",
     (_name, less, uncounted, profile) => {
@@ -658,6 +674,32 @@ describeWithHelm("configure.sh and the size", () => {
       expect(valuesOf(run).scale).toBe("auto");
     },
   );
+
+  test("says the nodes of another OS are left out, and counts a node with no OS label as it always did", () => {
+    const mixed = runConfigure({
+      cluster: {
+        nodes: [
+          node("unlabelled", { os: null }),
+          node("linux-1"),
+          node("windows-1", { os: "windows" }),
+        ],
+      },
+      env: { ...ANSWERED, ONEUPTIME_SCALE: "" },
+    });
+
+    expect(mixed.output).toContain(
+      "3 node(s); OneUptime can run on 2 of them, with 8.0 CPUs and 32.0 GiB to allocate. It runs on Linux nodes only, which leaves out 1.",
+    );
+
+    const windowsOnly = runConfigure({
+      cluster: { nodes: [node("windows-1", { os: "windows" })] },
+      env: { ...ANSWERED, ONEUPTIME_SCALE: "" },
+    });
+
+    expect(windowsOnly.output).toContain(
+      "1 node(s), none of which OneUptime can run on: cordoned, tainted NoSchedule or NoExecute, not ready, or not Linux.",
+    );
+  });
 
   test("rendered with helm template (Argo CD), the profile auto would choose, as auto would run small", () => {
     const run = runConfigure({

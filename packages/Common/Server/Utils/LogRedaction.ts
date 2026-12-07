@@ -672,6 +672,11 @@ const ERROR_COPY_OWN_FIELDS: ReadonlyArray<string> = [
   "stack",
 ];
 
+// The redacted copies of errors printAsError made print as the error did.
+const ERROR_COPIES: WeakSet<Record<string, unknown>> = new WeakSet<
+  Record<string, unknown>
+>();
+
 /*
  * A redacted copy of an error prints as the error did (#12828): its stack,
  * then any field it carries. Every OneUptime Exception carries one (its
@@ -679,10 +684,16 @@ const ERROR_COPY_OWN_FIELDS: ReadonlyArray<string> = [
  * search of the logs for a failure's reference found the line, and nothing
  * on it said what failed. Only console sees this: the copy's fields, and the
  * JSON other sinks make of it, are as they were.
+ *
+ * Exported for a later step that copies the copy again, such as hiding a
+ * monitor secret's value in it (LogSecretValues, #13046): a copy of the copy
+ * is a plain object, and prints as one until it is handed to this.
  */
-const printAsError: (copy: Record<string, unknown>) => void = (
+export const printAsError: (copy: Record<string, unknown>) => void = (
   copy: Record<string, unknown>,
 ): void => {
+  ERROR_COPIES.add(copy);
+
   Object.defineProperty(copy, inspect.custom, {
     enumerable: false,
     value: (
@@ -709,6 +720,19 @@ const printAsError: (copy: Record<string, unknown>) => void = (
         : head;
     },
   });
+};
+
+// Whether a value is a redacted copy of an error, made to print as one.
+export const isRedactedErrorCopy: (
+  value: unknown,
+) => value is Record<string, unknown> = (
+  value: unknown,
+): value is Record<string, unknown> => {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    ERROR_COPIES.has(value as Record<string, unknown>)
+  );
 };
 
 const redactValue: RedactValueFunction = (

@@ -265,7 +265,8 @@ const TEXT_SCRUB_PATTERNS: ReadonlyArray<{
     replacement: `$1${MCP_EVENT_REDACTED_PLACEHOLDER}`,
   },
   {
-    regex: /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g,
+    regex:
+      /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])/g,
     replacement: MCP_EVENT_REDACTED_PLACEHOLDER,
   },
   {

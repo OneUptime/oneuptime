@@ -1,6 +1,6 @@
-import ProbeRaisedLogLevel from "./ProbeRaisedLogLevel";
 import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
 import logger from "Common/Server/Utils/Logger";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 import { CHECK_IN_LOG_LINES_FIELD } from "Common/Types/Fleet/FleetLog";
 import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import { JSONObject } from "Common/Types/JSON";
@@ -30,7 +30,7 @@ export default class ProbeCheckInLogLines {
       return;
     }
 
-    ProbeRaisedLogLevel.isGlobalProbe(probeId)
+    GlobalProbeReader.isGlobalProbe(probeId)
       .then((isGlobalProbe: boolean): void => {
         if (isGlobalProbe) {
           FleetLogStream.keepSentLines(FleetRole.Probe, sent);

@@ -1,3 +1,4 @@
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 /*
@@ -7,6 +8,7 @@ import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
  */
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import AuditLogExportService, {
@@ -173,7 +175,11 @@ export type AuditLogExportEntryReader = Pick<
   "findEntriesForExport" | "findSoonestRetentionDateForExport"
 >;
 
-// The lock that keeps one export to one worker; Valkey by default.
+/*
+ * The lock that keeps one export to one worker; Valkey by default. acquire
+ * answers null while another worker holds it, and throws when the lock
+ * could not be asked for at all (#13242).
+ */
 export interface AuditLogExportLock {
   acquire(exportId: string): Promise<SemaphoreMutex | null>;
   keep(mutex: SemaphoreMutex): Promise<boolean>;
@@ -191,9 +197,14 @@ export const valkeyAuditLogExportLock: AuditLogExportLock = {
         // Kept between batches (keep), never on a timer.
         refreshInterval: 0,
       });
-    } catch {
+    } catch (error) {
       // Another worker is sending this export.
-      return null;
+      if (error instanceof SemaphoreLockTimeoutError) {
+        return null;
+      }
+
+      // Valkey could not be asked: nobody is sending it (#13242).
+      throw error;
     }
   },
   keep: async (mutex: SemaphoreMutex): Promise<boolean> => {
@@ -226,6 +237,16 @@ export interface AuditLogExporterSummary {
   // Why the run did nothing at all, or "".
   skipped: string;
   exports: Array<AuditLogExportRunResult>;
+  /*
+   * The exports an error stopped before they were worked on, or while they
+   * were - Valkey not reached for one's lock (RunLockUnavailableError), the
+   * database - and the first of the errors (#13242). The job's run ends as
+   * failed, saying how many. An export whose destination failed is not
+   * among them: it is in `exports`, with its failure, and its own record
+   * says so to its project.
+   */
+  failed: number;
+  firstError: unknown;
 }
 
 type SleepFunction = (delayInMs: number) => Promise<void>;
@@ -302,7 +323,12 @@ export default class AuditLogExporter {
   // The job's run: every enabled export that is due.
   public async exportAll(): Promise<AuditLogExporterSummary> {
     if (!AuditLogExporter.isExportingActive()) {
-      return { skipped: "license", exports: [] };
+      return {
+        skipped: "license",
+        exports: [],
+        failed: 0,
+        firstError: undefined,
+      };
     }
 
     const startedAt: Date = this.now();
@@ -333,6 +359,11 @@ export default class AuditLogExporter {
     const results: Array<AuditLogExportRunResult> = [];
     const queue: Array<AuditLogExport> = [...due];
     const planCache: Map<string, boolean> = new Map<string, boolean>();
+    // The exports an error stopped, which the run reports (#13242).
+    const failures: { count: number; first: unknown } = {
+      count: 0,
+      first: undefined,
+    };
 
     const worker: () => Promise<void> = async (): Promise<void> => {
       for (;;) {
@@ -351,6 +382,12 @@ export default class AuditLogExporter {
             }),
           );
         } catch (error) {
+          // The others go on; the run ends as failed, saying how many.
+          if (failures.count === 0) {
+            failures.first = error;
+          }
+
+          failures.count++;
           logger.error(
             `AuditLogExport: export ${next.id.toString()} failed unexpectedly:`,
           );
@@ -368,18 +405,35 @@ export default class AuditLogExporter {
       ),
     );
 
-    return { skipped: "", exports: results };
+    return {
+      skipped: "",
+      exports: results,
+      failed: failures.count,
+      firstError: failures.first,
+    };
   }
 
-  // One export, by one worker at a time.
+  /*
+   * One export, by one worker at a time. Throws RunLockUnavailableError when
+   * Valkey could not be asked for its lock (#13242): it was not sent, and
+   * no other worker sends it either, which "locked" would have said.
+   */
   public async exportWithLock(data: {
     exportId: ObjectID;
     deadline: number;
     planCache?: Map<string, boolean> | undefined;
   }): Promise<AuditLogExportRunResult> {
-    const mutex: SemaphoreMutex | null = await this.lock.acquire(
-      data.exportId.toString(),
-    );
+    let mutex: SemaphoreMutex | null;
+
+    try {
+      mutex = await this.lock.acquire(data.exportId.toString());
+    } catch (error) {
+      throw new RunLockUnavailableError({
+        lock: `the lock of audit log export ${data.exportId.toString()}`,
+        left: "it was not sent this run",
+        error: error,
+      });
+    }
 
     if (!mutex) {
       return AuditLogExporter.emptyResult(data.exportId, "locked");

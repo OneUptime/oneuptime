@@ -973,7 +973,7 @@ nginx:
 
 独自の ingress コントローラー (`ingress.enabled`) の背後では、代わりにコントローラー自身の Service で `externalTrafficPolicy: Local` を設定します。チャートは、コントローラーが唯一の入り口になるようゲートウェイの Service を内部向けにし、コントローラーのクラスに合わせて `trustedProxyHops` を設定します。
 
-AWS Classic Load Balancer など、接続を自身で終端するロードバランサーは、ポリシーにかかわらず自身のアドレスを示します: チャートのガイドの [PROXY プロトコルを送るロードバランサーの背後で](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) のとおり、PROXY プロトコルを送らせ、`nginx.proxyProtocol.enabled: true` を設定して、そのアドレスを `nginx.proxyProtocol.trustedAddresses` に入れます。または、PROXY プロトコルを読む ingress コントローラーを前に置き、チャートの Ingress 経由で人を通します。共有アドレスを補うために `trustedProxyHops` を引き上げないでください: 訪問者が実際に通るプロキシを超えると、訪問者が書き込むエントリを読むことになります。
+AWS Classic Load Balancer など、接続を自身で終端するロードバランサーは、ポリシーにかかわらず自身のアドレスを示します: チャートのガイドの [PROXY プロトコルを送るロードバランサーの背後で](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) のとおり、PROXY プロトコルを送らせ、`nginx.proxyProtocol.enabled: true` を設定して、そのアドレスを `nginx.proxyProtocol.trustedAddresses` に入れます。または、PROXY プロトコルを読む ingress コントローラーを前に置き、チャートの Ingress 経由で人を通します。共有アドレスを補うために `trustedProxyHops` を引き上げないでください: 訪問者が実際に通るプロキシを超えると、訪問者が書き込むエントリを読むことになります。
 :::
 
 ### ライブ更新

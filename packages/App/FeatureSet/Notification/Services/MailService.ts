@@ -2183,6 +2183,15 @@ export default class MailService {
       if (options.onCallScheduleId) {
         emailLog.onCallDutyPolicyScheduleId = options.onCallScheduleId;
       }
+
+      /*
+       * The on-call page's notification it is sent for, as an SMS's log
+       * keeps it: a bounce the server's mail service reports later is
+       * written back onto the page (EmailEventRecorder, #13086).
+       */
+      if (options.userOnCallLogTimelineId) {
+        emailLog.userOnCallLogTimelineId = options.userOnCallLogTimelineId;
+      }
     }
 
     // default vars, on the message itself as they always were.

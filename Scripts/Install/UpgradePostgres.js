@@ -6,6 +6,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { setSetting } = require("./EditConfig");
+const { rewriteConfig, notWrittenReasonOf } = require("./WriteConfig");
 const { ok, warn, stop } = require("./StartOutput");
 
 /*
@@ -744,15 +745,23 @@ const upgradePostgres = (given) => {
   let moved = setSetting(contents, "POSTGRES_VERSION", toVersion);
   moved = setSetting(moved, "POSTGRES_VOLUME", toVolume);
 
+  /*
+   * After a copy of it, whole or not at all (WriteConfig.js, #13029): the
+   * copy names the PostgreSQL that ran until now, should it be wanted back.
+   */
+  let written;
+
   try {
-    fileSystem.writeFileSync(configPath, moved);
+    written = rewriteConfig(configPath, moved, { fileSystem: fileSystem });
   } catch (error) {
-    return putBack(`config.env could not be written: ${error.message}.`);
+    return putBack(
+      `config.env could not be written, so it is as it was: ${notWrittenReasonOf(error)}.`,
+    );
   }
 
   log(
     ok(
-      `PostgreSQL ${toVersion} holds every row of the ${before.size} tables. config.env says POSTGRES_VERSION=${toVersion} and POSTGRES_VOLUME=${toVolume}, and npm start starts OneUptime on it.`,
+      `PostgreSQL ${toVersion} holds every row of the ${before.size} tables. config.env says POSTGRES_VERSION=${toVersion} and POSTGRES_VOLUME=${toVolume}, and npm start starts OneUptime on it. ${path.basename(written.backupPath)} holds config.env as it was before.`,
     ),
   );
   log(

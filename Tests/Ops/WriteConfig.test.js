@@ -16,6 +16,9 @@ const {
   backUpConfig,
   writeFileAtomically,
   rewriteConfig,
+  configWriter,
+  notWrittenReasonOf,
+  notWrittenFixOf,
 } = require("../../Scripts/Install/WriteConfig");
 
 const NOW = new Date("2026-12-04T10:00:07.000Z");
@@ -222,6 +225,106 @@ describe("writing config.env whole or not at all", () => {
 
     expect(fs.readFileSync(file, "utf8")).toBe(NEW);
     expect(filesIn()).toEqual(["config.env"]);
+  });
+
+  test("a new file takes the mode it is given, as fs.writeFileSync does: config.env made private from the start (#13029)", () => {
+    const file = path.join(folder, "config.env");
+
+    writeFileAtomically(file, NEW, { mode: 0o600 });
+
+    expect(fs.readFileSync(file, "utf8")).toBe(NEW);
+    expect(modeOf(file)).toBe(0o600);
+  });
+
+  test("a file that is there keeps its own mode, whatever mode is given", () => {
+    const file = configIn(OLD, 0o640);
+
+    writeFileAtomically(file, NEW, { mode: 0o600 });
+
+    expect(modeOf(file)).toBe(0o640);
+  });
+});
+
+describe("configWriter: one command's writes, with one copy (#13029)", () => {
+  test("the first write keeps a copy of config.env as the command found it; the ones after it keep none", () => {
+    const file = configIn(OLD);
+    const writer = configWriter({ now: NOW });
+    const NEWER = NEW.replace("status.example.com", "oneuptime.example.org");
+
+    expect(writer.backupPath).toBeNull();
+
+    writer.write(file, NEW);
+    writer.write(file, NEWER);
+
+    expect(writer.backupPath).toBe(`${file}.bak-20261204-100007`);
+    expect(fs.readFileSync(writer.backupPath, "utf8")).toBe(OLD);
+    expect(fs.readFileSync(file, "utf8")).toBe(NEWER);
+    expect(filesIn()).toEqual(["config.env", "config.env.bak-20261204-100007"]);
+  });
+
+  test("a first write that fails keeps no copy, and throws what failed", () => {
+    const file = configIn(OLD);
+    const writer = configWriter({
+      now: NOW,
+      fileSystem: Object.assign({}, failingHalfway(), {
+        copyFileSync: fs.copyFileSync,
+      }),
+    });
+
+    expect(() => {
+      writer.write(file, NEW);
+    }).toThrow(expect.objectContaining({ code: "ENOSPC" }));
+    expect(writer.backupPath).toBeNull();
+    expect(fs.readFileSync(file, "utf8")).toBe(OLD);
+    expect(filesIn()).toEqual(["config.env"]);
+  });
+});
+
+describe("why config.env could not be written, and what to do (#13029)", () => {
+  const failed = (code, message) => {
+    return Object.assign(new Error(message || `${code}: it failed`), {
+      code: code,
+    });
+  };
+
+  test.each([
+    [
+      "ENOSPC",
+      "the disk it is on is full (ENOSPC)",
+      "Free up space on that disk, then run npm run update again.",
+    ],
+    [
+      "EDQUOT",
+      "the disk quota of this user is used up (EDQUOT)",
+      "Free up space on that disk, then run npm run update again.",
+    ],
+    [
+      "EACCES",
+      "this user may not write it (EACCES)",
+      "Run npm run update again as the user that owns config.env and its folder.",
+    ],
+    [
+      "EPERM",
+      "this user may not write it (EPERM)",
+      "Run npm run update again as the user that owns config.env and its folder.",
+    ],
+    [
+      "EROFS",
+      "it is on a file system that is read-only (EROFS)",
+      "Make config.env writable, then run npm run update again.",
+    ],
+  ])("%s: %s", (code, reason, fix) => {
+    expect(notWrittenReasonOf(failed(code))).toBe(reason);
+    expect(notWrittenFixOf(failed(code), "npm run update")).toBe(fix);
+  });
+
+  test("anything else: what the error says", () => {
+    expect(notWrittenReasonOf(failed("EIO", "EIO: i/o error, write"))).toBe(
+      "EIO: i/o error, write",
+    );
+    expect(notWrittenFixOf(failed("EIO"), "npm run config -- set")).toBe(
+      "Make config.env writable, then run npm run config -- set again.",
+    );
   });
 });
 

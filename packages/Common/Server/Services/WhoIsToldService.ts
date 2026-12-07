@@ -280,7 +280,7 @@ import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 /*
  * What the fallback picks of a person's methods, by channel, in the order
  * it sends them (getFallbackRuleChannels) - and of those, the channels by
- * which it picks only numbers whose last pages were not delivered
+ * which it picks only methods whose last pages were not delivered
  * (getFallbackRuleUndeliveredChannels, #13085).
  */
 interface FallbackChannels {
@@ -378,7 +378,7 @@ interface ProjectContext {
   previews: Map<string, OnCallTestPagePreviewPerson>;
   verifiedChannels: Map<string, Array<OnCallPageChannel>>;
   /*
-   * Each person's numbers whose last pages were not delivered, by person,
+   * Each person's methods whose last pages were not delivered, by person,
    * as the lower-cased ids of their rows: what On-Call Readiness marks
    * isUndelivered (#12946), read with their verified methods (#13085).
    */
@@ -979,7 +979,7 @@ export function getFallbackRuleChannels(
 }
 
 /*
- * The channels by which the fallback picked only numbers whose last pages
+ * The channels by which the fallback picked only methods whose last pages
  * were not delivered (#13085), as On-Call Readiness marks them - by the id
  * of each number's row, as getPreviewMethodsOfRule tells them. A channel
  * with one pick still delivered is not among them.
@@ -3852,7 +3852,7 @@ export class WhoIsToldService {
 
   /*
    * What the card reads of a person's Readiness: their verified methods, by
-   * channel, and the ids of their numbers whose last pages were not
+   * channel, and the ids of their methods whose last pages were not
    * delivered - Readiness's own verdict (isUndelivered, #12946), never
    * worked out a second time here, so the card, Readiness, the bell and
    * Setup health say alike whether a page reaches them (#13085).
@@ -3920,7 +3920,7 @@ export class WhoIsToldService {
     let preview: OnCallTestPagePreviewPerson | undefined =
       data.context.previews.get(previewKey);
 
-    // Their numbers whose last pages were not delivered, as Readiness marks them (#13085).
+    // Their methods whose last pages were not delivered, as Readiness marks them (#13085).
     const undeliveredMethodIds: Set<string> =
       data.context.undeliveredMethodIds.get(data.userId.toString()) ||
       new Set<string>();
@@ -4043,7 +4043,7 @@ export class WhoIsToldService {
    * method, or else one paid one on a channel the project has on, or else a
    * webhook (#7528). Read without sending anything, once per person and
    * kind - a page's severity does not change what it picks. With it, the
-   * channels by which it picks only numbers whose last pages were not
+   * channels by which it picks only methods whose last pages were not
    * delivered (#13085): it picks such a number as any other, and pages it.
    */
   private static async readFallbackChannels(data: {

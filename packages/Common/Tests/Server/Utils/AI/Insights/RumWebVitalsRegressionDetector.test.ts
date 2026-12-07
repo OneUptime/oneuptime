@@ -301,7 +301,9 @@ describe("RumWebVitalsRegressionDetector.buildQueryStatement (parameterization &
 
     expect(statement.query).toMatch(/FROM \{p\d+:Identifier\}/);
     expect(statement.query).toContain("WHERE projectId = {");
-    expect(statement.query).toContain("AND primaryEntityType = {");
+    expect(statement.query).toContain(
+      "AND assumeNotNull(primaryEntityType) = {",
+    );
     expect(statement.query).toContain("quantileIf(0.75)(if(isNotNull(value)");
     expect(statement.query).not.toContain(PROJECT_ID.toString());
     expect(statement.query).not.toContain(APP_ID.toString());

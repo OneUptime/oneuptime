@@ -455,6 +455,7 @@ kget() {
 # Facts the questions and the values use.
 NODE_COUNT=0
 USABLE_NODES=0
+OTHER_OS_NODES=0
 NODE_CPU=0
 NODE_MEMORY=0
 NODES_READ="no"
@@ -531,15 +532,15 @@ platform_label() {
 }
 
 read_nodes() {
-  local name provider unschedulable cpu memory taints ready usable
-  kget nodes -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.providerID}{"\t"}{.spec.unschedulable}{"\t"}{.status.allocatable.cpu}{"\t"}{.status.allocatable.memory}{"\t"}{range .spec.taints[*]}{.effect}{" "}{end}{"\t"}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}'
+  local name provider unschedulable cpu memory taints ready os usable
+  kget nodes -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.providerID}{"\t"}{.spec.unschedulable}{"\t"}{.status.allocatable.cpu}{"\t"}{.status.allocatable.memory}{"\t"}{range .spec.taints[*]}{.effect}{" "}{end}{"\t"}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\t"}{.metadata.labels.kubernetes\.io/os}{"\n"}{end}'
   if [ "$KGET_STATUS" != "ok" ]; then
     NODES_READ="$KGET_STATUS"
     warn "Could not list the nodes ($KGET_ERROR): the size and the load balancer are not checked against them."
     return
   fi
   NODES_READ="yes"
-  while IFS='|' read -r name provider unschedulable cpu memory taints ready; do
+  while IFS='|' read -r name provider unschedulable cpu memory taints ready os; do
     [ -z "$name" ] && continue
     NODE_COUNT=$((NODE_COUNT + 1))
     if [ -z "$PLATFORM" ]; then
@@ -549,13 +550,22 @@ read_nodes() {
       gk3-*) AUTOPILOT="yes" ;;
     esac
     # As scale: auto counts them (templates/_scale.tpl): ready, schedulable,
-    # and without a NoSchedule or NoExecute taint.
+    # without a NoSchedule or NoExecute taint, and not labelled with another
+    # OS than Linux: every pod pins kubernetes.io/os: linux, as every image
+    # the chart runs is built for Linux only, so a Windows node of a mixed
+    # cluster runs none of them. The chart also counts what its chart-wide
+    # nodeSelector, affinity and tolerations allow, which this script does
+    # not write.
     usable="yes"
     [ "$unschedulable" = "true" ] && usable="no"
     case " $taints " in
       *" NoSchedule "* | *" NoExecute "*) usable="no" ;;
     esac
     [ "$ready" = "True" ] || usable="no"
+    if [ -n "$os" ] && [ "$os" != "linux" ]; then
+      usable="no"
+      OTHER_OS_NODES=$((OTHER_OS_NODES + 1))
+    fi
     if [ "$usable" = "yes" ]; then
       USABLE_NODES=$((USABLE_NODES + 1))
       NODE_CPU=$((NODE_CPU + $(millicores "${cpu:-0}")))
@@ -563,7 +573,9 @@ read_nodes() {
     fi
   done <<<"$(fields "$KGET_OUT")"
   if [ "$USABLE_NODES" -gt 0 ]; then
-    done_line "$NODE_COUNT node(s)$([ -n "$PLATFORM" ] && printf ' on %s' "$(platform_label "$PLATFORM")"); OneUptime can run on $USABLE_NODES of them, with $(cpu_and_memory "$NODE_CPU" "$NODE_MEMORY") to allocate."
+    done_line "$NODE_COUNT node(s)$([ -n "$PLATFORM" ] && printf ' on %s' "$(platform_label "$PLATFORM")"); OneUptime can run on $USABLE_NODES of them, with $(cpu_and_memory "$NODE_CPU" "$NODE_MEMORY") to allocate.$([ "$OTHER_OS_NODES" -gt 0 ] && printf ' It runs on Linux nodes only, which leaves out %s.' "$OTHER_OS_NODES")"
+  elif [ "$OTHER_OS_NODES" -gt 0 ]; then
+    warn "$NODE_COUNT node(s), none of which OneUptime can run on: cordoned, tainted NoSchedule or NoExecute, not ready, or not Linux."
   else
     warn "$NODE_COUNT node(s), none of which OneUptime can run on: cordoned, tainted NoSchedule or NoExecute, or not ready."
   fi

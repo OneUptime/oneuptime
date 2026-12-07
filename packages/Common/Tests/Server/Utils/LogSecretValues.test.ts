@@ -51,12 +51,14 @@ jest.mock("../../../Server/Utils/Telemetry", () => {
   };
 });
 
-import logger from "../../../Server/Utils/Logger";
+import logger, { RecentLogEntry } from "../../../Server/Utils/Logger";
+import { redactLogValue } from "../../../Server/Utils/LogRedaction";
 import LogSecretValues from "../../../Server/Utils/LogSecretValues";
 import MonitorSecretValueRedaction, {
   HIDDEN_SECRET_MARKER,
   HiddenSecretValues,
 } from "../../../Server/Utils/Monitor/MonitorSecretValueRedaction";
+import ServerException from "../../../Types/Exception/ServerException";
 import { JSONValue } from "../../../Types/JSON";
 
 type LogMethod = "info" | "error" | "warn" | "debug" | "trace";
@@ -299,6 +301,121 @@ describe("a monitor secret's value in the logger's lines while a check runs", ()
     expect(written).toContain("request failed");
     expect(written).toContain("all connection attempts failed");
     expect(written).toContain("socket hang up");
+  });
+
+  /*
+   * An Exception carries its code as a field, so redaction hands the sinks
+   * a plain copy of it that the console prints as the error (#12828). A
+   * value hidden in that copy keeps it printing so (#13046): its stack
+   * first, never "{" and the stack as a quoted text with \n escapes.
+   */
+  test("an Exception that holds a value still prints as the error did, its stack first, with the value hidden (#13046)", () => {
+    const secret: string = "mOnItOr-SeCrEt-4417";
+    const values: HiddenSecretValues = compiled([secret]);
+    const exception: ServerException = new ServerException(
+      `GET https://api.example.com/items/${secret} answered 503`,
+    );
+
+    LogSecretValues.run([secret], () => {
+      logger.error(exception);
+    });
+
+    const line: string = messageOfPrintedLine(
+      consoleSpies.error.mock.calls[0]?.[0],
+    );
+    const [head, firstFrame] = line.split("\n");
+
+    expect(head).toBe(
+      MonitorSecretValueRedaction.redactText(
+        exception.stack!.split("\n")[0]!,
+        values,
+      ),
+    );
+    expect(head).toContain(`/items/${HIDDEN_SECRET_MARKER} answered 503`);
+    expect(firstFrame).toMatch(/^\s+at /);
+    expect(line).toContain("_code: 500");
+    expect(line).not.toContain("stack: ");
+
+    // The other sinks keep the copy's shape, and its stack, the value hidden.
+    const entry: RecentLogEntry = logger.getRecentLogs().slice(-1)[0]!;
+
+    expect(entry.stack?.split("\n")[0]).toBe(head);
+    expect(Object.keys(JSON.parse(entry.message))).toEqual([
+      "name",
+      "message",
+      "stack",
+      "_code",
+    ]);
+    expect(emitted[0]?.attributes?.["exception.type"]).toBe("ServerException");
+    expectNoValueIn(sinkText(), [secret]);
+  });
+
+  test("an error a driver's error holds prints as an error too, when either holds the value (#13046)", () => {
+    const secret: string = "dRiVeR-SeCrEt-5521";
+
+    class DatabaseError extends Error {
+      public severity: string = "FATAL";
+    }
+
+    class QueryFailedError extends Error {
+      public driverError: Error;
+
+      public constructor(driverError: Error) {
+        super(driverError.message);
+        this.driverError = driverError;
+      }
+    }
+
+    const error: QueryFailedError = new QueryFailedError(
+      new DatabaseError(`password authentication failed for "${secret}"`),
+    );
+
+    LogSecretValues.run([secret], () => {
+      logger.error(error);
+    });
+
+    const line: string = messageOfPrintedLine(
+      consoleSpies.error.mock.calls[0]?.[0],
+    );
+
+    expect(line.startsWith("Error: password authentication failed")).toBe(true);
+    // The driver's error, a field, prints its stack as the console does.
+    expect(line).toMatch(/driverError: Error: password authentication failed/);
+    expect(line).toContain("severity: 'FATAL'");
+    expect(line).not.toContain("stack: ");
+    expect(line).not.toMatch(/\\n\s+at /);
+    expectNoValueIn(sinkText(), [secret]);
+  });
+
+  test("hideInBody hides a value in a redacted copy of an error and keeps it printing as one, and leaves the copy it was handed alone (#13046)", () => {
+    const secret: string = "cOpY-SeCrEt-6631";
+    const copy: unknown = redactLogValue(
+      new ServerException(`refused for ${secret}`),
+    );
+
+    LogSecretValues.run([secret], () => {
+      const hidden: unknown = LogSecretValues.hideInBody(copy);
+
+      expect(hidden).not.toBe(copy);
+      expect(
+        inspect(hidden).startsWith(
+          `Error: refused for ${HIDDEN_SECRET_MARKER}\n`,
+        ),
+      ).toBe(true);
+      expect(inspect(hidden)).toContain("{ _code: 500 }");
+      expectNoValueIn(inspect(hidden), [secret]);
+      expectNoValueIn(JSON.stringify(hidden), [secret]);
+
+      // A copy that holds no value is the very copy.
+      const clean: unknown = redactLogValue(new ServerException("refused"));
+      expect(LogSecretValues.hideInBody(clean)).toBe(clean);
+    });
+
+    // The copy handed in is as it was.
+    expect((copy as { message: string }).message).toBe(`refused for ${secret}`);
+    expect(inspect(copy).startsWith(`Error: refused for ${secret}\n`)).toBe(
+      true,
+    );
   });
 
   test("a value that is a number, or an attribute, is hidden too", () => {

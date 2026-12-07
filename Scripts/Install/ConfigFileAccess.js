@@ -180,6 +180,39 @@ const unreadableFindingOf = (filePath, command, options) => {
 };
 
 /*
+ * config.env's text, for a command that reads it (#13237): { contents },
+ * or { said }, the lines that say why it could not be read. Whose it is
+ * when it is there but the user running this may not read it
+ * (unreadableFindingOf: `command` is what its owner runs), `missing` when
+ * there is none, and the error's code otherwise. npm run config and
+ * ./oneuptime configure had called every error a missing config.env, and
+ * sent a user who may not read someone else's to look for it elsewhere.
+ */
+const readConfigFile = (filePath, command, missing, options) => {
+  const unreadable = unreadableFindingOf(filePath, command, options);
+
+  if (unreadable) {
+    return { said: [unreadable.message, `    ${unreadable.fix}`] };
+  }
+
+  try {
+    return {
+      contents: contextOf(options).fileSystem.readFileSync(filePath, "utf8"),
+    };
+  } catch (error) {
+    const code = (error && error.code) || "";
+
+    return {
+      said: [
+        code === "ENOENT"
+          ? missing
+          : `${CONFIG_FILE} could not be read (${code || (error && error.message) || error}).`,
+      ],
+    };
+  }
+};
+
+/*
  * { level: "warn", message, fix } when users of this server other than its
  * owner can read or change config.env, or null.
  */
@@ -272,6 +305,7 @@ module.exports = {
   userNameOf,
   accessOf,
   unreadableFindingOf,
+  readConfigFile,
   sharedFindingOf,
   makePrivate,
 };

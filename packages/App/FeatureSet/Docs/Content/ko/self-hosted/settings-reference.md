@@ -1,6 +1,6 @@
 # 설정 참조
 
-OneUptime이 읽는 모든 설정을 나열합니다. 각 설정의 용도, 받는 값, 기본값, 그 설정을 정하는 Helm 차트 값, 변경에 필요한 것을 알려 줍니다. Docker Compose에서는 설정을 `config.env`에 넣습니다. Kubernetes에서는 여기 나온 Helm 차트 값에 넣거나, 차트에 그 설정을 위한 값이 따로 없으면 `extraEnv`에 넣습니다.
+OneUptime이 읽는 모든 설정을 나열합니다. 각 설정의 용도, 받는 값, 기본값, 그 설정을 정하는 Helm 차트 값, 변경에 필요한 것을 알려 줍니다. Docker Compose에서는 설정을 `config.env`에 넣습니다. Kubernetes에서는 여기 나온 Helm 차트 값에 넣거나, 차트에 그 설정을 위한 값이 따로 없으면 `extraEnv`에 넣습니다. Docker Compose에서 명령을 한 번 실행할 때만 쓰는 스위치는 대신 그 명령 앞에 씁니다: `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`.
 
 **OneUptime Cloud only** 그룹과 **Development and tests only** 그룹의 설정은 OneUptime Cloud와, OneUptime을 개발하고 테스트하는 데 쓰입니다. 자체 호스팅 서버에는 하나도 필요하지 않으므로 `config.example.env`에는 없고, `config.cloud.example.env`에 있습니다.
 
@@ -24,6 +24,7 @@ OneUptime이 읽는 방식대로 `config.env`를 읽고, 다음을 알려 줍니
 - OneUptime이 읽을 수 없는 값과 대신 사용하는 값: `DISABLE_INSTANCE_CHECK_IN=yes`는 `true`도 `false`도 아닙니다;
 - OneUptime이 읽기는 하지만 다르게 쓰는 값: `LOG_LEVEL=debug`는 작동하지만 `DEBUG`로 씁니다;
 - 인증서 없이 설정한 `HTTP_PROTOCOL=https`처럼 서로 맞지 않는 설정;
+- `config.env`에서는 아무 효과가 없는, 명령을 한 번 실행할 때만 쓰는 스위치: `ONEUPTIME_UPDATE_TO`는 `npm run update` 앞에 씁니다;
 - 아직 `config.example.env`가 제공하는 자리 표시자로 남아 있는 비밀번호나 키.
 
 아무것도 바꾸지 않으며, `npm start`가 시작을 거부할 때만 1로 종료합니다. `npm start`와 `npm run doctor`도 같은 내용을 알려 줍니다.
@@ -43,6 +44,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | npm start / helm upgrade | 값을 바꾼 다음 Docker Compose에서는 `npm start`를, Kubernetes에서는 `helm upgrade`를 실행하세요. 그 설정을 읽는 각 컨테이너나 파드가 새 값으로 다시 시작됩니다. |
 | applies live | 시작 값입니다. Admin Dashboard에서 해당 페이지가 저장된 뒤에는 그곳에서 바꾸세요. 그때부터는 그 페이지가 값을 보관합니다. |
 | more than a restart | 데이터베이스의 비밀번호처럼, 그 설정으로 만든 것은 이전 값을 유지합니다. 바꾸는 방법은 해당 가이드에 나와 있습니다. |
+| set in the shell, for one run of … | 이름이 나온 명령을 한 번 실행할 때만 쓰는 스위치입니다. `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`처럼 그 명령 앞에 쓰세요. `config.env`는 이 스위치를 전달하지 않으며, `config.env`에 이런 스위치가 있으면 `npm run config -- check`가 알려 줍니다. |
 
 ## 서버가 실행 중인 설정 보기
 
@@ -143,7 +145,7 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 | `IS_ENTERPRISE_EDITION` | No longer read: the image APP_TAG picks decides the edition. | true or false | `false` | `image.type` | npm start / helm upgrade |
 | `IMAGE_REGISTRY` | The registry every image is pulled from instead of Docker Hub, each under its own name: for a server that cannot reach Docker Hub. | text |  | `global.imageRegistry` | npm start / helm upgrade |
 | `ENTERPRISE_LICENSE_SERVER_URL` | Where the Enterprise Edition checks its license. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_ALLOW_MAJOR_SKIP` | Lets npm run update skip a major release. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_ALLOW_MAJOR_SKIP` | Lets npm run update skip a major release. | text |  |  | set in the shell, for one run of npm run update |
 | `SKIP_PRE_UPGRADE_BACKUP` | Lets an upgrade migrate without the backup the Enterprise Edition's backups take before its migrations. | true or false | `false` | `migrate.preUpgradeBackup.skip` | npm start / helm upgrade |
 
 ## Backups
@@ -210,22 +212,22 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
-| `ENVIRONMENT` | This supports test \| production \| development \| ci. | text |  |  | npm start / helm upgrade |
+| `ENVIRONMENT` | This supports test \| production \| development \| ci. | text |  | `nodeEnvironment` | npm start / helm upgrade |
 | `COMPOSE_PROJECT_NAME` | What is the name of the docker compose project. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_COMPOSE_OVERLAY` |  | text |  |  | npm start / helm upgrade |
 | `DOCTOR_SCHEDULE` | How often npm run doctor -- --report checks this server and tells OneUptime Health what it found: 5m, 10m, 15m, 30m or 1h, or off. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_CONFIG_FILE` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_KEEP_OLD_DEFAULTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_KEEP_OLD_IMAGES` | true keeps the images of the release npm run update or npm run rollback left behind. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_RUN_BACKUP` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_SETUP_WAIT_SECONDS` | How long npm run finish-setup waits for the certificate, a global probe and the admin account, in seconds. | a whole number of seconds, 0 or more | `300` |  | npm start / helm upgrade |
-| `ONEUPTIME_SKIP_BACKUP` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_RUN_BACKUP` | true has npm run update back up the database before it changes anything. | text |  |  | set in the shell, for one run of npm run update |
+| `ONEUPTIME_SETUP_WAIT_SECONDS` | How long npm run finish-setup waits for the certificate, a global probe and the admin account, in seconds. | a whole number of seconds, 0 or more | `300` |  | set in the shell, for one run of npm run finish-setup |
+| `ONEUPTIME_SKIP_BACKUP` | true has npm run update go on without the backup it takes first. | text |  |  | set in the shell, for one run of npm run update |
 | `ONEUPTIME_SKIP_DISK_CHECK` | true lets npm run update pull the new release's images when the disk has less room than they need. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS` | true lets npm run upgrade start when npm run doctor finds something to fix. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_SKIP_PREFLIGHT` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS` | true lets npm run upgrade start when npm run doctor finds something to fix. | text |  |  | set in the shell, for one run of npm run upgrade |
+| `ONEUPTIME_SKIP_PREFLIGHT` | true starts OneUptime without npm start's checks of this server: in config.env for every start, or for one start, ONEUPTIME_SKIP_PREFLIGHT=true npm start. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_TIERS_ON_OTHER_HOSTS` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_UPDATE_TO` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_UPDATE_BUNDLE` | The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_UPDATE_TO` | The release npm run update moves to, such as 18.3.0, instead of the newest one APP_TAG follows. | text |  |  | set in the shell, for one run of npm run update |
+| `ONEUPTIME_UPDATE_BUNDLE` | The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network. | text |  |  | set in the shell, for one run of npm run update |
 
 ## Memory limits
 
@@ -739,6 +741,12 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 | `GLOBAL_TWILIO_SMS_PHONE_NUMBERS` | The numbers every SMS goes out from, comma-separated, for phone numbers that can only make calls. | text |  | `twilio.smsPhoneNumbers` | npm start / helm upgrade |
 | `GLOBAL_TWILIO_CALL_VOICE` | The voice the server's calls speak with, with GLOBAL_TWILIO_ACCOUNT_SID or without it. | text |  | `twilio.callVoice` | npm start / helm upgrade |
 | `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` | Whether each project chooses the voice of its own calls through this account, with GLOBAL_TWILIO_ACCOUNT_SID or without it. | true or false |  | `twilio.letProjectsChooseCallVoice` | npm start / helm upgrade |
+| `GLOBAL_SMS_PROVIDER` | Override the server's SMS provider independently of calls (mix-and-match). | text |  | `smsProvider.provider` | npm start / helm upgrade |
+| `GLOBAL_SMS_PROVIDER_CONFIG_JSON` | Non-secret JSON configuration object for GLOBAL_SMS_PROVIDER (for example `{"host":"smsc.internal","port":2775,"fromNumber":"+14155550100"}`). | text |  | `smsProvider.configJson` | npm start / helm upgrade |
+| `GLOBAL_SMS_PROVIDER_SECRETS_JSON` | Secret JSON credentials object for GLOBAL_SMS_PROVIDER (for example `{"systemId":"oneuptime","password":"..."}`). | a secret |  | `smsProvider.secretsJson` | npm start / helm upgrade |
+| `GLOBAL_CALL_PROVIDER` | Override the server's voice call provider independently of SMS (mix-and-match). | text |  | `callProvider.provider` | npm start / helm upgrade |
+| `GLOBAL_CALL_PROVIDER_CONFIG_JSON` | Non-secret JSON configuration object for GLOBAL_CALL_PROVIDER (for example `{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}`). | text |  | `callProvider.configJson` | npm start / helm upgrade |
+| `GLOBAL_CALL_PROVIDER_SECRETS_JSON` | Secret JSON credentials object for GLOBAL_CALL_PROVIDER (for example `{"sharedSecret":"..."}`). | a secret |  | `callProvider.secretsJson` | npm start / helm upgrade |
 | `CALL_PROVIDER` |  | text | `twilio` |  | npm start / helm upgrade |
 | `GLOBAL_TWILIO_AUTH_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
 | `TWILIO_ACCOUNT_SID` |  | text |  |  | npm start / helm upgrade |

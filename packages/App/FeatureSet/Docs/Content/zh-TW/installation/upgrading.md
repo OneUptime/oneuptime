@@ -241,7 +241,7 @@ OneUptime 健康狀態會將每個資料存放區回報的執行版本，與 One
 若要將 PostgreSQL 移到較新的主要版本（這需要傾印和還原）：
 
 - 在 Docker Compose 上，`npm run upgrade-postgres` 會將 OneUptime 自己的 PostgreSQL 從 15 移到 17，並保留舊資料，如 [將 PostgreSQL 移到較新的主要版本](/docs/installation/docker-compose#將-postgresql-移到較新的主要版本) 所述。新安裝從一開始就執行 17：`npm start` 會在 PostgreSQL 首次啟動之前，於 `config.env` 中設定 `POSTGRES_VERSION=17`。
-- 在 Kubernetes 上，對於已有資料的安裝，chart 自己的 PostgreSQL 會保持在 15，因為 PostgreSQL 17 無法在該資料上啟動。以 `postgresOperator.cnpg.migrateFrom: standalone` 將它移到執行 17 的 CloudNativePG 時，會透過傾印和還原來複製資料，因此也能跨越主要版本，如 [chart 的指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 所述。新安裝可以在首次啟動之前設定 `postgresql.image.tag: "17"`。
+- 在 Kubernetes 上，對於已有資料的安裝，chart 自己的 PostgreSQL 會保持在 15，因為 PostgreSQL 17 無法在該資料上啟動。以 `postgresOperator.cnpg.migrateFrom: standalone` 將它移到執行 17 的 CloudNativePG 時，會透過傾印和還原來複製資料，因此也能跨越主要版本，如 [chart 的指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 所述。新安裝可以在首次啟動之前設定 `postgresql.image.tag: "17"`。
 - 您自己的 PostgreSQL 請依其提供者的說明移動。請先備份。
 
 ### 發行通道
@@ -304,7 +304,7 @@ helm rollback my-oneuptime
 
 `helm rollback` 會把 chart、您的 values 和映像檔帶回前一個修訂版本。`helm history my-oneuptime` 會列出各個修訂版本，`helm rollback my-oneuptime <revision>` 則會回到其中之一。只要 `image.tag` 指定的是版本號碼（如已發布的 chart 所設定），映像檔就會跟著回到舊版本：`release` 會跟隨每個版本，因此 Pod 會再次拉取最新的版本。資料庫會保持較新版本的遷移 Job 留下的狀態，較舊版本的 Pod 會在其上執行。
 
-使用 CloudNativePG 時，`helm.sh/resource-policy: keep` 會讓 chart 的 `Cluster` 及其磁碟區在 `helm rollback` 和 `helm uninstall` 之後仍保留在原處。CloudNativePG 會將磁碟區快照還原為從該快照啟動的新叢集（`bootstrap.recovery`），如 chart 的 [PostgreSQL 說明](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) 所述。
+使用 CloudNativePG 時，`helm.sh/resource-policy: keep` 會讓 chart 的 `Cluster` 及其磁碟區在 `helm rollback` 和 `helm uninstall` 之後仍保留在原處。CloudNativePG 會將磁碟區快照還原為從該快照啟動的新叢集（`bootstrap.recovery`），如 chart 的 [PostgreSQL 說明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) 所述。
 
 #### 升級前建立的備份
 
@@ -996,7 +996,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<agent-id> \
   -e ONEUPTIME_RUNNER_KEY=<agent-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 （或者在 **運行手冊 → Runner** 中開啟該 Runner，使用 **顯示設定說明** 取得預先填好的指令。）

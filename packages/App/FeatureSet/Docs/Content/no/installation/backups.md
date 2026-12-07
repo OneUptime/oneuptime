@@ -203,10 +203,12 @@ En gjenoppretting kjører trinn for trinn, og siden viser hvert av dem:
 | **Gjenopprett PostgreSQL** | Sikkerhetskopien gjenopprettes i en ny database ved siden av den aktive, og kontrolleres. |
 | **Gjenopprett ClickHouse** | Den aktive telemetrien legges til side, og sikkerhetskopiens gjenopprettes i stedet. |
 | **Bytt til de gjenopprettede dataene** | Den gjenopprettede databasen tar den aktives navn, på et øyeblikk. |
-| **Oppdater de gjenopprettede dataene** | Denne versjonens databasemigreringer kjører på de gjenopprettede dataene. |
+| **Oppdater de gjenopprettede dataene** | Denne versjonens databasemigreringer kjører på de gjenopprettede dataene, og trinnet sier hvem sine sikkerhetskopiinnstillinger som ble beholdt. |
 | **Rydd opp** | Det som ble lagt til side, fjernes. |
 
 OneUptime kjører videre på de nåværende dataene til byttet, og ingenting den bruker, endres før det. En gjenoppretting som mislykkes eller avbrytes før byttet, lar alt være som det var, og en som mislykkes under byttet, legger tilbake det den la til side. Telemetri som kommer mens ClickHouse gjenopprettes, lagres ikke. Etter at PostgreSQL er gjenopprettet, kan du bli logget ut: logg på med en konto som finnes i sikkerhetskopien.
+
+Sikkerhetskopiinnstillingene ligger også i PostgreSQL. Når sikkerhetskopien ble laget i et annet mål, for eksempel en sikkerhetskopi fra produksjon som gjenopprettes på en staging-installasjon, beholder gjenopprettingen denne installasjonens egne sikkerhetskopiinnstillinger: målet, påloggingsinformasjonen, tidsplanen og oppbevaringen. En gjenoppretting som ikke kan beholde dem, slår av planlagte sikkerhetskopier og sier det. En sikkerhetskopi som ble laget i denne installasjonens mål, som ved en flytting til en ny server, henter tilbake sikkerhetskopiinnstillingene den ble laget med. Påloggingsinformasjonen er unntaket: gjenopprettingen beholder denne installasjonens, den som nettopp leste sikkerhetskopien, så en nøkkel som er byttet siden sikkerhetskopien ble laget, forblir byttet.
 
 :::details Gjenopprettingen sier at sikkerhetskopien ble laget med en annen ENCRYPTION_SECRET
 Påloggingsinformasjonen OneUptime lagrer, som nøkkelen til et mål, er kryptert med `ENCRYPTION_SECRET`. Angi `ENCRYPTION_SECRET` som sikkerhetskopien ble laget med, før du gjenoppretter, ellers kan ikke den påloggingsinformasjonen leses etterpå, pålogging med passord mislykkes, og OneUptime starter kanskje ikke igjen før du gjør det. For å gjenopprette den likevel krysser du av i boksen som sier det, i gjenopprettingsdialogen.

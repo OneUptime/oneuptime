@@ -4,7 +4,8 @@
 
   A StatefulSet's volumeClaimTemplates cannot change once it exists, so raising
   postgresql.primary.persistence.size, clickhouse.persistence.size or
-  valkey.master.persistence.size used to fail the upgrade with "updates to
+  valkey.master.persistence.size (or ClickHouse Keeper's or vLLM's size, whose
+  StatefulSets run a claim per replica, #13033) used to fail the upgrade with "updates to
   statefulset spec ... are forbidden", and growing a disk took an orphan delete
   of the StatefulSet plus a patch of each claim by hand. Now the StatefulSet
   keeps the size it was created with in its template
@@ -25,7 +26,7 @@
 {{- range $volume := ((include "oneuptime.persistence.volumes" . | fromYaml).volumes) }}
 {{- $state := include "oneuptime.persistence.state" (dict "Root" $ "Service" $volume.service) | fromYaml }}
 {{- range $claim := ($state.grow | default list) }}
-{{- $grow = append $grow (dict "claim" $claim "size" $state.desired "sizeKey" $volume.sizeKey "live" $state.live) }}
+{{- $grow = append $grow (dict "claim" $claim "size" $state.desired "sizeKey" $volume.sizeKey "live" $state.live "instead" $volume.instead) }}
 {{- end }}
 {{- end }}
 {{- if $grow }}
@@ -135,16 +136,17 @@ spec:
               failed=0
               grow() {
                 # grow <claim> <size> <setting> <size in the StatefulSet's template>
+                #   <what else to do when it cannot grow: that volume's own doc, or empty>
                 if kubectl patch persistentvolumeclaim "$1" --type merge \
                   -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"$2\"}}}}"; then
                   echo "Asked for ${1} to grow to ${2}. kubectl get pvc ${1} shows the new capacity once the storage driver is done; some drivers finish it when the pod next restarts."
                 else
-                  echo "Could not grow ${1} to ${2}: see the error above. A claim grows only when its storage class allows volume expansion (kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion). The upgrade stops here, before it applies anything. Set ${3} back to ${4} to upgrade without growing it, or copy the data to a bigger volume (HelmChart/Docs/Postgres.md and HelmChart/Docs/Clickhouse.md)." >&2
+                  echo "Could not grow ${1} to ${2}: see the error above. A claim grows only when its storage class allows volume expansion (kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion). The upgrade stops here, before it applies anything. Set ${3} back to ${4} to upgrade without growing it${5:+, or ${5}}." >&2
                   failed=1
                 fi
               }
               {{- range $grow }}
-              grow {{ .claim | quote }} {{ .size | quote }} {{ .sizeKey | quote }} {{ .live | quote }}
+              grow {{ .claim | quote }} {{ .size | quote }} {{ .sizeKey | quote }} {{ .live | quote }} {{ .instead | quote }}
               {{- end }}
               exit "$failed"
 {{- end }}

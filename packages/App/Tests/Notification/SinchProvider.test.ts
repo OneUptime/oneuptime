@@ -1,0 +1,439 @@
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
+import CallLog from "Common/Models/DatabaseModels/CallLog";
+import SmsLog from "Common/Models/DatabaseModels/SmsLog";
+import CallLogService from "Common/Server/Services/CallLogService";
+import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
+import SmsLogService from "Common/Server/Services/SmsLogService";
+import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryProvider,
+  NotificationDeliveryStatus,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import URL from "Common/Types/API/URL";
+import CallRequest from "Common/Types/Call/CallRequest";
+import CallStatus from "Common/Types/Call/CallStatus";
+import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
+import Phone from "Common/Types/Phone";
+import SmsStatus from "Common/Types/SmsStatus";
+import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
+import * as NotificationConfig from "../../FeatureSet/Notification/Config";
+import { CallProviderSendResult } from "../../FeatureSet/Notification/Providers/IOutboundCallProvider";
+import { SmsProviderSendResult } from "../../FeatureSet/Notification/Providers/ISmsProvider";
+import OutboundCallProviderRegistry from "../../FeatureSet/Notification/Providers/OutboundCallProviderRegistry";
+import { ensureDefaultCallAndSmsProvidersRegistered } from "../../FeatureSet/Notification/Providers/RegisterDefaultProviders";
+import {
+  getSinchSmsBaseUrl,
+  getSinchVoiceBaseUrl,
+  normalizeSinchRegion,
+  signSinchVoiceRequest,
+  verifySinchVoiceCallbackSignature,
+} from "../../FeatureSet/Notification/Providers/Sinch/SinchAuth";
+import SinchCallProvider, {
+  clearSinchInMemoryCallState,
+} from "../../FeatureSet/Notification/Providers/Sinch/SinchCallProvider";
+import {
+  processSinchSmsStatusCallback,
+  processSinchVoiceCallback,
+} from "../../FeatureSet/Notification/Providers/Sinch/SinchDeliveryCallback";
+import SinchSmsProvider from "../../FeatureSet/Notification/Providers/Sinch/SinchSmsProvider";
+import SmsProviderRegistry from "../../FeatureSet/Notification/Providers/SmsProviderRegistry";
+import ProviderHttpClient, {
+  ProviderHttpRequest,
+  ProviderHttpResponse,
+} from "../../FeatureSet/Notification/Utils/ProviderHttpClient";
+
+const TEST_APP_KEY: string = "sinch-app-key-uuid-1";
+const TEST_APP_SECRET: string = Buffer.from(
+  "sinch-app-secret-key-bytes!!",
+  "utf8",
+).toString("base64");
+
+describe("SinchAuth regional routing & Voice HMAC-SHA256", () => {
+  test("maps all 5 Sinch regions and rejects unsupported regions", () => {
+    expect(getSinchSmsBaseUrl("eu")).toBe("https://eu.sms.api.sinch.com");
+    expect(getSinchSmsBaseUrl("au")).toBe("https://au.sms.api.sinch.com");
+    expect(getSinchVoiceBaseUrl("eu")).toBe(
+      "https://calling-euc1.api.sinch.com",
+    );
+    expect(getSinchVoiceBaseUrl("br")).toBe(
+      "https://calling-sae1.api.sinch.com",
+    );
+    expect(() => {
+      normalizeSinchRegion("mars");
+    }).toThrow(BadDataException);
+  });
+
+  test("signs and verifies Sinch Application HMAC-SHA256 callbacks and rejects tampering", () => {
+    const rawBody: string = '{"event":"dice","result":"ANSWERED"}';
+    const path: string = "/notification/call/sinch-voice-callback";
+    const contentType: string = "application/json; charset=UTF-8";
+    const signed: {
+      headers: Record<string, string>;
+      signature: string;
+      timestamp: string;
+    } = signSinchVoiceRequest({
+      method: "POST",
+      path,
+      body: rawBody,
+      contentType,
+      applicationKey: TEST_APP_KEY,
+      applicationSecret: TEST_APP_SECRET,
+      date: new Date("2026-12-07T19:15:00.000Z"),
+    });
+
+    expect(
+      verifySinchVoiceCallbackSignature({
+        method: "POST",
+        path,
+        rawBody,
+        contentType,
+        timestampHeader: signed.timestamp,
+        authorizationHeader: signed.headers["Authorization"],
+        applicationKey: TEST_APP_KEY,
+        applicationSecret: TEST_APP_SECRET,
+      }),
+    ).toBe(true);
+
+    expect(
+      verifySinchVoiceCallbackSignature({
+        method: "POST",
+        path,
+        rawBody: '{"event":"dice","result":"TAMPERED"}',
+        contentType,
+        timestampHeader: signed.timestamp,
+        authorizationHeader: signed.headers["Authorization"],
+        applicationKey: TEST_APP_KEY,
+        applicationSecret: TEST_APP_SECRET,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
+  let httpSpy: SpyInstance<typeof ProviderHttpClient.request>;
+
+  beforeEach(() => {
+    httpSpy = jest.spyOn(ProviderHttpClient, "request");
+    clearSinchInMemoryCallState();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearSinchInMemoryCallState();
+  });
+
+  test("registers Sinch in SMS and Outbound Call registries", () => {
+    ensureDefaultCallAndSmsProvidersRegistered();
+    expect(SmsProviderRegistry.has(CallAndSmsProviderType.Sinch)).toBe(true);
+    expect(OutboundCallProviderRegistry.has(CallAndSmsProviderType.Sinch)).toBe(
+      true,
+    );
+  });
+
+  test("SinchSmsProvider sends regional EU SMS batch with Bearer auth and rewritten callback_url", async () => {
+    httpSpy.mockResolvedValueOnce({
+      status: 201,
+      headers: {},
+      bodyText: JSON.stringify({ id: "sinch-batch-404" }),
+      attempts: 1,
+    } satisfies ProviderHttpResponse);
+
+    const smsLogId: ObjectID = ObjectID.generate();
+    const res: SmsProviderSendResult = await SinchSmsProvider.sendSms({
+      to: new Phone("+49301234567"),
+      message: "EU region latency alert",
+      config: {
+        providerType: CallAndSmsProviderType.Sinch,
+        providerConfig: {
+          region: "eu",
+          servicePlanId: "sp-eu-99",
+          smsFrom: "+49309990000",
+        },
+        providerSecrets: {
+          apiToken: "sinch-bearer-secret-token",
+        },
+      },
+      smsLogId,
+      statusCallbackUrl:
+        "https://oneuptime.example/notification/sms/status-callback/log1/tok1?pc=global#rc=1",
+      isSensitive: false,
+    });
+
+    expect(res.status).toBe(SmsStatus.Sent);
+    expect(res.providerMessageId).toBe("sinch-batch-404");
+
+    const req: ProviderHttpRequest = httpSpy.mock.calls[0]![0];
+    expect(req.url).toBe(
+      "https://eu.sms.api.sinch.com/xms/v1/sp-eu-99/batches",
+    );
+    expect(req.headers!["Authorization"]).toBe(
+      "Bearer sinch-bearer-secret-token",
+    );
+    expect(JSON.parse(req.body!)).toEqual({
+      from: "49309990000",
+      to: ["49301234567"],
+      body: "EU region latency alert",
+      delivery_report: "per_recipient",
+      callback_url:
+        "https://oneuptime.example/notification/sms/sinch-status-callback/log1/tok1",
+      client_reference: smsLogId.toString(),
+    });
+  });
+
+  test("SinchCallProvider places SVAML customCallout for DTMF and handles ACE -> PIE -> DiCE callbacks", async () => {
+    httpSpy.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      bodyText: JSON.stringify({ callId: "sinch-call-id-77" }),
+      attempts: 1,
+    });
+
+    const callLogId: ObjectID = ObjectID.generate();
+    const timelineId: ObjectID = ObjectID.generate();
+    const callRequest: CallRequest = {
+      to: new Phone("+49301234567"),
+      data: [
+        { sayMessage: "Redis primary unresponsive." },
+        {
+          introMessage: "Press 1 to acknowledge or 2 to escalate.",
+          numDigits: 1,
+          timeoutInSeconds: 10,
+          responseUrl: URL.fromString(
+            "https://oneuptime.example/api/on-call/keypad/77",
+          ),
+          noInputMessage: "Goodbye.",
+          onInputCallRequest: {
+            default: { sayMessage: "Invalid input." },
+          },
+        },
+      ],
+    };
+
+    const callRes: CallProviderSendResult = await SinchCallProvider.makeCall({
+      callRequest,
+      spokenMessage: "Redis primary unresponsive.",
+      config: {
+        providerType: CallAndSmsProviderType.Sinch,
+        providerConfig: {
+          region: "eu",
+          applicationKey: TEST_APP_KEY,
+          fromNumber: "+49309990000",
+        },
+        providerSecrets: {
+          applicationSecret: TEST_APP_SECRET,
+        },
+      },
+      callLogId,
+      isSensitive: false,
+    });
+
+    expect(callRes.status).toBe(CallStatus.Success);
+    expect(callRes.providerCallId).toBe("sinch-call-id-77");
+    expect(httpSpy.mock.calls[0]![0].url).toBe(
+      "https://calling-euc1.api.sinch.com/calling/v1/callouts",
+    );
+    expect(httpSpy.mock.calls[0]![0].headers!["Authorization"]).toMatch(
+      /^Application sinch-app-key-uuid-1:/,
+    );
+
+    // Mock Sinch app credentials for callback verification
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Sinch,
+        providerConfig: { applicationKey: TEST_APP_KEY },
+        providerSecrets: { applicationSecret: TEST_APP_SECRET },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+
+    const cbPath: string = "/notification/call/sinch-voice-callback";
+    const cbContentType: string = "application/json";
+
+    // 1. ACE callback returns SVAML runMenu
+    const aceBody: JSONObject = {
+      event: "ace",
+      custom: JSON.stringify({ callLogId: callLogId.toString() }),
+    };
+    const aceRaw: string = JSON.stringify(aceBody);
+    const aceSig: { headers: Record<string, string>; timestamp: string } =
+      signSinchVoiceRequest({
+        method: "POST",
+        path: cbPath,
+        body: aceRaw,
+        contentType: cbContentType,
+        applicationKey: TEST_APP_KEY,
+        applicationSecret: TEST_APP_SECRET,
+      });
+
+    const aceOutcome: { statusCode: number; svaml: Record<string, unknown> } =
+      await processSinchVoiceCallback({
+        path: cbPath,
+        rawBody: aceRaw,
+        contentType: cbContentType,
+        timestampHeader: aceSig.timestamp,
+        authorizationHeader: aceSig.headers["Authorization"],
+        body: aceBody,
+      });
+    expect(aceOutcome.statusCode).toBe(200);
+    expect(
+      (aceOutcome.svaml["action"] as Record<string, unknown>)["name"],
+    ).toBe("runMenu");
+
+    // 2. PIE callback bridges DTMF digit "1" to keypad URL and returns hangup SVAML
+    httpSpy.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      bodyText: "OK",
+      attempts: 1,
+    });
+    const pieBody: JSONObject = {
+      event: "pie",
+      custom: JSON.stringify({ callLogId: callLogId.toString() }),
+      menuResult: { type: "return", value: "1" },
+    };
+    const pieRaw: string = JSON.stringify(pieBody);
+    const pieSig: { headers: Record<string, string>; timestamp: string } =
+      signSinchVoiceRequest({
+        method: "POST",
+        path: cbPath,
+        body: pieRaw,
+        contentType: cbContentType,
+        applicationKey: TEST_APP_KEY,
+        applicationSecret: TEST_APP_SECRET,
+      });
+
+    const pieOutcome: { statusCode: number; svaml: Record<string, unknown> } =
+      await processSinchVoiceCallback({
+        path: cbPath,
+        rawBody: pieRaw,
+        contentType: cbContentType,
+        timestampHeader: pieSig.timestamp,
+        authorizationHeader: pieSig.headers["Authorization"],
+        body: pieBody,
+      });
+    expect(pieOutcome.statusCode).toBe(200);
+    expect(pieOutcome.svaml).toEqual({ action: { name: "hangup" } });
+    expect(httpSpy.mock.calls[1]![0].url).toBe(
+      "https://oneuptime.example/api/on-call/keypad/77",
+    );
+    expect(httpSpy.mock.calls[1]![0].body).toBe("Digits=1");
+
+    // 3. DiCE callback (NOANSWER) updates CallLog -> MissedCall, metrics, and timeline
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
+      id: callLogId,
+      status: CallStatus.Calling,
+      userOnCallLogTimelineId: timelineId,
+      createdAt: new Date(Date.now() - 1000),
+    } as unknown as CallLog);
+    const callCas: SpyInstance<
+      typeof CallLogService.compareAndSetColumnsByIdWithoutHooks
+    > = jest
+      .spyOn(CallLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+    const timelineSpy: SpyInstance<
+      typeof OnCallNotificationStatus.recordProviderReport
+    > = jest
+      .spyOn(OnCallNotificationStatus, "recordProviderReport")
+      .mockResolvedValue(true);
+
+    const diceBody: JSONObject = {
+      event: "dice",
+      result: "NOANSWER",
+      reason: "TIMEOUT",
+      custom: JSON.stringify({ callLogId: callLogId.toString() }),
+    };
+    const diceRaw: string = JSON.stringify(diceBody);
+    const diceSig: { headers: Record<string, string>; timestamp: string } =
+      signSinchVoiceRequest({
+        method: "POST",
+        path: cbPath,
+        body: diceRaw,
+        contentType: cbContentType,
+        applicationKey: TEST_APP_KEY,
+        applicationSecret: TEST_APP_SECRET,
+      });
+
+    const diceOutcome: { statusCode: number; svaml: Record<string, unknown> } =
+      await processSinchVoiceCallback({
+        path: cbPath,
+        rawBody: diceRaw,
+        contentType: cbContentType,
+        timestampHeader: diceSig.timestamp,
+        authorizationHeader: diceSig.headers["Authorization"],
+        body: diceBody,
+      });
+
+    expect(diceOutcome.statusCode).toBe(200);
+    expect(callCas).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: callLogId,
+        data: expect.objectContaining({ status: CallStatus.MissedCall }),
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Sinch,
+        status: NotificationDeliveryStatus.NotAnswered,
+      }),
+    );
+    expect(timelineSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userOnCallLogTimelineId: timelineId,
+        status: UserNotificationStatus.NotAnswered,
+      }),
+    );
+  });
+
+  test("Sinch SMS delivery callback updates SmsLog and rejects invalid token", async () => {
+    const smsLogId: ObjectID = ObjectID.generate();
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue({
+      id: smsLogId,
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sinch-sms-tok",
+      createdAt: new Date(Date.now() - 500),
+    } as unknown as SmsLog);
+    const smsCas: SpyInstance<
+      typeof SmsLogService.compareAndSetColumnsByIdWithoutHooks
+    > = jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+
+    const ok: { statusCode: number; message: string } =
+      await processSinchSmsStatusCallback({
+        smsLogIdRaw: smsLogId.toString(),
+        token: "sinch-sms-tok",
+        body: { status: "Delivered", code: 0 },
+      });
+    expect(ok.statusCode).toBe(200);
+    expect(smsCas).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: smsLogId,
+        data: expect.objectContaining({ status: SmsStatus.Delivered }),
+      }),
+    );
+
+    const denied: { statusCode: number; message: string } =
+      await processSinchSmsStatusCallback({
+        smsLogIdRaw: smsLogId.toString(),
+        token: "wrong-token",
+        body: { status: "Delivered" },
+      });
+    expect(denied.statusCode).toBe(403);
+  });
+});

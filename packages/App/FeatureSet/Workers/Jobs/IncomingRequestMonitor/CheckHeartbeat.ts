@@ -1,6 +1,8 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import runMonitorSweep, {
   MONITOR_SWEEP_CONCURRENCY,
+  MonitorSweepPageContext,
   shouldDispatchSweepToQueue,
 } from "../../Utils/MonitorSweep";
 import { forEachWithConcurrency } from "../../Utils/BatchedWork";
@@ -15,9 +17,13 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { EVERY_THIRTY_SECONDS } from "Common/Utils/CronTime";
 import MonitorService from "Common/Server/Services/MonitorService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
-import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import {
+  isNonActionableIngestError,
+  logMonitorEvaluationError,
+} from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import MonitorHeartbeatState, {
   HeartbeatKind,
@@ -33,7 +39,10 @@ import OneUptimeDate from "Common/Types/Date";
 RunCron(
   "IncomingRequestMonitor:CheckHeartbeat",
   { schedule: EVERY_THIRTY_SECONDS, runOnStartup: false },
-  async () => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     logger.debug(
       "Checking IncomingRequestMonitor:CheckHeartbeat at " +
         OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
@@ -43,6 +52,7 @@ RunCron(
 
     await runMonitorSweep({
       jobName: "IncomingRequestMonitor:CheckHeartbeat",
+      report: report,
       /*
        * Every enabled incoming request monitor of an active project, once:
        * the sweep's ID cursor visits each monitor once. Monitors used to be
@@ -85,10 +95,10 @@ RunCron(
 
 const checkHeartbeatPage: (
   monitors: Array<Monitor>,
-  context: { isAcquired: () => boolean },
+  context: MonitorSweepPageContext,
 ) => Promise<void> = async (
   monitors: Array<Monitor>,
-  context: { isAcquired: () => boolean },
+  context: MonitorSweepPageContext,
 ): Promise<void> => {
   const monitorsWithSteps: Array<Monitor> = monitors.filter(
     (monitor: Monitor): boolean => {
@@ -127,6 +137,13 @@ const checkHeartbeatPage: (
     await forEachWithConcurrency<Monitor>({
       items: monitorsToStamp,
       concurrency: MONITOR_SWEEP_CONCURRENCY,
+      /*
+       * A monitor whose stamp could not be written is not evaluated this
+       * sweep, and fails the run (#13052).
+       */
+      report: context.report,
+      what: "status check time writes",
+      isExpected: isNonActionableIngestError,
       work: async (monitor: Monitor): Promise<void> => {
         if (!context.isAcquired()) {
           return;
@@ -367,6 +384,14 @@ const checkHeartbeatPage: (
   }>({
     items: dueCandidates,
     concurrency: MONITOR_SWEEP_CONCURRENCY,
+    /*
+     * A monitor whose evaluation failed fails the run, once the others were
+     * evaluated (#13052); one refused because it stopped being monitored
+     * mid-check does not.
+     */
+    report: context.report,
+    what: "monitors",
+    isExpected: isNonActionableIngestError,
     work: async (candidate: {
       monitor: Monitor;
       request: IncomingMonitorRequest;

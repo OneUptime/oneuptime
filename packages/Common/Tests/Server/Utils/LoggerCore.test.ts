@@ -1,5 +1,6 @@
 import ConfigLogLevel from "../../../Server/Types/ConfigLogLevel";
 import { REDACTED } from "../../../Server/Utils/LogRedaction";
+import ServerException from "../../../Types/Exception/ServerException";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import { inspect } from "util";
 import {
@@ -788,6 +789,103 @@ describe("Logger telemetry export", () => {
     expect(typeof exported?.["error.class"]).toBe("string");
     expect(exported?.["exception.type"]).toBe("Error");
     expect(typeof exported?.["exception.stacktrace"]).toBe("string");
+  });
+
+  /*
+   * Every OneUptime Exception carries a field of its own (its code), so
+   * redaction hands the sinks a plain copy of it, not the Exception (#13045):
+   * its type and its redacted stack are still exported.
+   */
+  test("error() exports the type and the stack of a OneUptime Exception, which redaction copies (#13045)", () => {
+    const exception: ServerException = new ServerException(
+      "The queue could not be read.",
+    );
+
+    logger.error(exception);
+
+    const exported: Record<string, string | number | boolean> | undefined =
+      lastEmitted().attributes;
+
+    expect(exported?.["exception.type"]).toBe("ServerException");
+    expect(exported?.["exception.stacktrace"]).toBe(exception.stack);
+    expect(String(exported?.["exception.stacktrace"])).toContain(
+      "The queue could not be read.\n    at ",
+    );
+  });
+
+  test("error() exports the type and the redacted stack of a driver's error with fields, and none of its secrets (#13045)", () => {
+    class QueryFailedError extends Error {
+      public query: string = "SELECT * FROM users WHERE password = $1";
+      public parameters: Array<string> = ["hunter2-super-secret"];
+    }
+
+    const error: QueryFailedError = new QueryFailedError(
+      "could not connect: password=hunter2-super-secret",
+    );
+
+    logger.error(error);
+
+    const exported: Record<string, string | number | boolean> | undefined =
+      lastEmitted().attributes;
+
+    expect(exported?.["exception.type"]).toBe("QueryFailedError");
+    expect(String(exported?.["exception.stacktrace"])).toContain(
+      "could not connect: password=",
+    );
+    expect(String(exported?.["exception.stacktrace"])).toContain("\n    at ");
+    expect(JSON.stringify(lastEmitted())).not.toContain("hunter2-super-secret");
+  });
+
+  test("error() exports the type of an error whose name is its own, and the stack of one redaction turned into its text (#13045)", () => {
+    const named: Error & { detail?: string } = new Error("no such row");
+    named.name = "EntityNotFoundError";
+    named.detail = "users";
+
+    logger.error(named);
+
+    expect(lastEmitted().attributes?.["exception.type"]).toBe(
+      "EntityNotFoundError",
+    );
+
+    // No field, but a secret in its message: the sinks get its redacted stack.
+    const leaky: TypeError = new TypeError(
+      "fetch failed: password=hunter2-super-secret",
+    );
+
+    logger.error(leaky);
+
+    const exported: Record<string, string | number | boolean> | undefined =
+      lastEmitted().attributes;
+
+    expect(exported?.["exception.type"]).toBe("TypeError");
+    expect(String(exported?.["exception.stacktrace"])).toContain(
+      "TypeError: fetch failed: password=",
+    );
+    expect(JSON.stringify(lastEmitted())).not.toContain("hunter2-super-secret");
+  });
+
+  test("error() keeps the exception attributes a caller passed, and a text or an object logs none (#13045)", () => {
+    logger.error(new ServerException("boom"), {
+      "exception.type": "QueueReadFailure",
+      "exception.stacktrace": "given by the caller",
+    });
+
+    expect(lastEmitted().attributes).toMatchObject({
+      "exception.type": "QueueReadFailure",
+      "exception.stacktrace": "given by the caller",
+    });
+
+    logger.error("Queue job failed: connection refused");
+    logger.error({ name: "NotAnError", stack: "a field, not a stack" });
+
+    for (const record of mockTelemetryState.emitted.slice(-2)) {
+      expect(Object.keys(record.attributes || {})).not.toContain(
+        "exception.type",
+      );
+      expect(Object.keys(record.attributes || {})).not.toContain(
+        "exception.stacktrace",
+      );
+    }
   });
 
   test("a throwing attribute getter does not drop the other attributes", () => {

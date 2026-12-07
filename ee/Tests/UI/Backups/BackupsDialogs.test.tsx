@@ -364,6 +364,27 @@ describe("the restore dialog", () => {
     expect(submit()).toBeDisabled();
   });
 
+  /*
+   * The backup settings are in PostgreSQL (#13068): a restore of it says
+   * whose it keeps, and whose credentials (#13277), and one of ClickHouse
+   * alone leaves them as they are.
+   */
+  test("a restore of PostgreSQL says whose backup settings and credentials it keeps; one of ClickHouse alone says nothing of them", async () => {
+    await openRestore();
+
+    expect(
+      screen.getByTestId("restore-backup-settings-kept"),
+    ).toHaveTextContent(
+      "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with. Either way, it keeps this installation's credentials: the ones that read the backup.",
+    );
+
+    await click(screen.getByTestId("restore-backup-postgres-checkbox"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("restore-backup-settings-kept")).toBeNull();
+    });
+  });
+
   test("a backup without ClickHouse offers only PostgreSQL", async () => {
     await openRestore(backupRun(BACKUP_ID, { includesClickhouse: false }));
 

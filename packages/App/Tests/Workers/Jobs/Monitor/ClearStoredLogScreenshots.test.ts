@@ -23,8 +23,9 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
  * run's own budget for its last write; it hands the clean-up the run's
  * deadline, so a run that loses its lock stops; a run that did nothing says
  * nothing - every run, once every table is done - one that did says how
- * much, and a failure is logged without failing the job: the next hour
- * tries again.
+ * much; a table or a row that failed fails the run, once the rest was
+ * worked on, saying how many (#13052); and a failure of the clean-up
+ * itself is logged, and fails the job. The next hour tries again.
  */
 
 const mockAddJob: jest.Mock = jest.fn(() => {
@@ -107,6 +108,7 @@ const JOB_FILE: string = "Jobs/Monitor/ClearStoredLogScreenshots";
 
 function summary(
   overrides: Partial<{
+    tables: number;
     rowsRead: number;
     rowsTooBigToRead: number;
     rowsCleared: number;
@@ -119,6 +121,7 @@ function summary(
   }> = {},
 ): Record<string, unknown> {
   return {
+    tables: 0,
     rowsRead: 0,
     rowsTooBigToRead: 0,
     rowsCleared: 0,
@@ -210,6 +213,7 @@ describe("Monitor:ClearStoredLogScreenshots - what it runs", () => {
   test("a run that cleared something says how much, which tables are done, and where the rest went", async () => {
     mockRun.mockResolvedValue(
       summary({
+        tables: 3,
         rowsRead: 400,
         rowsCleared: 340,
         storedBytesCleared: 2.5 * 1024 * 1024 * 1024,
@@ -220,7 +224,13 @@ describe("Monitor:ClearStoredLogScreenshots - what it runs", () => {
       }) as never,
     );
 
-    await runJob();
+    /*
+     * A table and two rows failed: the run ends as failed, once the rest
+     * was worked on, saying how many (#13052).
+     */
+    await expect(runJob()).rejects.toThrow(
+      "1 of 3 tables failed; 2 of 342 stored logs failed",
+    );
 
     expect(mockedLogger.info).toHaveBeenCalledTimes(1);
 
@@ -252,10 +262,10 @@ describe("Monitor:ClearStoredLogScreenshots - what it runs", () => {
     expect(line).not.toContain("the rest wait");
   });
 
-  test("a run whose rows all failed still says so", async () => {
+  test("a run whose rows all failed still says so, and ends as failed (#13052)", async () => {
     mockRun.mockResolvedValue(summary({ failedRows: 1 }) as never);
 
-    await runJob();
+    await expect(runJob()).rejects.toThrow("1 of 1 stored logs failed");
 
     expect(String(mockedLogger.info.mock.calls[0]![0])).toContain(
       "1 row failed and is tried again next run",

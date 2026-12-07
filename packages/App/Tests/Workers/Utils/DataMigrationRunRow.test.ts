@@ -6,6 +6,11 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import {
+  APP_CONNECTION_OPTIONS,
+  answerAsFreeLock,
+  standInForLockConnection,
+} from "../../Helpers/MigrationLockConnection";
 
 /*
  * THE DATA MIGRATIONS IN THE RUN'S ROW (#12883).
@@ -36,19 +41,11 @@ jest.mock("../../../FeatureSet/Workers/DataMigrations/Index", () => {
   return { __esModule: true, default: dataMigrations };
 });
 
+// Each query on the lock's connection (standInForLockConnection).
 const lockQuery: any = jest.fn();
 
-const dataSource: unknown = {
-  createQueryRunner: () => {
-    return {
-      connect: async (): Promise<void> => {},
-      query: (...args: Array<unknown>): unknown => {
-        return lockQuery(...args);
-      },
-      release: async (): Promise<void> => {},
-    };
-  },
-};
+// The lock's connection is opened with its options.
+const dataSource: unknown = { options: APP_CONNECTION_OPTIONS };
 
 jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
   return {
@@ -121,6 +118,7 @@ const RunDatabaseMigrations: () => Promise<void> =
   require("../../../FeatureSet/Workers/Utils/DataMigration").default;
 const logger: {
   error: (...args: Array<unknown>) => void;
+  warn: (...args: Array<unknown>) => void;
   debug: (...args: Array<unknown>) => void;
   info: (...args: Array<unknown>) => void;
 } = require("Common/Server/Utils/Logger").default;
@@ -162,12 +160,17 @@ beforeEach(() => {
   findBy.mockResolvedValue([]);
   findOneBy.mockResolvedValue(null);
   create.mockResolvedValue({});
-  lockQuery.mockResolvedValue([{ pg_advisory_unlock: true }]);
+  lockQuery.mockImplementation(answerAsFreeLock);
+  standInForLockConnection(
+    (sql: string, params?: Array<unknown>): Promise<unknown> => {
+      return lockQuery(sql, params);
+    },
+  );
   beginStep.mockReturnValue(STEP);
   endStep.mockResolvedValue(undefined);
   fail.mockResolvedValue(undefined);
 
-  for (const method of ["error", "debug", "info"] as const) {
+  for (const method of ["error", "warn", "debug", "info"] as const) {
     jest.spyOn(logger, method).mockImplementation((): void => {});
   }
 });

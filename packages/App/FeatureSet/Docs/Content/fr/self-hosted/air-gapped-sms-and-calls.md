@@ -1,0 +1,135 @@
+# SMS et appels en réseau isolé
+
+Exécutez les alertes d'astreinte par SMS, bipeur et appels vocaux interactifs au sein de réseaux privés isolés (air-gapped), classifiés ou restreints, sans aucune connectivité Internet sortante. OneUptime inclut des protocoles natifs pour les modems cellulaires sur site, les SMSC télécoms, les bipeurs hospitaliers et les PBX SIP locaux.
+
+:::cards
+- [Architecture](#architecture): Comment les SMS et la voix hors ligne joignent les intervenants d'astreinte sans API cloud.
+- [Passerelles SMS matérielles](#passerelles-sms-matérielles): Envoyer des SMS et des appels via SMSEagle ou les routeurs cellulaires Teltonika RUTOS.
+- [SMPP v3.4 natif](#smpp-v34-natif): Se connecter directement à un SMSC interne ou d'opérateur via TCP ou TLS.
+- [Bipeurs SNPP natifs](#bipeurs-snpp-natifs): Alerter les intervenants via des terminaux de radiomessagerie sur site conformes à la RFC 1861.
+- [SIP Voice Gateway hors ligne](#sip-voice-gateway-hors-ligne): Passer des appels DTMF interactifs via Wazo Platform, Asterisk, FreePBX, Cisco CUCM ou Avaya.
+:::
+
+## Architecture
+
+Dans un réseau isolé, OneUptime associe un transport SMS ou bipeur hors ligne au conteneur autonome **SIP Voice Gateway** (`oneuptime/sip-voice-gateway`). Chaque saut réseau reste à l'intérieur de votre LAN privé ou de votre VPC, et toute la synthèse vocale s'exécute localement avec Piper ONNX ou eSpeak-NG.
+
+```mermaid title="Alertes SMS et vocales en réseau isolé"
+flowchart TB
+    App["Application OneUptime"]
+    Smpp["SMSC SMPP ou<br/>modem SMSEagle"]
+    SipGw["SIP Voice Gateway<br/>Piper TTS hors ligne"]
+    Pbx["PBX SIP sur site<br/>Asterisk ou CUCM"]
+    Phone["Téléphone d'astreinte<br/>SMS et voix"]
+    App -->|"SMPP ou HTTP"| Smpp
+    App -->|"HTTP signé"| SipGw
+    SipGw -->|"SIP et G.711 RTP"| Pbx
+    Smpp --> Phone
+    Pbx --> Phone
+```
+
+## Passerelles SMS matérielles
+
+Utilisez le fournisseur **Modèle HTTP** pour communiquer directement avec des passerelles cellulaires matérielles sur site en HTTP ou en HTTPS avec autorité de certification privée :
+
+- **SMSEagle** (boîtiers NXS, MHD et LXS) : sélectionnez le préréglage `SMSEagle`, saisissez l'URL du boîtier (par exemple `https://10.0.0.25`) et indiquez votre jeton d'accès API. Prend en charge aussi bien les SMS (`api/v2/messages/sms`) que les appels vocaux TTS/sonnerie (`api/v2/calls/tts`).
+- **Teltonika RUTOS** (routeurs cellulaires RUT241, RUT956, RUTX11) : sélectionnez le préréglage `Teltonika`, saisissez l'adresse du routeur et renseignez ses identifiants.
+- **Équipements HTTP / REST personnalisés** : définissez vos propres modèles d'URL, d'en-têtes, de méthode et de corps JSON ou formulaire avec les variables `{{to}}`, `{{message}}`, `{{from}}`, `{{acknowledgeUrl}}`, `{{escalateUrl}}` et `{{resolveUrl}}`.
+
+Pour les certificats internes auto-signés, collez votre certificat d'autorité interne dans **Certificat CA personnalisé** (`customCaPem`). Toutes les requêtes restent sur votre réseau privé grâce au client HTTP privé à résolution DNS épinglée de OneUptime.
+
+## SMPP v3.4 natif
+
+Connectez-vous directement à un SMSC d'entreprise interne, un cœur de réseau privé LTE/5G ou une liaison MPLS d'opérateur grâce au client transceiver SMPP v3.4 100 % Node de OneUptime :
+
+- Prend en charge TCP (port par défaut `2775`) et TLS (port par défaut `2776`) avec vérification par certificat CA interne au format PEM.
+- Négocie automatiquement l'encodage GSM-7 et Unicode UCS-2, et découpe les alertes longues en segments concaténés UDH multi-parties.
+- Maintient des liaisons persistantes en pool avec des signaux de maintien `enquire_link` et analyse en temps réel les accusés de réception `deliver_sm` (DLR) pour mettre à jour `SmsLog` et les chronologies d'astreinte.
+
+Configurez-le dans **Admin Dashboard > Paramètres > Appel et SMS** en sélectionnant **SMPP** et en fournissant `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber` ainsi que, de façon facultative, `customCaPem`.
+
+## Bipeurs SNPP natifs
+
+Pour les hôpitaux, sites industriels et installations de services publics exploitant des terminaux de radiomessagerie sur site (Spok, Amcom, PageGate), sélectionnez **SNPP (Bipeur)** dans la carte **Fournisseur de SMS** :
+
+- Implémente la RFC 1861 niveaux 1/2 (`PAGE`, `MESS`, `SEND`, `QUIT`, ainsi que l'authentification optionnelle `LOGI` et la priorité `LEVE`) sur TCP (port `444`) ou TLS.
+- Achemine les messages vers les identifiants de bipeur numériques ou alphanumériques configurés dans le numéro de téléphone de notification de chaque intervenant.
+
+## SIP Voice Gateway hors ligne
+
+Le conteneur autonome **SIP Voice Gateway** (`packages/SipVoiceGateway`) transforme n'importe quel PBX SIP sur site (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) en un fournisseur vocal OneUptime entièrement interactif, sans aucun appel TTS cloud ni CPaaS :
+
+- **Signalisation :** SIP RFC 3261 sur UDP, TCP ou TLS avec authentification Digest MD5 RFC 2617 et SHA-256 RFC 7616.
+- **Média :** flux RTP RFC 3550 8 kHz G.711 PCMU (`PT 0`) et PCMA (`PT 8`).
+- **DTMF interactif :** capture à la fois les paquets `telephone-event` RFC 4733 et les tonalités audio intrabande via l'algorithme de Goertzel avec interruption immédiate de la lecture (`1` Prendre en compte, `2` Escalader, `3` Résoudre).
+- **Synthèse vocale hors ligne :** utilise les modèles de voix neuronales Piper ONNX locaux montés dans `/voices` lorsqu'ils sont présents, avec bascule automatique sur la synthèse multilingue intégrée eSpeak-NG.
+- **Authentification :** toutes les requêtes `/call`, `/test`, liens d'action et webhooks de statut d'appel sont signées par HMAC-SHA256 (`X-OneUptime-Signature`).
+
+### Déployer le SIP Voice Gateway
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+COMPOSE_PROFILES=sip-voice-gateway
+
+# SIP Voice Gateway container settings
+SIP_VOICE_GATEWAY_SECRET=replace-with-random-hmac-secret
+SIP_PBX_HOST=10.0.0.10
+SIP_PBX_PORT=5060
+SIP_TRANSPORT=udp
+SIP_USERNAME=oneuptime-trunk
+SIP_PASSWORD=replace-with-sip-password
+SIP_FROM_NUMBER=+14155550100
+
+# Route OneUptime voice calls to the sidecar
+GLOBAL_CALL_PROVIDER=sip-voice-gateway
+GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"sharedSecret":"replace-with-random-hmac-secret"}'
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  existingSecret:
+    name: oneuptime-sip-gateway-secret
+    gatewaySecretKey: gatewaySecret
+    sipPasswordKey: sipPassword
+  sip:
+    pbxHost: "10.0.0.10"
+    pbxPort: 5060
+    transport: udp
+    username: "oneuptime-trunk"
+    fromNumber: "+14155550100"
+  tts:
+    engine: auto
+    # Optional PVC containing offline Piper .onnx voice models mounted at /voices
+    voicesPvcName: ""
+  rtp:
+    portMin: 10000
+    portMax: 10200
+    hostNetwork: false
+
+callProvider:
+  provider: "sip-voice-gateway"
+  configJson: '{"gatewayUrl":"http://oneuptime-sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+  existingSecret:
+    name: oneuptime-call-provider-secret
+    secretsKey: secretsJson
+```
+:::
+
+> [!TIP]
+> Si votre PBX SIP s'exécute en dehors du cluster Kubernetes et nécessite un flux média UDP RTP bidirectionnel direct sans NAT, définissez `sipVoiceGateway.rtp.hostNetwork: true` et indiquez dans `sipVoiceGateway.sip.localIp` l'adresse IP du nœud joignable par le PBX.
+
+### Installer des voix neuronales Piper hors ligne
+
+L'image de conteneur est livrée avec **eSpeak-NG** préinstallé afin que les appels vocaux fonctionnent immédiatement sans fichier supplémentaire. Pour obtenir une voix neuronale naturelle hors ligne, placez n'importe quel fichier de modèle Piper `.onnx` ainsi que son fichier de métadonnées `.onnx.json` correspondant dans le volume `/voices` (par exemple `en_US-lessac-medium.onnx`). Vérifiez les modèles détectés en appelant `GET /voices` sur le conteneur de la passerelle.
+
+## Étapes suivantes
+
+:::cards
+- [Fournisseurs SMS et appels](/docs/self-hosted/sms-and-call-providers): Comparer les 13 fournisseurs cloud et auto-hébergés ainsi que le routage combiné.
+- [Installation isolée (air-gapped)](/docs/installation/air-gapped): Empaqueter et répliquer les images de conteneurs OneUptime dans un environnement hors ligne.
+- [Accès au réseau privé](/docs/self-hosted/private-network-access): Configurer les listes d'autorisation et les autorités de certification personnalisées pour les points de terminaison internes.
+- [Passerelle SMS et appels](/docs/self-hosted/sms-and-call-gateway): Créer un adaptateur webhook JSON personnalisé si nécessaire.
+:::

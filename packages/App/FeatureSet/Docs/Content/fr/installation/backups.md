@@ -203,10 +203,12 @@ Une restauration s'exécute étape par étape, et la page affiche chacune d'elle
 | **Restaurer PostgreSQL** | La sauvegarde est restaurée dans une nouvelle base à côté de la base active, puis vérifiée. |
 | **Restaurer ClickHouse** | La télémétrie active est mise de côté, et celle de la sauvegarde est restaurée à sa place. |
 | **Basculer sur les données restaurées** | La base restaurée prend le nom de la base active, en un instant. |
-| **Mettre à jour les données restaurées** | Les migrations de base de données de cette version s'exécutent sur les données restaurées. |
+| **Mettre à jour les données restaurées** | Les migrations de base de données de cette version s'exécutent sur les données restaurées, et l'étape indique quels paramètres de sauvegarde ont été gardés. |
 | **Nettoyer** | Ce qui a été mis de côté est supprimé. |
 
 OneUptime continue de fonctionner sur les données actuelles jusqu'à la bascule, et rien de ce qu'il utilise ne change avant. Une restauration qui échoue ou est annulée avant la bascule laisse tout tel quel, et une qui échoue pendant la bascule remet en place ce qu'elle avait mis de côté. La télémétrie qui arrive pendant la restauration de ClickHouse n'est pas stockée. Après la restauration de PostgreSQL, vous serez peut-être déconnecté : connectez-vous avec un compte présent dans la sauvegarde.
+
+Les paramètres de sauvegarde sont eux aussi dans PostgreSQL. Quand la sauvegarde a été faite à une autre destination, par exemple une sauvegarde de production restaurée sur une installation de préproduction, la restauration garde les propres paramètres de sauvegarde de cette installation : sa destination, ses identifiants, son planning et sa durée de conservation. Une restauration qui ne peut pas les garder désactive les sauvegardes planifiées, et le dit. Une sauvegarde faite à la destination de cette installation, comme lors d'un passage sur un nouveau serveur, rétablit les paramètres de sauvegarde avec lesquels elle a été faite. Les identifiants font exception : la restauration garde ceux de cette installation, ceux qui viennent de lire la sauvegarde, si bien qu'une clé changée depuis la sauvegarde reste changée.
 
 :::details La restauration indique que la sauvegarde a été créée avec un autre ENCRYPTION_SECRET
 Les identifiants que OneUptime stocke, comme la clé d'une destination, sont chiffrés avec `ENCRYPTION_SECRET`. Définissez l'`ENCRYPTION_SECRET` avec lequel la sauvegarde a été créée avant de restaurer, sinon ces identifiants ne pourront plus être lus ensuite, les connexions par mot de passe échoueront, et OneUptime risque de ne pas redémarrer tant que vous ne l'aurez pas fait. Pour restaurer malgré tout, cochez la case qui le dit dans la boîte de dialogue de restauration.

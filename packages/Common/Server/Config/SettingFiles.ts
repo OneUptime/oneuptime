@@ -298,7 +298,7 @@ export const renderSettingRegistry: (data: {
 
     entry["owner"] = getSettingOwner(setting);
 
-    for (const key of ["replacedBy", "since"] as const) {
+    for (const key of ["forOneRunOf", "replacedBy", "since"] as const) {
       if (setting[key] !== undefined) {
         entry[key] = setting[key];
       }
@@ -504,6 +504,11 @@ export const durationUnitOf: (name: string) => string = (
 export const describeSettingRestart: (setting: SettingDefinition) => string = (
   setting: SettingDefinition,
 ): string => {
+  // Nothing to restart: it is given to the run that needs it (#13036).
+  if (setting.forOneRunOf) {
+    return `set in the shell, for one run of ${setting.forOneRunOf}`;
+  }
+
   switch (getSettingRestart(setting)) {
     case SettingRestart.Live:
       return "applies live";

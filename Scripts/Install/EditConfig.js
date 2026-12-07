@@ -55,17 +55,36 @@ const withValue = (line, value) => {
 };
 
 /*
+ * The line ending config.env's lines have: Windows' (CRLF) when it was saved
+ * with them, as an editor on Windows saves it, else a bare LF (#13070).
+ */
+const lineEndingOf = (contents) => {
+  return contents.indexOf("\r\n") !== -1 || contents.endsWith("\r")
+    ? "\r\n"
+    : "\n";
+};
+
+/*
  * config.env's text with `key` set to `value`: the line that sets it last
- * changes in place or, when no line sets it, one is added at the end.
+ * changes in place or, when no line sets it, one is added at the end, ending
+ * as the file's other lines end.
  */
 const setSetting = (contents, key, value) => {
   const lines = contents.split("\n");
   const index = lastAssignmentOf(lines, key);
 
   if (index === -1) {
-    const separator = contents === "" || contents.endsWith("\n") ? "" : "\n";
+    const ending = lineEndingOf(contents);
+    let separator = "";
 
-    return `${contents}${separator}${key}=${value}\n`;
+    if (contents.endsWith("\r")) {
+      // The last line has the first half of its Windows line ending.
+      separator = "\n";
+    } else if (contents !== "" && !contents.endsWith("\n")) {
+      separator = ending;
+    }
+
+    return `${contents}${separator}${key}=${value}${ending}`;
   }
 
   lines[index] = withValue(lines[index], value);

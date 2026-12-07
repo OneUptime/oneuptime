@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import runEpisodeAutoResolve, {
   AutoResolveEpisode,
   AutoResolveRule,
@@ -166,11 +167,15 @@ RunCron(
     schedule: EVERY_MINUTE,
     runOnStartup: false,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
       const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
         kind: ALERT_EPISODE_AUTO_RESOLVE,
         deadline: deadline,
+        report: report,
       });
 
       logger.debug(

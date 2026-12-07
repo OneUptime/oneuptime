@@ -164,7 +164,7 @@ outboundProxy:
 ```
 :::
 
-Docker Compose에서는 앱과 글로벌 Runner가 이 설정을 받고, 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터도 받습니다. 프로브는 `GLOBAL_PROBE_1_HTTPS_PROXY_URL`과 그 옆의 설정을 받고, Docker 데몬은 자체 프록시 설정을 받습니다. [아웃바운드 프록시 뒤에서](/docs/installation/docker-compose#아웃바운드-프록시-뒤에서)를 참고하세요. 설정을 바꾼 뒤에는 `npm start`를 실행하세요. Kubernetes에서는 차트가 글로벌 Runner와 프로브를 포함해 OneUptime의 코드를 실행하는 모든 파드에 이 설정을 넣습니다. 차트 참조의 [아웃바운드 프록시 뒤에서](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy)를 참고하세요.
+Docker Compose에서는 앱과 글로벌 Runner가 이 설정을 받고, 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터도 받습니다. 프로브는 `GLOBAL_PROBE_1_HTTPS_PROXY_URL`과 그 옆의 설정을 받고, Docker 데몬은 자체 프록시 설정을 받습니다. [아웃바운드 프록시 뒤에서](/docs/installation/docker-compose#아웃바운드-프록시-뒤에서)를 참고하세요. 설정을 바꾼 뒤에는 `npm start`를 실행하세요. Kubernetes에서는 차트가 글로벌 Runner와 프로브를 포함해 OneUptime의 코드를 실행하는 모든 파드에 이 설정을 넣습니다. 차트 참조의 [아웃바운드 프록시 뒤에서](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy)를 참고하세요.
 
 OneUptime 자체 서비스는 `NO_PROXY`가 무엇이든 항상 직접 연결되므로, 그곳에 나열하지 않아도 됩니다. `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST`, `TELEMETRY_WRITER_URL`이 가리키는 호스트와 모든 Kubernetes Service, 곧 `.svc`나 `.svc.cluster.local`(클러스터의 도메인이 다르면 `.svc.`와 그 도메인)로 끝나는 이름입니다. 이 머신(`localhost`, `127.0.0.1`, `::1`)도 프록시가 그 위에서 실행되지 않는 한 직접 연결됩니다. 웹후크나 런북 HTTP 단계가 호출하는 API처럼 그 밖의 내부 호스트는 `NO_PROXY`에 나열하세요.
 
@@ -190,7 +190,7 @@ ssl:
 ```
 :::
 
-Docker Compose에서는 파일이 서버에 있고, Docker Compose가 OneUptime의 코드를 실행하는 모든 컨테이너에 그 파일을 마운트합니다. [자체 인증 기관 신뢰하기](/docs/installation/docker-compose#자체-인증-기관-신뢰하기)를 참고하세요. 설정한 뒤에는 `npm start`를 실행하세요. Kubernetes에서는 차트가 ConfigMap이나 `existingSecret`이 가리키는 Secret을 글로벌 Runner와 프로브를 포함해 OneUptime의 코드를 실행하는 모든 파드에 마운트합니다. 대신 `pem`에 인증서 자체를 넣을 수도 있습니다. 차트 참조의 [자체 인증 기관 신뢰하기](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority)를 참고하세요. 어느 쪽이든 OneUptime은 공개 인증 기관 외에 자체 인증 기관도 신뢰하며, 합성 모니터의 브라우저도 마찬가지입니다.
+Docker Compose에서는 파일이 서버에 있고, Docker Compose가 OneUptime의 코드를 실행하는 모든 컨테이너에 그 파일을 마운트합니다. [자체 인증 기관 신뢰하기](/docs/installation/docker-compose#자체-인증-기관-신뢰하기)를 참고하세요. 설정한 뒤에는 `npm start`를 실행하세요. Kubernetes에서는 차트가 ConfigMap이나 `existingSecret`이 가리키는 Secret을 글로벌 Runner와 프로브를 포함해 OneUptime의 코드를 실행하는 모든 파드에 마운트합니다. 대신 `pem`에 인증서 자체를 넣을 수도 있습니다. 차트 참조의 [자체 인증 기관 신뢰하기](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority)를 참고하세요. 어느 쪽이든 OneUptime은 공개 인증 기관 외에 자체 인증 기관도 신뢰하며, 합성 모니터의 브라우저도 마찬가지입니다.
 
 `config.env`의 `NODE_EXTRA_CA_CERTS`는 어떤 컨테이너에도 전달되지 않습니다. `NODE_TLS_REJECT_UNAUTHORIZED=0`이나 차트의 `ssl.skipVerification`으로 인증서 검사를 끄면 네트워크의 누구나 OneUptime이 보내는 것을 읽고 바꿀 수 있습니다. 관리자 대시보드의 **OneUptime 상태**가 이를 표시하고, 설치에 맞는 위의 설정을 알려 줍니다.
 

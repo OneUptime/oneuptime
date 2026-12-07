@@ -1,5 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
+import { SpawnSyncReturns, spawnSync } from "child_process";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import {
   AGENT_KINDS,
@@ -75,9 +77,9 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Database/Utils/DatabaseAgentConfigs";
 import {
   RUNNER_CONTAINER_NAME,
-  RUNNER_IMAGE,
   getRunnerUpgradeCommand,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/RunnerImage";
+import { getRunnerImage } from "../../../Types/Runner/RunnerContainer";
 import {
   PROXMOX_AGENT_INSTALL_DIR,
   PROXMOX_AGENT_RECREATE_COMMAND,
@@ -145,6 +147,7 @@ import {
 import AiResourceType, {
   CLOUD_AI_RESOURCE_TYPES,
 } from "../../../Types/ResourceAiAgent/AiResourceType";
+import { getResourceAiAgentImageMoveCommand } from "../../../Types/AI/ResourceAiAgentImage";
 import {
   INSTALL_SCRIPT_FILE,
   InstallScriptEntry,
@@ -606,6 +609,7 @@ describe("Docker agent: a tab per install method", () => {
 
   test("Compose recreates in place, with nothing to start by hand", () => {
     const compose: AgentUpgradeMethod = methodLabelled(guide, "Docker Compose");
+    // A build that runs no release moves no tag (#13276): see below for a release.
     expect(codesOf(compose)).toEqual([
       "docker compose pull\ndocker compose up -d",
     ]);
@@ -663,6 +667,80 @@ describe("Podman agent: a tab per install method", () => {
     expect(codesOf(methodLabelled(guide, "Podman Compose"))).toEqual([
       "podman compose pull\npodman compose up -d",
     ]);
+  });
+});
+
+/*
+ * The AI agent beside the Docker and Podman agents registers with this
+ * OneUptime's API and checks every command against its policy, so the
+ * dialog moves it to the release this OneUptime runs, never the newest
+ * (#13276) - with commands the guide drawn for that release shows too.
+ */
+describe("Docker and Podman agents: the AI agent of the release this OneUptime runs", () => {
+  test.each(
+    DOCKER_INSTALL_METHODS.map(
+      (option: SetupGuideOption<DockerInstallMethod>) => {
+        return [option.key, option.label];
+      },
+    ),
+  )("Docker, %s", (key: string, label: string) => {
+    const method: AgentUpgradeMethod = methodLabelled(
+      guideFor(AgentKind.DockerAgent, { serverVersion: "18.3.0" }),
+      label,
+    );
+    const setupGuide: SetupGuideContent = getDockerSetupGuide({
+      oneuptimeUrl: URL,
+      apiKey: KEY,
+      method: key as DockerInstallMethod,
+      serverVersion: "18.3.0",
+    });
+
+    expectCommandsFromGuide(method, setupGuide);
+    expect(codesOf(method).join("\n")).toContain(
+      "oneuptime/resource-ai-agent:18.3.0",
+    );
+    expect(codesOf(method).join("\n")).not.toContain(
+      "resource-ai-agent:release",
+    );
+    expect(upgradeTopicOf(setupGuide).markdown).toContain(
+      getDockerAgentUpgradeCommand(key as DockerInstallMethod, "18.3.0"),
+    );
+  });
+
+  test.each(
+    PODMAN_INSTALL_METHODS.map(
+      (option: SetupGuideOption<PodmanInstallMethod>) => {
+        return [option.key, option.label];
+      },
+    ),
+  )("Podman, %s", (key: string, label: string) => {
+    const method: AgentUpgradeMethod = methodLabelled(
+      guideFor(AgentKind.PodmanAgent, { serverVersion: "18.3.0" }),
+      label,
+    );
+    const setupGuide: SetupGuideContent = getPodmanSetupGuide({
+      oneuptimeUrl: URL,
+      apiKey: KEY,
+      method: key as PodmanInstallMethod,
+      serverVersion: "18.3.0",
+    });
+
+    expectCommandsFromGuide(method, setupGuide);
+    expect(codesOf(method).join("\n")).toContain(
+      "oneuptime/resource-ai-agent:18.3.0",
+    );
+    expect(codesOf(method).join("\n")).not.toContain(
+      "resource-ai-agent:release",
+    );
+  });
+
+  test("the compose upgrade names that release in the file, then pulls and recreates", () => {
+    expect(getDockerAgentUpgradeCommand("docker-compose", "18.3.0")).toBe(
+      "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull\ndocker compose up -d",
+    );
+    expect(getPodmanAgentUpgradeCommand("podman-cli", "18.3.0")).toContain(
+      `podman pull oneuptime/resource-ai-agent:18.3.0\n`,
+    );
   });
 });
 
@@ -870,14 +948,43 @@ describe("Database agent", () => {
 });
 
 describe("Runner: the image again, then the setup command on the same page", () => {
-  const guide: AgentUpgradeGuide = guideFor(AgentKind.Runner);
+  const guide: AgentUpgradeGuide = guideFor(AgentKind.Runner, {
+    serverVersion: "18.3.0",
+  });
 
   test("pulls the image the setup command runs and removes the container it names", () => {
     expect(guide.methods).toHaveLength(1);
-    expect(codesOf(guide.methods[0]!)).toEqual([getRunnerUpgradeCommand()]);
-    expect(getRunnerUpgradeCommand()).toBe(
-      `docker pull ${RUNNER_IMAGE}\ndocker rm -f ${RUNNER_CONTAINER_NAME}`,
+    expect(codesOf(guide.methods[0]!)).toEqual([
+      getRunnerUpgradeCommand("18.3.0"),
+    ]);
+    expect(getRunnerUpgradeCommand("18.3.0")).toBe(
+      `docker pull ${getRunnerImage("18.3.0")}\ndocker rm -f ${RUNNER_CONTAINER_NAME}`,
     );
+  });
+
+  /*
+   * The newest release can be newer than a self-hosted OneUptime that has
+   * not upgraded yet (#13062): the upgrade pulls the release OneUptime
+   * runs, and the newest only when it runs none.
+   */
+  test("pulls the release OneUptime runs, and the newest only when it runs none", () => {
+    expect(codesOf(guide.methods[0]!)).toEqual([
+      "docker pull oneuptime/runner:18.3.0\ndocker rm -f oneuptime-runner",
+    ]);
+
+    for (const serverVersion of [undefined, "", "1.0.0", "18.4.0-rc.1"]) {
+      expect({
+        serverVersion,
+        codes: codesOf(
+          guideFor(AgentKind.Runner, { serverVersion }).methods[0]!,
+        ),
+      }).toEqual({
+        serverVersion,
+        codes: [
+          "docker pull oneuptime/runner:release\ndocker rm -f oneuptime-runner",
+        ],
+      });
+    }
   });
 
   test("the setup command runs that image under that name", () => {
@@ -889,8 +996,7 @@ describe("Runner: the image again, then the setup command on the same page", () 
       "utf8",
     );
     expect(source).toContain("docker run --name ${RUNNER_CONTAINER_NAME}");
-    expect(source).toContain("-d ${RUNNER_IMAGE}`");
-    expect(RUNNER_IMAGE).toBe("oneuptime/runner:release");
+    expect(source).toContain("-d ${getRunnerImage(AppVersion)}`");
     expect(RUNNER_CONTAINER_NAME).toBe("oneuptime-runner");
   });
 
@@ -921,6 +1027,47 @@ describe("Resource AI agent: its compose service pulled and recreated", () => {
     ]);
   });
 
+  /*
+   * The dialog offers the release this OneUptime runs (its latest version
+   * source), so its commands start that release, never the newest, which
+   * can be newer than this OneUptime (#13276).
+   */
+  test.each(COMPOSE_INSTALLED_AI_RESOURCE_TYPES)(
+    "%s: moves the agent to the release this OneUptime runs before it pulls",
+    (resourceType: AiResourceType) => {
+      const guide: AgentUpgradeGuide = guideFor(AgentKind.ResourceAiAgent, {
+        resourceType,
+        serverVersion: "18.3.0",
+      });
+      const compose: AgentUpgradeMethod =
+        guide.methods[guide.methods.length - 1]!;
+      const lines: Array<string> = codesOf(compose)[0]!.split("\n");
+
+      expect(lines[1]).toBe(getResourceAiAgentImageMoveCommand("18.3.0"));
+      expect(lines[2]).toContain(" compose pull ");
+      expect(compose.steps[0]!.title).toBe(
+        "Pull the release this OneUptime runs and recreate the agent",
+      );
+    },
+  );
+
+  test.each([AiResourceType.DockerHost, AiResourceType.PodmanHost])(
+    "%s: the install script is told the image of the release this OneUptime runs",
+    (resourceType: AiResourceType) => {
+      const script: AgentUpgradeMethod = guideFor(AgentKind.ResourceAiAgent, {
+        resourceType,
+        serverVersion: "18.3.0",
+      }).methods[0]!;
+
+      expect(codesOf(script)).toEqual([
+        "ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:18.3.0",
+      ]);
+      expect(script.steps[0]!.description).toBe(
+        "Run it on the host with the same settings and this one. It pulls the agent of the release this OneUptime runs and starts the agent again.",
+      );
+    },
+  );
+
   test.each(COMPOSE_INSTALLED_AI_RESOURCE_TYPES)(
     "%s: pulls and recreates exactly the service the install instructions start",
     (resourceType: AiResourceType) => {
@@ -945,7 +1092,7 @@ describe("Resource AI agent: its compose service pulled and recreated", () => {
   );
 
   test.each(CLOUD_AI_RESOURCE_TYPES)(
-    "%s: the Cloud AI agent starts again on its newest image, in its cloud's shell",
+    "%s: the Cloud AI agent starts again on the release this OneUptime runs, in its cloud's shell",
     (resourceType: AiResourceType) => {
       const guide: AgentUpgradeGuide = guideFor(AgentKind.ResourceAiAgent, {
         resourceType,
@@ -955,23 +1102,141 @@ describe("Resource AI agent: its compose service pulled and recreated", () => {
       expect(codesOf(guide.methods[0]!)).toEqual([
         getCloudAiAgentUpgradeCommand(resourceType),
       ]);
+      expect(guide.methods[0]!.steps[0]!.title).toBe(
+        "Start the agent again on the release this OneUptime runs",
+      );
+      // The release this OneUptime runs (#13276).
+      expect(
+        codesOf(
+          guideFor(AgentKind.ResourceAiAgent, {
+            resourceType,
+            serverVersion: "18.3.0",
+          }).methods[0]!,
+        ),
+      ).toEqual([getCloudAiAgentUpgradeCommand(resourceType, "18.3.0")]);
+      expect(getCloudAiAgentUpgradeCommand(resourceType, "18.3.0")).toContain(
+        "oneuptime/resource-ai-agent:18.3.0",
+      );
+      expect(
+        getCloudAiAgentUpgradeCommand(resourceType, "18.3.0"),
+      ).not.toContain("resource-ai-agent:release");
       // Never a compose file: the agent runs in the cloud's own service.
       expect(codesOf(guide.methods[0]!).join("\n")).not.toContain("compose");
     },
   );
 
+  /*
+   * Run in a shell with a stand-in for the aws CLI that answers the task
+   * definition as ECS does and keeps what it is asked to register: ECS is
+   * handed the same definition with the image of that release, and the
+   * service is moved to it.
+   */
+  test("on AWS, ECS registers the task definition again with that release's image", () => {
+    const work: string = fs.mkdtempSync(
+      path.join(os.tmpdir(), "cloud-ai-agent-upgrade-"),
+    );
+    const definition: Record<string, unknown> = {
+      family: "oneuptime-ai-agent",
+      networkMode: "awsvpc",
+      containerDefinitions: [
+        {
+          name: "oneuptime-ai-agent",
+          image: "docker.io/oneuptime/resource-ai-agent:release",
+          essential: true,
+        },
+      ],
+    };
+    const fakeAws: string = [
+      "aws() {",
+      '  echo "$*" >> calls.txt',
+      '  case "$2" in',
+      `    describe-task-definition) echo '${JSON.stringify(definition)}' ;;`,
+      '    register-task-definition) cat "${4#file://}" > registered.json ;;',
+      "  esac",
+      "}",
+    ].join("\n");
+
+    try {
+      const shell: SpawnSyncReturns<string> = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -e\n${fakeAws}\n${getCloudAiAgentUpgradeCommand(AiResourceType.AwsAccount, "18.3.0")}`,
+        ],
+        { cwd: work, encoding: "utf8" },
+      );
+
+      expect({ status: shell.status, stderr: shell.stderr }).toEqual({
+        status: 0,
+        stderr: "",
+      });
+      expect(
+        JSON.parse(fs.readFileSync(path.join(work, "registered.json"), "utf8")),
+      ).toEqual({
+        ...definition,
+        containerDefinitions: [
+          {
+            name: "oneuptime-ai-agent",
+            image: "docker.io/oneuptime/resource-ai-agent:18.3.0",
+            essential: true,
+          },
+        ],
+      });
+      expect(
+        fs
+          .readFileSync(path.join(work, "calls.txt"), "utf8")
+          .trim()
+          .split("\n"),
+      ).toEqual([
+        expect.stringMatching(/^ecs describe-task-definition /),
+        "ecs register-task-definition --cli-input-json file://oneuptime-ai-agent-task-definition.json",
+        "ecs update-service --cluster oneuptime-ai-agent --service oneuptime-ai-agent --task-definition oneuptime-ai-agent",
+      ]);
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   test("each cloud's command starts the agent's own service again", () => {
+    /*
+     * ECS runs the image its task definition names: the definition is
+     * registered again with that release's image, and the service moved to
+     * it - without the fields ECS adds, which registering refuses.
+     */
+    expect(
+      getCloudAiAgentUpgradeCommand(AiResourceType.AwsAccount, "18.3.0"),
+    ).toBe(
+      [
+        'aws ecs describe-task-definition --task-definition oneuptime-ai-agent --query "taskDefinition.{family:family,taskRoleArn:taskRoleArn,executionRoleArn:executionRoleArn,networkMode:networkMode,containerDefinitions:containerDefinitions,requiresCompatibilities:requiresCompatibilities,cpu:cpu,memory:memory,runtimePlatform:runtimePlatform}" --output json > oneuptime-ai-agent-task-definition.json',
+        "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' oneuptime-ai-agent-task-definition.json",
+        "aws ecs register-task-definition --cli-input-json file://oneuptime-ai-agent-task-definition.json > /dev/null",
+        "aws ecs update-service --cluster oneuptime-ai-agent --service oneuptime-ai-agent --task-definition oneuptime-ai-agent > /dev/null",
+      ].join("\n"),
+    );
+    expect(
+      getCloudAiAgentUpgradeCommand(AiResourceType.AzureSubscription, "18.3.0"),
+    ).toContain(
+      "az containerapp update --name oneuptime-ai-agent --resource-group oneuptime-ai-agent --image docker.io/oneuptime/resource-ai-agent:18.3.0",
+    );
+    expect(
+      getCloudAiAgentUpgradeCommand(
+        AiResourceType.GoogleCloudProject,
+        "18.3.0",
+      ),
+    ).toContain("gcloud run services update oneuptime-ai-agent --region");
+    expect(
+      getCloudAiAgentUpgradeCommand(
+        AiResourceType.GoogleCloudProject,
+        "18.3.0",
+      ),
+    ).toContain("--image docker.io/oneuptime/resource-ai-agent:18.3.0");
+    // A build that runs no release: the newest, and on AWS the tag ECS has.
+    expect(
+      getCloudAiAgentUpgradeCommand(AiResourceType.AzureSubscription),
+    ).toContain("--image docker.io/oneuptime/resource-ai-agent:release");
     expect(getCloudAiAgentUpgradeCommand(AiResourceType.AwsAccount)).toBe(
       "aws ecs update-service --cluster oneuptime-ai-agent --service oneuptime-ai-agent --force-new-deployment > /dev/null",
     );
-    expect(
-      getCloudAiAgentUpgradeCommand(AiResourceType.AzureSubscription),
-    ).toContain(
-      "az containerapp update --name oneuptime-ai-agent --resource-group oneuptime-ai-agent --image docker.io/oneuptime/resource-ai-agent:release",
-    );
-    expect(
-      getCloudAiAgentUpgradeCommand(AiResourceType.GoogleCloudProject),
-    ).toContain("gcloud run services update oneuptime-ai-agent --region");
   });
 
   test("Podman hosts use Podman Compose", () => {

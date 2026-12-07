@@ -95,7 +95,7 @@ const PHONE_REGEX: RegExp =
 const SSN_REGEX: RegExp = /\b\d{3}-\d{2}-\d{4}\b/g;
 const CARD_DIGIT_RUN_REGEX: RegExp = /\b(?:\d[ -]?){13,19}\b/g;
 const JWT_REGEX: RegExp =
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
 const BEARER_REGEX: RegExp = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const PEM_REGEX: RegExp =
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g;

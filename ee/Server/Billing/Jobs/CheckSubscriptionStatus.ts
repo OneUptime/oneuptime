@@ -1,4 +1,5 @@
 import RunCron from "App/FeatureSet/Workers/Utils/Cron";
+import CronRunReport from "App/FeatureSet/Workers/Utils/CronRunReport";
 import { EVERY_FIVE_MINUTE, EVERY_HOUR } from "Common/Utils/CronTime";
 import {
   IsBillingEnabled,
@@ -33,7 +34,10 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: SUBSCRIPTION_STATUS_JOB_TIMEOUT_MS,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     if (!IsBillingEnabled) {
       return;
     }
@@ -58,6 +62,17 @@ RunCron(
       logger.debug(
         `${SUBSCRIPTION_STATUS_JOB_NAME}: ${summary.outcome}, ${summary.subscriptionsRead} subscription(s) read, ${summary.statusesWritten} status(es) written, ${summary.failed} failed.`,
       );
+
+      /*
+       * A subscription whose status could not be read or written is left for
+       * the next pass, and the run ends as failed (#13052): each is logged
+       * where it failed.
+       */
+      report.partial({
+        failed: summary.failed,
+        done: summary.subscriptionsRead - summary.failed,
+        what: "subscriptions",
+      });
     } catch (err) {
       logger.error(
         `${SUBSCRIPTION_STATUS_JOB_NAME}: the run failed; the next run carries the pass on from its last page.`,

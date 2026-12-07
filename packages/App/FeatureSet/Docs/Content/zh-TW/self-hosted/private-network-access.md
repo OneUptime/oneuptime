@@ -164,7 +164,7 @@ outboundProxy:
 ```
 :::
 
-在 Docker Compose 上，app 和全域 Runner 會採用這些設定，擴展覆寫設定中的 worker、critical worker 和遙測寫入器也一樣。探測器採用 `GLOBAL_PROBE_1_HTTPS_PROXY_URL` 及其旁邊的設定，而 Docker 常駐程式則有自己的代理伺服器：請參閱 [在對外代理伺服器之後](/docs/installation/docker-compose#在對外代理伺服器之後)。變更後請執行 `npm start`。在 Kubernetes 上，chart 會在每個執行 OneUptime 程式碼的 Pod 上設定它們，包括全域 Runner 和探測器：請參閱 chart 參考文件中的 [在對外代理伺服器之後](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy)。
+在 Docker Compose 上，app 和全域 Runner 會採用這些設定，擴展覆寫設定中的 worker、critical worker 和遙測寫入器也一樣。探測器採用 `GLOBAL_PROBE_1_HTTPS_PROXY_URL` 及其旁邊的設定，而 Docker 常駐程式則有自己的代理伺服器：請參閱 [在對外代理伺服器之後](/docs/installation/docker-compose#在對外代理伺服器之後)。變更後請執行 `npm start`。在 Kubernetes 上，chart 會在每個執行 OneUptime 程式碼的 Pod 上設定它們，包括全域 Runner 和探測器：請參閱 chart 參考文件中的 [在對外代理伺服器之後](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy)。
 
 無論 `NO_PROXY` 怎麼設定，OneUptime 自己的服務一律直接連線，因此你不需要把它們列在那裡。它們是 `SERVER_APP_HOSTNAME`、`SERVER_HOME_HOSTNAME`、`DATABASE_HOST`、`CLICKHOUSE_HOST`、`VALKEY_HOST` 和 `TELEMETRY_WRITER_URL` 指定的主機，以及每個 Kubernetes Service：名稱以 `.svc` 或 `.svc.cluster.local` 結尾者（叢集使用其他網域時，則是 `.svc.` 加上該網域）。這台機器（`localhost`、`127.0.0.1` 和 `::1`）也會直接連線，除非代理伺服器就在這台機器上執行。請把你其他的內部主機列在 `NO_PROXY` 中，例如 Webhook 或 Runbook HTTP 步驟所呼叫的 API。
 
@@ -190,7 +190,7 @@ ssl:
 ```
 :::
 
-在 Docker Compose 上，檔案位於伺服器上，Docker Compose 會把它掛載到每個執行 OneUptime 程式碼的容器中：請參閱 [信任你自己的憑證授權單位](/docs/installation/docker-compose#信任你自己的憑證授權單位)。設定後請執行 `npm start`。在 Kubernetes 上，chart 會把 ConfigMap（或 `existingSecret` 指定的 Secret）掛載到每個執行 OneUptime 程式碼的 Pod 中，包括全域 Runner 和探測器。`pem` 則改為直接接受憑證本身：請參閱 chart 參考文件中的 [信任你自己的憑證授權單位](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority)。無論哪種方式，OneUptime 除了公開的憑證授權單位之外，也會信任你的憑證授權單位，合成監測器的瀏覽器也一樣。
+在 Docker Compose 上，檔案位於伺服器上，Docker Compose 會把它掛載到每個執行 OneUptime 程式碼的容器中：請參閱 [信任你自己的憑證授權單位](/docs/installation/docker-compose#信任你自己的憑證授權單位)。設定後請執行 `npm start`。在 Kubernetes 上，chart 會把 ConfigMap（或 `existingSecret` 指定的 Secret）掛載到每個執行 OneUptime 程式碼的 Pod 中，包括全域 Runner 和探測器。`pem` 則改為直接接受憑證本身：請參閱 chart 參考文件中的 [信任你自己的憑證授權單位](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority)。無論哪種方式，OneUptime 除了公開的憑證授權單位之外，也會信任你的憑證授權單位，合成監測器的瀏覽器也一樣。
 
 `config.env` 中的 `NODE_EXTRA_CA_CERTS` 不會傳到任何容器。以 `NODE_TLS_REJECT_UNAUTHORIZED=0` 或 chart 的 `ssl.skipVerification` 關閉憑證檢查，會讓網路上的任何人都能讀取並變更 OneUptime 傳送的內容。Admin Dashboard 中的 **OneUptime 健康狀態** 會標示這一點，並指出適用於你的安裝的上述設定。
 

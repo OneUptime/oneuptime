@@ -6,7 +6,7 @@ import {
   COMPOSE_DIRECTORY_COMMENT,
   COMPOSE_INSTALLED_AI_RESOURCE_TYPES,
   ComposeInstalledAiResourceType,
-  RESOURCE_AI_AGENT_IMAGE,
+  RESOURCE_AI_AGENT_INSTALL_SCRIPT_IMAGE_ENV,
   RESOURCE_AI_PROTECTED_TARGETS_ENV,
   RESOURCE_AI_SETTINGS_RESTART_STEP_TITLE,
   RESOURCE_AI_SETTINGS_UPGRADE_STEP_TITLE,
@@ -21,6 +21,7 @@ import {
   HOST_AI_AGENT_INSTALLER_ASKS_WITH_NAME,
   getHostAiAgentInstallerAsksText,
   getResourceAiAgentInstall,
+  getResourceAiAgentInstallScriptImageSetting,
   getResourceAiAgentLogsCommand,
   getResourceAiAgentServiceName,
   getResourceAiAgentSettingsEnv,
@@ -43,6 +44,7 @@ import {
   AgentAiFixesMode,
   resolveAgentAiSettings,
 } from "../../../Types/AI/AgentAiSettings";
+import { getResourceAiAgentImage } from "../../../Types/AI/ResourceAiAgentImage";
 import AiResourceType, {
   AI_RESOURCE_TYPE_INFO,
   AiResourceTypeInfo,
@@ -240,8 +242,12 @@ describe("the agent's service", () => {
     ]);
   });
 
-  test("runs the released resource AI agent image", () => {
-    expect(RESOURCE_AI_AGENT_IMAGE).toBe(
+  // Never ahead of the OneUptime it reports to (#13276).
+  test("runs the agent of the release this OneUptime runs, the newest release without one", () => {
+    expect(getResourceAiAgentImage("18.3.0")).toBe(
+      `${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:18.3.0`,
+    );
+    expect(getResourceAiAgentImage(undefined)).toBe(
       `${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:release`,
     );
   });
@@ -255,7 +261,7 @@ describe("the compose snippet", () => {
       const service: ComposeService = snippetService(type);
       const environment: Record<string, string> = environmentOf(service);
 
-      expect(service.image).toBe(RESOURCE_AI_AGENT_IMAGE);
+      expect(service.image).toBe(getResourceAiAgentImage(undefined));
       expect((service as Record<string, unknown>)["read_only"]).toBe(true);
       expect((service as Record<string, unknown>)["tmpfs"]).toEqual(["/tmp"]);
       expect(environment[RESOURCE_AI_AGENT_RESOURCE_TYPE_ENV]).toBe(
@@ -290,6 +296,35 @@ describe("the compose snippet", () => {
           expect(value).toMatch(/^\$\{[A-Z_]+(:-(?:\$\{[A-Z_]+:-\})?)?\}$/);
         }
       }
+    },
+  );
+
+  /*
+   * The agent registers with its server's API and re-checks every command
+   * against its copy of that server's policy, so it must not run ahead of
+   * it (#13276): the snippet names the release the server runs.
+   */
+  test.each(COMPOSE_INSTALLED_AI_RESOURCE_TYPES)(
+    "%s: names the agent of the release this OneUptime runs",
+    (type: ComposeInstalledAiResourceType) => {
+      const snippet: string = getResourceAiAgentComposeSnippet({
+        resourceType: type,
+        resourceId: RESOURCE_ID,
+        serverVersion: "18.3.0",
+      });
+
+      expect(
+        parseSnippet(snippet)[getResourceAiAgentServiceName(type)]?.image,
+      ).toBe("oneuptime/resource-ai-agent:18.3.0");
+      expect(snippet).not.toContain("resource-ai-agent:release");
+      // The page shows that snippet.
+      expect(
+        getResourceAiAgentInstall({
+          resourceType: type,
+          resourceId: RESOURCE_ID,
+          serverVersion: "18.3.0",
+        }).composeSnippet,
+      ).toBe(snippet);
     },
   );
 
@@ -676,7 +711,17 @@ describe("the install instructions", () => {
         resourceId: RESOURCE_ID,
       }).whereText,
     ).toBe(
-      "Installed the Docker agent with install.sh? Run it again: it now starts this agent too, as the container oneuptime-docker-ai-agent. With Compose, the Docker agent's docker-compose.yml ships this service; for an older Compose install, add it to your docker-compose.yml — it takes every variable below from the same .env.",
+      "Installed the Docker agent with install.sh? Run it again with ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:release set in its environment: it now starts this agent too, on the release this OneUptime runs, as the container oneuptime-docker-ai-agent. With Compose, the Docker agent's docker-compose.yml ships this service; for an older Compose install, add it to your docker-compose.yml — it takes every variable below from the same .env.",
+    );
+    // The release this OneUptime runs, which install.sh starts only when told (#13276).
+    expect(
+      getResourceAiAgentInstall({
+        resourceType: AiResourceType.PodmanHost,
+        resourceId: RESOURCE_ID,
+        serverVersion: "18.3.0",
+      }).whereText,
+    ).toContain(
+      "Run it again with ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:18.3.0 set in its environment",
     );
     expect(
       getResourceAiAgentInstall({
@@ -1070,7 +1115,14 @@ describe("the write switch", () => {
       getResourceAiAgentWriteAccessCommands(AiResourceType.DockerHost);
 
     expect(docker.installerNote).toBe(
-      "Installed the Docker agent with install.sh? Run it again with ONEUPTIME_AI_ALLOW_WRITES=true (and ONEUPTIME_AI_WRITE_TARGETS) set in its environment: it starts the agent again with them. Started the agent with docker run? Remove it (docker stop oneuptime-docker-ai-agent && docker rm oneuptime-docker-ai-agent) and start it again with -e ONEUPTIME_AI_ALLOW_WRITES=true.",
+      "Installed the Docker agent with install.sh? Run it again with ONEUPTIME_AI_ALLOW_WRITES=true (and ONEUPTIME_AI_WRITE_TARGETS) and ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:release set in its environment: it starts the agent again with them, on the release this OneUptime runs. Started the agent with docker run? Remove it (docker stop oneuptime-docker-ai-agent && docker rm oneuptime-docker-ai-agent) and start it again with -e ONEUPTIME_AI_ALLOW_WRITES=true.",
+    );
+    // install.sh starts the image it is told: the release this OneUptime runs (#13276).
+    expect(
+      getResourceAiAgentWriteAccessCommands(AiResourceType.DockerHost, "18.3.0")
+        .installerNote,
+    ).toContain(
+      "and ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:18.3.0 set in its environment",
     );
     // Compose second, from wherever its docker-compose.yml is.
     expect(docker.envIntro).toBe(
@@ -1470,22 +1522,105 @@ describe("what AI may do, set where the agent runs", () => {
       doesAgentReportSettings: false,
     }).intro?.[0]?.text;
 
-    expect(note).toContain("it pulls the newer agent");
-    expect(note).toContain(`Pull ${RESOURCE_AI_AGENT_IMAGE}`);
+    expect(note).toContain(
+      "it pulls the agent of the release this OneUptime runs",
+    );
+    expect(note).toContain(`Pull ${getResourceAiAgentImage(undefined)}`);
+    // Told the release this OneUptime runs, install.sh starts that one (#13276).
+    const told: string | undefined = getResourceAiAgentSettingsInstructions({
+      resourceType: AiResourceType.DockerHost,
+      choice: { investigation: true, fixes: "Disabled" },
+      doesAgentReportSettings: false,
+      serverVersion: "18.3.0",
+    }).intro?.[0]?.text;
+    expect(told).toContain(
+      "Run it again with these and ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:18.3.0 set in its environment",
+    );
+    expect(told).toContain("Pull oneuptime/resource-ai-agent:18.3.0,");
+    expect(told).not.toContain(":release");
+    // An agent that reports them is started again on that release too.
+    expect(
+      getResourceAiAgentSettingsInstructions({
+        resourceType: AiResourceType.PodmanHost,
+        choice: { investigation: true, fixes: "Disabled" },
+        doesAgentReportSettings: true,
+        serverVersion: "18.3.0",
+      }).intro?.[0]?.text,
+    ).toContain(
+      "Run it again with these and ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:18.3.0 set in its environment: it starts the agent again with them, on the release this OneUptime runs.",
+    );
     expect(note).toContain(
       "docker stop oneuptime-docker-ai-agent && docker rm oneuptime-docker-ai-agent",
     );
   });
 
-  test("a Proxmox cluster with an older agent: pull and recreate in its install directory", () => {
+  test("a Proxmox cluster with an older agent: the release this OneUptime runs, pulled and recreated in its install directory", () => {
     expect(
       getResourceAiAgentSettingsInstructions({
         resourceType: AiResourceType.ProxmoxCluster,
         choice: { investigation: true, fixes: "Disabled" },
         doesAgentReportSettings: false,
+        serverVersion: "18.3.0",
       }).steps[1]!.ways[0]!.code,
     ).toBe(
-      "cd /opt/oneuptime-proxmox-agent\ndocker compose pull oneuptime-proxmox-ai-agent\ndocker compose up -d oneuptime-proxmox-ai-agent",
+      "cd /opt/oneuptime-proxmox-agent\nsed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull oneuptime-proxmox-ai-agent\ndocker compose up -d oneuptime-proxmox-ai-agent",
     );
+  });
+
+  /*
+   * Compose pulls the tag its docker-compose.yml names, so the upgrade
+   * names the release this OneUptime runs in that file first (#13276),
+   * never the newest release, which can be newer than this OneUptime.
+   */
+  test.each(COMPOSE_INSTALLED_AI_RESOURCE_TYPES)(
+    "%s: the upgrade moves the agent to the release this OneUptime runs, then pulls and recreates it",
+    (type: ComposeInstalledAiResourceType) => {
+      const service: string = getResourceAiAgentServiceName(type);
+      const lines: Array<string> = getResourceAiAgentUpgradeCommand(
+        type,
+        "18.3.0",
+      ).split("\n");
+
+      expect(lines).toHaveLength(4);
+      expect(lines[1]).toBe(
+        "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml",
+      );
+      expect(lines[2]).toMatch(new RegExp(` compose pull ${service}$`));
+      expect(lines[3]).toMatch(new RegExp(` compose up -d ${service}$`));
+      // The settings dialog upgrades an older agent the same way.
+      expect(
+        getResourceAiAgentSettingsInstructions({
+          resourceType: type,
+          choice: { investigation: true, fixes: "Disabled" },
+          doesAgentReportSettings: false,
+          serverVersion: "18.3.0",
+        }).steps[1]!.ways[0]!.code,
+      ).toBe(lines.join("\n"));
+    },
+  );
+
+  test("without the resource, every service of the docker-compose.yml moves to that release", () => {
+    expect(getResourceAiAgentUpgradeCommand(null, "18.3.0")).toBe(
+      `${COMPOSE_DIRECTORY_COMMENT}\nsed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull\ndocker compose up -d`,
+    );
+  });
+
+  test("install.sh is told the image in the setting both collectors' install.sh read", () => {
+    expect(getResourceAiAgentInstallScriptImageSetting("18.3.0")).toBe(
+      "ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:18.3.0",
+    );
+    expect(getResourceAiAgentInstallScriptImageSetting(undefined)).toBe(
+      "ONEUPTIME_AI_AGENT_IMAGE=oneuptime/resource-ai-agent:release",
+    );
+    for (const agent of ["DockerAgent", "PodmanAgent"]) {
+      expect(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "agents", agent, "install.sh"),
+          "utf8",
+        ),
+      ).toContain(
+        `AI_IMAGE="\${${RESOURCE_AI_AGENT_INSTALL_SCRIPT_IMAGE_ENV}:-oneuptime/resource-ai-agent:release}"`,
+      );
+    }
   });
 });
