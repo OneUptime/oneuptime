@@ -32,6 +32,8 @@ import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import { CallAndSmsGateway } from "Common/Types/CallAndSMS/CallAndSmsProvider";
 import CallAndSmsProviderResolver from "Common/Types/CallAndSMS/CallAndSmsProviderResolver";
 import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import { getServerChannelEnvironmentReading } from "Common/Server/Utils/ServerCallAndSmsSettings";
+import { ServerChannelProviderEnvReading } from "Common/Types/CallAndSMS/ServerCallAndSmsEnvironment";
 import CallAndSmsGatewayConfig from "Common/Server/Utils/CallAndSmsGatewayConfig";
 import Select from "Common/Server/Types/Database/Select";
 import {
@@ -753,6 +755,17 @@ export const getGlobalChannelProviderConfig: (
 ) => Promise<ResolvedCallAndSmsProviderConfig | null> = async (
   kind: TwilioMessageKind,
 ): Promise<ResolvedCallAndSmsProviderConfig | null> => {
+  const envReading: ServerChannelProviderEnvReading =
+    getServerChannelEnvironmentReading(kind);
+
+  if (envReading.isSet) {
+    if (envReading.problems.length > 0) {
+      throw new BadDataException(envReading.problems[0]!).asUserError();
+    }
+
+    return envReading.resolved;
+  }
+
   try {
     const globalConfig: GlobalConfig | null = await readGlobalConfigRow({
       ...GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,

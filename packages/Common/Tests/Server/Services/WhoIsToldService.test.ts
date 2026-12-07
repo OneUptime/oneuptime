@@ -427,7 +427,16 @@ function preview(
   };
 }
 
-function readiness(userId: string, verified: Array<string>): UserReadiness {
+/*
+ * A person's Readiness: their verified methods, each by the id of its row
+ * (methodRowId), and those whose last pages were not delivered marked so,
+ * as Readiness marks them (#12946, #13085).
+ */
+function readiness(
+  userId: string,
+  verified: Array<string>,
+  undelivered: Array<string> = [],
+): UserReadiness {
   return {
     userId: new ObjectID(userId),
     userName: "",
@@ -435,10 +444,11 @@ function readiness(userId: string, verified: Array<string>): UserReadiness {
     status: ReadinessStatus.Ready,
     methods: verified.map((methodType: string) => {
       return {
-        methodId: ObjectID.generate(),
+        methodId: methodRowId(userId, methodType),
         methodType: methodType,
         maskedIdentifier: "•••",
         isVerified: true,
+        ...(undelivered.includes(methodType) ? { isUndelivered: true } : {}),
       };
     }),
     coverage: [],
@@ -555,6 +565,29 @@ const FALLBACK_METHOD_TYPES: Record<keyof FallbackMethods, string> = {
   webhook: "Webhook",
 };
 
+/*
+ * The id of a person's one row of a kind of method: the row the fallback's
+ * reader finds (fallbackRow), the row their rules name and the method
+ * Readiness lists are one row, so one id.
+ */
+function methodRowId(userId: string, methodType: string): ObjectID {
+  const kind: keyof FallbackMethods | undefined = (
+    Object.keys(FALLBACK_METHOD_TYPES) as Array<keyof FallbackMethods>
+  ).find((each: keyof FallbackMethods): boolean => {
+    return FALLBACK_METHOD_TYPES[each] === methodType;
+  });
+
+  if (!kind) {
+    return ObjectID.generate();
+  }
+
+  return new ObjectID(
+    `68101111-0000-4000-8000-${userId.toLowerCase().slice(-4)}000000${String(
+      Object.keys(FALLBACK_METHOD_TYPES).indexOf(kind),
+    ).padStart(2, "0")}`,
+  );
+}
+
 // A status page resource: the page lists the monitor, or a group it is in.
 interface StatusPageLink {
   resourceId: string;
@@ -633,6 +666,11 @@ interface World {
   teamMemberIds: Record<string, Array<string>>;
   previews: Record<string, OnCallTestPagePreviewPerson>;
   verified: Record<string, Array<string>>;
+  /*
+   * The kinds of each person's verified methods whose last pages were not
+   * delivered, as Readiness marks them (#13085): none unless a test says.
+   */
+  undelivered: Record<string, Array<string>>;
   /*
    * Each person's verified methods as the fallback's own reader finds them
    * (UserNotificationRuleService.getFallbackRules), run for real (#7528).
@@ -790,6 +828,7 @@ function defaultWorld(): World {
       [BEN]: preview({ userId: BEN, userName: "Ben Ito", hasNoRule: true }),
     },
     verified: { [ANA]: ["SMS", "Email"], [BEN]: ["Push"] },
+    undelivered: {},
     fallbackMethods: {
       [ANA]: { sms: true, email: true },
       [BEN]: { push: true },
@@ -1490,10 +1529,36 @@ function stubWorld(): void {
       });
   }) as never);
 
+  /*
+   * A person's rules, as the real preview reads them: a number among those
+   * it is handed as not delivered, by the id of its row, is marked so
+   * (getPreviewMethodsOfRule, #13085).
+   */
   jest
     .spyOn(OnCallTestPageService, "getPersonPreview")
-    .mockImplementation((async (args: { userId: ObjectID }) => {
-      return world.previews[args.userId.toString()]!;
+    .mockImplementation((async (args: {
+      userId: ObjectID;
+      undeliveredMethodIds?: ReadonlySet<string> | undefined;
+    }) => {
+      const known: OnCallTestPagePreviewPerson =
+        world.previews[args.userId.toString()]!;
+
+      return {
+        ...known,
+        methods: known.methods.map(
+          (
+            method: OnCallTestPagePreviewMethod,
+          ): OnCallTestPagePreviewMethod => {
+            return args.undeliveredMethodIds?.has(
+              methodRowId(args.userId.toString(), method.channel)
+                .toString()
+                .toLowerCase(),
+            )
+              ? { ...method, isUndelivered: true }
+              : method;
+          },
+        ),
+      };
     }) as never);
 
   jest
@@ -1503,6 +1568,7 @@ function stubWorld(): void {
         return readiness(
           userId.toString(),
           world.verified[userId.toString()] || [],
+          world.undelivered[userId.toString()] || [],
         );
       });
     }) as never);
@@ -1538,11 +1604,7 @@ function fallbackRow(
     }
 
     return {
-      id: new ObjectID(
-        `68101111-0000-4000-8000-${userId.slice(-4)}000000${String(
-          Object.keys(FALLBACK_METHOD_TYPES).indexOf(kind),
-        ).padStart(2, "0")}`,
-      ),
+      id: methodRowId(userId, FALLBACK_METHOD_TYPES[kind]),
       isVerified: true,
       ...row,
     };
@@ -2887,6 +2949,148 @@ describe("WhoIsToldService", () => {
       OnCallPageChannel.Webhook,
     ]);
     expect(getFallbackRuleChannels([])).toEqual([]);
+  });
+
+  /*
+   * #13085: an SMS or WhatsApp number whose last pages were not delivered
+   * reaches nobody, as On-Call Readiness marks it (#12946) - read from the
+   * Readiness the card reads already, never decided a second time. The
+   * card said such a responder was texted, and reachable, while Readiness,
+   * the bell and Setup health said nothing reaches them.
+   */
+  describe("a number whose last pages were not delivered (#13085)", () => {
+    function anaOf(result: WhoIsToldResult): WhoIsToldPerson {
+      return firstEvent(result).policies[0]!.people.find(
+        (person: WhoIsToldPerson): boolean => {
+          return person.userId === ANA;
+        },
+      )!;
+    }
+
+    test("Ana's text number: she is reached by her email alone, and nothing goes out to her at once", async () => {
+      world.undelivered[ANA] = ["SMS"];
+
+      const result: WhoIsToldResult = await resolve();
+
+      expect(anaOf(result)).toEqual({
+        userId: ANA,
+        name: "Ana Lopez",
+        channels: [OnCallPageChannel.Email],
+        isFallback: false,
+        isReachable: true,
+        // Her text goes out at once, and is not delivered; her email waits.
+        channelsAtOnce: [],
+      });
+      expect(result.breaks).toEqual([]);
+    });
+
+    test("her rules text only that number: she can't be paged, and the break says why", async () => {
+      world.undelivered[ANA] = ["SMS"];
+      world.previews[ANA] = preview({
+        methods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            notifyAfterMinutes: 0,
+            isVerified: true,
+            canAcknowledge: true,
+          },
+        ],
+      });
+
+      const result: WhoIsToldResult = await resolve();
+
+      expect(anaOf(result)).toEqual({
+        userId: ANA,
+        name: "Ana Lopez",
+        channels: [OnCallPageChannel.SMS],
+        isFallback: false,
+        isReachable: false,
+        problem: WhoIsToldPersonProblem.PagesNotDelivered,
+        channelsAtOnce: [],
+      });
+      expect(kinds(result)).toEqual([WhoIsToldBreakKind.PersonUnreachable]);
+      expect(result.breaks[0]).toMatchObject({
+        fix: WhoIsToldFix.OnCallReadiness,
+        userName: "Ana Lopez",
+        problem: WhoIsToldPersonProblem.PagesNotDelivered,
+        message:
+          "Ana Lopez is paged only on numbers whose last pages were not delivered, so a page won't reach them.",
+      });
+    });
+
+    test("Ben has no rule, and the fallback's one pick is such a number: he can't be paged", async () => {
+      benHas({ sms: true, call: true });
+      world.undelivered[BEN] = ["SMS"];
+
+      const result: WhoIsToldResult = await resolve();
+
+      expect(benOf(result)).toMatchObject({
+        channels: [OnCallPageChannel.SMS],
+        isFallback: true,
+        isReachable: false,
+        problem: WhoIsToldPersonProblem.PagesNotDelivered,
+        channelsAtOnce: [],
+      });
+      expect(kinds(result)).toEqual([WhoIsToldBreakKind.PersonUnreachable]);
+    });
+
+    test("somebody else's number not delivered changes nothing of hers", async () => {
+      world.undelivered[BEN] = ["Push"];
+
+      expect(anaOf(await resolve())).toMatchObject({
+        channels: [OnCallPageChannel.SMS, OnCallPageChannel.Email],
+        isReachable: true,
+        channelsAtOnce: [OnCallPageChannel.SMS],
+      });
+    });
+
+    test("for the whole project at once (Setup health), from the Readiness it is handed", async () => {
+      jest
+        .spyOn(IncidentOnCallRuleEngineService, "readEnabledRules")
+        .mockImplementation((async () => {
+          return world.incidentRules;
+        }) as never);
+      jest
+        .spyOn(AlertOnCallRuleEngineService, "readEnabledRules")
+        .mockImplementation((async () => {
+          return world.alertRules;
+        }) as never);
+      world.previews[ANA] = preview({
+        methods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            notifyAfterMinutes: 0,
+            isVerified: true,
+            canAcknowledge: true,
+          },
+        ],
+      });
+
+      const monitor: Monitor = withId(new Monitor(), MONITOR_ID.toString());
+      monitor.name = "Checkout API";
+      monitor.monitorType = MonitorType.Website;
+      monitor.projectId = PROJECT_ID;
+      monitor.monitorSteps = world.monitorSteps;
+      monitor.labels = [];
+
+      const [result]: Array<WhoIsToldResult> =
+        await WhoIsToldService.resolveProject({
+          projectId: PROJECT_ID,
+          monitors: [monitor],
+          readiness: [
+            readiness(ANA, ["SMS", "Email"], ["SMS"]),
+            readiness(BEN, ["Push"]),
+          ],
+        });
+
+      expect(
+        OnCallReadinessService.getReadinessForUsers,
+      ).not.toHaveBeenCalled();
+      expect(anaOf(result!)).toMatchObject({
+        isReachable: false,
+        problem: WhoIsToldPersonProblem.PagesNotDelivered,
+      });
+    });
   });
 
   /*

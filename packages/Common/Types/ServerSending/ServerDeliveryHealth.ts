@@ -44,6 +44,16 @@ import type {
  * SMS that went out from a UK one - or the kind of phone a push went to, as
  * Apple's and Google's credentials are not the same.
  *
+ * A failure of the carriers where the message was going keeps where that
+ * was too: the calling code of the number it was for (#13031). US carriers
+ * refuse every SMS from a number not registered for A2P 10DLC (30034), and
+ * the same number still reaches phones in other countries, so only an SMS
+ * delivered from it to a number of the same calling code ends that
+ * failure. +1 is the US and Canada alike: a number does not say which of
+ * them it is in. A failure of the number or the account as a whole - a
+ * queue that overflowed, an account suspended - keeps no calling code, and
+ * any message delivered from that number ends it.
+ *
  * A recipient is counted by a keyed hash the server makes of it
  * (ServerDeliveryOutcome), never kept as written: these failures are not
  * that recipient's, and every admin of the server reads them.
@@ -78,6 +88,11 @@ export interface ServerDeliveryFailure {
    * the kind of phone a push went to.
    */
   path?: string | undefined;
+  /*
+   * Where it was going, for a failure of the carriers there (#13031): the
+   * calling code of the number it was for, "+1" - never the number.
+   */
+  destination?: string | undefined;
   // Who it was for, as a keyed hash: never the recipient as written.
   recipientKey?: string | undefined;
 }
@@ -105,6 +120,9 @@ export const SERVER_DELIVERY_REWRITE_INTERVAL_MS: number = 60 * 60 * 1000;
 const MAX_REASON_LENGTH: number = 500;
 const MAX_PATH_LENGTH: number = 64;
 const MAX_RECIPIENT_KEY_LENGTH: number = 64;
+
+// A calling code, as where a message was going is kept: "+1", "+44", "+353".
+const CALLING_CODE: RegExp = /^\+[1-9]\d{0,2}$/;
 
 // The longest recipient kept, as ServerSendingStatus keeps one.
 const MAX_RECIPIENT_LENGTH: number = 320;
@@ -142,6 +160,19 @@ const readShortText: (value: unknown, maxLength: number) => string | null = (
   return text && text.length <= maxLength ? text : null;
 };
 
+// Where a message was going, as a calling code, or null.
+const readDestination: (value: unknown) => string | null = (
+  value: unknown,
+): string | null => {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const code: string = value.trim();
+
+  return CALLING_CODE.test(code) ? code : null;
+};
+
 const readReason: (value: unknown) => string | null = (
   value: unknown,
 ): string | null => {
@@ -161,9 +192,11 @@ const isSameRecipient: (a: string, b: string) => boolean = (
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 };
 
-// A message delivered: the way it went, and who to.
+// A message delivered: the way it went, where to, and who to.
 export interface ServerDeliveredReport {
   path?: string | undefined;
+  // The calling code of the number it reached (#13031).
+  destination?: string | undefined;
   // Taken off the recipients kept as refused: a message reached them.
   recipient?: string | undefined;
 }
@@ -173,6 +206,11 @@ export interface ServerNotDeliveredReport {
   kind: ServerDeliveryStreakKind;
   reason: string;
   path?: string | undefined;
+  /*
+   * The calling code of the number it was for, for a failure of the
+   * carriers there (#13031); left out for one of the number or the account.
+   */
+  destination?: string | undefined;
   recipientKey?: string | undefined;
 }
 
@@ -260,6 +298,12 @@ export default class ServerDeliveryHealth {
 
     if (path) {
       failure.path = path;
+    }
+
+    const destination: string | null = readDestination(value["destination"]);
+
+    if (destination) {
+      failure.destination = destination;
     }
 
     const recipientKey: string | null = readShortText(
@@ -391,6 +435,12 @@ export default class ServerDeliveryHealth {
       added.path = path;
     }
 
+    const destination: string | null = readDestination(report.destination);
+
+    if (destination) {
+      added.destination = destination;
+    }
+
     const recipientKey: string | null = readShortText(
       report.recipientKey,
       MAX_RECIPIENT_KEY_LENGTH,
@@ -425,8 +475,9 @@ export default class ServerDeliveryHealth {
 
   /*
    * Whether a message not delivered is news worth a write: every one until
-   * the streak makes a pattern - each counts - then the first on a way the
-   * streak does not have yet, a new reason, or the same an hour later.
+   * the streak makes a pattern - each counts - then the first on a way, or
+   * to a calling code (#13031), the streak does not have yet, a new reason,
+   * or the same an hour later.
    */
   public static shouldWriteNotDelivered(
     entry: ServerSendingHealthEntry,
@@ -438,12 +489,16 @@ export default class ServerDeliveryHealth {
     }
 
     const path: string | null = readShortText(report.path, MAX_PATH_LENGTH);
+    const destination: string | null = readDestination(report.destination);
 
     if (
-      path &&
+      (path || destination) &&
       !(entry.deliveryFailures || []).some(
         (kept: ServerDeliveryFailure): boolean => {
-          return kept.path === path;
+          return (
+            (!path || kept.path === path) &&
+            (!destination || kept.destination === destination)
+          );
         },
       )
     ) {
@@ -463,7 +518,11 @@ export default class ServerDeliveryHealth {
     );
   }
 
-  // The failures a message delivered on `path` leaves: those of other ways.
+  /*
+   * The failures a message delivered on `path` leaves: those of other ways,
+   * and those of the carriers of another calling code than the one it
+   * reached (#13031) - one of a number or an account as a whole keeps none.
+   */
   private static leftAfterDelivered(
     entry: ServerSendingHealthEntry,
     report: ServerDeliveredReport,
@@ -474,9 +533,17 @@ export default class ServerDeliveryHealth {
       return [];
     }
 
+    const destination: string | null = readDestination(report.destination);
+
     return (entry.deliveryFailures || []).filter(
       (failure: ServerDeliveryFailure): boolean => {
-        return Boolean(failure.path) && failure.path !== path;
+        if (failure.path && failure.path !== path) {
+          return true;
+        }
+
+        return (
+          Boolean(failure.destination) && failure.destination !== destination
+        );
       },
     );
   }
@@ -503,10 +570,10 @@ export default class ServerDeliveryHealth {
 
   /*
    * The entry after a message was delivered: the failures before it on its
-   * way are over - all of them, for a report that names no way - and the
-   * channel fails no more, unless what is left of other ways still makes a
-   * pattern. A recipient kept as refused is taken off: a message reached
-   * them.
+   * way are over - all of them, for a report that names no way - but those
+   * of the carriers of another calling code (#13031), and the channel fails
+   * no more, unless what is left still makes a pattern. A recipient kept as
+   * refused is taken off: a message reached them.
    */
   public static withDelivered(
     entry: ServerSendingHealthEntry,

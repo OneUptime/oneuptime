@@ -1088,6 +1088,14 @@ export class OnCallTestPageService extends BaseService {
      * episodes, at the episode's severity - the record's it was opened for.
      */
     isEpisode?: boolean | undefined;
+    /*
+     * The person's numbers whose last pages were not delivered, by the
+     * lower-cased id of each row, as On-Call Readiness marks them (#12946):
+     * the view of who would be told hands them over, and each method of
+     * those numbers is marked isUndelivered (#13085). A test's preview
+     * leaves them out.
+     */
+    undeliveredMethodIds?: ReadonlySet<string> | undefined;
   }): Promise<OnCallTestPagePreviewPerson> {
     const ruleType: NotificationRuleType = getOnCallPageRuleType({
       kind: data.recordKind,
@@ -1115,6 +1123,9 @@ export class OnCallTestPageService extends BaseService {
         select: {
           _id: true,
           notifyAfterMinutes: true,
+          // Which numbers they are, to tell one whose pages fail (#13085).
+          userSmsId: true,
+          userWhatsAppId: true,
           userEmail: { email: true, isVerified: true },
           userSms: { phone: true, isVerified: true, isAddedByAdmin: true },
           userCall: { phone: true, isVerified: true, isAddedByAdmin: true },
@@ -1175,6 +1186,7 @@ export class OnCallTestPageService extends BaseService {
           showAddresses: data.showAddresses,
           allowUnverifiedAdminPhoneNotifications:
             allowUnverifiedAdminPhoneNotifications,
+          undeliveredMethodIds: data.undeliveredMethodIds,
         }),
       );
     }
@@ -1230,6 +1242,7 @@ export class OnCallTestPageService extends BaseService {
             showAddresses: data.showAddresses,
             allowUnverifiedAdminPhoneNotifications:
               allowUnverifiedAdminPhoneNotifications,
+            undeliveredMethodIds: data.undeliveredMethodIds,
           }).map(
             (
               method: OnCallTestPagePreviewMethod,
@@ -2602,13 +2615,23 @@ export function getDeliveryAddress(
  * The methods one rule pages by, as a preview lists them. Each is
  * `isVerified` when a page reaches it: an SMS or a call to a number an
  * administrator added counts once this server pages such numbers before
- * they are verified (#11265), as the page itself counts it.
+ * they are verified (#11265), as the page itself counts it. A number among
+ * undeliveredMethodIds - those On-Call Readiness marks as getting their
+ * pages no more (#12946) - is `isUndelivered` (#13085), told apart by the
+ * id of its row, as Readiness tells it: of two numbers on one channel, only
+ * the one whose pages fail is.
  */
 export function getPreviewMethodsOfRule(data: {
   rule: UserNotificationRule;
   showAddresses: boolean;
   // GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications: left out, no.
   allowUnverifiedAdminPhoneNotifications?: boolean | undefined;
+  /*
+   * The ids, lower-cased as Readiness keys them, of the person's numbers
+   * whose last pages were not delivered (ReadinessMethod.isUndelivered).
+   * Left out, nothing is said of it.
+   */
+  undeliveredMethodIds?: ReadonlySet<string> | undefined;
 }): Array<OnCallTestPagePreviewMethod> {
   const rule: UserNotificationRule = data.rule;
   const notifyAfterMinutes: number = rule.notifyAfterMinutes || 0;
@@ -2616,11 +2639,23 @@ export function getPreviewMethodsOfRule(data: {
     data.allowUnverifiedAdminPhoneNotifications,
   );
 
+  // Whether this row is a number whose last pages were not delivered.
+  const isUndelivered: (
+    methodId: { toString: () => string } | null | undefined,
+  ) => boolean = (
+    methodId: { toString: () => string } | null | undefined,
+  ): boolean => {
+    const id: string = methodId?.toString().toLowerCase() || "";
+
+    return Boolean(id && data.undeliveredMethodIds?.has(id));
+  };
+
   const candidates: Array<{
     channel: OnCallPageChannel;
     isPresent: boolean;
     address?: string | undefined;
     isVerified: boolean;
+    isUndelivered?: boolean | undefined;
   }> = [
     {
       channel: OnCallPageChannel.Email,
@@ -2638,12 +2673,16 @@ export function getPreviewMethodsOfRule(data: {
         allowUnverifiedAdminPhoneNotifications:
           allowUnverifiedAdminPhoneNotifications,
       }),
+      isUndelivered: isUndelivered(rule.userSmsId || rule.userSms?.id),
     },
     {
       channel: OnCallPageChannel.WhatsApp,
       isPresent: Boolean(rule.userWhatsApp),
       address: rule.userWhatsApp?.phone?.toString(),
       isVerified: Boolean(rule.userWhatsApp?.isVerified),
+      isUndelivered: isUndelivered(
+        rule.userWhatsAppId || rule.userWhatsApp?.id,
+      ),
     },
     {
       channel: OnCallPageChannel.Telegram,
@@ -2710,6 +2749,7 @@ export function getPreviewMethodsOfRule(data: {
         channel: OnCallPageChannel;
         address?: string | undefined;
         isVerified: boolean;
+        isUndelivered?: boolean | undefined;
       }): OnCallTestPagePreviewMethod => {
         const method: OnCallTestPagePreviewMethod = {
           channel: candidate.channel,
@@ -2720,6 +2760,11 @@ export function getPreviewMethodsOfRule(data: {
 
         if (data.showAddresses && candidate.address) {
           method.address = candidate.address;
+        }
+
+        // Said only when it is so, as Readiness says it.
+        if (candidate.isUndelivered) {
+          method.isUndelivered = true;
         }
 
         return method;

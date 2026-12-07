@@ -264,7 +264,7 @@ Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer le
 - **E-post for administratorvarslinger** får beskjed om alt unntatt e-posten selv.
 - Når ingen av disse tar imot en melding, for eksempel på en ny server der push ennå ikke når noen enhet, får hver hovedadministrators egen e-postadresse den, med mindre den handler om e-post.
 
-En melding går aldri gjennom kanalen som stoppet, så en melding om e-post sendes aldri på e-post, og aldri gjennom en kanal serveren ikke kan sende gjennom akkurat nå. En endring meldes høyst én gang i timen for hver, og noe som forblir ødelagt, én gang om dagen, med hvor lenge. Prosjektmedlemmer får aldri beskjed.
+En melding går aldri gjennom kanalen som stoppet, så en melding om e-post sendes aldri på e-post, og aldri gjennom en kanal serveren ikke kan sende gjennom akkurat nå. At noe virker igjen, meldes ved OneUptimes neste kontroll, innen 5 minutter. Enhver annen endring venter til det har gått en time siden den siste meldingen om det samme, og noe som forblir ødelagt, meldes én gang om dagen, med hvor lenge. Prosjektmedlemmer får aldri beskjed.
 
 En melding om App-replikaene nevner dem, sier hvor lenge de har avvist sondenes arbeid, og hvor mange sonder. At de deler ut arbeidet igjen, meldes først når ingen har avvist på en halvtime, så en replika som stadig stopper og starter, meldes bare én gang. OneUptime-tilstand i Admin-dashbordet viser dem under **Arbeidsfordeling til sonder**, med når det begynte, i tidssonen din og i tidsformatet ditt.
 
@@ -276,7 +276,7 @@ OneUptime gir dem også beskjed, på samme måte, når en global sonde slutter �
 
 Serverens egne SMS-er, telefonanrop, push-varslinger, WhatsApp og Telegram meldes også når de slutter å gå ut, aldri gjennom den som stoppet. En melding om SMS eller anrop gir Twilios feilkode og hva den betyr.
 
-En sikkerhetskopi som feiler, eller ingen tatt på en uke, meldes også, slik **Serveroppsett** i Admin-dashbordet sier det, og det samme gjør alt annet OneUptime-tilstand finner som må rettes: når to sjekker har sett det, én gang om dagen så lenge det står, og når det er rettet, med hvor lenge det varte. Det en kapasitets-e-post allerede har fortalt hver hovedadministrator, sendes ikke til dem på e-post igjen.
+En sikkerhetskopi som feiler, eller ingen tatt på en uke, meldes også, slik **Serveroppsett** i Admin-dashbordet sier det, og det samme gjør alt annet OneUptime-tilstand finner som må rettes: når to sjekker har sett det, én gang om dagen så lenge det står, og når det er rettet, med hvor lenge det varte. Når de planlagte sikkerhetskopiene i Enterprise Edition stopper, sier meldingen hvorfor, og når en hovedadministrator har slått dem av, sendes den én gang, ikke hver dag. Det en kapasitets-e-post allerede har fortalt hver hovedadministrator, sendes ikke til dem på e-post igjen.
 
 Under valgene sine lister kortet opp alt det melder, når det sist gjorde det, og hvor den neste meldingen går. Det sier hvor mange enheter push når, og advarer når ingen ville fått beskjed om at e-posten stoppet. **Send test** sender en test gjennom hver valgte vei, og sier hva hver av dem gjorde.
 

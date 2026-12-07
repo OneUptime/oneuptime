@@ -17,6 +17,7 @@ import CodeFixTaskContext, {
   getCostOptimizationFixTaskContext,
   getGitHubTaskContext,
   getInfrastructureFixTaskContext,
+  getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   getInvestigationCodeFixTaskSnapshot,
   InvestigationCodeFixTaskContext,
@@ -585,6 +586,17 @@ export class Service extends DatabaseService<Model> {
           missingContextMessage =
             "The repository this telemetry fix was asked in is no longer connected to the project.";
         }
+      } else if (run.codeFixTaskType === CodeFixTaskType.FixRumUx) {
+        /*
+         * A frontend RUM UX regression fix (#13208): carries its route,
+         * selector/element, frustration/Web Vitals/funnel evidence, and
+         * linked browser errors in taskContext.rumUxFix.
+         */
+        missingContextMessage = getRumUxFixTaskContext(
+          run.taskContext?.rumUxFix,
+        )
+          ? null
+          : "Queued RUM UX fix run has no stored RUM UX evidence in its task context.";
       } else if (run.codeFixTaskType === CodeFixTaskType.FixCostOptimization) {
         /*
          * FinOps-to-Code right-sizing PR (#13211): carries target sizing +

@@ -202,7 +202,7 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | Een bereikbaarheidsbeleid bereikt nu niemand. | **Bereikbaarheidsbeleid openen** |
 | Een bereikbaarheidsbeleid bereikt op dit moment niemand in een later escalatieniveau. | **Bereikbaarheidsbeleid openen** |
 | Een bereikbaarheidsbeleid heeft herhalen ingeschakeld met 0 herhalingen, waardoor het na één ronde stopt. | **Bereikbaarheidsbeleid openen** |
-| Iemand die een beleid oproept, is niet bereikbaar: hij heeft zich afgemeld, heeft geen geverifieerde methode, of heeft geen regel voor de ernst in een project zonder terugvaloptie. | **Gereedheid openen** |
+| Iemand die een beleid oproept, is niet bereikbaar: hij heeft zich afgemeld, heeft geen geverifieerde methode, wordt alleen opgeroepen op nummers waarvan de laatste oproepen niet zijn afgeleverd, of heeft geen regel voor de ernst in een project zonder terugvaloptie. | **Gereedheid openen** |
 | Sms, oproepen, WhatsApp of Telegram staan uit in het project. | **Meldingskanalen openen** |
 | Het project heeft geen tegoed meer voor sms en oproepen (OneUptime Cloud). | **Facturering openen** |
 | De server kan nog geen e-mail, sms of oproepen versturen. | **Admin-dashboard openen**, voor de beheerders van de server |
