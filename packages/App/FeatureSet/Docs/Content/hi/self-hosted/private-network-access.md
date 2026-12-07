@@ -12,7 +12,7 @@ OneUptime कुछ आउटबाउंड अनुरोधों को उ
 | --- | --- | --- |
 | वर्कफ़्लो, प्रोजेक्ट वेबहुक, ऑन-कॉल उपयोगकर्ता वेबहुक | **API सर्वर** का एनवायरनमेंट | निजी पते अस्वीकृत |
 | डेटा स्रोत, LLM प्रदाता, SMTP सर्वर, OIDC डिस्कवरी और अन्य कनेक्शन | **API सर्वर** का एनवायरनमेंट | निजी पते अनुमत |
-| API, Website, बाहरी स्थिति पृष्ठ और कस्टम JavaScript कोड **मॉनिटर** | **प्रोब** का अपना एनवायरनमेंट | निजी पते अस्वीकृत |
+| API, वेबसाइट, बाहरी स्थिति पृष्ठ, कस्टम JavaScript कोड और सिंथेटिक **मॉनिटर** | **प्रोब** का अपना एनवायरनमेंट | निजी पते अस्वीकृत |
 
 ```mermaid title="तीन स्विच, हर एक अपने तरह के कनेक्शन के लिए"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["डेटा स्रोत,<br/>LLM प्रदाता,<br/>SMTP और<br/>अन्य कनेक्शन"]
     end
     subgraph Probe["हर प्रोब"]
-        Monitors["API, Website,<br/>External Status Page और<br/>Custom JavaScript Code<br/>मॉनिटर"]
+        Monitors["API, वेबसाइट,<br/>बाहरी स्थिति<br/>पृष्ठ, कस्टम<br/>JavaScript कोड<br/>और सिंथेटिक<br/>मॉनिटर"]
     end
     Private["आपका निजी<br/>नेटवर्क"]
     Webhooks -->|"डिफ़ॉल्ट<br/>रूप से बंद"| Private
@@ -144,9 +144,9 @@ Docker Compose पर `config.env` में एक `DATA_SOURCE_BLOCK_PRIVATE_A
 
 आउटबाउंड प्रॉक्सी के पीछे, HTTP पर होने वाले कनेक्शन वेबहुक की तरह उसी से होकर जाते हैं: HTTP पर पढ़े जाने वाले डेटा स्रोत और सिक्योरिटी इवेंट कनेक्शन, थ्रेट इंटेल फ़ीड, LLM प्रदाता, OAuth टोकन URL, OIDC सिंगल साइन-ऑन, बाहरी कैलेंडर, MCP सर्वर, बैकअप, कस्टम डोमेन का सत्यापन, रनबुक HTTP स्टेप और Grafana OnCall आयात `HTTPS_PROXY`, `HTTP_PROXY` या `ALL_PROXY` में सेट प्रॉक्सी का इस्तेमाल करते हैं, चाहे वह पते से दिया गया हो या होस्टनेम से। जिस उपयोगकर्ता नाम या पासवर्ड में कोई ऐसा अक्षर हो जिसे URL आरक्षित रखता है, जैसे `@`, `:` या `%`, उसे प्रतिशत-एन्कोड करके लिखा जाता है, जैसे पासवर्ड `p@ss` के लिए `http://user:p%40ss@proxy.internal:3128`, और OneUptime उसके डिकोड किए गए रूप से साइन इन करता है। OneUptime अब भी पहले पते की जाँच करता है और कभी रीडायरेक्ट फ़ॉलो नहीं करता, पर नाम खोजकर कनेक्शन प्रॉक्सी बनाता है, इसलिए प्रॉक्सी पर ही लिंक-लोकल गंतव्यों को अस्वीकार करें, खासकर `169.254.169.254` को। सर्वर के अपने अनुरोध भी, जो वह उन सेवाओं को भेजता है जिनके साथ वह काम करता है, प्रॉक्सी से होकर जाते हैं: Amazon SES, Mailgun, Postmark, Resend, SendGrid और Microsoft Graph से ईमेल, Twilio से SMS और कॉल, मोबाइल ऐप और ब्राउज़र को पुश नोटिफ़िकेशन, Google और Microsoft से साइन इन, Zoom, Google Meet और Microsoft Teams मीटिंग, Google SecOps, क्लाउड मार्केटप्लेस, और सर्वर की अपनी AWS भूमिका के लिए AWS STS। Microsoft Teams बॉट भी प्रॉक्सी से होकर जाता है: जब वह वे कुंजियाँ लाता है जिनसे वह Teams के हर संदेश की जाँच करता है, जब वह Microsoft से अपने टोकन लेता है, और जब वह जवाब देता है। जब प्रॉक्सी किसी अनुरोध को अस्वीकार करता है, तो त्रुटि यही बताती है, प्रॉक्सी के जवाब के साथ (`407` तब जब उसने उपयोगकर्ता नाम और पासवर्ड स्वीकार नहीं किया), और प्रॉक्सी का नाम कभी नहीं बताती। `NO_PROXY` में दिया होस्ट सीधे जोड़ा जाता है, और जहाँ OneUptime पते की जाँच करता है वहाँ उसी पते से जिसकी उसने जाँच की: अपने आंतरिक होस्ट वहीं लिखें, नाम से, `.corp.example` जैसे प्रत्यय से, या `10.0.0.0/8` जैसी पता-सीमा से। Twilio का अपना क्लाइंट केवल `HTTP_PROXY` पढ़ता था: जब वही अकेला सेट प्रॉक्सी हो, तो SMS और कॉल अब भी उससे होकर जाते हैं, और सर्वर एक बार लॉग में लिखता है कि उसके बाकी HTTPS अनुरोध सीधे जाते हैं। EC2 इंस्टेंस मेटाडेटा सेवा और ECS तथा EKS Pod Identity एजेंट, जो सर्वर को उसके अपने AWS क्रेडेंशियल देते हैं, केवल इसी मशीन को जवाब देते हैं, इसलिए उनसे हमेशा सीधे पूछा जाता है। डेटाबेस और SMTP कनेक्शन और Git सर्वर हमेशा बिना प्रॉक्सी के सीधे कनेक्ट होते हैं।
 
-## Behind an outbound proxy
+## आउटबाउंड प्रॉक्सी के पीछे
 
-Set the proxy in one place:
+प्रॉक्सी को एक ही जगह सेट करें:
 
 :::tabs
 @tab Docker Compose
@@ -164,17 +164,17 @@ outboundProxy:
 ```
 :::
 
-On Docker Compose, the app and the global Runner take them, and so do the worker, the critical worker and the telemetry writer of the scale overlay. The probe takes `GLOBAL_PROBE_1_HTTPS_PROXY_URL` and the settings beside it, and the Docker daemon a proxy of its own: see [Behind an outbound proxy](/docs/installation/docker-compose#behind-an-outbound-proxy). Run `npm start` after you change them. On Kubernetes, the chart sets them on every pod that runs OneUptime's code, the global Runner and the probes included: see [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in the chart's reference.
+Docker Compose पर, app और ग्लोबल Runner इन्हें लेते हैं, और स्केल ओवरले के वर्कर, क्रिटिकल वर्कर और टेलीमेट्री राइटर भी। प्रोब `GLOBAL_PROBE_1_HTTPS_PROXY_URL` और उसके साथ की सेटिंग्स लेता है, और Docker डेमन अपना अलग प्रॉक्सी: [आउटबाउंड प्रॉक्सी के पीछे](/docs/installation/docker-compose#behind-an-outbound-proxy) देखें। इन्हें बदलने के बाद `npm start` चलाएँ। Kubernetes पर, चार्ट इन्हें हर उस पॉड पर सेट करता है जो OneUptime का कोड चलाता है, ग्लोबल Runner और प्रोब समेत: चार्ट के संदर्भ में [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) देखें।
 
-OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
+OneUptime की अपनी सेवाओं तक हमेशा सीधे पहुँचा जाता है, `NO_PROXY` चाहे जो कहे, इसलिए आप उन्हें वहाँ नहीं लिखते। ये वे होस्ट हैं जिनके नाम `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` और `TELEMETRY_WRITER_URL` देते हैं, और हर Kubernetes Service: ऐसा नाम जो `.svc` पर, या `.svc.cluster.local` पर खत्म होता है (`.svc.` और आपके क्लस्टर का डोमेन, जब उसका डोमेन कोई दूसरा हो)। यह मशीन (`localhost`, `127.0.0.1` और `::1`) भी सीधे जोड़ी जाती है, जब तक प्रॉक्सी इसी पर न चलता हो। अपने बाकी आंतरिक होस्ट `NO_PROXY` में लिखें, जैसे कोई API जिसे कोई वेबहुक या रनबुक HTTP स्टेप कॉल करता है।
 
-To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
+सर्वर क्या इस्तेमाल करता है, यह देखने के लिए Admin Dashboard में सपोर्ट बंडल खोलें। उसका `outboundProxy` प्रॉक्सी को होस्ट और पोर्ट से बताता है, उसका उपयोगकर्ता नाम या पासवर्ड कभी नहीं, और उन होस्ट की सूची देता है जिन तक `NO_PROXY` चाहे जो कहे, सीधे पहुँचा जाता है।
 
-To see what gets through, open **Network & domains** under **OneUptime स्वास्थ्य** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+क्या पहुँच पाता है, यह देखने के लिए Admin Dashboard में **OneUptime स्वास्थ्य** के नीचे **नेटवर्क और डोमेन** खोलें और **फिर से चलाएँ** चुनें। उसका **आउटबाउंड** कार्ड आपकी सेटिंग्स में इस्तेमाल हर सेवा से उसी तरह कनेक्ट करता है जैसे OneUptime के अपने अनुरोध करते हैं, और हर एक के लिए बताता है कि कनेक्शन सीधे गया या प्रॉक्सी से होकर, और उसे किसने रोका: ऐसा नाम जो रिज़ॉल्व नहीं होता, ऐसा फ़ायरवॉल जो कनेक्शन अस्वीकार करता है या गिरा देता है, प्रॉक्सी का टनल से मना करना (`407` तब जब उसने उपयोगकर्ता नाम और पासवर्ड स्वीकार नहीं किया), या ऐसे प्राधिकरण का हस्ताक्षर किया हुआ प्रमाणपत्र जिस पर सर्वर भरोसा नहीं करता।
 
-## Trust your own certificate authority
+## अपने खुद के प्रमाणपत्र प्राधिकरण पर भरोसा करें
 
-OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+जिस सर्वर का प्रमाणपत्र आपके अपने प्रमाणपत्र प्राधिकरण ने हस्ताक्षरित किया है, OneUptime उसे तब तक अस्वीकार करता है जब तक वह उस प्राधिकरण पर भरोसा नहीं करता: कोई आंतरिक वेबहुक, SMTP रिले, SSO प्रदाता, कोई साइट जिसकी निगरानी प्रोब करता है, या TLS की जाँच करने वाला प्रॉक्सी। एक सेटिंग से उसे प्राधिकरण का प्रमाणपत्र PEM रूप में दें:
 
 :::tabs
 @tab Docker Compose
@@ -190,13 +190,13 @@ ssl:
 ```
 :::
 
-On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+Docker Compose पर, फ़ाइल सर्वर पर रहती है, और Docker Compose उसे हर उस कंटेनर में माउंट करता है जो OneUptime का कोड चलाता है: [अपने खुद के प्रमाणपत्र प्राधिकरण पर भरोसा करें](/docs/installation/docker-compose#trust-your-own-certificate-authority) देखें। इसे सेट करने के बाद `npm start` चलाएँ। Kubernetes पर, चार्ट ConfigMap को, या उस Secret को जिसका नाम `existingSecret` देता है, हर उस पॉड में माउंट करता है जो OneUptime का कोड चलाता है, ग्लोबल Runner और प्रोब समेत। `pem` इसके बजाय खुद प्रमाणपत्र लेता है: चार्ट के संदर्भ में [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) देखें। दोनों में से किसी भी तरह, OneUptime सार्वजनिक प्राधिकरणों के अलावा आपके प्रमाणपत्र प्राधिकरणों पर भी भरोसा करता है, और सिंथेटिक मॉनिटर के ब्राउज़र भी।
 
-`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+`config.env` में `NODE_EXTRA_CA_CERTS` किसी कंटेनर तक नहीं पहुँचता। प्रमाणपत्र की जाँच बंद करना, `NODE_TLS_REJECT_UNAUTHORIZED=0` से या चार्ट के `ssl.skipVerification` से, नेटवर्क पर किसी को भी वह पढ़ने और बदलने देता है जो OneUptime भेजता है। Admin Dashboard में **OneUptime स्वास्थ्य** इसे चिह्नित करता है, और आपके इंस्टॉलेशन के लिए ऊपर वाली सेटिंग का नाम बताता है।
 
 ## प्रोब और मॉनिटर
 
-चार मॉनिटर प्रकार प्रभावित होते हैं: **API**, **वेबसाइट**, **बाहरी स्थिति पृष्ठ** और **कस्टम JavaScript कोड**। सामान्य प्रोब पर ये सार्वजनिक HTTP(S) लक्ष्यों तक पहुँच सकते हैं, लेकिन निजी एड्रेस स्पेस को अस्वीकार करते हैं। API, Website और बाहरी स्थिति पृष्ठ मॉनिटर हर कनेक्शन के लिए DNS परिणामों को सत्यापित और पिन करते हैं और हर रीडायरेक्ट को दोबारा सत्यापित करते हैं; कस्टम JavaScript कोड अपने सैंडबॉक्स ब्रिज में वही एड्रेस नीति लागू करता है।
+पाँच मॉनिटर प्रकार प्रभावित होते हैं: **API**, **वेबसाइट**, **बाहरी स्थिति पृष्ठ**, **कस्टम JavaScript कोड** और **सिंथेटिक मॉनिटर**। सामान्य प्रोब पर ये सार्वजनिक HTTP(S) लक्ष्यों तक पहुँच सकते हैं, लेकिन निजी एड्रेस स्पेस को अस्वीकार करते हैं। API, वेबसाइट और बाहरी स्थिति पृष्ठ मॉनिटर हर कनेक्शन के लिए DNS परिणामों को सत्यापित और पिन करते हैं और हर रीडायरेक्ट को दोबारा सत्यापित करते हैं; कस्टम JavaScript कोड अपने सैंडबॉक्स ब्रिज में वही एड्रेस नीति लागू करता है; सिंथेटिक मॉनिटर का ब्राउज़र और उसकी स्क्रिप्ट के सभी HTTP अनुरोध प्रोब पर एक प्रॉक्सी से होकर जाते हैं, जो इसे हर पेज, अनुरोध, WebSocket और रीडायरेक्ट पर लागू करता है और केवल उसी पते से कनेक्ट होता है जिसकी उसने जाँच की; जिस नेविगेशन को वह अस्वीकार करता है, वह कारण को स्क्रिप्ट की त्रुटि बनाकर विफल होता है, और रन के लॉग में उसका नाम आता है।
 
 स्विच को **प्रोब प्रोसेस अपने एनवायरनमेंट से** पढ़ता है, API सर्वर के एनवायरनमेंट से नहीं, और हर प्रोब इसे पढ़ता है: Docker Compose के साथ आने वाले प्रोब, Helm चार्ट द्वारा डिप्लॉय किए गए प्रोब, और कोई भी [कस्टम प्रोब](/docs/probe/custom-probe) जिसे आप ख़ुद चलाते हैं। जो प्रोब डिप्लॉय करता है, वही उसके एनवायरनमेंट को नियंत्रित करता है और वही जानता है कि वह प्रोब कौन-सा नेटवर्क देख सकता है — कस्टम प्रोब आम तौर पर एक अलग मशीन होती है, जिसे अक्सर कोई दूसरा व्यक्ति चलाता है, और वह API सर्वर का कॉन्फ़िगरेशन कभी नहीं पढ़ता।
 
