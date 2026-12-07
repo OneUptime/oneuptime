@@ -1,4 +1,4 @@
-jest.mock("../../../../Server/Utils/Logger", () => {
+jest.mock("Common/Server/Utils/Logger", () => {
   return {
     __esModule: true,
     default: {
@@ -10,26 +10,19 @@ jest.mock("../../../../Server/Utils/Logger", () => {
   };
 });
 
-import logger from "../../../../Server/Utils/Logger";
-import HelpAndSupportServerSettings, {
-  HelpAndSupportServerSettingsClass,
-} from "../../../../Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
-import {
-  HelpAndSupportSeedOutcome,
-  HelpAndSupportSeedingClass,
-} from "../../../../Server/Utils/HelpAndSupport/HelpAndSupportSeeding";
+import logger from "Common/Server/Utils/Logger";
 import {
   HelpAndSupportProblems,
   HelpAndSupportSettings,
   HelpChoice,
   HelpItem,
   readHelpAndSupportSettings,
-} from "../../../../Types/HelpAndSupport/HelpAndSupport";
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
 import {
   SEEDED_ITEMS_KEY,
   readSeededItems,
-} from "../../../../Types/HelpAndSupport/HelpAndSupportSeed";
-import { JSONObject } from "../../../../Types/JSON";
+} from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
+import { JSONObject } from "Common/Types/JSON";
 import {
   afterEach,
   beforeEach,
@@ -38,9 +31,17 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import helpAndSupportProvider, {
+  HelpAndSupportProvider,
+} from "../../../Server/HelpAndSupport/HelpAndSupportProvider";
+import {
+  HelpAndSupportSeedOutcome,
+  HelpAndSupportSeedingClass,
+} from "../../../Server/HelpAndSupport/HelpAndSupportSeeding";
 
 /*
- * HELP AND SUPPORT FROM THE SERVER'S CONFIGURATION, ON THE SERVER (#10938).
+ * HELP AND SUPPORT FROM THE SERVER'S CONFIGURATION, ON THE ENTERPRISE SERVER
+ * (#10938, #13014).
  *
  * The Helm chart's helpAndSupport values (HELP_AND_SUPPORT_* in config.env)
  * seed Admin Dashboard > Settings > Help and Support at a server's first
@@ -107,7 +108,7 @@ class TestSeeding extends HelpAndSupportSeedingClass {
 }
 
 // The page, saving to the same row.
-class TestPage extends HelpAndSupportServerSettingsClass {
+class TestPage extends HelpAndSupportProvider {
   public row: Row;
 
   public constructor(row: Row) {
@@ -159,7 +160,7 @@ const logged: (mock: LogMock) => string = (mock: LogMock): string => {
 
 beforeEach(() => {
   row = { exists: true, helpAndSupport: null, failNextWrite: false };
-  forget = jest.spyOn(HelpAndSupportServerSettings, "forget");
+  forget = jest.spyOn(helpAndSupportProvider, "forget");
   for (const mock of Object.values(loggerMock)) {
     mock.mockClear();
   }

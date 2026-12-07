@@ -49,6 +49,10 @@ const MOVED_MODULES: ReadonlyArray<MovedModule> = [
     corePath: "packages/Common/Utils/EnterpriseLicense/EnterpriseLicenseSync",
     eePath: "ee/Server/License/EnterpriseLicenseSync.ts",
   },
+  {
+    corePath: "packages/Common/Server/Utils/HelpAndSupport/HelpAndSupportSeeding",
+    eePath: "ee/Server/HelpAndSupport/HelpAndSupportSeeding.ts",
+  },
 ];
 
 // The tests moved with the modules (to ee/Tests/Server/...).
@@ -56,6 +60,7 @@ const MOVED_TESTS: ReadonlyArray<string> = [
   "packages/Common/Tests/Server/Utils/InstanceHealth/PostgresHealth.test.ts",
   "packages/Common/Tests/Utils/EnterpriseLicenseSeats.test.ts",
   "packages/Common/Tests/Utils/EnterpriseLicenseSync.test.ts",
+  "packages/Common/Tests/Server/Utils/HelpAndSupport/HelpAndSupportSeeding.test.ts",
 ];
 
 const CORE_REDIS_HEALTH: string =
@@ -123,7 +128,7 @@ const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set<string>([
  * parsed.
  */
 const MAY_REFERENCE_MOVED_MODULE: RegExp =
-  /PostgresHealth|EnterpriseLicenseSeats|EnterpriseLicenseSync|RedisHealth/;
+  /PostgresHealth|EnterpriseLicenseSeats|EnterpriseLicenseSync|HelpAndSupportSeeding|RedisHealth/;
 
 function toRepositoryPath(filePath: string): string {
   return path.relative(REPOSITORY_ROOT, filePath).split(path.sep).join("/");

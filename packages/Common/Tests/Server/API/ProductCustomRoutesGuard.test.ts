@@ -1463,10 +1463,9 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       {
         /*
          * #9762: clearing the sign-in settings of everyone the server's SSO
-         * requirement covers. #10864-#10866: where the server sends its
-         * people for help (Settings > Help and Support).
+         * requirement covers. (Help and Support moved to ee/Server/HelpAndSupport.)
          */
-        "packages/Common/Server/API/GlobalConfigAPI.ts": 8,
+        "packages/Common/Server/API/GlobalConfigAPI.ts": 7,
         "packages/Common/Server/API/ProbeAPI.ts": 1,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
