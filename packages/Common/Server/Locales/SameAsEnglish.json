@@ -12,7 +12,13 @@
     "{{count}} minutes_one"
   ],
   "es": ["Monitor: {{monitorName}}", "No"],
-  "it": ["Monitor: {{monitorName}}", "No", "Offline", "Single sign-on:"],
+  "it": [
+    "Monitor: {{monitorName}}",
+    "No",
+    "Offline",
+    "Single sign-on:",
+    "Valkey"
+  ],
   "pt": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:", "Valkey"],
   "nl": [
     "Details",

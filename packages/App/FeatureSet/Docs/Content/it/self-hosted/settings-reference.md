@@ -1,54 +1,54 @@
-# Settings Reference
+# Riferimento delle impostazioni
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
+Ogni impostazione che OneUptime legge: a cosa serve, i valori che accetta, il suo valore predefinito, il valore del chart Helm che la imposta e cosa richiede una sua modifica. Su Docker Compose un'impostazione va in `config.env`. Su Kubernetes va nel valore del chart Helm indicato qui, oppure in `extraEnv` dove il chart non ha un valore proprio per essa.
 
-The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+Le impostazioni dei gruppi **OneUptime Cloud only** e **Development and tests only** servono a OneUptime Cloud e a sviluppare e testare OneUptime. A un server self-hosted non ne serve nessuna, quindi `config.example.env` le lascia fuori: si trovano in `config.cloud.example.env`.
 
 :::cards
-- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
-- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
-- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+- [Controllare le impostazioni](#controllare-le-impostazioni): Trova un nome scritto male, un valore che OneUptime non sa leggere e un segreto ancora al suo segnaposto.
+- [Cosa richiede una modifica](#cosa-richiede-una-modifica): La maggior parte delle impostazioni si applica quando esegui `npm start` o `helm upgrade`.
+- [Vedere con cosa gira il tuo server](#vedere-con-cosa-gira-il-tuo-server): Il valore di ogni impostazione, e da dove viene.
 :::
 
-## Check your settings
+## Controllare le impostazioni
 
-On Docker Compose, run this in the folder `config.env` is in:
+Su Docker Compose, esegui questo comando nella cartella in cui si trova `config.env`:
 
 ```bash
 npm run config -- check
 ```
 
-It reads `config.env` as OneUptime reads it, and names:
+Legge `config.env` come lo legge OneUptime, e indica:
 
-- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
-- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
-- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
-- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
-- a password or key still at the placeholder `config.example.env` ships.
+- un nome che OneUptime non legge, con l'impostazione che probabilmente intendevi: `PORT` è `ONEUPTIME_HTTP_PORT`;
+- un valore che OneUptime non sa leggere, e il valore che usa al suo posto: `DISABLE_INSTANCE_CHECK_IN=yes` non è né `true` né `false`;
+- un valore che OneUptime legge, ma che si scrive in un altro modo: `LOG_LEVEL=debug` funziona, e si scrive `DEBUG`;
+- impostazioni che non concordano tra loro, come `HTTP_PROTOCOL=https` senza un certificato;
+- una password o una chiave ancora al segnaposto con cui viene fornito `config.example.env`.
 
-It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+Non cambia nulla, ed esce con 1 solo quando `npm start` si rifiuterebbe di avviarsi. `npm start` e `npm run doctor` dicono lo stesso.
 
-On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+Su Kubernetes, eseguilo dove `kubectl` raggiunge il tuo cluster. Legge ciò che il chart Helm dà a ogni container di OneUptime, `extraEnv` compreso:
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+Anche `helm install` e `helm upgrade` indicano ogni voce di `extraEnv` che non è un'impostazione letta da OneUptime, e lo stesso fa Integrità di OneUptime nell'Admin Dashboard.
 
-## What a change needs
+## Cosa richiede una modifica
 
-| A change needs | What to do |
+| Una modifica richiede | Cosa fare |
 | --- | --- |
-| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
-| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
-| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
+| npm start / helm upgrade | Modificala, poi esegui `npm start` su Docker Compose, oppure `helm upgrade` su Kubernetes. Ogni container o pod che la legge si riavvia con il nuovo valore. |
+| applies live | È un valore iniziale. Una volta salvata la sua pagina nell'Admin Dashboard, modificala lì: da quel momento è la pagina a conservarla. |
+| more than a restart | Ciò che ha configurato conserva il vecchio valore, come la password di un database. La sua guida spiega come cambiarlo. |
 
-## See what your server runs with
+## Vedere con cosa gira il tuo server
 
-In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+Nell'Admin Dashboard, **Impostazioni** > **Configurazione** elenca ogni impostazione con il valore con cui gira OneUptime, da dove viene e se è valido. Un segreto viene mostrato solo come impostato, segnaposto o non impostato. Il pacchetto di supporto elenca lo stesso, senza i segreti.
 
-On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+Su Kubernetes, un'impostazione impostata in modo diverso per parti diverse di OneUptime, come un livello di log solo per i worker, viene mostrata per ciascuna parte.
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
