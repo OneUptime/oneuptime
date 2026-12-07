@@ -134,6 +134,11 @@ const RAW_TRANSPORT_ALLOWLIST: Array<AllowlistEntry> = [
     reason:
       "Probes the public, unauthenticated /mcp/health and /mcp/tools endpoints when checking MCP server health, not the Dashboard API: no session is involved, so there is nothing to refresh, and a non-2xx answer (including a 401 or 403 from a reverse proxy or disabled endpoint) must show Unreachable in the card rather than signing the user out or navigating to the Forbidden page.",
   },
+  {
+    file: "App/FeatureSet/Dashboard/src/Utils/TelemetryAiStream.ts",
+    reason:
+      "OneUptime AI's exception answers stream their steps as NDJSON while they are worked out (#13157), which the API client cannot hand over as they arrive: the module reads the stream itself, calls API.refreshSession() on a 401 and replays the request once, as the client does, and goes through API.post where fetch cannot stream.",
+  },
 ];
 
 function toPackagesPath(filePath: string): string {
