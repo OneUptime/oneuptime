@@ -6077,6 +6077,8 @@
   "This server's WhatsApp messages stop going out, and go out again.": "يتوقف إرسال رسائل WhatsApp من هذا الخادم، ثم يُستأنف.",
   "This server's Telegram messages stop going out, and go out again.": "يتوقف إرسال رسائل Telegram من هذا الخادم، ثم يُستأنف.",
   "A custom notification channel stops delivering pages, and delivers again.": "تتوقف قناة إشعارات مخصصة عن توصيل استدعاءات المناوبة، ثم تعود لتوصيلها.",
+  "This server's Slack app stops working for every project, and works again.": "يتوقف تطبيق Slack الخاص بهذا الخادم عن العمل لكل المشاريع، ثم يعود للعمل.",
+  "This server's Microsoft Teams app stops working for every project, and works again.": "يتوقف تطبيق Microsoft Teams الخاص بهذا الخادم عن العمل لكل المشاريع، ثم يعود للعمل.",
   "Every global probe stops reporting, and one reports again.": "تتوقف كل المسابير العامة عن الإبلاغ، ثم يعود أحدها للإبلاغ.",
   "A global probe falls behind its monitors, and catches up.": "يتأخر مسبار عام عن مراقباته، ثم يلحق بها.",
   "A global Runner stops heartbeating, and heartbeats again.": "يتوقف مشغّل عام عن إرسال نبضات القلب، ثم يعود لإرسالها.",

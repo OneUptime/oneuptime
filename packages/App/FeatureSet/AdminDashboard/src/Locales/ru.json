@@ -6077,6 +6077,8 @@
   "This server's WhatsApp messages stop going out, and go out again.": "Сообщения WhatsApp этого сервера перестают отправляться, а затем снова отправляются.",
   "This server's Telegram messages stop going out, and go out again.": "Сообщения Telegram этого сервера перестают отправляться, а затем снова отправляются.",
   "A custom notification channel stops delivering pages, and delivers again.": "Пользовательский канал уведомлений перестаёт доставлять вызовы дежурных, а затем снова доставляет.",
+  "This server's Slack app stops working for every project, and works again.": "Приложение Slack этого сервера перестаёт работать для всех проектов, а затем снова работает.",
+  "This server's Microsoft Teams app stops working for every project, and works again.": "Приложение Microsoft Teams этого сервера перестаёт работать для всех проектов, а затем снова работает.",
   "Every global probe stops reporting, and one reports again.": "Все глобальные зонды перестают присылать отчёты, а затем один из них снова присылает.",
   "A global probe falls behind its monitors, and catches up.": "Глобальный зонд не успевает проверять свои мониторы, а затем наверстывает.",
   "A global Runner stops heartbeating, and heartbeats again.": "Глобальный Runner перестаёт присылать сигналы доступности, а затем снова присылает.",

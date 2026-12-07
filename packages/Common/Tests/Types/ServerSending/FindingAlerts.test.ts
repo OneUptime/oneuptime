@@ -253,6 +253,12 @@ describe("FindingAlerts: a finding that opens", () => {
           key: InstallationHealthFindingId.ClickhouseDisk,
           openedMinutesAgo: 60,
         }),
+        // ServerAlertSubject.SlackApp and MicrosoftTeamsApp tell these, were one ever to fix (#13056).
+        period({
+          key: `${InstallationHealthFindingId.WorkspaceAppFailing}-microsoft-teams-secret-expired`,
+          kind: InstallationHealthFindingId.WorkspaceAppFailing,
+          openedMinutesAgo: 60,
+        }),
       ],
     });
 

@@ -6077,6 +6077,8 @@
   "This server's WhatsApp messages stop going out, and go out again.": "Denne servers WhatsApp-beskeder holder op med at gå ud og går ud igen.",
   "This server's Telegram messages stop going out, and go out again.": "Denne servers Telegram-beskeder holder op med at gå ud og går ud igen.",
   "A custom notification channel stops delivering pages, and delivers again.": "En brugerdefineret notifikationskanal holder op med at levere tilkald og leverer igen.",
+  "This server's Slack app stops working for every project, and works again.": "Denne servers Slack-app holder op med at virke for alle projekter og virker igen.",
+  "This server's Microsoft Teams app stops working for every project, and works again.": "Denne servers Microsoft Teams-app holder op med at virke for alle projekter og virker igen.",
   "Every global probe stops reporting, and one reports again.": "Alle globale sonder holder op med at rapportere, og én rapporterer igen.",
   "A global probe falls behind its monitors, and catches up.": "En global sonde kommer bagud med sine monitorer og indhenter dem.",
   "A global Runner stops heartbeating, and heartbeats again.": "En global Runner holder op med at sende heartbeat og sender heartbeat igen.",

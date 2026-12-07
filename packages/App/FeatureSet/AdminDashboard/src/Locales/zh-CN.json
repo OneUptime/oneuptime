@@ -6077,6 +6077,8 @@
   "This server's WhatsApp messages stop going out, and go out again.": "此服务器的 WhatsApp 消息停止发出，以及再次发出。",
   "This server's Telegram messages stop going out, and go out again.": "此服务器的 Telegram 消息停止发出，以及再次发出。",
   "A custom notification channel stops delivering pages, and delivers again.": "某个自定义通知渠道停止投递呼叫，以及再次投递。",
+  "This server's Slack app stops working for every project, and works again.": "此服务器的 Slack 应用对所有项目停止工作，以及再次恢复工作。",
+  "This server's Microsoft Teams app stops working for every project, and works again.": "此服务器的 Microsoft Teams 应用对所有项目停止工作，以及再次恢复工作。",
   "Every global probe stops reporting, and one reports again.": "所有全局探测器都停止报告，以及其中一个再次报告。",
   "A global probe falls behind its monitors, and catches up.": "某个全局探测器跟不上它的监视器，以及再次跟上。",
   "A global Runner stops heartbeating, and heartbeats again.": "某个全局 Runner 停止发送心跳，以及再次发送心跳。",

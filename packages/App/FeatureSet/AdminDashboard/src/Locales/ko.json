@@ -6077,6 +6077,8 @@
   "This server's WhatsApp messages stop going out, and go out again.": "이 서버의 WhatsApp 메시지가 나가지 않을 때와 다시 나갈 때.",
   "This server's Telegram messages stop going out, and go out again.": "이 서버의 Telegram 메시지가 나가지 않을 때와 다시 나갈 때.",
   "A custom notification channel stops delivering pages, and delivers again.": "사용자 지정 알림 채널이 호출을 전달하지 못할 때와 다시 전달할 때.",
+  "This server's Slack app stops working for every project, and works again.": "이 서버의 Slack 앱이 모든 프로젝트에서 작동하지 않을 때와 다시 작동할 때.",
+  "This server's Microsoft Teams app stops working for every project, and works again.": "이 서버의 Microsoft Teams 앱이 모든 프로젝트에서 작동하지 않을 때와 다시 작동할 때.",
   "Every global probe stops reporting, and one reports again.": "모든 글로벌 프로브가 보고를 멈췄을 때와 하나가 다시 보고할 때.",
   "A global probe falls behind its monitors, and catches up.": "글로벌 프로브가 모니터 확인에 뒤처졌을 때와 따라잡았을 때.",
   "A global Runner stops heartbeating, and heartbeats again.": "글로벌 Runner가 하트비트를 멈췄을 때와 다시 보낼 때.",
