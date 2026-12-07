@@ -22,7 +22,8 @@
  *                connect: no repository connected in Code
  *                credits: Code's gate says the project has no AI credits
  *                running: a fix is already on its way
- *   ?lane=       on (default) | off - "Find and fix slow and failing operations"
+ *   ?lane=       on (default) | off - "Find slow and failing operations"
+ *   ?fix=        off (default) | on - "Fix slow and failing operations with pull requests"
  *   ?ai=         on (default) | off - Enable AI
  *   ?fail=       fix - the fix route refuses
  */
@@ -49,7 +50,8 @@ const rulesMode = params.get("aiRules") || "none";
 const readinessMode = params.get("readiness") || "ready";
 const logsMode = params.get("aiLogs") || "full";
 const offerMode = params.get("offer") || "found";
-const isLaneOn = params.get("lane") !== "off";
+const isInsightsOn = params.get("lane") !== "off";
+const isFixOn = params.get("fix") === "on";
 const isAiOn = params.get("ai") !== "off";
 
 const MINUTE = 60 * 1000;
@@ -92,7 +94,8 @@ const RULE_IDS = {
  */
 const projectSwitches = {
   enableAi: isAiOn,
-  enableAutomaticTraceRemediation: isLaneOn,
+  enableTraceInsights: isInsightsOn,
+  enableAutomaticTraceRemediation: isFixOn,
 };
 
 export function aiProject(projectId) {
@@ -321,7 +324,8 @@ export function aiReadiness() {
   return {
     lane: "Trace",
     isAiEnabled: projectSwitches.enableAi,
-    isLaneOn: projectSwitches.enableAutomaticTraceRemediation,
+    isInsightsOn: projectSwitches.enableTraceInsights,
+    isFixOn: projectSwitches.enableAutomaticTraceRemediation,
     connectedRepositoryCount: readinessMode === "connect" ? 0 : 2,
     blocker:
       readinessMode === "credits"

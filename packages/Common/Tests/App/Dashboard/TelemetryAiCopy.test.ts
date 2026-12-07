@@ -52,7 +52,7 @@ import { CardSelectOption } from "../../../UI/Components/CardSelect/CardSelect";
 const LINE_LIMIT: number = 150;
 const CARD_LIMIT: number = 210;
 
-describe("every lane has its words, its pages and its switch", () => {
+describe("every lane has its words, its pages and its two switches", () => {
   test.each(TELEMETRY_AI_LANE_LIST)("%s", (lane: TelemetryAiLane) => {
     const copy: TelemetryAiLaneCopy = TELEMETRY_AI_LANE_COPY[lane];
 
@@ -62,7 +62,10 @@ describe("every lane has its words, its pages and its switch", () => {
       TELEMETRY_AI_SWITCHES[lane].map((entry: { column: string }): string => {
         return entry.column;
       }),
-    ).toEqual([TELEMETRY_AI_LANES[lane].switchColumn]);
+    ).toEqual([
+      TELEMETRY_AI_LANES[lane].insightsSwitchColumn,
+      TELEMETRY_AI_LANES[lane].fixSwitchColumn,
+    ]);
     expect(PROJECT_AI_NOTICE_CONTEXT_COPY[copy.noticeContext]).toBeDefined();
   });
 });
@@ -142,12 +145,17 @@ describe("the Profiler's AI section", () => {
     );
   });
 
-  test("its switch is the rule turned on by default, named for what it does", () => {
-    const [findAndFix] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Profile];
+  test("its two switches separate read-only insights from opt-in pull requests", () => {
+    const [find, fix] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Profile];
 
-    expect(findAndFix!.title).toBe("Find and fix slow code");
-    expect(findAndFix!.description).toContain("pull request");
-    expect(findAndFix!.note).toBe("Needs a repository connected in Code.");
+    expect(find!.title).toBe("Find slow code");
+    expect(find!.description).toContain("Changes no code.");
+    expect(find!.note).toBeUndefined();
+
+    expect(fix!.title).toBe("Fix slow code with pull requests");
+    expect(fix!.description).toContain("pull request");
+    expect(fix!.description).toContain("Nothing is merged automatically.");
+    expect(fix!.note).toBe("Needs a repository connected in Code.");
   });
 
   test("its Fix step asks the one question every AI rule asks, in pull requests", () => {
@@ -472,20 +480,29 @@ describe("Traces' AI section", () => {
       expect(line).not.toContain("a pull request opened for it.");
     }
 
-    const [traceSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Trace];
+    const [, traceFixSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Trace];
 
-    expect(traceSwitch!.description).toContain("fixes what it can");
-    expect(traceSwitch!.description).not.toContain("to fix each");
+    expect(traceFixSwitch!.description).toContain("it can fix");
+    expect(traceFixSwitch!.description).not.toContain("to fix each");
   });
 
-  test("its switch is the rule turned on by default, named for what it does", () => {
-    const [findAndFix] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Trace];
+  test("its two switches separate read-only insights from opt-in pull requests", () => {
+    const [find, fix] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Trace];
 
-    expect(findAndFix!.column).toBe("enableAutomaticTraceRemediation");
-    expect(findAndFix!.title).toBe("Find and fix slow and failing operations");
-    expect(findAndFix!.description).toContain("missing tracing");
-    expect(findAndFix!.description).toContain("pull request");
-    expect(findAndFix!.note).toBe("Needs a repository connected in Code.");
+    expect(find!.column).toBe("enableTraceInsights");
+    expect(find!.title).toBe("Find slow and failing operations");
+    expect(find!.description).toContain("missing tracing");
+    expect(find!.description).toContain("Changes no code.");
+    expect(find!.note).toBeUndefined();
+
+    expect(fix!.column).toBe("enableAutomaticTraceRemediation");
+    expect(fix!.title).toBe(
+      "Fix slow and failing operations with pull requests",
+    );
+    expect(fix!.description).toContain("missing tracing");
+    expect(fix!.description).toContain("pull request");
+    expect(fix!.description).toContain("Nothing is merged automatically.");
+    expect(fix!.note).toBe("Needs a repository connected in Code.");
   });
 
   test("its Fix step's answers, in its words: a failing operation's pull request waits for the code to be found at fault", () => {
@@ -594,7 +611,9 @@ describe("Exceptions' AI section", () => {
     expect(off.insightTypes).toBe(
       TELEMETRY_AI_INSIGHTS_SCOPES[TelemetryAiLane.Exception].insightTypes,
     );
-    expect(off.emptyTitle).toBe("Finding and fixing exceptions is off");
+    expect(off.emptyTitle).toBe(
+      "OneUptime is not looking for new and rising exceptions",
+    );
     expect(copy.insightsOffEmptyDescription).toContain(
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Exception][0]!.title,
     );
@@ -651,19 +670,27 @@ describe("Exceptions' AI section", () => {
       expect(line).not.toMatch(/pull request for each\./u);
     }
 
-    const [exceptionSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Exception];
+    const [, exceptionFixSwitch] =
+      TELEMETRY_AI_SWITCHES[TelemetryAiLane.Exception];
 
-    expect(exceptionSwitch!.description).toContain("fixes what it can");
+    expect(exceptionFixSwitch!.description).toContain("it can fix");
   });
 
-  test("its switch is the rule turned on by default, named for what it does", () => {
-    const [findAndFix] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Exception];
+  test("its two switches separate read-only insights from opt-in pull requests", () => {
+    const [find, fix] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Exception];
 
-    expect(findAndFix!.column).toBe("enableAutomaticExceptionRemediation");
-    expect(findAndFix!.title).toBe("Find and fix new and rising exceptions");
-    expect(findAndFix!.description).toContain("no stack trace");
-    expect(findAndFix!.description).toContain("pull request");
-    expect(findAndFix!.note).toBe("Needs a repository connected in Code.");
+    expect(find!.column).toBe("enableExceptionInsights");
+    expect(find!.title).toBe("Find new and rising exceptions");
+    expect(find!.description).toContain("no stack trace");
+    expect(find!.description).toContain("Changes no code.");
+    expect(find!.note).toBeUndefined();
+
+    expect(fix!.column).toBe("enableAutomaticExceptionRemediation");
+    expect(fix!.title).toBe("Fix new and rising exceptions with pull requests");
+    expect(fix!.description).toContain("missing stack traces");
+    expect(fix!.description).toContain("pull request");
+    expect(fix!.description).toContain("Nothing is merged automatically.");
+    expect(fix!.note).toBe("Needs a repository connected in Code.");
   });
 
   test("its Fix step's answers: on its own, once the code is found at fault or the error expected", () => {
@@ -883,7 +910,7 @@ describe("Logs' AI section", () => {
     const words: string = "repeated errors, unlogged failures and noisy lines";
 
     expect(copy.insightsIntro).toBe(
-      "Every hour OneUptime checks your services' logs for repeated errors, unlogged failures and noisy lines, and files what it finds here with the evidence. OneUptime AI looks into each finding and opens a pull request to fix it, as your AI settings say.",
+      "Every hour OneUptime checks your services' logs for repeated errors, unlogged failures and noisy lines, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.",
     );
     expect(copy.insightsIntro).toContain(words);
     expect(
@@ -927,22 +954,29 @@ describe("Logs' AI section", () => {
       expect(line).not.toMatch(/pull request for each\./u);
     }
 
-    const [logSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Log];
+    const [, logFixSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Log];
 
-    expect(logSwitch!.description).toContain("fixes what it can");
+    expect(logFixSwitch!.description).toContain("it can fix");
   });
 
-  test("its switch is the rule turned on by default, named for the three kinds", () => {
-    const [findAndFix] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Log];
+  test("its two switches separate read-only insights from opt-in pull requests", () => {
+    const [find, fix] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Log];
 
-    expect(findAndFix!.column).toBe("enableAutomaticLogRemediation");
-    expect(findAndFix!.title).toBe(
-      "Find and fix error, missing and noisy logs",
+    expect(find!.column).toBe("enableLogInsights");
+    expect(find!.title).toBe("Find error, missing and noisy logs");
+    expect(find!.description).toContain("repeated errors");
+    expect(find!.description).toContain("unlogged failures");
+    expect(find!.description).toContain("noisy lines");
+    expect(find!.description).toContain("Changes no code.");
+    expect(find!.note).toBeUndefined();
+
+    expect(fix!.column).toBe("enableAutomaticLogRemediation");
+    expect(fix!.title).toBe(
+      "Fix error, missing and noisy logs with pull requests",
     );
-    expect(findAndFix!.description).toContain("repeated errors");
-    expect(findAndFix!.description).toContain("unlogged failures");
-    expect(findAndFix!.description).toContain("noisy lines");
-    expect(findAndFix!.note).toBe("Needs a repository connected in Code.");
+    expect(fix!.description).toContain("pull request");
+    expect(fix!.description).toContain("Nothing is merged automatically.");
+    expect(fix!.note).toBe("Needs a repository connected in Code.");
   });
 
   test("its Fix step's answers, in its words: an error log's pull request waits for the code to be found at fault", () => {
@@ -1044,19 +1078,28 @@ describe("Metrics' AI section", () => {
       expect(line).not.toMatch(/pull request for each\./u);
     }
 
-    const [metricSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric];
+    const [, metricFixSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric];
 
-    expect(metricSwitch!.description).toContain("fixes what it can");
+    expect(metricFixSwitch!.description).toContain("pull requests");
   });
 
-  test("its switch is the rule turned on by default, named for what it does", () => {
-    const [improve] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric];
+  test("its two switches separate read-only insights from opt-in pull requests", () => {
+    const [find, improve] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric];
 
-    expect(TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric]).toHaveLength(1);
+    expect(TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric]).toHaveLength(2);
+    expect(find!.column).toBe("enableMetricInsights");
+    expect(find!.title).toBe("Find metric problems and missing metrics");
+    expect(find!.description).toBe(
+      "Every hour OneUptime looks for metrics to improve and metrics that are missing, and files them in Insights. Changes no code.",
+    );
+    expect(find!.note).toBeUndefined();
+
     expect(improve!.column).toBe("enableAutomaticMetricRemediation");
-    expect(improve!.title).toBe("Improve metrics and add missing ones");
+    expect(improve!.title).toBe(
+      "Improve metrics and add missing ones with pull requests",
+    );
     expect(improve!.description).toBe(
-      "Every hour OneUptime looks for metrics to improve and for metrics that are missing. OneUptime AI fixes what it can with pull requests.",
+      "OneUptime AI opens pull requests to improve metrics and add missing ones. Nothing is merged automatically.",
     );
     expect(improve!.note).toBe("Needs a repository connected in Code.");
   });

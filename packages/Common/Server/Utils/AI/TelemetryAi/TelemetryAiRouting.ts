@@ -125,12 +125,13 @@ export default class TelemetryAiRouting {
 
     // Strictly `=== false`, as every enableAi read: unset means on.
     const isAiEnabled: boolean = data.project.enableAi !== false;
-    const isLaneOn: boolean = TelemetryAiRules.isLaneOn(
+    const isInsightsOn: boolean = TelemetryAiRules.isInsightsOn(
       data.project,
       data.lane,
     );
+    const isFixOn: boolean = TelemetryAiRules.isFixOn(data.project, data.lane);
 
-    if (!projectId || !isAiEnabled || !isLaneOn) {
+    if (!projectId || !isAiEnabled || !isInsightsOn) {
       return result;
     }
 
@@ -181,10 +182,10 @@ export default class TelemetryAiRouting {
       return result;
     }
 
-    // Nothing left to do for a problem with both.
+    // Nothing left to do for a problem with its investigation (and fix, if fixing is on).
     const open: Array<AIInsight> = problems.filter(
       (problem: AIInsight): boolean => {
-        return !problem.triageAiRunId || !problem.fixAiRunId;
+        return !problem.triageAiRunId || (isFixOn && !problem.fixAiRunId);
       },
     );
 
@@ -217,7 +218,8 @@ export default class TelemetryAiRouting {
     const workByService: Map<string, TelemetryAiWork> =
       TelemetryAiRules.decideForServices({
         isAiEnabled,
-        isLaneOn,
+        isInsightsOn,
+        isFixOn,
         rules,
         serviceIds,
         services,

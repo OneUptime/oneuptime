@@ -4534,7 +4534,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Boolean,
     title: "Enable Insight Fix Tasks",
     description:
-      "When enabled, insights whose deterministic evidence points at code (new or spiking exceptions with a resolvable repository, trace-latency regressions with span-tree findings) automatically queue an AI agent task that opens a pull request with a proposed fix, ready for review. Honors any open-PR cap set on the repository. Pull requests are always human-reviewed — nothing merges automatically. On for new projects created in OneUptime; projects that existed before keep their setting.",
+      "When enabled, insights whose deterministic evidence points at code (new or spiking exceptions with a resolvable repository, trace-latency regressions with span-tree findings) automatically queue an AI agent task that opens a pull request with a proposed fix, ready for review. Honors any open-PR cap set on the repository. Pull requests are always human-reviewed — nothing merges automatically. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on.",
     defaultValue: false,
     example: true,
   })
@@ -4546,18 +4546,55 @@ export default class Project extends TenantModel {
   public enableInsightFixTasks?: boolean = undefined;
 
   /*
-   * Profiles → AI → Settings: "Find and fix slow code". While it is on,
-   * OneUptime reads each service's profiles once an hour for functions of
-   * its own code that take a large or growing share of its time, files each
-   * as an insight, and OneUptime AI looks into it and opens a pull request
-   * that makes it faster - in a connected repository, on the Runner that
-   * repository picks, never merged. Profile AI rules (AutoRemediationRule
-   * with triggerEntityType Profile), when there are any, narrow which
-   * services' slow code is worked on and how (Types/AI/TelemetryAi). On for
-   * new projects - the rule "turned on by default" the maintainer asked for
-   * - and off for projects that existed before, so an upgrade spends no AI
-   * credits and opens no pull request unasked. Enable AI turns it off with
-   * everything else.
+   * Profiles → AI → Settings: "Find slow code". On by default for every
+   * project (existing and new): once an hour OneUptime reads each service's
+   * profiles for functions of its own code that take a large or growing
+   * share of its time and files each as an insight in Profiles → AI →
+   * Insights (read-only — changes no code). When AI is enabled, OneUptime AI
+   * also looks into each finding. Opening pull requests automatically is
+   * controlled separately by enableAutomaticProfileRemediation (off by
+   * default).
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Enable Profile Insights",
+    description:
+      "When enabled, OneUptime reads each service's profiles once an hour for functions of its own code that take a large or growing share of its time and files each as an insight in Profiles → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Profile AI rules say. On by default.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: true,
+    type: ColumnType.Boolean,
+  })
+  public enableProfileInsights?: boolean = undefined;
+
+  /*
+   * Profiles → AI → Settings: "Fix slow code with pull requests". While both
+   * this and enableProfileInsights are on, OneUptime AI opens a pull request
+   * that makes each slow function it found faster - in a connected
+   * repository, on the Runner that repository picks, never merged. Profile
+   * AI rules (AutoRemediationRule with triggerEntityType Profile), when
+   * there are any, narrow which services' slow code is fixed and how
+   * (Types/AI/TelemetryAi). Off by default (for new projects too) so opening
+   * pull requests stays opt-in; projects that already turned it on keep it
+   * on. Enable AI turns it off with everything else.
    */
   @ColumnAccessControl({
     create: [Permission.User],
@@ -4578,7 +4615,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Boolean,
     title: "Enable Automatic Profile Remediation",
     description:
-      "When enabled, OneUptime reads each service's profiles once an hour for functions of its own code that take a large or growing share of its time and files each as an insight, and OneUptime AI looks into it and opens a pull request that makes it faster, in a repository connected through the GitHub App. Pull requests are never merged automatically, and honor the repository's open pull request cap. Profile AI rules, when there are any, choose which services' slow code is worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. On for new projects created in OneUptime; projects that existed before keep it off. Requires AI to be enabled.",
+      "When enabled alongside Enable Profile Insights, OneUptime AI opens pull requests to make slow functions found in your profiles faster, in a repository connected in Code. Pull requests are never merged automatically, and honor the repository's open pull request cap. Profile AI rules, when there are any, choose which services' slow code is worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on. Requires AI to be enabled.",
     defaultValue: false,
     example: true,
   })
@@ -4590,21 +4627,57 @@ export default class Project extends TenantModel {
   public enableAutomaticProfileRemediation?: boolean = undefined;
 
   /*
-   * Traces → AI → Settings: "Find and fix slow and failing operations".
-   * While it is on, OneUptime reads each service's traces once an hour for
-   * operations that are slow (their slowest requests repeat a pattern that
-   * costs them real time), that fail (with the error they fail with), or
-   * whose traces cannot say why (Utils/Traces/TraceInsight), files each as
-   * an insight, and OneUptime AI looks into it and opens a pull request
-   * that fixes the code or adds the tracing it lacks - in a connected
-   * repository, on the Runner that repository picks, never merged. A
-   * failing operation's pull request opens on its own only once the
-   * investigation found the code at fault. Trace AI rules
+   * Traces → AI → Settings: "Find slow and failing operations". On by
+   * default for every project (existing and new): once an hour OneUptime
+   * reads each service's traces for slow operations, failing operations and
+   * missing tracing (Utils/Traces/TraceInsight) and files each as an insight
+   * in Traces → AI → Insights (read-only — changes no code). When AI is
+   * enabled, OneUptime AI also looks into each finding. Opening pull
+   * requests automatically is controlled separately by
+   * enableAutomaticTraceRemediation (off by default).
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Enable Trace Insights",
+    description:
+      "When enabled, OneUptime reads each service's traces once an hour for operations that are slow, operations that fail, and operations or services whose traces cannot say why, and files each as an insight in Traces → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Trace AI rules say. On by default.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: true,
+    type: ColumnType.Boolean,
+  })
+  public enableTraceInsights?: boolean = undefined;
+
+  /*
+   * Traces → AI → Settings: "Fix slow and failing operations with pull
+   * requests". While both this and enableTraceInsights are on, OneUptime AI
+   * opens a pull request that fixes the code or adds the tracing it lacks -
+   * in a connected repository, on the Runner that repository picks, never
+   * merged. A failing operation's pull request opens on its own only once
+   * the investigation found the code at fault. Trace AI rules
    * (AutoRemediationRule with triggerEntityType Trace), when there are any,
-   * narrow which services' problems are worked on and how
-   * (Types/AI/TelemetryAi). On for new projects, off for projects that
-   * existed before, so an upgrade spends no AI credits and opens no pull
-   * request unasked. Enable AI turns it off with everything else.
+   * narrow which services' problems are fixed and how (Types/AI/TelemetryAi).
+   * Off by default (for new projects too) so opening pull requests stays
+   * opt-in; projects that already turned it on keep it on. Enable AI turns
+   * it off with everything else.
    */
   @ColumnAccessControl({
     create: [Permission.User],
@@ -4625,7 +4698,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Boolean,
     title: "Enable Automatic Trace Remediation",
     description:
-      "When enabled, OneUptime reads each service's traces once an hour for operations that are slow (their slowest requests repeat a pattern that costs them real time, such as the same database query run many times), operations that fail, and operations or services whose traces cannot say why, and files each as an insight; OneUptime AI looks into it and opens a pull request that fixes the code or adds the tracing it lacks, in a repository connected in Code. A failing operation's pull request opens on its own only once the investigation finds the code at fault. Pull requests are never merged automatically, and honor the repository's open pull request cap. Trace AI rules, when there are any, choose which services' problems are worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. On for new projects created in OneUptime; projects that existed before keep it off. Requires AI to be enabled.",
+      "When enabled alongside Enable Trace Insights, OneUptime AI opens pull requests that fix slow or failing operations or add missing tracing, in a repository connected in Code. A failing operation's pull request opens on its own only once the investigation finds the code at fault. Pull requests are never merged automatically, and honor the repository's open pull request cap. Trace AI rules, when there are any, choose which services' problems are worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on. Requires AI to be enabled.",
     defaultValue: false,
     example: true,
   })
@@ -4637,22 +4710,58 @@ export default class Project extends TenantModel {
   public enableAutomaticTraceRemediation?: boolean = undefined;
 
   /*
-   * Exceptions → AI → Settings: "Find and fix new and rising exceptions".
-   * While it is on, OneUptime looks for new and rising exceptions on every
-   * look of its insight scanner (every 15 minutes), and for services whose
-   * exceptions carry no stack trace, files each as an insight, and
-   * OneUptime AI looks into it and opens a pull request: one that fixes the
-   * code when the investigation finds the code at fault, one that improves
-   * how the code handles an expected error, or one that makes a service
-   * record stack traces - in a connected repository, on the Runner that
-   * repository picks, never merged (Utils/Exceptions/ExceptionInsight).
-   * Exception AI rules (AutoRemediationRule with triggerEntityType
-   * Exception), when there are any, narrow which services' exceptions are
-   * worked on and how (Types/AI/TelemetryAi). New and spiking exceptions
-   * were AI Insights' before: while this is off they still are, as AI
-   * Insights' own switches say. On for new projects, off for projects that
-   * existed before, so an upgrade changes nothing about how their
-   * exceptions are handled. Enable AI turns it off with everything else.
+   * Exceptions → AI → Settings: "Find new and rising exceptions". On by
+   * default for every project (existing and new): every 15 minutes OneUptime
+   * looks for new exceptions, rising exceptions, and services whose
+   * exceptions carry no stack trace (Utils/Exceptions/ExceptionInsight) and
+   * files each as an insight in Exceptions → AI → Insights (read-only —
+   * changes no code). When AI is enabled, OneUptime AI also looks into each
+   * finding. Opening pull requests automatically is controlled separately by
+   * enableAutomaticExceptionRemediation (off by default).
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Enable Exception Insights",
+    description:
+      "When enabled, OneUptime looks every 15 minutes for new exceptions, exceptions that suddenly happen far more often than usual, and services whose exceptions carry no stack trace, and files each as an insight in Exceptions → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Exception AI rules say. While this is off, new and spiking exceptions are left to AI Insights' own settings. On by default.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: true,
+    type: ColumnType.Boolean,
+  })
+  public enableExceptionInsights?: boolean = undefined;
+
+  /*
+   * Exceptions → AI → Settings: "Fix new and rising exceptions with pull
+   * requests". While both this and enableExceptionInsights are on, OneUptime
+   * AI opens a pull request in a connected repository, on the Runner that
+   * repository picks, never merged: one that fixes the code when the
+   * investigation finds the code at fault, one that improves how the code
+   * handles an expected error, or one that makes a service record stack
+   * traces (Utils/Exceptions/ExceptionInsight). Exception AI rules
+   * (AutoRemediationRule with triggerEntityType Exception), when there are
+   * any, narrow which services' exceptions are fixed and how
+   * (Types/AI/TelemetryAi). Off by default (for new projects too) so opening
+   * pull requests stays opt-in; projects that already turned it on keep it
+   * on. Enable AI turns it off with everything else.
    */
   @ColumnAccessControl({
     create: [Permission.User],
@@ -4673,7 +4782,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Boolean,
     title: "Enable Automatic Exception Remediation",
     description:
-      "When enabled, OneUptime looks every 15 minutes for new exceptions, exceptions that suddenly happen far more often than usual, and services whose exceptions carry no stack trace, and files each as an insight; OneUptime AI looks into it and opens a pull request in a repository connected in Code: one that fixes the code when the investigation finds the code at fault, one that improves how the code handles an expected error such as invalid input, or one that makes the service record stack traces. An exception's pull request opens only for an exception raised in your own code. Pull requests are never merged automatically, and honor the repository's open pull request cap. Exception AI rules, when there are any, choose which services' exceptions are worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. While this is off, new and spiking exceptions are handled by AI Insights' own settings. On for new projects created in OneUptime; projects that existed before keep it off. Requires AI to be enabled.",
+      "When enabled alongside Enable Exception Insights, OneUptime AI opens pull requests in a repository connected in Code: one that fixes the code when the investigation finds the code at fault, one that improves how the code handles an expected error such as invalid input, or one that makes the service record stack traces. An exception's pull request opens only for an exception raised in your own code. Pull requests are never merged automatically, and honor the repository's open pull request cap. Exception AI rules, when there are any, choose which services' exceptions are worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on. Requires AI to be enabled.",
     defaultValue: false,
     example: true,
   })
@@ -4685,37 +4794,56 @@ export default class Project extends TenantModel {
   public enableAutomaticExceptionRemediation?: boolean = undefined;
 
   /*
-   * Logs → AI → Settings: "Find and fix error, missing and noisy logs".
-   * While it is on, OneUptime reads each service's logs once an hour for an
-   * error it logs again and again (with no exception: an error with one is
-   * the Exceptions product's), for requests that fail without writing a log
-   * line, for logs that carry no trace context, and for one line that floods
-   * them (Utils/Logs/LogInsight), files each as an insight, and OneUptime AI
-   * looks into it and opens a pull request that fixes the code behind the
-   * error, logs what is not logged, or logs the noisy line less - in a
-   * connected repository, on the Runner that repository picks, never
-   * merged. An error log's pull request opens on its own only once the
-   * investigation found the code at fault. Log AI rules
-   * (AutoRemediationRule with triggerEntityType Log), when there are any,
-   * narrow which services' problems are worked on and how
-   * (Types/AI/TelemetryAi). On for new projects, off for projects that
-   * existed before, so an upgrade spends no AI credits and opens no pull
-   * request unasked. Enable AI turns it off with everything else.
+   * Metrics → AI → Settings: "Find metric problems and missing metrics". On
+   * by default for every project (existing and new): once an hour OneUptime
+   * reads each hour's metrics for attributes that take too many values,
+   * histograms whose buckets do not fit their values, and busy services that
+   * send no metrics for their requests (Utils/Metrics/MetricInsight) and
+   * files each as an insight in Metrics → AI → Insights (read-only — changes
+   * no code). When AI is enabled, OneUptime AI also looks into each finding.
+   * Opening pull requests automatically is controlled separately by
+   * enableAutomaticMetricRemediation (off by default).
    */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Enable Metric Insights",
+    description:
+      "When enabled, OneUptime reads each hour's metrics for attributes that take too many values (and metric names with IDs in them), for histograms whose buckets do not fit their values, and for busy services that send traces but no metrics for their requests, and files each as an insight in Metrics → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Metric AI rules say. On by default.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: true,
+    type: ColumnType.Boolean,
+  })
+  public enableMetricInsights?: boolean = undefined;
+
   /*
-   * Metrics → AI → Settings: "Improve metrics and add missing ones". While
-   * it is on, OneUptime reads each hour's metrics for attributes that take
-   * too many values (and metric names with ids in them), for histograms
-   * whose buckets do not fit their values, and for busy services that send
-   * traces but no metrics (Utils/Metrics/MetricInsight), files each as an
-   * insight, and OneUptime AI looks into it and opens a pull request that
-   * improves the metric or adds the missing ones - in a connected
-   * repository, on the Runner that repository picks, never merged. Metric
-   * AI rules (AutoRemediationRule with triggerEntityType Metric), when there
-   * are any, narrow which services' problems are worked on and how
-   * (Types/AI/TelemetryAi). On for new projects, off for projects that
-   * existed before, so an upgrade spends no AI credits and opens no pull
-   * request unasked. Enable AI turns it off with everything else.
+   * Metrics → AI → Settings: "Improve metrics and add missing ones with pull
+   * requests". While both this and enableMetricInsights are on, OneUptime AI
+   * opens a pull request that improves the metric or adds the missing ones -
+   * in a connected repository, on the Runner that repository picks, never
+   * merged. Metric AI rules (AutoRemediationRule with triggerEntityType
+   * Metric), when there are any, narrow which services' problems are fixed
+   * and how (Types/AI/TelemetryAi). Off by default (for new projects too) so
+   * opening pull requests stays opt-in; projects that already turned it on
+   * keep it on. Enable AI turns it off with everything else.
    */
   @ColumnAccessControl({
     create: [Permission.User],
@@ -4736,7 +4864,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Boolean,
     title: "Enable Automatic Metric Remediation",
     description:
-      "When enabled, OneUptime reads each hour's metrics for attributes that take too many values (such as user IDs or full URLs) and metric names with IDs in them, for histograms whose buckets do not fit the values they record, and for busy services that send traces but no metrics, and files each as an insight; OneUptime AI looks into it and opens a pull request that improves the metric or adds the missing metrics, in a repository connected in Code. Pull requests are never merged automatically, and honor the repository's open pull request cap. Metric AI rules, when there are any, choose which services' problems are worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. On for new projects created in OneUptime; projects that existed before keep it off. Requires AI to be enabled.",
+      "When enabled alongside Enable Metric Insights, OneUptime AI opens pull requests that improve metrics or add missing ones, in a repository connected in Code. Pull requests are never merged automatically, and honor the repository's open pull request cap. Metric AI rules, when there are any, choose which services' problems are worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on. Requires AI to be enabled.",
     defaultValue: false,
     example: true,
   })
@@ -4747,6 +4875,59 @@ export default class Project extends TenantModel {
   })
   public enableAutomaticMetricRemediation?: boolean = undefined;
 
+  /*
+   * Logs → AI → Settings: "Find error, missing and noisy logs". On by
+   * default for every project (existing and new): once an hour OneUptime
+   * reads each service's logs for repeated errors, unlogged failures, logs
+   * with no trace context, and noisy lines (Utils/Logs/LogInsight) and files
+   * each as an insight in Logs → AI → Insights (read-only — changes no
+   * code). When AI is enabled, OneUptime AI also looks into each finding.
+   * Opening pull requests automatically is controlled separately by
+   * enableAutomaticLogRemediation (off by default).
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Enable Log Insights",
+    description:
+      "When enabled, OneUptime reads each service's logs once an hour for repeated errors (without an exception), requests that fail without writing a log line, logs that carry no trace context, and noisy lines that flood them, and files each as an insight in Logs → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Log AI rules say. On by default.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: true,
+    type: ColumnType.Boolean,
+  })
+  public enableLogInsights?: boolean = undefined;
+
+  /*
+   * Logs → AI → Settings: "Fix error, missing and noisy logs with pull
+   * requests". While both this and enableLogInsights are on, OneUptime AI
+   * opens a pull request that fixes the code behind the error, logs what is
+   * not logged, or logs the noisy line less - in a connected repository, on
+   * the Runner that repository picks, never merged. An error log's pull
+   * request opens on its own only once the investigation found the code at
+   * fault. Log AI rules (AutoRemediationRule with triggerEntityType Log),
+   * when there are any, narrow which services' problems are fixed and how
+   * (Types/AI/TelemetryAi). Off by default (for new projects too) so opening
+   * pull requests stays opt-in; projects that already turned it on keep it
+   * on. Enable AI turns it off with everything else.
+   */
   @ColumnAccessControl({
     create: [Permission.User],
     read: [
@@ -4766,7 +4947,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Boolean,
     title: "Enable Automatic Log Remediation",
     description:
-      "When enabled, OneUptime reads each service's logs once an hour for an error message it logs again and again (one without an exception: errors with an exception are fixed from Exceptions), for requests that fail without writing a log line, for logs that carry no trace context, and for one message that makes up a large share of its logs, and files each as an insight; OneUptime AI looks into it and opens a pull request that fixes the code behind the error, adds the logging that is missing or logs the noisy message less, in a repository connected in Code. An error log's pull request opens on its own only once the investigation finds the code at fault. Pull requests never copy log lines, are never merged automatically, and honor the repository's open pull request cap. Log AI rules, when there are any, choose which services' problems are worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. On for new projects created in OneUptime; projects that existed before keep it off. Requires AI to be enabled.",
+      "When enabled alongside Enable Log Insights, OneUptime AI opens pull requests that fix the code behind repeated error logs, add missing logging, or turn down noisy log lines, in a repository connected in Code. An error log's pull request opens on its own only once the investigation finds the code at fault. Pull requests never copy log lines, are never merged automatically, and honor the repository's open pull request cap. Log AI rules, when there are any, choose which services' problems are worked on, whether a person approves the pull request first, and which repositories and LLM provider are used. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on. Requires AI to be enabled.",
     defaultValue: false,
     example: true,
   })

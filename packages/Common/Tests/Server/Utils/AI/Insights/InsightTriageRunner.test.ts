@@ -796,6 +796,7 @@ describe("InsightTriageRunner.executeTriage - slow code", () => {
     return {
       id: projectId,
       enableAi: true,
+      enableProfileInsights: true,
       enableAutomaticProfileRemediation: true,
     } as unknown as Project;
   }
@@ -806,7 +807,8 @@ describe("InsightTriageRunner.executeTriage - slow code", () => {
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue({
       ...decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: { rulesSetUp: false, matchingRules: [] },
       }),
       investigationRepositories: {
@@ -850,7 +852,8 @@ describe("InsightTriageRunner.executeTriage - slow code", () => {
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(
       decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: null,
       }),
     );
@@ -955,12 +958,14 @@ describe("InsightTriageRunner.executeTriage - Traces' findings", () => {
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
       id: projectId,
       enableAi: true,
+      enableTraceInsights: true,
       enableAutomaticTraceRemediation: true,
     } as unknown as Project);
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(
       decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: { rulesSetUp: false, matchingRules: [] },
       }),
     );
@@ -1032,6 +1037,7 @@ describe("InsightTriageRunner.executeTriage - Traces' findings", () => {
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
       id: projectId,
       enableAi: true,
+      enableTraceInsights: true,
       enableAutomaticTraceRemediation: true,
     } as unknown as Project);
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(null);
@@ -1070,13 +1076,17 @@ describe("InsightTriageRunner.executeTriage - Exceptions' AI section", () => {
     jest.restoreAllMocks();
   });
 
-  function exceptionsProject(isLaneOn: boolean): Project {
+  function exceptionsProject(
+    isInsightsOn: boolean,
+    isFixOn: boolean = isInsightsOn,
+  ): Project {
     return {
       id: projectId,
       enableAi: true,
       enableInsightFixTasks: true,
       autoArchiveNonActionableExceptions: true,
-      enableAutomaticExceptionRemediation: isLaneOn,
+      enableExceptionInsights: isInsightsOn,
+      enableAutomaticExceptionRemediation: isFixOn,
     } as unknown as Project;
   }
 
@@ -1084,7 +1094,8 @@ describe("InsightTriageRunner.executeTriage - Exceptions' AI section", () => {
     return {
       ...decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: { rulesSetUp: false, matchingRules: [] },
       }),
       investigationRepositories: {
@@ -1337,12 +1348,14 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
       jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
         id: projectId,
         enableAi: true,
+        enableLogInsights: true,
         enableAutomaticLogRemediation: true,
       } as unknown as Project);
       jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(
         decideTelemetryAiWork({
           isAiEnabled: true,
-          isLaneOn: true,
+          isInsightsOn: true,
+          isFixOn: true,
           rules: { rulesSetUp: false, matchingRules: [] },
         }),
       );
@@ -1418,6 +1431,7 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
       jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
         id: projectId,
         enableAi: true,
+        enableLogInsights: true,
         enableAutomaticLogRemediation: true,
       } as unknown as Project);
       jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(null);
@@ -1471,12 +1485,14 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
       id: projectId,
       enableAi: true,
+      enableMetricInsights: true,
       enableAutomaticMetricRemediation: true,
     } as unknown as Project);
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(
       decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: { rulesSetUp: false, matchingRules: [] },
       }),
     );
@@ -1596,6 +1612,7 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
       id: projectId,
       enableAi: true,
+      enableMetricInsights: true,
       enableAutomaticMetricRemediation: true,
     } as unknown as Project);
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(null);
@@ -1663,6 +1680,7 @@ describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
       jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
         id: projectId,
         enableAi: true,
+        enableMetricInsights: true,
         enableAutomaticMetricRemediation: true,
       } as unknown as Project);
       jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue({

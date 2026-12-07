@@ -577,14 +577,17 @@ describe("InsightFixRouting - it never throws", () => {
  * exception: the section's switch leaves it alone.
  */
 describe("InsightFixRouting - Exceptions' AI section", () => {
-  test("its switch on: no exception fix from here, for either kind", async () => {
+  test("its insights and fix switches on: no exception fix from here, for either kind", async () => {
     for (const insightType of [
       AIInsightType.NewException,
       AIInsightType.ExceptionSpike,
     ]) {
       const result: { fixAiRunId?: ObjectID | undefined } = await route(
         makeExceptionInsight({ insightType }),
-        makeProject({ enableAutomaticExceptionRemediation: true }),
+        makeProject({
+          enableExceptionInsights: true,
+          enableAutomaticExceptionRemediation: true,
+        }),
       );
 
       expect(result.fixAiRunId).toBeUndefined();
@@ -594,12 +597,15 @@ describe("InsightFixRouting - Exceptions' AI section", () => {
     expect(createExceptionRunMock).not.toHaveBeenCalled();
   });
 
-  test("its switch off, or unset: the exception's fix as it always was", async () => {
+  test("its fix switch off (even with read-only insights on), or unset: the exception's fix as it always was", async () => {
     expect(
       (
         await route(
           makeExceptionInsight(),
-          makeProject({ enableAutomaticExceptionRemediation: false }),
+          makeProject({
+            enableExceptionInsights: true,
+            enableAutomaticExceptionRemediation: false,
+          }),
         )
       ).fixAiRunId,
     ).toBeDefined();
@@ -614,7 +620,10 @@ describe("InsightFixRouting - Exceptions' AI section", () => {
       (
         await route(
           makeLatencyInsight(),
-          makeProject({ enableAutomaticExceptionRemediation: true }),
+          makeProject({
+            enableExceptionInsights: true,
+            enableAutomaticExceptionRemediation: true,
+          }),
         )
       ).fixAiRunId,
     ).toBeDefined();

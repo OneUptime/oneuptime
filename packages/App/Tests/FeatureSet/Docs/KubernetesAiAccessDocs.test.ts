@@ -1070,18 +1070,18 @@ describe("enabling AI investigations and postmortems, on the AI SRE page", () =>
       "enableAutomaticAlertInvestigation",
       "enableAutomaticPostmortemDraft",
       "enableAiInsights",
-      "enableInsightFixTasks",
     ]) {
       expect(list).toContain(`"${column}"`);
     }
 
     /*
-     * Fixing starts off; the pull requests that are part of it are each
-     * auto remediation rule's, and open only while it is on.
+     * Fixing and automatic pull requests start off: a project opts in
+     * explicitly.
      */
     for (const column of [
       "enableAutomaticIncidentRemediation",
       "enableAutomaticAlertRemediation",
+      "enableInsightFixTasks",
     ]) {
       expect(list).not.toContain(`"${column}"`);
     }
@@ -1138,7 +1138,7 @@ describe("enabling AI investigations and postmortems, on the AI SRE page", () =>
     expect(codeFixes).not.toContain("**on by default for new projects**");
     expect(codeFixes).not.toContain("set independently");
     expect(insights).toContain(
-      "All three settings are **on by default for new projects**",
+      "**Watch telemetry for problems** and **Archive exceptions that are expected** are **on by default for new projects**, while **Open a fix pull request when an insight points at your code** starts **off** until you turn it on",
     );
     expect(insights).not.toMatch(/off by default/i);
   });
