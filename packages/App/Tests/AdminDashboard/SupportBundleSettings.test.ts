@@ -133,6 +133,7 @@ describe("summarizeSupportBundleSettings", () => {
 
     config.disableSignup = true;
     config.requireSsoForLogin = false;
+    config.requireTwoFactorAuthForMasterAdmins = true;
     config.emailServerType = EmailServerType.CustomSMTP;
     config.smtpTransportType = MailTransportType.MicrosoftGraph;
     config.callAndSmsProvider = CallAndSmsProvider.Gateway;
@@ -147,6 +148,7 @@ describe("summarizeSupportBundleSettings", () => {
     expect(Object.keys(summary)).toEqual(["switches", "kinds", "numbers"]);
     expect(switches["disableSignup"]).toBe(true);
     expect(switches["requireSsoForLogin"]).toBe(false);
+    expect(switches["requireTwoFactorAuthForMasterAdmins"]).toBe(true);
     // One the install never set is said as not set.
     expect(switches["disableMagicLinkLogin"]).toBeNull();
     expect(kinds).toMatchObject({

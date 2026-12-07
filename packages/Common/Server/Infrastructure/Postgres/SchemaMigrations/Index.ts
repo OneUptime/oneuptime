@@ -1369,6 +1369,7 @@ import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddC
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
 import { AddMultiProviderSmsAndCall1809330020000 } from "./1809330020000-AddMultiProviderSmsAndCall";
 import { IndexSmsAndCallProviderIds1809330030000 } from "./1809330030000-IndexSmsAndCallProviderIds";
+import { AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000 } from "./1809342000000-AddGlobalConfigRequireTwoFactorAuthForMasterAdmins";
 
 export default [
   InitialMigration,
@@ -2742,4 +2743,5 @@ export default [
   AddCustomDomainCertificateNotice1809330010000,
   AddMultiProviderSmsAndCall1809330020000,
   IndexSmsAndCallProviderIds1809330030000,
+  AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000,
 ];
