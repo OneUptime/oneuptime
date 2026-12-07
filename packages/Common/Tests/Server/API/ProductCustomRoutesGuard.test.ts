@@ -1045,6 +1045,23 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
         "GitHub calls it, with its App's events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
     },
   },
+  "packages/Common/Server/API/CodeHostWebhookAPI.ts": {
+    products: [ProductKey.Code],
+    leftAlone: {
+      '"/gitlab/webhook"':
+        "GitLab calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitlab/webhook/:codeRepositoryId"':
+        "GitLab calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/forgejo/webhook"':
+        "Forgejo calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/forgejo/webhook/:codeRepositoryId"':
+        "Forgejo calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitea/webhook"':
+        "Gitea calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitea/webhook/:codeRepositoryId"':
+        "Gitea calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+    },
+  },
   // A rule's table is its product's: any product's rule can be run.
   "packages/App/FeatureSet/BaseAPI/API/RuleRun.ts": {
     products: ANY_PRODUCT,

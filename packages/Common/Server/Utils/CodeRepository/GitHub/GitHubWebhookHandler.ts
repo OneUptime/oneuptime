@@ -39,6 +39,9 @@ import ProductionReviewGitHubTrigger from "../ProductionReview/ProductionReviewG
 import { ProductionReviewTrigger } from "../../../../Types/CodeRepository/ProductionReview";
 import { CodeRepositorySetting } from "../../../../Types/CodeRepository/CodeRepositorySetting";
 import ProductBrandingText from "../../ProductBrandingText";
+import CiFailureAutoRepair, {
+  CiFailureAutoRepairResult,
+} from "../../AI/CodeFix/CiFailureAutoRepair";
 
 /*
  * The interactive half of the GitHub App: everything between a verified
@@ -150,6 +153,10 @@ export default class GitHubWebhookHandler {
           return await GitHubWebhookHandler.handlePullRequestEvent(data);
         case GitHubWebhookEvent.CheckSuite:
           return await GitHubWebhookHandler.handleCheckSuiteEvent(data.payload);
+        case GitHubWebhookEvent.CheckRun:
+          return await GitHubWebhookHandler.handleCheckRunEvent(data);
+        case GitHubWebhookEvent.WorkflowRun:
+          return await GitHubWebhookHandler.handleWorkflowRunEvent(data);
         default:
           return NOT_HANDLED("event-not-interactive");
       }
@@ -209,7 +216,9 @@ export default class GitHubWebhookHandler {
       event === GitHubWebhookEvent.PullRequest ||
       event === GitHubWebhookEvent.PullRequestReview ||
       event === GitHubWebhookEvent.PullRequestReviewComment ||
-      event === GitHubWebhookEvent.CheckSuite
+      event === GitHubWebhookEvent.CheckSuite ||
+      event === GitHubWebhookEvent.CheckRun ||
+      event === GitHubWebhookEvent.WorkflowRun
     );
   }
 
@@ -229,6 +238,51 @@ export default class GitHubWebhookHandler {
         outcome === GitHubFixPullRequestOutcome.CiRead ||
         outcome === GitHubFixPullRequestOutcome.DueForRead,
       outcome: outcome,
+    };
+  }
+
+  /*
+   * A check run that completed with a failure: if it belongs to an open
+   * OneUptime-authored pull request, CiFailureAutoRepair decides whether to
+   * enqueue a bounded CI repair revision on the PR's existing branch (#13179).
+   */
+  private static async handleCheckRunEvent(data: {
+    deliveryId: string | undefined;
+    payload: JSONObject;
+  }): Promise<GitHubWebhookHandlingResult> {
+    const result: CiFailureAutoRepairResult =
+      await CiFailureAutoRepair.onGitHubCheckRunEvent({
+        payload: data.payload,
+        deliveryId: data.deliveryId,
+      });
+
+    return {
+      handled: result.enqueued,
+      outcome: result.outcome,
+      ...(result.aiRunId ? { aiRunId: result.aiRunId } : {}),
+    };
+  }
+
+  /*
+   * A GitHub Actions workflow run that completed with a failure: if it
+   * belongs to an open OneUptime-authored pull request, CiFailureAutoRepair
+   * reads bounded, redacted failing job logs and decides whether to enqueue a
+   * repair revision on the existing PR branch (#13179).
+   */
+  private static async handleWorkflowRunEvent(data: {
+    deliveryId: string | undefined;
+    payload: JSONObject;
+  }): Promise<GitHubWebhookHandlingResult> {
+    const result: CiFailureAutoRepairResult =
+      await CiFailureAutoRepair.onGitHubWorkflowRunEvent({
+        payload: data.payload,
+        deliveryId: data.deliveryId,
+      });
+
+    return {
+      handled: result.enqueued,
+      outcome: result.outcome,
+      ...(result.aiRunId ? { aiRunId: result.aiRunId } : {}),
     };
   }
 

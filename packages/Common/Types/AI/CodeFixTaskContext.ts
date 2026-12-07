@@ -233,6 +233,38 @@ export interface CodeHostPullRequestTaskContext {
 }
 
 /*
+ * An interactive comment command from a non-GitHub code host (GitLab,
+ * Forgejo, or Gitea) that queued an AI run. Captures repository, host,
+ * conversation number, command type, and comment ids at trigger time so
+ * deduplication, status, and cancel work uniformly across hosts.
+ */
+export interface CodeHostCommandTaskContext {
+  // The OneUptime CodeRepository row this conversation belongs to.
+  codeRepositoryId: string;
+  // The repository's host: GitLab, or Forgejo (which covers Gitea too).
+  provider: CodeRepositoryType;
+  organizationName: string;
+  repositoryName: string;
+  commandType: GitHubCommandType;
+  // UNTRUSTED. What the human wrote after the mention. May be empty.
+  instruction: string;
+  // Exactly one of issueNumber or pullRequestNumber is set.
+  issueNumber?: number | undefined;
+  pullRequestNumber?: number | undefined;
+  // Head branch captured at trigger time for non-fork merge/pull requests.
+  pullRequestHeadRefName?: string | undefined;
+  isPullRequestFromFork?: boolean | undefined;
+  // The note or comment id that triggered this run.
+  triggerCommentId?: number | undefined;
+  // The host login that issued the command. Attribution, never authority.
+  triggeredByLogin?: string | undefined;
+  // The acknowledgement note or comment id posted in the thread.
+  acknowledgementCommentId?: number | undefined;
+  // The webhook delivery id that triggered this run.
+  webhookDeliveryId?: string | undefined;
+}
+
+/*
  * The pull request a production review task is about, whichever host it is
  * on: GitHub's from `github`, every other host's from `codeHostPullRequest`.
  */
@@ -716,6 +748,11 @@ export interface CodeFixTaskContext {
    */
   codeHostPullRequest?: CodeHostPullRequestTaskContext | undefined;
   /*
+   * Interactive @oneuptime command triggered from a GitLab, Forgejo, or
+   * Gitea issue or merge/pull request comment.
+   */
+  codeHostCommand?: CodeHostCommandTaskContext | undefined;
+  /*
    * ImproveInstrumentation / FixFromIncident opened on their own: the code
    * repositories the auto remediation rules that opened the run allow it to
    * be made in (Types/CodeRepository/CodeRepositoryAllowance). Absent - on
@@ -739,6 +776,146 @@ export interface CodeFixTaskContext {
    * repository is resolved from the run's facts, as for every other run.
    */
   pickedCodeRepositoryId?: string | undefined;
+  /*
+   * System-authored CI failure auto-repair revision on an open OneUptime AI
+   * pull request (Issue #13179). Carried alongside `github` (for GitHub PRs)
+   * or `codeHostPullRequest` (for GitLab/Forgejo MRs/PRs).
+   */
+  ciFailureAutoRepair?: CiFailureAutoRepairTaskContext | undefined;
+}
+
+export enum CiFailureRepairTriggerSource {
+  GitHubCheckRun = "github_check_run",
+  GitHubWorkflowRun = "github_workflow_run",
+  Polling = "polling",
+}
+
+/*
+ * Context for a system-authored CI failure auto-repair revision on an open
+ * OneUptime-authored pull request (Issue #13179). Stored inside
+ * AIRun.taskContext so prior repair attempts per PR can be counted and active
+ * repair runs deduped without schema changes.
+ */
+export interface CiFailureAutoRepairTaskContext {
+  // The AIAgentTaskPullRequest row id this repair targets.
+  pullRequestRecordId: string;
+  // The originating AIRun that opened the pull request, when present.
+  originatingAiRunId?: string | undefined;
+  // The OneUptime CodeRepository row id.
+  codeRepositoryId: string;
+  // Pull request number (GitHub/Forgejo) or merge request iid (GitLab).
+  pullRequestNumber: number;
+  // Pinned branch to check out and push to (never force-pushed).
+  headRefName: string;
+  // Head commit SHA observed when CI failed, when known.
+  headSha?: string | undefined;
+  // 1-indexed repair attempt number (capped at MAX_CI_REPAIR_ATTEMPTS = 2).
+  attemptNumber: number;
+  // Maximum CI repair attempts allowed for this pull request.
+  maxAttempts: number;
+  // How the failing CI check was detected.
+  triggerSource: CiFailureRepairTriggerSource;
+  // Names of the failing checks, jobs, or pipeline stages.
+  failingCheckNames: Array<string>;
+  // Bounded, redacted failing check annotations and/or job log tail.
+  failureSummary: string;
+}
+
+const MAX_CI_REPAIR_CHECK_NAMES: number = 20;
+const MAX_CI_REPAIR_CHECK_NAME_LENGTH: number = 200;
+const MAX_CI_REPAIR_SUMMARY_LENGTH: number = 16_000;
+
+function isCiFailureRepairTriggerSource(
+  value: unknown,
+): value is CiFailureRepairTriggerSource {
+  return (
+    value === CiFailureRepairTriggerSource.GitHubCheckRun ||
+    value === CiFailureRepairTriggerSource.GitHubWorkflowRun ||
+    value === CiFailureRepairTriggerSource.Polling
+  );
+}
+
+/*
+ * Treat partial, empty and malformed JSON as no CI repair context so claim
+ * guards, task details endpoints and attempt counters never act on half-built
+ * records.
+ */
+export function getCiFailureAutoRepairTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): CiFailureAutoRepairTaskContext | null {
+  const repair: CiFailureAutoRepairTaskContext | undefined =
+    taskContext?.ciFailureAutoRepair;
+
+  if (!repair || typeof repair !== "object" || Array.isArray(repair)) {
+    return null;
+  }
+
+  const pullRequestRecordId: string =
+    typeof repair.pullRequestRecordId === "string"
+      ? repair.pullRequestRecordId.trim()
+      : "";
+  const codeRepositoryId: string =
+    typeof repair.codeRepositoryId === "string"
+      ? repair.codeRepositoryId.trim()
+      : "";
+  const headRefName: string =
+    typeof repair.headRefName === "string" ? repair.headRefName.trim() : "";
+
+  if (
+    !pullRequestRecordId ||
+    !codeRepositoryId ||
+    !headRefName ||
+    typeof repair.pullRequestNumber !== "number" ||
+    !Number.isSafeInteger(repair.pullRequestNumber) ||
+    repair.pullRequestNumber < 1 ||
+    typeof repair.attemptNumber !== "number" ||
+    !Number.isSafeInteger(repair.attemptNumber) ||
+    repair.attemptNumber < 1 ||
+    typeof repair.maxAttempts !== "number" ||
+    !Number.isSafeInteger(repair.maxAttempts) ||
+    repair.maxAttempts < 1 ||
+    !isCiFailureRepairTriggerSource(repair.triggerSource)
+  ) {
+    return null;
+  }
+
+  const failingCheckNames: Array<string> = (
+    Array.isArray(repair.failingCheckNames) ? repair.failingCheckNames : []
+  )
+    .filter((entry: unknown): entry is string => {
+      return typeof entry === "string" && entry.trim().length > 0;
+    })
+    .slice(0, MAX_CI_REPAIR_CHECK_NAMES)
+    .map((entry: string): string => {
+      return entry.trim().slice(0, MAX_CI_REPAIR_CHECK_NAME_LENGTH);
+    });
+
+  const failureSummary: string =
+    typeof repair.failureSummary === "string"
+      ? repair.failureSummary.slice(0, MAX_CI_REPAIR_SUMMARY_LENGTH)
+      : "";
+
+  const originatingAiRunId: string =
+    typeof repair.originatingAiRunId === "string"
+      ? repair.originatingAiRunId.trim()
+      : "";
+
+  const headSha: string =
+    typeof repair.headSha === "string" ? repair.headSha.trim() : "";
+
+  return {
+    pullRequestRecordId,
+    ...(originatingAiRunId ? { originatingAiRunId } : {}),
+    codeRepositoryId,
+    pullRequestNumber: repair.pullRequestNumber,
+    headRefName,
+    ...(headSha ? { headSha } : {}),
+    attemptNumber: repair.attemptNumber,
+    maxAttempts: repair.maxAttempts,
+    triggerSource: repair.triggerSource,
+    failingCheckNames,
+    failureSummary,
+  };
 }
 
 /*
@@ -960,6 +1137,61 @@ export function getGitHubTaskContext(
  */
 export function getGitHubConversationNumber(github: GitHubTaskContext): number {
   return (github.pullRequestNumber ?? github.issueNumber)!;
+}
+
+/*
+ * Treat partial, empty and malformed JSON as no code-host command context.
+ */
+export function getCodeHostCommandTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): CodeHostCommandTaskContext | null {
+  const command: CodeHostCommandTaskContext | undefined =
+    taskContext?.codeHostCommand;
+
+  if (!command || typeof command !== "object") {
+    return null;
+  }
+
+  const requiredStrings: Array<unknown> = [
+    command.codeRepositoryId,
+    command.organizationName,
+    command.repositoryName,
+    command.commandType,
+  ];
+
+  for (const value of requiredStrings) {
+    if (typeof value !== "string" || value.trim().length === 0) {
+      return null;
+    }
+  }
+
+  if (
+    !CodeHost.isKnownType(command.provider) ||
+    command.provider === CodeRepositoryType.GitHub
+  ) {
+    return null;
+  }
+
+  const hasIssue: boolean =
+    typeof command.issueNumber === "number" &&
+    Number.isSafeInteger(command.issueNumber) &&
+    command.issueNumber >= 1;
+  const hasPullRequest: boolean =
+    typeof command.pullRequestNumber === "number" &&
+    Number.isSafeInteger(command.pullRequestNumber) &&
+    command.pullRequestNumber >= 1;
+
+  if (hasIssue === hasPullRequest) {
+    return null;
+  }
+
+  return command;
+}
+
+export function getCodeHostCommandConversationNumber(
+  command: CodeHostCommandTaskContext,
+): number {
+  return (command.pullRequestNumber ?? command.issueNumber)!;
 }
 
 export default CodeFixTaskContext;

@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { JSONObject } from "../../../../../Types/JSON";
 import GitHubWebhookEvents, {
   DEFAULT_GITHUB_TRIGGER_LABEL,
+  GitHubWebhookCheckFailure,
   GitHubWebhookEvent,
   GitHubWebhookRepository,
   GitHubWebhookSender,
@@ -293,6 +294,8 @@ describe("GitHubWebhookEvents contract", () => {
         return a.localeCompare(b);
       }),
     ).toEqual([
+      // Failing checks / workflows for CI auto-repair (#13179).
+      "check_run",
       // A fix pull request's CI finishing (#12612).
       "check_suite",
       "installation",
@@ -302,6 +305,7 @@ describe("GitHubWebhookEvents contract", () => {
       "pull_request",
       "pull_request_review",
       "pull_request_review_comment",
+      "workflow_run",
     ]);
   });
 
@@ -316,5 +320,274 @@ describe("GitHubWebhookEvents contract", () => {
         labelName: DEFAULT_GITHUB_TRIGGER_LABEL,
       }),
     ).toBe(true);
+  });
+});
+
+describe("GitHubWebhookEvents.isFailingCheckConclusion", () => {
+  test.each(["failure", "FAILURE", "Failure"])(
+    "returns true for %j",
+    (conclusion: string) => {
+      expect(GitHubWebhookEvents.isFailingCheckConclusion(conclusion)).toBe(
+        true,
+      );
+    },
+  );
+
+  test.each([
+    "success",
+    "neutral",
+    "skipped",
+    "cancelled",
+    "stale",
+    "action_required",
+    "timed_out",
+    "",
+    null,
+    undefined,
+  ])(
+    "returns false for non-failure conclusion %j",
+    (conclusion: string | null | undefined) => {
+      expect(GitHubWebhookEvents.isFailingCheckConclusion(conclusion)).toBe(
+        false,
+      );
+    },
+  );
+});
+
+describe("GitHubWebhookEvents.getCheckRunFailure", () => {
+  const HEAD_SHA: string = "0123456789abcdef0123456789abcdef01234567";
+
+  function buildPayload(overrides?: Partial<JSONObject>): JSONObject {
+    return {
+      action: "completed",
+      check_run: {
+        id: 777,
+        name: "Unit Tests",
+        status: "completed",
+        conclusion: "failure",
+        head_sha: HEAD_SHA,
+        html_url: "https://github.com/acme/api/runs/777",
+        app: { slug: "github-actions" },
+        output: {
+          title: "2 tests failed",
+          summary: "Failure in CheckoutService.test.ts",
+          text: "Expected 200 but received 500",
+        },
+        pull_requests: [
+          {
+            number: 42,
+            head: { sha: HEAD_SHA },
+          },
+        ],
+        check_suite: {
+          head_branch: "oneuptime/fix-42",
+          pull_requests: [],
+        },
+      },
+      ...overrides,
+    };
+  }
+
+  test("parses a completed failing check_run with PR numbers, output and metadata", () => {
+    const parsed: GitHubWebhookCheckFailure | null =
+      GitHubWebhookEvents.getCheckRunFailure(buildPayload());
+
+    expect(parsed).toEqual({
+      event: GitHubWebhookEvent.CheckRun,
+      name: "Unit Tests",
+      conclusion: "failure",
+      headSha: HEAD_SHA,
+      headBranch: "oneuptime/fix-42",
+      runId: 777,
+      htmlUrl: "https://github.com/acme/api/runs/777",
+      appSlug: "github-actions",
+      outputTitle: "2 tests failed",
+      outputSummary: "Failure in CheckoutService.test.ts",
+      outputText: "Expected 200 but received 500",
+      pullRequestNumbers: [42],
+    });
+  });
+
+  test("falls back to check_suite.pull_requests when check_run.pull_requests is empty", () => {
+    const payload: JSONObject = buildPayload();
+    (payload["check_run"] as JSONObject)["pull_requests"] = [];
+    ((payload["check_run"] as JSONObject)["check_suite"] as JSONObject)[
+      "pull_requests"
+    ] = [{ number: 99, head: { sha: HEAD_SHA } }];
+
+    const parsed: GitHubWebhookCheckFailure | null =
+      GitHubWebhookEvents.getCheckRunFailure(payload);
+
+    expect(parsed?.pullRequestNumbers).toEqual([99]);
+  });
+
+  test("filters out PRs whose head SHA does not match the failing check SHA", () => {
+    const payload: JSONObject = buildPayload();
+    (payload["check_run"] as JSONObject)["pull_requests"] = [
+      {
+        number: 42,
+        head: { sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      },
+      {
+        number: 43,
+        head: { sha: HEAD_SHA },
+      },
+    ];
+
+    const parsed: GitHubWebhookCheckFailure | null =
+      GitHubWebhookEvents.getCheckRunFailure(payload);
+
+    expect(parsed?.pullRequestNumbers).toEqual([43]);
+  });
+
+  test.each([
+    ["non-completed action", { action: "created" }],
+    ["missing check_run", { check_run: undefined }],
+    [
+      "non-failure conclusion",
+      {
+        check_run: {
+          id: 1,
+          status: "completed",
+          conclusion: "success",
+          head_sha: HEAD_SHA,
+        },
+      },
+    ],
+    [
+      "cancelled conclusion",
+      {
+        check_run: {
+          id: 1,
+          status: "completed",
+          conclusion: "cancelled",
+          head_sha: HEAD_SHA,
+        },
+      },
+    ],
+    [
+      "in_progress status",
+      {
+        check_run: {
+          id: 1,
+          status: "in_progress",
+          conclusion: "failure",
+          head_sha: HEAD_SHA,
+        },
+      },
+    ],
+    [
+      "invalid head_sha",
+      {
+        check_run: {
+          id: 1,
+          status: "completed",
+          conclusion: "failure",
+          head_sha: "not-a-sha",
+        },
+      },
+    ],
+  ])("returns null for %s", (_name: string, overrides: Partial<JSONObject>) => {
+    expect(
+      GitHubWebhookEvents.getCheckRunFailure(buildPayload(overrides)),
+    ).toBeNull();
+  });
+});
+
+describe("GitHubWebhookEvents.getWorkflowRunFailure", () => {
+  const HEAD_SHA: string = "abcdef0123456789abcdef0123456789abcdef01";
+
+  function buildPayload(overrides?: Partial<JSONObject>): JSONObject {
+    return {
+      action: "completed",
+      workflow_run: {
+        id: 8888,
+        name: "CI Pipeline",
+        status: "completed",
+        conclusion: "failure",
+        head_sha: HEAD_SHA,
+        head_branch: "oneuptime/fix-checkout",
+        html_url: "https://github.com/acme/api/actions/runs/8888",
+        pull_requests: [
+          {
+            number: 55,
+            head: { sha: HEAD_SHA },
+          },
+        ],
+      },
+      ...overrides,
+    };
+  }
+
+  test("parses a completed failing workflow_run", () => {
+    const parsed: GitHubWebhookCheckFailure | null =
+      GitHubWebhookEvents.getWorkflowRunFailure(buildPayload());
+
+    expect(parsed).toEqual({
+      event: GitHubWebhookEvent.WorkflowRun,
+      name: "CI Pipeline",
+      conclusion: "failure",
+      headSha: HEAD_SHA,
+      headBranch: "oneuptime/fix-checkout",
+      runId: 8888,
+      htmlUrl: "https://github.com/acme/api/actions/runs/8888",
+      pullRequestNumbers: [55],
+    });
+  });
+
+  test("allows empty pull_requests while preserving headBranch for branch fallback lookup", () => {
+    const payload: JSONObject = buildPayload();
+    (payload["workflow_run"] as JSONObject)["pull_requests"] = [];
+
+    const parsed: GitHubWebhookCheckFailure | null =
+      GitHubWebhookEvents.getWorkflowRunFailure(payload);
+
+    expect(parsed?.pullRequestNumbers).toEqual([]);
+    expect(parsed?.headBranch).toBe("oneuptime/fix-checkout");
+  });
+
+  test("deduplicates and caps pull request numbers at 10", () => {
+    const payload: JSONObject = buildPayload();
+    (payload["workflow_run"] as JSONObject)["pull_requests"] = [
+      1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    ].map((num: number) => {
+      return { number: num, head: { sha: HEAD_SHA } };
+    });
+
+    const parsed: GitHubWebhookCheckFailure | null =
+      GitHubWebhookEvents.getWorkflowRunFailure(payload);
+
+    expect(parsed?.pullRequestNumbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  test.each([
+    ["requested action", { action: "requested" }],
+    [
+      "successful workflow_run",
+      {
+        workflow_run: {
+          id: 8888,
+          status: "completed",
+          conclusion: "success",
+          head_sha: HEAD_SHA,
+        },
+      },
+    ],
+    [
+      "cancelled workflow_run",
+      {
+        workflow_run: {
+          id: 8888,
+          status: "completed",
+          conclusion: "cancelled",
+          head_sha: HEAD_SHA,
+        },
+      },
+    ],
+    ["missing workflow_run", { workflow_run: null }],
+  ])("returns null for %s", (_name: string, overrides: Partial<JSONObject>) => {
+    expect(
+      GitHubWebhookEvents.getWorkflowRunFailure(buildPayload(overrides)),
+    ).toBeNull();
   });
 });
