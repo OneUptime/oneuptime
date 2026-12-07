@@ -631,10 +631,14 @@ export default class InsightScanner {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
+          title: true,
           serviceName: true,
+          telemetryServiceId: true,
           traceId: true,
           telemetryExceptionId: true,
           evidence: true,
+          fixAiRunId: true,
         },
         limit: LIMIT_MAX,
         skip: 0,
@@ -808,7 +812,10 @@ export default class InsightScanner {
       });
 
       for (const insight of unrouted) {
-        if (insight.insightType === AIInsightType.TraceLatencyRegression) {
+        if (
+          insight.insightType === AIInsightType.TraceLatencyRegression ||
+          insight.insightType === AIInsightType.DeployRegression
+        ) {
           continue;
         }
 
@@ -891,16 +898,22 @@ export default class InsightScanner {
     }
 
     /*
-     * TraceLatencyRegression keeps DETERMINISTIC scan-time fix routing:
-     * its evidence is the SpanTreeAnalyzer's own findings (N+1, dominant
-     * span, sequential fan-out) — no LLM verdict adds signal there, and
-     * the exception-centric classification taxonomy would mislabel most
-     * latency regressions as "infrastructure". Exception insights go
-     * through the verdict gate instead.
+     * TraceLatencyRegression and DeployRegression keep DETERMINISTIC scan-time
+     * fix routing:
+     *   - TraceLatencyRegression carries SpanTreeAnalyzer's own findings (N+1,
+     *     dominant span, sequential fan-out) — no LLM verdict adds signal;
+     *   - DeployRegression carries measured before/after deploy telemetry and
+     *     routes immediately to DeployRegressionResponder (K8s rollback
+     *     proposal, one-click / opt-in auto Git revert PR, and opt-in
+     *     offending PR alert comments).
+     * Exception insights go through the verdict gate instead.
      */
     let fixAiRunId: ObjectID | undefined = undefined;
 
-    if (insight.insightType === AIInsightType.TraceLatencyRegression) {
+    if (
+      insight.insightType === AIInsightType.TraceLatencyRegression ||
+      insight.insightType === AIInsightType.DeployRegression
+    ) {
       try {
         const fixResult: InsightFixRoutingResult =
           await InsightFixRouting.routeInsightFix({
@@ -910,7 +923,7 @@ export default class InsightScanner {
         fixAiRunId = fixResult.fixAiRunId;
       } catch (error) {
         logger.error(
-          `AI Insights: fix routing threw for latency insight ${insight.id?.toString()} (treating as no fix opened): ${error}`,
+          `AI Insights: fix routing threw for ${insight.insightType} insight ${insight.id?.toString()} (treating as no fix opened): ${error}`,
         );
       }
     }

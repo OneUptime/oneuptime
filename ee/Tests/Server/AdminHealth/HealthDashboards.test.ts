@@ -1128,6 +1128,8 @@ describe("the overview roll-up", () => {
       failedJobs: 0,
       waitingJobs: 0,
       delayedJobs: 3 * SUPPORT_QUEUE_NAMES.length,
+      // Main's #13270: recurring schedules, counted apart from delayed jobs.
+      scheduledJobs: 0,
     });
   });
 

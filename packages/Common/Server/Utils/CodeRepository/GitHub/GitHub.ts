@@ -28,6 +28,12 @@ import ArrayUtil from "../../../../Utils/Array";
 import * as crypto from "crypto";
 import { CodeHostFileExpected } from "../CodeHost/CodeHostTypes";
 import CodeHostFilesMovedError from "../CodeHost/CodeHostFilesMovedError";
+import CiFailureLogSanitizer, {
+  CiFailureSection,
+  DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+  DEFAULT_CI_LOG_TAIL_MAX_CHARS,
+  DEFAULT_CI_LOG_TAIL_MAX_LINES,
+} from "../../AI/CodeFix/CiFailureLogSanitizer";
 
 /**
  * Error thrown when a GitHub App installation is no longer valid (e.g., uninstalled from GitHub)
@@ -70,6 +76,61 @@ export interface GitHubUserInstallation {
 export interface GitHubCheckRunsSummary extends FixPullRequestCiCheckRunCounts {
   conclusion: FixPullRequestCiStatus;
 }
+
+// One check-run annotation pointing at a file/line failure (lint, typecheck, test).
+export interface GitHubCheckRunAnnotation {
+  path: string;
+  startLine: number;
+  endLine: number;
+  annotationLevel: string;
+  message: string;
+  title?: string | undefined;
+}
+
+// Bounded, redacted failure details extracted from a failing GitHub check run.
+export interface GitHubFailingCheckDetail {
+  id: number;
+  name: string;
+  conclusion: string;
+  headSha?: string | undefined;
+  htmlUrl?: string | undefined;
+  appSlug?: string | undefined;
+  outputTitle?: string | undefined;
+  outputSummary?: string | undefined;
+  outputText?: string | undefined;
+  annotations: Array<GitHubCheckRunAnnotation>;
+  logTail?: string | undefined;
+}
+
+// Bounded, redacted failure details from a failing GitHub Actions workflow job.
+export interface GitHubFailingJobLog {
+  jobId: number;
+  name: string;
+  conclusion: string;
+  htmlUrl?: string | undefined;
+  failedSteps: Array<string>;
+  logTail?: string | undefined;
+}
+
+// Combined failing checks & job log summary ready for CI failure auto-repair.
+export interface GitHubFailingChecksReport {
+  headSha?: string | undefined;
+  failingCheckNames: Array<string>;
+  failingChecks: Array<GitHubFailingCheckDetail>;
+  failingJobs: Array<GitHubFailingJobLog>;
+  summaryText: string;
+}
+
+const MAX_FAILING_CHECKS_TO_INSPECT: number = 5;
+const MAX_ANNOTATIONS_PER_CHECK: number = 20;
+const MAX_FAILING_ACTIONS_JOBS: number = 3;
+const MAX_ACTIONS_JOB_LOG_BYTES: number = 2 * 1024 * 1024;
+const ACTIONS_LOG_TIMEOUT_MS: number = 15_000;
+const REPAIRABLE_CHECK_RUN_CONCLUSIONS: ReadonlyArray<string> = [
+  "failure",
+  "timed_out",
+  "startup_failure",
+];
 
 // One file's contents read over the Contents API (no clone).
 export interface GitHubFileContent {
@@ -476,6 +537,8 @@ export default class GitHubUtil extends HostedCodeRepository {
          * go on without it.
          */
         checks?: "read" | "write";
+        // Optional Actions read access for fetching failing workflow job logs.
+        actions?: "read" | "write";
         metadata?: "read";
       };
       /*
@@ -581,6 +644,7 @@ export default class GitHubUtil extends HostedCodeRepository {
       pull_requests?: "read" | "write";
       issues?: "read" | "write";
       checks?: "read" | "write";
+      actions?: "read" | "write";
       metadata?: "read";
     };
   }): Promise<GitHubInstallationToken> {
@@ -952,6 +1016,723 @@ export default class GitHubUtil extends HostedCodeRepository {
     }
 
     return GitHubUtil.summarizeCheckRuns(allCheckRuns);
+  }
+
+  /*
+   * Strict allowlist for GitHub Actions job log 302 redirect targets. GitHub
+   * redirects /actions/jobs/{id}/logs to a pre-signed blob URL on GitHub or
+   * Azure Blob Storage; validating the host before fetching without the
+   * Authorization header prevents both token leakage and SSRF.
+   */
+  public static isAllowedActionsLogRedirectUrl(locationUrl: string): boolean {
+    if (!locationUrl || !locationUrl.trim()) {
+      return false;
+    }
+
+    let parsed: globalThis.URL;
+
+    try {
+      parsed = new globalThis.URL(locationUrl);
+    } catch {
+      return false;
+    }
+
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return false;
+    }
+
+    const host: string = parsed.hostname.toLowerCase();
+
+    return (
+      host === "github.com" ||
+      host.endsWith(".github.com") ||
+      host.endsWith(".githubusercontent.com") ||
+      host.endsWith(".blob.core.windows.net")
+    );
+  }
+
+  /*
+   * Extracts completed, failing check runs from a GitHub check-runs API list
+   * (capped and redacted). Excludes passing, cancelled, neutral, and stale
+   * checks, and optionally excludes check runs owned by OneUptime's own App.
+   */
+  public static extractFailingCheckRuns(
+    checkRuns: JSONArray,
+    options?: {
+      maxChecks?: number | undefined;
+      excludeAppSlug?: string | null | undefined;
+    },
+  ): Array<GitHubFailingCheckDetail> {
+    const maxChecks: number = Math.max(
+      1,
+      options?.maxChecks ?? MAX_FAILING_CHECKS_TO_INSPECT,
+    );
+    const excludeSlug: string | null = options?.excludeAppSlug
+      ? options.excludeAppSlug.trim().toLowerCase()
+      : null;
+
+    const failing: Array<GitHubFailingCheckDetail> = [];
+
+    for (const entry of checkRuns) {
+      const run: JSONObject = entry as JSONObject;
+
+      if (!run || typeof run !== "object") {
+        continue;
+      }
+
+      if (run["status"] !== "completed") {
+        continue;
+      }
+
+      const conclusion: string = String(run["conclusion"] || "").toLowerCase();
+
+      if (!REPAIRABLE_CHECK_RUN_CONCLUSIONS.includes(conclusion)) {
+        continue;
+      }
+
+      const appSlug: string | undefined =
+        typeof (run["app"] as JSONObject | undefined)?.["slug"] === "string"
+          ? ((run["app"] as JSONObject)["slug"] as string).trim()
+          : undefined;
+
+      if (excludeSlug && appSlug && appSlug.toLowerCase() === excludeSlug) {
+        continue;
+      }
+
+      const id: number = Number(run["id"]);
+
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        continue;
+      }
+
+      const output: JSONObject | undefined = run["output"] as
+        | JSONObject
+        | undefined;
+      const outputTitle: string | undefined =
+        typeof output?.["title"] === "string" && output["title"].trim()
+          ? CiFailureLogSanitizer.redactText(output["title"]).trim()
+          : undefined;
+      const outputSummary: string | undefined =
+        typeof output?.["summary"] === "string" && output["summary"].trim()
+          ? CiFailureLogSanitizer.extractRedactedLogTail(output["summary"], {
+              maxChars: 2_000,
+              maxLines: 40,
+            }).text
+          : undefined;
+      const outputText: string | undefined =
+        typeof output?.["text"] === "string" && output["text"].trim()
+          ? CiFailureLogSanitizer.extractRedactedLogTail(output["text"], {
+              maxChars: 3_000,
+              maxLines: 60,
+            }).text
+          : undefined;
+
+      const htmlUrl: string | undefined =
+        typeof run["html_url"] === "string" && run["html_url"].trim()
+          ? run["html_url"].trim()
+          : typeof run["details_url"] === "string" && run["details_url"].trim()
+            ? run["details_url"].trim()
+            : undefined;
+
+      const name: string =
+        (typeof run["name"] === "string" && run["name"].trim()) ||
+        `Check #${id}`;
+
+      const headSha: string | undefined =
+        typeof run["head_sha"] === "string" && run["head_sha"].trim()
+          ? run["head_sha"].trim()
+          : undefined;
+
+      failing.push({
+        id,
+        name: CiFailureLogSanitizer.redactText(name).trim() || `Check #${id}`,
+        conclusion,
+        ...(headSha ? { headSha } : {}),
+        ...(htmlUrl ? { htmlUrl } : {}),
+        ...(appSlug ? { appSlug } : {}),
+        ...(outputTitle ? { outputTitle } : {}),
+        ...(outputSummary ? { outputSummary } : {}),
+        ...(outputText ? { outputText } : {}),
+        annotations: [],
+      });
+
+      if (failing.length >= maxChecks) {
+        break;
+      }
+    }
+
+    return failing;
+  }
+
+  /*
+   * Reads bounded, redacted annotations for one GitHub check run
+   * (requires only `checks: read`). Returns [] on permission or 404 errors.
+   */
+  @CaptureSpan()
+  public static async getCheckRunAnnotationsWithToken(data: {
+    token: string;
+    organizationName: string;
+    repositoryName: string;
+    checkRunId: number;
+    maxAnnotations?: number | undefined;
+  }): Promise<Array<GitHubCheckRunAnnotation>> {
+    const maxAnnotations: number = Math.max(
+      1,
+      Math.min(50, data.maxAnnotations ?? MAX_ANNOTATIONS_PER_CHECK),
+    );
+
+    try {
+      const url: URL = URL.fromString(
+        `https://api.github.com/repos/${encodeURIComponent(
+          data.organizationName,
+        )}/${encodeURIComponent(
+          data.repositoryName,
+        )}/check-runs/${Math.floor(data.checkRunId)}/annotations?per_page=${maxAnnotations}`,
+      );
+
+      const result: HTTPErrorResponse | HTTPResponse<JSONArray> = await API.get(
+        {
+          url,
+          headers: GitHubUtil.buildApiHeaders(data.token),
+          options: {
+            timeout: ACTIONS_LOG_TIMEOUT_MS,
+            abortAttemptOnTimeout: true,
+            skipAuthRefresh: true,
+          },
+        },
+      );
+
+      if (result instanceof HTTPErrorResponse || !Array.isArray(result.data)) {
+        return [];
+      }
+
+      const annotations: Array<GitHubCheckRunAnnotation> = [];
+
+      for (const entry of result.data as JSONArray) {
+        const item: JSONObject = entry as JSONObject;
+
+        if (!item || typeof item !== "object") {
+          continue;
+        }
+
+        const rawMessage: string =
+          typeof item["message"] === "string" ? item["message"] : "";
+        const message: string =
+          CiFailureLogSanitizer.redactText(rawMessage).trim();
+
+        if (!message) {
+          continue;
+        }
+
+        const path: string =
+          typeof item["path"] === "string" ? item["path"].trim() : "";
+        const startLine: number = Number(item["start_line"]) || 0;
+        const endLine: number = Number(item["end_line"]) || startLine;
+        const annotationLevel: string =
+          typeof item["annotation_level"] === "string"
+            ? item["annotation_level"].trim()
+            : "failure";
+        const title: string | undefined =
+          typeof item["title"] === "string" && item["title"].trim()
+            ? CiFailureLogSanitizer.redactText(item["title"]).trim()
+            : undefined;
+
+        annotations.push({
+          path,
+          startLine,
+          endLine,
+          annotationLevel,
+          message: message.slice(0, 600),
+          ...(title ? { title: title.slice(0, 200) } : {}),
+        });
+
+        if (annotations.length >= maxAnnotations) {
+          break;
+        }
+      }
+
+      return annotations;
+    } catch (error) {
+      logger.debug(
+        `Could not read annotations for GitHub check run ${data.checkRunId}: ${error}`,
+      );
+      return [];
+    }
+  }
+
+  /*
+   * Fetches the bounded, redacted tail of one GitHub Actions job log
+   * (requires `actions: read`). Follows a single 302 redirect only to an
+   * allowlisted GitHub / Azure Blob log host, dropping the Authorization
+   * header on the redirected fetch.
+   */
+  @CaptureSpan()
+  public static async getActionsJobLogTailWithToken(data: {
+    token: string;
+    organizationName: string;
+    repositoryName: string;
+    jobId: number;
+    maxChars?: number | undefined;
+    maxLines?: number | undefined;
+  }): Promise<string | null> {
+    try {
+      const url: URL = URL.fromString(
+        `https://api.github.com/repos/${encodeURIComponent(
+          data.organizationName,
+        )}/${encodeURIComponent(
+          data.repositoryName,
+        )}/actions/jobs/${Math.floor(data.jobId)}/logs`,
+      );
+
+      const initial: HTTPErrorResponse | HTTPResponse<JSONObject> =
+        await API.get({
+          url,
+          headers: GitHubUtil.buildApiHeaders(data.token),
+          options: {
+            doNotFollowRedirects: true,
+            maxContentLength: MAX_ACTIONS_JOB_LOG_BYTES,
+            timeout: ACTIONS_LOG_TIMEOUT_MS,
+            abortAttemptOnTimeout: true,
+            skipAuthRefresh: true,
+          },
+        });
+
+      let rawText: string | null = null;
+
+      if (
+        initial.statusCode === 301 ||
+        initial.statusCode === 302 ||
+        initial.statusCode === 307 ||
+        initial.statusCode === 308
+      ) {
+        const location: string | undefined =
+          initial.headers["location"] || initial.headers["Location"];
+
+        if (!location || !GitHubUtil.isAllowedActionsLogRedirectUrl(location)) {
+          return null;
+        }
+
+        const redirected: HTTPErrorResponse | HTTPResponse<JSONObject> =
+          await API.get({
+            url: URL.fromString(location),
+            headers: {
+              Accept: "text/plain",
+            },
+            options: {
+              doNotFollowRedirects: true,
+              maxContentLength: MAX_ACTIONS_JOB_LOG_BYTES,
+              timeout: ACTIONS_LOG_TIMEOUT_MS,
+              abortAttemptOnTimeout: true,
+              skipAuthRefresh: true,
+            },
+          });
+
+        if (redirected instanceof HTTPErrorResponse) {
+          return null;
+        }
+
+        rawText = GitHubUtil.extractResponseText(redirected);
+      } else if (initial instanceof HTTPErrorResponse) {
+        return null;
+      } else {
+        rawText = GitHubUtil.extractResponseText(initial);
+      }
+
+      if (!rawText) {
+        return null;
+      }
+
+      const tail: string = CiFailureLogSanitizer.extractRedactedLogTail(
+        rawText,
+        {
+          maxChars: data.maxChars ?? DEFAULT_CI_LOG_TAIL_MAX_CHARS,
+          maxLines: data.maxLines ?? DEFAULT_CI_LOG_TAIL_MAX_LINES,
+        },
+      ).text;
+
+      return tail || null;
+    } catch (error) {
+      logger.debug(
+        `Could not read GitHub Actions job log ${data.jobId}: ${error}`,
+      );
+      return null;
+    }
+  }
+
+  private static extractResponseText(
+    response: HTTPResponse<JSONObject>,
+  ): string | null {
+    if (typeof response.data === "string") {
+      return response.data;
+    }
+
+    if (
+      response.isText &&
+      response.data &&
+      typeof response.data === "object" &&
+      typeof response.data["data"] === "string"
+    ) {
+      return response.data["data"];
+    }
+
+    return null;
+  }
+
+  /*
+   * Lists failing completed jobs in a GitHub Actions workflow run and reads a
+   * bounded, redacted log tail for each (capped at MAX_FAILING_ACTIONS_JOBS).
+   */
+  @CaptureSpan()
+  public static async getWorkflowRunFailingJobLogsWithToken(data: {
+    token: string;
+    organizationName: string;
+    repositoryName: string;
+    workflowRunId: number;
+    maxJobs?: number | undefined;
+    maxChars?: number | undefined;
+    maxLines?: number | undefined;
+  }): Promise<Array<GitHubFailingJobLog>> {
+    const maxJobs: number = Math.max(
+      1,
+      Math.min(10, data.maxJobs ?? MAX_FAILING_ACTIONS_JOBS),
+    );
+
+    try {
+      const url: URL = URL.fromString(
+        `https://api.github.com/repos/${encodeURIComponent(
+          data.organizationName,
+        )}/${encodeURIComponent(
+          data.repositoryName,
+        )}/actions/runs/${Math.floor(data.workflowRunId)}/jobs?per_page=50`,
+      );
+
+      const result: HTTPErrorResponse | HTTPResponse<JSONObject> =
+        await API.get({
+          url,
+          headers: GitHubUtil.buildApiHeaders(data.token),
+          options: {
+            timeout: ACTIONS_LOG_TIMEOUT_MS,
+            abortAttemptOnTimeout: true,
+            skipAuthRefresh: true,
+          },
+        });
+
+      if (result instanceof HTTPErrorResponse) {
+        return [];
+      }
+
+      const rawJobs: JSONArray = (result.data["jobs"] as JSONArray) || [];
+      const failingJobs: Array<GitHubFailingJobLog> = [];
+
+      for (const entry of rawJobs) {
+        const job: JSONObject = entry as JSONObject;
+
+        if (!job || typeof job !== "object") {
+          continue;
+        }
+
+        const conclusion: string = String(
+          job["conclusion"] || "",
+        ).toLowerCase();
+
+        if (
+          job["status"] !== "completed" ||
+          !REPAIRABLE_CHECK_RUN_CONCLUSIONS.includes(conclusion)
+        ) {
+          continue;
+        }
+
+        const jobId: number = Number(job["id"]);
+
+        if (!Number.isSafeInteger(jobId) || jobId <= 0) {
+          continue;
+        }
+
+        const rawSteps: JSONArray = Array.isArray(job["steps"])
+          ? (job["steps"] as JSONArray)
+          : [];
+        const failedSteps: Array<string> = rawSteps
+          .filter((stepEntry: JSONObject): boolean => {
+            const step: JSONObject = stepEntry as JSONObject;
+            const stepConclusion: string = String(
+              step?.["conclusion"] || "",
+            ).toLowerCase();
+            return REPAIRABLE_CHECK_RUN_CONCLUSIONS.includes(stepConclusion);
+          })
+          .map((stepEntry: JSONObject): string => {
+            return CiFailureLogSanitizer.redactText(
+              String((stepEntry as JSONObject)?.["name"] || ""),
+            ).trim();
+          })
+          .filter(Boolean)
+          .slice(0, 10);
+
+        const logTail: string | null =
+          await GitHubUtil.getActionsJobLogTailWithToken({
+            token: data.token,
+            organizationName: data.organizationName,
+            repositoryName: data.repositoryName,
+            jobId,
+            maxChars: data.maxChars ?? DEFAULT_CI_LOG_TAIL_MAX_CHARS,
+            maxLines: data.maxLines ?? DEFAULT_CI_LOG_TAIL_MAX_LINES,
+          });
+
+        const htmlUrl: string | undefined =
+          typeof job["html_url"] === "string" && job["html_url"].trim()
+            ? job["html_url"].trim()
+            : undefined;
+        const name: string =
+          (typeof job["name"] === "string" &&
+            CiFailureLogSanitizer.redactText(job["name"]).trim()) ||
+          `Job #${jobId}`;
+
+        failingJobs.push({
+          jobId,
+          name,
+          conclusion,
+          ...(htmlUrl ? { htmlUrl } : {}),
+          failedSteps,
+          ...(logTail ? { logTail } : {}),
+        });
+
+        if (failingJobs.length >= maxJobs) {
+          break;
+        }
+      }
+
+      return failingJobs;
+    } catch (error) {
+      logger.debug(
+        `Could not list failing jobs for GitHub workflow run ${data.workflowRunId}: ${error}`,
+      );
+      return [];
+    }
+  }
+
+  /*
+   * Formats failing check details and/or Actions job logs into one bounded,
+   * redacted summary string for CI failure auto-repair.
+   */
+  public static formatFailingChecksReport(data: {
+    failingChecks: ReadonlyArray<GitHubFailingCheckDetail>;
+    failingJobs: ReadonlyArray<GitHubFailingJobLog>;
+    maxChars?: number | undefined;
+  }): GitHubFailingChecksReport {
+    const sections: Array<CiFailureSection> = [];
+    const nameSet: Set<string> = new Set();
+
+    for (const job of data.failingJobs) {
+      nameSet.add(job.name);
+      const lines: Array<string> = [`Conclusion: ${job.conclusion}`];
+
+      if (job.failedSteps.length > 0) {
+        lines.push(`Failed step(s): ${job.failedSteps.join(", ")}`);
+      }
+
+      if (job.logTail) {
+        lines.push("Log tail:", "```text", job.logTail, "```");
+      }
+
+      sections.push({
+        title: `Job: ${job.name}`,
+        body: lines.join("\n"),
+      });
+    }
+
+    for (const check of data.failingChecks) {
+      nameSet.add(check.name);
+      const lines: Array<string> = [`Conclusion: ${check.conclusion}`];
+
+      if (check.outputTitle) {
+        lines.push(`Title: ${check.outputTitle}`);
+      }
+
+      if (check.outputSummary) {
+        lines.push(`Summary:\n${check.outputSummary}`);
+      }
+
+      if (check.outputText) {
+        lines.push(`Output:\n${check.outputText}`);
+      }
+
+      if (check.annotations.length > 0) {
+        lines.push("Annotations:");
+
+        for (const annotation of check.annotations) {
+          const location: string = annotation.path
+            ? `${annotation.path}:${annotation.startLine}`
+            : "(no file)";
+          const prefix: string = annotation.title
+            ? `[${annotation.annotationLevel}] ${location} (${annotation.title})`
+            : `[${annotation.annotationLevel}] ${location}`;
+          lines.push(`- ${prefix}: ${annotation.message}`);
+        }
+      }
+
+      if (check.logTail) {
+        lines.push("Log tail:", "```text", check.logTail, "```");
+      }
+
+      sections.push({
+        title: `Check: ${check.name}`,
+        body: lines.join("\n"),
+      });
+    }
+
+    const headSha: string | undefined = data.failingChecks.find(
+      (check: GitHubFailingCheckDetail): boolean => {
+        return Boolean(check.headSha);
+      },
+    )?.headSha;
+
+    return {
+      ...(headSha ? { headSha } : {}),
+      failingCheckNames: Array.from(nameSet),
+      failingChecks: [...data.failingChecks],
+      failingJobs: [...data.failingJobs],
+      summaryText: CiFailureLogSanitizer.formatFailureSummary(
+        sections,
+        data.maxChars ?? DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+      ),
+    };
+  }
+
+  /*
+   * Reads bounded, redacted failing-check annotations and (when the
+   * installation grants `actions: read`) failing job log tails for a ref.
+   *
+   * Degrades gracefully on installations that only have `checks: read` (never
+   * fails on 422 when requesting `actions: read`).
+   */
+  @CaptureSpan()
+  public static async getFailingCheckDetails(data: {
+    installationId: string;
+    organizationName: string;
+    repositoryName: string;
+    headRefName: string;
+    workflowRunId?: number | undefined;
+    excludeAppSlug?: string | null | undefined;
+    maxChecks?: number | undefined;
+    maxChars?: number | undefined;
+    maxLines?: number | undefined;
+  }): Promise<GitHubFailingChecksReport> {
+    let token: GitHubInstallationToken;
+    let hasActionsRead: boolean = false;
+
+    try {
+      token = await GitHubUtil.getRepositoryAccessToken({
+        installationId: data.installationId,
+        organizationName: data.organizationName,
+        repositoryName: data.repositoryName,
+        permissions: {
+          checks: "read",
+          actions: "read",
+          metadata: "read",
+        },
+      });
+      hasActionsRead = true;
+    } catch (error) {
+      if (error instanceof GitHubInstallationNotFoundError) {
+        throw error;
+      }
+
+      token = await GitHubUtil.getRepositoryAccessToken({
+        installationId: data.installationId,
+        organizationName: data.organizationName,
+        repositoryName: data.repositoryName,
+        permissions: {
+          checks: "read",
+          metadata: "read",
+        },
+      });
+      hasActionsRead = false;
+    }
+
+    let failingJobs: Array<GitHubFailingJobLog> = [];
+
+    if (hasActionsRead && data.workflowRunId) {
+      failingJobs = await GitHubUtil.getWorkflowRunFailingJobLogsWithToken({
+        token: token.token,
+        organizationName: data.organizationName,
+        repositoryName: data.repositoryName,
+        workflowRunId: data.workflowRunId,
+        maxChars: data.maxChars,
+        maxLines: data.maxLines,
+      });
+    }
+
+    let failingChecks: Array<GitHubFailingCheckDetail> = [];
+
+    try {
+      const checkRunsUrl: URL = URL.fromString(
+        `https://api.github.com/repos/${encodeURIComponent(
+          data.organizationName,
+        )}/${encodeURIComponent(
+          data.repositoryName,
+        )}/commits/${encodeURIComponent(data.headRefName)}/check-runs?per_page=100`,
+      );
+
+      const checkRunsResponse: HTTPErrorResponse | HTTPResponse<JSONObject> =
+        await API.get({
+          url: checkRunsUrl,
+          headers: GitHubUtil.buildApiHeaders(token.token),
+          options: {
+            timeout: ACTIONS_LOG_TIMEOUT_MS,
+            abortAttemptOnTimeout: true,
+            skipAuthRefresh: true,
+          },
+        });
+
+      if (!(checkRunsResponse instanceof HTTPErrorResponse)) {
+        const rawCheckRuns: JSONArray =
+          (checkRunsResponse.data["check_runs"] as JSONArray) || [];
+        failingChecks = GitHubUtil.extractFailingCheckRuns(rawCheckRuns, {
+          maxChecks: data.maxChecks,
+          excludeAppSlug: data.excludeAppSlug,
+        });
+
+        const coveredJobIds: Set<number> = new Set(
+          failingJobs.map((job: GitHubFailingJobLog): number => {
+            return job.jobId;
+          }),
+        );
+
+        for (const check of failingChecks) {
+          check.annotations = await GitHubUtil.getCheckRunAnnotationsWithToken({
+            token: token.token,
+            organizationName: data.organizationName,
+            repositoryName: data.repositoryName,
+            checkRunId: check.id,
+          });
+
+          if (hasActionsRead && !coveredJobIds.has(check.id)) {
+            const logTail: string | null =
+              await GitHubUtil.getActionsJobLogTailWithToken({
+                token: token.token,
+                organizationName: data.organizationName,
+                repositoryName: data.repositoryName,
+                jobId: check.id,
+                maxChars: data.maxChars,
+                maxLines: data.maxLines,
+              });
+
+            if (logTail) {
+              check.logTail = logTail;
+            }
+          }
+        }
+      }
+    } catch (error) {
+      logger.debug(
+        `Could not read failing check runs for ${data.organizationName}/${data.repositoryName}@${data.headRefName}: ${error}`,
+      );
+    }
+
+    return GitHubUtil.formatFailingChecksReport({
+      failingChecks,
+      failingJobs,
+      maxChars: data.maxChars ?? DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+    });
   }
 
   /*
