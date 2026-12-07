@@ -1,0 +1,135 @@
+# 离线隔离网络短信与语音通话
+
+在零出站互联网连接的离线隔离、涉密或受限私有网络中运行值班短信、寻呼机和交互式语音通话警报。OneUptime 内置适用于本地蜂窝调制解调器、电信 SMSC、医院寻呼机和本地 SIP PBX 的原生协议。
+
+:::cards
+- [架构](#架构): 离线短信和语音如何在不依赖云 API 的情况下送达值班响应者。
+- [硬件短信网关](#硬件短信网关): 通过 SMSEagle 或 Teltonika RUTOS 蜂窝路由器发送短信和拨打电话。
+- [原生 SMPP v3.4](#原生-smpp-v34): 通过 TCP 或 TLS 直接连接到内部或运营商 SMSC。
+- [原生 SNPP 寻呼机](#原生-snpp-寻呼机): 通过 RFC 1861 本地寻呼终端呼叫响应者。
+- [离线 SIP 语音网关](#离线-sip-语音网关): 通过 Wazo Platform、Asterisk、FreePBX、Cisco CUCM 或 Avaya 拨打交互式 DTMF 电话。
+:::
+
+## 架构
+
+在离线隔离网络中，OneUptime 将离线短信或寻呼机传输与独立的 **SIP 语音网关** 容器（`oneuptime/sip-voice-gateway`）配对使用。每一跳网络流量都保留在您的私有局域网或 VPC 内，所有语音合成均在本地通过 Piper ONNX 或 eSpeak-NG 完成。
+
+```mermaid title="离线隔离网络短信与语音警报"
+flowchart TB
+    App["OneUptime 应用"]
+    Smpp["SMPP SMSC 或<br/>SMSEagle 调制解调器"]
+    SipGw["SIP 语音网关<br/>离线 Piper TTS"]
+    Pbx["本地 SIP PBX<br/>Asterisk 或 CUCM"]
+    Phone["值班电话<br/>短信与语音"]
+    App -->|"SMPP 或 HTTP"| Smpp
+    App -->|"签名 HTTP"| SipGw
+    SipGw -->|"SIP 与 G.711 RTP"| Pbx
+    Smpp --> Phone
+    Pbx --> Phone
+```
+
+## 硬件短信网关
+
+使用 **HTTP 模板** 提供商，通过 HTTP 或私有 CA HTTPS 直接与本地蜂窝硬件网关通信：
+
+- **SMSEagle**（NXS、MHD 和 LXS 设备）：选择 `SMSEagle` 预设，输入设备 URL（例如 `https://10.0.0.25`），并输入您的 API 访问令牌。同时支持短信（`api/v2/messages/sms`）和 TTS/响铃语音电话（`api/v2/calls/tts`）。
+- **Teltonika RUTOS**（RUT241、RUT956、RUTX11 蜂窝路由器）：选择 `Teltonika` 预设，输入路由器地址，并提供路由器凭据。
+- **自定义 HTTP / REST 设备**：使用变量 `{{to}}`、`{{message}}`、`{{from}}`、`{{acknowledgeUrl}}`、`{{escalateUrl}}` 和 `{{resolveUrl}}` 定义您自己的 URL、请求头、方法以及 JSON 或表单请求体模板。
+
+对于内部自签名证书，请将内部 CA 证书粘贴到 **自定义 CA 证书**（`customCaPem`）中。所有请求都会通过 OneUptime 的 DNS 固定私有 HTTP 客户端留在您的私有网络内。
+
+## 原生 SMPP v3.4
+
+使用 OneUptime 的纯 Node SMPP v3.4 收发器客户端，直接连接到内部企业 SMSC、私有 LTE/5G 核心网或运营商 MPLS 绑定：
+
+- 支持 TCP（默认端口 `2775`）和 TLS（默认端口 `2776`），并支持自定义内部 CA PEM 验证。
+- 自动协商 GSM-7 和 UCS-2 Unicode 编码，并将长警报拆分为多段 UDH 拼接短信。
+- 通过 `enquire_link` 保活维护持久化连接池绑定，并解析实时 `deliver_sm` 投递回执（DLR）以更新 `SmsLog` 和值班时间线。
+
+在 **Admin Dashboard > 设置 > 通话和短信** 中选择 **SMPP**，并提供 `host`、`port`、`useTls`、`systemId`、`password`、`fromNumber` 以及可选的 `customCaPem` 完成配置。
+
+## 原生 SNPP 寻呼机
+
+对于运行本地寻呼终端（Spok、Amcom、PageGate）的医院、制造车间和公用事业电厂，请在 **SMS 提供商** 卡片下选择 **SNPP（寻呼机）**：
+
+- 通过 TCP（端口 `444`）或 TLS 实现 RFC 1861 Level 1/2（`PAGE`、`MESS`、`SEND`、`QUIT`，以及可选的 `LOGI` 身份验证和 `LEVE` 优先级）。
+- 路由至每位响应者通知电话号码上配置的数字或字母数字寻呼机 ID。
+
+## 离线 SIP 语音网关
+
+独立的 **SIP 语音网关**（`packages/SipVoiceGateway`）可将任意本地 SIP PBX（Wazo Platform、Asterisk、FreePBX、Cisco CUCM、Avaya Aura、3CX、FreeSWITCH、Kamailio）转变为完全交互式的 OneUptime 语音提供商，无需任何云端 TTS 或 CPaaS 调用：
+
+- **信令：** 基于 UDP、TCP 或 TLS 的 RFC 3261 SIP，支持 RFC 2617 MD5 和 RFC 7616 SHA-256 Digest 身份验证。
+- **媒体：** RFC 3550 8 kHz G.711 PCMU（`PT 0`）和 PCMA（`PT 8`）RTP 媒体流。
+- **交互式 DTMF：** 同时捕获 RFC 4733 `telephone-event` 数据包与带内 Goertzel 音频按键音，并支持即时播放打断（`1` 确认、`2` 升级、`3` 解决）。
+- **离线语音合成：** 当 `/voices` 挂载了本地 Piper ONNX 神经语音模型时优先使用该模型，否则自动回退至内置的 eSpeak-NG 多语言语音合成。
+- **身份验证：** 所有 `/call`、`/test`、操作链接和通话状态 webhook 请求均使用 HMAC-SHA256（`X-OneUptime-Signature`）签名。
+
+### 部署 SIP 语音网关
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+COMPOSE_PROFILES=sip-voice-gateway
+
+# SIP Voice Gateway container settings
+SIP_VOICE_GATEWAY_SECRET=replace-with-random-hmac-secret
+SIP_PBX_HOST=10.0.0.10
+SIP_PBX_PORT=5060
+SIP_TRANSPORT=udp
+SIP_USERNAME=oneuptime-trunk
+SIP_PASSWORD=replace-with-sip-password
+SIP_FROM_NUMBER=+14155550100
+
+# Route OneUptime voice calls to the sidecar
+GLOBAL_CALL_PROVIDER=sip-voice-gateway
+GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"sharedSecret":"replace-with-random-hmac-secret"}'
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  existingSecret:
+    name: oneuptime-sip-gateway-secret
+    gatewaySecretKey: gatewaySecret
+    sipPasswordKey: sipPassword
+  sip:
+    pbxHost: "10.0.0.10"
+    pbxPort: 5060
+    transport: udp
+    username: "oneuptime-trunk"
+    fromNumber: "+14155550100"
+  tts:
+    engine: auto
+    # Optional PVC containing offline Piper .onnx voice models mounted at /voices
+    voicesPvcName: ""
+  rtp:
+    portMin: 10000
+    portMax: 10200
+    hostNetwork: false
+
+callProvider:
+  provider: "sip-voice-gateway"
+  configJson: '{"gatewayUrl":"http://oneuptime-sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+  existingSecret:
+    name: oneuptime-call-provider-secret
+    secretsKey: secretsJson
+```
+:::
+
+> [!TIP]
+> 如果您的 SIP PBX 运行在 Kubernetes 集群外部，且需要不经过 NAT 的直接双向 UDP RTP 媒体流，请将 `sipVoiceGateway.rtp.hostNetwork: true`，并将 `sipVoiceGateway.sip.localIp` 设置为 PBX 可访问的节点 IP。
+
+### 安装离线 Piper 神经语音
+
+容器镜像已预装 **eSpeak-NG**，因此无需额外文件即可开箱使用语音通话。如需更自然的离线神经语音，请将任意 Piper `.onnx` 模型文件及其对应的 `.onnx.json` 元数据文件放入 `/voices` 卷中（例如 `en_US-lessac-medium.onnx`）。通过在网关容器上请求 `GET /voices` 验证已发现的模型。
+
+## 后续步骤
+
+:::cards
+- [短信和语音通话提供商](/docs/self-hosted/sms-and-call-providers): 比较全部 13 个云端和自托管提供商以及混合搭配路由。
+- [离线（气隙）安装](/docs/installation/air-gapped): 将 OneUptime 容器镜像打包并镜像到离线环境中。
+- [私有网络访问](/docs/self-hosted/private-network-access): 为内部端点配置允许列表和自定义 CA。
+- [短信和电话网关](/docs/self-hosted/sms-and-call-gateway): 在需要时构建自定义 JSON webhook 适配器。
+:::
