@@ -2280,6 +2280,7 @@ RunCron(
       await discoverDatabases(deadline);
     } catch (err) {
       logger.error(`${JOB_NAME}: discovery failed: ${errorMessage(err)}`);
+      throw err;
     }
   },
 );

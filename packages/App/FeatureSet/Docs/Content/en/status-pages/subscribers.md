@@ -118,7 +118,7 @@ On a self-hosted installation, these environment variables of the OneUptime app 
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitations from one project to one address per window, to its private status pages and teams together. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitations to one address per window, from all projects together. |
 
-Neither `config.env` nor the Helm chart's values pass them on: add them to the environment of the `app` container yourself, with `app.extraEnv`, or the chart-wide `extraEnv`, in the Helm chart, or in a `docker-compose.override.yml` for Docker Compose. `TRUSTED_PROXY_HOPS` decides which address the limits per network count.
+On Docker Compose, set them in `config.env` and run `npm start` again. The Helm chart's values do not pass them on: add them to the environment of the `app` container yourself, with `app.extraEnv`, or the chart-wide `extraEnv`. `TRUSTED_PROXY_HOPS` decides which address the limits per network count.
 
 ## Letting subscribers choose resources and event types
 
@@ -466,6 +466,8 @@ Four more sections, under **More settings** at the bottom of **Subscriber Settin
 - **Email Footer** — the line at the end of every email to the page's subscribers. **Edit Footer** asks for the **Footer**: **The default footer**, a line that says they get the email because they subscribed, or **Your own text**, the **Footer Text** you write (`enableCustomSubscriberEmailNotificationFooterText` and `subscriberEmailNotificationFooterText`). Your own text left empty sends the default footer.
 - **Custom SMTP** — **Custom SMTP Config** sends subscriber email through your own mail server instead of the default.
 - **Twilio Config** — **Twilio Config** is the Twilio account used for SMS subscribers.
+
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Status** column of its table, under **More settings** in **Project Settings > Notifications > Notification Channels**, then says **Failing** and since when, with what the mail server or Twilio said under **Details**; **Setup Health** lists it under **Pages Will Not Arrive**; and the Project Owners get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
 
 Custom SMTP is worth doing early if you have email subscribers: mail that comes from your own domain is far less likely to be filtered, and far more likely to be trusted by the customer reading it at 2am.
 

@@ -33,6 +33,7 @@ import {
   serializeForMetadata,
 } from "App/FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
 import { getLatestInstanceHealthLog } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
+import InstanceHealthToldElsewhere from "Common/Server/Utils/InstanceHealth/InstanceHealthToldElsewhere";
 
 const JOB_NAME: string = "InstanceHealth:EvaluatePostgresHealth";
 const LEASE_KEY: string = "oneuptime:instance-health:postgres";
@@ -543,6 +544,12 @@ export async function evaluatePostgresHealth(): Promise<void> {
           thresholdPercent: settings.connectionNotificationThresholdPercent,
         })
       : null,
+    // Not again where the always-on capacity email told it (#12788).
+    isToldElsewhere: (): Promise<boolean> => {
+      return InstanceHealthToldElsewhere.isToldElsewhere(
+        InstanceHealthLogEventType.PostgresConnectionSaturationNotification,
+      );
+    },
   });
 
   await evaluateInstanceHealthNotification({
@@ -616,6 +623,7 @@ RunCron(
       await runEvaluatePostgresHealthWithLock();
     } catch (error) {
       logger.error(`${JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

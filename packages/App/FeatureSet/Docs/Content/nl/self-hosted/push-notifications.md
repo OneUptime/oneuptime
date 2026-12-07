@@ -39,7 +39,7 @@ Web Push-meldingen gebruiken nog steeds VAPID-sleutels en het Web Push-protocol.
 
 ## Zelf gehoste inrichting
 
-Met de officiële mobiele app en de standaardrelay heeft de server geen Expo-inloggegevens nodig. Voor rechtstreekse aflevering via Expo stelt u `EXPO_ACCESS_TOKEN` in met inloggegevens die passen bij het Expo-project van uw app. Web Push vereist `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` en `VAPID_SUBJECT`.
+Met de officiële mobiele app en de standaardrelay heeft de server geen Expo-inloggegevens nodig. Voor rechtstreekse aflevering via Expo stelt u `EXPO_ACCESS_TOKEN` in met inloggegevens die passen bij het Expo-project van uw app. Web Push vereist een VAPID-sleutelpaar, en OneUptime maakt er zelf een.
 
 | Variabele | Helm-waarde | Standaard | Wat het doet |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Met de officiële mobiele app en de standaardrelay heeft de server geen Expo-inl
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Leeg | Stuurt mobiele pushes van andere OneUptime-servers door, met het `EXPO_ACCESS_TOKEN` van deze server. Leeg betekent uit, tenzij `BILLING_ENABLED` `true` is. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Leeg | De openbare helft van het sleutelpaar waarmee browsers zich abonneren. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Leeg | De privéhelft, die elke Web Push ondertekent. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Een contactadres waarop de pushdiensten van browsers u kunnen bereiken. |
+| `VAPID_SUBJECT` | `vapid.subject` | Leeg | Een contactadres waarop de pushdiensten van browsers u kunnen bereiken: een `https://`-adres, of `mailto:` en een e-mailadres. Leeg betekent `https://` en uw `HOST`. |
 
-Genereer één keer een VAPID-sleutelpaar met `npx web-push generate-vapid-keys`, en bewaar het: browsers die zich met een sleutelpaar hebben geabonneerd, ontvangen geen pushes meer wanneer het verandert.
+Zolang beide sleutels leeg zijn, maakt OneUptime het paar zelf: `npm start` schrijft er een in `config.env`, en overal elders, zoals op Kubernetes, maakt OneUptime er een bij de eerste start en bewaart het in zijn database, met de privésleutel versleuteld. Wilt u een eigen paar gebruiken, stel dan beide sleutels in. Bewaar het paar: browsers die zich met een sleutelpaar hebben geabonneerd, ontvangen geen pushes meer wanneer het verandert.
 
 :::tabs
 @tab Docker Compose
@@ -242,7 +242,7 @@ Dat Expo een push accepteert, betekent niet dat hij het apparaat heeft bereikt: 
 - `DeviceNotRegistered`: de mobiele app is van het apparaat verwijderd, of het pushtoken is niet meer geldig. Zie de volgende sectie.
 - `MessageRateExceeded`: er zijn in korte tijd te veel meldingen naar het apparaat gestuurd. Latere pushes ernaar worden gewoon verstuurd.
 - `MessageTooBig`: de melding was groter dan pushdiensten accepteren. OneUptime kort meldingen in zodat ze passen, dus dit zou niet moeten gebeuren; meld het als het toch gebeurt.
-- `InvalidCredentials` of `MismatchSenderId`: de pushinloggegevens van het Expo-project dat de push verstuurde, zijn niet geldig. Met `EXPO_ACCESS_TOKEN` controleert u de pushinloggegevens van uw Expo-project; met de standaardrelay neemt u contact op met de support van OneUptime.
+- `InvalidCredentials` of `MismatchSenderId`: de pushinloggegevens van het Expo-project dat de push verstuurde, zijn niet geldig. Met `EXPO_ACCESS_TOKEN` controleert u de pushinloggegevens van uw Expo-project; met de standaardrelay neemt u contact op met de support van OneUptime. Elke push naar dat soort telefoon mislukt dan, dus zegt het Admin Dashboard ook dat push mislukt.
 
 Wanneer Expo een push direct weigert, geeft het pushlog de reden meteen. Via de push-relay werkt dat ook: de relay geeft de foutcode van Expo door in plaats van met een serverfout te antwoorden.
 
@@ -258,7 +258,7 @@ Helpt niets hiervan, neem dan contact met ons op via [hello@oneuptime.com](mailt
 
 ### Het Admin Dashboard zegt dat push mislukt
 
-Het Admin Dashboard zegt dat push mislukt als de eigen pushmeldingen van de server niet meer worden verstuurd: de push-relay, Expo Push of Web Push weigerde ze, of was niet bereikbaar. Het zegt sinds wanneer, en wat er werd geantwoord. Een push die één apparaat weigerde, zoals een naar een verwijderde app, telt niet mee. Zodra er weer een push wordt verstuurd, staat push weer als werkend. Verstuur een testpush om het te controleren.
+Het Admin Dashboard zegt dat push mislukt als de eigen pushmeldingen van de server niet meer worden verstuurd: de push-relay, Expo Push of Web Push weigerde ze, of was niet bereikbaar. Het zegt dat ook wanneer een afleverbewijs zegt dat Apple of Google de pushinloggegevens weigerde, ook al blijft Expo de pushes aannemen. Het zegt sinds wanneer, en wat er werd geantwoord of wat u moet doen. Een push die één apparaat weigerde, zoals een naar een verwijderde app, telt niet mee. Zodra er weer een push wordt verstuurd, staat push weer als werkend; na geweigerde inloggegevens pas wanneer een afleverbewijs zegt dat een push naar dat soort telefoon, iPhone of Android, is afgeleverd, ongeveer 15 minuten nadat hij werd verstuurd. Verstuur een testpush om het te controleren.
 
 ## Volgende stappen
 

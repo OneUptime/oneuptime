@@ -314,6 +314,12 @@ OneUptime AI 提出待批准的修复时，会以一张包含其变更和三个�
 Microsoft 拒绝了发布，因为机器人不在该团队中。将应用添加到该团队（请参阅 [连接 Microsoft Teams](#连接-microsoft-teams) ），如果是私密频道，则添加到频道本身。添加到一个团队对其他团队没有任何作用。
 :::
 
+:::details Microsoft Teams 卡片或规则显示异常
+当 Microsoft Teams 拒绝 OneUptime 为项目发布的每条消息时，项目的 Microsoft Teams 卡片会显示 **异常**，并说明从何时开始以及 Microsoft Teams 返回了什么：Teams 管理员阻止了该应用（`403 BotDisabledByAdmin`），或者连接失去了访问权限（`401`、`403`）。OneUptime 会在 Microsoft 拒绝第一条消息时发现这一点。每次发生这种情况时，项目所有者和项目管理员都会收到一封电子邮件，**配置健康** 也会列出它。如果应用被阻止，请在 Teams 管理中心解除阻止，然后在卡片上按 **重新连接**，这会再次请求 Microsoft 365 管理员授予同意：通知规则会被保留。
+
+如果某条规则的团队或频道因为应用不在该团队中或频道已被删除而拒绝它发布的消息，该规则会在其卡片上和 **通知规则** 中显示 **异常**，并附上 Microsoft 返回的内容。请将应用添加到该团队，或在规则中选择其他频道。下一条成功发到那里的消息会清除该状态，编辑规则也会清除它。Microsoft 繁忙（`429`、`503`）时不会标记任何内容。
+:::
+
 :::details Microsoft Teams 未连接
 当 Microsoft 未完成连接就把您送回时，您开始的页面会显示 **Microsoft Teams 未连接**，并用一句话说明原因：您缺少权限、链接已被使用或已过期、您登录了另一个 Microsoft 365 组织，或您的组织还没有团队。每句话的含义和处理方法请参阅 [连接未完成](/docs/self-hosted/microsoft-teams-integration#连接未完成)。
 :::

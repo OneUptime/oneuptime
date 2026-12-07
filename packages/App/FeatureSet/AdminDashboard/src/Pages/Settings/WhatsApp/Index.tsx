@@ -1,6 +1,7 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import ServerMessagingChannelStatusCard from "../../../Components/ServerSetup/ServerMessagingChannelStatusCard";
 import { buildWhatsAppSetupMarkdown } from "./WhatsAppSetupGuide";
 import WhatsAppTemplatesModal, {
   WhatsAppTemplateStatusEntry,
@@ -16,6 +17,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { getReadingDirection } from "Common/Types/ReadingDirection";
+import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import {
   WhatsAppTemplateCatalogEntry,
   WhatsAppTemplateGroup,
@@ -68,6 +70,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -257,6 +260,19 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
   // Send Test Message
   const [testPhoneNumber, setTestPhoneNumber] = useState<string>("");
   const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
+  /*
+   * Changed after each test message, and whenever the saved settings
+   * change: the status card above reads again (#12951).
+   */
+  const [statusReloadKey, setStatusReloadKey] = useState<number>(0);
+  const reloadStatus: () => void = (): void => {
+    setStatusReloadKey((key: number): number => {
+      return key + 1;
+    });
+  };
+  // The settings as the page opened with them: the card has just read those.
+  const isFirstConfigRead: React.MutableRefObject<boolean> =
+    useRef<boolean>(true);
   const [testError, setTestError] = useState<string>("");
   const [testSuccess, setTestSuccess] = useState<string>("");
 
@@ -305,6 +321,19 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
   useEffect(() => {
     void fetchConfig();
   }, [fetchConfig]);
+
+  useEffect(() => {
+    if (!config) {
+      return;
+    }
+
+    if (isFirstConfigRead.current) {
+      isFirstConfigRead.current = false;
+      return;
+    }
+
+    reloadStatus();
+  }, [config]);
 
   const accessToken: string = (config?.metaWhatsAppAccessToken || "").trim();
   const phoneNumberId: string = (
@@ -689,6 +718,7 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
       setTestError(API.getFriendlyMessage(err));
     } finally {
       setIsSendingTest(false);
+      reloadStatus();
     }
   };
 
@@ -1639,6 +1669,12 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
       ]}
       sideMenu={<DashboardSideMenu />}
     >
+      {/* Whether its messages go out, and why not (#12951). */}
+      <ServerMessagingChannelStatusCard
+        channel={ServerExtendedSendingChannel.WhatsApp}
+        reloadKey={statusReloadKey}
+      />
+
       {renderPageContent()}
 
       {/* Full Meta WhatsApp Config Edit Modal: 2 required fields open, 4 optional folded under More fields */}

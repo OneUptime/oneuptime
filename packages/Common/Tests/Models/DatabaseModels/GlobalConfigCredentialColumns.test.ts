@@ -38,6 +38,10 @@ const ENCRYPTED_FROM_THE_START: ReadonlyArray<string> = [
   "resendApiKey",
   "smsProviderSecrets",
   "callProviderSecrets",
+  // What the mail service's events are signed with (#12950).
+  "mailgunWebhookSigningKey",
+  "postmarkWebhookPassword",
+  "resendWebhookSigningSecret",
 ];
 
 /*
@@ -59,9 +63,17 @@ const ENCRYPTED_BY_7739: ReadonlyArray<string> = [
   "enterpriseLicenseToken",
 ];
 
+/*
+ * Encrypted since it was added (#12789): the Outage Notifications card's
+ * alert destinations, with their webhook addresses, shared secrets and
+ * integration and API keys.
+ */
+const ENCRYPTED_BY_12789: ReadonlyArray<string> = ["serverAlertDestinations"];
+
 const ENCRYPTED: ReadonlyArray<string> = [
   ...ENCRYPTED_FROM_THE_START,
   ...ENCRYPTED_BY_7739,
+  ...ENCRYPTED_BY_12789,
 ];
 
 /*
@@ -89,6 +101,12 @@ const LEFT_AS_THEY_ARE: Readonly<Record<string, string>> = {
     "Names the Meta app; its app secret is the secret, and is encrypted.",
   telegramBotUsername:
     "The bot's public username, shown to people in the deep links they open; the bot token is the secret, and is encrypted.",
+  sendgridEventWebhookVerificationKey:
+    "A public key: SendGrid signs its events with the private key that goes with it, which never leaves SendGrid.",
+  postmarkWebhookUsername:
+    "Names who Postmark's webhooks sign in as; the password that goes with it is the secret, and is encrypted.",
+  amazonSesEventTopicArns:
+    "Names the Amazon SNS topics; AWS signs each message, and the server checks that signature.",
 };
 
 function typeOrmColumn(column: string): ColumnMetadataArgs | undefined {

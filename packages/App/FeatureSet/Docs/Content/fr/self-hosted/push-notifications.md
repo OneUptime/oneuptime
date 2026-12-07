@@ -39,7 +39,7 @@ Les notifications Web Push continuent d'utiliser des clés VAPID et le protocole
 
 ## Configuration auto-hébergée
 
-Aucun identifiant Expo n'est nécessaire sur le serveur avec l'application mobile officielle et le relais par défaut. Pour une livraison directe par Expo, configurez `EXPO_ACCESS_TOKEN` avec des identifiants adaptés au projet Expo de votre application. Le Web Push nécessite `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` et `VAPID_SUBJECT`.
+Aucun identifiant Expo n'est nécessaire sur le serveur avec l'application mobile officielle et le relais par défaut. Pour une livraison directe par Expo, configurez `EXPO_ACCESS_TOKEN` avec des identifiants adaptés au projet Expo de votre application. Le Web Push nécessite une paire de clés VAPID, et OneUptime crée la sienne.
 
 | Variable | Valeur Helm | Par défaut | Rôle |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Aucun identifiant Expo n'est nécessaire sur le serveur avec l'application mobil
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Vide | Relaie les push mobiles d'autres serveurs OneUptime, avec le `EXPO_ACCESS_TOKEN` de ce serveur. Vide signifie désactivé, sauf si `BILLING_ENABLED` vaut `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Vide | La moitié publique de la paire de clés avec laquelle les navigateurs s'abonnent. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Vide | La moitié privée, qui signe chaque Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Une adresse de contact à laquelle les services push des navigateurs peuvent vous joindre. |
+| `VAPID_SUBJECT` | `vapid.subject` | Vide | Une adresse de contact à laquelle les services push des navigateurs peuvent vous joindre : une adresse `https://`, ou `mailto:` suivi d'une adresse e-mail. Vide signifie `https://` et votre `HOST`. |
 
-Générez une paire de clés VAPID une seule fois avec `npx web-push generate-vapid-keys`, et conservez-la : les navigateurs abonnés avec une paire de clés cessent de recevoir les push quand elle change.
+Tant que les deux clés sont vides, OneUptime crée la paire lui-même : `npm start` en écrit une dans `config.env`, et partout ailleurs, comme sur Kubernetes, OneUptime en crée une à son premier démarrage et la conserve dans sa base de données, avec la clé privée chiffrée. Pour utiliser votre propre paire, définissez les deux clés. Conservez la paire : les navigateurs abonnés avec une paire de clés cessent de recevoir les push quand elle change.
 
 :::tabs
 @tab Docker Compose
@@ -242,7 +242,7 @@ Qu'Expo accepte un push ne signifie pas qu'il a atteint l'appareil : Apple ou Go
 - `DeviceNotRegistered` : l'application mobile a été supprimée de l'appareil, ou son jeton push n'est plus valide. Voir la section suivante.
 - `MessageRateExceeded` : trop de notifications ont été envoyées à l'appareil en peu de temps. Les push suivants vers lui sont envoyés normalement.
 - `MessageTooBig` : la notification dépassait la taille acceptée par les services push. OneUptime raccourcit les notifications pour qu'elles tiennent, cela ne devrait donc pas arriver ; signalez-le si c'est le cas.
-- `InvalidCredentials` ou `MismatchSenderId` : les identifiants push du projet Expo qui a envoyé le push ne sont pas valides. Avec `EXPO_ACCESS_TOKEN`, vérifiez les identifiants push de votre projet Expo ; avec le relais par défaut, contactez le support de OneUptime.
+- `InvalidCredentials` ou `MismatchSenderId` : les identifiants push du projet Expo qui a envoyé le push ne sont pas valides. Avec `EXPO_ACCESS_TOKEN`, vérifiez les identifiants push de votre projet Expo ; avec le relais par défaut, contactez le support de OneUptime. Tout push vers ce type de téléphone échoue alors : l'Admin Dashboard indique donc aussi que le push échoue.
 
 Quand Expo refuse un push d'emblée, le journal des push en donne la raison immédiatement. Via le relais push aussi : le relais transmet le code d'erreur d'Expo au lieu de répondre par une erreur serveur.
 
@@ -258,7 +258,7 @@ Si rien de tout cela n'aide, écrivez-nous à [hello@oneuptime.com](mailto:hello
 
 ### L'Admin Dashboard indique que le push échoue
 
-L'Admin Dashboard indique que le push échoue quand les notifications push du serveur ne partent plus : le relais push, Expo Push ou Web Push les a refusées, ou n'a pas pu être joint. Il indique depuis quand, et ce qui a été répondu. Un push refusé par un seul appareil, par exemple vers une app désinstallée, ne compte pas. Dès qu'un push repart, le push est indiqué comme fonctionnant. Envoyez une notification push de test pour le vérifier.
+L'Admin Dashboard indique que le push échoue quand les notifications push du serveur ne partent plus : le relais push, Expo Push ou Web Push les a refusées, ou n'a pas pu être joint. Il l'indique aussi quand un accusé de livraison dit qu'Apple ou Google a refusé les identifiants push, bien qu'Expo continue d'accepter les push. Il indique depuis quand, et ce qui a été répondu ou ce qu'il faut faire. Un push refusé par un seul appareil, par exemple vers une app désinstallée, ne compte pas. Dès qu'un push repart, le push est indiqué comme fonctionnant ; après des identifiants refusés, seulement quand un accusé dit qu'un push vers ce type de téléphone, iPhone ou Android, a été livré, environ 15 minutes après son envoi. Envoyez une notification push de test pour le vérifier.
 
 ## Étapes suivantes
 

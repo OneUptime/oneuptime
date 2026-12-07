@@ -14,6 +14,7 @@ import CodeFixTaskContext, {
   getCiFailureAutoRepairTaskContext,
   getCodeHostPullRequestTaskContext,
   getCodeTaskRequest,
+  getCostOptimizationFixTaskContext,
   getGitHubTaskContext,
   getInfrastructureFixTaskContext,
   getTelemetryLeakFixTaskContext,
@@ -583,6 +584,22 @@ export class Service extends DatabaseService<Model> {
         } else if (!run.codeRepositoryId) {
           missingContextMessage =
             "The repository this telemetry fix was asked in is no longer connected to the project.";
+        }
+      } else if (run.codeFixTaskType === CodeFixTaskType.FixCostOptimization) {
+        /*
+         * FinOps-to-Code right-sizing PR (#13211): carries target sizing +
+         * DeclaredCodeOwner hints and runs in the pinned IaC/GitOps repository.
+         */
+        if (
+          !getCostOptimizationFixTaskContext(
+            run.taskContext?.costOptimizationFix,
+          )
+        ) {
+          missingContextMessage =
+            "Queued cost optimization fix has no sizing recommendation in its task context.";
+        } else if (!run.codeRepositoryId) {
+          missingContextMessage =
+            "The repository this cost optimization fix was asked in is no longer connected to the project.";
         }
       } else if (
         run.codeFixTaskType === CodeFixTaskType.ImproveLogging ||

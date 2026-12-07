@@ -34,7 +34,9 @@ import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import { BACKUP_SCRIPT_RUN_URL_PATH } from "Common/Types/Backup/BackupScriptRun";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "Common/Types/ServerSetup/ServerSetupKubernetesBackups";
 import ServerSetupChecklistUtil, {
+  SERVER_SETUP_BACKUP_SCRIPT_WORDS,
   ServerSetupCheckId,
   ServerSetupCheckResult,
   ServerSetupChecklistAnswer,
@@ -54,7 +56,8 @@ import ServerSetupChecklistUtil, {
  *     size, and nothing else the body holds; a body that does not say
  *     whether it succeeded is refused, and nothing is written.
  *   - Once a run is recorded, the checklist reads it: done while it is
- *     fresh, failing when pg_dump failed. A server never told reads as it
+ *     fresh, failing when pg_dump failed, or when the ClickHouse part it
+ *     was asked for failed (#12910). A server never told reads as it
  *     did - an older script calls nothing.
  *
  * Real HTTP through the real router and the real check, with the session a
@@ -264,6 +267,59 @@ describe("over HTTP", () => {
     expect((await backups()).status).toBe(ServerSetupStatus.Failing);
   });
 
+  /*
+   * #12910: a run asked to back up ClickHouse says how that went beside
+   * pg_dump's outcome. PostgreSQL backed up and ClickHouse failed is kept
+   * as such, and Server Setup calls it failing, naming ClickHouse.
+   */
+  test("a run whose ClickHouse part failed is kept so, and the Backups item is failing, naming ClickHouse", async () => {
+    const result: Asked = await tell(
+      ClusterKeyAuthorization.getClusterKeyHeaders(),
+      { succeeded: true, sizeInBytes: 7340032, clickhouse: "failed" },
+    );
+
+    expect(result.status).toBe(200);
+    expect(writes[0]).toEqual({
+      at: writes[0]!["at"],
+      succeeded: true,
+      sizeInBytes: 7340032,
+      clickhouse: "failed",
+    });
+
+    const measured: ServerSetupCheckResult = await backups();
+
+    expect(measured.status).toBe(ServerSetupStatus.Failing);
+    expect(measured.backupMadeBy).toBe("script");
+    expect(measured.reason).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed,
+    );
+    expect(measured.reason).toContain("ClickHouse");
+  });
+
+  test("a run without ClickHouse, or from a script that never said, is done as before", async () => {
+    for (const body of [
+      { succeeded: true, sizeInBytes: 10, clickhouse: "skipped" },
+      { succeeded: true, sizeInBytes: 10, clickhouse: "ok" },
+      { succeeded: true, sizeInBytes: 10 },
+      { succeeded: true, sizeInBytes: 10, clickhouse: "not a word it knows" },
+    ]) {
+      const result: Asked = await tell(
+        ClusterKeyAuthorization.getClusterKeyHeaders(),
+        body,
+      );
+
+      expect(result.status).toBe(200);
+      // Each run replaces the last; the checklist reads the one just kept.
+      expect(stored).toEqual(writes[writes.length - 1]);
+      expect((await backups()).status).toBe(ServerSetupStatus.Done);
+    }
+
+    // A word it does not know is not kept.
+    expect(Object.keys(writes[writes.length - 1]!).sort()).toEqual(
+      ["at", "sizeInBytes", "succeeded"].sort(),
+    );
+  });
+
   test("only how it went is kept: a time, a path or a password the body holds is not", async () => {
     await tell(ClusterKeyAuthorization.getClusterKeyHeaders(), {
       succeeded: true,
@@ -358,6 +414,110 @@ describe("over HTTP", () => {
         )
       ).status,
     ).toBe(400);
+
+    expect(writes).toEqual([]);
+  });
+
+  /*
+   * #12904: a Kubernetes install's own backups report the same way - the
+   * chart's CronJob for CloudNativePG's, any other tool in the app's pod,
+   * both through scripts/backup-check-in.js - with when the backup
+   * finished. The Backups item is
+   * measured from the first report, with no admin's click, and goes out of
+   * date once none has finished for a week, however often the last one is
+   * reported again.
+   */
+  test("a Kubernetes install's report: kept at when its backup finished, and the Backups item is done in its words", async () => {
+    const finishedAt: string = new Date(
+      Date.now() - 2 * 60 * 60 * 1000,
+    ).toISOString();
+    const result: Asked = await tell(
+      ClusterKeyAuthorization.getClusterKeyHeaders(),
+      { succeeded: true, finishedAt: finishedAt, source: "kubernetes" },
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body["at"]).toBe(finishedAt);
+    expect(writes).toEqual([
+      {
+        at: finishedAt,
+        succeeded: true,
+        sizeInBytes: null,
+        source: "kubernetes",
+      },
+    ]);
+
+    const measured: ServerSetupCheckResult = await backups();
+
+    expect(measured.status).toBe(ServerSetupStatus.Done);
+    expect(measured.backupMadeBy).toBe("kubernetes");
+    expect(measured.time).toBe(finishedAt);
+    expect(ServerSetupChecklistUtil.getStatusWords(measured)).toBe(
+      SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done,
+    );
+  });
+
+  test("the last backup reported again and again, once a week old, reads as out of date", async () => {
+    const lastFinished: string = new Date(
+      Date.now() - 8 * 24 * 60 * 60 * 1000,
+    ).toISOString();
+
+    for (let hour: number = 0; hour < 3; hour++) {
+      expect(
+        (
+          await tell(ClusterKeyAuthorization.getClusterKeyHeaders(), {
+            succeeded: true,
+            finishedAt: lastFinished,
+            source: "kubernetes",
+          })
+        ).status,
+      ).toBe(200);
+    }
+
+    const measured: ServerSetupCheckResult = await backups();
+
+    expect(measured.status).toBe(ServerSetupStatus.Stale);
+    expect(measured.time).toBe(lastFinished);
+    expect(measured.backupMadeBy).toBe("kubernetes");
+  });
+
+  test("a report of an older backup than the one kept leaves it, and writes nothing", async () => {
+    await tell(ClusterKeyAuthorization.getClusterKeyHeaders(), {
+      succeeded: true,
+      source: "kubernetes",
+    });
+
+    const kept: JSONObject = stored!;
+    const result: Asked = await tell(
+      ClusterKeyAuthorization.getClusterKeyHeaders(),
+      {
+        succeeded: false,
+        finishedAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+        source: "kubernetes",
+      },
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body["at"]).toBe(kept["at"]);
+    expect(result.body["succeeded"]).toBe(true);
+    expect(writes).toHaveLength(1);
+    expect((await backups()).status).toBe(ServerSetupStatus.Done);
+  });
+
+  test("a finishedAt that is not a time, or a source it does not know, is refused with what to send, and nothing is written", async () => {
+    for (const body of [
+      { succeeded: true, finishedAt: "last night", source: "kubernetes" },
+      { succeeded: true, source: "velero" },
+    ]) {
+      const result: Asked = await tell(
+        ClusterKeyAuthorization.getClusterKeyHeaders(),
+        body,
+      );
+
+      expect(result.status).toBe(400);
+      expect(result.body["error"]).toContain("finishedAt");
+      expect(result.body["error"]).toContain("kubernetes");
+    }
 
     expect(writes).toEqual([]);
   });

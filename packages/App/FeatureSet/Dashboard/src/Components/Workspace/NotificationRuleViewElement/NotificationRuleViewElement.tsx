@@ -43,6 +43,9 @@ import {
 } from "../NotificationRuleForm/NotificationRuleCopy";
 import VideoCallRuleSummary from "./VideoCallRuleSummary";
 import UpdatesRuleSummary from "./UpdatesRuleSummary";
+import WorkspaceBrokenStatus, {
+  WorkspaceBrokenScope,
+} from "../WorkspaceBrokenStatus";
 import NotificationRuleUpdates, {
   NotificationRuleUpdatesChoice,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
@@ -325,15 +328,27 @@ export interface NotificationRuleCardData
  * so each names its own.
  */
 export const NOTIFICATION_RULE_CARD_COLUMN_IDS: {
+  readonly status: string;
   readonly when: string;
   readonly then: string;
   readonly updates: string;
   readonly videoCall: string;
 } = {
+  status: "status",
   when: "when",
   then: "then",
   updates: "updates",
   videoCall: "videoCall",
+};
+
+/*
+ * The fields the Status row reads besides its own (#12939): the table
+ * selects them for it (selectMoreFields).
+ */
+export const NOTIFICATION_RULE_CARD_MORE_FIELDS: {
+  brokenReason: true;
+} = {
+  brokenReason: true,
 };
 
 function ruleOf(item: WorkspaceNotificationRule): IncidentNotificationRule {
@@ -360,6 +375,32 @@ export function getNotificationRuleCardColumns(
       type: FieldType.Text,
       showInListIf: (item: WorkspaceNotificationRule): boolean => {
         return Boolean(item.description?.toString().trim());
+      },
+    },
+    /*
+     * A rule whose channel refuses its posts (#12939): since when and what
+     * the workspace said, on its card alone. Nothing on any other.
+     */
+    {
+      field: {
+        brokenSince: true,
+      },
+      id: NOTIFICATION_RULE_CARD_COLUMN_IDS.status,
+      title: "Status",
+      type: FieldType.Element,
+      disableSort: true,
+      showInListIf: (item: WorkspaceNotificationRule): boolean => {
+        return Boolean(item.brokenSince);
+      },
+      getElement: (item: WorkspaceNotificationRule): ReactElement => {
+        return (
+          <WorkspaceBrokenStatus
+            scope={WorkspaceBrokenScope.RuleChannel}
+            workspaceType={item.workspaceType || data.workspaceType}
+            brokenSince={item.brokenSince}
+            brokenReason={item.brokenReason}
+          />
+        );
       },
     },
     {

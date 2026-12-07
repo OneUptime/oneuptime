@@ -13,13 +13,12 @@ import UserPushService from "./UserPushService";
 import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
 import { recordSendResult } from "../Utils/OnCall/OnCallNotificationStatus";
 import {
-  VapidPublicKey,
-  VapidPrivateKey,
   VapidSubject,
   ExpoAccessToken,
   PushNotificationRelayUrl,
   PushNotificationRelayServerEnabled,
 } from "../EnvironmentConfig";
+import VapidKeys, { VapidKeyPair } from "../Utils/VapidKeys";
 import webpush from "web-push";
 import http from "http";
 import https from "https";
@@ -260,10 +259,21 @@ export enum PushFailureOwner {
 // A device's push that failed, and whose failure it is: thrown with the words it always had.
 export class PushSendFailure extends Error {
   public readonly owner: PushFailureOwner;
+  /*
+   * Expo's code for a ticket it refused ("DeviceNotRegistered"), when it
+   * gave one: what OneUptime Health > Delivery counts the failure by
+   * (NotificationDeliveryReason, #12948).
+   */
+  public readonly expoCode: string | undefined;
 
-  public constructor(message: string, owner: PushFailureOwner) {
+  public constructor(
+    message: string,
+    owner: PushFailureOwner,
+    expoCode?: string | undefined,
+  ) {
     super(message);
     this.owner = owner;
+    this.expoCode = expoCode;
   }
 }
 
@@ -695,18 +705,26 @@ export default class PushNotificationService {
       return;
     }
 
-    if (!VapidPublicKey || !VapidPrivateKey) {
+    /*
+     * VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or the installation's own pair
+     * when neither is set (VapidKeys, #12843).
+     */
+    const keyPair: VapidKeyPair | null = VapidKeys.get();
+
+    if (!keyPair) {
       logger.warn(
         "VAPID keys not configured. Web push notifications will not work.",
       );
-      logger.warn(`VapidPublicKey present: ${Boolean(VapidPublicKey)}`);
-      logger.warn(`VapidPrivateKey present: ${Boolean(VapidPrivateKey)}`);
       logger.warn(`VapidSubject: ${VapidSubject}`);
       return;
     }
 
     logger.info(`Initializing web push with VAPID subject: ${VapidSubject}`);
-    webpush.setVapidDetails(VapidSubject, VapidPublicKey, VapidPrivateKey);
+    webpush.setVapidDetails(
+      VapidSubject,
+      keyPair.publicKey,
+      keyPair.privateKey,
+    );
     this.isWebPushInitialized = true;
     logger.info("Web push notifications initialized successfully");
   }
@@ -1039,6 +1057,7 @@ export default class PushNotificationService {
       devices: request.devices,
       pushLogIds: pushLogIds,
       userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+      deviceType: request.deviceType,
     });
 
     /*
@@ -1091,6 +1110,8 @@ export default class PushNotificationService {
         channel: NotificationDeliveryChannel.Push,
         provider: data.provider,
         isOnCallPage: Boolean(data.options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: data.options.projectId,
       },
       (): Promise<T> => {
         return send();
@@ -1261,6 +1282,8 @@ export default class PushNotificationService {
     devices: Array<{ token: string; name?: string }>;
     pushLogIds: Array<string | undefined>;
     userOnCallLogTimelineId?: ObjectID | undefined;
+    // The kind of phone the send went to, for what its receipts say of the server's pushes (#12936).
+    deviceType?: PushDeviceType | string | undefined;
   }): Promise<void> {
     const receipts: Array<PendingExpoPushReceipt> = [];
 
@@ -1302,6 +1325,10 @@ export default class PushNotificationService {
         // As measureDeviceSend said it, for the receipt's delivery metric.
         if (data.userOnCallLogTimelineId) {
           receipt.isOnCallPage = true;
+        }
+
+        if (isExpoPushDeviceType(data.deviceType)) {
+          receipt.deviceType = data.deviceType;
         }
 
         receipts.push(receipt);
@@ -1703,6 +1730,7 @@ export default class PushNotificationService {
         throw new PushSendFailure(
           PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE,
           PushFailureOwner.Device,
+          EXPO_DEVICE_NOT_REGISTERED,
         );
       }
 
@@ -1713,6 +1741,7 @@ export default class PushNotificationService {
         PushNotificationService.getExpoRefusalOwner(
           typeof code === "string" ? code : undefined,
         ),
+        typeof code === "string" && code ? code : undefined,
       );
     }
 

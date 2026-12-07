@@ -195,7 +195,7 @@ RunCron(
       );
     } catch (err) {
       logger.error(`${METERED_REPORT_JOB_NAME}: the run failed.`);
-      logger.error(err);
+      throw err;
     } finally {
       try {
         await Semaphore.release(mutex);

@@ -7,7 +7,9 @@ import React, { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { UPDATE_A_PROBE_DOCS_PATH } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOld";
 import ProbeVersionElement, {
+  PROBE_HOW_TO_UPDATE_TEST_ID,
   PROBE_MISSED_FEATURE_TEST_IDS,
+  PROBE_NEWER_THAN_SERVER_TEST_ID,
   PROBE_OLDER_THAN_SERVER_TEST_ID,
   PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID,
   PROBE_UPDATE_AVAILABLE_TEST_ID,
@@ -46,6 +48,12 @@ import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
  * them. Nothing is flagged while OneUptime runs a test build or knows no
  * release of its own, nor ever for a global probe.
  *
+ * How to update it names the image of OneUptime's release, and the
+ * update.sh install.sh writes, which pulling its Compose file again never
+ * was (#12960). A probe on a later release than OneUptime - started from
+ * the newest image before a self-hosted OneUptime upgraded to it - says so,
+ * with the image of OneUptime's release.
+ *
  * Drawn with the real component and every Dashboard locale.
  */
 
@@ -53,6 +61,7 @@ const SERVER: string = "17.3.0";
 const CONNECTED_AT: Date = new Date("2026-11-19T10:00:00.000Z");
 
 const OLDER_SENTENCE: string = `Older than OneUptime ${SERVER}, which it reports to. Update the probe to get the latest checks and fixes.`;
+const HOW_TO_UPDATE_SENTENCE: string = `To update it, start it again from oneuptime/probe:${SERVER} with the same ID and key. If install.sh installed it, run update.sh in the folder install.sh made.`;
 const ONE_TIME_CODES_SENTENCE: string =
   "Too old to make one-time codes. Monitors that use a one-time code secret fail their check on this probe until it is updated.";
 
@@ -135,6 +144,11 @@ describe("the probe's page", () => {
 
     expect(textOf(PROBE_VERSION_TEST_ID)).toContain("17.1.4");
     expect(textOf(PROBE_OLDER_THAN_SERVER_TEST_ID)).toBe(OLDER_SENTENCE);
+    // The image of OneUptime's release, and install.sh's own way (#12960).
+    expect(textOf(PROBE_HOW_TO_UPDATE_TEST_ID)).toBe(HOW_TO_UPDATE_SENTENCE);
+    expect(
+      screen.queryByTestId(PROBE_NEWER_THAN_SERVER_TEST_ID),
+    ).not.toBeInTheDocument();
     // It makes one-time codes: it misses nothing it is told it misses.
     expect(
       screen.queryByTestId(PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID),
@@ -183,9 +197,37 @@ describe("the probe's page", () => {
   });
 
   test.each([
+    ["a later major release", "18.0.0", "18.0.0"],
+    ["a later patch", "17.3.1", "17.3.1"],
+    ["a pre-release of a later one", "17.4.0-rc.1", "17.4.0-rc.1"],
+  ])(
+    "a probe on %s than OneUptime's says it runs ahead, with the image of OneUptime's release",
+    async (_label: string, reportedVersion: string, release: string) => {
+      await draw(probe({ reportedVersion }));
+
+      expect(textOf(PROBE_NEWER_THAN_SERVER_TEST_ID)).toBe(
+        `This probe runs ${release}, newer than this OneUptime (${SERVER}). Update OneUptime, or start the probe again from oneuptime/probe:${SERVER}.`,
+      );
+      // It is not older, so it is not told to update.
+      expect(
+        screen.queryByTestId(PROBE_OLDER_THAN_SERVER_TEST_ID),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId(PROBE_HOW_TO_UPDATE_TEST_ID),
+      ).not.toBeInTheDocument();
+      expect(screen.getAllByTestId(PROBE_UPDATE_DOCS_TEST_ID)).toHaveLength(1);
+    },
+  );
+
+  test("while OneUptime runs a development build, a probe on a release is not called newer", async () => {
+    await draw(probe({ reportedVersion: "18.0.0" }), "1.0.0");
+
+    expect(screen.queryByTestId(PROBE_UPDATE_TEST_ID)).not.toBeInTheDocument();
+  });
+
+  test.each([
     ["OneUptime's own release", SERVER],
     ["a test build of OneUptime's own release", "17.3.0-test"],
-    ["a later release than OneUptime's", "18.0.0"],
     ["a build that is no release", "unknown"],
   ])(
     "a probe on %s gets no line under its version",
@@ -265,7 +307,8 @@ describe("a row of Custom Probes", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("an up-to-date probe's version alone", async () => {
+  // A row offers updates: a probe ahead of OneUptime has none to take.
+  test("an up-to-date probe's version alone, and a probe ahead of OneUptime's", async () => {
     for (const reportedVersion of ["17.3.0", "17.3.0-rc.1", "18.0.0"]) {
       await draw(probe({ reportedVersion }), SERVER, "cell");
 
@@ -320,13 +363,19 @@ describe("in every Dashboard language", () => {
       for (const key of keys) {
         const worded: string = words[key] || "";
 
+        // Every value the sentence names: the release, and the image.
+        const placeholders: Array<string> = key.match(/\{\{\w+\}\}/g) || [];
+
         expect({
           language,
           key,
           isWorded: Boolean(worded) && worded !== key,
-          keepsTheRelease:
-            !key.includes("{{version}}") || worded.includes("{{version}}"),
-        }).toEqual({ language, key, isWorded: true, keepsTheRelease: true });
+          keepsWhatItNames: placeholders.every(
+            (placeholder: string): boolean => {
+              return worded.includes(placeholder);
+            },
+          ),
+        }).toEqual({ language, key, isWorded: true, keepsWhatItNames: true });
       }
     }
   });

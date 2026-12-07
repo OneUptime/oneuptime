@@ -538,6 +538,57 @@ describe("EvaluateRedisHealth", () => {
     });
 
     /*
+     * #12788: one condition, one email. Where the always-on capacity email
+     * already told master admins that Valkey is near its memory limit, the
+     * memory notification notes the breach as told and emails nobody.
+     */
+    test("notes a memory breach the capacity email already told, and emails nobody", async () => {
+      mockGlobalConfig(
+        allSettings({
+          connectionNotificationEnabled: false,
+          keyEvictionNotificationEnabled: false,
+          persistenceFailureNotificationEnabled: false,
+        }),
+      );
+      snapshotMock.mockResolvedValue(
+        makeSnapshot({ memoryUtilizationPercent: 90 }),
+      );
+
+      const capacityLog: InstanceHealthLog = new InstanceHealthLog();
+      capacityLog.status = InstanceHealthLogStatus.NotificationActive;
+      (
+        InstanceHealthLogService.findOneBy as unknown as jest.Mock
+      ).mockImplementation(
+        async (findBy: unknown): Promise<InstanceHealthLog | null> => {
+          return (findBy as { query: { eventType: unknown } }).query
+            .eventType === InstanceHealthLogEventType.ValkeyCapacityNotification
+            ? capacityLog
+            : null;
+        },
+      );
+
+      await evaluateRedisHealth();
+
+      const created: Array<InstanceHealthLog> = (
+        InstanceHealthLogService.create as unknown as jest.Mock
+      ).mock.calls.map(
+        (call: Array<CreateBy<InstanceHealthLog>>): InstanceHealthLog => {
+          return call[0]!.data;
+        },
+      );
+
+      expect(created).toHaveLength(1);
+      expect(created[0]!.eventType).toBe(
+        InstanceHealthLogEventType.RedisMemoryNotification,
+      );
+      expect(created[0]!.status).toBe(
+        InstanceHealthLogStatus.NotificationActive,
+      );
+      expect(created[0]!.metadata).toMatchObject({ toldElsewhere: true });
+      expect(MailService.sendMail).not.toHaveBeenCalled();
+    });
+
+    /*
      * An unreachable datastore is unknown, not healthy. With a live
      * notification open it must be HELD — resolving it here would close a real
      * incident and then re-raise it the moment Redis answers again. Seeding an

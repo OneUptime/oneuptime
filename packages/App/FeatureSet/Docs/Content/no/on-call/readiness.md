@@ -18,7 +18,10 @@ flowchart TB
     member -->|"Nei"| unreachable["Unreachable"]
     member -->|"Ja"| usable{"En verifisert metode<br/>på en aktiv kanal?"}
     usable -->|"Nei"| unreachable
-    usable -->|"Ja"| rules{"En regel for hver<br/>alvorlighetsgrad?"}
+    usable -->|"Ja"| delivered{"Ble de siste<br/>tilkallingene levert?"}
+    delivered -->|"Ikke på noen metode"| unreachable
+    delivered -->|"Ikke på én metode"| setup
+    delivered -->|"Ja"| rules{"En regel for hver<br/>alvorlighetsgrad?"}
     rules -->|"Nei"| setup["Needs setup"]
     rules -->|"Ja"| ready["Klar"]
 ```
@@ -28,10 +31,12 @@ En mottaker er alle en vaktpolicy kan tilkalle: en person som er nevnt i en eska
 | Status | Hva den betyr |
 | --- | --- |
 | **Klar** | Personen har en verifisert metode på en kanal prosjektet har slått på, og en regel for hver alvorlighetsgrad, på hver fane i vaktreglene sine. |
-| **Må settes opp** | Personen kan nås, men noen alvorlighetsgrader har ingen regel. Raden teller disse hullene. |
-| **Utilgjengelig** | Ingenting når personen: ingen verifisert metode, hver verifisert metode er på en kanal prosjektet har slått av, eller personen er ikke medlem av prosjektet. |
+| **Må settes opp** | Personen kan nås, men noen alvorlighetsgrader har ingen regel, eller de siste tilkallingene som ble sendt til en av metodene, ble ikke levert. Raden teller hullene, eller sier **Ikke levert**. |
+| **Utilgjengelig** | Ingenting når personen: ingen verifisert metode, hver verifisert metode er på en kanal prosjektet har slått av eller de siste tilkallingene til den ble ikke levert, eller personen er ikke medlem av prosjektet. |
 
 Et hull er en alvorlighetsgrad uten regel, på fanen for hendelser, hendelsesepisoder, varsler eller varselepisoder. En regel som slår av en alvorlighetsgrad med vilje, er ikke et hull. En tilkalling som treffer et hull, når likevel personen på de verifiserte metodene, med mindre prosjektet har slått av den reserveløsningen: se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
+
+Beredskap ser også på hva som ble av de siste tilkallingene som ble sendt til hvert SMS- og WhatsApp-nummer. Når de 3 siste i løpet av de siste 30 dagene alle mislyktes av en årsak som ligger hos nummeret, for eksempel Twilio-feil 30003 (telefonen er av eller utenfor dekning), 30005 (nummeret er ukjent) eller 21610 (personen svarte STOP), regnes ikke det nummeret lenger som en vei til personen. **Dekning** på raden merker det **Ikke levert** og sier hvorfor, med feilkoden. Tilkallinger sendes fortsatt til det, og den neste som blir levert, gjør at det teller igjen. En feil som ikke ligger hos nummeret, for eksempel en hos Twilio-kontoen din, teller ikke. Anrop, e-poster og push-varslinger vurderes ikke på denne måten.
 
 Når prosjektet ber alle på vakt om en telefonmetode, under **Telefon for folk på vakt**, blir en mottaker uten et verifisert nummer for SMS, telefonsamtaler eller WhatsApp også merket med **Ingen telefonmetode**, uansett status, og Oppsettets helse nevner vedkommende. Ingen blir låst ute: en tilkalling når dem fortsatt på metodene de har.
 
@@ -46,7 +51,7 @@ Over listen teller flisene **Mottakere**, **Klar**, **Må settes opp** og **Util
 | Kolonne | Hva den viser |
 | --- | --- |
 | **Mottaker** | Personen, med e-postadressen. |
-| **Status** | **Klar**, **Utilgjengelig** eller hvor mange hull personen har. |
+| **Status** | **Klar**, **Utilgjengelig**, hvor mange hull personen har, eller **Ikke levert**. |
 | **Kanaler** | Ett segment per kanal: fylt for en verifisert metode, hult for en som ikke er verifisert ennå. |
 | **Dekning** | Hvor mange alvorlighetsgrader som har en regel, på hver fane, av alle. |
 | **Nås via** | Hvordan policyene når personen: hvert team som tilkaller personen gjennom en eskaleringsregel, med navnet sitt, eller **Direkte**, **Tidsplan** eller **Overstyring**. |
@@ -87,7 +92,7 @@ En måte noen ikke har verifisert, utelates, og de beholder sine egne trinn i st
 
 ## Den ukentlige e-posten om beredskap
 
-Én gang i uken sjekker OneUptime hvert prosjekt som har en vaktpolicy. Er noen der **Utilgjengelig** eller **Må settes opp**, får Prosjekteierne én e-post som viser dem i to grupper, hvem som ikke kan tilkalles i det hele tatt og hvem som kan nås med hull, opptil 20 navn i hver, med en lenke til siden Beredskap.
+Én gang i uken sjekker OneUptime hvert prosjekt som har en vaktpolicy. Er noen der **Utilgjengelig** eller **Må settes opp**, får Prosjekteierne én e-post som viser dem i grupper, hvem som ikke kan tilkalles i det hele tatt, hvem som kan nås med hull, og hvem som kan nås, men der de siste tilkallingene til én metode ikke ble levert, opptil 20 navn i hver, med en lenke til siden Beredskap.
 
 En uke der alle er klare, sender ingenting, så e-posten betyr alltid at noe må rettes. Når noen ikke kan tilkalles i det hele tatt, starter emnet med `[Action Required]`.
 
@@ -111,6 +116,8 @@ Tiden registreres etter hvert som folk går på og av vakt: fra en vaktplan som 
 
 :::details Noen kan ikke nås, men har et verifisert telefonnummer
 Metodene deres ligger kanskje alle på kanaler prosjektet har slått av: SMS, anrop, WhatsApp og Telegram starter avslått i et nytt prosjekt. Se [Slå på en kanal for prosjektet](/docs/notifications/notification-methods#slå-på-en-kanal-for-prosjektet).
+
+Eller de siste tilkallingene som ble sendt til nummeret, ble ikke levert: **Dekning** på raden sier det da, med feilkoden. Nummeret kan ha fått en ny eier, telefonen kan være av, eller personen kan ha svart STOP. Be personen sjekke det under **Brukerinnstillinger → Varslingsmetoder**, eller legge til en annen metode. Den neste tilkallingen som blir levert til nummeret, gjør at det teller igjen.
 :::
 
 :::details Noen mangler i listen

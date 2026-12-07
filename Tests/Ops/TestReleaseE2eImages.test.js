@@ -40,6 +40,9 @@ const {
   matrixPlatforms,
   stepCommand,
 } = require("./Utils/ReleaseWorkflow");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const TEST_RELEASE = ".github/workflows/test-release.yaml";
@@ -106,7 +109,8 @@ function stackImages(composeFiles) {
           return !service.profiles || service.profiles.length === 0;
         })
         .map((service) => {
-          return service.image;
+          // Without the IMAGE_REGISTRY the jobs leave empty.
+          return withoutRegistryPrefix(service.image);
         })
         .filter((image) => {
           return /^(?:ghcr\.io\/)?oneuptime\/[a-z0-9-]+:\$\{APP_TAG\}$/.test(
@@ -144,7 +148,8 @@ function tagsNamed(job) {
 
 /**
  * The APP_TAG the job's pin step writes into config.env: the step's script,
- * run by bash in an empty directory, read back.
+ * run by bash in an empty directory, read back. As on GitHub's runners,
+ * GITHUB_ENV names a file the step may add the later steps' variables to.
  */
 function pinnedTag(job, workDir) {
   const pin = (job.steps || []).find((step) => {
@@ -157,6 +162,7 @@ function pinnedTag(job, workDir) {
   const result = spawnSync("bash", ["--norc", "-c", withVersion(pin.run)], {
     cwd: dir,
     encoding: "utf8",
+    env: { ...process.env, GITHUB_ENV: path.join(dir, "github-env") },
   });
   if (result.status !== 0) {
     throw new Error(`the pin step failed: ${result.stderr}`);

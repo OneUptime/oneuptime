@@ -3,8 +3,8 @@
  * All logs are directed to stderr to avoid interfering with the JSON-RPC protocol on stdout
  */
 
-import { LogLevel } from "Common/Server/EnvironmentConfig";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
+import logger from "Common/Server/Utils/Logger";
 import { JSONObject } from "Common/Types/JSON";
 import Exception from "Common/Types/Exception/Exception";
 import {
@@ -47,12 +47,12 @@ export default class MCPLogger {
     }
   }
 
+  /*
+   * The server logger's level: LOG_LEVEL, or the app's level while a master
+   * admin has raised it in OneUptime Health > Diagnostic Logs (#12835).
+   */
   public static getLogLevel(): ConfigLogLevel {
-    if (!LogLevel) {
-      return ConfigLogLevel.INFO;
-    }
-
-    return LogLevel;
+    return logger.getLogLevel();
   }
 
   /*

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
-import { AddMultiProviderSmsAndCall1809189550000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189550000-AddMultiProviderSmsAndCall";
-import { IndexSmsAndCallProviderIds1809189560000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189560000-IndexSmsAndCallProviderIds";
+import { AddMultiProviderSmsAndCall1809330020000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809330020000-AddMultiProviderSmsAndCall";
+import { IndexSmsAndCallProviderIds1809330030000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809330030000-IndexSmsAndCallProviderIds";
 import Migrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import ProjectCallSMSConfig from "../../../../Models/DatabaseModels/ProjectCallSMSConfig";
 import GlobalConfig from "../../../../Models/DatabaseModels/GlobalConfig";
@@ -11,22 +11,22 @@ import { QueryRunner } from "typeorm";
 describe("AddMultiProviderSmsAndCall & IndexSmsAndCallProviderIds migrations", () => {
   test("both migrations are registered once in SchemaMigrations/Index.ts in order", () => {
     const columnsIdx: number = Migrations.indexOf(
-      AddMultiProviderSmsAndCall1809189550000,
+      AddMultiProviderSmsAndCall1809330020000,
     );
     const indexesIdx: number = Migrations.indexOf(
-      IndexSmsAndCallProviderIds1809189560000,
+      IndexSmsAndCallProviderIds1809330030000,
     );
 
     expect(columnsIdx).toBeGreaterThan(-1);
     expect(indexesIdx).toBeGreaterThan(columnsIdx);
     expect(
       Migrations.filter((m: unknown) => {
-        return m === AddMultiProviderSmsAndCall1809189550000;
+        return m === AddMultiProviderSmsAndCall1809330020000;
       }),
     ).toHaveLength(1);
     expect(
       Migrations.filter((m: unknown) => {
-        return m === IndexSmsAndCallProviderIds1809189560000;
+        return m === IndexSmsAndCallProviderIds1809330030000;
       }),
     ).toHaveLength(1);
   });
@@ -35,8 +35,8 @@ describe("AddMultiProviderSmsAndCall & IndexSmsAndCallProviderIds migrations", (
     const upQueries: Array<string> = [];
     const downQueries: Array<string> = [];
 
-    const migration: AddMultiProviderSmsAndCall1809189550000 =
-      new AddMultiProviderSmsAndCall1809189550000();
+    const migration: AddMultiProviderSmsAndCall1809330020000 =
+      new AddMultiProviderSmsAndCall1809330020000();
 
     await migration.up({
       query: async (sql: string): Promise<void> => {
@@ -61,8 +61,8 @@ describe("AddMultiProviderSmsAndCall & IndexSmsAndCallProviderIds migrations", (
   });
 
   test("IndexSmsAndCallProviderIds runs outside a transaction using CONCURRENTLY", () => {
-    const migration: IndexSmsAndCallProviderIds1809189560000 =
-      new IndexSmsAndCallProviderIds1809189560000();
+    const migration: IndexSmsAndCallProviderIds1809330030000 =
+      new IndexSmsAndCallProviderIds1809330030000();
     expect(migration.transaction).toBe(false);
   });
 

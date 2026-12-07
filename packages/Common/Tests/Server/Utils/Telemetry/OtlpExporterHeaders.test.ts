@@ -3,12 +3,14 @@ import { parseKeyPairsIntoRecord } from "@opentelemetry/core";
 import {
   describeSignalsExportedWithoutAHeader,
   describeUnreadableOtlpHeaders,
+  exportsOtlpSignal,
   hasOtlpHeadersFor,
   NOTHING_EXPORTED_WITHOUT_A_HEADER,
   OTEL_EXPORTER_OTLP_HEADERS_SETTING,
   otelSignalHeadersSetting,
   OTLP_EXPORTER_HEADERS_HELM_VALUE,
   OTLP_EXPORTER_HEADERS_SETTING,
+  OTLP_EXPORTER_NO_HEADERS,
   OTLP_SIGNALS,
   OtlpExporterHeaders,
   OtlpSignal,
@@ -546,6 +548,45 @@ describe("readOtlpExporterHeaders: what is left out", () => {
   });
 });
 
+/*
+ * Issue #12834: an OpenTelemetry Collector in the cluster, the Datadog
+ * Agent's OTLP receiver and Prometheus's take no header, and without one
+ * OneUptime exported nothing. "none" says to export without any.
+ */
+describe("readOtlpExporterHeaders: none, to export without a header", () => {
+  test("reads none, in any case and with spaces around it, as no header and nothing to report", () => {
+    expect(OTLP_EXPORTER_NO_HEADERS).toBe("none");
+
+    for (const setting of ["none", "None", "NONE", "  none  ", "\tnone\n"]) {
+      expect(read(setting)).toEqual({
+        headers: {},
+        written: 0,
+        unreadable: [],
+        withoutHeaders: true,
+      });
+      expect(describeUnreadableOtlpHeaders(read(setting))).toBeNull();
+    }
+  });
+
+  test("reads anything more than the word as headers, as before", () => {
+    expect(read("none=1")).toEqual({
+      headers: { none: "1" },
+      written: 1,
+      unreadable: [],
+    });
+    expect(read("none;").unreadable).toEqual([
+      { position: 1, reason: UnreadableOtlpHeaderReason.NoEqualsSign },
+    ]);
+    expect(read("none;x-oneuptime-token=key").headers).toEqual({
+      "x-oneuptime-token": "key",
+    });
+
+    for (const setting of ["none=1", "none;", "nothing", undefined, ""]) {
+      expect(read(setting).withoutHeaders).toBeUndefined();
+    }
+  });
+});
+
 describe("describeUnreadableOtlpHeaders", () => {
   test("says nothing when every header can be sent", () => {
     expect(describeUnreadableOtlpHeaders(read("a=1;b=2"))).toBeNull();
@@ -729,8 +770,16 @@ describe("NOTHING_EXPORTED_WITHOUT_A_HEADER", () => {
         "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT is set, but neither " +
         "OPENTELEMETRY_EXPORTER_OTLP_HEADERS (openTelemetryExporter.headers in the Helm chart) " +
         "nor OTEL_EXPORTER_OTLP_HEADERS holds a header it can send, and it exports only with one. " +
-        "Set at least one header, written as name=value, such as the x-oneuptime-token header with a Server ingestion key.",
+        "Set at least one header, written as name=value, such as the x-oneuptime-token header with a Server ingestion key. " +
+        "For a collector that needs no header, set OPENTELEMETRY_EXPORTER_OTLP_HEADERS to none.",
     );
+  });
+
+  test("offers the setting that exports without a header, as it is read", () => {
+    expect(NOTHING_EXPORTED_WITHOUT_A_HEADER).toContain(
+      `set ${OTLP_EXPORTER_HEADERS_SETTING} to ${OTLP_EXPORTER_NO_HEADERS}.`,
+    );
+    expect(read(OTLP_EXPORTER_NO_HEADERS).withoutHeaders).toBe(true);
   });
 
   test("reaches the log as written: log redaction leaves the line alone", () => {
@@ -875,6 +924,40 @@ describe("hasOtlpHeadersFor: whether a signal's exporter has a header to send", 
       expect(
         OTLP_SIGNALS.map((signal: OtlpSignal): boolean => {
           return hasOtlpHeadersFor({ ownHeaders, environment, signal });
+        }),
+      ).toEqual(expected);
+    },
+  );
+});
+
+describe("exportsOtlpSignal: whether Telemetry.init exports a signal", () => {
+  test.each([
+    [undefined, {}, [false, false, false]],
+    ["", {}, [false, false, false]],
+    ["broken", {}, [false, false, false]],
+    ["x-oneuptime-token=key", {}, [true, true, true]],
+    [
+      undefined,
+      { OTEL_EXPORTER_OTLP_METRICS_HEADERS: "a=1" },
+      [false, true, false],
+    ],
+    ["none", {}, [true, true, true]],
+    [" NONE ", {}, [true, true, true]],
+    ["none", { OTEL_EXPORTER_OTLP_METRICS_HEADERS: "a=1" }, [true, true, true]],
+  ])(
+    "headers %j with %j: traces, metrics, logs %j",
+    (
+      setting: string | undefined,
+      environment: NodeJS.ProcessEnv,
+      expected: Array<boolean>,
+    ) => {
+      expect(
+        OTLP_SIGNALS.map((signal: OtlpSignal): boolean => {
+          return exportsOtlpSignal({
+            read: read(setting),
+            environment,
+            signal,
+          });
         }),
       ).toEqual(expected);
     },

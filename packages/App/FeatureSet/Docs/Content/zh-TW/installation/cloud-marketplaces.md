@@ -96,13 +96,19 @@ serviceAccount:
 
 ## 開啟 OneUptime
 
-OneUptime 啟動時會先移轉資料庫，在新安裝上這需要幾分鐘。接著把您的網域名稱指向它的負載平衡器：
+OneUptime 啟動時會先遷移資料庫，在新安裝上這需要幾分鐘。接著把您的網域名稱指向它的負載平衡器：
 
 ```bash
 kubectl get service --namespace <namespace>
 ```
 
-名稱以 `-nginx` 結尾的服務會有一個 `EXTERNAL-IP`：請為您的網域名稱建立一筆指向它的 DNS 記錄。開啟該網域名稱並註冊。新安裝上的第一個帳號會成為它的主管理員，可以在 `/admin` 開啟管理員儀表板。
+名稱以 `-nginx` 結尾的服務會有一個 `EXTERNAL-IP`：請為您的網域名稱建立一筆指向它的 DNS 記錄。新安裝上的第一個帳號會成為它的主管理員，可以在 `/admin` 開啟管理員儀表板。只有帶有該安裝設定權杖的註冊連結才能建立這個帳號。以下指令會輸出該連結，其中 `<name>` 請換成您為該安裝取的名稱：
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+開啟該連結並註冊。
 
 一小時內，版本標籤就會顯示 Enterprise Edition，並註明透過您的雲端市集取得授權。主管理員可以在管理員儀表板的頁首與 Dashboard 的頁尾看到版本標籤。
 
@@ -140,7 +146,7 @@ kubectl get service --namespace <namespace>
 | Microsoft Marketplace | AKS 會為您安裝新的次要版本和修補版本。新的主要版本會等到您接受後才安裝。您可以在 **Extensions + applications** 中該安裝的頁面上關閉自動升級。 |
 | Google Cloud Marketplace | Google Cloud Marketplace 會讓部署維持在它安裝時的版本，從不更新它。將部署移到新版本之前，請先聯絡[支援團隊](https://oneuptime.com/support)。 |
 
-新版本啟動時，OneUptime 會移轉資料庫。升級到新的主要版本之前，請先閱讀[升級說明](/docs/installation/upgrading)。
+新版本啟動時，OneUptime 會遷移資料庫。升級到新的主要版本之前，請先閱讀[升級說明](/docs/installation/upgrading)。
 
 請透過雲端市集升級。從雲端市集安裝的執行個體不會與 GitHub 上的 OneUptime 版本進行比較：您的雲端市集提供的版本，就是應升級到的版本。
 

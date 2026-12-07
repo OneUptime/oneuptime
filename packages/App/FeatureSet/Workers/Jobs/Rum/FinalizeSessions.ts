@@ -4239,6 +4239,7 @@ RunCron(
       await sweepNeverFinalizedSessions(deadline);
     } catch (error) {
       logger.error(`${SWEEP_JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );
@@ -4255,6 +4256,7 @@ RunCron(
       await finalizeExpiredSessions(deadline);
     } catch (error) {
       logger.error(`${JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );
@@ -4277,6 +4279,7 @@ RunCron(
       await finalizeEndedSessions(deadline);
     } catch (error) {
       logger.error(`${ENDED_JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

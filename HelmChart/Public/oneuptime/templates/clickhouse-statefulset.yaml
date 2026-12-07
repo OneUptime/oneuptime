@@ -1,4 +1,4 @@
-{{- if and .Values.clickhouse.enabled (not .Values.clickhouseOperator.altinity.enabled) }}
+{{- if include "oneuptime.clickhouse.standalone" . }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -30,6 +30,11 @@ spec:
         app.kubernetes.io/part-of: clickhouse
         app.kubernetes.io/managed-by: {{ .Release.Service }}
         shard: "0"
+        # The labels every other OneUptime pod carries, so `kubectl get pods
+        # -l appname=oneuptime` and diagnose.sh list ClickHouse too (#12813).
+        # On the pods only: the selector above cannot change.
+        app: {{ .Release.Name }}-clickhouse
+        appname: oneuptime
       annotations:
         # Roll the pod when clickhouse.configuration changes — a ConfigMap edit alone
         # never restarts a StatefulSet, and config.xml is baked at pod start by the
@@ -50,17 +55,7 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if .Values.clickhouse.podSecurityContext }}
-      {{- with .Values.clickhouse.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- else if .Values.podSecurityContext }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" .Values.clickhouse.podSecurityContext "User" "clickhouse" "Indent" 6) }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml .Values.imagePullSecrets | nindent 8 }}
@@ -69,6 +64,7 @@ spec:
       - name: clickhouse-config-init
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "clickhouse" "Default" (printf "%s:%s" .Values.clickhouse.image.repository (toString .Values.clickhouse.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.clickhouse.image.pullPolicy }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.clickhouse.containerSecurityContext "Indent" 8) }}
         command:
         - /bin/sh
         - -c
@@ -129,17 +125,7 @@ spec:
       - name: clickhouse
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "clickhouse" "Default" (printf "%s:%s" .Values.clickhouse.image.repository (toString .Values.clickhouse.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.clickhouse.image.pullPolicy }}
-        {{- if .Values.clickhouse.containerSecurityContext }}
-        securityContext:
-          {{- with .Values.clickhouse.containerSecurityContext }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-        {{- else if .Values.containerSecurityContext }}
-        securityContext:
-          {{- with .Values.containerSecurityContext }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-        {{- end }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.clickhouse.containerSecurityContext "Indent" 8) }}
         ports:
         - name: http
           containerPort: 8123
@@ -172,7 +158,7 @@ spec:
         - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
           value: "1"
         {{- if (.Values.clickhouse.tieredStorage).enabled }}
-        {{- include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" .Values.clickhouse.tieredStorage) | nindent 8 }}
+        {{- include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" .Values.clickhouse.tieredStorage "Release" .Release "KeyPrefix" "clickhouse-tiered-storage" "ValuePrefix" "clickhouse.tieredStorage") | nindent 8 }}
         {{- end }}
         # ClickHouse can be slow to answer /ping while it loads a large number of
         # data parts at startup, or replays/cleans up merges that were interrupted

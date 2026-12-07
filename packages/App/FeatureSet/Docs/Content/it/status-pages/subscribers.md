@@ -118,7 +118,7 @@ In un'installazione self-hosted, queste variabili d'ambiente dell'app OneUptime 
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Inviti da un progetto a un indirizzo per finestra, alle sue pagine di stato private e ai suoi team insieme. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Inviti a un indirizzo per finestra, da tutti i progetti insieme. |
 
-Né `config.env` né i valori del chart Helm le trasmettono: aggiungetele voi all'ambiente del container `app`, con `app.extraEnv`, o con l'`extraEnv` dell'intero chart, nel chart Helm, oppure in un `docker-compose.override.yml` per Docker Compose. `TRUSTED_PROXY_HOPS` decide quale indirizzo contano i limiti per rete.
+Su Docker Compose, impostatele in `config.env` ed eseguite di nuovo `npm start`. I valori del chart Helm non le trasmettono: aggiungetele voi all'ambiente del container `app`, con `app.extraEnv`, o con l'`extraEnv` dell'intero chart. `TRUSTED_PROXY_HOPS` decide quale indirizzo contano i limiti per rete.
 
 ## Lasciare che gli iscritti scelgano risorse e tipi di evento
 
@@ -466,6 +466,8 @@ Altre quattro sezioni, in **Altre impostazioni** in fondo a **Impostazioni iscri
 - **Piè di pagina delle email** — la riga alla fine di ogni email agli iscritti della pagina. **Modifica piè di pagina** chiede il **Piè di pagina**: **Il piè di pagina predefinito**, una riga che dice che ricevono l'email perché si sono iscritti, o **Il tuo testo**, il **Testo del piè di pagina** che scrivete (`enableCustomSubscriberEmailNotificationFooterText` e `subscriberEmailNotificationFooterText`). Se il vostro testo resta vuoto, parte il piè di pagina predefinito.
 - **SMTP personalizzato** — **Configurazione SMTP personalizzata** invia le email agli iscritti tramite il vostro server di posta invece di quello predefinito.
 - **Configurazione Twilio** — **Configurazione Twilio** è l'account Twilio usato per gli iscritti SMS.
+
+Quando la Configurazione SMTP personalizzata o la Configurazione Twilio di una pagina smette di inviare, per esempio perché la sua password o il suo Auth Token sono cambiati, i messaggi ai suoi iscritti non arrivano. La colonna **Stato** della sua tabella, in **Altre impostazioni** in **Impostazioni del progetto > Notifiche > Canali di notifica**, dice allora **In errore** e da quando, con ciò che hanno risposto il server di posta o Twilio in **Dettagli**; **Stato della configurazione** la elenca in **Gli avvisi non arriveranno**; e i Proprietari del progetto ricevono un'email ogni volta che inizia a non funzionare. Il rifiuto di un singolo indirizzo o numero lascia la configurazione com'è. Il prossimo messaggio che parte tramite essa, o il salvataggio delle sue impostazioni, cancella questo stato.
 
 Conviene configurare presto l'SMTP personalizzato se avete iscritti email: la posta che parte dal vostro dominio ha molte meno probabilità di essere filtrata, e molte più probabilità di ottenere la fiducia del cliente che la legge alle 2 di notte.
 

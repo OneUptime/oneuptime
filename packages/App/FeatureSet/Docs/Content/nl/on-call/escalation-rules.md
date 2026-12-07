@@ -88,6 +88,15 @@ Een incident, waarschuwing of episode die al bevestigd of opgelost wordt aangema
 
 Een niveau dat niemand heeft om op te roepen wanneer het wordt bereikt, wordt meteen overgeslagen: het volgende niveau wordt direct opgeroepen, zonder wachten. Dat is een niveau zonder ontvangers, en een niveau waarvan de ontvangers op dat moment niemand opleveren om op te roepen: een team zonder leden, een schema waarin niemand dienst heeft, of mensen die afwezig zijn zonder vervanger, het project hebben verlaten of helemaal niet bereikbaar zijn. Heeft geen enkel niveau iemand om op te roepen, dan stopt het beleid meteen en wordt het niet herhaald.
 
+Ook een niveau waarvan geen enkele oproep is afgeleverd, wordt meteen overgeslagen. Meldt de telecomprovider of de pushdienst dat elke oproep van een niveau is mislukt (een sms die niet is afgeleverd, een telefoonoproep die mislukte, een pushmelding die de telefoon nooit kreeg) en hebben de opgeroepen mensen niets meer te versturen, dan wordt het volgende niveau direct opgeroepen, zonder de wachttijd van het niveau af te wachten. De feed van het incident of de waarschuwing meldt dat. Het niveau wacht zoals voorheen zolang een van zijn oproepen iemand nog kan bereiken:
+
+- een oproep die nog niet is gemeld, of nog wordt verstuurd;
+- een e-mail die de mailserver heeft geaccepteerd: OneUptime kan niet zien of die is aangekomen, dus die telt als afgeleverd;
+- een telefoonoproep die overging maar niet werd beantwoord: die heeft de telefoon bereikt;
+- iemand van wie de regels nog iets te versturen hebben, zoals een telefoonoproep na 5 minuten, of een melding die zich herhaalt tot ze is bevestigd.
+
+Een oproep die na een mislukking opnieuw wordt verstuurd, geldt pas als mislukt wanneer de laatste poging mislukt. Het laatste niveau van het beleid wacht altijd zijn wachttijd af voordat het beleid opnieuw begint of stopt, zodat een telefoon die uitstaat niet binnen een minuut opnieuw wordt opgeroepen. Het oproepen stopt zoals gewoonlijk zodra het incident of de waarschuwing is bevestigd of opgelost.
+
 Om een beleid te herhalen, klikt u op **Bewerken** op de kaart **Herhaalbeleid**, kiest u **Opnieuw beginnen bij Level 1** en vult u **Hoe vaak nog?** in.
 
 ### Het escalatieoverzicht

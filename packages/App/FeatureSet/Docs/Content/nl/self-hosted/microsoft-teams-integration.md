@@ -102,6 +102,8 @@ Open in je app-registratie **Certificates & secrets** en kies **New client secre
 > [!IMPORTANT]
 > Kopieer de **Value** van het geheim, niet de **Secret ID**. De waarde is de langere tekenreeks.
 
+Noteer wanneer het geheim verloopt, en maak het volgende aan voordat het zover is: met een verlopen geheim plaatst de bot in geen enkel project nog berichten. OneUptime-gezondheid meldt dat binnen een dag, zie [Wanneer OneUptime-gezondheid zegt dat de Microsoft Teams-app niet werkt](#wanneer-oneuptime-gezondheid-zegt-dat-de-microsoft-teams-app-niet-werkt).
+
 ### Stap 4: Maak een Bot Service
 
 Maak in de Azure-portal een **Azure Bot**-resource:
@@ -390,6 +392,22 @@ Twee of meer OneUptime-projecten zijn aan dezelfde Microsoft 365-organisatie gek
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 **App-manifest-zip downloaden** weigert een pakket te maken wanneer `MICROSOFT_TEAMS_APP_CLIENT_ID` geen GUID is, omdat Teams er een vereist voor de app- en bot-ID. Kopieer de **Application (client) ID** opnieuw van de overzichtspagina van de app-registratie, stel die in en pas de configuratie toe.
+
+### Wanneer OneUptime-gezondheid zegt dat de Microsoft Teams-app niet werkt
+
+Voordat de bot voor een project een bericht plaatst, meldt hij zich aan bij Microsoft Entra ID met `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` en `MICROSOFT_TEAMS_APP_TENANT_ID`. Weigert Entra die aanmelding, dan mislukken de Teams-berichten van alle projecten tegelijk. OneUptime merkt het bij het eerste bericht dat mislukt, en controleert de app zelf één keer per dag, en één keer per uur zolang het mislukt, zodat **OneUptime-gezondheid** en **Serverinstelling** in het Admin Dashboard het binnen een dag zeggen, ook als er niets wordt geplaatst. `npm run doctor` toont dezelfde bevinding, met de code van Entra.
+
+| Code van Entra | Wat het betekent | Wat je moet doen |
+| --- | --- | --- |
+| `AADSTS7000222` | Het clientgeheim is verlopen. | Open in de app-registratie **Certificates & secrets** en maak een nieuw clientgeheim aan, zoals in [Stap 3](#stap-3-maak-een-clientgeheim). Stel `MICROSOFT_TEAMS_APP_CLIENT_SECRET` in op de **Value** ervan en pas de configuratie toe, zoals in [Stap 6](#stap-6-stel-de-omgevingsvariabelen-van-oneuptime-in). |
+| `AADSTS7000215` | Het geheim is niet een van die van de app: vaak is de **Secret ID** ervan gekopieerd in plaats van de **Value**. | Stel `MICROSOFT_TEAMS_APP_CLIENT_SECRET` in op de **Value** van het geheim. |
+| `AADSTS700016` | De tenant heeft geen app met deze client-ID. | Stel `MICROSOFT_TEAMS_APP_CLIENT_ID` in op de **Application (client) ID** en `MICROSOFT_TEAMS_APP_TENANT_ID` op de **Directory (tenant) ID**, allebei van de **Overview** van de app. |
+| `AADSTS90002` of `AADSTS900023` | Entra kent geen tenant met die ID. | Stel `MICROSOFT_TEAMS_APP_TENANT_ID` in op de **Directory (tenant) ID** op de **Overview** van de app. |
+| `AADSTS7000112` | De app is uitgeschakeld. | Open onder **Enterprise applications** de **Properties** van de app en zet **Enabled for users to sign-in?** op Yes. |
+
+Elke andere code wordt getoond met de eerste zin die Entra zelf geeft. De bevinding verdwijnt bij de volgende aanmelding die lukt: het volgende bericht, of de volgende controle van elk uur.
+
+Zegt Serverinstelling dat OneUptime de Microsoft Teams-app niet kon controleren, dan kwam er geen antwoord van Entra: de uitgaande proxy of het netwerk weigerde het verzoek, of Entra was niet bereikbaar. Dat zegt niets over de inloggegevens. Controleer of de server `login.microsoftonline.com` kan bereiken (`login.microsoftonline.us` in een cloud van de Amerikaanse overheid), via de uitgaande proxy als die er is: de bot vraagt zijn tokens aan via de route van de proxy.
 
 ### Het verbinden is niet afgerond
 

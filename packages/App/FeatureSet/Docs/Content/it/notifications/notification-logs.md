@@ -7,7 +7,7 @@ I log di notifica elencano ogni messaggio che OneUptime ha inviato per il tuo pr
 - [SMS](#sms): Invio in corso, poi Inviati, poi Consegnati, come lo segnala l'operatore.
 - [Chiamate](#chiamate): In chiamata, poi come è terminata la chiamata.
 - [WhatsApp e Telegram](#whatsapp-e-telegram): Cosa segnala ogni app dopo aver preso un messaggio.
-- [Email, push, webhook e aree di lavoro](#email-push-webhook-e-aree-di-lavoro): Successo, oppure Errore e perché.
+- [Email, push, webhook e aree di lavoro](#email-push-webhook-e-aree-di-lavoro): Successo, oppure Errore e perché, e se un'email è stata respinta.
 - [Quando un SMS resta Inviati](#quando-un-sms-resta-inviati): Gli operatori che non rispondono mai, e le segnalazioni che non arrivano mai.
 :::
 
@@ -23,7 +23,7 @@ Ogni stato è una pillola il cui colore dice dove si trova il messaggio:
 | Giallo | Ha raggiunto il telefono e nessuno ha risposto, come **Chiamata persa**, oppure è partito con un avviso. |
 | Rosso | Non ha raggiunto la persona, come **Non consegnato**, **Non riuscito**, **Errore** o **Saldo insufficiente**. |
 
-Punta uno stato, toccalo o raggiungilo con il tasto Tab, e ti dirà cosa significa e cosa viene dopo. **Visualizza messaggio di stato**, nel menu della riga, mostra cosa ha risposto il fornitore, come l'ID del messaggio o il motivo del fallimento. Il filtro **Stato** di ogni scheda elenca tutti gli stati che la scheda può mostrare, nell'ordine in cui un messaggio li attraversa.
+Punta uno stato, toccalo o raggiungilo con il tasto Tab, e ti dirà cosa significa e cosa viene dopo. **Visualizza messaggio di stato**, nel menu della riga, mostra cosa ha risposto il fornitore, come l'ID del messaggio o il motivo del fallimento. Il filtro **Stato** di ogni scheda elenca tutti gli stati che la scheda può mostrare, nell'ordine in cui un messaggio li attraversa. Le schede SMS, chiamate, WhatsApp, Telegram e webhook possono mostrare anche una colonna **Tentativi**: quanti tentativi sono serviti per consegnare il messaggio. Un tentativo che non ha mai raggiunto il fornitore, perché il suo nome non si è risolto o ha rifiutato la connessione, viene ripetuto un secondo o due dopo. Un tentativo che potrebbe averlo raggiunto non viene mai ripetuto, così nessun messaggio viene inviato due volte.
 
 La scheda **Chi è stato avvisato**, nella panoramica di un incidente o di un avviso, il risultato di una chiamata di test e i tuoi **Log di reperibilità** mostrano lo stato di ogni messaggio allo stesso modo e con gli stessi colori: una chiamata che sta ancora squillando risulta **In chiamata** anche lì, mai **Inviati**, un SMS che il suo operatore ha consegnato risulta **Consegnati**, e un messaggio WhatsApp che è stato aperto risulta **Letto**. Sotto un messaggio che non è riuscito o a cui nessuno ha risposto, la scheda «Chi è stato avvisato» e il risultato di una chiamata di test dicono perché nella tua lingua: cosa significa il suo codice di errore e cosa fare, con il codice collegato alla pagina di Twilio, oppure come è terminata la chiamata.
 
@@ -99,7 +99,11 @@ Telegram non segnala più nulla dopo aver preso un messaggio, quindi lo stato **
 
 ## Email, push, webhook e aree di lavoro
 
-Queste schede dicono **Successo** o **Errore**. **Successo** è l'ultimo stato: il server di posta ha accettato l'email, il servizio push ha accettato la notifica, l'indirizzo del webhook ha risposto di aver preso la richiesta, oppure l'area di lavoro ha fatto ciò che era richiesto. OneUptime non segue più un'email dopo che il server di posta l'ha accettata, e una notifica push passa a **Errore** se il servizio push segnala in seguito che non è stata consegnata. **Visualizza messaggio di stato** indica perché un messaggio è **Errore**, come fa **Motivo** nella scheda **Area di lavoro**.
+Queste schede dicono **Successo** o **Errore**, e un'email può dire di più, come spiegato sotto. **Successo** significa che il server di posta ha accettato l'email, il servizio push ha accettato la notifica, l'indirizzo del webhook ha risposto di aver preso la richiesta, oppure l'area di lavoro ha fatto ciò che era richiesto, e una notifica push passa a **Errore** se il servizio push segnala in seguito che non è stata consegnata.
+
+Dove il server legge le email respinte e le segnalazioni di spam del suo servizio di posta (vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#leggere-le-email-respinte-e-le-segnalazioni-di-spam)), un'email inviata tramite le impostazioni del server stesso va oltre **Successo**: passa a **Consegnati** quando il server di posta del destinatario la prende, a **Respinto** se quel server l'ha rifiutata definitivamente, o a **Segnalato come spam** se il destinatario l'ha segnalata come tale. Altrove, e per un'email inviata tramite il server di posta del tuo progetto, **Successo** è il suo ultimo stato.
+
+**Visualizza messaggio di stato** indica perché un messaggio è **Errore** o **Respinto**, come fa **Motivo** nella scheda **Area di lavoro**.
 
 ## Quando un SMS resta Inviati
 

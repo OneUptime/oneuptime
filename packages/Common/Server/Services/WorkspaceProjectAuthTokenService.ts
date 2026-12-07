@@ -47,9 +47,10 @@ export class Service extends DatabaseService<Model> {
    * user tokens are deleted THROUGH THEIR SERVICE here, whose own
    * onBeforeDelete cascades to the notification methods and their rules -
    * returning every affected responder to the "no rule" state the
-   * verified-method fallback is built to rescue. This mirrors what the
-   * Slack-side app_uninstall webhook already did; the webhook remains for
-   * uninstalls initiated inside Slack, where this hook never fires.
+   * verified-method fallback is built to rescue. An uninstall made inside
+   * Slack deletes nothing: Slack's app_uninstalled event marks the
+   * connection as not working and keeps it, and its rules, for connecting
+   * again (WorkspaceBrokenState, #12939).
    */
   @CaptureSpan()
   protected override async onBeforeDelete(
@@ -159,6 +160,8 @@ export class Service extends DatabaseService<Model> {
         workspaceProjectId: true,
         miscData: true,
         workspaceType: true,
+        // Whether it stopped taking posts: a post that goes out clears it (#12939).
+        brokenSince: true,
       },
       props: {
         isRoot: true,
@@ -565,6 +568,13 @@ export class Service extends DatabaseService<Model> {
     workspaceProjectId: string;
     miscData: WorkspaceMiscData;
     replacesWorkspaceProjectId?: string | undefined;
+    /*
+     * A Project Admin connected the workspace again (the connect flows):
+     * what the workspace refused before is forgotten (#12939). Left out by
+     * the writes that only keep the connection's data, such as the Slack
+     * channel cache.
+     */
+    isConnecting?: boolean | undefined;
   }): Promise<void> {
     if (!data.projectId) {
       throw new BadDataException("projectId is required");
@@ -659,6 +669,9 @@ export class Service extends DatabaseService<Model> {
           authTokenExpiresAt: data.authTokenExpiresAt || null,
           workspaceProjectId: data.workspaceProjectId,
           miscData: data.miscData,
+          ...(data.isConnecting
+            ? { brokenSince: null, brokenReason: null }
+            : {}),
         },
         props: {
           isRoot: true,

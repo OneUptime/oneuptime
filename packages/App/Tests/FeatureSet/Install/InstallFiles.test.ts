@@ -169,13 +169,14 @@ describe("every agent's install script, from this OneUptime's own files", () => 
     SCRIPT_ENTRIES.map((entry: InstallScriptEntry): [string] => {
       return [entry.name];
     }),
-  )("/install/%s is its install.sh, byte for byte", async (name: string) => {
+  )("/install/%s is its script, byte for byte", async (name: string) => {
     const entry: InstallScriptEntry = entryNamed(name);
     const reply: Reply = await request(app, `/install/${name}`);
 
+    // install.sh, but for Helm install diagnostics' diagnose.sh (#12817).
     expect(reply.status).toBe(200);
-    expect(reply.body.equals(repositoryFile(entry, "install.sh"))).toBe(true);
-    expectServedHeaders(reply, "install.sh");
+    expect(reply.body.equals(repositoryFile(entry, entry.script!))).toBe(true);
+    expectServedHeaders(reply, entry.script!);
     // A shell script, as the command pipes it to bash or sh.
     expect(reply.body.toString("utf8")).toMatch(SHEBANG);
   });
@@ -205,6 +206,26 @@ describe("every agent's install script, from this OneUptime's own files", () => 
       ),
     ).toBe(true);
     expectServedHeaders(reply, "install.sh");
+  });
+
+  /*
+   * What checks a Helm install (#12817): the release's own diagnose.sh, so
+   * helm install's notes and the docs never send anyone to GitHub's main
+   * branch for it.
+   */
+  test("/install/diagnose is HelmChart/Public/diagnose.sh, the script that checks a Helm install", async () => {
+    const reply: Reply = await request(app, "/install/diagnose");
+
+    expect(reply.status).toBe(200);
+    expect(
+      reply.body.equals(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh"),
+        ),
+      ),
+    ).toBe(true);
+    expectServedHeaders(reply, "diagnose.sh");
+    expect(reply.body.toString("utf8")).toMatch(SHEBANG);
   });
 
   test("/install/probe and /install/runner serve the Custom Probe and Runner installers", async () => {

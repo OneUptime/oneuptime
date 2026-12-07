@@ -29,7 +29,7 @@ Jede Nachricht zählt in `notification.send.count`, auf jedem Kanal, nicht nur B
 
 ## Metriken aktivieren
 
-Nichts wird erfasst, bis OneUptime einen OpenTelemetry-Exporter hat: Ohne ihn kosten die Metriken nichts und werden nirgends gespeichert. Richten Sie ihn auf ein OneUptime-Projekt, mit einem Server-[Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) dieses Projekts, oder auf ein beliebiges Backend, das OTLP über HTTP annimmt.
+Nichts wird aufgezeichnet, bis OneUptime einen OpenTelemetry-Exporter hat: Ohne ihn kosten die Metriken nichts und werden nirgends aufbewahrt. Richten Sie ihn auf ein OneUptime-Projekt, mit einem [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) dieses Projekts vom Typ Server, oder auf ein beliebiges Backend, das OTLP über HTTP annimmt. Mit oder ohne ihn zählt die Seite Zustellung unter OneUptime-Zustand im Admin-Dashboard die Nachrichten jedes Projekts vom letzten Tag und warum sie fehlschlugen.
 
 :::tabs
 @tab Kubernetes
@@ -124,15 +124,17 @@ Eine Nachricht an den eigenen Webhook eines Statusseiten-Abonnenten zählt einma
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Bis der Anruf angenommen wurde, sonst bis er endete |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Nicht gemessen: Eine Quittung sagt, ob Apple oder Google den Push angenommen hat, nicht wann |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Bis Meta den Status meldet |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Bis der Maildienst es meldet |
 
-Ein Anruf, der ausklingelte, besetzt war oder abgelehnt wurde, ist `not_answered`. Ein Push an eine App, die nicht mehr da ist, ist `undelivered`, und eine gelesene WhatsApp-Nachricht zählt als zugestellt. `notification.provider.config` ist nur für SMS und Anrufe über das eigene Twilio-Konto eines Projekts `project`.
+Ein Anruf, der ausklingelte, besetzt war oder abgelehnt wurde, ist `not_answered`. Ein Push an eine App, die nicht mehr da ist, ist `undelivered`, eine gelesene WhatsApp-Nachricht zählt als zugestellt, und eine E-Mail, die endgültig unzustellbar war, ist `undelivered`. Eine als Spam markierte E-Mail zählt nur für die Beschwerdequote: Sie ist angekommen. `notification.provider.config` ist `project` nur für SMS und Anrufe über das eigene Twilio-Konto eines Projekts.
 
 Status kommen nur dort an, wo der Anbieter sie melden kann:
 
 - SMS und Anrufe: über Twilio, wenn Twilio Ihren Server unter seinem `HOST` erreichen kann (siehe [Twilio-Integration](/docs/self-hosted/twilio-integration#3-netzwerkzugriff-konfigurieren)). Das SMS- und Anruf-Gateway meldet keine.
 - WhatsApp: wenn der Webhook von Meta für Ihre Installation eingerichtet ist.
 - Push: aus den Quittungen von Expo, die OneUptime etwa 15 Minuten nach dem Push liest, auch über das Push-Relay. Die Installation, die den Push gesendet hat, zählt ihn.
-- E-Mail, Telegram, Webhooks, Chat und benutzerdefinierte Kanäle melden keinen endgültigen Status.
+- E-Mail: für eine über die eigenen Einstellungen des Servers gesendete E-Mail, wenn der Server die Ereignisse seines Maildienstes liest (siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#unzustellbarkeitsmeldungen-und-spam-beschwerden-lesen)).
+- Telegram, Webhooks, Chat und benutzerdefinierte Kanäle melden keinen endgültigen Status.
 
 ## Wie ein Alarm gemessen wird
 

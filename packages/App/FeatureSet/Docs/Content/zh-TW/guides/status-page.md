@@ -20,7 +20,7 @@ flowchart TB
 @tab OneUptime Cloud
 所有方案都包含自訂網域及其免費的 SSL 憑證。Free 方案每個專案只有一個狀態頁面：如果你已經有一個，請開啟它的 **自訂網域**，從新增網域的那一步開始。新的狀態頁面是公開的；若要設為私人，需要 Growth 方案。
 @tab 自行託管
-你的伺服器需要一個專屬的主機名稱，例如 `oneuptime.example.com`，它有一筆指向伺服器的 A 記錄，並在 80 和 443 連接埠上回應。在 `config.env` 中把它設為 `STATUS_PAGE_CNAME_RECORD`（在 Helm chart 中為 `statusPage.cnameRecord`），取代那裡的範例值。免費憑證還需要 `LETS_ENCRYPT_ACCOUNT_KEY`（`letsEncrypt.accountKey`）：一把用 openssl 產生並以 base64 編碼的私密金鑰。修改後請重新啟動 OneUptime。**新增自訂網域** 會先檢查伺服器，並列出仍然缺少的項目。
+你的伺服器需要一個專屬的主機名稱，例如 `oneuptime.example.com`，它有一筆指向伺服器的 A 記錄，並在 80 和 443 連接埠上回應。在 `config.env` 中把它設為 `STATUS_PAGE_CNAME_RECORD`（在 Helm chart 中為 `statusPage.cnameRecord`），取代那裡的範例值。免費憑證由 `PROVISION_SSL=true`（`ssl.provision`）開啟，或在你自己的 Proxy 後方由 `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`（`letsEncrypt.enabled: true`）開啟。修改後請重新啟動 OneUptime。**新增自訂網域** 會先檢查伺服器，並列出仍然缺少的項目。
 :::
 
 ## 步驟
@@ -88,11 +88,11 @@ flowchart TB
 :::
 
 :::details 狀態顯示無法核發免費憑證
-如果你的網域上有一筆未包含 `letsencrypt.org` 的 CAA 記錄，它會阻擋憑證核發。在自行託管的伺服器上，Let's Encrypt 必須能透過 80 連接埠連到伺服器。修正原因即可：OneUptime 會自行不斷重試，**DNS 設定** 中的 **立即檢查** 也會重新訂購憑證，每個網域每 15 分鐘最多一次。
+狀態欄會列出 Let's Encrypt 給出的原因以及該怎麼做，例如未包含 `letsencrypt.org` 的 CAA 記錄，或在自行託管時 80 連接埠未開放。修正原因即可：OneUptime 會自行不斷重試，**DNS 設定** 中的 **立即檢查** 也會重新訂購憑證，每個網域每 15 分鐘最多一次。
 :::
 
 :::details 自行託管：伺服器尚未準備好使用自訂網域
-**新增自訂網域** 會顯示 **此伺服器尚未準備好使用自訂網域**，並為每個仍缺少的項目列出一行，說明要修改什麼：也就是 [你需要什麼](#你需要什麼) 中的設定。沒有 `LETS_ENCRYPT_ACCOUNT_KEY` 時，已驗證的網域會顯示 **已驗證。正在使用您自己的 Proxy 提供的 HTTPS。** 這時請透過你自己的 Proxy 為它提供 HTTPS。[狀態頁品牌與網域](/docs/status-pages/branding-and-domains#開始之前) 中有詳細說明。
+**新增自訂網域** 會顯示 **此伺服器尚未準備好使用自訂網域**，並為每個仍缺少的項目列出一行，說明要修改什麼：也就是 [你需要什麼](#你需要什麼) 中的設定。沒有免費憑證時，已驗證的網域會顯示 **已驗證。正在使用您自己的 Proxy 提供的 HTTPS。** 這時請透過你自己的 Proxy 為它提供 HTTPS。[狀態頁品牌與網域](/docs/status-pages/branding-and-domains#開始之前) 中有詳細說明。
 :::
 
 ## 後續步驟

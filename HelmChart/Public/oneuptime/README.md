@@ -15,11 +15,19 @@ on a status page. This Helm chart runs all of OneUptime on Kubernetes.
 ## Quick Start
 
 1. **Create a `values.yaml`** and set your host, the domain name or IP
-   address people will use to open OneUptime, without `http://`:
+   address people will use to open OneUptime, without `http://`, and the
+   size to run:
 
    ```yaml
    host: oneuptime.example.com
+   # One team: small.
+   # Production: medium.
+   scale: small
    ```
+
+   `medium` runs two of each service, with autoscaling; `auto` has the chart
+   choose between the two from your nodes (see
+   [Sizing with One Flag](#sizing-with-one-flag-scale)).
 
    An IPv6 address goes in brackets, and in quotes so YAML reads it as text:
    `host: "[2001:db8::1]"`. The chart refuses a host OneUptime cannot be
@@ -30,6 +38,16 @@ on a status page. This Helm chart runs all of OneUptime on Kubernetes.
    cluster's default storage class; set `global.storageClass` only when it
    has none (`kubectl get storageclass` lists them).
 
+   Or have `configure.sh` write the file: it reads your cluster, asks how
+   people reach OneUptime, where HTTPS ends and the size, and writes a
+   commented `values.yaml` the chart takes
+   ([Or have configure.sh write it](docs/installation.md#or-have-configuresh-write-it)):
+
+   ```console
+   curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+   bash configure.sh
+   ```
+
 2. **Install the chart:**
 
    ```console
@@ -37,9 +55,12 @@ on a status page. This Helm chart runs all of OneUptime on Kubernetes.
    helm install my-oneuptime oneuptime/oneuptime -f values.yaml
    ```
 
-3. **Open OneUptime** at the address `helm install` prints, once the pods are
-   running, and sign up. The first account becomes the admin of this
-   OneUptime.
+3. **Open OneUptime** with the sign-up link that creates its admin account,
+   once the pods are running: `helm install` prints the command that reads
+   it. Only that link, which holds the server's setup token, can create the
+   first account, which becomes the admin of this OneUptime. Or set
+   `firstAdmin`, and OneUptime creates the account as it starts (see
+   [The admin account](docs/configuration.md#the-admin-account)).
 
 4. **Finish setting up the server** at `/admin/setup`: email, then SMS and
    calls, each with a test. Until then OneUptime cannot email or page anyone.
@@ -68,15 +89,29 @@ helm upgrade --install my-oneuptime oneuptime/oneuptime \
 | Profile | Target Footprint | What it turns on automatically |
 |---|---|---|
 | `small` | ~4-6 vCPU / 8-12 GiB RAM | Dedicated `worker`, Burstable resource requests/limits on every workload, auto-tuned PostgreSQL memory. No `telemetryWriter`: one worker that does not autoscale keeps ClickHouse's inserts bounded already (set `telemetryWriter.enabled: true` to run it anyway). |
-| `medium` | ~16+ vCPU / 32+ GiB RAM | The `telemetryWriter` tier, which keeps ClickHouse's inserts at a fixed count as the workers autoscale, HA replicas (`2` each), PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. |
-| `large` | ~64+ vCPU / 128+ GiB RAM | Dedicated stateless `ingest` tier (`APP_ROLE=ingest`), `3-4` replicas per tier, `max_connections=1000`, 3x PgBouncer, 5 GiB ClickHouse mark cache, 1 TiB ClickHouse storage. |
-| `petabyte` | ~160+ vCPU / 512+ GiB RAM | `4-8` replicas per tier, 16 GiB app/worker pods with lifted `NODE_MAX_HEAP_MB`, 64 GiB Postgres/ClickHouse sizing, 10 GiB ClickHouse mark cache (pair with Altinity ClickHouse + S3 cold tiering + CloudNativePG HA). |
+| `medium` | ~16+ vCPU / 32+ GiB RAM | The `telemetryWriter` tier, which keeps ClickHouse's inserts at a fixed count as the workers autoscale, the `criticalWorker` tier, which runs on-call paging and the probes' results apart from telemetry, two replicas of each stateless service, PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. The databases stay single pods: see `highAvailability` below. |
+| `large` | ~64+ vCPU / 160+ GiB RAM | Dedicated stateless `ingest` tier (`APP_ROLE=ingest`), `3-4` replicas per tier, `max_connections=1000`, 3x PgBouncer, 5 GiB ClickHouse mark cache, 1 TiB ClickHouse storage. |
+| `petabyte` | ~160+ vCPU / 512+ GiB RAM | `4-8` replicas per tier, 16 GiB app/worker pods with lifted `NODE_MAX_HEAP_MB`, 64 GiB Postgres/ClickHouse sizing, 10 GiB ClickHouse mark cache (pair with `highAvailability: true` and S3 cold tiering). |
 
 Every explicit value in your `values.yaml` or `--set` flags always overrides the
 profile. Leave `scale` empty (`""`, the default) for the stock single-replica
 defaults: each service requests a little CPU and memory, and each Node.js
 service gets a memory limit (see
 [Resources](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#resources)).
+The install notes then say what that leaves out, and the command that
+chooses a profile.
+
+`scale: auto` has the chart choose `small` or `medium` from your cluster's
+nodes when it installs, and keep that choice on every upgrade. `helm template`
+(Argo CD) cannot see the nodes, so there it runs `small` (see
+[Sizing](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md#let-the-chart-choose-scale-auto)).
+
+No profile makes the databases highly available: PostgreSQL, ClickHouse and
+Valkey run one pod each. On a new install, `--set highAvailability=true` runs
+PostgreSQL on CloudNativePG (a primary and two standbys) and ClickHouse on the
+Altinity operator (two replicas and a three-node Keeper), with the queue
+Valkey; the cache Valkey stays a single pod (see
+[High availability](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#high-availability)).
 
 ## Documentation
 
@@ -92,7 +127,8 @@ The docs are split into focused guides:
 | [Production checklist](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/production-checklist.md) | What every install needs before real traffic, then high availability and scaling when you need them. |
 | [Sizing](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) | What each `scale` profile runs, a report of what your configuration runs, and when to move up. |
 | [Troubleshooting](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md) | Diagnose performance and health issues. |
-| [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, breaking changes, and chart dependencies. |
+| [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, what each major version asks of you, breaking changes, and chart dependencies. |
+| [Move OneUptime](https://oneuptime.com/docs/installation/move) | Move a Docker Compose install or another cluster's release onto this chart, with its data and its keys: `npm run export-helm-values` writes the values from `config.env`. |
 
 ### Database migration runbooks
 

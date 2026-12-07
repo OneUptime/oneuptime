@@ -1143,7 +1143,9 @@ describe("built-in help says what each step really does", () => {
     expect(text).toContain(`\`${IRC_DEFAULT_NICKNAME}\``);
     // The same policy as the egress guard in front of the step.
     expect(text).toContain("`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`");
-    expect(text).toContain("`NODE_EXTRA_CA_CERTS`");
+    // The setting that trusts a certificate authority on each install (#12974).
+    expect(text).toContain("`TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose");
+    expect(text).toContain("`ssl.trustedCaBundle` on Kubernetes");
   });
 
   test("IRC's help links to its own section of the components guide", () => {
@@ -1169,7 +1171,8 @@ describe("built-in help says what each step really does", () => {
     // The same policy as the address guard in front of the step: the API steps'.
     expect(text).toContain("`ALLOW_PRIVATE_NETWORK_WEBHOOKS`");
     expect(text).toContain("`PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`");
-    expect(text).toContain("`NODE_EXTRA_CA_CERTS`");
+    expect(text).toContain("`TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose");
+    expect(text).toContain("`ssl.trustedCaBundle` on Kubernetes");
     expect(text).toContain("a redirect is not followed");
     expect(text).not.toContain("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES");
     // Its optional settings are explained, under the names the step gives them.

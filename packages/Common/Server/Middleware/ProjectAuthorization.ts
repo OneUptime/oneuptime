@@ -19,6 +19,9 @@ import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
 import User from "../../Models/DatabaseModels/User";
 import APIKeyAccessPermission from "../Utils/APIKey/AccessPermission";
 import MasterApiKey from "../Utils/MasterApiKey";
+import RehashOnUse, {
+  RehashedCredential,
+} from "../Utils/EncryptionSecretRotation/RehashOnUse";
 import PlanCutoffCredentialAccess from "../Utils/Billing/PlanCutoffCredentialAccess";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import SpanUtil from "../Utils/Telemetry/SpanUtil";
@@ -33,6 +36,13 @@ interface CachedMasterApiKeyConfig {
 const MASTER_API_KEY_CONFIG_CACHE_KEY: string = "master-api-key-config";
 const MASTER_ADMIN_USER_CACHE_KEY: string = "master-admin-user";
 export const MASTER_API_KEY_CACHE_TTL_MS: number = 60_000;
+
+// Where the master API key's hash is kept, for a rotation of ENCRYPTION_SECRET (#12875).
+const MASTER_API_KEY_CREDENTIAL: RehashedCredential = {
+  tableName: "GlobalConfig",
+  columnName: "masterApiKey",
+  recordId: ObjectID.getZeroObjectID().toString(),
+};
 
 export default class ProjectMiddleware {
   /*
@@ -302,10 +312,35 @@ export default class ProjectMiddleware {
       return false;
     }
 
-    return MasterApiKey.matches({
-      presentedKey: apiKey,
-      storedValue: globalConfig.masterApiKey,
-    });
+    if (
+      MasterApiKey.matches({
+        presentedKey: apiKey,
+        storedValue: globalConfig.masterApiKey,
+      })
+    ) {
+      await RehashOnUse.markPresented(MASTER_API_KEY_CREDENTIAL);
+      return true;
+    }
+
+    /*
+     * While ENCRYPTION_SECRET is rotated (#12875): the key hashed with the
+     * previous secret - hashed again with the current one, now, and read
+     * again by the next request.
+     */
+    if (
+      await RehashOnUse.matchesUnderPreviousSecret({
+        ...MASTER_API_KEY_CREDENTIAL,
+        storedHash: globalConfig.masterApiKey,
+        hashUnder: (secret: ObjectID): string => {
+          return MasterApiKey.hashUnder(apiKey, secret);
+        },
+      })
+    ) {
+      ProjectMiddleware.forgetMasterApiKeyConfig();
+      return true;
+    }
+
+    return false;
   }
 
   @CaptureSpan()

@@ -11,6 +11,10 @@
                         "null"
                     ]
                 },
+                "storageClassCheck": {
+                    "type": "boolean",
+                    "description": "Whether helm install reads the cluster's StorageClasses, when no class is named for the databases' volumes, to say when none is the default. A role limited to one namespace may not read them: set false, or name a class."
+                },
                 "clusterDomain": {
                     "type": [
                         "string",
@@ -37,6 +41,47 @@
                 "https"
             ]
         },
+        "exposure": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "enum": [
+                "",
+                "loadBalancer",
+                "ingress",
+                "gateway",
+                "nodePort",
+                null
+            ],
+            "description": "How people reach OneUptime: loadBalancer (the gateway's own LoadBalancer Service), ingress (your ingress controller, through the chart's Ingress), gateway (your Gateway, through Gateway API routes) or nodePort (a port on every node). It turns the Ingress or the routes on, and sets the gateway Service's type and trustedProxyHops, unless those are set (templates/_exposure.tpl)."
+        },
+        "tls": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "enum": [
+                "",
+                "letsEncrypt",
+                "external",
+                "none",
+                null
+            ],
+            "description": "Where TLS ends: letsEncrypt (at the chart's gateway, with a certificate for host from Let's Encrypt), external (in front of OneUptime: your ingress controller, Gateway, load balancer or CDN) or none. It decides httpProtocol and ssl.provision, and the chart refuses a value of theirs set against it (templates/_exposure.tpl)."
+        },
+        "gitops": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "enum": [
+                "",
+                "argocd",
+                null
+            ],
+            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), the migrate Job is an Argo CD Sync hook, and a hook Job grows the databases' disks, makes a database StatefulSet whose volume template changes again and runs the database-layout check in the cluster (templates/storage-sync-job.yaml). Empty for helm install / helm upgrade and Flux."
+        },
         "ssl": {
             "type": "object",
             "properties": {
@@ -44,9 +89,195 @@
                     "type": "boolean",
                     "description": "Automatically provision a Let's Encrypt certificate for the primary host"
                 },
+                "certificate": {
+                    "type": "object",
+                    "description": "Your own certificate for host, which the gateway serves host over HTTPS with (#12971).",
+                    "properties": {
+                        "existingSecret": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A kubernetes.io/tls Secret in the release's namespace that holds the certificate, followed by its chain, as tls.crt and its private key as tls.key. The gateway picks up new contents without a restart."
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "skipVerification": {
                     "type": "boolean",
-                    "description": "Skip TLS certificate verification for outbound HTTPS requests. Not safe for production."
+                    "description": "Skip TLS certificate verification for outbound HTTPS requests. Not safe for production: to reach servers your own certificate authority signed, use trustedCaBundle."
+                },
+                "trustedCaBundle": {
+                    "type": "object",
+                    "description": "Your own certificate authorities, mounted in every pod that runs OneUptime's code with NODE_EXTRA_CA_CERTS pointing at them (#12974). Set one of pem, existingConfigMap and existingSecret.",
+                    "properties": {
+                        "pem": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The certificates themselves, in PEM form. The chart keeps them in a ConfigMap of its own."
+                        },
+                        "existingConfigMap": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A ConfigMap in the release's namespace that holds the certificates under key."
+                        },
+                        "existingSecret": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A Secret in the release's namespace that holds the certificates under key."
+                        },
+                        "key": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key of existingConfigMap or existingSecret that holds the certificates. Defaults to ca.crt."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "acme": {
+                    "type": "object",
+                    "description": "Certificates from another ACME server than Let's Encrypt, and host's name proved over DNS (#12984), for ssl.provision and letsEncrypt.enabled.",
+                    "properties": {
+                        "directoryUrl": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The https:// directory URL of the ACME server to order certificates from. Empty: Let's Encrypt."
+                        },
+                        "externalAccountBinding": {
+                            "type": "object",
+                            "description": "The external account binding the ACME server asks for (ZeroSSL, Sectigo), as it gives it.",
+                            "properties": {
+                                "keyId": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "Its key ID."
+                                },
+                                "hmacKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "Its HMAC key, kept in the Secret <release>-integrations."
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "dns01": {
+                            "type": "object",
+                            "description": "Host's name proved with a TXT record that OneUptime adds through the DNS provider's API (DNS-01), so the internet need not reach the gateway on port 80.",
+                            "properties": {
+                                "provider": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "enum": [
+                                        "",
+                                        "cloudflare",
+                                        "route53",
+                                        null
+                                    ],
+                                    "description": "cloudflare or route53. Empty: host's name is proved on port 80."
+                                },
+                                "cloudflare": {
+                                    "type": "object",
+                                    "properties": {
+                                        "apiToken": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "description": "An API token with Zone > Zone > Read and Zone > DNS > Edit for host's zone, kept in the Secret <release>-integrations."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "route53": {
+                                    "type": "object",
+                                    "properties": {
+                                        "accessKeyId": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "description": "An IAM user's access key. Empty: the pods' own AWS credentials (IRSA, EKS Pod Identity)."
+                                        },
+                                        "secretAccessKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "description": "Its secret, kept in the Secret <release>-integrations."
+                                        },
+                                        "hostedZoneId": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "description": "The public hosted zone that holds host. Empty: the one whose name host ends with."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret in the release's namespace that holds the credentials above instead of the values. A key it does not hold is left unset.",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The Secret's name."
+                                },
+                                "hmacKeyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of the external account binding's HMAC key. Defaults to hmacKey."
+                                },
+                                "apiTokenKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of the Cloudflare API token. Defaults to apiToken."
+                                },
+                                "accessKeyIdKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of the Route 53 access key ID. Defaults to accessKeyId."
+                                },
+                                "secretAccessKeyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of the Route 53 secret access key. Defaults to secretAccessKey."
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -68,6 +299,85 @@
                 "string",
                 "null"
             ]
+        },
+        "firstAdmin": {
+            "type": "object",
+            "description": "The admin account OneUptime creates as it starts, while it has no account (#1358, #12837). Without it, the notes helm install prints say how to read the sign-up link that creates it.",
+            "properties": {
+                "email": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The admin's email address. Needs existingSecret.name too."
+                },
+                "name": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The admin's name. Admin when empty."
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The Secret that holds the admin's password, of 15 to 100 characters."
+                        },
+                        "passwordKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key of that Secret that holds the password. password when empty."
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "disableSignup": {
+            "type": "boolean",
+            "description": "true turns the sign-up page off from a new server's first start: only people invited to a project can create an account. Read once, while the server is new; from then on Admin Dashboard > Settings > Authentication decides. The admin account is created either way."
+        },
+        "encryptionSecretRotation": {
+            "type": "object",
+            "description": "Rotating encryptionSecret on an install that holds data: the Secret holding the key it replaces (ENCRYPTION_SECRET_PREVIOUS), and the Job that encrypts every stored value again with the new key.",
+            "properties": {
+                "previousSecret": {
+                    "type": "object",
+                    "properties": {
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "runJob": {
+                    "type": "boolean"
+                }
+            },
+            "additionalProperties": false
         },
         "ipWhitelist": {
             "type": [
@@ -150,6 +460,41 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "setupToken": {
+                    "type": "object",
+                    "description": "The Secret that holds the setup token, what the sign-up that creates a new server's admin holds (#12837). Without it, the chart keeps one in <release>-secrets.",
+                    "properties": {
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "secrets": {
+            "type": "object",
+            "properties": {
+                "generateInCluster": {
+                    "type": "boolean",
+                    "description": "Make the keys and database passwords the chart generates in the cluster, with a hook Job that never changes one that exists, instead of in the rendered manifests. gitops: argocd turns it on."
                 }
             },
             "additionalProperties": false
@@ -222,24 +567,49 @@
         },
         "metalLb": {
             "type": "object",
+            "description": "MetalLB, for the gateway's LoadBalancer Service on a cluster without a cloud load balancer. See \"MetalLB\" in the chart's docs/configuration.md.",
             "properties": {
                 "enabled": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: turns on metalLb.ipAddressPool, as metalLb.ipAddressPool.enabled does."
                 },
                 "ipAddressPool": {
                     "type": "object",
                     "properties": {
                         "enabled": {
-                            "type": "boolean"
+                            "type": "boolean",
+                            "description": "Creates a MetalLB address pool of metalLb.ipAddressPool.addresses and an advertisement that announces it, and has the gateway Service take its address from that pool."
                         },
                         "addresses": {
                             "type": [
                                 "array",
                                 "null"
                             ],
+                            "description": "The pool's addresses: one address (192.0.2.10/32), a range (192.0.2.10-192.0.2.20) or a CIDR (192.0.2.0/28). Required with the pool on.",
                             "items": {
                                 "type": "string"
                             }
+                        },
+                        "namespace": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The namespace MetalLB runs in, where the pool and its advertisement go. Empty: metallb-system."
+                        },
+                        "advertisement": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                "l2",
+                                "bgp",
+                                "none",
+                                "",
+                                null
+                            ],
+                            "description": "How MetalLB announces the pool: l2 (an L2Advertisement), bgp (a BGPAdvertisement, for the BGP peers you set up in MetalLB) or none (an advertisement of yours covers the pool). Empty: l2."
                         }
                     },
                     "additionalProperties": false
@@ -268,7 +638,7 @@
         },
         "ingress": {
             "type": "object",
-            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service.",
+            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service, for an ingress controller of yours. With it on, a new install's gateway Service is ClusterIP, and trustedProxyHops and the annotations follow className.",
             "properties": {
                 "enabled": {
                     "type": "boolean"
@@ -352,6 +722,176 @@
                         "integer",
                         "null"
                     ]
+                },
+                "extraProxyHops": {
+                    "description": "Proxies in front of your ingress controller that add to X-Forwarded-For, such as a CDN: added to the trustedProxyHops the chart sets from className.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "otlpGrpc": {
+                    "type": "object",
+                    "description": "A second Ingress, for OTLP over gRPC alone, to the Service that serves it (the ingest tier's or the app's), on the names and with the tls of the Ingress for OneUptime.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "annotations": {
+                            "type": [
+                                "object",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "gatewayApi": {
+            "type": "object",
+            "description": "Gateway API routes (gateway.networking.k8s.io/v1) to the OneUptime gateway, for a Gateway of yours. With it on, a new install's gateway Service is ClusterIP, and trustedProxyHops is 2.",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "parentRefs": {
+                    "description": "The Gateway the routes attach to, as a route's parentRefs. Required with enabled.",
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "name"
+                        ],
+                        "properties": {
+                            "group": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string"
+                            },
+                            "namespace": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "sectionName": {
+                                "type": "string"
+                            },
+                            "port": {
+                                "type": "integer"
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "hostnames": {
+                    "description": "The names the HTTPRoute answers. Empty: host, without its port.",
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "annotations": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "timeouts": {
+                    "description": "The HTTPRoute's timeouts, such as request: 300s. Empty: the Gateway's own.",
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "request": {
+                            "type": "string"
+                        },
+                        "backendRequest": {
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "customDomains": {
+                    "description": "A second HTTPRoute, without names, for status pages and dashboards on custom domains.",
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "grpcRoute": {
+                    "description": "A GRPCRoute for OTLP over gRPC, with a name (hostnames) or a listener (parentRefs) of its own.",
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "hostnames": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "parentRefs": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "object",
+                                "required": [
+                                    "name"
+                                ],
+                                "properties": {
+                                    "group": {
+                                        "type": "string"
+                                    },
+                                    "kind": {
+                                        "type": "string"
+                                    },
+                                    "namespace": {
+                                        "type": "string"
+                                    },
+                                    "name": {
+                                        "type": "string"
+                                    },
+                                    "sectionName": {
+                                        "type": "string"
+                                    },
+                                    "port": {
+                                        "type": "integer"
+                                    }
+                                },
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "extraProxyHops": {
+                    "description": "Proxies in front of your Gateway that add to X-Forwarded-For, such as a CDN, and 1 for GKE's Gateway: added to the trustedProxyHops the chart sets.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
                 }
             },
             "additionalProperties": false
@@ -586,6 +1126,27 @@
                     },
                     "additionalProperties": false
                 },
+                "proxyProtocol": {
+                    "type": "object",
+                    "description": "The PROXY protocol from a load balancer that ends each connection itself: the gateway takes only connections that open with it, and the visitor's address from those that come from trustedAddresses.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "trustedAddresses": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "description": "IP addresses and CIDR ranges connections reach the gateway's pods from, such as 10.0.0.0/8. Required with enabled.",
+                            "items": {
+                                "type": "string",
+                                "pattern": "^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "serverNamesHash": {
                     "type": "object",
                     "properties": {
@@ -608,6 +1169,15 @@
                         "https": {
                             "type": "integer",
                             "description": "Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with ssl.provision."
+                        },
+                        "otlpGrpc": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 0,
+                            "maximum": 65535,
+                            "description": "Port the gateway's Service takes OTLP over gRPC on, without TLS (the gateway listens on 4317 in its pod). null or 0 closes it."
                         }
                     },
                     "additionalProperties": false
@@ -634,11 +1204,17 @@
                             ]
                         },
                         "type": {
-                            "type": "string",
+                            "description": "The gateway Service's type. Empty: LoadBalancer, or ClusterIP on a new install with ingress.enabled; an upgrade keeps the type the Service has.",
+                            "type": [
+                                "string",
+                                "null"
+                            ],
                             "enum": [
+                                "",
                                 "LoadBalancer",
                                 "ClusterIP",
-                                "NodePort"
+                                "NodePort",
+                                null
                             ]
                         },
                         "externalTrafficPolicy": {
@@ -954,11 +1530,33 @@
                         "enabled": {
                             "type": "boolean"
                         },
+                        "migrateFrom": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "standalone"
+                            ]
+                        },
+                        "migrateStep": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "cutover"
+                            ]
+                        },
                         "instances": {
                             "type": "integer"
                         },
                         "synchronousReplicas": {
                             "type": "integer"
+                        },
+                        "dataDurability": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "required",
+                                "preferred"
+                            ]
                         },
                         "imageName": {
                             "type": "string"
@@ -1022,6 +1620,36 @@
                                 },
                                 "online": {
                                     "type": "boolean"
+                                },
+                                "reportToOneUptime": {
+                                    "type": "object",
+                                    "properties": {
+                                        "enabled": {
+                                            "type": "boolean"
+                                        },
+                                        "schedule": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "recovery": {
+                            "type": "object",
+                            "properties": {
+                                "backupName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "volumeSnapshotName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
                                 }
                             },
                             "additionalProperties": false
@@ -1052,6 +1680,20 @@
                     "properties": {
                         "enabled": {
                             "type": "boolean"
+                        },
+                        "migrateFrom": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "standalone"
+                            ]
+                        },
+                        "migrateStep": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "cutover"
+                            ]
                         },
                         "image": {
                             "type": "object",
@@ -1994,6 +2636,29 @@
                 },
                 "hook": {
                     "type": "boolean"
+                },
+                "allowMajorSkip": {
+                    "type": "boolean",
+                    "description": "Let one upgrade skip a major version: the chart's check of the version the app Deployment runs (templates/major-version-guard.yaml) and the migrate Job's check of the version the database is migrated to (ONEUPTIME_ALLOW_MAJOR_SKIP) both let it through."
+                },
+                "preUpgradeBackup": {
+                    "type": "object",
+                    "description": "The backup of PostgreSQL an upgrade takes before its schema migrations, with the Enterprise Edition's backups set up (#12908).",
+                    "properties": {
+                        "timeoutMinutes": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 1,
+                            "description": "How long the migrations wait for that backup (DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES); also added to activeDeadlineSeconds when that is set."
+                        },
+                        "skip": {
+                            "type": "boolean",
+                            "description": "Migrate without that backup (SKIP_PRE_UPGRADE_BACKUP), for one upgrade."
+                        }
+                    },
+                    "additionalProperties": false
                 },
                 "gitopsSafeNaming": {
                     "type": "boolean"
@@ -3014,6 +3679,10 @@
             "additionalProperties": false,
             "description": "The in-cluster cache and BullMQ queue backend (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
         },
+        "chartDefaultsVersion": {
+            "type": "string",
+            "description": "The version of the chart this values.yaml comes with, stamped by the release pipeline. Do not set it: the notes compare it with the chart's version to tell an upgrade that kept an older chart's defaults, and its image.tag (helm upgrade --reuse-values)."
+        },
         "image": {
             "type": "object",
             "properties": {
@@ -3296,6 +3965,33 @@
                     ],
                     "description": "Stripe webhook secret for automatic invoice emails"
                 },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds billing's private key and webhook secret, in place of the values (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "privateKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: privateKey."
+                        },
+                        "webhookSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: webhookSecret."
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "smsDefaultValueInCents": {
                     "type": [
                         "integer",
@@ -3458,6 +4154,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the Measurement Protocol API secret, in place of measurementProtocolApiSecret (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "measurementProtocolApiSecretKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: measurementProtocolApiSecret."
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3482,6 +4198,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the webhook's secret, in place of secret (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "secretKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: secret."
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3506,6 +4242,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the CAPTCHA secret key, in place of secretKey (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: secretKey."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -3530,6 +4286,30 @@
             "properties": {
                 "blockPrivateNetwork": {
                     "type": "boolean"
+                }
+            },
+            "additionalProperties": false
+        },
+        "outboundProxy": {
+            "type": "object",
+            "properties": {
+                "httpsProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "httpProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "noProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
                 }
             },
             "additionalProperties": false
@@ -3584,6 +4364,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the Expo access token, in place of accessToken (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "accessTokenKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: accessToken."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -4028,6 +4828,49 @@
             },
             "additionalProperties": false
         },
+        "sessionReplay": {
+            "type": "object",
+            "description": "Session replay on this server: whether it is offered, the switch that refuses every upload, and its limits. Every pod of OneUptime's server gets the same values.",
+            "properties": {
+                "enabledByDefault": {
+                    "type": "boolean",
+                    "description": "Offer session replay on this server (SESSION_REPLAY_ENABLED_BY_DEFAULT). Off, every recorder is told to stop, whatever a project's own settings say."
+                },
+                "ingestEnabled": {
+                    "type": "boolean",
+                    "description": "Accept recordings (SESSION_REPLAY_INGEST_ENABLED). false refuses every recording from every project at once."
+                },
+                "maxBytesPerProjectPerDay": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Bytes of recordings one project may upload in a day (SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY)."
+                },
+                "maxChunksPerProjectPerMinute": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks one project may upload in a minute (SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE)."
+                },
+                "debug": {
+                    "type": "boolean",
+                    "description": "Make every recorder this server serves print its decisions to the browser console (SESSION_REPLAY_DEBUG)."
+                },
+                "trustedGeoHeader": {
+                    "type": "string",
+                    "description": "The one request header, lowercased, whose country is recorded with a session (SESSION_REPLAY_TRUSTED_GEO_HEADER). Empty records no country."
+                },
+                "inlineStagingMaxBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey (SESSION_REPLAY_INLINE_STAGING_MAX_BYTES)."
+                },
+                "workerConcurrency": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks one pod decodes and stores at once (SESSION_REPLAY_WORKER_CONCURRENCY)."
+                }
+            },
+            "additionalProperties": false
+        },
         "incomingRequests": {
             "type": "object",
             "description": "What a grouped Incoming Request monitor keeps waiting to be evaluated, and how many requests one job evaluates. The app refuses a value outside these bounds too, and uses its default.",
@@ -4099,6 +4942,55 @@
             },
             "additionalProperties": false
         },
+        "clickhouseCapacity": {
+            "type": "object",
+            "description": "ClickHouse's disk (Admin Dashboard > OneUptime Health > ClickHouse), set once, when the server is new: its notifications and automatic pruning. Empty keeps OneUptime's own.",
+            "properties": {
+                "notifications": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ]
+                        },
+                        "thresholdPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "pruning": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ]
+                        },
+                        "thresholdPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        },
+                        "targetPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "sourceMaps": {
             "type": "object",
             "properties": {
@@ -4145,6 +5037,19 @@
                         "string",
                         "null"
                     ]
+                },
+                "channel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "release",
+                        "stable",
+                        "",
+                        null
+                    ],
+                    "description": "The release channel the update check offers releases of: release (every release) or stable (the newest release that has been out a week with no fix release). Empty: the one image.tag names, stable for stable and enterprise-stable, else release."
                 }
             },
             "additionalProperties": false
@@ -4158,8 +5063,24 @@
             },
             "additionalProperties": false
         },
+        "selfMonitoring": {
+            "type": "object",
+            "properties": {
+                "heartbeatUrl": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                }
+            },
+            "additionalProperties": false
+        },
         "trustedProxyHops": {
-            "type": "integer",
+            "description": "How many proxies in front of OneUptime append to X-Forwarded-For. Empty: 1, or what ingress.className needs with ingress.enabled.",
+            "type": [
+                "integer",
+                "null"
+            ],
             "minimum": 0
         },
         "trustedGeoHeaders": {
@@ -4248,6 +5169,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the queue dashboard's secret, in place of secret (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: secret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -4374,8 +5315,30 @@
                         "replicaCount": {
                             "type": "integer"
                         },
+                        "logLevel": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                null,
+                                "",
+                                "DEBUG",
+                                "INFO",
+                                "WARN",
+                                "ERROR",
+                                "OFF"
+                            ]
+                        },
                         "automountServiceAccountToken": {
                             "type": "boolean"
+                        },
+                        "serviceAccountName": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The service account the probe's pods run as. Empty: the namespace's default."
                         },
                         "allowPrivateNetworkMonitors": {
                             "type": "boolean",
@@ -5128,7 +6091,27 @@
                         "string",
                         "null"
                     ],
-                    "description": "Headers OneUptime's own telemetry is exported with: name=value, several separated by ';', or by ',' with percent-encoded values as in OTEL_EXPORTER_OTLP_HEADERS. A value may hold '='."
+                    "description": "Headers OneUptime's own telemetry is exported with: name=value, several separated by ';', or by ',' with percent-encoded values as in OTEL_EXPORTER_OTLP_HEADERS. A value may hold '='. none sends it without a header, to a collector that asks for none."
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the exporter's headers, in place of headers (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "headersKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: headers."
+                        }
+                    },
+                    "additionalProperties": false
                 },
                 "metricsTemporality": {
                     "type": [
@@ -5183,6 +6166,109 @@
             },
             "additionalProperties": false
         },
+        "metrics": {
+            "type": "object",
+            "description": "OneUptime's own metrics for a Prometheus to scrape (#12831). Off by default.",
+            "properties": {
+                "prometheus": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Serve them in Prometheus's text format at /metrics (OPENTELEMETRY_PROMETHEUS_PORT) in the app, worker, telemetry-writer, ingest and probe pods, each through a ClusterIP Service <release>-<workload>-metrics that nothing public serves."
+                        },
+                        "port": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535,
+                            "description": "The port they are served on, in each pod and its metrics Service."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "serviceMonitor": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "A Prometheus Operator ServiceMonitor that scrapes the metrics Services; turns prometheus on too. Rendered only with the monitoring.coreos.com/v1 ServiceMonitor CRD."
+                        },
+                        "interval": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "pattern": "^([0-9]+(ms|s|m|h))*$",
+                            "description": "How often Prometheus scrapes them, such as 30s. Empty: its own scrape interval."
+                        },
+                        "scrapeTimeout": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "pattern": "^([0-9]+(ms|s|m|h))*$",
+                            "description": "How long a scrape may take, at most the interval. Empty: Prometheus's own."
+                        },
+                        "labels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "description": "Labels your Prometheus selects ServiceMonitors by, such as release: kube-prometheus-stack."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "prometheusRule": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Alert rules on these metrics. Rendered only with the monitoring.coreos.com/v1 PrometheusRule CRD."
+                        },
+                        "labels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "description": "Labels your Prometheus selects rules by, such as release: kube-prometheus-stack."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "grafanaDashboard": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "A ConfigMap holding a Grafana dashboard of these metrics, labelled grafana_dashboard: \"1\" for the Grafana sidecar."
+                        },
+                        "namespace": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The ConfigMap's namespace. Empty: the release's."
+                        },
+                        "annotations": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "description": "Such as grafana_folder: OneUptime."
+                        },
+                        "labels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "browserOpenTelemetryExporter": {
             "type": "object",
             "description": "Deliberately public browser RUM exporter settings. browserIngestionKey must be a OneUptime Browser ingestion key with an origin allowlist, never a Server key.",
@@ -5213,6 +6299,23 @@
                 "object",
                 "null"
             ]
+        },
+        "platform": {
+            "type": "object",
+            "description": "Pod Security for every pod the chart renders (#12859).",
+            "properties": {
+                "preset": {
+                    "type": "string",
+                    "enum": [
+                        "",
+                        "restricted",
+                        "openshift",
+                        "gke-autopilot"
+                    ],
+                    "description": "restricted: Kubernetes Pod Security restricted. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. Empty runs the pods as before."
+                }
+            },
+            "additionalProperties": false
         },
         "affinity": {
             "type": [
@@ -5260,6 +6363,13 @@
                 "OFF"
             ]
         },
+        "logFormat": {
+            "type": "string",
+            "enum": [
+                "text",
+                "json"
+            ]
+        },
         "cronJobs": {
             "type": "object",
             "properties": {
@@ -5292,6 +6402,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the e2e test user's password, in place of registeredUserPassword (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "registeredUserPasswordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: registeredUserPassword."
+                                }
+                            },
+                            "additionalProperties": false
                         },
                         "statusPageUrl": {
                             "type": [
@@ -5332,6 +6462,9 @@
         "letsEncrypt": {
             "type": "object",
             "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
                 "accountKey": {
                     "type": [
                         "string",
@@ -5361,6 +6494,9 @@
                         "string",
                         "null"
                     ]
+                },
+                "customDomainCertificateEmails": {
+                    "type": "boolean"
                 }
             },
             "additionalProperties": false
@@ -5396,7 +6532,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with postgresql.enabled false, unless postgresOperator.cnpg runs PostgreSQL: the chart refuses to install without it."
                 },
                 "port": {
                     "type": [
@@ -5430,10 +6567,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [
@@ -5464,6 +6603,54 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
+                        },
+                        "verify": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether OneUptime, and PgBouncer in front of it, check PostgreSQL's certificate: DATABASE_SSL_REJECT_UNAUTHORIZED, and server_tls_sslmode verify-full. Empty: checked when no CA, cert or key is given, and not when one is, with a warning."
+                        },
+                        "rejectUnauthorized": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED reads it: set one of them."
                         }
                     },
                     "additionalProperties": false
@@ -5488,6 +6675,13 @@
                     "additionalProperties": false
                 },
                 "maxConnections": {
+                    "type": [
+                        "integer",
+                        "string",
+                        "null"
+                    ]
+                },
+                "volumeSize": {
                     "type": [
                         "integer",
                         "string",
@@ -5579,6 +6773,40 @@
                                 "null"
                             ]
                         },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
+                        },
                         "sentinelMode": {
                             "type": "boolean"
                         }
@@ -5651,7 +6879,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with valkey.enabled false, unless externalValkey.sentinel is on: the chart refuses to install without it."
                 },
                 "port": {
                     "type": [
@@ -5691,10 +6920,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [
@@ -5725,6 +6956,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         },
                         "sentinelMode": {
                             "type": "boolean"
@@ -5909,7 +7174,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with clickhouse.enabled false, unless clickhouseOperator.altinity runs ClickHouse: the chart refuses to install without it."
                 },
                 "clusterName": {
                     "type": [
@@ -5952,10 +7218,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [
@@ -5986,6 +7254,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         }
                     },
                     "additionalProperties": false
@@ -6650,6 +7952,21 @@
                 "replicaCount": {
                     "type": "integer"
                 },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
                 "databaseMaxOpenConnections": {
                     "type": [
                         "integer",
@@ -7142,6 +8459,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -7207,6 +8525,21 @@
                 "replicaCount": {
                     "type": "integer"
                 },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
                 "role": {
                     "type": [
                         "string",
@@ -7219,6 +8552,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -7703,6 +9037,478 @@
             },
             "additionalProperties": false
         },
+        "criticalWorker": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "replicaCount": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
+                "databaseMaxOpenConnections": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "priorityClassName": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "disableTelemetryCollection": {
+                    "type": "boolean"
+                },
+                "enableProfiling": {
+                    "type": "boolean"
+                },
+                "disableAutoscaler": {
+                    "type": "boolean"
+                },
+                "autoscaling": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "minReplicas": {
+                            "type": "integer"
+                        },
+                        "maxReplicas": {
+                            "type": "integer"
+                        },
+                        "targetCPUUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "targetMemoryUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "ports": {
+                    "type": "object",
+                    "properties": {
+                        "http": {
+                            "type": "integer"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "resources": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "nodeSelector": {
+                    "type": "object"
+                },
+                "podSecurityContext": {
+                    "type": "object"
+                },
+                "hostAliases": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "affinity": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "topologySpreadConstraints": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "containerSecurityContext": {
+                    "type": "object"
+                },
+                "extraEnv": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "extraVolumes": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "extraVolumeMounts": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "podDisruptionBudget": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "minAvailable": {
+                            "type": [
+                                "integer",
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "maxUnavailable": {
+                            "type": [
+                                "integer",
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "keda": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ]
+                        },
+                        "minReplicas": {
+                            "type": "integer"
+                        },
+                        "maxReplicas": {
+                            "type": "integer"
+                        },
+                        "queueSizeThreshold": {
+                            "type": "integer"
+                        },
+                        "targetCPUUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "targetMemoryUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "pollingInterval": {
+                            "type": "integer"
+                        },
+                        "cooldownPeriod": {
+                            "type": "integer"
+                        },
+                        "fallback": {
+                            "type": "object",
+                            "properties": {
+                                "failureThreshold": {
+                                    "type": "integer"
+                                },
+                                "replicas": {
+                                    "type": "integer"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "telemetryWriter": {
             "type": "object",
             "properties": {
@@ -7712,6 +9518,21 @@
                 "replicaCount": {
                     "type": "integer",
                     "minimum": 1
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
                 },
                 "role": {
                     "type": [
@@ -7725,6 +9546,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -8554,6 +10376,40 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the GitHub App's client secret, private key and webhook secret, in place of the values (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "clientSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: clientSecret."
+                        },
+                        "privateKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: privateKey."
+                        },
+                        "webhookSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: webhookSecret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -8848,6 +10704,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the inbound email webhook's secret, in place of webhookSecret (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "webhookSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: webhookSecret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -9015,6 +10891,21 @@
                 },
                 "replicaCount": {
                     "type": "integer"
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
                 },
                 "concurrency": {
                     "type": "integer",
@@ -9815,10 +11706,49 @@
         },
         "testHook": {
             "type": "object",
-            "description": "The helm test hook pod.",
+            "description": "The helm test hook pod: `helm test <release> --logs` checks OneUptime from inside the cluster.",
             "properties": {
                 "enabled": {
                     "type": "boolean"
+                },
+                "external": {
+                    "type": "boolean",
+                    "description": "Also ask <httpProtocol>://<host> from inside the cluster, labelled as an external check."
+                },
+                "resources": {
+                    "type": "object",
+                    "description": "The test pod's resources. Empty: requests 50m CPU and 64Mi memory, and a 256Mi memory limit."
+                }
+            },
+            "additionalProperties": false
+        },
+        "doctor": {
+            "type": "object",
+            "description": "The scheduled doctor: a CronJob that checks the cluster as diagnose.sh does and tells OneUptime Health what it found.",
+            "properties": {
+                "schedule": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "everyMinutes": {
+                            "type": "integer",
+                            "enum": [
+                                5,
+                                10,
+                                15,
+                                30,
+                                60
+                            ],
+                            "description": "How often it runs, in minutes. OneUptime Health says so when no report has come for twice that."
+                        },
+                        "resources": {
+                            "type": "object",
+                            "description": "Its pod's resources. Empty: requests 50m CPU and 128Mi memory, a 512Mi memory limit, and under a scale profile a 500m CPU limit."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -9834,13 +11764,18 @@
                 "medium",
                 "large",
                 "petabyte",
+                "auto",
                 null
             ],
-            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults."
+            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults. auto chooses small or medium from the cluster's nodes on the first render that can see them, and keeps the choice in the ConfigMap <release>-scale-auto (templates/_scale.tpl)."
         },
         "allowDatabaseLayoutChange": {
             "type": "boolean",
-            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml)."
+            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml, and templates/storage-sync-job.yaml under gitops: argocd)."
+        },
+        "highAvailability": {
+            "type": "boolean",
+            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators, with the queue Valkey; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
         },
         "sizing": {
             "type": "object",
@@ -9868,6 +11803,21 @@
                     ],
                     "minimum": 0
                 },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
                 "role": {
                     "type": [
                         "string",
@@ -9880,6 +11830,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },

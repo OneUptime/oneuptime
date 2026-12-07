@@ -17,6 +17,7 @@ import NewVersion, {
 } from "../../../UI/Utils/NewVersion/NewVersion";
 import User from "../../../UI/Utils/User";
 import {
+  getServerMessageWithReference,
   getUnexplainedServerErrorMessage,
   SERVER_DOWN_MESSAGE,
   UNEXPLAINED_ERROR_MESSAGES,
@@ -773,4 +774,59 @@ describe("a name another team, label, on-call policy or on-call schedule has is 
       }
     },
   );
+});
+
+/*
+ * A FAILURE THE SERVER EXPLAINED, WITH ITS REFERENCE (#12828): its words as
+ * the server wrote them, then what to do next in the sentence's language,
+ * the reference apart for its copy button.
+ */
+describe("a failure the server explained, with its reference", () => {
+  const SERVER_WORDS: string = "The mail provider did not answer.";
+  const message: string = getServerMessageWithReference({
+    message: SERVER_WORDS,
+    reference: REFERENCE,
+    isCloud: false,
+  });
+
+  test("its words, then what to do next, the reference kept apart", () => {
+    expect(wordsOf(message, SELF_HOSTED_MEMBER)).toEqual({
+      isUnexplained: true,
+      kind: UnexplainedErrorKind.ServerMessageWithReference,
+      text: `${SERVER_WORDS} Try again. If it keeps failing, give this reference to whoever runs your OneUptime server:`,
+      reference: REFERENCE,
+      whereToLook: null,
+      fullStop: ".",
+    });
+  });
+
+  test("a self-hosted master admin is told where to look, as for any failure of the server's", () => {
+    expect(wordsOf(message, SELF_HOSTED_ADMIN)).toMatchObject({
+      whereToLook: UnexplainedErrorWords.adminWhereToLookWithReference,
+    });
+  });
+
+  test("as text: in English, the words it travelled in; in Japanese, the server's words, then Japanese closed with its own full stop", () => {
+    expect(
+      getErrorInSentenceText({
+        message: message,
+        translator: ENGLISH,
+        reader: SELF_HOSTED_MEMBER,
+      }),
+    ).toBe(message);
+
+    const jaText: string = getErrorInSentenceText({
+      message: message,
+      translator: dashboardTranslator("ja"),
+      reader: SELF_HOSTED_MEMBER,
+    });
+
+    expect(jaText.startsWith(SERVER_WORDS)).toBe(true);
+    expect(jaText).toContain(
+      readDashboardLocale("ja")[
+        UnexplainedErrorWords.serverNextWithReferenceSelfHosted
+      ]!,
+    );
+    expect(jaText.endsWith(`${REFERENCE}。`)).toBe(true);
+  });
 });

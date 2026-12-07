@@ -198,6 +198,8 @@ describe("Project Settings > Call and SMS", () => {
       "Used For",
       "Phone Numbers",
       "Project Default",
+      // Whether messages through it go out (#12937).
+      "Status",
       "Twilio Account SID",
     ]);
 
