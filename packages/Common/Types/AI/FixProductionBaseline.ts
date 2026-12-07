@@ -1,4 +1,5 @@
 import { IncidentAlertAiSubjectKind } from "./IncidentAlertAiLogs";
+import FixProductionCheck from "./FixProductionCheck";
 import FixProductionStatus from "./FixProductionStatus";
 import { FixReproductionEvidence } from "./FixReproductionStatus";
 
@@ -356,6 +357,77 @@ export interface FixProductionFollowUpEvidence {
   queuedAt: string;
 }
 
+/*
+ * Mode of an externally registered PR production watch (Issue #13203):
+ *   - TargetCheck: verifies a specific target (exception, performance
+ *     operation, incident/alert/monitor recurrence, telemetry arrival,
+ *     profile function, log pattern, or metric health).
+ *   - DeployGuardrail: verifies general service/monitor health after deploy
+ *     using FixProductionSideEffectGuard (error rate, p99 latency, new
+ *     exceptions, SLO error-budget burn rate).
+ */
+export enum ExternalPullRequestWatchMode {
+  TargetCheck = "TargetCheck",
+  DeployGuardrail = "DeployGuardrail",
+}
+
+/*
+ * Check types accepted by watch_pull_request_in_production (Issue #13203).
+ */
+export enum ExternalPullRequestCheckType {
+  Exception = "Exception",
+  Performance = "Performance",
+  Recurrence = "Recurrence",
+  Telemetry = "Telemetry",
+  Profile = "Profile",
+  LogPattern = "LogPattern",
+  MetricHealth = "MetricHealth",
+  DeployGuardrail = "DeployGuardrail",
+}
+
+/*
+ * Metadata recorded when a human developer, CI job, or external coding agent
+ * (Claude Code, Cursor, Codex, Antigravity, etc.) registers an arbitrary PR
+ * for automated merge -> deploy -> production verification (Issue #13203).
+ * Persisted inside productionBaseline JSONB so zero Postgres schema changes
+ * are needed.
+ */
+export interface ExternalPullRequestWatchMetadata {
+  registeredByExternalAgent: boolean;
+  mode: ExternalPullRequestWatchMode;
+  productionCheck: FixProductionCheck;
+  postVerdictComment: boolean;
+  registeredBySource?: string | undefined;
+  registeredByUserId?: string | undefined;
+  registeredAt: string;
+
+  // Target-specific fields (only those relevant to the chosen check are set):
+  targetExceptionId?: string | undefined;
+  targetExceptionFingerprint?: string | undefined;
+  targetServiceId?: string | undefined;
+  targetSpanName?: string | undefined;
+  targetIncidentId?: string | undefined;
+  targetAlertId?: string | undefined;
+  targetMonitorIds?: Array<string> | undefined;
+  targetSubjectKind?: IncidentAlertAiSubjectKind | undefined;
+  targetInsightId?: string | undefined;
+  targetTelemetrySignals?: Array<TelemetryFixSignal> | undefined;
+  targetTelemetryCandidates?: Array<string> | undefined;
+  targetFunctionName?: string | undefined;
+  targetFileName?: string | undefined;
+  targetProfileType?: string | undefined;
+  targetLogKind?: LogPatternFixKind | undefined;
+  targetLogPattern?: string | undefined;
+  targetLogSearchText?: string | undefined;
+  targetMetricKind?: MetricHealthFixKind | undefined;
+  targetMetricName?: string | undefined;
+  targetMetricAttributeKey?: string | undefined;
+  targetMetricNamePattern?: string | undefined;
+  targetMetricBucketProblem?: string | undefined;
+  targetMetricTargetValue?: number | undefined;
+  guardrailWatchHours?: number | undefined;
+}
+
 export interface FixProductionBaseline {
   performance?: PerformanceFixBaseline | undefined;
   recurrence?: RecurrenceFixBaseline | undefined;
@@ -376,6 +448,11 @@ export interface FixProductionBaseline {
    * baseline is written alongside it.
    */
   reproduction?: FixReproductionEvidence | undefined;
+  /*
+   * External / human-authored PR watch registration metadata (issue #13203).
+   * Preserved when post-merge baselines or verdict comments are written.
+   */
+  externalWatch?: ExternalPullRequestWatchMetadata | undefined;
 }
 
 export default FixProductionBaseline;

@@ -317,6 +317,8 @@ RunCron(
           baseRefName: true,
           ciStatus: true,
           ciStatusAt: true,
+          productionCheck: true,
+          productionBaseline: true,
           codeRepository: {
             _id: true,
             projectId: true,
