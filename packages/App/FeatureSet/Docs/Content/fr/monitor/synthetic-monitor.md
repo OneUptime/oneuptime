@@ -40,7 +40,7 @@ Les navigateurs sont Chromium et Firefox.
 
 ## Avant de commencer
 
-- Une **sonde** qui atteint votre application web. Utilisez une [sonde personnalisée](/docs/probe/custom-probe) pour une application à l'intérieur de votre réseau. L'image Docker de la sonde inclut Chromium et Firefox ; une sonde exécutée hors de Docker doit les avoir installés.
+- Une **sonde** qui atteint votre application web. Utilisez une [sonde personnalisée](/docs/probe/custom-probe) pour une application à l'intérieur de votre réseau, avec son réglage de réseau privé activé : le navigateur d'un moniteur synthétique et ses requêtes HTTP n'atteignent des adresses privées que sur une sonde dont l'opérateur les a autorisées, et jamais les adresses de loopback, link-local ou de métadonnées cloud. L'image Docker de la sonde inclut Chromium et Firefox ; une sonde exécutée hors de Docker doit les avoir installés.
 - Chaque mot de passe ou jeton dont le parcours a besoin, stocké comme [secret de moniteur](/docs/monitor/monitor-secrets).
 
 ## Créer un moniteur synthétique

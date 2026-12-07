@@ -40,7 +40,7 @@ sequenceDiagram
 
 ## 开始之前
 
-- 一个能访问你的 Web 应用的 **探测器**。对于你网络内部的应用，请使用[自定义探测器](/docs/probe/custom-probe)。探测器的 Docker 镜像包含 Chromium 和 Firefox；在 Docker 之外运行的探测器需要自行安装它们。
+- 一个能访问你的 Web 应用的 **探测器**。对于你网络内部的应用，请使用开启了私有网络设置的[自定义探测器](/docs/probe/custom-probe)：合成监视器的浏览器及其 HTTP 请求只有在运营者允许了私有地址的探测器上才能访问私有地址，并且永远无法访问环回、链路本地或云元数据地址。探测器的 Docker 镜像包含 Chromium 和 Firefox；在 Docker 之外运行的探测器需要自行安装它们。
 - 旅程需要的所有密码和令牌，都应保存为 [监控密钥](/docs/monitor/monitor-secrets)。
 
 ## 创建合成监视器

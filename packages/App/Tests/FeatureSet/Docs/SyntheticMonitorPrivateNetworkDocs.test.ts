@@ -12,11 +12,13 @@ import path from "path";
  * 643317585e0 made Synthetic monitors follow
  * PROBE_ALLOW_PRIVATE_NETWORK_MONITORS and said so in English: the private
  * network page's table, diagram and paragraph on the monitor types with
- * their own transports, and the synthetic monitor page's line on what the
- * script can reach. The translations kept the lines they had, so a reader
- * of 14 languages learned that a Synthetic monitor is outside the setting,
- * one of the types with their own transports, and the synthetic monitor
- * page said nothing of the probe's policy in any of them.
+ * their own transports, and its bullets on a refused hostname and on who
+ * can reach what you allowed; the synthetic monitor page's lines on the
+ * probe it needs and on what the script can reach. The translations kept
+ * the lines they had, so a reader of 14 languages learned that a Synthetic
+ * monitor is outside the setting, one of the types with their own
+ * transports, and the synthetic monitor page said nothing of the probe's
+ * policy in any of them.
  *
  * Each of those lines says it in every language the page is in, on the
  * line the English says it on, naming the type, the probe and the Website
@@ -108,6 +110,38 @@ const GOVERNED_LINES: Record<string, (line: string) => boolean> = {
   ): boolean => {
     return line.startsWith("Network-native monitor types");
   },
+  "the monitors a refused hostname is reported by": (line: string): boolean => {
+    return line.startsWith('- _"Monitor target host');
+  },
+  "the monitors whose authors reach what you allowed": (
+    line: string,
+  ): boolean => {
+    return line.startsWith("- **Anyone who can author");
+  },
+};
+
+/*
+ * Loopback, as each language's private network page names the addresses a
+ * probe refuses whatever its setting (PrivateNetworkAccessDocs).
+ */
+const LOOPBACK: Record<string, string> = {
+  en: "loopback",
+  de: "loopback",
+  fr: "loopback",
+  es: "loopback",
+  it: "loopback",
+  pt: "loopback",
+  nl: "loopback",
+  da: "loopback",
+  sv: "loopback",
+  no: "loopback",
+  ru: "loopback",
+  ja: "ループバック",
+  ko: "루프백",
+  "zh-CN": "环回",
+  "zh-TW": "回送",
+  hi: "लूपबैक",
+  fa: "بازگشتی",
 };
 
 const OWN_TRANSPORTS_LINE: string =
@@ -174,6 +208,39 @@ describe("the synthetic monitor page says the probe holds the script's requests 
   const scriptLine: (line: string) => boolean = (line: string): boolean => {
     return line.startsWith("The script runs in a browser worker");
   };
+  const probeLine: (line: string) => boolean = (line: string): boolean => {
+    return line.startsWith("- A **probe** that can reach your web app.");
+  };
+
+  test("in every language the page is in, with its word for loopback from its private network page", () => {
+    expect(Object.keys(LOOPBACK).sort()).toEqual([...LANGUAGES].sort());
+
+    for (const language of LANGUAGES) {
+      expect({
+        language,
+        named: readPage(language, PRIVATE_NETWORK_PAGE)
+          .join("\n")
+          .toLowerCase()
+          .includes(LOOPBACK[language]!),
+      }).toEqual({ language, named: true });
+    }
+  });
+
+  test.each(LANGUAGES)(
+    "%s: where it asks for a custom probe, the addresses a synthetic monitor never reaches on one",
+    (language: string) => {
+      const line: string = readable(
+        readPage(language, SYNTHETIC_MONITOR_PAGE)[
+          englishLine(SYNTHETIC_MONITOR_PAGE, probeLine)
+        ] || "",
+      );
+
+      expect({
+        language,
+        loopback: line.includes(LOOPBACK[language]!),
+      }).toEqual({ language, loopback: true });
+    },
+  );
 
   test.each(LANGUAGES)(
     "%s: naming the probe, and the Website monitors held to the same policy",

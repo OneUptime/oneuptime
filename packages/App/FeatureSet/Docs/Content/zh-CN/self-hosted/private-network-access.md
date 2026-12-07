@@ -241,7 +241,7 @@ probes:
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ — 运行该监视器的是私有（自定义）探测器，且它的开关是关闭的。注意，这一设置是在探测器上，而不是在 API 服务器上。
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ — 运行该监视器的是自带（全局）探测器，且它的开关是关闭的。如果实例上的每个项目都可以访问那个网络，请按上文所述为该探测器打开开关；否则，请在监视器上选择一个私有探测器。
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ — 运行该监视器的是环境中有 `BILLING_ENABLED=true` 的全局探测器。在那里，自动注册的全局探测器无论开关如何设置都只访问公网；请在目标网络内部署一个私有探测器，并在监视器上选择它。
-- _"Monitor target host ... could not be reached."_ — 目标为**主机名**的 API、Website 或 外部状态页 监视器，在名称解析到被拒绝的地址时和 DNS 失败时都会报告这条消息，这样监视器就无法被用来探查存在哪些内部名称。随之显示的错误详情在两种情况下都会提到 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`，但不会说明属于哪种情况。如果该名称指向私有地址，请在探测器的启动日志中查看其私有网络策略；如果它是关闭的，解决办法与上面的消息相同。设置 `LOG_LEVEL=DEBUG` 后，探测器还会记录每个被拒绝名称的确切原因。
+- _"Monitor target host ... could not be reached."_ — 目标为**主机名**的 API、网站、外部状态页或合成监视器类型的监视器，在名称解析到被拒绝的地址时和 DNS 失败时都会报告这条消息，这样监视器就无法被用来探查存在哪些内部名称。随之显示的错误详情在两种情况下都会提到 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`，但不会说明属于哪种情况。如果该名称指向私有地址，请在探测器的启动日志中查看其私有网络策略；如果它是关闭的，解决办法与上面的消息相同。设置 `LOG_LEVEL=DEBUG` 后，探测器还会记录每个被拒绝名称的确切原因。
 - _"Request URL could not be reached."_ — **自定义 JavaScript 代码** 监视器也遵循同样的规则：请求**主机名**的脚本，在名称解析到被拒绝的地址时和 DNS 失败时都会收到这条消息。设置 `LOG_LEVEL=DEBUG` 后，探测器会记录确切原因。
 - _"Webhook URL could not be reached."_ 或者，来自工作流的 _"Request URL could not be reached."_ — 实例以 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`（或 `BILLING_ENABLED=true`）运行，因此被拒绝的**主机名**不会得到解释：它要么解析到了被拒绝的地址，要么根本没有解析成功。设置 `LOG_LEVEL=DEBUG` 后，app 或 worker 会记录是哪一种情况以及地址。
 - _"...points to a private, loopback, or link-local address and is not allowed."_ — 目标位于禁止层级。对于 Webhook，如果确实需要，请在 `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` 中写明确切的主机或 CIDR。对于监视器，没有任何例外。
@@ -252,7 +252,7 @@ probes:
 开放这项访问会实实在在地改变你的 OneUptime 实例能被用来访问的范围，因此值得慎重对待：
 
 - **优先使用允许列表，而不是笼统的布尔开关。** 写明 `mattermost.internal` 的授权范围，远小于开放所有 RFC-1918 地址。
-- **任何能创建工作流，或创建 API、Website、External Status Page、Custom JavaScript Code 监视器，或添加状态页订阅者的人，都能访问你允许的一切。** 请相应地对待这些项目的成员资格。
+- **任何能创建工作流，或创建 API、网站、外部状态页、自定义 JavaScript 代码或合成监视器类型的监视器，或添加状态页订阅者的人，都能访问你允许的一切。** 请相应地对待这些项目的成员资格。
 - **响应正文会被返回。** 工作流 API 组件会把状态、标头和正文返回到工作流日志中，因此被允许的主机不仅可写，也可读。
 - **Webhook 请求从不跟随重定向。** 因此被允许的公共主机无法在第二跳把服务器转向内部主机。
 - **OneUptime 只连接它检查过的地址。** Webhook 的主机名只在检查其 URL 时解析一次，请求发往该次解析所批准的地址，因此片刻之后给出不同答案的名称（DNS 重绑定）永远拿不到连接。TLS 仍按 URL 中的名称校验证书。

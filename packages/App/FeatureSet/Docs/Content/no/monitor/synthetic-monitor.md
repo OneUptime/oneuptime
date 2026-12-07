@@ -40,7 +40,7 @@ Nettleserne er Chromium og Firefox.
 
 ## Før du begynner
 
-- En **sonde** som når webappen din. Bruk en [egendefinert sonde](/docs/probe/custom-probe) for en app inne i nettverket ditt. Sondens Docker-bilde inneholder Chromium og Firefox; en sonde som kjører utenfor Docker, må ha dem installert.
+- En **sonde** som når webappen din. Bruk en [egendefinert sonde](/docs/probe/custom-probe) for en app inne i nettverket ditt, med innstillingen for private nettverk slått på: nettleseren til en syntetisk monitor og HTTP-forespørslene dens når private adresser bare på en sonde der operatøren har tillatt dem, og aldri loopback-, link-local- eller skymetadataadresser. Sondens Docker-bilde inneholder Chromium og Firefox; en sonde som kjører utenfor Docker, må ha dem installert.
 - Alle passord og tokener reisen trenger, lagret som [monitorhemmeligheter](/docs/monitor/monitor-secrets).
 
 ## Opprett en syntetisk monitor

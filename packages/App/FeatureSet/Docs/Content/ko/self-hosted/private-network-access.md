@@ -241,7 +241,7 @@ probes:
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ — 프라이빗(사용자 지정) 프로브가 모니터를 실행했고, 그 프로브의 스위치가 꺼져 있습니다. 이 설정은 API 서버가 아니라 프로브에 한다는 점에 유의하세요.
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ — 번들(글로벌) 프로브가 모니터를 실행했고, 그 프로브의 스위치가 꺼져 있습니다. 인스턴스의 모든 프로젝트가 그 네트워크에 접근해도 된다면 위에서 설명한 대로 그 프로브에서 켜세요. 그렇지 않다면 모니터에서 프라이빗 프로브를 선택하세요.
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ — 환경에 `BILLING_ENABLED=true`가 있는 글로벌 프로브가 모니터를 실행했습니다. 그곳에서 자동 등록된 글로벌 프로브는 스위치가 무엇이든 공개 전용으로 남습니다. 대상 네트워크 안에 프라이빗 프로브를 배포하고 모니터에서 그 프로브를 선택하세요.
-- _"Monitor target host ... could not be reached."_ — 대상이 **호스트 이름**인 API, Website 또는 외부 상태 페이지 모니터는 이름이 거부된 주소로 확인될 때와 DNS가 실패할 때 모두 이 메시지를 보고하므로, 모니터로 어떤 내부 이름이 존재하는지 알아낼 수 없습니다. 함께 표시되는 오류 세부 정보는 어느 경우든 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`를 언급하며, 어느 경우에 해당하는지는 말하지 않습니다. 이름이 프라이빗 주소를 가리킨다면 프로브의 시작 로그에서 프라이빗 네트워크 정책을 확인하세요. 꺼져 있다면 해결 방법은 위의 메시지와 같습니다. `LOG_LEVEL=DEBUG`에서는 프로브가 거부된 각 이름의 정확한 이유도 로그에 기록합니다.
+- _"Monitor target host ... could not be reached."_ — 대상이 **호스트 이름**인 API, 웹사이트, 외부 상태 페이지 또는 합성 모니터 유형의 모니터는 이름이 거부된 주소로 확인될 때와 DNS가 실패할 때 모두 이 메시지를 보고하므로, 모니터로 어떤 내부 이름이 존재하는지 알아낼 수 없습니다. 함께 표시되는 오류 세부 정보는 어느 경우든 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`를 언급하며, 어느 경우에 해당하는지는 말하지 않습니다. 이름이 프라이빗 주소를 가리킨다면 프로브의 시작 로그에서 프라이빗 네트워크 정책을 확인하세요. 꺼져 있다면 해결 방법은 위의 메시지와 같습니다. `LOG_LEVEL=DEBUG`에서는 프로브가 거부된 각 이름의 정확한 이유도 로그에 기록합니다.
 - _"Request URL could not be reached."_ — **사용자 지정 JavaScript 코드** 모니터에도 같은 규칙이 적용됩니다. **호스트 이름**을 요청하는 스크립트는 이름이 거부된 주소로 확인될 때와 DNS가 실패할 때 모두 이 메시지를 받습니다. `LOG_LEVEL=DEBUG`에서는 프로브가 정확한 이유를 로그에 기록합니다.
 - _"Webhook URL could not be reached."_ 또는 워크플로에서는 _"Request URL could not be reached."_ — 인스턴스가 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`(또는 `BILLING_ENABLED=true`)로 실행되므로 거부된 **호스트 이름**은 설명되지 않습니다. 거부된 주소로 확인되었거나 전혀 확인되지 않았거나 둘 중 하나입니다. `LOG_LEVEL=DEBUG`에서는 app 또는 worker가 어느 쪽인지와 그 주소를 로그에 기록합니다.
 - _"...points to a private, loopback, or link-local address and is not allowed."_ — 대상이 금지 단계에 있습니다. 웹후크라면, 정말 필요한 경우 `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`에 정확한 호스트나 CIDR을 지정하세요. 모니터에는 예외가 없습니다.
@@ -252,7 +252,7 @@ probes:
 이를 여는 것은 OneUptime 인스턴스가 접근하도록 만들 수 있는 범위를 실제로 바꾸는 일이므로, 신중하게 결정할 가치가 있습니다.
 
 - **일괄 불리언보다 허용 목록을 우선하세요.** `mattermost.internal`을 지정하는 것은 모든 RFC-1918 주소를 여는 것보다 훨씬 작은 권한입니다.
-- **워크플로나 API, Website, External Status Page, Custom JavaScript Code 모니터를 작성하거나 상태 페이지 구독자를 추가할 수 있는 사람은 누구나 허용한 모든 것에 접근할 수 있습니다.** 해당 프로젝트의 멤버십을 그에 맞게 다루세요.
+- **워크플로나 API, 웹사이트, 외부 상태 페이지, 사용자 지정 JavaScript 코드, 합성 모니터 유형의 모니터를 작성하거나 상태 페이지 구독자를 추가할 수 있는 사람은 누구나 허용한 모든 것에 접근할 수 있습니다.** 해당 프로젝트의 멤버십을 그에 맞게 다루세요.
 - **응답 본문이 돌아옵니다.** 워크플로 API 구성 요소는 상태, 헤더, 본문을 워크플로 로그로 돌려주므로, 허용된 호스트는 쓰기뿐 아니라 읽기도 가능합니다.
 - **웹후크 요청에서는 리디렉션을 절대 따르지 않습니다.** 따라서 허용된 공개 호스트가 두 번째 홉에서 서버를 내부 호스트로 튕겨 보낼 수 없습니다.
 - **OneUptime은 확인한 주소로 연결합니다.** 웹후크의 호스트 이름은 URL을 확인할 때 한 번만 조회되며, 요청은 그 조회에서 승인된 주소로 갑니다. 따라서 잠시 뒤 다른 답을 내놓는 이름(DNS 리바인딩)이 연결을 가져가는 일은 없습니다. TLS는 여전히 URL의 이름으로 인증서를 검증합니다.

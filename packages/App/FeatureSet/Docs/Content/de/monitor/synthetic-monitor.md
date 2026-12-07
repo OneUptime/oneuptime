@@ -40,7 +40,7 @@ Die Browser sind Chromium und Firefox.
 
 ## Bevor Sie beginnen
 
-- Eine **Sonde**, die Ihre Web-App erreicht. Verwenden Sie für eine App in Ihrem Netzwerk eine [benutzerdefinierte Sonde](/docs/probe/custom-probe). Das Docker-Image der Sonde enthält Chromium und Firefox; eine Sonde außerhalb von Docker braucht sie installiert.
+- Eine **Sonde**, die Ihre Web-App erreicht. Verwenden Sie für eine App in Ihrem Netzwerk eine [benutzerdefinierte Sonde](/docs/probe/custom-probe), deren Einstellung für private Netzwerke eingeschaltet ist: Der Browser eines synthetischen Monitors und seine HTTP-Anfragen erreichen private Adressen nur auf einer Sonde, deren Betreiber sie erlaubt hat, und niemals Loopback-, Link-Local- oder Cloud-Metadaten-Adressen. Das Docker-Image der Sonde enthält Chromium und Firefox; eine Sonde außerhalb von Docker braucht sie installiert.
 - Jedes Passwort oder Token, das die Reise braucht, gespeichert als [Monitor-Geheimnis](/docs/monitor/monitor-secrets).
 
 ## Einen synthetischen Monitor erstellen

@@ -40,7 +40,7 @@ Webbläsarna är Chromium och Firefox.
 
 ## Innan du börjar
 
-- En **sond** som når din webbapp. Använd en [anpassad sond](/docs/probe/custom-probe) för en app i ditt nätverk. Sondens Docker-avbildning innehåller Chromium och Firefox; en sond som körs utanför Docker måste ha dem installerade.
+- En **sond** som når din webbapp. Använd en [anpassad sond](/docs/probe/custom-probe) för en app i ditt nätverk, med dess inställning för privata nätverk påslagen: en syntetisk monitors webbläsare och dess HTTP-begäranden når privata adresser bara på en sond vars operatör har tillåtit dem, och aldrig loopback-, link-local- eller molnmetadataadresser. Sondens Docker-avbildning innehåller Chromium och Firefox; en sond som körs utanför Docker måste ha dem installerade.
 - Alla lösenord och token som resan behöver, sparade som [övervakningshemligheter](/docs/monitor/monitor-secrets).
 
 ## Skapa en syntetisk monitor

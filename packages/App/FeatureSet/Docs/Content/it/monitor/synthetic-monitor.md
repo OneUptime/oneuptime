@@ -40,7 +40,7 @@ I browser sono Chromium e Firefox.
 
 ## Prima di iniziare
 
-- Una **sonda** in grado di raggiungere la vostra app web. Usate una [sonda personalizzata](/docs/probe/custom-probe) per un'app all'interno della vostra rete. L'immagine Docker della sonda include Chromium e Firefox; una sonda eseguita fuori da Docker deve averli installati.
+- Una **sonda** in grado di raggiungere la vostra app web. Usate una [sonda personalizzata](/docs/probe/custom-probe) per un'app all'interno della vostra rete, con la sua impostazione di rete privata attivata: il browser di un monitor sintetico e le sue richieste HTTP raggiungono indirizzi privati solo su una sonda il cui operatore li ha consentiti, e mai indirizzi di loopback, link-local o di metadati cloud. L'immagine Docker della sonda include Chromium e Firefox; una sonda eseguita fuori da Docker deve averli installati.
 - Ogni password o token di cui il percorso ha bisogno, salvato come [segreto del monitor](/docs/monitor/monitor-secrets).
 
 ## Creare un monitor sintetico
