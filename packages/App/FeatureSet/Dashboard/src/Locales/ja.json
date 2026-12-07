@@ -69288,5 +69288,6 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "{{time}} 以降、OneUptime のテレメトリの保存が遅れています。新しいログ、トレース、メトリクスの表示が遅れる場合があります。サーバーの管理者には通知済みです。",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "{{time}} 以降、OneUptime のモニターのチェックが遅れています。モニターのステータスが本来より遅れて変わる場合があります。サーバーの管理者には通知済みです。",
   "Server Alert Destinations": "サーバーアラートの送信先",
-  "Weekly Health Digest": "週次ヘルスダイジェスト"
+  "Weekly Health Digest": "週次ヘルスダイジェスト",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "これはグローバルプローブで、プロジェクトではなく、この OneUptime サーバーの運用者が運用しています。再び ping を送信できるようにできるのは運用者だけです。ping にしか応答しないホストには、「プローブと間隔」で別のプローブを選んでください。たとえば、ping を送信できる独自のカスタムプローブです。"
 }

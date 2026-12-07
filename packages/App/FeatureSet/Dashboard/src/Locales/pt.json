@@ -69288,5 +69288,6 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "O OneUptime está atrasado no armazenamento de telemetria desde {{time}}. Novos registros, traços e métricas podem aparecer com atraso. O administrador do seu servidor já foi avisado.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "O OneUptime está verificando os monitores com atraso desde {{time}}. O status deles pode mudar mais tarde do que deveria. O administrador do seu servidor já foi avisado.",
   "Server Alert Destinations": "Destinos de alerta do servidor",
-  "Weekly Health Digest": "Resumo semanal de integridade"
+  "Weekly Health Digest": "Resumo semanal de integridade",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "Esta é uma sonda global, mantida pelo operador deste servidor OneUptime, e não pelo seu projeto: só ele pode devolver os pings a ela. Para um host que só responde a pings, escolha outra sonda em Sondas e intervalo, como uma sonda personalizada sua que consiga enviar pings."
 }

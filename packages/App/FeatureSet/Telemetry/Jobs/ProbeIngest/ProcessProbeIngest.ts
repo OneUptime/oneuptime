@@ -68,6 +68,8 @@ import InboundEmailProviderFactory from "Common/Server/Services/InboundEmail/Inb
 import Select from "Common/Server/Types/Database/Select";
 import IncomingEmailWorkflowDelivery from "../../Services/IncomingEmailWorkflowDelivery";
 import OnCallPageTiming from "Common/Server/Utils/OnCall/OnCallPageTiming";
+import { PingFallbackUtil } from "Common/Types/Probe/PingFallback";
+import ProbeRaisedLogLevel from "../../Utils/ProbeRaisedLogLevel";
 
 /*
  * A RESULT HELD TO ITS SENDER, OR REFUSED ONCE (issue #8424).
@@ -195,6 +197,45 @@ function bindResultToSender(data: {
 }
 
 /*
+ * A Ping or IP check the probe made over TCP port 80, as it cannot ping,
+ * kept with what its ICMP self-check found only when the probe is a
+ * project's own (PingFallbackUtil.toKept, #13049). A global probe checks
+ * the monitors of every project that picks it, and its self-check is for
+ * the server's admins, so its result leaves it out and says it is a global
+ * probe's. When whose probe it is cannot be read, the self-check is left
+ * out too, and the result is kept all the same.
+ */
+async function keepPingFallback(data: {
+  probeResponse: ProbeMonitorResponse;
+  reportingProbeId: ObjectID;
+}): Promise<void> {
+  if (!data.probeResponse.pingFallback) {
+    return;
+  }
+
+  let isGlobalProbe: boolean | null = null;
+
+  try {
+    isGlobalProbe = await ProbeRaisedLogLevel.isGlobalProbe(
+      data.reportingProbeId,
+    );
+  } catch (err) {
+    const probeId: string = data.reportingProbeId.toString();
+
+    logger.warn(
+      `Could not read whether probe ${probeId} is a global probe, so its check over TCP port 80 is kept without what its ICMP self-check found.`,
+      { probeId: probeId } as LogAttributes,
+    );
+    logger.debug(err);
+  }
+
+  data.probeResponse.pingFallback = PingFallbackUtil.toKept(
+    data.probeResponse.pingFallback,
+    { isGlobalProbe: isGlobalProbe },
+  );
+}
+
+/*
  * One probe's check result, or one step of a monitor test it ran.
  *
  * The result is the probe's that sent it (ProbeReportIdentity): the route
@@ -204,7 +245,9 @@ function bindResultToSender(data: {
  * another probe is refused; one that names none becomes the sender's. It is
  * then recorded only where that probe was asked to look: a monitor it checks
  * (MonitorResource, told the reporting probe) or a test handed to it
- * (MonitorTestService keys the write on the probe).
+ * (MonitorTestService keys the write on the probe). A check it made over
+ * TCP port 80 keeps its self-check only if it is a project's own probe
+ * (keepPingFallback).
  */
 export async function processProbeFromQueue(
   jobData: ProbeIngestJobData,
@@ -235,6 +278,11 @@ export async function processProbeFromQueue(
 
   bindResultToSender({
     jobData: jobData,
+    probeResponse: probeResponse,
+    reportingProbeId: reportingProbeId,
+  });
+
+  await keepPingFallback({
     probeResponse: probeResponse,
     reportingProbeId: reportingProbeId,
   });

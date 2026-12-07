@@ -69288,5 +69288,6 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.",
   "Server Alert Destinations": "Server Alert Destinations",
-  "Weekly Health Digest": "Weekly Health Digest"
+  "Weekly Health Digest": "Weekly Health Digest",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "이 프로브는 프로젝트가 아니라 이 OneUptime 서버의 운영자가 운영하는 글로벌 프로브이며, 다시 핑을 보낼 수 있게 할 수 있는 사람은 운영자뿐입니다. 핑에만 응답하는 호스트라면 프로브 및 간격에서 다른 프로브를 선택하세요. 예를 들어 핑을 보낼 수 있는 자체 사용자 지정 프로브를 선택할 수 있습니다."
 }

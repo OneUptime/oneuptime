@@ -69288,5 +69288,6 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime ligger efter med att lagra telemetri sedan {{time}}. Nya loggar, spår och mätvärden kan dyka upp sent. Serverns administratör har informerats.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime kontrollerar monitorer sent sedan {{time}}. Deras status kan ändras senare än den borde. Serverns administratör har informerats.",
   "Server Alert Destinations": "Serverns larmmål",
-  "Weekly Health Digest": "Veckovis hälsosammanfattning"
+  "Weekly Health Digest": "Veckovis hälsosammanfattning",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "Det här är en global sond som drivs av den som driver den här OneUptime-servern, inte av ditt projekt: bara den personen kan ge sonden tillbaka dess ping. För en värd som bara svarar på ping väljer du en annan sond under Sonder och intervall, till exempel en av dina egna anpassade sonder som kan skicka ping."
 }

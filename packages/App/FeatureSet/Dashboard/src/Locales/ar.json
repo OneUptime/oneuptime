@@ -69288,5 +69288,6 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "يتأخر OneUptime في تخزين القياس عن بُعد منذ {{time}}. قد تظهر السجلات والتتبعات والمقاييس الجديدة متأخرة. أُبلغ مسؤول الخادم لديك.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "يفحص OneUptime المراقبات متأخرًا منذ {{time}}. قد تتغير حالتها في وقت متأخر عمّا ينبغي. أُبلغ مسؤول الخادم لديك.",
   "Server Alert Destinations": "وجهات تنبيهات الخادم",
-  "Weekly Health Digest": "ملخص الصحة الأسبوعي"
+  "Weekly Health Digest": "ملخص الصحة الأسبوعي",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "هذا مسبار عام، يشغّله مسؤول تشغيل خادم OneUptime هذا لا مشروعك، ولا يستطيع غيره أن يعيد إليه إرسال ping. ولمضيف لا يجيب إلا على ping، اختر مسبارًا آخر في المسابير والفاصل الزمني، مثل مسبار مخصص خاص بك يستطيع إرسال ping."
 }
