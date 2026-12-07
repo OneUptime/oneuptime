@@ -68,8 +68,10 @@ import AIAgentRunLimitsHelper, {
 import RunnerJobStatus from "../../../../Types/Runbook/RunnerJobStatus";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
-import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import GitOpsInspector from "../../../../Server/Utils/AI/Remediation/GitOpsInspector";
+import McpInvestigationTools from "../../../../Server/Utils/AI/Mcp/McpInvestigationTools";
+import McpRunToolkit from "../../../../Server/Utils/AI/Mcp/McpRunToolkit";
 import ReadAudienceReader from "../../../../Server/Utils/ReadAudience/ReadAudienceReader";
 import { readAudienceOf } from "../../../Helpers/ReadAudienceFixtures";
 
@@ -3629,5 +3631,101 @@ describe("RemediationExecutionRunner.executeRemediation — rule-driven runs and
     expect(suggestionFindBy).not.toHaveBeenCalled();
     const targets: ToolCallOutcome = await listedTargets(request.get());
     expect(targets.result?.rowCount).toBe(1);
+  });
+});
+
+describe("RemediationExecutionRunner: external MCP read-only tools during diagnosis", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("wires rule-scoped read-only MCP tools, deduplicates read_tool_output, and closes the toolkit on completion and error", async () => {
+    const closeSpy: jest.Mock<() => Promise<void>> = jest.fn(async () => {});
+    const fakeToolkit: McpRunToolkit = {
+      buildTools: () => {
+        return [
+          {
+            definition: {
+              name: "list_mcp_tools",
+              description: "list",
+              inputSchema: { type: "object", properties: {} },
+            },
+            execute: async () => {
+              return { success: true, textForLlm: "ok" };
+            },
+          },
+          {
+            definition: {
+              name: "call_mcp_tool",
+              description: "call",
+              inputSchema: { type: "object", properties: {} },
+            },
+            execute: async () => {
+              return { success: true, textForLlm: "ok" };
+            },
+          },
+        ];
+      },
+      buildPersonaAddendum: () => {
+        return "# External MCP servers\n- Kubernetes";
+      },
+      close: closeSpy,
+    } as unknown as McpRunToolkit;
+
+    mockHappyPathLoads();
+    const forRuleSpy = jest
+      .spyOn(McpInvestigationTools, "forRemediationRule")
+      .mockResolvedValue(fakeToolkit);
+    const request: { get: () => InvestigationRequest } = captureRequest();
+
+    await RemediationExecutionRunner.executeRemediation({
+      aiRunId: RUN_ID,
+      projectId: PROJECT_ID,
+      suggestionId: SUGGESTION_ID,
+      attemptCount: 1,
+    });
+
+    expect(forRuleSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        autoRemediationRuleId: RULE_ID,
+        aiRunId: RUN_ID,
+        runDeadlineAtMs: expect.any(Number),
+      }),
+    );
+    expect(request.get().additionalInstructions).toBe(
+      "# External MCP servers\n- Kubernetes",
+    );
+
+    const toolNames: Array<string> = (request.get().extraTools || []).map(
+      (t: ObservabilityAssistantExtraTool): string => {
+        return t.definition.name;
+      },
+    );
+    expect(toolNames).toContain("list_mcp_tools");
+    expect(toolNames).toContain("call_mcp_tool");
+    expect(
+      toolNames.filter((n: string): boolean => {
+        return n === "read_tool_output";
+      }),
+    ).toHaveLength(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    // Error path: close() still runs in finally.
+    closeSpy.mockClear();
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockRejectedValue(new Error("engine failed"));
+
+    await expect(
+      RemediationExecutionRunner.executeRemediation({
+        aiRunId: RUN_ID,
+        projectId: PROJECT_ID,
+        suggestionId: SUGGESTION_ID,
+        attemptCount: 1,
+      }),
+    ).rejects.toThrow("engine failed");
+
+    expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 });

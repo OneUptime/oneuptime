@@ -21,9 +21,22 @@ import AIInsightStatus from "../../../../../Types/AI/AIInsightStatus";
 import ExceptionAIClassification from "../../../../../Types/AI/ExceptionAIClassification";
 import ObjectID from "../../../../../Types/ObjectID";
 import TelemetryAiRules from "../../../../../Server/Utils/AI/TelemetryAi/TelemetryAiRules";
+import McpInvestigationTools from "../../../../../Server/Utils/AI/Mcp/McpInvestigationTools";
+import McpRunToolkit from "../../../../../Server/Utils/AI/Mcp/McpRunToolkit";
 import { decideTelemetryAiWork } from "../../../../../Types/AI/TelemetryAi";
-import { NO_EXTERNAL_MCP_SERVER } from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAllowance";
-import { describe, expect, test, afterEach, beforeEach } from "@jest/globals";
+import {
+  EVERY_EXTERNAL_MCP_SERVER,
+  NO_EXTERNAL_MCP_SERVER,
+} from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAllowance";
+import { EVERY_CODE_REPOSITORY } from "../../../../../Types/CodeRepository/CodeRepositoryAllowance";
+import {
+  describe,
+  expect,
+  jest,
+  test,
+  afterEach,
+  beforeEach,
+} from "@jest/globals";
 import ReadAudienceReader from "../../../../../Server/Utils/ReadAudience/ReadAudienceReader";
 import { readAudienceOf } from "../../../../Helpers/ReadAudienceFixtures";
 
@@ -1599,5 +1612,118 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
     });
 
     expect(routeFix).not.toHaveBeenCalled();
+  });
+});
+
+describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
+  beforeEach(() => {
+    jest
+      .spyOn(ReadAudienceReader, "forSubject")
+      .mockResolvedValue(readAudienceOf({ projectId }));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("passes additionalInstructions from McpRunToolkit and closes the toolkit on completion and on error", async () => {
+    const closeSpy: jest.Mock<() => Promise<void>> = jest.fn(async () => {});
+    const fakeToolkit: McpRunToolkit = {
+      buildTools: () => {
+        return [
+          {
+            definition: {
+              name: "list_mcp_tools",
+              description: "list",
+              inputSchema: { type: "object", properties: {} },
+            },
+            execute: async () => {
+              return { success: true, textForLlm: "ok" };
+            },
+          },
+        ];
+      },
+      buildPersonaAddendum: () => {
+        return "# External MCP servers\n- Kubernetes";
+      },
+      close: closeSpy,
+    } as unknown as McpRunToolkit;
+
+    const setupMocks: () => void = (): void => {
+      jest.spyOn(AIInsightService, "findOneById").mockResolvedValue(
+        makeInsight({
+          insightType: AIInsightType.MetricHighCardinality,
+        }),
+      );
+      jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
+        id: projectId,
+        enableAi: true,
+        enableAutomaticMetricRemediation: true,
+      } as unknown as Project);
+      jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue({
+        skip: null,
+        investigationRepositories: EVERY_CODE_REPOSITORY,
+        mcpServers: EVERY_EXTERNAL_MCP_SERVER,
+        fix: { mode: "none" },
+      } as never);
+      jest
+        .spyOn(McpInvestigationTools, "forTelemetryProblem")
+        .mockResolvedValue(fakeToolkit);
+    };
+
+    // 1. Success path: additionalInstructions passed and close() called.
+    setupMocks();
+    let capturedRequest: InvestigationRequest | undefined = undefined;
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockImplementation(
+        async (data: {
+          aiRunId: ObjectID;
+          projectId: ObjectID;
+          attemptCount: number;
+          request: InvestigationRequest;
+        }): Promise<void> => {
+          capturedRequest = data.request;
+        },
+      );
+
+    await InsightTriageRunner.executeTriage({
+      aiRunId,
+      projectId,
+      sentinelInsightId,
+      attemptCount: 1,
+    });
+
+    expect(capturedRequest?.additionalInstructions).toContain(
+      "# External MCP servers\n- Kubernetes",
+    );
+    expect(
+      capturedRequest?.extraTools?.map((t) => {
+        return t.definition.name;
+      }),
+    ).toEqual(["list_mcp_tools", "read_tool_output"]);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Error path: close() still runs in finally.
+    jest.restoreAllMocks();
+    jest
+      .spyOn(ReadAudienceReader, "forSubject")
+      .mockResolvedValue(readAudienceOf({ projectId }));
+    closeSpy.mockClear();
+    setupMocks();
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockRejectedValue(new Error("engine failed"));
+
+    await expect(
+      InsightTriageRunner.executeTriage({
+        aiRunId,
+        projectId,
+        sentinelInsightId,
+        attemptCount: 1,
+      }),
+    ).rejects.toThrow("engine failed");
+
+    expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 });
