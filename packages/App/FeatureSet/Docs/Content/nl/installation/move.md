@@ -108,7 +108,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because OneUptime starts once PostgreSQL is restored, with the `npm start` below.
+De laatste regel toont de ID van het terugzetten en `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: zet de uwe op die plaats als u die hebt gewijzigd. ClickHouse komt vóór PostgreSQL omdat OneUptime start zodra PostgreSQL is teruggezet, met de `npm start` hieronder.
 
 ### PostgreSQL op de nieuwe server terugzetten
 

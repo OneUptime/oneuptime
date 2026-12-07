@@ -226,7 +226,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 
 ### Turn HTTP/2 off until you can upgrade
 
-De gateway spreekt HTTP/2 op de HTTPS-poort van het eigen adres van uw installatie alleen wanneer hij TLS voor dat adres zelf beëindigt, met een certificaat van Let's Encrypt (`PROVISION_SSL=true` bij Docker Compose, `ssl.provision: true` bij Kubernetes) of uw eigen certificaat (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), en zonder TLS op zijn poort voor OTLP over gRPC, 4317. Wanneer een eigen load balancer of ingress TLS ervoor beëindigt, spreekt de gateway op de HTTPS-poort alleen HTTP/1.1.
+De gateway spreekt HTTP/2 op de HTTPS-poort van het eigen adres van uw installatie alleen wanneer hij TLS voor dat adres zelf beëindigt, met een certificaat van Let's Encrypt (`PROVISION_SSL=true` bij Docker Compose, `ssl.provision: true` bij Kubernetes) of uw eigen certificaat (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), en zonder TLS op zijn poort voor OTLP via gRPC, 4317. Wanneer een eigen load balancer of ingress TLS ervoor beëindigt, spreekt de gateway op de HTTPS-poort alleen HTTP/1.1.
 
 Wanneer nginx dus een kwetsbaarheid in HTTP/2 verhelpt en u OneUptime nog niet kunt upgraden, zet HTTP/2 dan uit op een gateway die TLS beëindigt. Upgraden is de oplossing, en deze instelling sluit HTTP/2 af totdat u kunt upgraden. Zo verhielp nginx 1.30.7 CVE-2026-123007 en CVE-2026-123633, waarmee iedereen die de gateway kan bereiken de workerprocessen ervan kon laten crashen, en er mogelijk code in kon laten draaien. Een gateway op een oudere nginx heeft ze allebei, en komt uit een release die deze instelling nog niet heeft: upgrade hem.
 
@@ -260,7 +260,7 @@ Het log van de gateway zegt dan `HTTP/2 is off`. Een verzoek dat om HTTP/2 vraag
 curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.com
 ```
 
-- **Wat niet meer werkt.** OTLP over gRPC naar het adres van uw installatie. gRPC heeft HTTP/2 nodig, dus de gateway weigert de verbinding van een exporter, en de exporter meldt een TLS-fout over het applicatieprotocol. OTLP over HTTP blijft werken, en browsers schakelen over op HTTP/1.1.
+- **Wat niet meer werkt.** OTLP via gRPC naar het adres van uw installatie. gRPC heeft HTTP/2 nodig, dus de gateway weigert de verbinding van een exporter, en de exporter meldt een TLS-fout over het applicatieprotocol. OTLP over HTTP blijft werken, en browsers schakelen over op HTTP/1.1.
 - **Hoe lang het duurt.** Totdat u het terugzet: `NGINX_HTTP2=on`, of `nginx.http2: true` bij Kubernetes. Herstarts en upgrades houden de instelling vast, dus zet haar terug zodra uw gateway een gerepareerde nginx draait. Tot dan zeggen `npm start` en `npm run doctor` bij Docker Compose, en `helm install` en `helm upgrade` bij Kubernetes, dat HTTP/2 uit staat.
 - **Wat het niet verhelpt.** Alles buiten HTTP/2. nginx 1.30.7 verhielp ook CVE-2026-118899, een denial of service via TLS 1.3 die elke HTTPS-listener met een certificaat bereikt, ook die van statuspagina's op een eigen domein. Alleen upgraden verhelpt dat.
 

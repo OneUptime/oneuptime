@@ -377,7 +377,7 @@ De server meldt zich aan met zijn IAM-rol, maar AWS geeft hem geen inloggegevens
 Het beleid van de rol staat `ses:SendEmail` op uw identiteit niet toe: voeg het beleid hierboven toe. Of, op Amazon EKS, het vertrouwensbeleid van de rol staat `sts:AssumeRoleWithWebIdentity` niet toe voor de OIDC-provider van uw cluster en het serviceaccount van OneUptime.
 :::
 
-:::details "This role lets OneUptime sign in without this config's external ID" of "This role is in this OneUptime's own AWS account"
+:::details "Deze rol laat OneUptime zich aanmelden zonder de externe ID van deze configuratie" of "Deze rol staat in het eigen AWS-account van deze OneUptime"
 OneUptime verzendt niet via de rol, zoals [Aanmelden met een IAM-rol in uw AWS-account](#aanmelden-met-een-iam-rol-in-uw-aws-account) beschrijft. Voeg de voorwaarde `sts:ExternalId` die **De rol in AWS instellen** in de configuratie toont toe aan het vertrouwensbeleid van de rol, of maak de rol in uw eigen AWS-account, en verzend daarna een test-e-mail.
 :::
 

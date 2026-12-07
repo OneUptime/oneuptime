@@ -346,7 +346,7 @@ ACME_EAB_KID=your-eab-key-id
 ACME_EAB_HMAC_KEY=your-eab-hmac-key
 ```
 
-OneUptime spreidt zijn bestellingen alleen om binnen de limieten van Let's Encrypt te blijven wanneer het bij Let's Encrypt bestelt. Een certificaat dat korter dan 90 dagen geldig is, zoals die van step-ca (24 uur, tenzij u dat wijzigt), wordt vernieuwd, en **OneUptime-gezondheid** en `npm run doctor` waarschuwen ervoor, op hetzelfde deel van zijn looptijd als bij een certificaat van 90 dagen: dat van `HOST` wordt in het laatste derde vernieuwd, 8 uur voordat een certificaat van 24 uur verloopt.
+OneUptime spreidt zijn bestellingen alleen om binnen de rate limits van Let's Encrypt te blijven wanneer het bij Let's Encrypt bestelt. Een certificaat dat korter dan 90 dagen geldig is, zoals die van step-ca (24 uur, tenzij u dat wijzigt), wordt vernieuwd, en **OneUptime-gezondheid** en `npm run doctor` waarschuwen ervoor, op hetzelfde deel van zijn looptijd als bij een certificaat van 90 dagen: dat van `HOST` wordt in het laatste derde vernieuwd, 8 uur voordat een certificaat van 24 uur verloopt.
 
 #### Bewijs de naam van HOST via DNS
 
