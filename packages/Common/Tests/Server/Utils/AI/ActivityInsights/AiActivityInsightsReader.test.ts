@@ -1627,6 +1627,36 @@ describe("isPreventiveInsightAboutScope", () => {
     [AIInsightType.MetricDrift, `metric-drift:${scopeId}:other`, false],
     [AIInsightType.TraceLatencyRegression, `latency:${scopeId}:GET /`, true],
     [AIInsightType.TraceLatencyRegression, `latency:other:${scopeId}`, false],
+    [
+      AIInsightType.LlmBadAnswerSpike,
+      `llm-bad-answer:${scopeId}:gpt-4o:chat`,
+      true,
+    ],
+    [
+      AIInsightType.LlmBadAnswerSpike,
+      `llm-bad-answer:other:${scopeId}:chat`,
+      false,
+    ],
+    [
+      AIInsightType.LlmToolLoop,
+      `llm-tool-loop:${scopeId}:support-agent:search_kb`,
+      true,
+    ],
+    [
+      AIInsightType.LlmToolLoop,
+      `llm-tool-loop:other:${scopeId}:search_kb`,
+      false,
+    ],
+    [
+      AIInsightType.LlmCostRegression,
+      `llm-cost-regression:${scopeId}:gpt-4o:chat`,
+      true,
+    ],
+    [
+      AIInsightType.LlmCostRegression,
+      `llm-cost-regression:other:${scopeId}:chat`,
+      false,
+    ],
   ])(
     "%s %s → %s",
     (insightType: AIInsightType, fingerprint: string, expected: boolean) => {
