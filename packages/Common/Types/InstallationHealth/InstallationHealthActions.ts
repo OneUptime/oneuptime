@@ -1,5 +1,11 @@
 import { translationKey } from "../Translator";
 import {
+  ENCRYPTION_SECRET_ADOPTION_CONFIRMATION_WORD,
+  ENCRYPTION_SECRET_ADOPTION_WORDS,
+  EncryptionSecretAdoptionAnswer,
+  parseEncryptionSecretAdoptionAnswer,
+} from "./EncryptionSecretAdoption";
+import {
   parseQueueFailedJobsActionAnswer,
   QueueFailedJobsActionAnswer,
 } from "./QueueFailedJobsHealth";
@@ -28,6 +34,11 @@ import {
  *     keeps, as Background Queues retries them (QueueFailedJobs).
  *   - rerun-pending-migrations: migrations pending on a server that applies
  *     them when it starts. Runs them now, as a start would.
+ *   - adopt-encryption-secret: ENCRYPTION_SECRET is not the key the
+ *     database was encrypted with, and no rotation is under way. Makes it
+ *     the database's key, for when the old one is lost for good, behind a
+ *     typed confirmation, and lists what still does not decrypt with it
+ *     (#13026, EncryptionSecretAdoption).
  *
  * And two that only the Enterprise Edition runs, each behind a typed
  * confirmation, from the rows of the ClickHouse and PostgreSQL pages that
@@ -53,6 +64,7 @@ export enum InstallationHealthActionKind {
   SendTestEmail = "send-test-email",
   RetryFailedJobs = "retry-failed-jobs",
   RerunPendingMigrations = "rerun-pending-migrations",
+  AdoptEncryptionSecret = "adopt-encryption-secret",
   KillClickhouseMutation = "kill-clickhouse-mutation",
   TerminatePostgresBackend = "terminate-postgres-backend",
 }
@@ -139,6 +151,12 @@ export const INSTALLATION_HEALTH_ACTION_WORDS: Readonly<
       "Run the pending migrations now? This server runs them as it does when it starts, one at a time. On a large database that can take a while.",
     ),
   },
+  [InstallationHealthActionKind.AdoptEncryptionSecret]: {
+    label: translationKey("Adopt ENCRYPTION_SECRET"),
+    confirm: translationKey(
+      "Make the ENCRYPTION_SECRET this server runs with the key this database is encrypted with? Do this only when the key the data was written with is lost for good: what that key encrypted stays unreadable, and is listed once this is done, for you to enter again. If you can still find that key, set ENCRYPTION_SECRET back to it instead.",
+    ),
+  },
   [InstallationHealthActionKind.KillClickhouseMutation]: {
     label: translationKey("Kill Mutation"),
     confirm: translationKey(
@@ -166,6 +184,8 @@ export const INSTALLATION_HEALTH_ACTION_DONE_WORDS: {
   mutationNotFailing: string;
   processEnded: string;
   processNotBlocking: string;
+  encryptionSecretAdopted: string;
+  encryptionSecretAlreadyTheKey: string;
   notAnswered: string;
 } = {
   pruningOn: translationKey(
@@ -189,6 +209,9 @@ export const INSTALLATION_HEALTH_ACTION_DONE_WORDS: {
   processNotBlocking: translationKey(
     "PostgreSQL process {{pid}} no longer holds a lock any query waits on, so it was left running.",
   ),
+  // Adopting ENCRYPTION_SECRET (#13026), as a terminal says it too.
+  encryptionSecretAdopted: ENCRYPTION_SECRET_ADOPTION_WORDS.adopted,
+  encryptionSecretAlreadyTheKey: ENCRYPTION_SECRET_ADOPTION_WORDS.alreadyTheKey,
   notAnswered: translationKey("The server did not say what it did."),
 };
 
@@ -207,6 +230,8 @@ export interface InstallationHealthActionAnswer {
   failedJobs?: QueueFailedJobsActionAnswer | undefined;
   // send-test-email: how the test went, as Settings > Emails says it.
   testSend?: ServerTestSendAnswer | undefined;
+  // adopt-encryption-secret: what still does not decrypt with the key (#13026).
+  adoption?: EncryptionSecretAdoptionAnswer | undefined;
 }
 
 /*
@@ -265,7 +290,8 @@ export const getInstallationHealthAction: (
 
 /*
  * What a master admin types before an Enterprise action runs: the
- * mutation's ID, the process's ID. Null for an action that asks no typing.
+ * mutation's ID, the process's ID; and adopt, before ENCRYPTION_SECRET is
+ * made the database's key (#13026). Null for an action that asks no typing.
  */
 export const getInstallationHealthActionTypedConfirmation: (
   action: InstallationHealthAction,
@@ -277,6 +303,8 @@ export const getInstallationHealthActionTypedConfirmation: (
       );
     case InstallationHealthActionKind.TerminatePostgresBackend:
       return action.values?.[INSTALLATION_HEALTH_ACTION_FIELDS.pid] || null;
+    case InstallationHealthActionKind.AdoptEncryptionSecret:
+      return ENCRYPTION_SECRET_ADOPTION_CONFIRMATION_WORD;
     default:
       return null;
   }
@@ -346,6 +374,10 @@ export const parseInstallationHealthActionAnswer: (
     value["testSend"] === undefined
       ? null
       : parseServerTestSendAnswer(value["testSend"]);
+  const adoption: EncryptionSecretAdoptionAnswer | null =
+    value["adoption"] === undefined
+      ? null
+      : parseEncryptionSecretAdoptionAnswer(value["adoption"]);
 
   return {
     kind: value["kind"],
@@ -354,5 +386,6 @@ export const parseInstallationHealthActionAnswer: (
     values: readValues(value["values"]),
     ...(failedJobs ? { failedJobs: failedJobs } : {}),
     ...(testSend ? { testSend: testSend } : {}),
+    ...(adoption ? { adoption: adoption } : {}),
   };
 };

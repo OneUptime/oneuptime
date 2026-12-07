@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-O OneUptime então inicia, diz a cada inicialização que a chave não corresponde, e criptografa o que grava daí em diante com a chave que tem. Digite de novo cada credencial armazenada, e crie novas chaves de API, de sonda e de ingestão. Retire a configuração assim que o `ENCRYPTION_SECRET` estiver certo: uma mistura de valores sob duas chaves é mais difícil de recuperar do que qualquer uma delas.
+O OneUptime então inicia, diz a cada inicialização que a chave não corresponde, e criptografa o que grava daí em diante com a chave que tem. Digite de novo cada credencial armazenada, e crie novas chaves de API, de sonda e de ingestão. Retire a configuração assim que o `ENCRYPTION_SECRET` estiver certo: uma mistura de valores sob duas chaves é mais difícil de recuperar do que qualquer uma delas. Quando a chave com que os dados foram gravados estiver perdida de vez, termine com uma etapa deliberada em vez disso: torne a chave que o OneUptime tem a do banco de dados. Ela pede que você digite `adopt`, grava a verificação de chave do banco de dados com essa chave, para que o OneUptime volte a verificá-la a cada inicialização, e lista os valores armazenados que ainda não são descriptografados com ela, por tabela, coluna e linha: essas são as credenciais a digitar de novo. Depois retire a configuração, e a descoberta **Segredo de criptografia** de **Integridade do OneUptime** desaparece:
+
+:::tabs
+@tab Docker Compose
+A partir da pasta em que o OneUptime foi instalado, veja primeiro o que ela lista, depois torne a chave a do banco de dados:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Depois retire `ALLOW_ENCRYPTION_SECRET_MISMATCH` do `config.env` e execute `npm start`.
+@tab Kubernetes
+Pressione **Adotar ENCRYPTION_SECRET** nessa descoberta. Em um banco de dados grande, a lista pode parar depois de 20 segundos: a simulação em um pod do app lista cada valor, e não muda nada:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Depois retire `ALLOW_ENCRYPTION_SECRET_MISMATCH` do `extraEnv` e execute `helm upgrade`.
+:::
 
 ## Rotacionar o ENCRYPTION_SECRET
 

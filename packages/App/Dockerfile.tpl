@@ -47,8 +47,10 @@
 # (Common/Server/Utils/TsNode/PrecompiledSourceMaps.js) and, for the
 # Enterprise Edition, from ee/'s entry, which the Enterprise loader requires,
 # from Migrate.ts, which the Helm chart's migrate job runs (npm run
-# migrate), and from RotateEncryptionSecret.ts, which npm run
-# rotate-encryption-secret and the chart's rotation Job run (#12875).
+# migrate), from RotateEncryptionSecret.ts, which npm run
+# rotate-encryption-secret and the chart's rotation Job run (#12875), and
+# from AdoptEncryptionSecret.ts, which npm run adopt-encryption-secret runs
+# (#13026).
 # Tests/Ops/ContainerImageHardening.test.js holds the stages to this.
 
 # Pull base image nodejs image.
@@ -450,6 +452,7 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
         --entry /usr/src/app/RotateEncryptionSecret.ts \
+        --entry /usr/src/app/AdoptEncryptionSecret.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
@@ -546,6 +549,7 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
         --entry /usr/src/app/RotateEncryptionSecret.ts \
+        --entry /usr/src/app/AdoptEncryptionSecret.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \

@@ -38,6 +38,13 @@ export interface RotationColumn {
 export interface RotationTable {
   table: string;
   columns: Array<RotationColumn>;
+  /*
+   * Its "name" and "projectId" columns, in Postgres, when it has them: what
+   * a row is listed by when a value of it does not decrypt (#13026,
+   * EncryptionSecretAdoption).
+   */
+  nameColumn?: string | null | undefined;
+  projectIdColumn?: string | null | undefined;
 }
 
 export enum RehashedOnUseKind {
@@ -167,7 +174,12 @@ export default class RotationTables {
       }
 
       if (columns.length > 0) {
-        tables.push({ table: entity.tableName, columns });
+        tables.push({
+          table: entity.tableName,
+          columns,
+          nameColumn: columnNameOf(entity, "name"),
+          projectIdColumn: columnNameOf(entity, "projectId"),
+        });
       }
     }
 

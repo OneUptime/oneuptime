@@ -74,6 +74,7 @@
         "backup": "bash backup.sh",
         "restore": "bash ./restore.sh",
         "rotate-encryption-secret": "node ./Scripts/Install/RotateEncryptionSecret.js",
+        "adopt-encryption-secret": "node ./Scripts/Install/AdoptEncryptionSecret.js",
         "export-helm-values": "node ./Scripts/Install/ExportHelmValues.js",
         "pull": "sh ./Scripts/Install/WithConfig.sh docker compose pull",
         "update": "node ./Scripts/Install/Update.js && { [ -n \"$ONEUPTIME_UPDATE_BUNDLE\" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update",

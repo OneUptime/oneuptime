@@ -45,6 +45,9 @@ const STORED_DATA_USES: Record<string, string> = {
     "tells ENCRYPTION_SECRET_PREVIOUS apart from it, so a previous secret that is the same one is none",
   "packages/Common/Server/Utils/EncryptionSecretRotation/RehashOnUse.ts":
     "keys again the stored hash of a credential presented while it is rotated, found under ENCRYPTION_SECRET_PREVIOUS",
+  // Adopting it, when the key the data was written with is lost for good (#13026).
+  "packages/Common/Server/Utils/EncryptionSecretRotation/EncryptionSecretAdoption.ts":
+    "writes the database's key check with it, and lists the stored values it does not decrypt (npm run adopt-encryption-secret, OneUptime Health's Adopt ENCRYPTION_SECRET)",
   "packages/Common/Server/Utils/PasswordHash.ts":
     "peppers the stored password hashes",
   "packages/Common/Server/Services/DatabaseService.ts":

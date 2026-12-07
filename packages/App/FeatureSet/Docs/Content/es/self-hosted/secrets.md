@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime arranca entonces, dice en cada arranque que la clave no coincide y cifra lo que escribe a partir de ese momento con la clave que tiene. Vuelve a introducir cada credencial guardada, y crea nuevas claves de API, de sonda y de ingesta. Quita el ajuste en cuanto `ENCRYPTION_SECRET` sea el correcto: una mezcla de valores con dos claves es más difícil de recuperar que cualquiera de ellas.
+OneUptime arranca entonces, dice en cada arranque que la clave no coincide y cifra lo que escribe a partir de ese momento con la clave que tiene. Vuelve a introducir cada credencial guardada, y crea nuevas claves de API, de sonda y de ingesta. Quita el ajuste en cuanto `ENCRYPTION_SECRET` sea el correcto: una mezcla de valores con dos claves es más difícil de recuperar que cualquiera de ellas. Cuando la clave con la que se escribieron los datos se haya perdido para siempre, termina en su lugar con un paso deliberado: haz que la clave que tiene OneUptime sea la de la base de datos. Te pide que escribas `adopt`, escribe la comprobación de clave de la base de datos con esa clave, para que OneUptime la vuelva a comprobar en cada arranque, y muestra los valores guardados que siguen sin descifrarse con ella, por tabla, columna y fila: esas son las credenciales que hay que volver a introducir. Después quita el ajuste, y el hallazgo **Secreto de cifrado** de **Estado de OneUptime** desaparece:
+
+:::tabs
+@tab Docker Compose
+Desde la carpeta en la que se instaló OneUptime, mira primero lo que muestra y luego haz que la clave sea la de la base de datos:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Después quita `ALLOW_ENCRYPTION_SECRET_MISMATCH` de `config.env` y ejecuta `npm start`.
+@tab Kubernetes
+Pulsa **Adoptar ENCRYPTION_SECRET** en ese hallazgo. En una base de datos grande, su lista puede detenerse a los 20 segundos: el ensayo en un pod de la aplicación muestra todos los valores y no cambia nada:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Después quita `ALLOW_ENCRYPTION_SECRET_MISMATCH` de `extraEnv` y ejecuta `helm upgrade`.
+:::
 
 ## Rotar ENCRYPTION_SECRET
 
