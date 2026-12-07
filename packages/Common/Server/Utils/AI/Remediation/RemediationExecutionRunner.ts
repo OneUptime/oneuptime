@@ -114,6 +114,8 @@ import {
   ObservabilityAssistantResult,
 } from "../Chat/ObservabilityAssistant";
 import McpRemediationRunner from "./McpRemediationRunner";
+import McpInvestigationTools from "../Mcp/McpInvestigationTools";
+import McpRunToolkit from "../Mcp/McpRunToolkit";
 import RemediationCommandToolkit, {
   MAX_AUTO_EXECUTED_COMMANDS_PER_RUN,
   ROLL_BACK_CHANGE_TOOL_NAME,
@@ -1546,9 +1548,26 @@ export default class RemediationExecutionRunner {
     const resolvedDowngradeNote: string | null = downgradeNote;
     const resolvedReadAudience: ReadAudience = readAudience;
 
+    /*
+     * Read-only access to the external MCP servers the rule allows (or every
+     * enabled project server for a cluster's or host's own round): lets the
+     * command-composition run inspect external state while diagnosing before
+     * composing commands. Mutations still go exclusively through the command
+     * toolkit or McpRemediationRunner.
+     */
+    const mcpToolkit: McpRunToolkit | null =
+      await McpInvestigationTools.forRemediationRule({
+        projectId,
+        autoRemediationRuleId: suggestion!.autoRemediationRuleId,
+        aiRunId,
+        outputPager,
+        runDeadlineAtMs,
+      });
+
     const readTools: Array<ObservabilityAssistantExtraTool> = [
       ...(readToolkit ? readToolkit.buildTools() : []),
       ...(resourceReadToolkit ? resourceReadToolkit.buildTools() : []),
+      ...(mcpToolkit ? mcpToolkit.buildTools() : []),
     ];
 
     const extraTools: Array<ObservabilityAssistantExtraTool> = [
@@ -1602,60 +1621,67 @@ export default class RemediationExecutionRunner {
       autoRemediationRuleId: suggestion!.autoRemediationRuleId,
     });
 
-    await AIInvestigationEngine.executeRun({
-      aiRunId,
-      projectId,
-      attemptCount,
-      request: {
-        feature: AI_REMEDIATION_EXECUTION_FEATURE,
-        incidentId: suggestion!.incidentId,
-        alertId: suggestion!.alertId,
-        contextSummary,
-        codeRepositoryAllowance,
-        ...(aiContextRules.length > 0 ? { aiContextRules } : {}),
-        personaOverride: persona,
-        questionOverride: resolvedClusterTarget
-          ? resolvedMode === "FullAuto"
-            ? `A signal has been declared on Kubernetes cluster "${resolvedClusterTarget.clusterName}" and ${
-                resolvedClusterTarget.remediationMode ===
-                KubernetesAiRemediationMode.BypassApproval
-                  ? `its operator bypassed approvals: every fix the policy allows runs on its own, except what always needs a human (${
-                      clusterChanges.allowNodeOperations
-                        ? "a write in a protected namespace, a node drain, a node taint or a patch of a Node"
-                        : "a write in a protected namespace"
-                    }) — and the round becomes a proposal if the hourly circuit breaker trips or another unattended round holds the cluster`
-                  : "Automatic remediation is enabled for it: safe fixes (and shapes on the cluster's kubectl allowlist) run on their own, and a riskier fix never runs without a human's one-click approval"
-              }. Diagnose with kubectl and remediate now.`
-            : `A signal has been declared on Kubernetes cluster "${resolvedClusterTarget.clusterName}". Diagnose it with kubectl and compose a kubectl plan for human approval.`
-          : resolvedResourceTarget
-            ? buildResourceQuestion({
-                resource: resolvedResourceTarget,
-                mode: resolvedMode,
-              })
-            : resolvedMode === "FullAuto"
-              ? "A new signal has been declared and FullAuto remediation is enabled for it. Diagnose and remediate now."
-              : "A new signal has been declared. Diagnose it and compose a command plan for human approval.",
-        extraTools,
-        runLimits,
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
-        // Everyone who may see the incident or alert reads what it posts (#9612).
-        readAudience: resolvedReadAudience,
-        postAnalysis: async (postData: {
-          analysisMarkdown: string;
-          confidence: ConfidenceSignal;
-          result: ObservabilityAssistantResult;
-        }): Promise<void> => {
-          await this.settleAfterRun({
-            suggestion: suggestion!,
-            mode: resolvedMode,
-            toolkit: resolvedToolkit,
-            analysisMarkdown: postData.analysisMarkdown,
-            downgradeNote: resolvedDowngradeNote || undefined,
-            readAudience: resolvedReadAudience,
-          });
+    try {
+      await AIInvestigationEngine.executeRun({
+        aiRunId,
+        projectId,
+        attemptCount,
+        request: {
+          feature: AI_REMEDIATION_EXECUTION_FEATURE,
+          incidentId: suggestion!.incidentId,
+          alertId: suggestion!.alertId,
+          contextSummary,
+          codeRepositoryAllowance,
+          ...(aiContextRules.length > 0 ? { aiContextRules } : {}),
+          personaOverride: persona,
+          ...(mcpToolkit
+            ? { additionalInstructions: mcpToolkit.buildPersonaAddendum() }
+            : {}),
+          questionOverride: resolvedClusterTarget
+            ? resolvedMode === "FullAuto"
+              ? `A signal has been declared on Kubernetes cluster "${resolvedClusterTarget.clusterName}" and ${
+                  resolvedClusterTarget.remediationMode ===
+                  KubernetesAiRemediationMode.BypassApproval
+                    ? `its operator bypassed approvals: every fix the policy allows runs on its own, except what always needs a human (${
+                        clusterChanges.allowNodeOperations
+                          ? "a write in a protected namespace, a node drain, a node taint or a patch of a Node"
+                          : "a write in a protected namespace"
+                      }) — and the round becomes a proposal if the hourly circuit breaker trips or another unattended round holds the cluster`
+                    : "Automatic remediation is enabled for it: safe fixes (and shapes on the cluster's kubectl allowlist) run on their own, and a riskier fix never runs without a human's one-click approval"
+                }. Diagnose with kubectl and remediate now.`
+              : `A signal has been declared on Kubernetes cluster "${resolvedClusterTarget.clusterName}". Diagnose it with kubectl and compose a kubectl plan for human approval.`
+            : resolvedResourceTarget
+              ? buildResourceQuestion({
+                  resource: resolvedResourceTarget,
+                  mode: resolvedMode,
+                })
+              : resolvedMode === "FullAuto"
+                ? "A new signal has been declared and FullAuto remediation is enabled for it. Diagnose and remediate now."
+                : "A new signal has been declared. Diagnose it and compose a command plan for human approval.",
+          extraTools,
+          runLimits,
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
+          // Everyone who may see the incident or alert reads what it posts (#9612).
+          readAudience: resolvedReadAudience,
+          postAnalysis: async (postData: {
+            analysisMarkdown: string;
+            confidence: ConfidenceSignal;
+            result: ObservabilityAssistantResult;
+          }): Promise<void> => {
+            await this.settleAfterRun({
+              suggestion: suggestion!,
+              mode: resolvedMode,
+              toolkit: resolvedToolkit,
+              analysisMarkdown: postData.analysisMarkdown,
+              downgradeNote: resolvedDowngradeNote || undefined,
+              readAudience: resolvedReadAudience,
+            });
+          },
         },
-      },
-    });
+      });
+    } finally {
+      await mcpToolkit?.close();
+    }
   }
 
   /*
