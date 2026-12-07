@@ -1,5 +1,5 @@
-import ProbeRaisedLogLevel from "./ProbeRaisedLogLevel";
 import logger from "Common/Server/Utils/Logger";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 import SelfMonitoringWatcher from "Common/Server/Utils/SelfMonitoring/SelfMonitoringWatcher";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -17,10 +17,9 @@ import { toSelfMonitoringProbeAnswer } from "Common/Types/SelfMonitoring/SelfMon
  *
  * The key is the one this process sends its own with
  * (SelfMonitoringWatcher), so /alive does no work of its own while it is
- * off. Whether a probe is a global probe is read as for the raised log
- * level (ProbeRaisedLogLevel.isGlobalProbe): once for each probe in this
- * process. A read that fails tells the probe nothing, and never fails its
- * /alive.
+ * off. Whether a probe is a global probe is read once for each probe in
+ * this process (GlobalProbeReader). A read that fails tells the probe
+ * nothing, and never fails its /alive.
  */
 export default class ProbeSelfMonitoring {
   public static async answerFor(probeId: ObjectID): Promise<JSONObject> {
@@ -31,7 +30,7 @@ export default class ProbeSelfMonitoring {
     }
 
     try {
-      return (await ProbeRaisedLogLevel.isGlobalProbe(probeId))
+      return (await GlobalProbeReader.isGlobalProbe(probeId))
         ? toSelfMonitoringProbeAnswer(ingestionKey)
         : {};
     } catch (err) {
