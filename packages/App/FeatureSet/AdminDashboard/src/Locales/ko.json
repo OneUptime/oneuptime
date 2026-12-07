@@ -1600,7 +1600,7 @@
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime은 현재 데이터로 계속 실행되다가 잠시 후 복원된 데이터로 전환됩니다. 각 단계는 이 페이지에 표시됩니다.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "복원 후 로그아웃될 수 있습니다. 백업에 있는 계정으로 로그인하세요.",
   "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "백업이 다른 대상에서 만들어졌다면 이 설치는 자체 백업 설정을 유지합니다. 이 대상에서 만들어진 백업은 만들어질 때의 백업 설정을 되돌려 놓습니다.",
-  "Either way, it keeps this installation's credentials: the ones that read the backup.": "Either way, it keeps this installation's credentials: the ones that read the backup.",
+  "Either way, it keeps this installation's credentials: the ones that read the backup.": "어느 경우든 복원은 이 설치의 자격 증명, 즉 백업을 읽은 자격 증명을 유지합니다.",
   "Choose what to restore.": "복원할 항목을 선택하세요.",
   "Needs a valid Enterprise license that includes backups.": "백업이 포함된 유효한 Enterprise 라이선스가 필요합니다.",
   "Enterprise license required: no new backups are made.": "Enterprise 라이선스 필요: 새 백업이 만들어지지 않습니다.",

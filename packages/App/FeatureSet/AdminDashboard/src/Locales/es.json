@@ -1600,7 +1600,7 @@
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime sigue funcionando con los datos actuales y luego cambia a los datos restaurados en un momento. Cada paso se muestra en esta página.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "Es posible que después se cierre tu sesión: inicia sesión con una cuenta que esté en la copia de seguridad.",
   "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "Esta instalación conserva su propia configuración de copias de seguridad cuando la copia de seguridad se hizo en otro destino. Una copia de seguridad hecha en este destino trae de vuelta la configuración de copias de seguridad con la que se hizo.",
-  "Either way, it keeps this installation's credentials: the ones that read the backup.": "Either way, it keeps this installation's credentials: the ones that read the backup.",
+  "Either way, it keeps this installation's credentials: the ones that read the backup.": "En cualquier caso, la restauración conserva las credenciales de esta instalación: las que leyeron la copia de seguridad.",
   "Choose what to restore.": "Elige qué restaurar.",
   "Needs a valid Enterprise license that includes backups.": "Requiere una licencia Enterprise válida que incluya las copias de seguridad.",
   "Enterprise license required: no new backups are made.": "Se requiere una licencia Enterprise: no se hacen nuevas copias de seguridad.",

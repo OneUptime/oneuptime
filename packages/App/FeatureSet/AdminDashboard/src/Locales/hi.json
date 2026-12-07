@@ -1600,7 +1600,7 @@
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime मौजूदा डेटा पर चलता रहता है, फिर एक पल में रीस्टोर किए गए डेटा पर स्विच हो जाता है। हर चरण इस पेज पर दिखता है।",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "इसके बाद आप साइन आउट हो सकते हैं: ऐसे खाते से साइन इन करें जो बैकअप में है।",
   "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "जब बैकअप किसी दूसरे गंतव्य पर बनाया गया हो, तो यह इंस्टॉलेशन अपनी बैकअप सेटिंग्स रखता है। इस गंतव्य पर बना बैकअप वे बैकअप सेटिंग्स वापस लाता है जिनके साथ वह बनाया गया था।",
-  "Either way, it keeps this installation's credentials: the ones that read the backup.": "Either way, it keeps this installation's credentials: the ones that read the backup.",
+  "Either way, it keeps this installation's credentials: the ones that read the backup.": "दोनों ही स्थितियों में, रीस्टोर इस इंस्टॉलेशन के क्रेडेंशियल रखता है: वही जिन्होंने बैकअप पढ़ा।",
   "Choose what to restore.": "चुनें कि क्या रीस्टोर करना है।",
   "Needs a valid Enterprise license that includes backups.": "बैकअप शामिल करने वाला मान्य Enterprise लाइसेंस आवश्यक है।",
   "Enterprise license required: no new backups are made.": "Enterprise लाइसेंस आवश्यक: कोई नया बैकअप नहीं बनाया जाता।",
