@@ -889,6 +889,18 @@ const SETTINGS = {
     path: "mcpOAuth.disableClientIdMetadataDocuments",
     as: asBoolean,
   },
+  EXTERNAL_MCP_CONNECT_TIMEOUT_MS: {
+    path: "externalMcp.connectTimeoutInMs",
+    as: asInteger,
+  },
+  EXTERNAL_MCP_LIST_TIMEOUT_MS: {
+    path: "externalMcp.listTimeoutInMs",
+    as: asInteger,
+  },
+  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: {
+    path: "externalMcp.toolCallTimeoutInMs",
+    as: asInteger,
+  },
   SOURCE_MAP_MAX_MAPS_PER_RELEASE: {
     path: "sourceMaps.maxMapsPerRelease",
     as: asInteger,
