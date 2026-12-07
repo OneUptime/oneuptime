@@ -232,28 +232,28 @@ OneUptime متغیرها را هنگام شروع می‌خواند. اگر یک
 - این گزارش هرگز خود پیام را نگه نمی‌دارد، چون بازنشانی گذرواژه یا پیوند ورود هر کسی را که آن را داشته باشد راه می‌دهد. پیوندی که در موضوع باشد به شکل `[link]` نگه داشته می‌شود.
 - فقط مدیران اصلی می‌توانند آن را بخوانند. هر ایمیل ۳۰ روز نگه داشته می‌شود.
 
-## Read bounces and spam complaints
+## خواندن ایمیل‌های برگشتی و شکایت‌های هرزنامه
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+اینکه سرویس ایمیل ایمیلی را بپذیرد به معنای رسیدن آن ایمیل نیست: صندوق پستی‌ای که پس از رفتن صاحبش حذف شده آن را بعداً برگشت می‌دهد، و مشترکی که دیگر ایمیل‌های صفحهٔ وضعیت را نمی‌خواهد یکی را هرزنامه علامت می‌زند. سرویس ایمیل سرور را به OneUptime نشانه بروید تا هر دو را بخواند:
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- ردیف ایمیل در **گزارش ایمیل** پروژه‌اش از **موفق** به **تحویل‌شده**، **برگشت‌خورده**، همراه با پاسخ سرور ایمیل گیرنده، یا **علامت‌خورده به‌عنوان هرزنامه** می‌رود.
+- نشانی‌ای که ایمیلش برگشت خورد به **نشانی‌هایی که سرور ایمیل نپذیرفت** در **تنظیمات** > **اعلان‌ها** > **ایمیل‌ها** می‌پیوندد، و وقتی ایمیلی به آن تحویل داده شود از آن بیرون می‌رود.
+- **سلامت OneUptime** > **تحویل** هر برگشت را ایمیلی می‌شمارد که تحویل داده نشد، با کد پاسخ SMTP آن.
+- کارت **برگشت‌ها و شکایت‌های هرزنامه** در **تنظیمات** > **اعلان‌ها** > **ایمیل‌ها** نرخ برگشت و شکایت ۲۴ ساعت گذشته را نشان می‌دهد. سلامت OneUptime وقتی نرخ شکایت از ۰٫۱٪ بگذرد یا نرخ برگشت به ۵٪ برسد (دست‌کم پنج برگشت) هشدار می‌دهد، یعنی نرخ‌هایی که Amazon SES در آن‌ها حسابی را بازبینی می‌کند، و در ۰٫۵٪ و ۱۰٪، که SES ممکن است در آن‌ها حساب را متوقف کند و هر ایمیلی شکست بخورد، می‌گوید آن را رفع کنید.
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+فقط سرویس ایمیل خود سرور خوانده می‌شود. ایمیلی که از راه سرور ایمیل خود یک پروژه، از راه Microsoft Graph، یا پیش از راه‌اندازی این قابلیت فرستاده شده باشد **موفق** می‌ماند. برگشت نرم، مانند صندوق پستی پر، خوانده نمی‌شود: سرویس ایمیل دوباره تلاش می‌کند.
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+برای راه‌اندازی آن، نشانی سرویس ایمیل را از **نشانی‌های رویداد** روی کارت کپی کنید، مانند `https://oneuptime.example.com/api/notification/email/events/sendgrid`، سپس:
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| سرویس ایمیل | در سرویس ایمیل | زیر **ویرایش رویدادهای ایمیل** ذخیره کنید |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | یک موضوع SNS بسازید، و اعلان‌های برگشت، شکایت و تحویلِ هویت یا مجموعهٔ پیکربندی را به آن بفرستید. ابتدا ARN آن را اینجا ذخیره کنید، سپس نشانی را از راه HTTPS مشترک آن موضوع کنید: OneUptime اشتراک را تأیید می‌کند. | ARN موضوع، در **ARNهای موضوع Amazon SNS**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: نشانی به‌عنوان Post URL، با Delivered، Bounced و Spam Reports، و **Signed Event Webhook Requests** روشن. | **Verification Key** که SendGrid نشان می‌دهد. |
+| Mailgun | **Sending > Webhooks**: نشانی برای Delivered Messages، Permanent Failure و Spam Complaints. | **HTTP webhook signing key**. |
+| Postmark | **Webhooks** سرور: نشانی با نام کاربری و گذرواژه‌ای از خودتان در آن، مانند `https://name:password@oneuptime.example.com/...`، برای Delivery، Bounce و Spam Complaint. | همان نام کاربری و گذرواژه. |
+| Resend | **Webhooks**: نشانی، برای `email.delivered`، `email.bounced` و `email.complained`. | **Signing Secret** وب‌هوک، که با `whsec_` شروع می‌شود. |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+رویدادی که با آنچه ذخیره کرده‌اید امضا نشده باشد رد می‌شود، و همچنین هر رویدادِ سرویس ایمیلی که چیزی برایش ذخیره نشده است: لاگ سرور، دقیقه‌ای یک بار، می‌گوید چرا. کلید امضای Mailgun، رمز امضای Resend و گذرواژهٔ Postmark رمزنگاری‌شده ذخیره می‌شوند. کلید تأیید SendGrid یک کلید عمومی است، و ARN یک موضوع راز نیست.
 
 ## باخبر شدن وقتی ایمیل یا پراب‌ها از کار می‌افتند
 
@@ -272,7 +272,7 @@ An event that is not signed with what you saved is refused, and so is every even
 
 OneUptime وقتی یک Runner سراسری دیگر ضربان نمی‌فرستد هم به همین شیوه به آن‌ها خبر می‌دهد. پیام نام Runnerی را که آفلاین شد می‌برد، یا می‌گوید چند تا آفلاین شدند، و اینکه آیا گام‌های رانبوک هنوز روی Runner سراسری دیگری اجرا می‌شوند. یک Runner سراسری وقتی ۵ دقیقه ضربانی نفرستد آفلاین به شمار می‌آید، و هرگز برای دقیقه‌هایی که خود OneUptime از کار افتاده بود، و وقتی دوباره ضربان بفرستد، که زودتر از ۶ دقیقه پس از آفلاین شدنش نیست، برگشته به شمار می‌آید؛ پس از Runnerی که مدام می‌ایستد و دوباره راه می‌افتد فقط یک بار خبر داده می‌شود. [وقتی یک Runner سراسری دیگر ضربان نمی‌فرستد](/docs/runbooks/agents#وقتی-یک-runner-سراسری-دیگر-ضربان-نمیفرستد) را ببینید.
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#بررسی-پراب-قطعشده).
+OneUptime همچنین، به همین شیوه، وقتی یک پراب سراسری از گزارش دادن باز می‌ایستد در حالی که دیگری هنوز گزارش می‌دهد به آن‌ها خبر می‌دهد، و یک بار دیگر وقتی همه دوباره گزارش دهند. پیام نام پراب را می‌برد، می‌گوید چه مدت است که گزارش نداده، و چند تا از مانیتورهایش را هیچ پراب دیگری بررسی نمی‌کند. پراب سراسری وقتی ۳ دقیقه گزارش نداده باشد متوقف به شمار می‌آید، هرگز برای دقیقه‌هایی که خود OneUptime از کار افتاده بود، و هر کدام یک بار وقتی متوقف می‌شود نام برده می‌شود، سپس تا وقتی متوقف بماند روزی یک بار. پرابی که هیچ مانیتوری از آن استفاده نمی‌کند و بیش از ۳۰ روز پیش متوقف شده است اصلاً خبر داده نمی‌شود. سلامت OneUptime در داشبورد مدیریت هر کدام را، با زمان آخرین گزارشش، به منطقهٔ زمانی شما و بر پایهٔ ساعت شما، نام می‌برد. [بررسی پراب قطع‌شده](/docs/probe/custom-probe#بررسی-پراب-قطعشده) را ببینید.
 
 وقتی پیامک، تماس‌های تلفنی، اعلان‌های پوش، WhatsApp و Telegram خود سرور دیگر فرستاده نشوند هم خبر داده می‌شود، هرگز از راه همانی که از کار افتاده است. پیامی دربارهٔ پیامک یا تماس‌ها کد خطای Twilio و معنای آن را می‌گوید.
 
@@ -280,37 +280,37 @@ OneUptime tells them too, the same way, when a global probe stops reporting whil
 
 کارت زیر گزینه‌هایش هر چیزی را که خبر می‌دهد، آخرین باری که خبر داد، و جایی که پیام بعدی‌اش می‌رود فهرست می‌کند. می‌گوید پوش به چند دستگاه می‌رسد، و وقتی هیچ‌کس از از کار افتادن ایمیل باخبر نمی‌شد هشدار می‌دهد. **ارسال آزمایشی** از راه هر راهی که برگزیده شده یک آزمایش می‌فرستد، و می‌گوید هر کدام چه کرد.
 
-### A weekly summary
+### خلاصهٔ هفتگی
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+صبح‌های دوشنبه، میان ساعت 08:00 و 09:00 به وقت سرور، هر مدیر ارشد و **ایمیل اعلان مدیریت** یک ایمیل می‌گیرند که هفتهٔ سلامت OneUptime را خلاصه می‌کند:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- امتیاز سلامت هر روز: سهمی از بررسی‌هایش که چیزی برای رفع ندارند؛
+- آنچه هنوز باز است، و آنچه در طول هفته باز و برطرف شد، اول آنچه نیاز به رفع دارد و سپس طولانی‌ترین‌ها: پنج مورد از آن‌ها، هر کدام با پیوندی به صفحه‌ای که در آن رفع می‌شود، و پیوندی به سلامت OneUptime برای بقیه؛
+- آنچه با آهنگ کنونی‌اش ظرف ۳۰ روز تمام می‌شود، مانند دیسک ClickHouse یا حافظهٔ Valkey؛
+- نسخهٔ تازه‌تری از OneUptime، وقتی منتشر شده باشد.
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+فقط وقتی فرستاده می‌شود که چیزی برای گفتن باشد: هفته‌ای که هیچ چیزِ باز، هیچ چیزِ باز و برطرف‌شده و هیچ چیزِ رو به اتمامی نداشته باشد چیزی نمی‌فرستد. برای متوقف کردن آن، **خلاصهٔ هفتگی سلامت** را در کارت **اعلان‌های قطعی** خاموش کنید. تا وقتی یک مدیر ارشد انتخاب نکرده است، برای سرور خودمیزبان روشن و در OneUptime Cloud خاموش است.
 
-### Send them somewhere else too
+### آن‌ها را به جای دیگری هم بفرستید
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+زیر **مقصدهای هشدار**، پایین کارت **اعلان‌های قطعی**، تا ۱۰ جا بیفزایید که هر اعلان قطعی به آن‌ها هم می‌رود، تا کسانی که از OneUptime نگهداری می‌کنند همان‌جا که کار می‌کنند از آن باخبر شوند:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **وب‌هوک**: هر رویداد به‌صورت JSON به نشانی پست می‌شود، امضاشده با یک راز مشترک. [رویدادهای یک وب‌هوک](#رویدادهای-یک-وبهوک) را ببینید.
+- **Slack** و **Microsoft Teams**: وب‌هوک ورودی یک کانال، یا نشانی یک گردش کار Teams که در یک کانال پست می‌کند. پیام همان چیزی را می‌گوید که ایمیل می‌گوید، با پیوندهایی به سلامت OneUptime و به راهنما.
+- **PagerDuty**: کلید یکپارچه‌سازی Events API v2 یک سرویس، در منطقهٔ US یا EU. هر مورد یک حادثه باز می‌کند، که وقتی تمام شود برطرف می‌شود.
+- **Opsgenie**: کلید یکپارچه‌سازی API یک تیم، در منطقهٔ US یا EU. هر مورد یک هشدار باز می‌کند، که وقتی تمام شود بسته می‌شود.
+- **یک OneUptime دیگر یا OneUptime Cloud**: نشانی آن و یک کلید API از پروژه‌ای که هشدارها در آن باز می‌شوند.
+- **پروژه‌ای روی همین سرور**.
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+یک OneUptime دیگر یا OneUptime Cloud را به پروژه‌ای روی همین سرور ترجیح دهید. وقتی این سرور از کار افتاده باشد، پروژه‌ای روی آن هم از کار افتاده است، و آنکال‌هایش را از راه ایمیل، پیامک، تماس و پوش خود همین سرور فرا می‌خواند. پس به پروژه‌ای روی همین سرور هرگز پیامی دربارهٔ چیزی فرستاده نمی‌شود که جلوی فراخواندن آن را می‌گیرد: ایمیل، پیامک، تماس، پوش، WhatsApp، Telegram، کانال‌های اعلان سفارشی، کارهای پس‌زمینه، Valkey یا اتصال‌های PostgreSQL همین سرور.
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+یک پروژهٔ OneUptime برای هر مورد یک هشدار می‌گیرد، با شدیدترین شدت هشدار پروژه، با برچسب `oneuptime-server`، تا قواعد آنکال هشدار پروژه بتوانند هر کسی را که برای آن برچسب نام می‌برند فرا بخوانند. شناسهٔ یک سیاست آنکال را بدهید تا آن سیاست هم فراخوانده شود. هشدار وقتی آن مورد تمام شود برطرف می‌شود.
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+مقصدی که پیامی را نپذیرد مانع رسیدن آن به دیگران نمی‌شود. وقتی یک مقصد آن را پذیرفت، ایمیل خود مدیران ارشد آن را نمی‌گیرد. برطرف‌شدنی که مقصدی نپذیرد ۵ دقیقه بعد دوباره فرستاده می‌شود. **ارسال آزمایشی** در ردیف یک مقصد یک آزمایش برایش می‌فرستد، که جایی که حادثه یا هشداری باز می‌کند بی‌درنگ برطرف می‌شود، و می‌گوید آیا رسید و، اگر نه، گیرنده چه پاسخی داد.
 
-#### A webhook's events
+#### رویدادهای یک وب‌هوک
 
-Each event is a `POST` of JSON:
+هر رویداد یک `POST` از JSON است:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` برابر `opened`، `reminder` (روزی یک بار تا وقتی آن مورد ادامه دارد)، `cleared` یا `test` است.
+- `findingKey` آن مورد را نام می‌برد: یک یافتهٔ سلامت OneUptime، یا `outage:` و آنچه از کار افتاد، مانند `outage:email`.
+- `level` برابر `fix` یا `warn` است. `fix` می‌گوید چه باید کرد، و وقتی `words` آن را بگوید خالی است.
+- `adminUrl` صفحه‌ای را باز می‌کند که آن مورد در آن رفع می‌شود، یا سلامت OneUptime را. `guideUrl` راهنمای آن را باز می‌کند، یا `null` است.
+- سرآیند `X-OneUptime-Event` هم رویداد را نام می‌برد، مانند `server-alert.opened`.
+- سرآیند `X-OneUptime-Signature` برابر `sha256=` و HMAC-SHA256 بدنه است، به‌صورت hex، با کلید راز مشترک. پیش از اقدام بر پایهٔ رویداد، آن را با بدنه، همان‌گونه که رسید، بسنجید:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+وقتی رویداد را گرفتید با یک 2xx پاسخ دهید. به گیرنده‌ای که با 429 یا یک 5xx پاسخ دهد دوباره فرستاده می‌شود، حداکثر دو بار، پس از ۱ ثانیه و سپس ۲ ثانیه، یا پس از `Retry-After` آن وقتی یکی بدهد، تا ۵ ثانیه.
 
 ## عیب‌یابی
 

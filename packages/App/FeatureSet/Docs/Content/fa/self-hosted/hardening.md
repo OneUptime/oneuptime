@@ -47,7 +47,7 @@ Two containers start as root, on purpose:
 ## Encrypt traffic in transit
 
 - Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#اعتماد-به-مرجع-صدور-گواهی-خودتان).
 - Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#گواهیهای-ssl).
 
 ## Hold up under a crowd
