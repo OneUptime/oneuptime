@@ -11,6 +11,7 @@ import {
   TelemetryAiStreamEvent,
 } from "Common/Types/Telemetry/TelemetryAiProgress";
 import API from "Common/UI/Utils/API/API";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 
 /*
  * CLIENT TRANSPORT FOR STREAMING TELEMETRY AI ROUTES.
@@ -21,6 +22,9 @@ import API from "Common/UI/Utils/API/API";
  * 401 (matching BaseAPI), falls back cleanly to plain JSON answers if a proxy
  * or older backend returns application/json, and falls back to API.post in
  * environments without streaming fetch (such as unit tests that mock API.post).
+ * Either way the request names the project it is for: it sends
+ * ModelAPI.getCommonHeaders()'s tenant header itself, beside the caller's
+ * headers.
  */
 
 export interface TelemetryAiStreamRequestOptions {
@@ -185,6 +189,7 @@ async function sendStreamingFetch(
       headers: {
         "Content-Type": "application/json",
         Accept: `${TELEMETRY_AI_STREAM_CONTENT_TYPE}, application/json`,
+        ...ModelAPI.getCommonHeaders(),
         ...options.headers,
       },
       body: JSON.stringify(options.data || {}),
@@ -215,7 +220,7 @@ export async function postTelemetryAiStream(
       await API.post({
         url: options.url,
         data: options.data || {},
-        headers: options.headers,
+        headers: { ...ModelAPI.getCommonHeaders(), ...options.headers },
       });
 
     if (response instanceof HTTPErrorResponse) {
