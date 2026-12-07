@@ -159,12 +159,14 @@ where its storage class allows.
 
 With `scale: auto`, the chart chooses `small` or `medium` from your cluster's
 nodes as it installs. It adds up the CPU and memory that the nodes OneUptime
-can run on have to allocate: nodes that are Ready and not cordoned, that the
-chart-wide `nodeSelector` and the required terms of `affinity.nodeAffinity`
-choose, and whose `NoSchedule` and `NoExecute` taints the chart-wide
-`tolerations` tolerate. So a node pool you set aside for OneUptime, with a
-taint such as `dedicated=oneuptime:NoSchedule` and a label, is the pool it
-sizes from, once the values tolerate the taint and select the label. A
+can run on have to allocate: nodes that are Ready and not cordoned, that run
+Linux, which every image the chart runs is built for, that the chart-wide
+`nodeSelector` and the required terms of `affinity.nodeAffinity` choose, and
+whose `NoSchedule` and `NoExecute` taints the chart-wide `tolerations`
+tolerate. So the Windows nodes of a mixed cluster play no part, and a node
+pool you set aside for OneUptime, with a taint such as
+`dedicated=oneuptime:NoSchedule` and a label, is the pool it sizes from, once
+the values tolerate the taint and select the label. A
 service's own `nodeSelector` or `affinity` plays no part: to size from the
 nodes one service is kept on, name the profile instead. From 15 CPUs and
 28 GiB, about what nodes of 16 vCPUs and 32 GiB between them have, it chooses

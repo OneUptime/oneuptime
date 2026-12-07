@@ -6,10 +6,11 @@ these read, are in templates/_scale-profiles.tpl.
 
 `scale: auto` chooses small or medium from the cluster's nodes, once, and
 keeps the choice. The first render that can see the nodes adds up the CPU
-and memory that the nodes OneUptime can run on - Ready, not cordoned, chosen
-by the chart-wide nodeSelector and affinity.nodeAffinity's required terms,
-and with no NoSchedule or NoExecute taint the chart-wide tolerations do not
-tolerate (oneuptime.scale.nodeTakesPods, #13076) - have to allocate, and
+and memory that the nodes OneUptime can run on - Ready, not cordoned, not
+of another OS than Linux, which its images are built for, chosen by the
+chart-wide nodeSelector and affinity.nodeAffinity's required terms, and with
+no NoSchedule or NoExecute taint the chart-wide tolerations do not tolerate
+(oneuptime.scale.nodeTakesPods, #13076) - have to allocate, and
 takes the largest profile of oneuptime.scale.autoThresholds that they hold,
 or small. So a node pool set aside for OneUptime with a taint and a label is
 the pool it sizes from. A service's own nodeSelector or affinity plays no
@@ -67,10 +68,17 @@ auto: false
 {{- $count := 0 -}}
 {{- $cpu := 0 -}}
 {{- $memory := 0 -}}
+{{- /* The nodes of another OS than the pods' (Windows, on a mixed cluster), which the notes name. */ -}}
+{{- $pinnedOs := toString (index (include "oneuptime.nodeSelector" .Values.nodeSelector | fromYaml) "kubernetes.io/os") -}}
+{{- $otherOs := 0 -}}
 {{- range $node := $nodes -}}
 {{- $usable := not (dig "spec" "unschedulable" false $node) -}}
 {{- if not (include "oneuptime.scale.nodeTakesPods" (dict "Node" $node "Values" $.Values)) -}}
 {{- $usable = false -}}
+{{- end -}}
+{{- $nodeOs := toString (dig "metadata" "labels" "kubernetes.io/os" "" $node) -}}
+{{- if and $nodeOs (ne $nodeOs $pinnedOs) -}}
+{{- $otherOs = add1 $otherOs -}}
 {{- end -}}
 {{- $ready := false -}}
 {{- range (dig "status" "conditions" list $node) -}}
@@ -112,15 +120,23 @@ auto: false
 {{- else if $placedBy -}}
 {{- $given = printf "%s and %s" (join ", " (initial $placedBy)) (last $placedBy) -}}
 {{- end -}}
-{{- if and $count $given -}}
-{{- $_ := set $answer "chosenFrom" (printf "%d %s of %d that OneUptime can run on, given %s, with %.1f CPUs and %.1f GiB of memory to allocate" $count (ternary "node" "nodes" (eq $count 1)) (len $nodes) $given (divf $cpu 1000.0) (divf $memory 1073741824.0)) -}}
+{{- /* "Linux nodes" where some nodes run another OS, which none of the pods run on. */ -}}
+{{- $nodesWord := ternary "node" "nodes" (eq $count 1) -}}
+{{- if and $otherOs (eq $pinnedOs "linux") -}}
+{{- $nodesWord = printf "Linux %s" $nodesWord -}}
+{{- end -}}
+{{- if and $count (or $given $otherOs) -}}
+{{- $_ := set $answer "chosenFrom" (printf "%d %s of %d that OneUptime can run on%s, with %.1f CPUs and %.1f GiB of memory to allocate" $count $nodesWord (len $nodes) (ternary (printf ", given %s" $given) "" (ne $given "")) (divf $cpu 1000.0) (divf $memory 1073741824.0)) -}}
 {{- else if $count -}}
-{{- $_ := set $answer "chosenFrom" (printf "%d %s OneUptime can run on, with %.1f CPUs and %.1f GiB of memory to allocate" $count (ternary "node" "nodes" (eq $count 1)) (divf $cpu 1000.0) (divf $memory 1073741824.0)) -}}
-{{- else if $given -}}
+{{- $_ := set $answer "chosenFrom" (printf "%d %s OneUptime can run on, with %.1f CPUs and %.1f GiB of memory to allocate" $count $nodesWord (divf $cpu 1000.0) (divf $memory 1073741824.0)) -}}
+{{- else if or $given $otherOs -}}
 {{- $why := list "cordoned" "not ready" (ternary "tainted with no matching toleration" "tainted" (has "tolerations" $placedBy)) -}}
 {{- $leftOutBy := without $placedBy "tolerations" -}}
 {{- if $leftOutBy -}}
 {{- $why = append $why (printf "left out by %s" (join " and " $leftOutBy)) -}}
+{{- end -}}
+{{- if $otherOs -}}
+{{- $why = append $why (printf "not %s" (ternary "Linux" $pinnedOs (eq $pinnedOs "linux"))) -}}
 {{- end -}}
 {{- $_ := set $answer "chosenFrom" (printf "%d %s, none of which OneUptime can run on (%s, or %s)" (len $nodes) (ternary "node" "nodes" (eq (len $nodes) 1)) (join ", " (initial $why)) (last $why)) -}}
 {{- else -}}
@@ -138,6 +154,11 @@ auto: false
 Whether the scheduler would let OneUptime's pods onto a Node, as far as the
 chart-wide placement values say (#13076): "true" or empty.
   - nodeSelector: the node has each of its labels, with that value;
+  - the OS: every pod pins kubernetes.io/os: linux under nodeSelector
+    (oneuptime.nodeSelector), as every image the chart runs is built for
+    Linux only, so a node the kubelet labelled with another OS - a Windows
+    node of a mixed cluster - takes none of them. The kubelet labels every
+    node so; one without the label is counted, as it always was;
   - affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution:
     the node meets one of its nodeSelectorTerms, each of whose
     matchExpressions (In, NotIn, Exists, DoesNotExist, Gt, Lt on the node's
@@ -159,6 +180,11 @@ Readiness and cordoning are oneuptime.scale.auto's to check. Usage:
 {{- if or (not (hasKey $labels $key)) (ne (toString (index $labels $key)) (toString $value)) -}}
 {{- $fits = false -}}
 {{- end -}}
+{{- end -}}
+{{- $os := toString (index (include "oneuptime.nodeSelector" .Values.nodeSelector | fromYaml) "kubernetes.io/os") -}}
+{{- $nodeOs := toString (dig "kubernetes.io/os" "" $labels) -}}
+{{- if and $nodeOs (ne $nodeOs $os) -}}
+{{- $fits = false -}}
 {{- end -}}
 {{- $terms := dig "nodeAffinity" "requiredDuringSchedulingIgnoredDuringExecution" "nodeSelectorTerms" list (.Values.affinity | default dict) -}}
 {{- if and $fits $terms -}}

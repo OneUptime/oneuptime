@@ -795,3 +795,146 @@ tests:
           value:
             profile: medium
             chosenFrom: 3 nodes OneUptime can run on, with 23.7 CPUs and 86.8 GiB of memory to allocate
+
+  # Every pod pins kubernetes.io/os: linux (oneuptime.nodeSelector), as every
+  # image the chart runs is built for Linux only. A Windows node of a mixed
+  # cluster (AKS's or EKS's Windows node pools) runs none of them, and was
+  # counted all the same, so its CPUs could choose a profile the Linux nodes
+  # have no room for.
+  - it: leaves out a Windows node of a mixed cluster, which runs none of the pods, and says the Linux nodes are what it chose from
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-1
+            labels:
+              kubernetes.io/os: linux
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-2
+            labels:
+              kubernetes.io/os: linux
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: windows-1
+            labels:
+              kubernetes.io/os: windows
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: windows-2
+            labels:
+              kubernetes.io/os: windows
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 2 Linux nodes of 4 that OneUptime can run on, with 7.8 CPUs and 28.4 GiB of memory to allocate
+
+  - it: names the other values that narrowed the nodes beside it
+    set:
+      scale: auto
+      nodeSelector:
+        pool: oneuptime
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-1
+            labels:
+              kubernetes.io/os: linux
+              pool: oneuptime
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-2
+            labels:
+              kubernetes.io/os: linux
+              pool: general
+          status: *four-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: windows-1
+            labels:
+              kubernetes.io/os: windows
+              pool: oneuptime
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 1 Linux node of 3 that OneUptime can run on, given nodeSelector, with 3.9 CPUs and 14.2 GiB of memory to allocate
+
+  - it: says not Linux among the reasons when no node is one OneUptime can run on
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: windows-1
+            labels:
+              kubernetes.io/os: windows
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-cordoned
+            labels:
+              kubernetes.io/os: linux
+          spec:
+            unschedulable: true
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: small
+            chosenFrom: 2 nodes, none of which OneUptime can run on (cordoned, not ready, tainted, or not Linux)
+
+  - it: keeps counting a node with no OS label, as it always did
+    set:
+      scale: auto
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: unlabelled
+          status: *eight-vcpus
+        - kind: Node
+          apiVersion: v1
+          metadata:
+            name: linux-1
+            labels:
+              kubernetes.io/os: linux
+          status: *eight-vcpus
+    asserts:
+      - template: templates/scale/auto/configmap.yaml
+        equal:
+          path: data
+          value:
+            profile: medium
+            chosenFrom: 2 nodes OneUptime can run on, with 15.8 CPUs and 57.9 GiB of memory to allocate
