@@ -1,6 +1,7 @@
 import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import SmsService from "../Services/SmsService";
 import { processAwsSmsStatusCallback } from "../Providers/Aws/AwsDeliveryCallback";
+import { processTelnyxSmsStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
@@ -688,6 +689,41 @@ router.post(
 
       const outcome: { statusCode: number; message: string } =
         await processAwsSmsStatusCallback({ token, body });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/telnyx-status-callback/:smsLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const smsLogIdRaw: string = (req.params["smsLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const signatureBase64: string | undefined =
+        typeof req.headers["telnyx-signature-ed25519"] === "string"
+          ? req.headers["telnyx-signature-ed25519"]
+          : undefined;
+      const timestampHeader: string | undefined =
+        typeof req.headers["telnyx-timestamp"] === "string"
+          ? req.headers["telnyx-timestamp"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processTelnyxSmsStatusCallback({
+          smsLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          signatureBase64,
+          timestampHeader,
+        });
       res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
