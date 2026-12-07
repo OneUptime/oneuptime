@@ -1139,7 +1139,7 @@ export default class PageContextUtil {
               select: { message: true, exceptionType: true },
             });
           return PageContextUtil.titleOnly(
-            item?.message || item?.exceptionType,
+            item?.message?.trim() || item?.exceptionType?.trim(),
           );
         }
         case AIChatPageContextType.Workflow: {
