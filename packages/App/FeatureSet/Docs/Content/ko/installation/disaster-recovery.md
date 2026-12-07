@@ -157,7 +157,7 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 서버 자체 디스크에 있는 사본은 그 디스크와 함께 사라집니다. 다음은 다른 리전이나 다른 클라우드 계정처럼 다른 곳에 보관하세요:
 
 - **백업.** Docker Compose에서는 `BACKUP_OFFSITE_DESTINATION`이 각 백업을 서버 밖으로 복사합니다. [백업을 서버 밖으로 복사](/docs/installation/docker-compose#백업을-서버-밖으로-복사)를 참고하세요. 엔터프라이즈 에디션은 선택한 스토리지에 백업을 쓰므로, 같은 서버나 클러스터에 있지 않은 스토리지를 선택하세요. 클라우드가 허용한다면 클라우드의 스냅샷은 다른 리전이나 계정에 보관하세요.
-- **키.** Docker Compose에서는 `config.env`입니다. `BACKUP_OFFSITE_INCLUDE_CONFIG=true`가 이 파일을 비밀번호 관리자처럼 다른 곳에 보관하는 암호 문구로 암호화해 각 백업 옆에 복사합니다. OneUptime이 파일에서 읽는 키([파일에서 시크릿 읽기](/docs/self-hosted/hardening#read-secrets-from-files) 참고)는 그 사본에 들어 있지 않으므로 그 파일도 보관하세요. Kubernetes에서는 값과 `<release>-secrets` Secret입니다. [값과 키 복사하기](/docs/installation/move#값과-키-복사하기)를 참고하세요. `ENCRYPTION_SECRET`이 없으면 OneUptime은 복원된 데이터베이스로 시작하지 않습니다.
+- **키.** Docker Compose에서는 `config.env`입니다. `BACKUP_OFFSITE_INCLUDE_CONFIG=true`가 이 파일을 비밀번호 관리자처럼 다른 곳에 보관하는 암호 문구로 암호화해 각 백업 옆에 복사합니다. OneUptime이 파일에서 읽는 키([파일에서 시크릿 읽기](/docs/self-hosted/hardening#파일에서-시크릿-읽기) 참고)는 그 사본에 들어 있지 않으므로 그 파일도 보관하세요. Kubernetes에서는 값과 `<release>-secrets` Secret입니다. [값과 키 복사하기](/docs/installation/move#값과-키-복사하기)를 참고하세요. `ENCRYPTION_SECRET`이 없으면 OneUptime은 복원된 데이터베이스로 시작하지 않습니다.
 - **백업 대상.** 엔터프라이즈 에디션에서는 버킷, 그 지역이나 엔드포인트, 그리고 버킷을 읽을 수 있는 키입니다. OneUptime은 이것들을 백업이 복원하는 데이터베이스에 저장하므로, 새 설치가 백업을 찾으려면 다른 곳에서 이 정보를 가져와야 합니다.
 - **라이선스.** 라이선스 키를 보관하세요. 복원된 데이터베이스는 라이선스를 되살리지만, 비어 있는 새 데이터베이스는 활성화하려면 키가 필요합니다. 오프라인 라이선스 토큰은 발급된 설치에서만 작동합니다. [라이선싱](/docs/self-hosted/enterprise#라이선싱)을 참고하세요.
 
