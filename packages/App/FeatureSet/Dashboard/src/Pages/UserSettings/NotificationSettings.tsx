@@ -12,9 +12,24 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useEffect,
   useId,
+  useMemo,
+  useRef,
   useState,
 } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
+import Navigation from "Common/UI/Utils/Navigation";
+import { Tab } from "Common/UI/Components/Tabs/Tab";
+import NotificationSettingsTab, {
+  DEFAULT_NOTIFICATION_SETTINGS_TAB,
+  NOTIFICATION_SETTINGS_TAB_NAMES,
+  NOTIFICATION_SETTINGS_TAB_QUERY_PARAM,
+  getHighlightedNotificationEventsForHash,
+  getNotificationSettingsTabByName,
+  getNotificationSettingsTabForEventType,
+  readNotificationSettingsTab,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -1114,6 +1129,22 @@ const security: Array<SectionDef> = [
 ];
 
 /*
+ * Every card of the page, grouped by tab slug, so tests can verify that
+ * Common's NOTIFICATION_SETTINGS_TAB_BY_EVENT_TYPE matches the rendered tabs.
+ */
+export const NOTIFICATION_SETTINGS_SECTIONS_BY_TAB: Readonly<
+  Record<NotificationSettingsTab, ReadonlyArray<NotificationMatrixSection>>
+> = {
+  [NotificationSettingsTab.Incidents]: incidents,
+  [NotificationSettingsTab.Alerts]: alerts,
+  [NotificationSettingsTab.Monitoring]: monitoring,
+  [NotificationSettingsTab.StatusPages]: statusPages,
+  [NotificationSettingsTab.ScheduledMaintenance]: scheduledMaintenance,
+  [NotificationSettingsTab.OnCall]: onCall,
+  [NotificationSettingsTab.Security]: security,
+};
+
+/*
  * Every card of the page, tab by tab, in its order: what its tests walk
  * through, so an event is checked the day it is listed here.
  */
@@ -1197,15 +1228,120 @@ const NotificationSettingsIntro: FunctionComponent = (): ReactElement => {
   );
 };
 
+interface NotificationSettingsBodyProps {
+  searchFromRouter?: string | undefined;
+  hashFromRouter?: string | undefined;
+}
+
+const clearLocationHash: () => void = (): void => {
+  if (
+    typeof window === "undefined" ||
+    !window.location.hash ||
+    typeof window.history?.replaceState !== "function"
+  ) {
+    return;
+  }
+
+  try {
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+  } catch {
+    // Ignore history errors in restricted environments.
+  }
+};
+
 /*
  * Everything the cards need before they can be drawn: the rows, which
  * workspaces the project has connected, the server's custom channels, and
  * what can reach the person. A card keeps its loader until all are in, so
  * no column appears or goes under the reader.
  */
-const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
+const NotificationSettingsBody: FunctionComponent<
+  NotificationSettingsBodyProps
+> = (props: NotificationSettingsBodyProps): ReactElement => {
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   const userId: ObjectID | null = User.getUserId();
+
+  const rawTabParam: string | null =
+    props.searchFromRouter !== undefined
+      ? new URLSearchParams(props.searchFromRouter).get(
+          NOTIFICATION_SETTINGS_TAB_QUERY_PARAM,
+        )
+      : Navigation.getQueryStringByName(NOTIFICATION_SETTINGS_TAB_QUERY_PARAM);
+
+  const rawHash: string =
+    props.hashFromRouter !== undefined
+      ? props.hashFromRouter
+      : typeof window !== "undefined"
+        ? window.location.hash
+        : "";
+
+  const urlTab: NotificationSettingsTab =
+    readNotificationSettingsTab(rawTabParam) ||
+    DEFAULT_NOTIFICATION_SETTINGS_TAB;
+
+  const [externalTab, setExternalTab] = useState<
+    NotificationSettingsTab | undefined
+  >(undefined);
+  const [highlightedEvents, setHighlightedEvents] = useState<
+    Array<NotificationSettingEventType>
+  >((): Array<NotificationSettingEventType> => {
+    return getHighlightedNotificationEventsForHash(rawHash);
+  });
+
+  const lastSearchRef: React.MutableRefObject<string | undefined> = useRef<
+    string | undefined
+  >(props.searchFromRouter);
+  const lastHashRef: React.MutableRefObject<string | undefined> = useRef<
+    string | undefined
+  >(props.hashFromRouter);
+
+  useEffect(() => {
+    if (props.searchFromRouter !== lastSearchRef.current) {
+      lastSearchRef.current = props.searchFromRouter;
+      setExternalTab(urlTab);
+    }
+
+    if (props.hashFromRouter !== lastHashRef.current) {
+      lastHashRef.current = props.hashFromRouter;
+      setHighlightedEvents(getHighlightedNotificationEventsForHash(rawHash));
+    }
+  }, [props.searchFromRouter, props.hashFromRouter, urlTab, rawHash]);
+
+  // Keep active tab synced on browser Back / Forward when rendered outside router or via replaceState.
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+
+    const handlePopState: () => void = (): void => {
+      const nextTab: NotificationSettingsTab =
+        readNotificationSettingsTab(
+          Navigation.getQueryStringByName(
+            NOTIFICATION_SETTINGS_TAB_QUERY_PARAM,
+          ),
+        ) || DEFAULT_NOTIFICATION_SETTINGS_TAB;
+
+      setExternalTab(nextTab);
+      setHighlightedEvents(
+        getHighlightedNotificationEventsForHash(window.location.hash),
+      );
+    };
+
+    window.addEventListener("popstate", handlePopState);
+
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, []);
+
+  const highlightedEventSet: ReadonlySet<NotificationSettingEventType> =
+    useMemo((): ReadonlySet<NotificationSettingEventType> => {
+      return new Set<NotificationSettingEventType>(highlightedEvents);
+    }, [highlightedEvents]);
 
   const settings: NotificationSettingRows = useNotificationSettingRows({
     projectId: projectId,
@@ -1279,6 +1415,9 @@ const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
         channels={channels}
         rowsByEvent={settings.rowsByEvent}
         setChannel={settings.setChannel}
+        highlightedEventTypes={
+          highlightedEventSet.size > 0 ? highlightedEventSet : undefined
+        }
         renderEventDetail={(
           event: NotificationMatrixEvent,
           row: UserNotificationSetting | undefined,
@@ -1371,33 +1510,51 @@ const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
       )}
       <Tabs
         label="Notification Settings"
+        initialTabName={NOTIFICATION_SETTINGS_TAB_NAMES[urlTab]}
+        selectedTabName={
+          externalTab ? NOTIFICATION_SETTINGS_TAB_NAMES[externalTab] : undefined
+        }
         tabs={[
           {
-            name: "Incidents",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.Incidents
+            ],
             children: renderSections(incidents),
           },
           {
-            name: "Alerts",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.Alerts
+            ],
             children: renderSections(alerts),
           },
           {
-            name: "Monitoring",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.Monitoring
+            ],
             children: renderSections(monitoring),
           },
           {
-            name: "Status Pages",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.StatusPages
+            ],
             children: renderSections(statusPages),
           },
           {
-            name: "Scheduled Maintenance",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.ScheduledMaintenance
+            ],
             children: renderSections(scheduledMaintenance),
           },
           {
-            name: "On-Call",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.OnCall
+            ],
             children: renderSections(onCall),
           },
           {
-            name: "Security",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.Security
+            ],
             children: renderSections(security),
           },
         ]}
@@ -1408,9 +1565,55 @@ const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
          * instead, every area in sight, as the matrix below them does.
          */
         wrap={true}
-        onTabChange={() => {}}
+        onTabChange={(tab: Tab): void => {
+          const opened: NotificationSettingsTab | null =
+            getNotificationSettingsTabByName(tab.name);
+
+          if (!opened) {
+            return;
+          }
+
+          setExternalTab(opened);
+
+          /*
+           * Keep the active tab in `?tab=<slug>` so reloads and shared links
+           * return here; Incidents (the first tab) uses the bare address.
+           */
+          Navigation.setQueryString({
+            [NOTIFICATION_SETTINGS_TAB_QUERY_PARAM]:
+              opened === DEFAULT_NOTIFICATION_SETTINGS_TAB ? null : opened,
+          });
+
+          // Drop any event-row highlight once the user leaves the tab that owns it.
+          const hasHighlightedOnTab: boolean = highlightedEvents.some(
+            (eventType: NotificationSettingEventType): boolean => {
+              return (
+                getNotificationSettingsTabForEventType(eventType) === opened
+              );
+            },
+          );
+
+          if (highlightedEvents.length > 0 && !hasHighlightedOnTab) {
+            setHighlightedEvents([]);
+            clearLocationHash();
+          }
+        }}
       />
     </Fragment>
+  );
+};
+
+const NotificationSettingsWithRouter: FunctionComponent<{
+  projectId: string;
+}> = (props: { projectId: string }): ReactElement => {
+  const location: { search: string; hash: string } = useLocation();
+
+  return (
+    <NotificationSettingsBody
+      key={props.projectId}
+      searchFromRouter={location.search}
+      hashFromRouter={location.hash}
+    />
   );
 };
 
@@ -1420,6 +1623,11 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * channel again rather than showing the previous project's.
    */
   const projectId: string = ProjectUtil.getCurrentProjectId()?.toString() || "";
+  const isInRouter: boolean = useInRouterContext();
+
+  if (isInRouter) {
+    return <NotificationSettingsWithRouter projectId={projectId} />;
+  }
 
   return <NotificationSettingsBody key={projectId} />;
 };
