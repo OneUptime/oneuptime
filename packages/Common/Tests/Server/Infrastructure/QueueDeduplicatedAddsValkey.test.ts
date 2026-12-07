@@ -25,10 +25,13 @@ import { Job, Queue as BullQueue, Worker } from "bullmq";
  * Security and Data Observability queue all their jobs together
  * (Queue.addJobs).
  *
- * Valkey's own command counts (INFO commandstats) say what each add cost.
- * Jobs are finished by hand (Worker.getNextJob, Job.moveToCompleted), as a
- * worker finishes them. The Worker queue is renamed, so parallel Jest
- * workers sharing one Valkey cannot touch each other's jobs.
+ * The commands the suite sends for its queue, counted as they leave this
+ * Jest worker (QueueCommandCounts), say what each add cost: Valkey's own
+ * counts (INFO commandstats) are the whole server's, and the other Jest
+ * worker's suites use the same Valkey (#13119). Jobs are finished by hand
+ * (Worker.getNextJob, Job.moveToCompleted), as a worker finishes them. The
+ * Worker queue is renamed, so parallel Jest workers sharing one Valkey
+ * cannot touch each other's jobs, and its keys are the suite's own.
  *
  * The jest config maps "bullmq" to a stand-in (Tests/__mocks__/bullmq.js),
  * so this suite hands Queue the real one, from its CommonJS build, and
@@ -63,10 +66,12 @@ jest.mock("../../../Server/Infrastructure/Queue", () => {
 });
 
 import Queue, { QueueName } from "../../../Server/Infrastructure/Queue";
-import Redis, { ClientType } from "../../../Server/Infrastructure/Redis";
+import Redis from "../../../Server/Infrastructure/Redis";
 import CloudConnectionScheduler from "../../../Server/Utils/CloudConnection/CloudConnectionScheduler";
 import { queueDataSecurityDiscoveryForEach } from "../../../Server/Utils/DataSecurity/DataSecurityJobs";
 import ObjectID from "../../../Types/ObjectID";
+import { countQueueCommands, QueueCommandCount } from "./QueueCommandCounts";
+import { Redis as IORedis } from "ioredis";
 import type { SpyInstance } from "jest-mock";
 
 jest.setTimeout(300_000);
@@ -76,34 +81,8 @@ const ADDS: number = 1000;
 
 let worker: Worker | null = null;
 
-function client(): ClientType {
-  return Redis.getClient()!;
-}
-
 function queue(): ReturnType<typeof Queue.getQueue> {
   return Queue.getQueue(QueueName.Worker);
-}
-
-// Valkey's count of each command since the last reset.
-async function commandCounts(): Promise<Record<string, number>> {
-  const info: string = (await client().info("commandstats")) as string;
-  const counts: Record<string, number> = {};
-
-  for (const line of info.split("\n")) {
-    const match: RegExpMatchArray | null = line.match(
-      /^cmdstat_([^:]+):calls=(\d+)/,
-    );
-
-    if (match) {
-      counts[match[1]!] = Number(match[2]);
-    }
-  }
-
-  return counts;
-}
-
-async function resetCommandCounts(): Promise<void> {
-  await client().config("RESETSTAT");
 }
 
 // A job a worker takes, then finishes.
@@ -151,6 +130,47 @@ describe("a deduplicated add, against a real Valkey", () => {
     await Redis.disconnect();
   });
 
+  /*
+   * What the counts below rest on (#13119): the commands this process sends
+   * on the queue's keys, through any client, a pipeline's one by one, and
+   * nothing else it sends - nor anything another process sends, which it
+   * never sees.
+   */
+  test("the counts are the suite's own: a command on the queue's keys is counted, from any client and in a pipeline; one on another key is not", async () => {
+    const other: IORedis = new IORedis(Redis.getRedisOptions());
+    const queueKey: string = `bull:${QueueName.Worker}:`;
+
+    try {
+      const { result, counts }: QueueCommandCount<string | null> =
+        await countQueueCommands(QueueName.Worker, async () => {
+          await other.hgetall(`${queueKey}no-such-job`);
+          await other
+            .pipeline()
+            .hgetall(`${queueKey}first`)
+            .hgetall(`${queueKey}second`)
+            .hgetall(`not-${queueKey}third`)
+            .exec();
+          await other.hgetall(`QueueCommandCountsTest-${process.pid}`);
+          return await other.get(`QueueCommandCountsTest-${process.pid}`);
+        });
+
+      expect(result).toBeNull();
+      expect(counts).toEqual({ hgetall: 3 });
+
+      // Sent after the count stopped: not counted, by it or any other.
+      await other.hgetall(`${queueKey}after`);
+      expect(
+        (
+          await countQueueCommands(QueueName.Worker, () => {
+            return Promise.resolve();
+          })
+        ).counts,
+      ).toEqual({});
+    } finally {
+      other.disconnect();
+    }
+  });
+
   test("1,000 deduplicated adds are 1,000 calls to Valkey, where they were 2,000", async () => {
     const add: (index: number, replaceExisting: boolean) => Promise<Job> = (
       index: number,
@@ -173,19 +193,23 @@ describe("a deduplicated add, against a real Valkey", () => {
       );
     };
 
-    await resetCommandCounts();
-    for (let index: number = 0; index < ADDS; index++) {
-      await add(index, true);
-    }
-    const before: Record<string, number> = await commandCounts();
+    const before: Record<string, number> = (
+      await countQueueCommands(QueueName.Worker, async () => {
+        for (let index: number = 0; index < ADDS; index++) {
+          await add(index, true);
+        }
+      })
+    ).counts;
 
     await queue().obliterate({ force: true });
 
-    await resetCommandCounts();
-    for (let index: number = 0; index < ADDS; index++) {
-      await add(index, false);
-    }
-    const after: Record<string, number> = await commandCounts();
+    const after: Record<string, number> = (
+      await countQueueCommands(QueueName.Worker, async () => {
+        for (let index: number = 0; index < ADDS; index++) {
+          await add(index, false);
+        }
+      })
+    ).counts;
 
     /*
      * The queue's own calls: a look for a stored job (HGETALL), and the add
@@ -215,10 +239,12 @@ describe("a deduplicated add, against a real Valkey", () => {
       jest.spyOn(BullQueue.prototype, "addBulk");
 
     try {
-      await resetCommandCounts();
-      expect(await queueDataSecurityDiscoveryForEach(projects)).toBe(2500);
-      const counts: Record<string, number> = await commandCounts();
+      const { result: queued, counts }: QueueCommandCount<number> =
+        await countQueueCommands(QueueName.Worker, () => {
+          return queueDataSecurityDiscoveryForEach(projects);
+        });
 
+      expect(queued).toBe(2500);
       expect(
         addBulk.mock.calls.map(
           (call: Parameters<ReturnType<typeof Queue.getQueue>["addBulk"]>) => {
@@ -227,6 +253,7 @@ describe("a deduplicated add, against a real Valkey", () => {
         ),
       ).toEqual([1000, 1000, 500]);
       expect(counts["hgetall"]).toBeUndefined();
+      expect(counts["evalsha"]).toBe(2500);
       expect(await queue().getWaitingCount()).toBe(2500);
 
       const job: Job | undefined = (await queue().getWaiting(0, 0))[0];
