@@ -369,6 +369,7 @@ describe("each queue's failures in the queue stats", () => {
     completed: 5,
     failed: 1,
     delayed: 0,
+    scheduled: 0,
     repeatable: 0,
     total: 6,
   };

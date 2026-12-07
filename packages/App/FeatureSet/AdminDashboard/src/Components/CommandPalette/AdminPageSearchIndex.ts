@@ -7,6 +7,7 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import { PaletteCommand } from "Common/UI/Components/CommandPalette/Types";
+import { BILLING_ENABLED } from "Common/UI/Config";
 
 /*
  * One page of the Admin Dashboard's search (Cmd+K). Its names are English,
@@ -144,7 +145,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Instance Overview",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.Heartbeat,
+    icon: IconProp.Activity,
     iconColor: "emerald",
     keywords: [
       "health",
@@ -177,7 +178,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Capacity",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.ChartPie,
+    icon: IconProp.Gauge,
     iconColor: "emerald",
     keywords: [
       "capacity",
@@ -196,7 +197,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Background Queues",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.QueueList,
+    icon: IconProp.InboxStack,
     iconColor: "emerald",
     keywords: ["bullmq", "workers", "jobs", "queues"],
   },
@@ -301,7 +302,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "ClickHouse",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.Database,
+    icon: IconProp.ChartBarSquare,
     iconColor: "emerald",
     keywords: ["clickhouse", "analytics", "telemetry database"],
   },
@@ -311,7 +312,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Valkey",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.Cube,
+    icon: IconProp.Bolt,
     iconColor: "emerald",
     keywords: ["valkey", "redis", "cache", "pubsub"],
   },
@@ -331,6 +332,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Diagnostic Logs",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
+    // The one Health page with the logs icon, as in the side menu (#12830).
     icon: IconProp.Logs,
     iconColor: "emerald",
     // The log lines themselves, on every edition (#12830).
@@ -353,7 +355,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Telemetry",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.Activity,
+    icon: IconProp.ChartBar,
     iconColor: "emerald",
     keywords: ["otel", "spans", "metrics", "health telemetry"],
   },
@@ -411,7 +413,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Migrations",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.List,
+    icon: IconProp.WrenchScrewdriver,
     iconColor: "emerald",
     keywords: ["schema", "database migrations", "typeorm"],
   },
@@ -421,7 +423,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     title: "Support Bundle",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
-    icon: IconProp.Download,
+    icon: IconProp.Archive,
     iconColor: "emerald",
     keywords: ["diagnostics", "support bundle", "export logs"],
   },
@@ -479,17 +481,6 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
       "server products",
       "modules",
     ],
-  },
-  {
-    id: "admin-settings-help-and-support",
-    page: PageMap.SETTINGS_HELP_AND_SUPPORT,
-    title: "Help and Support",
-    titleKey: "sideMenu.settingsHelpAndSupport",
-    category: "Settings",
-    breadcrumb: ["Settings", "Basic"],
-    icon: IconProp.Lifebuoy,
-    iconColor: "slate",
-    keywords: ["support email", "docs", "slack link", "feedback", "mobile app"],
   },
 
   // Settings — Notifications
@@ -609,7 +600,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     titleKey: "sideMenu.settingsDataRetention",
     category: "Settings",
     breadcrumb: ["Settings", "Server"],
-    icon: IconProp.Database,
+    icon: IconProp.Archive,
     iconColor: "slate",
     keywords: ["retention", "cleanup", "resolved incidents", "resolved alerts"],
   },
@@ -631,7 +622,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     titleKey: "sideMenu.settingsApiKey",
     category: "Settings",
     breadcrumb: ["Settings", "Server"],
-    icon: IconProp.Code,
+    icon: IconProp.Key,
     iconColor: "slate",
     keywords: ["master api key", "admin api", "token", "api key"],
   },
@@ -680,10 +671,37 @@ function formatFallbackEnterpriseTitle(pagePath: string): string {
 
 export function getAdminPageIndexEntries(
   enterpriseSettingsPages: ReadonlyArray<EnterpriseSettingsPage> = [],
+  options?: {
+    isBillingEnabled?: boolean | undefined;
+  },
 ): Array<AdminPageIndexEntry> {
-  const entries: Array<AdminPageIndexEntry> = [...ADMIN_CORE_PAGES];
+  const isBillingEnabled: boolean =
+    options?.isBillingEnabled ?? BILLING_ENABLED;
+
+  /*
+   * Match NavBar visibility: Enterprise Licenses is OneUptime Cloud's license
+   * server only (billing on), and Server Setup is for self-hosted servers only
+   * (billing off).
+   */
+  const entries: Array<AdminPageIndexEntry> = ADMIN_CORE_PAGES.filter(
+    (entry: AdminPageIndexEntry): boolean => {
+      if (entry.page === PageMap.ENTERPRISE_LICENSES) {
+        return isBillingEnabled;
+      }
+
+      if (entry.page === PageMap.SERVER_SETUP) {
+        return !isBillingEnabled;
+      }
+
+      return true;
+    },
+  );
 
   for (const eePage of enterpriseSettingsPages) {
+    if (eePage.isAvailable && !eePage.isAvailable()) {
+      continue;
+    }
+
     entries.push({
       id: `admin-ee-settings-${eePage.path}`,
       route: getEnterpriseSettingsPageRoute(eePage.path),
@@ -710,9 +728,13 @@ export function buildAdminPageCommands(data: {
   navigate: (route: Route) => void;
   enterpriseSettingsPages?: ReadonlyArray<EnterpriseSettingsPage> | undefined;
   words: AdminPaletteWords;
+  isBillingEnabled?: boolean | undefined;
 }): Array<PaletteCommand> {
   const entries: Array<AdminPageIndexEntry> = getAdminPageIndexEntries(
     data.enterpriseSettingsPages || [],
+    {
+      isBillingEnabled: data.isBillingEnabled,
+    },
   );
 
   // A name in the reader's words, read by the menu's key where it has one.

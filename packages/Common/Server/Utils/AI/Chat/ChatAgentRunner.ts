@@ -331,6 +331,14 @@ export const OBSERVABILITY_CHAT_FEATURE: string = "Observability Chat";
 export const CHAT_TITLE_FEATURE: string = "Chat Title";
 
 /*
+ * Keep lastHeartbeatAt fresh while a chat turn waits on a slow model or
+ * external MCP tool call (issue #13148): TimeoutStuckRuns sweeps runs silent
+ * for 12 minutes, whereas an external MCP call or self-hosted LLM can
+ * legitimately run for up to an hour. Matches AIInvestigationEngine.
+ */
+export const CHAT_RUN_HEARTBEAT_INTERVAL_IN_MS: number = 60 * 1000;
+
+/*
  * Remove citation markers the model fabricated: only markers matching
  * citations actually minted by tool executions survive.
  */
@@ -710,6 +718,13 @@ interface TurnState {
    */
   turnToolClosers: Array<() => Promise<void>>;
   /*
+   * Aborted if the periodic heartbeat sees the run leave Running (e.g.
+   * cancelled via /ai-chat/cancel-run), so in-flight external MCP tool calls
+   * close promptly instead of waiting for their full timeout.
+   */
+  abortController: AbortController;
+  heartbeatTimer?: ReturnType<typeof setInterval> | undefined;
+  /*
    * Whether the latest tool call failed: an error the model was shown
    * instead of a result, which loop detection counts.
    */
@@ -737,6 +752,7 @@ export default class ChatAgentRunner {
   @CaptureSpan()
   public static async runTurn(request: ChatTurnRequest): Promise<void> {
     const state: TurnState = this.freshState();
+    this.startPeriodicHeartbeat(request, state);
 
     try {
       await this.emitEvent(request, state, {
@@ -802,6 +818,7 @@ export default class ChatAgentRunner {
         logger.error(`AI chat turn error finalization failed: ${err.message}`);
       });
     } finally {
+      this.stopPeriodicHeartbeat(state);
       await this.closeTurnTools(state);
     }
   }
@@ -846,6 +863,7 @@ export default class ChatAgentRunner {
       startedAtMs: Date.now(),
       recordsSeenBeforeTurn: [],
       turnToolClosers: [],
+      abortController: new AbortController(),
     };
   }
 
@@ -897,6 +915,7 @@ export default class ChatAgentRunner {
         paused.recordsSeenBeforeTurn,
       ),
       turnToolClosers: [],
+      abortController: new AbortController(),
     };
 
     const messages: Array<LLMMessage> =
@@ -949,6 +968,8 @@ export default class ChatAgentRunner {
         ? await this.resolvePageContext(request)
         : request.pageContext || undefined;
 
+    this.startPeriodicHeartbeat(request, state);
+
     try {
       const turn: ChatTurnRequest = await this.withTurnTools(
         request,
@@ -965,6 +986,7 @@ export default class ChatAgentRunner {
         pageContext,
       });
     } finally {
+      this.stopPeriodicHeartbeat(state);
       await this.closeTurnTools(state);
     }
   }
@@ -987,6 +1009,18 @@ export default class ChatAgentRunner {
     const toolContext: ToolContext = this.buildToolContext(
       request,
       data.pageContext,
+    );
+
+    /*
+     * Read limits before running approved tool calls so approved external MCP
+     * or infrastructure calls already know this resumed turn's deadline.
+     */
+    const runLimits: AIAgentRunLimits = await AIRunLimitsReader.read({
+      projectId: request.projectId,
+    });
+    state.runDeadlineAtMs = AIAgentRunLimitsHelper.getDeadlineAtMs(
+      runLimits,
+      state.startedAtMs,
     );
 
     /*
@@ -1094,7 +1128,7 @@ export default class ChatAgentRunner {
       AIChatMessageStatus.InProgress,
     );
 
-    await this.runAgentLoop(turn, state, messages, toolContext);
+    await this.runAgentLoop(turn, state, messages, toolContext, runLimits);
   }
 
   /*
@@ -1231,6 +1265,7 @@ export default class ChatAgentRunner {
     state: TurnState,
     messages: Array<LLMMessage>,
     toolContext: ToolContext,
+    preReadRunLimits?: AIAgentRunLimits | undefined,
   ): Promise<LoopOutcome> {
     let finalContent: string = "";
     // The final answer's reply and its continuations (joinAnswerParts).
@@ -1241,9 +1276,11 @@ export default class ChatAgentRunner {
      * How far the turn may go: read when it starts, and again when it
      * resumes after an approval (its time limit starts again then).
      */
-    const runLimits: AIAgentRunLimits = await AIRunLimitsReader.read({
-      projectId: request.projectId,
-    });
+    const runLimits: AIAgentRunLimits =
+      preReadRunLimits ??
+      (await AIRunLimitsReader.read({
+        projectId: request.projectId,
+      }));
     // The deadline the loop stops at, which its commands plan their waits by.
     state.runDeadlineAtMs = AIAgentRunLimitsHelper.getDeadlineAtMs(
       runLimits,
@@ -2006,6 +2043,8 @@ export default class ChatAgentRunner {
     messages: Array<LLMMessage>,
     pendingToolCalls: Array<LLMToolCall>,
   ): Promise<void> {
+    this.stopPeriodicHeartbeat(state);
+
     const pausedState: AIRunPausedState = {
       messages: messages as unknown as Array<JSONObject>,
       pendingToolCalls: pendingToolCalls as unknown as Array<JSONObject>,
@@ -2585,6 +2624,7 @@ export default class ChatAgentRunner {
       toolCall,
       {
         runDeadlineAtMs: state.runDeadlineAtMs,
+        signal: state.abortController.signal,
         ...(options?.isApprovedByPerson === true
           ? { isApprovedByPerson: true }
           : {}),
@@ -3132,6 +3172,67 @@ export default class ChatAgentRunner {
       } as never,
       props: { isRoot: true },
     });
+  }
+
+  private static startPeriodicHeartbeat(
+    request: ChatTurnRequest,
+    state: TurnState,
+  ): void {
+    this.stopPeriodicHeartbeat(state);
+
+    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+      this.touchRunningHeartbeat(request, state).catch((error: unknown) => {
+        logger.error(
+          `AI chat periodic heartbeat failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    }, CHAT_RUN_HEARTBEAT_INTERVAL_IN_MS);
+
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+
+    state.heartbeatTimer = timer;
+  }
+
+  private static stopPeriodicHeartbeat(state: TurnState): void {
+    if (state.heartbeatTimer) {
+      clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = undefined;
+    }
+  }
+
+  private static async touchRunningHeartbeat(
+    request: ChatTurnRequest,
+    state: TurnState,
+  ): Promise<void> {
+    if (state.abortController.signal.aborted) {
+      return;
+    }
+
+    const updated: number = await AIRunService.updateOneBy({
+      query: {
+        _id: request.aiRunId.toString(),
+        status: AIRunStatus.Running,
+      },
+      data: {
+        lastHeartbeatAt: OneUptimeDate.getCurrentDate(),
+        llmCallCount: state.llmCallCount,
+        toolCallCount: state.toolCallCount,
+        totalTokens: state.totalTokens,
+        totalCostInUSDCents: state.totalCostInUSDCents,
+      } as never,
+      props: { isRoot: true },
+    });
+
+    if (updated === 0) {
+      /*
+       * The run is no longer Running (for example, cancelled while waiting on
+       * a long external MCP tool call): abort any in-flight call immediately.
+       */
+      state.abortController.abort();
+      this.stopPeriodicHeartbeat(state);
+    }
   }
 
   private static async heartbeat(

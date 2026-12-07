@@ -106,6 +106,7 @@ Telegram محدود می‌کند که یک ربات با چه سرعتی پیا
 ## گام‌های بعدی
 
 :::cards
+- [یکپارچه‌سازی Telegram](/docs/self-hosted/telegram-integration): اتصال یک ربات Telegram روی سرور خودمیزبان برای هشدارهای شخصی آنکال.
 - [اجزای گردش کاری](/docs/workflows/components#telegram): همهٔ تنظیمات مرحله، و معنای خروجی‌هایش.
 - [Discord](/docs/integrations/discord): همین ایده، در یک کانال Discord.
 - [اجراهای گردش کاری](/docs/workflows/runs-and-logs): ببینید هر اجرای گردش کاری چه کرد.

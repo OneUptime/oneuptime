@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import ts from "typescript";
 import {
@@ -18,6 +19,7 @@ import {
   REPOSITORY_ROOT,
   SERVER_LOCALES_DIRECTORY,
   ServerTextKey,
+  syncServerLocales,
   toLocaleText,
   TRANSLATED_LANGUAGES,
 } from "../../../Scripts/I18n/ServerLocales";
@@ -637,5 +639,48 @@ describe("a plural a server source keeps with its forms marked", () => {
       QUEUE_WAIT_SECONDS.one,
     );
     expect(Object.keys(english)).not.toContain(QUEUE_WAIT_SECONDS.one);
+  });
+});
+
+describe("syncServerLocales dryRun (--check)", () => {
+  test("reports no drift against the repository's current server locales", () => {
+    expect(syncServerLocales({ dryRun: true })).toEqual([]);
+  });
+
+  test("reports out-of-sync files without modifying them", () => {
+    const scratch: string = fs.mkdtempSync(
+      path.join(os.tmpdir(), "server-locales-check-"),
+    );
+
+    try {
+      for (const language of [ENGLISH, ...TRANSLATED_LANGUAGES]) {
+        fs.copyFileSync(
+          getLocalePath(language),
+          path.join(scratch, `${language}.json`),
+        );
+      }
+
+      const staleDePath: string = path.join(scratch, "de.json");
+      const deLocale: LocaleDictionary = JSON.parse(
+        fs.readFileSync(staleDePath, "utf8"),
+      ) as LocaleDictionary;
+
+      deLocale["Stale key that no code looks up"] = "Veraltet";
+      const mutatedContent: string = toLocaleText(deLocale);
+
+      fs.writeFileSync(staleDePath, mutatedContent);
+
+      const drifted: Array<string> = syncServerLocales({
+        dryRun: true,
+        localesDirectory: scratch,
+      });
+
+      expect(drifted).toHaveLength(1);
+      expect(drifted[0]).toContain("de.json");
+      // dryRun must not overwrite the file on disk.
+      expect(fs.readFileSync(staleDePath, "utf8")).toBe(mutatedContent);
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });

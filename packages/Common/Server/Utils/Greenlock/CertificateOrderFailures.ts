@@ -12,8 +12,8 @@ export interface CertificateOrderFailure {
   error: string;
   /*
    * What OneUptime read in the failure (CertificateOrderError, #12969), so
-   * Admin Health can tell whose move it is. Left out of a record kept
-   * before it was recorded.
+   * whose move it is can be told (CertificateOrderFailureCauseUtil). Left
+   * out of a record kept before it was recorded.
    */
   cause?: CertificateOrderFailureCause | undefined;
   failedAt: Date;

@@ -26,7 +26,7 @@ Conta il disco più pieno: su un cluster, è il disco più pieno di qualsiasi sh
 | 5 punti sotto la soglia (75%) | Di nuovo in buono stato. La prossima volta che il disco si riempie, ti viene comunicato di nuovo. |
 | Sotto l'85% dopo una notifica di interruzione | Una notifica di interruzione dice che il disco ha di nuovo spazio. |
 
-Ogni email parte una sola volta. Una notifica di interruzione parte al massimo una volta all'ora.
+Ogni email parte una sola volta. La notifica di interruzione che dice che il disco ha di nuovo spazio parte entro 5 minuti, e ogni altra al massimo una volta all'ora.
 
 Questo è attivo su ogni server, nuovo o aggiornato. Un server aggiornato da una versione in cui era disattivato lo attiva: vedi [Aggiornamento](/docs/installation/upgrading#altre-modifiche-nella-18).
 

@@ -53,6 +53,7 @@ Esta página explica qué incluye cada edición, cómo ejecutar la Enterprise Ed
 | [Copias de seguridad](/docs/installation/backups) de PostgreSQL y ClickHouse en un almacenamiento propio, según una programación, con restauración | No | Sí | No aplica |
 | [Canales de notificación personalizados](/docs/self-hosted/custom-notification-channels): avisar a las personas a través de su propio servicio, como la aplicación de su empresa | No | Sí | No aplica |
 | [Duración de la sesión](/docs/self-hosted/session-length): cuánto tiempo permanecen las personas con la sesión iniciada, y cuánto tiempo sin usar OneUptime | No | Sí | No aplica |
+| [Ayuda y soporte](/docs/self-hosted/help-and-support): dirige el correo de soporte, el chat, los enlaces de ayuda, los comentarios, los avisos de la app móvil y los mensajes de inicio de sesión a tu propio equipo | No | Sí | No aplica |
 | Vista de capacidad de ClickHouse, alertas de capacidad y depuración automática del disco | Sí | Sí | No aplica |
 | Estado de OneUptime: lo que necesita atención, la capacidad con alertas por correo, los avisos de caídas y el registro de salud | Sí | Sí | No aplica |
 | El estado de las migraciones, el paquete de soporte, los registros de diagnóstico, las sondas globales, las esperas de bloqueo de PostgreSQL, por qué fallaron los trabajos en segundo plano, lo que necesitó atención y cuándo, y lo que cambió en el servidor, en el Admin Dashboard | Sí | Sí | No aplica |
@@ -198,6 +199,7 @@ Qué se detiene cuando una licencia caduca:
 - **Las páginas de estado vuelven a mostrar Powered by OneUptime.** Una página que oculta la línea la muestra hasta que se activa una licencia. El ajuste se conserva.
 - **Las copias de seguridad programadas se detienen.** No se hace ninguna copia nueva. Las copias ya hechas siguen en su destino, y todavía puede restaurarlas y eliminarlas.
 - **Los canales personalizados se detienen.** No se envía ningún aviso ni notificación a un canal personalizado, y no se ofrece ninguno en las reglas de guardia. Los canales y las reglas que los usan se conservan, y todavía puede eliminar un canal.
+- **Ayuda y soporte vuelve a los valores predeterminados de OneUptime.** Cada enlace y mensaje muestra el valor predeterminado de OneUptime hasta que se active una licencia. Tus ajustes guardados se conservan.
 
 Qué **no** se detiene:
 
@@ -224,6 +226,7 @@ Su configuración se queda en la base de datos. Volver a la imagen Enterprise lo
 - **Las páginas de estado vuelven a mostrar Powered by OneUptime.** El ajuste se queda en la base de datos y vuelve a ocultar la línea cuando regresa.
 - **Los roles personalizados, las listas de IP permitidas y los controles de acceso de las páginas de estado siguen aplicándose.** Sus ajustes muestran un aviso para mejorar el plan, con lo que sigue configurado y un botón para quitarlo.
 - **Las duraciones de la sesión dejan de aplicarse.** Cada inicio de sesión dura lo mismo que en la Community Edition. Las duraciones se quedan en la base de datos y vuelven a aplicarse cuando vuelva a cambiar.
+- **Ayuda y soporte vuelve a los valores predeterminados de OneUptime.** Tus ajustes guardados permanecen en la base de datos y vuelven a aplicarse cuando cambias de nuevo.
 - **Las páginas de ajustes Enterprise muestran un aviso para mejorar el plan.** Por la API todavía puede leer y eliminar la configuración Enterprise y restablecer un token bearer de SCIM, pero no crear ni cambiar nada más. El registro de auditoría no se puede activar.
 - **Los paneles Health Enterprise, la Query Console y las alertas de salud de PostgreSQL y Valkey se detienen.** La supervisión de capacidad y la depuración de ClickHouse, el estado de las migraciones y el paquete de soporte siguen funcionando.
 

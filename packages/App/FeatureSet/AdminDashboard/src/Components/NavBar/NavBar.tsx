@@ -127,7 +127,7 @@ const DashboardNavbar: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.ENTERPRISE_LICENSES] as Route,
             ),
             activeRoute: RouteMap[PageMap.ENTERPRISE_LICENSES],
-            icon: IconProp.Lock,
+            icon: IconProp.Key,
             iconColor: "violet",
             category: managementCategory,
           } as MoreMenuItem,

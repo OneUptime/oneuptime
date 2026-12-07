@@ -9,9 +9,13 @@
  * kubectl alone, and the Compose checks as the installation in the folder
  * has them (Scripts/Install/OneDoctor.js). Either prints findings with the
  * same ids and levels, the same JSON with --json (DoctorReport.schema.json),
- * and exits 0 when nothing is to fix, 1 when something is, 2 when the
- * checks could not run - an option the target does not take included,
- * which its doctor refuses in its own words.
+ * and exits 0 when nothing is to fix and 1 when something is. --compose
+ * exits 2 only when npm run doctor could not run or finish - an option it
+ * does not take included, which it refuses in its own words - and lists a
+ * check of OneUptime's own that could not run without changing its code.
+ * --kubernetes, as diagnose.sh, exits 2 when nothing could be checked - an
+ * option it does not take included - and when nothing is to fix but a check
+ * could not run: one of its own, or one of OneUptime's own (#13101).
  */
 
 export type InstallationTarget = "compose" | "kubernetes";

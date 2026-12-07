@@ -648,4 +648,43 @@ describe("Tabs URL query param syncing (#11678)", () => {
       "true",
     );
   });
+
+  test("re-claims ?tab cleanly when transitioning from one tabbed page to another in a single commit", () => {
+    window.history.replaceState(null, "", "/page-a?tab=alert-rules");
+
+    const { rerender, getByRole } = render(
+      <Tabs
+        key="page-a"
+        label="Page A"
+        tabs={sections}
+        onTabChange={getJestMockFunction()}
+      />,
+    );
+
+    expect(getByRole("tab", { name: "Alert Rules" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Simulate a SPA route transition to a different tabbed page carrying ?tab=audit-log.
+    window.history.replaceState(null, "", "/page-b?tab=audit-log");
+
+    rerender(
+      <Tabs
+        key="page-b"
+        label="Page B"
+        tabs={sections}
+        onTabChange={getJestMockFunction()}
+      />,
+    );
+
+    expect(getByRole("tab", { name: "Audit Log" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Incoming page owns ?tab and syncs subsequent clicks.
+    fireEvent.click(getByRole("tab", { name: "Alert Rules" }));
+    expect(window.location.search).toBe("?tab=alert-rules");
+  });
 });

@@ -2286,6 +2286,10 @@ describe("Administrative notification rule edit guards", () => {
       expect(mail.subject).toContain("deleted");
       expect(mail.vars.message).toContain("no longer be notified");
       expect(mail.vars.message).toContain(ADMIN_EMAIL);
+      // Link opens On-Call Rules ("How to Reach Me"), not Notification Methods.
+      expect(mail.vars.message).toContain(
+        `/${PROJECT_ID.toString()}/user-settings/on-call-rules"`,
+      );
     });
 
     test("deleting your own rules is neither audited as administrative nor announced", async () => {

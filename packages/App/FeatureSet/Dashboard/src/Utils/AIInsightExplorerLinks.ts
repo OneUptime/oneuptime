@@ -80,10 +80,17 @@ export const LATENCY_REGRESSION_WINDOW_MINUTES: number = 60;
 export const METRIC_DRIFT_WINDOW_MINUTES: number = 14 * 24 * 60;
 export const EXCEPTION_INSIGHT_WINDOW_MINUTES: number = 24 * 60;
 export const DEPLOY_REGRESSION_WINDOW_MINUTES: number = 2 * 60;
+export const FEATURE_FLAG_REGRESSION_WINDOW_MINUTES: number = 60;
 // Common/Utils/Logs/LogInsight's LOG_INSIGHT_WINDOW_MINUTES (pinned in tests).
 export const LOG_FINDING_WINDOW_MINUTES: number = 60;
 // Utils/Metrics/MetricInsight: each look reads one whole hour.
 export const METRIC_INSIGHT_WINDOW_MINUTES: number = 60;
+// LLM quality/loop/cost detectors: recent 1-hour detection window.
+export const LLM_INSIGHT_WINDOW_MINUTES: number = 60;
+// RUM UX detectors: 1h for frustration/vitals, 6h for product funnels.
+export const RUM_FRUSTRATION_WINDOW_MINUTES: number = 60;
+export const RUM_WEB_VITALS_WINDOW_MINUTES: number = 60;
+export const PRODUCT_FUNNEL_WINDOW_MINUTES: number = 6 * 60;
 
 // What a metric name's parts are joined by: not words a search finds it by.
 const METRIC_NAME_SEPARATORS: RegExp = /[._\-/:]/g;
@@ -109,7 +116,8 @@ export type InsightExplorerTarget =
   | "logs"
   | "traces"
   | "exceptions"
-  | "profiles";
+  | "profiles"
+  | "rum";
 
 /**
  * The insight fields the link builder reads. All optional and
@@ -193,6 +201,34 @@ export interface AIInsightExplorerLinkInput {
         searchText?: string | undefined;
         severities?: Array<string> | undefined;
         operationName?: string | undefined;
+        windowStartTime?: string | undefined;
+        windowEndTime?: string | undefined;
+      }
+    | undefined;
+  /** RUM frustration spike evidence fields for deep-linking into Session Replay. */
+  rumFrustration?:
+    | {
+        rumApplicationId?: string | undefined;
+        route?: string | undefined;
+        windowStartTime?: string | undefined;
+        windowEndTime?: string | undefined;
+      }
+    | undefined;
+  /** RUM Web Vitals regression evidence fields for deep-linking into the RUM overview. */
+  rumWebVitals?:
+    | {
+        rumApplicationId?: string | undefined;
+        metricName?: string | undefined;
+        route?: string | undefined;
+        windowStartTime?: string | undefined;
+        windowEndTime?: string | undefined;
+      }
+    | undefined;
+  /** Product analytics funnel drop evidence fields for deep-linking into Funnels. */
+  productFunnel?:
+    | {
+        rumApplicationId?: string | undefined;
+        savedViewId?: string | undefined;
         windowStartTime?: string | undefined;
         windowEndTime?: string | undefined;
       }
@@ -298,6 +334,14 @@ export const getInsightDetectionWindow: GetInsightDetectionWindowFunction =
       case AIInsightType.DeployRegression:
         windowMinutes = DEPLOY_REGRESSION_WINDOW_MINUTES;
         break;
+      case AIInsightType.LlmBadAnswerSpike:
+      case AIInsightType.LlmToolLoop:
+      case AIInsightType.LlmCostRegression:
+        windowMinutes = LLM_INSIGHT_WINDOW_MINUTES;
+        break;
+      case AIInsightType.FeatureFlagRegression:
+        windowMinutes = FEATURE_FLAG_REGRESSION_WINDOW_MINUTES;
+        break;
       case AIInsightType.MetricDrift:
         windowMinutes = METRIC_DRIFT_WINDOW_MINUTES;
         break;
@@ -305,6 +349,15 @@ export const getInsightDetectionWindow: GetInsightDetectionWindowFunction =
       case AIInsightType.ExceptionSpike:
       case AIInsightType.ExceptionMissingStackTrace:
         windowMinutes = EXCEPTION_INSIGHT_WINDOW_MINUTES;
+        break;
+      case AIInsightType.RumFrustrationSpike:
+        windowMinutes = RUM_FRUSTRATION_WINDOW_MINUTES;
+        break;
+      case AIInsightType.RumWebVitalsRegression:
+        windowMinutes = RUM_WEB_VITALS_WINDOW_MINUTES;
+        break;
+      case AIInsightType.ProductFunnelDrop:
+        windowMinutes = PRODUCT_FUNNEL_WINDOW_MINUTES;
         break;
       default:
         return null;
@@ -885,9 +938,13 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
         };
       }
 
-      // A deploy regression is proven or disproven in its service's spans too.
+      // A deploy, feature-flag, or LLM span insight is investigated in its service's spans.
       case AIInsightType.TraceLatencyRegression:
-      case AIInsightType.DeployRegression: {
+      case AIInsightType.DeployRegression:
+      case AIInsightType.FeatureFlagRegression:
+      case AIInsightType.LlmBadAnswerSpike:
+      case AIInsightType.LlmToolLoop:
+      case AIInsightType.LlmCostRegression: {
         const window: InsightDetectionWindow | null = getInsightDetectionWindow(
           {
             insightType: input.insightType,
@@ -1146,6 +1203,113 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
           // An unroutable value: no action rather than a crash.
           return null;
         }
+      }
+
+      case AIInsightType.RumFrustrationSpike: {
+        const rumAppId: string | null = trimmedOrNull(
+          input.rumFrustration?.rumApplicationId,
+        );
+        if (rumAppId) {
+          try {
+            return {
+              target: "rum",
+              label: "Open in Session Replay",
+              icon: IconProp.CursorArrowRays,
+              route: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY] as Route,
+                { modelId: rumAppId },
+              ),
+              dropped: [],
+            };
+          } catch {
+            // Unroutable id — fall back to the RUM applications list.
+          }
+        }
+
+        return {
+          target: "rum",
+          label: "Open in RUM",
+          icon: IconProp.Globe,
+          route: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.RUM_APPLICATIONS] as Route,
+          ),
+          dropped: trimmedOrNull(input.serviceName) ? ["serviceIds"] : [],
+        };
+      }
+
+      case AIInsightType.RumWebVitalsRegression: {
+        const rumAppId: string | null = trimmedOrNull(
+          input.rumWebVitals?.rumApplicationId,
+        );
+        if (rumAppId) {
+          try {
+            return {
+              target: "rum",
+              label: "Open in RUM",
+              icon: IconProp.Gauge,
+              route: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.RUM_APPLICATION_VIEW] as Route,
+                { modelId: rumAppId },
+              ),
+              dropped: [],
+            };
+          } catch {
+            // Unroutable id — fall back to the RUM applications list.
+          }
+        }
+
+        return {
+          target: "rum",
+          label: "Open in RUM",
+          icon: IconProp.Globe,
+          route: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.RUM_APPLICATIONS] as Route,
+          ),
+          dropped: trimmedOrNull(input.serviceName) ? ["serviceIds"] : [],
+        };
+      }
+
+      case AIInsightType.ProductFunnelDrop: {
+        const rumAppId: string | null = trimmedOrNull(
+          input.productFunnel?.rumApplicationId,
+        );
+        if (rumAppId) {
+          try {
+            const baseRoute: Route = RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_FUNNELS
+              ] as Route,
+              { modelId: rumAppId },
+            );
+            const savedViewId: string | null = trimmedOrNull(
+              input.productFunnel?.savedViewId,
+            );
+            const finalRoute: Route | null = savedViewId
+              ? withQueryParams(baseRoute, { view: savedViewId })
+              : baseRoute;
+            if (finalRoute) {
+              return {
+                target: "rum",
+                label: "Open in Funnels",
+                icon: IconProp.Funnel,
+                route: finalRoute,
+                dropped: [],
+              };
+            }
+          } catch {
+            // Unroutable id — fall back to the RUM applications list.
+          }
+        }
+
+        return {
+          target: "rum",
+          label: "Open in RUM",
+          icon: IconProp.Globe,
+          route: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.RUM_APPLICATIONS] as Route,
+          ),
+          dropped: trimmedOrNull(input.serviceName) ? ["serviceIds"] : [],
+        };
       }
 
       default:

@@ -81,6 +81,14 @@ export interface RecordServices {
   connectedServiceIds: Set<string>;
 }
 
+// Per-service blast radius on the Service Map, excluding the service itself.
+export interface ServiceBlastRadius {
+  // Distinct project services connected in either direction (callers + callees).
+  connectedServiceCount: number;
+  // Distinct project services that depend on (call) this service.
+  dependentServiceCount: number;
+}
+
 export default class ConnectedServices {
   /*
    * What a rule that groups by connected services adds to a record's
@@ -440,6 +448,293 @@ export default class ConnectedServices {
     }
 
     return connected;
+  }
+
+  /*
+   * Per-service Service Map blast radius in a single bounded batch: for each
+   * service id, how many other project Services are connected to it on the
+   * Service Map and how many depend on (call) it. Returns an empty map when
+   * none of the requested services have Service Map relationships, so projects
+   * without topology data are not penalized as isolated.
+   */
+  @CaptureSpan()
+  public static async readBlastRadiusByServiceId(data: {
+    projectId: ObjectID;
+    serviceIds: Iterable<string>;
+  }): Promise<Map<string, ServiceBlastRadius>> {
+    const result: Map<string, ServiceBlastRadius> = new Map<
+      string,
+      ServiceBlastRadius
+    >();
+    const graph: {
+      connectedByService: Map<string, Set<string>>;
+      dependentsByService: Map<string, Set<string>>;
+      hasAnyServiceEdge: boolean;
+    } = await ConnectedServices.readServiceGraph(data);
+
+    if (!graph.hasAnyServiceEdge) {
+      return result;
+    }
+
+    for (const [serviceId, connectedSet] of graph.connectedByService) {
+      result.set(serviceId, {
+        connectedServiceCount: connectedSet.size,
+        dependentServiceCount:
+          graph.dependentsByService.get(serviceId)?.size || 0,
+      });
+    }
+
+    return result;
+  }
+
+  /*
+   * Per-service 1-hop Service Map adjacency in a single bounded batch: for
+   * each requested service id that has at least one connected project Service
+   * (either caller or callee), returns the set of connected service ids
+   * (excluding the service itself and excluding non-Service nodes).
+   */
+  @CaptureSpan()
+  public static async readAdjacentServiceIdsByServiceId(data: {
+    projectId: ObjectID;
+    serviceIds: Iterable<string>;
+  }): Promise<Map<string, Set<string>>> {
+    const result: Map<string, Set<string>> = new Map<string, Set<string>>();
+    const graph: {
+      connectedByService: Map<string, Set<string>>;
+      dependentsByService: Map<string, Set<string>>;
+      hasAnyServiceEdge: boolean;
+    } = await ConnectedServices.readServiceGraph(data);
+
+    if (!graph.hasAnyServiceEdge) {
+      return result;
+    }
+
+    for (const [serviceId, connectedSet] of graph.connectedByService) {
+      if (connectedSet.size > 0) {
+        result.set(serviceId, connectedSet);
+      }
+    }
+
+    return result;
+  }
+
+  private static async readServiceGraph(data: {
+    projectId: ObjectID;
+    serviceIds: Iterable<string>;
+  }): Promise<{
+    connectedByService: Map<string, Set<string>>;
+    dependentsByService: Map<string, Set<string>>;
+    hasAnyServiceEdge: boolean;
+  }> {
+    const connectedByService: Map<string, Set<string>> = new Map<
+      string,
+      Set<string>
+    >();
+    const dependentsByService: Map<string, Set<string>> = new Map<
+      string,
+      Set<string>
+    >();
+    const requestedIds: Array<string> = [];
+    const requestedSet: Set<string> = new Set<string>();
+
+    for (const rawId of data.serviceIds) {
+      const normalized: string = ConnectedServices.key(rawId);
+
+      if (normalized && !requestedSet.has(normalized)) {
+        requestedSet.add(normalized);
+        requestedIds.push(normalized);
+
+        if (requestedIds.length >= MAX_RECORDS_READ) {
+          break;
+        }
+      }
+    }
+
+    if (requestedIds.length === 0) {
+      return {
+        connectedByService,
+        dependentsByService,
+        hasAnyServiceEdge: false,
+      };
+    }
+
+    const items: Array<InventoryItem> = await InventoryItemService.findBy({
+      query: {
+        projectId: data.projectId,
+        resourceType: "Service",
+        resourceId: QueryHelper.any(
+          requestedIds.map((id: string): ObjectID => {
+            return new ObjectID(id);
+          }),
+        ),
+      },
+      select: { _id: true, entityKey: true, resourceId: true },
+      limit: MAX_RECORDS_READ,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    const entityKeyToServiceId: Map<string, string> = new Map<string, string>();
+    const keys: Array<string> = [];
+
+    for (const item of items) {
+      const entityKey: string = item.entityKey || "";
+      const serviceId: string = ConnectedServices.key(item.resourceId);
+
+      if (!entityKey || !serviceId) {
+        continue;
+      }
+
+      if (!entityKeyToServiceId.has(entityKey)) {
+        entityKeyToServiceId.set(entityKey, serviceId);
+        keys.push(entityKey);
+      }
+    }
+
+    if (keys.length === 0) {
+      return {
+        connectedByService,
+        dependentsByService,
+        hasAnyServiceEdge: false,
+      };
+    }
+
+    const [calls, callers]: [
+      Array<InventoryItemRelationship>,
+      Array<InventoryItemRelationship>,
+    ] = await Promise.all([
+      InventoryItemRelationshipService.findBy({
+        query: {
+          projectId: data.projectId,
+          relationshipType: EntityRelationshipType.DependsOn,
+          fromEntityKey: QueryHelper.any(keys),
+        },
+        select: { _id: true, fromEntityKey: true, toEntityKey: true },
+        limit: MAX_RECORDS_READ,
+        skip: 0,
+        props: { isRoot: true },
+      }),
+      InventoryItemRelationshipService.findBy({
+        query: {
+          projectId: data.projectId,
+          relationshipType: EntityRelationshipType.DependsOn,
+          toEntityKey: QueryHelper.any(keys),
+        },
+        select: { _id: true, fromEntityKey: true, toEntityKey: true },
+        limit: MAX_RECORDS_READ,
+        skip: 0,
+        props: { isRoot: true },
+      }),
+    ]);
+
+    if (calls.length === 0 && callers.length === 0) {
+      return {
+        connectedByService,
+        dependentsByService,
+        hasAnyServiceEdge: false,
+      };
+    }
+
+    const neighbourKeys: Set<string> = new Set<string>();
+
+    for (const relationship of [...calls, ...callers]) {
+      for (const key of [
+        relationship.fromEntityKey,
+        relationship.toEntityKey,
+      ]) {
+        if (key && !entityKeyToServiceId.has(key)) {
+          neighbourKeys.add(key);
+        }
+      }
+    }
+
+    if (neighbourKeys.size > 0) {
+      const neighbours: Array<InventoryItem> =
+        await InventoryItemService.findBy({
+          query: {
+            projectId: data.projectId,
+            resourceType: "Service",
+            entityKey: QueryHelper.any(
+              Array.from(neighbourKeys).slice(0, MAX_RECORDS_READ),
+            ),
+          },
+          select: { _id: true, entityKey: true, resourceId: true },
+          limit: MAX_RECORDS_READ,
+          skip: 0,
+          props: { isRoot: true },
+        });
+
+      for (const neighbour of neighbours) {
+        const entityKey: string = neighbour.entityKey || "";
+        const serviceId: string = ConnectedServices.key(neighbour.resourceId);
+
+        if (entityKey && serviceId) {
+          entityKeyToServiceId.set(entityKey, serviceId);
+        }
+      }
+    }
+
+    for (const serviceId of entityKeyToServiceId.values()) {
+      if (requestedSet.has(serviceId)) {
+        if (!connectedByService.has(serviceId)) {
+          connectedByService.set(serviceId, new Set<string>());
+        }
+        if (!dependentsByService.has(serviceId)) {
+          dependentsByService.set(serviceId, new Set<string>());
+        }
+      }
+    }
+
+    const seenEdges: Set<string> = new Set<string>();
+
+    for (const relationship of [...calls, ...callers]) {
+      const fromKey: string = relationship.fromEntityKey || "";
+      const toKey: string = relationship.toEntityKey || "";
+
+      if (!fromKey || !toKey) {
+        continue;
+      }
+
+      const edgeKey: string = `${fromKey}->${toKey}`;
+
+      if (seenEdges.has(edgeKey)) {
+        continue;
+      }
+
+      seenEdges.add(edgeKey);
+
+      const fromServiceId: string | undefined =
+        entityKeyToServiceId.get(fromKey);
+      const toServiceId: string | undefined = entityKeyToServiceId.get(toKey);
+
+      if (!fromServiceId || !toServiceId || fromServiceId === toServiceId) {
+        continue;
+      }
+
+      if (requestedSet.has(fromServiceId)) {
+        connectedByService.get(fromServiceId)?.add(toServiceId);
+      }
+
+      if (requestedSet.has(toServiceId)) {
+        connectedByService.get(toServiceId)?.add(fromServiceId);
+        dependentsByService.get(toServiceId)?.add(fromServiceId);
+      }
+    }
+
+    let hasAnyServiceEdge: boolean = false;
+
+    for (const neighbours of connectedByService.values()) {
+      if (neighbours.size > 0) {
+        hasAnyServiceEdge = true;
+        break;
+      }
+    }
+
+    return {
+      connectedByService,
+      dependentsByService,
+      hasAnyServiceEdge,
+    };
   }
 
   /*

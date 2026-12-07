@@ -150,7 +150,7 @@ The probe's DNS server does not know the host name. Check the name, or enter the
 :::details Packet loss and jitter are empty
 The probe that ran the check cannot send pings, so it checked TCP port `80` instead, which measures neither. Run the monitor on a probe that is allowed to send ICMP.
 
-The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
+The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings. A global probe is run by whoever runs your OneUptime server, not by your project, so its result gives no reason: pick another probe under **Configuration → Probes & Interval**, such as a custom probe that can send pings.
 :::
 
 ## Next steps

@@ -22,6 +22,11 @@ import { SummaryFact, SummaryFacts } from "./SummaryFacts";
  * give it back its pings - the words of OneUptime Health's finding for a
  * probe that cannot ping. Nothing for a real ping, or a result of a probe
  * from before it said.
+ *
+ * A global probe's result says it was a TCP connection all the same, but
+ * not the probe's self-check, which OneUptime keeps from it, nor a fix for
+ * a probe only the server's operator runs: what a project's member can do
+ * instead (#13049).
  */
 
 export const PING_FALLBACK_FACTS_TEST_ID: string = "ping-monitor-fallback";
@@ -32,6 +37,7 @@ export const PING_FALLBACK_COPY: {
   title: string;
   checkedWith: string;
   fix: Record<PingFallbackCause, string>;
+  globalProbeFix: string;
 } = {
   title: translationKey("Checked With"),
   checkedWith: translationKey(
@@ -45,6 +51,9 @@ export const PING_FALLBACK_COPY: {
       "ICMP is blocked on the probe's network. Allow outbound ICMP from the probe so ping monitors use native ICMP.",
     ),
   },
+  globalProbeFix: translationKey(
+    "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.",
+  ),
 };
 
 export interface ComponentProps {
@@ -63,6 +72,8 @@ const PingFallbackFacts: FunctionComponent<ComponentProps> = (
     return <></>;
   }
 
+  const isGlobalProbe: boolean = pingFallback.isGlobalProbe === true;
+
   return (
     <SummaryFacts dataTestId={PING_FALLBACK_FACTS_TEST_ID}>
       <SummaryFact
@@ -76,7 +87,7 @@ const PingFallbackFacts: FunctionComponent<ComponentProps> = (
                 port: String(pingFallback.port),
               })}
             </p>
-            {pingFallback.reason ? (
+            {pingFallback.reason && !isGlobalProbe ? (
               <ProbeMessageLine
                 message={pingFallback.reason}
                 dataTestId={PING_FALLBACK_REASON_TEST_ID}
@@ -86,7 +97,9 @@ const PingFallbackFacts: FunctionComponent<ComponentProps> = (
             )}
             <p>
               {translator.translateText(
-                PING_FALLBACK_COPY.fix[pingFallback.cause],
+                isGlobalProbe
+                  ? PING_FALLBACK_COPY.globalProbeFix
+                  : PING_FALLBACK_COPY.fix[pingFallback.cause],
               )}
             </p>
           </div>

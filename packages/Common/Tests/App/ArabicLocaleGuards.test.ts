@@ -252,6 +252,9 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "Valkey",
     "Wasabi",
     "WhatsApp",
+    // Meta's own products, by their names, in Settings > WhatsApp's set-up steps (#13268).
+    "Meta Business Manager",
+    "Meta WhatsApp",
     "Windows",
     // The product's name, from a shared file it draws, as the Dashboard keeps it.
     "XCP-ng",

@@ -3,6 +3,7 @@ import {
   KUBECONFIG_CREDENTIAL_TYPE,
   RUNNER_FEATURES,
   RUNNER_FEATURE_KUBECTL_SCRIPT,
+  RUNNER_FEATURE_MCP_PROXY,
   RUNNER_FEATURE_SSH_HOST_KEY,
   readRunnerFeatures,
 } from "../../../Types/Runbook/RunnerFeatures";
@@ -73,13 +74,15 @@ describe("shellQuote", () => {
 });
 
 describe("what a Runner says it can run", () => {
-  test("this build runs kubectl scripts, and checks an SSH machine's host key", () => {
+  test("this build runs kubectl scripts, checks SSH host keys, and proxies MCP calls", () => {
     expect(RUNNER_FEATURES).toEqual([
       RUNNER_FEATURE_KUBECTL_SCRIPT,
       RUNNER_FEATURE_SSH_HOST_KEY,
+      RUNNER_FEATURE_MCP_PROXY,
     ]);
     expect(RUNNER_FEATURE_KUBECTL_SCRIPT).toBe("kubectl-script");
     expect(RUNNER_FEATURE_SSH_HOST_KEY).toBe("ssh-host-key");
+    expect(RUNNER_FEATURE_MCP_PROXY).toBe("mcp-proxy");
     expect(KUBECONFIG_CREDENTIAL_TYPE).toBe("Kubeconfig");
   });
 

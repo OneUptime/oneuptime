@@ -161,6 +161,38 @@ enum CodeFixTaskType {
    * of production while it works (CodeAgentTelemetryScope).
    */
   FixSensitiveDataInTelemetry = "FixSensitiveDataInTelemetry",
+  /*
+   * Fix a frontend UX regression detected in RUM telemetry (#13208): user
+   * frustration spikes (rage/dead/error clicks), Core Web Vitals regressions
+   * (LCP/INP/CLS), or product funnel conversion drops. Its whole context -
+   * route, failing selector/component hint, frustration breakdown, source-
+   * mapped browser JS errors, linked network errors, Web Vitals evidence, and
+   * funnel evidence - is captured into AIRun.taskContext.rumUxFix at trigger
+   * time. Post-deploy verification is handled by FixProductionCheck.RumUx.
+   */
+  FixRumUx = "FixRumUx",
+  /*
+   * Right-size over-provisioned Kubernetes pod CPU/memory requests or cloud
+   * resource instance types in the infrastructure-as-code repository that
+   * declares them (Terraform, Helm, Kustomize, Kubernetes manifests, #13211).
+   * Locates the owning repository and manifest paths via DeclaredCodeOwner,
+   * enforces observed-peak + safety-headroom floors, and opens a pull request
+   * verified post-deploy for both realized savings and zero OOMKill /
+   * CPU-throttling / p99-latency regressions.
+   */
+  FixCostOptimization = "FixCostOptimization",
+  /*
+   * Self-improving AI app regression fix (#13210): takes clustered,
+   * privacy-redacted production LLM failure signatures (bad-answer spikes,
+   * agent tool loops, and cost/token regressions from #13209 — never raw
+   * prompts, completions, raw tool arguments, or end-user PII), synthesizes a
+   * deterministic golden eval regression test in the repository, and proposes
+   * a minimal scoped prompt, tool-schema, max-tokens, circuit-breaker, or
+   * model-routing pull request. Verified post-deploy by LlmQualityFixWatch
+   * against OpenTelemetry gen_ai.* spans for target failure-rate / cost drop
+   * without latency or service-health regressions.
+   */
+  FixLlmQuality = "FixLlmQuality",
 }
 
 export default CodeFixTaskType;
@@ -231,6 +263,9 @@ export class CodeFixTaskTypeHelper {
       case CodeFixTaskType.CodeRequest:
       case CodeFixTaskType.FixInfrastructureCode:
       case CodeFixTaskType.FixSensitiveDataInTelemetry:
+      case CodeFixTaskType.FixRumUx:
+      case CodeFixTaskType.FixCostOptimization:
+      case CodeFixTaskType.FixLlmQuality:
         return CodeFixContextKind.TaskContext;
       default:
         return CodeFixContextKind.TelemetryException;
@@ -360,6 +395,9 @@ export class CodeFixTaskTypeHelper {
       CodeFixTaskType.FixFromIncident,
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
+      CodeFixTaskType.FixRumUx,
+      CodeFixTaskType.FixCostOptimization,
+      CodeFixTaskType.FixLlmQuality,
     ];
   }
 
@@ -407,7 +445,10 @@ export class CodeFixTaskTypeHelper {
         return (
           taskType !== CodeFixTaskType.CodeRequest &&
           taskType !== CodeFixTaskType.FixInfrastructureCode &&
-          taskType !== CodeFixTaskType.FixSensitiveDataInTelemetry
+          taskType !== CodeFixTaskType.FixSensitiveDataInTelemetry &&
+          taskType !== CodeFixTaskType.FixRumUx &&
+          taskType !== CodeFixTaskType.FixCostOptimization &&
+          taskType !== CodeFixTaskType.FixLlmQuality
         );
       },
     );

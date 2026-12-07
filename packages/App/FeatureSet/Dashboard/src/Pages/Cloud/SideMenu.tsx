@@ -142,6 +142,11 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.CLOUD_COST_GROUPS] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.CLOUD_COST_GROUP_VIEW] as Route,
+            ),
+          ],
           icon: IconProp.RectangleStack,
         },
         {
@@ -202,7 +207,7 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.CLOUD_FORECAST] as Route,
             ),
           },
-          icon: IconProp.ChartBar,
+          icon: IconProp.ArrowTrendingUp,
         },
         /*
          * The tags every resource must carry, how much of the spend carries
@@ -229,7 +234,7 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.CLOUD_REPORTS] as Route,
             ),
           },
-          icon: IconProp.Report,
+          icon: IconProp.DocumentChartBar,
         },
       ],
     },

@@ -35,6 +35,9 @@ export const INSIGHT_TYPE_LABELS: Record<AIInsightType, string> = {
   [AIInsightType.MetricDrift]: translationKey("Metric Drift"),
   [AIInsightType.DataDrift]: translationKey("Data Drift"),
   [AIInsightType.DeployRegression]: translationKey("Deploy Regression"),
+  [AIInsightType.FeatureFlagRegression]: translationKey(
+    "Feature Flag Regression",
+  ),
   [AIInsightType.ProfileHotspot]: translationKey("Slow Code"),
   [AIInsightType.TraceSlowOperation]: translationKey("Slow Operation"),
   [AIInsightType.TraceFailingOperation]: translationKey("Failing Operation"),
@@ -53,6 +56,14 @@ export const INSIGHT_TYPE_LABELS: Record<AIInsightType, string> = {
   [AIInsightType.MetricMissingRequestMetrics]: translationKey(
     "Missing Request Metrics",
   ),
+  [AIInsightType.LlmBadAnswerSpike]: translationKey("AI Bad Answer Spike"),
+  [AIInsightType.LlmToolLoop]: translationKey("AI Tool Loop"),
+  [AIInsightType.LlmCostRegression]: translationKey("AI Cost Regression"),
+  [AIInsightType.RumFrustrationSpike]: translationKey("Frustration Spike"),
+  [AIInsightType.RumWebVitalsRegression]: translationKey(
+    "Web Vitals Regression",
+  ),
+  [AIInsightType.ProductFunnelDrop]: translationKey("Funnel Conversion Drop"),
 };
 
 /*
@@ -138,6 +149,7 @@ const INSIGHT_TYPE_ICONS: Record<AIInsightType, IconProp> = {
   [AIInsightType.MetricDrift]: IconProp.ArrowTrendingUp,
   [AIInsightType.DataDrift]: IconProp.Database,
   [AIInsightType.DeployRegression]: IconProp.CloudArrowUp,
+  [AIInsightType.FeatureFlagRegression]: IconProp.Flag,
   [AIInsightType.ProfileHotspot]: IconProp.Gauge,
   [AIInsightType.TraceSlowOperation]: IconProp.Waterfall,
   [AIInsightType.TraceFailingOperation]: IconProp.XCircle,
@@ -150,6 +162,12 @@ const INSIGHT_TYPE_ICONS: Record<AIInsightType, IconProp> = {
   [AIInsightType.MetricHistogramBuckets]: IconProp.ChartBar,
   [AIInsightType.MetricMissingMetrics]: IconProp.EyeSlash,
   [AIInsightType.MetricMissingRequestMetrics]: IconProp.SignalSlash,
+  [AIInsightType.LlmBadAnswerSpike]: IconProp.ShieldExclamation,
+  [AIInsightType.LlmToolLoop]: IconProp.ArrowPath,
+  [AIInsightType.LlmCostRegression]: IconProp.CurrencyDollar,
+  [AIInsightType.RumFrustrationSpike]: IconProp.CursorArrowRays,
+  [AIInsightType.RumWebVitalsRegression]: IconProp.Gauge,
+  [AIInsightType.ProductFunnelDrop]: IconProp.Funnel,
 };
 
 export function getInsightTypeLabel(

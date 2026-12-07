@@ -889,6 +889,18 @@ const SETTINGS = {
     path: "mcpOAuth.disableClientIdMetadataDocuments",
     as: asBoolean,
   },
+  EXTERNAL_MCP_CONNECT_TIMEOUT_MS: {
+    path: "externalMcp.connectTimeoutInMs",
+    as: asInteger,
+  },
+  EXTERNAL_MCP_LIST_TIMEOUT_MS: {
+    path: "externalMcp.listTimeoutInMs",
+    as: asInteger,
+  },
+  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: {
+    path: "externalMcp.toolCallTimeoutInMs",
+    as: asInteger,
+  },
   SOURCE_MAP_MAX_MAPS_PER_RELEASE: {
     path: "sourceMaps.maxMapsPerRelease",
     as: asInteger,
@@ -1405,6 +1417,65 @@ const OTHER_SETTINGS = {
     reason:
       "a change of ENCRYPTION_SECRET is not finished: finish it first (npm run rotate-encryption-secret -- --apply), then export again",
   },
+  /*
+   * HTTPS and TLS to a ClickHouse of your own, and the client certificate a
+   * Valkey of your own may ask for: the chart has a value for each. OneUptime
+   * turns a datastore's TLS on for a CA, a certificate and key, or its
+   * *_TLS_ENABLED, while the chart gives the pods a CA, certificate or key
+   * only with tls.enabled on, so each of them turns it on (also).
+   */
+  CLICKHOUSE_IS_HOST_HTTPS: {
+    store: "clickhouse",
+    bundled: { reason: OWN_CLICKHOUSE },
+    external: { path: "externalClickhouse.isHostHttps", as: asBoolean },
+  },
+  CLICKHOUSE_TLS_ENABLED: {
+    store: "clickhouse",
+    bundled: { reason: OWN_CLICKHOUSE },
+    external: { path: "externalClickhouse.tls.enabled", as: asBoolean },
+  },
+  CLICKHOUSE_TLS_CA: {
+    store: "clickhouse",
+    bundled: { reason: OWN_CLICKHOUSE },
+    external: {
+      path: "externalClickhouse.tls.ca",
+      also: { "externalClickhouse.tls.enabled": true },
+    },
+  },
+  CLICKHOUSE_TLS_CERT: {
+    store: "clickhouse",
+    bundled: { reason: OWN_CLICKHOUSE },
+    external: {
+      path: "externalClickhouse.tls.cert",
+      also: { "externalClickhouse.tls.enabled": true },
+    },
+  },
+  CLICKHOUSE_TLS_KEY: {
+    store: "clickhouse",
+    bundled: { reason: OWN_CLICKHOUSE },
+    external: {
+      path: "externalClickhouse.tls.key",
+      also: { "externalClickhouse.tls.enabled": true },
+    },
+  },
+  VALKEY_TLS_CERT: {
+    store: "valkey",
+    fallback: ["REDIS_TLS_CERT"],
+    bundled: { reason: OWN_VALKEY },
+    external: {
+      path: "externalValkey.tls.cert",
+      also: { "externalValkey.tls.enabled": true },
+    },
+  },
+  VALKEY_TLS_KEY: {
+    store: "valkey",
+    fallback: ["REDIS_TLS_KEY"],
+    bundled: { reason: OWN_VALKEY },
+    external: {
+      path: "externalValkey.tls.key",
+      also: { "externalValkey.tls.enabled": true },
+    },
+  },
   COMPOSE_PROFILES: {
     reason:
       "Docker Compose's optional services: ClamAV and PgBouncer go across with CLAMAV_HOST and DATABASE_HOST, and on the chart worker.enabled and telemetryWriter.enabled run the scale overlay's services",
@@ -1430,6 +1501,19 @@ const ALIASES = [
   "REDIS_TLS_SENTINEL_MODE",
   "REDIS_TLS_ENABLED",
 ];
+
+// The setting whose row reads an older name as its fallback: VALKEY_TLS_CERT for REDIS_TLS_CERT.
+const readerOfAlias = (alias) => {
+  for (const table of [SETTINGS, OTHER_SETTINGS]) {
+    for (const name of Object.keys(table)) {
+      if ((table[name].fallback || []).indexOf(alias) !== -1) {
+        return name;
+      }
+    }
+  }
+
+  return null;
+};
 
 // The hosts that are the PostgreSQL, ClickHouse and Valkey Docker Compose runs.
 const STORES = {
@@ -1544,11 +1628,21 @@ const exportHelmValues = (settings, defaults) => {
     keys.push(key);
   }
 
+  /*
+   * An older name is read through the row of the newer one (fallback), so
+   * that row is visited even when config.env holds only the older name: as
+   * REDIS_TLS_CERT for VALKEY_TLS_CERT, which config.example.env leaves out.
+   */
   for (const key of settings.keys()) {
-    if (!defaults.has(key)) {
-      keys.push(key);
+    const name = ALIASES.indexOf(key) !== -1 ? readerOfAlias(key) : key;
+
+    if (name && !defaults.has(name) && keys.indexOf(name) === -1) {
+      keys.push(name);
     }
   }
+
+  // What the settings carried turn on with them (also), set once all are in.
+  const alsoSet = [];
 
   for (const key of keys) {
     if (ALIASES.indexOf(key) !== -1) {
@@ -1664,10 +1758,21 @@ const exportHelmValues = (settings, defaults) => {
     }
 
     for (const dotted of Object.keys(spec.also || {})) {
-      setValueAt(values, dotted, spec.also[dotted]);
+      alsoSet.push({ path: dotted, value: spec.also[dotted] });
     }
 
     carried.push({ key: key, to: paths.join(", ") });
+  }
+
+  /*
+   * Set after every setting, so that none config.env lists later undoes
+   * them: a CA, client certificate or key turns its datastore's TLS on
+   * even beside *_TLS_ENABLED=false, as OneUptime turns TLS on for a CA,
+   * or a certificate and its key, whatever *_TLS_ENABLED says, and the chart
+   * gives the pods none of them with tls.enabled off.
+   */
+  for (const entry of alsoSet) {
+    setValueAt(values, entry.path, entry.value);
   }
 
   // A datastore of your own: the chart's own turned off, for the chart to

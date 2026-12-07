@@ -129,6 +129,10 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.StatusPageDomainCertificateFailed]: IconProp.Lock,
   // About to stop working (#12983): the same padlock.
   [SetupHealthCheck.StatusPageDomainCertificateEnding]: IconProp.Lock,
+  [SetupHealthCheck.DashboardDomainNotVerified]: IconProp.Link,
+  [SetupHealthCheck.DashboardDomainCertificateFailed]: IconProp.Lock,
+  [SetupHealthCheck.FormDomainNotVerified]: IconProp.Link,
+  [SetupHealthCheck.FormDomainCertificateFailed]: IconProp.Lock,
   [SetupHealthCheck.OneOwner]: IconProp.Team,
   [SetupHealthCheck.WorkspaceNotUsed]: IconProp.Chat,
   // A connection or a rule's channel that refuses posts (#12939).
@@ -200,6 +204,10 @@ export const RECORD_ICONS: Readonly<Record<SetupHealthRecordKind, IconProp>> = {
   [SetupHealthRecordKind.User]: IconProp.User,
   [SetupHealthRecordKind.StatusPage]: IconProp.Window,
   [SetupHealthRecordKind.StatusPageDomain]: IconProp.Link,
+  [SetupHealthRecordKind.Dashboard]: IconProp.ChartPie,
+  [SetupHealthRecordKind.DashboardDomain]: IconProp.Link,
+  [SetupHealthRecordKind.Form]: IconProp.ClipboardDocumentList,
+  [SetupHealthRecordKind.FormDomain]: IconProp.Link,
   [SetupHealthRecordKind.TelemetryIngestionKey]: IconProp.Key,
   [SetupHealthRecordKind.Project]: IconProp.Folder,
   [SetupHealthRecordKind.ProjectCallSMSConfig]: IconProp.SMS,

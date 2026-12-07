@@ -171,6 +171,55 @@ Den tjekker, at PostgreSQL, Valkey og ClickHouse svarer, og at appen er klar, sp
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details Kør den selvstændige hurtigstart på Unraid med Compose Manager
+Installer Compose Manager (eller Compose Manager Plus) fra fanen Apps i Unraid, og opret derefter vedvarende mapper på et SSD- eller cache-baseret `appdata`-share, så PostgreSQL, ClickHouse og de genererede hemmeligheder ligger uden for `docker.img`:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Åbn Docker i Unraid, og klik på Add Stack. Indsæt `https://oneuptime.com/compose.quickstart.yml` på fanen Compose, og erstat blokken `volumes:` nederst, så hvert volumen bindes til disse mapper:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraids WebGUI bruger port 80 og 443, så flyt OneUptime til andre porte på fanen ENV og indstil `HOST` til din Unraid-adresse og port (eller sæt din reverse proxy foran med `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` og `TRUSTED_PROXY_HOPS=2`):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+I `compose.quickstart.yml` når `probe-1` frem til `ingress` over det interne bro-netværk `oneuptime`, så flytning af værtsportene afbryder ikke den medfølgende sonde. Klik på Compose Up, og åbn `http://192.168.1.50:8080`.
+:::
+
 ### Fuld repository-installation
 
 :::steps
@@ -1359,7 +1408,7 @@ Med overlayet dimensionerer `npm start` hver tjenestes hukommelsesgrænse efter 
 
 Du kan også finjustere datalagrenes grænser direkte i `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` og Valkeys hukommelse: under dette overlay er det `SCALE_VALKEY_MAX_MEMORY` (`4gb`, når den er tom), ikke `VALKEY_MAX_MEMORY`.
 
-Med profilen `pgbouncer` ser PostgreSQL kun de forbindelser, PgBouncers pulje åbner: højst `PGBOUNCER_DEFAULT_POOL_SIZE` (200 som standard), begrænset af `PGBOUNCER_MAX_DB_CONNECTIONS`. Når de alle er i brug, venter sætninger i PgBouncer og afvises efter `PGBOUNCER_QUERY_WAIT_TIMEOUT` (30 sekunder). **Sundhed > Kapacitet** læser PgBouncers pulje: når en sætning har ventet et sekund i den, eller sætninger venter ved to aflæsninger med et sekunds mellemrum, er **PostgreSQL-forbindelser** tæt på sin grænse, og masteradministratorerne får en e-mail. En pulje, der er fuld, uden at noget venter, er sund. Hæv `PGBOUNCER_DEFAULT_POOL_SIZE` i `config.env` inden for `PGBOUNCER_MAX_DB_CONNECTIONS` (450 som standard) og `POSTGRES_MAX_CONNECTIONS` (500 som standard), og hæv også dem, når den har brug for mere, og kør `npm start`. Eller giv PostgreSQL mere CPU, så hver sætning holder sin forbindelse i kortere tid.
+Med profilen `pgbouncer` ser PostgreSQL kun de forbindelser, PgBouncers pulje åbner: højst `PGBOUNCER_DEFAULT_POOL_SIZE` (200 som standard), begrænset af `PGBOUNCER_MAX_DB_CONNECTIONS`. Når de alle er i brug, venter sætninger i PgBouncer og afvises efter `PGBOUNCER_QUERY_WAIT_TIMEOUT` (30 sekunder). **Tilstand > Kapacitet** læser PgBouncers pulje: når en sætning har ventet et sekund i den, eller sætninger venter ved to aflæsninger med et sekunds mellemrum, er **PostgreSQL-forbindelser** tæt på sin grænse, og masteradministratorerne får en e-mail. En pulje, der er fuld, uden at noget venter, er sund. Hæv `PGBOUNCER_DEFAULT_POOL_SIZE` i `config.env` inden for `PGBOUNCER_MAX_DB_CONNECTIONS` (450 som standard) og `POSTGRES_MAX_CONNECTIONS` (500 som standard), og hæv også dem, når den har brug for mere, og kør `npm start`. Eller giv PostgreSQL mere CPU, så hver sætning holder sin forbindelse i kortere tid.
 
 For at beholde overlayet og dets profiler gennem `npm start` og `npm run update` skal du sætte dem i `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` og `COMPOSE_PROFILES` med de profiler, du kører, f.eks. `worker,pgbouncer`. `config.example.env` viser hver indstilling, overlayet læser.
 
@@ -1863,7 +1912,7 @@ Hver containers pulje har `DATABASE_MAX_OPEN_CONNECTIONS` forbindelser, 50 som s
 :::
 
 :::details PostgreSQL's disk er ved at blive fyldt
-Den medfølgende PostgreSQL gemmer sine data i volumet `postgres` på serverens egen disk, som tjekket af ClickHouses disk allerede holder øje med. Når PostgreSQL har sin egen disk, så sæt `POSTGRES_VOLUME_SIZE_BYTES` i `config.env` til dens størrelse (`500G`, `500Gi` eller bytes), og kør `npm start`: **OneUptime-tilstand** siger så, hvor fuld den er, medregnet hver database og WAL'en, værd at se på fra 80 % brugt og noget, der skal rettes, fra 90 %, og **Sundhed > Kapacitet** sender også masteradministratorerne en e-mail. Sæt den igen, når du gør disken større.
+Den medfølgende PostgreSQL gemmer sine data i volumet `postgres` på serverens egen disk, som tjekket af ClickHouses disk allerede holder øje med. Når PostgreSQL har sin egen disk, så sæt `POSTGRES_VOLUME_SIZE_BYTES` i `config.env` til dens størrelse (`500G`, `500Gi` eller bytes), og kør `npm start`: **OneUptime-tilstand** siger så, hvor fuld den er, medregnet hver database og WAL'en, værd at se på fra 80 % brugt og noget, der skal rettes, fra 90 %, og **Tilstand > Kapacitet** sender også masteradministratorerne en e-mail. Sæt den igen, når du gør disken større.
 
 En replikeringsslot, som intet bruger – en standby, der er fjernet, et backup- eller change-data-capture-værktøj, der er stoppet – beholder hvert WAL-segment, siden den sidst blev brugt. OneUptime-tilstand nævner en, der beholder mere end 1 GB, med den kommando, der sletter den. Slet den kun, når intet længere har brug for den:
 

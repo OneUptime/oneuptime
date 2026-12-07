@@ -43,10 +43,10 @@ export const ADMIN_COMMAND_PALETTE_RECENTS_KEY: string =
 const SEARCH_RESULT_LIMIT: number = 6;
 
 /*
- * The Community Edition adds no Settings pages: one empty list for every
- * render, as a new one each render would build the palette's list again.
+ * The Community Edition's settings pages: none. One array, so the commands'
+ * memo below is not built again at each render, as a new [] would make it.
  */
-const NO_ENTERPRISE_SETTINGS_PAGES: ReadonlyArray<EnterpriseSettingsPage> = [];
+const NO_SETTINGS_PAGES: ReadonlyArray<EnterpriseSettingsPage> = [];
 
 const AdminCommandPalette: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
@@ -84,7 +84,7 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
   }, []);
 
   const enterpriseSettingsPages: ReadonlyArray<EnterpriseSettingsPage> =
-    getAdminDashboardPlugins().SettingsPages || NO_ENTERPRISE_SETTINGS_PAGES;
+    getAdminDashboardPlugins().SettingsPages || NO_SETTINGS_PAGES;
 
   /*
    * Built again only when the reader's language or the Settings pages

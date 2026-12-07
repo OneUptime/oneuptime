@@ -310,4 +310,84 @@ describe("PingFallbackUtil.read", () => {
       })?.reason,
     ).toHaveLength(500);
   });
+
+  test("reads a global probe's result as one only when it says so exactly (#13049)", () => {
+    const globalProbes: PingFallback = {
+      port: 80,
+      cause: PingFallbackCause.NoIcmpOnProbe,
+      reason: "",
+      isGlobalProbe: true,
+    };
+
+    expect(
+      PingFallbackUtil.read(JSON.parse(JSON.stringify(globalProbes))),
+    ).toEqual(globalProbes);
+
+    for (const isGlobalProbe of [false, "true", 1, null]) {
+      expect(
+        PingFallbackUtil.read({
+          port: 80,
+          cause: PingFallbackCause.NoIcmpOnProbe,
+          reason: "",
+          isGlobalProbe: isGlobalProbe,
+        }),
+      ).toEqual({
+        port: 80,
+        cause: PingFallbackCause.NoIcmpOnProbe,
+        reason: "",
+      });
+    }
+  });
+});
+
+describe("PingFallbackUtil.toKept, as OneUptime keeps a result (#13049)", () => {
+  const SENT: JSONObject = {
+    port: 80,
+    cause: PingFallbackCause.NoIcmpOnProbe,
+    reason: "ICMP ping lacks CAP_NET_RAW / raw socket privileges",
+  };
+
+  test("a project's own probe's keeps what its self-check found", () => {
+    expect(PingFallbackUtil.toKept(SENT, { isGlobalProbe: false })).toEqual(
+      SENT,
+    );
+  });
+
+  test("a global probe's leaves it out, and says it is a global probe's", () => {
+    expect(PingFallbackUtil.toKept(SENT, { isGlobalProbe: true })).toEqual({
+      port: 80,
+      cause: PingFallbackCause.NoIcmpOnProbe,
+      reason: "",
+      isGlobalProbe: true,
+    });
+  });
+
+  test("one whose probe could not be told leaves it out, and says nothing of whose it is", () => {
+    expect(PingFallbackUtil.toKept(SENT, { isGlobalProbe: null })).toEqual({
+      port: 80,
+      cause: PingFallbackCause.NoIcmpOnProbe,
+      reason: "",
+    });
+  });
+
+  test("a probe that marks its own result as a global probe's is not taken at its word", () => {
+    expect(
+      PingFallbackUtil.toKept(
+        { ...SENT, isGlobalProbe: true },
+        { isGlobalProbe: false },
+      ),
+    ).toEqual(SENT);
+  });
+
+  test("anything that is no fallback is kept as none", () => {
+    expect(
+      PingFallbackUtil.toKept("tcp-80", { isGlobalProbe: true }),
+    ).toBeUndefined();
+    expect(
+      PingFallbackUtil.toKept(
+        { port: 80, cause: "magic", reason: "" },
+        { isGlobalProbe: false },
+      ),
+    ).toBeUndefined();
+  });
 });

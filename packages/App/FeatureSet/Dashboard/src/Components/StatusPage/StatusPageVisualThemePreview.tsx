@@ -160,15 +160,15 @@ const StatusPageVisualThemePreview: FunctionComponent<ComponentProps> = (
             <rect width={WIDTH} height={11} fill="#ffffff" />
             <line x1={0} y1={11} x2={WIDTH} y2={11} stroke="#e2e8f0" />
             <rect x={7} y={4} width={14} height={3} rx={1.5} fill="#111827" />
-            {/* Soft-tinted ambient status hero with halo emblem */}
+            {/* Clean elevated status hero with halo emblem */}
             <rect
               x={6}
               y={14}
               width={60}
               height={11}
               rx={3}
-              fill="#ecfdf5"
-              stroke="#a7f3d0"
+              fill="#ffffff"
+              stroke="#e2e8f0"
             />
             <circle cx={12} cy={19.5} r={3.2} fill="#10b981" opacity={0.2} />
             <circle cx={12} cy={19.5} r={1.9} fill="#10b981" />

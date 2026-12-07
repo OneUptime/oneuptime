@@ -18,8 +18,12 @@ import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertOnCallRuleService from "./AlertOnCallRuleService";
 import AlertOwnerRuleService from "./AlertOwnerRuleService";
 import CloudConnectionService from "./CloudConnectionService";
+import DashboardDomainService from "./DashboardDomainService";
+import DashboardService from "./DashboardService";
 import DataBiConnectionService from "./DataBiConnectionService";
 import DockerHostService from "./DockerHostService";
+import FormDomainService from "./FormDomainService";
+import FormService from "./FormService";
 import HostService from "./HostService";
 import IncidentEpisodeOnCallRuleService from "./IncidentEpisodeOnCallRuleService";
 import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
@@ -65,8 +69,12 @@ import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import AlertOnCallRule from "../../Models/DatabaseModels/AlertOnCallRule";
 import AlertOwnerRule from "../../Models/DatabaseModels/AlertOwnerRule";
 import CloudConnection from "../../Models/DatabaseModels/CloudConnection";
+import Dashboard from "../../Models/DatabaseModels/Dashboard";
+import DashboardDomain from "../../Models/DatabaseModels/DashboardDomain";
 import DataBiConnection from "../../Models/DatabaseModels/DataBiConnection";
 import DockerHost from "../../Models/DatabaseModels/DockerHost";
+import Form from "../../Models/DatabaseModels/Form";
+import FormDomain from "../../Models/DatabaseModels/FormDomain";
 import Host from "../../Models/DatabaseModels/Host";
 import IncidentEpisodeOnCallRule from "../../Models/DatabaseModels/IncidentEpisodeOnCallRule";
 import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
@@ -143,6 +151,7 @@ import {
   SetupHealthCollectorRecordKind,
   SetupHealthCollectorResourceFact,
   SetupHealthConnectionFact,
+  SetupHealthDashboardDomainFact,
   SetupHealthDismissal,
   SetupHealthCertificateEndingReason,
   SetupHealthDomainCertificateFact,
@@ -151,6 +160,7 @@ import {
   SetupHealthFacts,
   SetupHealthFinding,
   SetupHealthFleetFacts,
+  SetupHealthFormDomainFact,
   SetupHealthIngestionKeyFact,
   SetupHealthMonitorFact,
   SetupHealthMonitorWatch,
@@ -712,6 +722,55 @@ export default class SetupHealthService {
       null,
     );
 
+    const isActiveProduct: ((product: ProductKey) => boolean) | null =
+      await this.readActiveProductChecker(projectId, project);
+
+    const rawStatusPageDomains: Array<SetupHealthDomainFact> =
+      await this.attempt(
+        "the status page domains",
+        async (): Promise<Array<SetupHealthDomainFact>> => {
+          return await this.readStatusPageDomainsRaw(projectId);
+        },
+        [],
+      );
+
+    const rawDashboardDomains: Array<SetupHealthDashboardDomainFact> =
+      isActiveProduct?.(ProductKey.Dashboards)
+        ? await this.attempt(
+            "the dashboard domains",
+            async (): Promise<Array<SetupHealthDashboardDomainFact>> => {
+              return await this.readDashboardDomainsRaw(projectId);
+            },
+            [],
+          )
+        : [];
+
+    const rawFormDomains: Array<SetupHealthFormDomainFact> = isActiveProduct?.(
+      ProductKey.Forms,
+    )
+      ? await this.attempt(
+          "the form domains",
+          async (): Promise<Array<SetupHealthFormDomainFact>> => {
+            return await this.readFormDomainsRaw(projectId);
+          },
+          [],
+        )
+      : [];
+
+    const {
+      statusPageDomains,
+      dashboardDomains,
+      formDomains,
+    }: {
+      statusPageDomains: Array<SetupHealthDomainFact>;
+      dashboardDomains: Array<SetupHealthDashboardDomainFact>;
+      formDomains: Array<SetupHealthFormDomainFact>;
+    } = await this.attachCustomDomainCertificates({
+      statusPageDomains: rawStatusPageDomains,
+      dashboardDomains: rawDashboardDomains,
+      formDomains: rawFormDomains,
+    });
+
     return {
       projectId: projectId.toString(),
       now: now.toISOString(),
@@ -768,13 +827,9 @@ export default class SetupHealthService {
         },
         [],
       ),
-      statusPageDomains: await this.attempt(
-        "the status page domains",
-        async (): Promise<Array<SetupHealthDomainFact>> => {
-          return await this.readStatusPageDomains(projectId);
-        },
-        [],
-      ),
+      statusPageDomains: statusPageDomains,
+      dashboardDomains: dashboardDomains,
+      formDomains: formDomains,
       owners: await this.attempt(
         "the owners",
         async (): Promise<SetupHealthOwnersFact> => {
@@ -819,7 +874,7 @@ export default class SetupHealthService {
         },
         [],
       ),
-      fleet: await this.readFleet(projectId, project),
+      fleet: await this.readFleet(projectId, isActiveProduct),
     };
   }
 
@@ -1204,7 +1259,7 @@ export default class SetupHealthService {
     });
   }
 
-  private static async readStatusPageDomains(
+  private static async readStatusPageDomainsRaw(
     projectId: ObjectID,
   ): Promise<Array<SetupHealthDomainFact>> {
     const domains: Array<StatusPageDomain> =
@@ -1226,7 +1281,7 @@ export default class SetupHealthService {
         props: { isRoot: true },
       });
 
-    const facts: Array<SetupHealthDomainFact> = domains
+    return domains
       .filter((domain: StatusPageDomain): boolean => {
         return (
           Boolean(idText(domain.id)) && Boolean(idText(domain.statusPageId))
@@ -1248,70 +1303,175 @@ export default class SetupHealthService {
           certificate: null,
         };
       });
-
-    return await this.withCertificates(facts);
   }
 
-  /*
-   * Where the free certificates of the verified domains stand, as the
-   * Custom Domains page's Status column reads them: one batch for every
-   * domain (CertificateOrder.getCertificateStates). Not read on an
-   * installation that issues no free certificates - its proxy, or an
-   * uploaded certificate, serves HTTPS - nor for a domain still waiting for
-   * its CNAME record, or served with an uploaded certificate. A read that
-   * fails leaves every certificate unread, so no domain is said to have one
-   * that failed.
-   */
-  private static async withCertificates(
-    facts: Array<SetupHealthDomainFact>,
-  ): Promise<Array<SetupHealthDomainFact>> {
-    const asked: Array<SetupHealthDomainFact> = facts.filter(
-      (domain: SetupHealthDomainFact): boolean => {
-        return (
-          domain.isCnameVerified &&
-          !domain.isCustomCertificate &&
-          Boolean(domain.fullDomain)
-        );
+  private static async readDashboardDomainsRaw(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthDashboardDomainFact>> {
+    const domains: Array<DashboardDomain> = await DashboardDomainService.findBy(
+      {
+        query: { projectId: projectId },
+        select: {
+          _id: true,
+          fullDomain: true,
+          dashboardId: true,
+          dashboard: { name: true },
+          isCnameVerified: true,
+          isCustomCertificate: true,
+          createdAt: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
       },
     );
 
-    if (asked.length === 0 || !issuesFreeCustomDomainCertificates()) {
-      return facts;
+    return domains
+      .filter((domain: DashboardDomain): boolean => {
+        return (
+          Boolean(idText(domain.id)) && Boolean(idText(domain.dashboardId))
+        );
+      })
+      .map((domain: DashboardDomain): SetupHealthDashboardDomainFact => {
+        return {
+          id: idText(domain.id),
+          fullDomain: domain.fullDomain?.toString() || "",
+          dashboardId: idText(domain.dashboardId),
+          dashboardName: domain.dashboard?.name?.toString() || "",
+          isCnameVerified: Boolean(domain.isCnameVerified),
+          createdAt: isoOf(domain.createdAt),
+          isCustomCertificate: Boolean(domain.isCustomCertificate),
+          certificate: null,
+        };
+      });
+  }
+
+  private static async readFormDomainsRaw(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthFormDomainFact>> {
+    const domains: Array<FormDomain> = await FormDomainService.findBy({
+      query: { projectId: projectId },
+      select: {
+        _id: true,
+        fullDomain: true,
+        formId: true,
+        form: { name: true },
+        isCnameVerified: true,
+        isCustomCertificate: true,
+        createdAt: true,
+      },
+      skip: 0,
+      limit: LIMIT_PER_PROJECT,
+      props: { isRoot: true },
+    });
+
+    return domains
+      .filter((domain: FormDomain): boolean => {
+        return Boolean(idText(domain.id)) && Boolean(idText(domain.formId));
+      })
+      .map((domain: FormDomain): SetupHealthFormDomainFact => {
+        return {
+          id: idText(domain.id),
+          fullDomain: domain.fullDomain?.toString() || "",
+          formId: idText(domain.formId),
+          formName: domain.form?.name?.toString() || "",
+          isCnameVerified: Boolean(domain.isCnameVerified),
+          createdAt: isoOf(domain.createdAt),
+          isCustomCertificate: Boolean(domain.isCustomCertificate),
+          certificate: null,
+        };
+      });
+  }
+
+  /*
+   * Where the free certificates of every verified custom domain (status pages,
+   * dashboards, and forms) stand, as the Custom Domains page's Status column
+   * reads them: one batch for every domain (CertificateOrder.getCertificateStates).
+   * Not read on an installation that issues no free certificates - its proxy, or
+   * an uploaded certificate, serves HTTPS - nor for a domain still waiting for
+   * its CNAME record, or served with an uploaded certificate. A read that fails
+   * leaves every certificate unread, so no domain is said to have one that failed.
+   */
+  private static async attachCustomDomainCertificates(data: {
+    statusPageDomains: Array<SetupHealthDomainFact>;
+    dashboardDomains: Array<SetupHealthDashboardDomainFact>;
+    formDomains: Array<SetupHealthFormDomainFact>;
+  }): Promise<{
+    statusPageDomains: Array<SetupHealthDomainFact>;
+    dashboardDomains: Array<SetupHealthDashboardDomainFact>;
+    formDomains: Array<SetupHealthFormDomainFact>;
+  }> {
+    type DomainWithCert = {
+      fullDomain: string;
+      isCnameVerified: boolean;
+      isCustomCertificate?: boolean | undefined;
+      certificate?: SetupHealthDomainCertificateFact | null | undefined;
+    };
+
+    const needsLookup: (domain: DomainWithCert) => boolean = (
+      domain: DomainWithCert,
+    ): boolean => {
+      return (
+        domain.isCnameVerified &&
+        !domain.isCustomCertificate &&
+        Boolean(domain.fullDomain)
+      );
+    };
+
+    const allDomains: Array<DomainWithCert> = [
+      ...data.statusPageDomains,
+      ...data.dashboardDomains,
+      ...data.formDomains,
+    ];
+    const askedDomains: Array<string> = allDomains
+      .filter(needsLookup)
+      .map((domain: DomainWithCert): string => {
+        return domain.fullDomain;
+      });
+
+    if (askedDomains.length === 0 || !issuesFreeCustomDomainCertificates()) {
+      return data;
     }
 
     const states: Map<string, CustomDomainCertificateState> | null =
       await this.attempt(
         "the custom domains' certificates",
         async (): Promise<Map<string, CustomDomainCertificateState>> => {
-          return await CertificateOrder.getCertificateStates(
-            asked.map((domain: SetupHealthDomainFact): string => {
-              return domain.fullDomain;
-            }),
-          );
+          return await CertificateOrder.getCertificateStates(askedDomains);
         },
         null,
       );
 
     if (!states) {
-      return facts;
+      return data;
     }
 
-    return facts.map((domain: SetupHealthDomainFact): SetupHealthDomainFact => {
-      if (!asked.includes(domain)) {
-        return domain;
-      }
+    const applyStates: <T extends DomainWithCert>(
+      domains: Array<T>,
+    ) => Array<T> = <T extends DomainWithCert>(domains: Array<T>): Array<T> => {
+      return domains.map((domain: T): T => {
+        if (!needsLookup(domain)) {
+          return domain;
+        }
 
-      const state: CustomDomainCertificateState | undefined = states.get(
-        CertificateOrder.normalizeDomain(domain.fullDomain),
-      );
+        const state: CustomDomainCertificateState | undefined = states.get(
+          CertificateOrder.normalizeDomain(domain.fullDomain),
+        );
 
-      const certificate: SetupHealthDomainCertificateFact = {
-        expiresAt: isoOf(state?.certificateExpiresAt),
-        hasOrderFailed: Boolean(state?.lastOrderError),
-      };
+        const certificate: SetupHealthDomainCertificateFact = {
+          expiresAt: isoOf(state?.certificateExpiresAt),
+          hasOrderFailed: Boolean(state?.lastOrderError),
+        };
 
-      return { ...domain, certificate: certificate };
-    });
+        return { ...domain, certificate: certificate };
+      });
+    };
+
+    return {
+      statusPageDomains: applyStates(data.statusPageDomains),
+      dashboardDomains: applyStates(data.dashboardDomains),
+      formDomains: applyStates(data.formDomains),
+    };
   }
 
   /*
@@ -1355,23 +1515,14 @@ export default class SetupHealthService {
   }
 
   /*
-   * Fleet runtimes and connections (#11670): only queried for products that
-   * are enabled on the server, visible in the project, and actually in use,
-   * so projects that do not use a product incur zero queries and zero noise.
+   * Which products are enabled on the server, visible in the project, and
+   * actually in use, so projects that do not use a product incur zero queries
+   * and zero noise.
    */
-  private static async readFleet(
+  private static async readActiveProductChecker(
     projectId: ObjectID,
     project: Project | null,
-  ): Promise<SetupHealthFleetFacts> {
-    const empty: SetupHealthFleetFacts = {
-      serverVersion: AppVersion || null,
-      hostCollectorLatestVersion: HOST_COLLECTOR_PINNED_VERSION,
-      probes: [],
-      runners: [],
-      resources: [],
-      connections: [],
-    };
-
+  ): Promise<((product: ProductKey) => boolean) | null> {
     const usage: ProjectUsage | null = await this.attempt(
       "the project's active products",
       async (): Promise<ProjectUsage> => {
@@ -1381,7 +1532,7 @@ export default class SetupHealthService {
     );
 
     if (!usage) {
-      return empty;
+      return null;
     }
 
     const offProducts: Array<ProductKey> = await this.attempt(
@@ -1396,15 +1547,36 @@ export default class SetupHealthService {
       parseProjectProductSettings(project?.productSettings),
     );
 
-    const isActive: (product: ProductKey) => boolean = (
-      product: ProductKey,
-    ): boolean => {
+    return (product: ProductKey): boolean => {
       return (
         usage[product] === true &&
         !offProducts.includes(product) &&
         !hiddenProducts.includes(product)
       );
     };
+  }
+
+  /*
+   * Fleet runtimes and connections (#11670): only queried for products that
+   * are enabled on the server, visible in the project, and actually in use,
+   * so projects that do not use a product incur zero queries and zero noise.
+   */
+  private static async readFleet(
+    projectId: ObjectID,
+    isActive: ((product: ProductKey) => boolean) | null,
+  ): Promise<SetupHealthFleetFacts> {
+    const empty: SetupHealthFleetFacts = {
+      serverVersion: AppVersion || null,
+      hostCollectorLatestVersion: HOST_COLLECTOR_PINNED_VERSION,
+      probes: [],
+      runners: [],
+      resources: [],
+      connections: [],
+    };
+
+    if (!isActive) {
+      return empty;
+    }
 
     const [
       probes,
@@ -2112,6 +2284,30 @@ export default class SetupHealthService {
         SetupHealthRecordKind.StatusPage,
         async (ids: Array<ObjectID>): Promise<Array<StatusPage>> => {
           return await StatusPageService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      dashboardIds: await readIds(
+        SetupHealthRecordKind.Dashboard,
+        async (ids: Array<ObjectID>): Promise<Array<Dashboard>> => {
+          return await DashboardService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      formIds: await readIds(
+        SetupHealthRecordKind.Form,
+        async (ids: Array<ObjectID>): Promise<Array<Form>> => {
+          return await FormService.findBy({
             query: idsQuery(ids),
             select: { _id: true },
             skip: 0,

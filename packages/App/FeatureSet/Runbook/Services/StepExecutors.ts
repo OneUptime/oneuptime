@@ -40,7 +40,7 @@ import {
 } from "Common/Types/Runbook/HttpStepCertificates";
 import { getHttpStepCaCertificateRunRefusal } from "Common/Server/Utils/Runbook/HttpStepCaCertificate";
 import { getSshHostKeyProblem } from "Common/Types/Runbook/SshHostKey";
-import { JSONObject } from "Common/Types/JSON";
+import { JSONObject, JSONValue } from "Common/Types/JSON";
 import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
 import {
   resolveAgentClaimTimeoutInMs,
@@ -69,6 +69,7 @@ import { clampGlobalRunnerExecutionTimeoutInMs } from "Common/Types/Runner/Globa
 export interface StepRunResult {
   success: boolean;
   output: string;
+  structuredOutput?: JSONValue | undefined;
   errorMessage?: string;
   /*
    * The step's job is with a Runner still, or waiting for one (#12161): the
@@ -125,6 +126,12 @@ export interface StepExecutionContext {
    * queue its next look.
    */
   waitForRunnerHere?: boolean | undefined;
+  /*
+   * Checked by long-running automated steps (such as an AI step calling
+   * external MCP tools) to detect that the runbook execution was cancelled or
+   * ended externally and abort in-flight calls promptly.
+   */
+  isCancelled?: (() => Promise<boolean>) | undefined;
 }
 
 const MAX_OUTPUT_BYTES: number = 50_000;

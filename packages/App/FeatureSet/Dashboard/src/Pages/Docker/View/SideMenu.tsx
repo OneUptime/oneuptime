@@ -234,7 +234,7 @@ const DockerHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Terminal}
+          icon={IconProp.Logs}
         />
         {/*
          * The security events about this host, beside the logs they are
@@ -263,7 +263,7 @@ const DockerHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
         <SideMenuItem
           link={{
@@ -398,7 +398,7 @@ const DockerHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
         <SideMenuItem
           link={{

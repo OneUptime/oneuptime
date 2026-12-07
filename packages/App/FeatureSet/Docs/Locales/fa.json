@@ -375,6 +375,8 @@
     "Notification Delivery Metrics": "متریک‌های تحویل اعلان",
     "Monitor OneUptime": "پایش OneUptime",
     "SMS and Call Gateway": "درگاه پیامک و تماس",
+    "Telegram Integration": "یکپارچه‌سازی Telegram",
+    "WhatsApp Integration": "یکپارچه‌سازی WhatsApp",
     "SendGrid Inbound Email": "ایمیل ورودی SendGrid",
     "Private Network Access": "دسترسی به شبکه خصوصی",
     "Behind a VPN or Firewall": "پشت VPN یا فایروال",

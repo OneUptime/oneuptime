@@ -1,5 +1,6 @@
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { EVERY_HOUR } from "Common/Utils/CronTime";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import { CertificateOrderReason } from "Common/Server/Utils/Greenlock/CertificateOrderBudget";
 import { CertificateOrderOutcome } from "Common/Server/Utils/Greenlock/CertificateOrderOutcome";
 import logger from "Common/Server/Utils/Logger";
@@ -171,6 +172,7 @@ describe("CoreSSL:EnsurePrimaryHostCertificate", () => {
       domain: "oneuptime.example.com",
       reason: CertificateOrderReason.PrimaryHost,
       validateCname: null,
+      deadline: expect.any(JobDeadline),
     });
   });
 

@@ -63,6 +63,10 @@ import {
 import ObjectID from "../../../Types/ObjectID";
 import { getServerInstallKind } from "../ServerSetup/ServerInstallKind";
 import { readQueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
+import {
+  QUEUES_WITH_JOB_READY_AT,
+  readQueueJobReadyAt,
+} from "../../../Types/Queue/QueueJobReadyAt";
 
 /*
  * WHAT THE SERVER READS TO SAY WHAT IT IS ABOUT TO RUN OUT OF
@@ -75,7 +79,9 @@ import { readQueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
  *   - the queues: per queue, the id of its oldest waiting job - the tail of
  *     BullMQ's wait list, where a worker takes its next job, and the head
  *     of its prioritized set - and three fields of that job's hash, never
- *     its data, which for telemetry is the whole batch;
+ *     its data, which for telemetry is the whole batch. A new record's
+ *     follow-up job's small data is read too: it says when the job was
+ *     made ready (QueueJobReadyAt, #13072);
  *   - PostgreSQL: one aggregate over pg_stat_database and pg_settings
  *     (PostgresReadings); behind PgBouncer, SHOW POOLS twice a second
  *     apart and SHOW DATABASES on its console (PgBouncerPools, #12913);
@@ -103,6 +109,8 @@ export interface WaitingJobFields {
   timestamp: string | null;
   opts: string | null;
   processedOn: string | null;
+  // Its data, read only for a queue whose jobs say when they were made ready.
+  data?: string | null | undefined;
 }
 
 /*
@@ -160,14 +168,27 @@ export async function withReadTimeout<T>(
  * or null when its hash is gone. A job added with a delay, a cron's next
  * run among them, waits from when its delay ran out: BullMQ zeroes the
  * hash's own delay once it moves the job to the wait list, so it is read
- * from the job's options, which keep it. A job back in the queue after a
- * failed or stalled attempt waits from that attempt at the earliest.
+ * from the job's options, which keep it. A job made ready before its delay
+ * ran out, or after a delay that was put back, says when in its data - a
+ * new record's follow-up job, promoted once its first steps are done
+ * (QueueJobReadyAt, #13072) - and waits from then. A job back in the queue
+ * after a failed or stalled attempt waits from that attempt at the
+ * earliest.
  */
 export function getWaitingSinceMs(fields: WaitingJobFields): number | null {
   const timestamp: number = Number(fields.timestamp);
 
   if (!fields.timestamp || !Number.isFinite(timestamp) || timestamp <= 0) {
     return null;
+  }
+
+  const processedOn: number = Number(fields.processedOn);
+  const attemptedAt: number =
+    fields.processedOn && Number.isFinite(processedOn) ? processedOn : 0;
+  const readyAt: number | null = readQueueJobReadyAt(fields.data);
+
+  if (readyAt !== null) {
+    return Math.max(readyAt, attemptedAt);
   }
 
   let delay: number = 0;
@@ -187,24 +208,29 @@ export function getWaitingSinceMs(fields: WaitingJobFields): number | null {
     }
   }
 
-  const processedOn: number = Number(fields.processedOn);
-
-  return Math.max(
-    timestamp + delay,
-    fields.processedOn && Number.isFinite(processedOn) ? processedOn : 0,
-  );
+  return Math.max(timestamp + delay, attemptedAt);
 }
 
 /*
  * How long a queue's oldest waiting job has waited, in milliseconds: 0 when
  * none waits. Null when its jobs left the queue between the two reads,
  * twice: a queue that busy is read again on the next look, rather than
- * said to have nothing waiting.
+ * said to have nothing waiting. `readsReadyAt` for a queue whose jobs say
+ * when they were made ready (QUEUES_WITH_JOB_READY_AT): their data is read
+ * as well.
  */
 export async function readOldestWaitingMs(
   queue: WaitingJobsQueue,
   nowMs: number,
+  options: { readsReadyAt?: boolean | undefined } = {},
 ): Promise<number | null> {
+  const fields: Array<string> = [
+    "timestamp",
+    "opts",
+    "processedOn",
+    ...(options.readsReadyAt ? ["data"] : []),
+  ];
+
   for (let attempt: number = 0; attempt < 2; attempt++) {
     // The tail of the wait list and the head of the prioritized set.
     const jobIds: Array<string> = await queue.getRanges(
@@ -222,17 +248,13 @@ export async function readOldestWaitingMs(
     let oldestSinceMs: number | null = null;
 
     for (const jobId of jobIds) {
-      const [timestamp, opts, processedOn]: Array<string | null> =
-        await client.hmget(
-          queue.toKey(jobId),
-          "timestamp",
-          "opts",
-          "processedOn",
-        );
+      const [timestamp, opts, processedOn, data]: Array<string | null> =
+        await client.hmget(queue.toKey(jobId), ...fields);
       const sinceMs: number | null = getWaitingSinceMs({
         timestamp: timestamp ?? null,
         opts: opts ?? null,
         processedOn: processedOn ?? null,
+        data: data ?? null,
       });
 
       if (
@@ -301,6 +323,9 @@ export async function readQueueWaits(
                 return readOldestWaitingMs(
                   Queue.getQueue(queueName) as unknown as WaitingJobsQueue,
                   nowMs,
+                  {
+                    readsReadyAt: QUEUES_WITH_JOB_READY_AT.includes(queueName),
+                  },
                 );
               },
             ),

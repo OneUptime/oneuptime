@@ -91,6 +91,8 @@ Schaltflächen, Menüs und Befehle in ihren Nachrichten rufen Ihren Server auf, 
 ## Nächste Schritte
 
 :::cards
+- [Telegram-Integration](/docs/self-hosted/telegram-integration): Verbinden Sie einen Telegram-Bot mit Polling ohne Einrichtung oder mit einem Webhook.
+- [WhatsApp-Integration](/docs/self-hosted/whatsapp-integration): Verbinden Sie Meta WhatsApp Business mit optionalen Zustell-Webhooks.
 - [Twilio-Integration](/docs/self-hosted/twilio-integration): SMS und Anrufe über Ihr eigenes Twilio-Konto.
 - [Push-Benachrichtigungen](/docs/self-hosted/push-notifications): Das Push-Relay und was Ihr Server und die Telefone erreichen.
 - [Apps – Übersicht](/docs/mobile-desktop-apps/index): Die App OneUptime On-Call mit Ihrem Server verbinden.

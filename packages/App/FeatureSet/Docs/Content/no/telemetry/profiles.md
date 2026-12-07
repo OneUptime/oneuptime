@@ -336,7 +336,7 @@ Siden for et spor lenker også til profilereren for sporets tjeneste i de 15 min
 
 ## Finn og rett treg kode med KI
 
-Hver time går OneUptime gjennom profilene til hver tjeneste etter din egen kode som bruker en stor eller økende del av tjenestens tid, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som gjør koden lettere. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom profilene til hver tjeneste etter din egen kode som bruker en stor eller økende del av tjenestens tid, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som gjør koden lettere når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 En funksjon i din egen kode registreres når tjenesten har sendt minst 500 samples den siste timen, funksjonen minst 50 av dem, og:
 
@@ -345,13 +345,13 @@ En funksjon i din egen kode registreres når tjenesten har sendt minst 500 sampl
 
 ### Slå det på
 
-**Produkter → Profiler → KI → Innstillinger** har bryteren **Finn og rett treg kode**, som er på for nye prosjekter. Når **Aktiver AI** er av, blir treg kode fortsatt funnet, men OneUptime AI gjør ingenting med den. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
+**Produkter → Profiler → KI → Innstillinger** har to brytere: **Finn treg kode**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Rett treg kode med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir treg kode fortsatt funnet, men OneUptime AI gjør ingenting med den. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
 OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI all treg kode den finner med en gang, og åpner en pull-forespørsel for hver. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI all treg kode den finner med en gang, og åpner en pull-forespørsel for hver mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |

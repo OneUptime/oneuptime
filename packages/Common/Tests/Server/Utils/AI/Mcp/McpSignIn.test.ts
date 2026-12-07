@@ -3,6 +3,10 @@ import McpSignIn, {
   clearMcpSignInCachesForTests,
 } from "../../../../../Server/Utils/AI/Mcp/McpSignIn";
 import McpClientError from "../../../../../Server/Utils/AI/Mcp/McpClientError";
+import {
+  McpHttpRequest,
+  McpHttpResponse,
+} from "../../../../../Server/Utils/AI/Mcp/McpHttpTransport";
 import ExternalMcpServerAuthType from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAuthType";
 import { ExternalMcpServerFailureKind } from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
 import FakeMcpServer, {
@@ -376,6 +380,60 @@ describe("McpSignIn with OAuth client credentials", () => {
     );
     expect((error as McpClientError).message).toContain(
       "The token URL could not be reached",
+    );
+  });
+
+  test("honors tokenRequestTimeoutMs when the token endpoint stalls", async () => {
+    const server: FakeMcpServer = await startTokenServer({
+      clientId: "client-1",
+      clientSecret: "secret:with:colons",
+      accepts: "both",
+    });
+
+    const stallingTransport: {
+      send: LocalMcpHttpTransport["send"];
+    } = {
+      send: async (request: McpHttpRequest): Promise<McpHttpResponse> => {
+        return await new Promise<McpHttpResponse>(
+          (
+            _resolve: (value: McpHttpResponse) => void,
+            reject: (reason?: unknown) => void,
+          ) => {
+            request.signal.addEventListener(
+              "abort",
+              () => {
+                const err: Error = new Error("aborted");
+                err.name = "AbortError";
+                reject(err);
+              },
+              { once: true },
+            );
+          },
+        );
+      },
+    };
+
+    const signIn: McpSignIn = new McpSignIn({
+      settings: oauthSettings(server),
+      cacheKey: "timeout-test",
+      transport: stallingTransport,
+      tokenRequestTimeoutMs: 40,
+    });
+
+    let error: unknown = null;
+
+    try {
+      await signIn.getHeaders();
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(McpClientError);
+    expect((error as McpClientError).kind).toBe(
+      ExternalMcpServerFailureKind.TimedOut,
+    );
+    expect((error as McpClientError).message).toBe(
+      "The token URL did not answer in time.",
     );
   });
 });

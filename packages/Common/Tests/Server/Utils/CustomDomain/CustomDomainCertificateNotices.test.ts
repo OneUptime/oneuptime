@@ -18,13 +18,6 @@ import {
   CustomDomainCertificateNotice,
   CustomDomainCertificateNoticeState,
 } from "../../../../Types/CustomDomain/CustomDomainCertificateNotice";
-import InstallationHealthUtil, {
-  InstallationHealthFacts,
-  InstallationHealthFinding,
-  InstallationHealthFindingId,
-  InstallationHealthLevel,
-  InstallationHealthTlsCertificateIssue,
-} from "../../../../Types/InstallationHealth/InstallationHealth";
 import ObjectID from "../../../../Types/ObjectID";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
@@ -34,8 +27,8 @@ import type { SpyInstance } from "jest-mock";
  * certificates (#12983): one email per project, naming each domain, the
  * page it serves, why, the date it stops working and its Custom Domains
  * page - once, not again the next day; an uploaded certificate at 30 and at
- * 7 days; nothing for a cause on the server's side, which Admin Health
- * tells the admins of.
+ * 7 days; nothing for a cause on the server's side, which is not a
+ * project's to fix.
  */
 
 const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
@@ -446,7 +439,12 @@ describe("an uploaded certificate", () => {
 });
 
 describe("port 80 unreachable for every domain", () => {
-  test("no project gets an email, and Admin Health raises its finding to fix", async () => {
+  /*
+   * A cause on the server's side is not a project's to fix. OneUptime
+   * Health reads HOST's certificate alone (#13012): an alert to the
+   * server's admins for the custom domains' is tracked in #13225.
+   */
+  test("no project gets an email", async () => {
     const timeout: (domain: string) => string = (domain: string): string => {
       return `Let's Encrypt refused the certificate for ${domain}: 203.0.113.7: Fetching http://${domain}/.well-known/acme-challenge/abc: Timeout during connect (likely firewall problem).`;
     };
@@ -483,41 +481,6 @@ describe("port 80 unreachable for every domain", () => {
 
     expect(run.emails).toEqual([]);
     expect(run.result).toEqual({ written: 0, told: 0, emailedProjects: 0 });
-
-    // Admin Health, reading the same certificates, tells the admins.
-    const issues: Array<InstallationHealthTlsCertificateIssue> = domains.map(
-      (
-        domain: string,
-        index: number,
-      ): InstallationHealthTlsCertificateIssue => {
-        return {
-          domain: domain,
-          status: "expiring_soon",
-          daysUntilExpiry: index === 0 ? 10 : 12,
-          recentOrderFailures: 6,
-          lastOrderError: timeout(domain),
-          isPrimaryHost: false,
-          lastOrderCause: CertificateOrderFailureCause.Connection,
-          projectIds: [index === 0 ? ACME : GLOBEX],
-        };
-      },
-    );
-
-    const findings: Array<InstallationHealthFinding> =
-      InstallationHealthUtil.tlsCertificateFindings({
-        tlsCertificateIssues: issues,
-      } as unknown as InstallationHealthFacts);
-
-    expect(
-      findings.map((finding: InstallationHealthFinding) => {
-        return [finding.id, finding.level];
-      }),
-    ).toEqual([
-      [
-        InstallationHealthFindingId.TlsCustomDomainCertificatesServer,
-        InstallationHealthLevel.Fix,
-      ],
-    ]);
   });
 
   test("HOST failing the same way makes one custom domain's failure the server's too", async () => {
