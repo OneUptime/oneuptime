@@ -153,13 +153,13 @@ describe("CanaryEvaluationService - validation and adaptive bucketing", () => {
       CanaryEvaluationService.validateRequest(
         makeRequest({ baselineVersion: "1.0.0", canaryVersion: "1.0.0" }),
       );
-    }).toThrow("must be different versions");
+    }).toThrow("The baseline and the canary are the same version.");
 
     expect(() => {
       CanaryEvaluationService.validateRequest(
         makeRequest({ startTime: END_TIME, endTime: START_TIME }),
       );
-    }).toThrow("endTime must be after startTime");
+    }).toThrow("The evaluation window ends before it starts.");
 
     expect(() => {
       CanaryEvaluationService.validateRequest(

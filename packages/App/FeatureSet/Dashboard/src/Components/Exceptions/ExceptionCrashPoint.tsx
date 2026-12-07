@@ -578,7 +578,7 @@ const ExceptionCrashPoint: FunctionComponent<ComponentProps> = (
                               tone={PillTone.Info}
                               isDotHidden={true}
                               size={PillSize.Small}
-                              className="hidden sm:inline-flex"
+                              className="max-sm:hidden sm:inline-flex"
                             />
                           ) : (
                             <></>

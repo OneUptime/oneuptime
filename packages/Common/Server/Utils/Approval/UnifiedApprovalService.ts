@@ -1055,7 +1055,9 @@ export class RunbookStepApprovalAdapter
       });
 
     if (!execution) {
-      throw new NotFoundException("Step or execution not found");
+      throw new NotFoundException(
+        "OneUptime could not find this runbook run. It may have been deleted.",
+      );
     }
 
     CommonAPI.assertResourceBelongsToProject({
@@ -1086,7 +1088,9 @@ export class RunbookStepApprovalAdapter
     );
 
     if (!stepExec) {
-      throw new NotFoundException("Step or execution not found");
+      throw new NotFoundException(
+        "OneUptime could not find this step in its runbook run. Refresh the run to see the steps waiting for approval.",
+      );
     }
 
     const version: number | undefined =
@@ -2709,7 +2713,9 @@ export class UnifiedApprovalServiceClass {
       typeof data.sourceRecordId === "string" ? data.sourceRecordId.trim() : "";
 
     if (!sourceRecordId) {
-      throw new BadDataException("sourceRecordId is required.");
+      throw new BadDataException(
+        "Send the ID of the record to approve or dismiss, as sourceRecordId.",
+      );
     }
 
     if (
@@ -2717,7 +2723,7 @@ export class UnifiedApprovalServiceClass {
       !isUnifiedApprovalDecisionAction(data.request.action)
     ) {
       throw new BadDataException(
-        `action must be "${UnifiedApprovalDecisionAction.Approve}" or "${UnifiedApprovalDecisionAction.Dismiss}".`,
+        `Send action as "${UnifiedApprovalDecisionAction.Approve}" or "${UnifiedApprovalDecisionAction.Dismiss}".`,
       );
     }
 

@@ -387,7 +387,7 @@ export function composeProductionVerdictComment(
     const safeSummary: string = githubSafeText(redacted, 500);
 
     if (safeSummary) {
-      blocks.push(`**Summary:** ${safeSummary}`);
+      blocks.push(mdText`**Summary:** ${safeSummary}`.toString());
     }
   }
 
