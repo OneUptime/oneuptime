@@ -1,6 +1,6 @@
 # WhatsApp-Integration
 
-Verbinden Sie Ihr [Meta WhatsApp Business Platform](https://business.facebook.com/)-Konto mit Ihrem selbst gehosteten OneUptime-Server, damit Bereitschaftskräfte Alarme, Vorfälle und Bestätigungscodes über WhatsApp erhalten. Zum Senden von Alarmen sind nur zwei Angaben nötig — ein dauerhaftes **Access Token** und Ihre numerische **Phone Number ID** — über ausgehendes HTTPS ohne eingehenden Port.
+Verbinden Sie Ihr [Meta WhatsApp Business Platform](https://business.facebook.com/)-Konto mit Ihrem selbst gehosteten OneUptime-Server, damit Bereitschaftskräfte Warnungen, Vorfälle und Bestätigungscodes über WhatsApp erhalten. Zum Senden von Warnungen sind nur zwei Angaben nötig — ein dauerhaftes **Access Token** und Ihre numerische **Phone Number ID** — über ausgehendes HTTPS ohne eingehenden Port.
 
 :::cards
 - [Meta WhatsApp verbinden](#meta-whatsapp-verbinden): System-User-Token erstellen und Zugangsdaten in einem Schritt prüfen.
@@ -13,14 +13,14 @@ Verbinden Sie Ihr [Meta WhatsApp Business Platform](https://business.facebook.co
 
 ## So funktioniert es
 
-```mermaid title="Versand von Alarmen und optionalen Zustellmeldungen über Meta WhatsApp"
+```mermaid title="Versand von Warnungen und optionalen Zustellmeldungen über Meta WhatsApp"
 flowchart TB
     oneuptime["OneUptime"] -->|"Ausgehendes HTTPS<br/>(Vorlagennachricht)"| meta["Meta Graph API"]
     meta --> responder["WhatsApp der Einsatzkraft"]
     meta -.->|"Optionaler signierter Webhook<br/>(Delivered / Read / Failed)"| oneuptime
 ```
 
-Jeder ausgehende Alarm und Bestätigungscode wird über ausgehendes HTTPS von OneUptime an `graph.facebook.com` gesendet. Meta verlangt für jede geschäftlich initiierte WhatsApp-Nachricht eine genehmigte Vorlage. Zustellstatus-Webhooks sind optional: Ohne sie werden Alarme normal versendet; mit ihnen speichert OneUptime `Delivered`, `Read` und `Failed` in den WhatsApp-Protokollen und Bereitschaftszeitleisten.
+Jede ausgehende Warnung und jeder Bestätigungscode wird über ausgehendes HTTPS von OneUptime an `graph.facebook.com` gesendet. Meta verlangt für jede geschäftlich initiierte WhatsApp-Nachricht eine genehmigte Vorlage. Zustellstatus-Webhooks sind optional: Ohne sie werden Warnungen normal versendet; mit ihnen speichert OneUptime `Delivered`, `Read` und `Failed` in den WhatsApp-Protokollen und Bereitschaftszeitleisten.
 
 ## Meta WhatsApp verbinden
 
@@ -87,7 +87,7 @@ Durch die Bestätigung werden sofort Standard-Bereitschaftsregeln angelegt. Eins
 
 ## Zustellstatus-Webhooks (optional)
 
-Alarme und Bestätigungscodes funktionieren ohne Webhooks. Wenn Ihr Server über öffentliches HTTPS erreichbar ist und Meta `Delivered`-, `Read`- und `Failed`-Updates an OneUptime melden soll:
+Warnungen und Bestätigungscodes funktionieren ohne Webhooks. Wenn Ihr Server über öffentliches HTTPS erreichbar ist und Meta `Delivered`-, `Read`- und `Failed`-Updates an OneUptime melden soll:
 
 :::steps
 ### Verify Token erzeugen und App Secret speichern
@@ -123,7 +123,7 @@ Klappen Sie unter **Admin-Dashboard → Einstellungen → WhatsApp** **More sett
 
 :::cards
 - [Benachrichtigungsmethoden](/docs/notifications/notification-methods): Wie Einsatzkräfte WhatsApp-Nummern hinzufügen und bestätigen.
-- [Hinter einem VPN oder einer Firewall](/docs/self-hosted/behind-a-firewall#whatsapp): OneUptime vom öffentlichen Internet fernhalten und dennoch WhatsApp-Alarme senden.
+- [Hinter einem VPN oder einer Firewall](/docs/self-hosted/behind-a-firewall#whatsapp): OneUptime vom öffentlichen Internet fernhalten und dennoch WhatsApp-Warnungen senden.
 - [Metriken zur Benachrichtigungszustellung](/docs/self-hosted/notification-delivery-metrics): WhatsApp-Zustellraten und Fehler messen.
 - [Telegram-Integration](/docs/self-hosted/telegram-integration): Einen Telegram-Bot zusätzlich zu WhatsApp verbinden.
 :::

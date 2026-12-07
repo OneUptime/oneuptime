@@ -217,7 +217,7 @@ ONEUPTIME_HTTP_PORT=8080
 STATUS_PAGE_HTTPS_PORT=8443
 ```
 
-I `compose.quickstart.yml` når `probe-1` frem til `ingress` over det interne bro-netværk `oneuptime`, så flytning af værtsportene afbryder ikke den medfølgende probe. Klik på Compose Up, og åbn `http://192.168.1.50:8080`.
+I `compose.quickstart.yml` når `probe-1` frem til `ingress` over det interne bro-netværk `oneuptime`, så flytning af værtsportene afbryder ikke den medfølgende sonde. Klik på Compose Up, og åbn `http://192.168.1.50:8080`.
 :::
 
 ### Fuld repository-installation
