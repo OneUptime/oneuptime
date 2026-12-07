@@ -226,6 +226,9 @@ jest.mock("../../FeatureSet/Notification/Utils/Handlebars", () => {
 jest.mock("../../FeatureSet/Notification/API/BroadcastEmail", () => {
   return { __esModule: true, default: "BroadcastEmailAPI" };
 });
+jest.mock("../../FeatureSet/Notification/API/EmailEvents", () => {
+  return { __esModule: true, default: "EmailEventsAPI" };
+});
 jest.mock("../../FeatureSet/Notification/API/CallAndSmsGateway", () => {
   return { __esModule: true, default: "CallAndSmsGatewayAPI" };
 });

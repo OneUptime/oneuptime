@@ -436,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-CLI 認証情報、サーバー到達性、CLI とサーバーのバージョン一致、認証、および管理者キー使用時の `/api/admin/health/doctor` を診断します。
+CLI 認証情報、サーバー到達性、CLI とサーバーのバージョン一致、認証を診断します。マスター API キーを使う場合は、サーバー自身のチェックが見つけたもの、つまり Admin Dashboard の OneUptime のヘルスに一覧表示される検出事項も、`/api/admin/health/doctor` から取得します。
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+`server-health` チェックは、PostgreSQL が応答しないなど、直すべき検出事項をサーバーが一覧表示すると失敗し、コマンドは終了コード 1 で終了します。確認をおすすめする程度の検出事項があるときや、サーバーのチェックのどれかを実行できなかったときは警告し、サーバーが何も問題を見つけなかったときだけ成功します。各検出事項は、直し方とともにチェックの下に表示されます。ほかの API キーでは、このチェックはスキップされます。
+
+`--json` では、`server-health` チェックに `findings` リストが含まれ、それぞれにサーバーの安定した `id`（`postgres` や `setup-email` など）、`level`（`fix` または `warn`）、`title`、`sentence`、`fix`、`link`（それを直す Admin Dashboard のページまたはガイド）があります。また、実行できなかったチェックの `unchecked` リストもあり、それぞれに `check`、`title`、`sentence` があります。
+
+`--compose` または `--kubernetes` を付けると、API キーなしでインストールそのものをチェックします。`--compose` は、OneUptime を Docker Compose でインストールしたフォルダー (指定したフォルダー、または現在のフォルダー) で `npm run doctor` のチェックを実行します。そのフォルダー自身のチェックなので、常にそこにインストールされたリリースのチェックです。`--kubernetes` は、`kubectl` が届く Helm リリースを、Windows を含め `kubectl` のあるどのコンピューターからでも、bash、jq、curl なしでチェックします: 各 Pod と、起動しない理由や再起動を繰り返す理由、それらが動くノード、アップグレードのマイグレーションの Job、PersistentVolumeClaim、オートスケーリング、チャートが values の中に見つけたもの、app の Pod の中で問い合わせた、OneUptime が自身について問題だとしているもの、そして利用者が開くアドレスが、お使いのコンピューターから、そのコンピューターが信頼する証明書でこの OneUptime に届くかどうかです。そこでは `--context` も、`--kube-context` と同じように kubectl のコンテキストを指定します。`diagnose.sh` は引き続き、データベースを各 Pod の中から、リソースの使用量、Ingress をチェックし、サポートバンドルを書き出します。
+
+どちらも、見つけたものを重大な順に、それぞれの直し方とともに、`npm run doctor` と `diagnose.sh` が付けるのと同じ ID で表示し、OneUptime が自身について問題だとしているものも同じ言葉で表示します。`--json` を付けると、どちらも実行結果を、`Scripts/Install/DoctorReport.schema.json` が記述する同じ形の一つの JSON ドキュメントとして出力します。その `tool` は、`--compose` では `npm-run-doctor`、`--kubernetes` では `oneuptime-doctor` です。`-q` を付けると、すべて問題がなければ何も表示せず、そうでなければ対応が必要なものだけを表示します。どちらも、直すべきものがなければ `0`、あれば `1` で終了します。`--compose` が `2` で終了するのは、`npm run doctor` と同じように、doctor 自体を実行できなかったか最後まで実行できなかった場合だけです: 受け付けないオプション、OneUptime がインストールされていないフォルダー、書き出せなかったサポートバンドル、doctor 自身のエラーです。OneUptime 自身のチェックのうち実行できなかったものは一覧に示されますが、終了コードは変わりません。`--kubernetes` は、`diagnose.sh` と同じように、直すべきものはないが自身のチェックのどれかを実行できなかった場合、またはどれも実行できなかった場合に `2` で終了します: `kubectl` がない、クラスターに届かない、チェックに必要な権限を Kubernetes が与えなかった、といった場合です。OneUptime 自身のチェックのうち実行できなかったものは、こちらでも終了コードを変えません。
+
+| オプション | 必須 | 内容 | 既定値 |
+| --- | --- | --- | --- |
+| `--compose [folder]` | いいえ | このフォルダーに Docker Compose でインストールされた OneUptime を、`npm run doctor` のチェックでチェックします | 現在のフォルダー |
+| `--kubernetes` | いいえ | `kubectl` が届く OneUptime の Helm リリースをチェックします | |
+| `-n, --namespace <namespace>` | いいえ | `--kubernetes` のとき: OneUptime が動く namespace | `appname=oneuptime` のラベルが付いた Pod の namespace |
+| `-r, --release <release>` | いいえ | `--kubernetes` のとき: Helm リリース | app の Pod のラベルから読み取ります |
+| `--kube-context <context>` | いいえ | `--kubernetes` のとき: 使用する kubectl のコンテキスト | 現在のコンテキスト |
+| `--component <component>` | いいえ | `--kubernetes` のとき: このコンポーネント (`app` や `nginx` など) のログだけを読みます | すべてのコンポーネント |
+| `--all` | いいえ | 合格したチェックも一覧表示します | |
+| `--logs` | いいえ | 各コンポーネントが記録したエラーを表示します | |
+| `--since <duration>` | いいえ | `--logs` のとき: どこまでさかのぼって読むか (`30m`、`6h`、`2d` など) | `1h` |
+| `--reference <reference>` | いいえ | `--compose` のとき: エラーメッセージが示した参照を含むログの行を表示します | |
+| `--fix` | いいえ | `--compose` のとき: 実行できる修正をそれぞれ提案し、yes と答えると実行します | |
+| `--yes` | いいえ | `--fix` のとき: 提案するすべての修正を、確認せずに実行します | |
+| `--bundle` | いいえ | `--compose` のとき: サポートリクエストに添付するアーカイブも一つ書き出します。Kubernetes では `diagnose.sh --bundle` が書き出します | |
 
 ### `oneuptime logs`
 

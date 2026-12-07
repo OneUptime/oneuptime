@@ -9,6 +9,8 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import AIAgentTaskStatus from "Common/Types/AI/AIAgentTaskStatus";
 import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import {
+  CostOptimizationFixTaskContext,
+  getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
@@ -117,6 +119,8 @@ interface SubjectTaskDetailsResponse {
   telemetryLeakFix?: unknown;
   // Compact episodic memory brief for this repository/service (#13191).
   memoryBrief?: string | null;
+  // FinOps-to-Code right-sizing PR (FixCostOptimization) only.
+  costOptimizationFix?: unknown;
 }
 
 interface RepositoryTokenResponse {
@@ -280,6 +284,12 @@ export interface SubjectTaskDetails {
   telemetryLeakFix?: TelemetryLeakFixTaskContext | null | undefined;
   // Compact episodic memory brief for this repository/service (#13191).
   memoryBrief?: string | undefined;
+  /*
+   * FinOps-to-Code IaC / Kubernetes right-sizing pull request
+   * (FixCostOptimization, #13211) only: target sizing, safety headroom floors,
+   * and DeclaredCodeOwner hints. None for every other recipe.
+   */
+  costOptimizationFix?: CostOptimizationFixTaskContext | null | undefined;
 }
 
 export interface RepositoryToken {
@@ -902,6 +912,9 @@ export default class BackendAPI {
       data.memoryBrief.trim().length > 0
         ? { memoryBrief: data.memoryBrief }
         : {}),
+      costOptimizationFix: getCostOptimizationFixTaskContext(
+        data.costOptimizationFix,
+      ),
     };
   }
 

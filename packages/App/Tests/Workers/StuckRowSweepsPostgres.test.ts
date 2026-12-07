@@ -27,6 +27,13 @@
  *     stuckAfter) is failed when past its deadline, or given its deadline
  *     - its updatedAt left as it was - and not read again until then.
  *
+ * Runbook:RequeueLostScheduledRuns (#12934) reads the same way, every five
+ * minutes: the runbook executions Scheduled five minutes or more, the one
+ * waiting longest first, by the index of the Scheduled ones. Here its queue
+ * is a stand-in (Valkey is real in RequeueLostScheduledRunsValkey), and the
+ * rows and its writes are Postgres's: a run queued again keeps its
+ * updatedAt, so its wait is still counted from when it was queued.
+ *
  * Opt in with RUN_POSTGRES_STUCK_ROW_SWEEPS_TESTS=true against a Postgres
  * migrated to the current head - the Postgres Schema Drift workflow's
  * database right after its drift check
@@ -55,6 +62,7 @@ jest.mock("../../FeatureSet/Workers/Utils/Cron", () => {
 
 // Imported after the mock above (jest hoists it): the job registers into it.
 import "../../FeatureSet/Workers/Jobs/Runbook/TimeoutStuckExecutions";
+import "../../FeatureSet/Workers/Jobs/Runbook/RequeueLostScheduledRuns";
 import Entities from "Common/Models/DatabaseModels/Index";
 import CodeRepositoryMintedToken from "Common/Models/DatabaseModels/CodeRepositoryMintedToken";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
@@ -69,6 +77,12 @@ import SecurityCaseFeedService from "Common/Server/Services/SecurityCaseFeedServ
 import SecurityPlaybookRunService from "Common/Server/Services/SecurityPlaybookRunService";
 import CodeRepositoryMintedTokens from "Common/Server/Utils/CodeRepository/CodeHost/CodeRepositoryMintedTokens";
 import logger from "Common/Server/Utils/Logger";
+import { getRunbookExecutionDeduplicationId } from "Common/Server/Utils/Runbook/RunbookExecutionJob";
+import {
+  RUNBOOK_LOST_RUN_MAX_REQUEUES,
+  RUNBOOK_RUN_LOST_AGAIN_REASON,
+  RUNBOOK_RUN_LOST_TOO_LONG_REASON,
+} from "Common/Server/Utils/Runbook/RunbookLostRuns";
 import SecurityPlaybookEngine, {
   SECURITY_PLAYBOOK_STALE_QUEUED_MS,
   SECURITY_PLAYBOOK_STALE_RUNNING_MS,
@@ -236,6 +250,58 @@ describePostgres("the stuck-row sweeps, on Postgres", () => {
 
   function runSweep(): Promise<void> {
     return mockCapturedJobs["Runbook:TimeoutStuckExecutions"]!();
+  }
+
+  /*
+   * `count` executions Scheduled since `updatedAt`, made a second apart
+   * from `createdAt`, as RunbookStarter leaves them, queued again
+   * `requeueCount` times already.
+   */
+  async function addScheduled(data: {
+    count: number;
+    createdAt: Date;
+    updatedAt: Date;
+    requeueCount?: number | undefined;
+  }): Promise<void> {
+    await database.query(
+      `INSERT INTO "${schema}"."RunbookExecution"
+         ("_id", "projectId", "runbookId", "runbookNameSnapshot", "status",
+          "requeueCount", "createdAt", "updatedAt", "version")
+       SELECT gen_random_uuid(), $1, $2, 'Restore runbook', $3, $4,
+              $5::timestamptz + make_interval(secs => g), $6, 1
+       FROM generate_series(1, $7::int) AS g`,
+      [
+        projectId.toString(),
+        ObjectID.generate().toString(),
+        RunbookExecutionStatus.Scheduled,
+        data.requeueCount || 0,
+        data.createdAt,
+        data.updatedAt,
+        data.count,
+      ],
+    );
+  }
+
+  interface ScheduledRow {
+    _id: string;
+    status: string;
+    failureReason: string | null;
+    completedAt: Date | null;
+    requeueCount: number;
+    lastRequeuedAt: Date | null;
+    updatedAt: Date;
+  }
+
+  async function scheduledExecutions(): Promise<Array<ScheduledRow>> {
+    return await database.query(
+      `SELECT "_id", "status", "failureReason", "completedAt", "requeueCount",
+              "lastRequeuedAt", "updatedAt"
+       FROM "${schema}"."RunbookExecution" ORDER BY "createdAt"`,
+    );
+  }
+
+  function runRequeue(): Promise<void> {
+    return mockCapturedJobs["Runbook:RequeueLostScheduledRuns"]!();
   }
 
   // ---- Playbook runs -----------------------------------------------------
@@ -507,6 +573,141 @@ describePostgres("the stuck-row sweeps, on Postgres", () => {
     });
   });
 
+  describe("Runbook:RequeueLostScheduledRuns", () => {
+    // The deduplication ids of the jobs in the Runbook queue: any other execution's job is lost.
+    let jobsInQueue: Set<string>;
+    // The executions queued, as QueueRunbook queues every run.
+    let queued: Array<string>;
+
+    beforeEach(() => {
+      jobsInQueue = new Set<string>();
+      queued = [];
+
+      jest.spyOn(Queue, "getQueue").mockReturnValue({
+        getDeduplicationJobId: async (id: string): Promise<string | null> => {
+          return jobsInQueue.has(id) ? `job-${id}` : null;
+        },
+        getJobState: async (): Promise<string> => {
+          return "waiting";
+        },
+        add: async (
+          _name: string,
+          jobData: { runbookExecutionId: string },
+        ): Promise<Record<string, unknown>> => {
+          queued.push(jobData.runbookExecutionId);
+          jobsInQueue.add(
+            getRunbookExecutionDeduplicationId(jobData.runbookExecutionId),
+          );
+          return {};
+        },
+      } as never);
+    });
+
+    test("with 1,000 executions Scheduled a minute ago, made after 10 whose job was lost, the first run queues the 10 again, once each, and reads nothing else", async () => {
+      await addScheduled({
+        count: DUE,
+        createdAt: minutesAgo(15),
+        updatedAt: minutesAgo(10),
+      });
+      await addScheduled({
+        count: NOT_DUE,
+        createdAt: minutesAgo(2),
+        updatedAt: minutesAgo(1),
+      });
+
+      const before: Array<ScheduledRow> = await scheduledExecutions();
+      const lost: Array<string> = before
+        .slice(0, DUE)
+        .map((row: ScheduledRow): string => {
+          return row._id;
+        });
+
+      await runRequeue();
+
+      const after: Array<ScheduledRow> = await scheduledExecutions();
+
+      expect([...queued].sort()).toEqual([...lost].sort());
+
+      for (const [index, row] of after.slice(0, DUE).entries()) {
+        expect(row.status).toBe(RunbookExecutionStatus.Scheduled);
+        expect(row.requeueCount).toBe(1);
+        expect(row.lastRequeuedAt).not.toBeNull();
+        // Its wait is still counted from when it was queued.
+        expect(row.updatedAt).toEqual(before[index]!.updatedAt);
+      }
+
+      // The 1,000 are as they were: not read, not written.
+      expect(after.slice(DUE)).toEqual(before.slice(DUE));
+      expect(rowsRead["RunbookExecution"]).toBe(DUE);
+
+      // The next run finds their jobs in the queue, and leaves them be.
+      await runRequeue();
+
+      expect(queued).toHaveLength(DUE);
+      expect(await scheduledExecutions()).toEqual(after);
+    });
+
+    test("with only executions Scheduled a minute ago, a run reads none", async () => {
+      await addScheduled({
+        count: NOT_DUE,
+        createdAt: minutesAgo(2),
+        updatedAt: minutesAgo(1),
+      });
+
+      const before: Array<ScheduledRow> = await scheduledExecutions();
+
+      await runRequeue();
+
+      expect(rowsRead["RunbookExecution"] || 0).toBe(0);
+      expect(queued).toEqual([]);
+      expect(await scheduledExecutions()).toEqual(before);
+    });
+
+    test("one whose job was lost after it was queued again three times, or a day after it was queued, is failed with why; one whose job still waits is left alone, however long", async () => {
+      await addScheduled({
+        count: 1,
+        createdAt: minutesAgo(3000),
+        updatedAt: minutesAgo(30),
+        requeueCount: RUNBOOK_LOST_RUN_MAX_REQUEUES,
+      });
+      await addScheduled({
+        count: 1,
+        createdAt: minutesAgo(2000),
+        updatedAt: minutesAgo(25 * 60),
+      });
+      await addScheduled({
+        count: 1,
+        createdAt: minutesAgo(1900),
+        updatedAt: minutesAgo(30 * 60),
+        requeueCount: RUNBOOK_LOST_RUN_MAX_REQUEUES,
+      });
+
+      const [lostAgain, lostLong, waiting]: Array<ScheduledRow> =
+        await scheduledExecutions();
+
+      jobsInQueue.add(getRunbookExecutionDeduplicationId(waiting!._id));
+
+      await runRequeue();
+
+      const [lostAgainAfter, lostLongAfter, waitingAfter]: Array<ScheduledRow> =
+        await scheduledExecutions();
+
+      expect(lostAgainAfter!.status).toBe(RunbookExecutionStatus.Failed);
+      expect(lostAgainAfter!.failureReason).toBe(RUNBOOK_RUN_LOST_AGAIN_REASON);
+      expect(lostAgainAfter!.completedAt).not.toBeNull();
+      expect(lostAgainAfter!.requeueCount).toBe(lostAgain!.requeueCount);
+
+      expect(lostLongAfter!.status).toBe(RunbookExecutionStatus.Failed);
+      expect(lostLongAfter!.failureReason).toBe(
+        RUNBOOK_RUN_LOST_TOO_LONG_REASON,
+      );
+      expect(lostLongAfter!.requeueCount).toBe(lostLong!.requeueCount);
+
+      expect(waitingAfter).toEqual(waiting);
+      expect(queued).toEqual([]);
+    });
+  });
+
   describe("SecurityPlaybooks:RecoverRuns", () => {
     test("with 1,000 runs queued just now, made after 10 whose job was lost, the first run queues the 10 again", async () => {
       await addRuns({
@@ -634,7 +835,16 @@ describePostgres("the stuck-row sweeps, on Postgres", () => {
     for (const [model, columns] of [
       [
         new RunbookExecution(),
-        ["stuckAfter", "stepExecutions", "runbookNameSnapshot", "startedAt"],
+        [
+          "stuckAfter",
+          "stepExecutions",
+          "runbookNameSnapshot",
+          "startedAt",
+          "requeueCount",
+          "lastRequeuedAt",
+          "failureReason",
+          "completedAt",
+        ],
       ],
       [new SecurityPlaybookRun(), ["playbookName", "securityCaseId"]],
       [

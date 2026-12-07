@@ -87,6 +87,20 @@ Ein Master-Admin kann weitere hinzufügen, um Schritte und Codekorrekturen von a
 
 Um den mitgelieferten auszuschalten, setzen Sie `GLOBAL_RUNNER_REPLICAS=0` in der `config.env` von Docker Compose oder `globalRunner.enabled` auf `false` im Helm-Chart. Ganz ohne globalen Runner listet **Runbooks → Runbook-Agents** nur Ihre eigenen Runner auf, und jeder JavaScript-Schritt und jedes Code-Repository wählt einen davon.
 
+### Wenn ein globaler Runner keinen Heartbeat mehr sendet
+
+Ein globaler Runner hat keine Eigentümer, die man benachrichtigen könnte, daher benachrichtigt OneUptime die Master-Admins, wenn einer keinen Heartbeat mehr sendet:
+
+- **OneUptime-Zustand** im Admin-Dashboard nennt jeden globalen Runner, der seit 5 Minuten keinen Heartbeat gesendet hat, und seit wann. Solange kein anderer globaler Runner Heartbeats sendet, ist das zu beheben, da Runbook-Schritte, die globale Runner verwenden, warten und dann fehlschlagen. Der Befund verschwindet, sobald der Runner wieder einen Heartbeat sendet.
+- Die **Ausfallbenachrichtigungen** melden, wenn ein globaler Runner offline geht, und noch einmal, wenn keiner mehr online ist, wie sie es tun, wenn E-Mail oder die globalen Sonden ausfallen. Siehe [Erfahren, wenn E-Mail oder die Sonden ausfallen](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen).
+- Die Checkliste unter `/admin/setup` sagt, ob ein globaler Runner Heartbeats sendet, solange es einen gibt.
+
+Ein globaler Runner, der nie einen Heartbeat gesendet hat, gilt nicht als offline, da ihn noch niemand gestartet hat, und die Minuten, in denen OneUptime selbst ausgefallen war, zählen nicht. Solange Runbooks und Code auf dem Server beide ausgeschaltet sind, wird über globale Runner nichts gemeldet.
+
+Um einen zurückzuholen, starten Sie seinen Container auf seinem Host erneut und lesen Sie in seinem Log den Grund nach. Für den eigenen der Installation prüfen Sie den Dienst `global-runner` in Docker Compose oder das Deployment `globalRunner` im Helm-Chart. Einen globalen Runner, den Sie hinzugefügt haben und der endgültig weg ist, löschen Sie auf der Seite **Globale Runner**.
+
+Die Seite **Globale Runner** nennt außerdem unter dem Status jedes Runners sein Release und sagt, wenn es älter ist als das des Servers: Ziehen Sie dann sein Image erneut und starten Sie ihn neu.
+
 ## Bevor Sie beginnen
 
 - **Ein Host mit Docker** in Ihrer Infrastruktur, der Ihre OneUptime-URL per HTTPS und die Systeme erreicht, auf die Ihre Schritte wirken.
@@ -243,6 +257,8 @@ Das Einzige, was sich so nicht sagen lässt, ist, wie weit ein Skript kam, bevor
 ### Kein Agent online
 
 Ist der gewählte Runner offline, wenn der Schritt läuft, wartet der Job als `Pending`, bis das Übernahme-Timeout abgelaufen ist, und dann schlägt der Schritt fehl mit "No runbook agent picked up this step before the wait window expired." Auf der Seite **Runbook-Agents** prüfen Sie die Abdeckung, bevor Sie ein Runbook im Ernstfall ausführen. Ein Schritt auf einem globalen Runner schlägt stattdessen fehl mit "No global Runner picked up this step before the wait window expired."
+
+Damit Sie davon erfahren, bevor ein Runbook es tut, werden die Eigentümer eines Runners, die auf seiner Seite stehen, einmal benachrichtigt, wenn er offline geht, nach 5 Minuten ohne Heartbeat, und einmal, wenn er zurück ist. Ein Runner ohne Eigentümer benachrichtigt die Projektinhaber. Jede Person wählt mit **Runner-Status geändert** unter **Benutzereinstellungen → Benachrichtigungseinstellungen**, wie sie davon erfährt: Anfangs ist es per E-Mail eingeschaltet.
 
 ### Ausgabegrenze
 

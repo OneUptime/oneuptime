@@ -187,6 +187,14 @@ En anmodning tæller som leveret, når din tjeneste svarer med en 2xx-status ind
 
 Resultatet af hvert forsøg står i personens vagtlog med kanalens navn og den status, din tjeneste svarede med, aldrig URL'en. Et tilkald, der ikke bliver leveret, stopper ikke vagtpolitikken: Hvis ingen bekræfter, eskalerer den som sædvanlig. Behold en e-mail- eller SMS-regel længere nede i dine regler, hvis din tjeneste er den eneste måde at nå folk på.
 
+### Når en kanal holder op med at levere
+
+På siden **Brugerdefinerede kanaler** siger hver kanals **Status**, hvordan dens tilkald går. **Fejler** siger, siden hvornår de ikke er kommet igennem, og hvorfor: den status, din tjeneste svarede med, f.eks. HTTP 503, eller at den ikke svarede i tide, afviste forbindelsen, har et værtsnavn, der ikke findes, eller et TLS-certifikat, OneUptime afviser. **Virker** siger, hvornår et tilkald sidst kom igennem, og **Ikke testet**, at intet tilkald eller test er gået igennem den endnu. Den nævner aldrig URL'en.
+
+Mens en kanal, der er slået til, fejler, viser OneUptime-tilstand i Admin Dashboard den som noget, der skal rettes, når den tilkalder alle. Masteradministratorer får besked via deres [Besked om nedbrud](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper) og én gang til, når kanalerne leverer igen.
+
+Det næste tilkald eller **Send test**, der kommer igennem, rydder det. Gemmer du en anden URL eller signeringshemmelighed, bliver kanalen **Ikke testet** igen.
+
 ## Testanmodninger
 
 **Send test** på siden i Admin Dashboard eller i en persons notifikationsmetoder sender en anmodning med `event` sat til `test`, den person, der trykkede, som `user` og `notificationId`, `record` og `actions` sat til `null`. Brug den til at prøve din tjeneste, før et rigtigt tilkald kommer.

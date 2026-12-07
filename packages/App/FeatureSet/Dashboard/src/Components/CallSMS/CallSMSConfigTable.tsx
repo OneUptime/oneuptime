@@ -55,6 +55,10 @@ import { getPhoneNumberListError } from "Common/UI/Utils/PhoneNumberListError";
 import { PHONE_NUMBER_LIST_EXAMPLE } from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
 import TwilioConfigPhoneNumbers from "./TwilioConfigPhoneNumbers";
 import TwilioConfigVoiceCopy from "./TwilioConfigVoiceCopy";
+import ProjectSenderStatus, {
+  getProjectSenderStatus,
+  ProjectSenderKind,
+} from "../NotificationMethods/ProjectSenderStatus";
 import {
   CALL_VOICE_DEFAULT_LABEL,
   getCallVoiceOptions,
@@ -982,6 +986,34 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             // As the row says it.
             getExportValue: (item: ProjectCallSMSConfig): string => {
               return getProjectDefaultPillText(item) || "";
+            },
+          },
+          {
+            /*
+             * How the SMS and calls sent through it went (#12937): failing
+             * since when, with Twilio's own words folded under Details. Its
+             * column is read by the project's owners and admins only, so
+             * for anyone else the table leaves it out.
+             */
+            field: {
+              sendingHealth: true,
+            },
+            title: "Status",
+            type: FieldType.Element,
+            getElement: (item: ProjectCallSMSConfig): ReactElement => {
+              return (
+                <ProjectSenderStatus
+                  kind={ProjectSenderKind.Twilio}
+                  sendingHealth={item.sendingHealth}
+                  usedFor={item.usedFor}
+                />
+              );
+            },
+            getExportValue: (item: ProjectCallSMSConfig): string => {
+              return getProjectSenderStatus({
+                kind: ProjectSenderKind.Twilio,
+                sendingHealth: item.sendingHealth,
+              }).state;
             },
           },
           {

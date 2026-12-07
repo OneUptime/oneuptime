@@ -187,6 +187,14 @@ Een verzoek telt als afgeleverd wanneer uw dienst binnen 10 seconden antwoordt m
 
 De uitkomst van elke poging staat in het bereikbaarheidslogboek van de persoon, met de naam van het kanaal en de status waarmee uw dienst antwoordde, nooit de URL. Een oproep die niet wordt afgeleverd, stopt het bereikbaarheidsbeleid niet: als niemand bevestigt, escaleert het zoals gewoonlijk. Houd verderop in uw regels een e-mail- of sms-regel als uw dienst de enige manier is om mensen te bereiken.
 
+### Wanneer een kanaal niet meer aflevert
+
+Op de pagina **Aangepaste kanalen** zegt de **Status** van elk kanaal hoe de oproepen erdoor gaan. **Mislukt** zegt sinds wanneer ze niet meer aankomen, en waarom: de status waarmee uw dienst antwoordde, zoals HTTP 503, of dat hij niet op tijd antwoordde, de verbinding weigerde, een hostnaam heeft die niet wordt gevonden, of een TLS-certificaat dat OneUptime weigert. **Werkt** zegt wanneer er voor het laatst een oproep aankwam, en **Niet getest** dat er nog geen oproep of test doorheen is gegaan. De URL wordt nooit genoemd.
+
+Zolang een kanaal dat aan staat mislukt, noemt OneUptime-gezondheid in het Admin Dashboard het, als iets om op te lossen wanneer het kanaal iedereen oproept. Hoofdbeheerders horen het via hun [Storingsmeldingen](/docs/emails/email-providers#bericht-krijgen-als-e-mail-of-de-sondes-stoppen), en nog eens wanneer de kanalen weer afleveren.
+
+De volgende oproep of **Test verzenden** die aankomt, wist dit. Een andere URL of een ander ondertekeningsgeheim opslaan maakt het kanaal weer **Niet getest**.
+
 ## Testverzoeken
 
 **Test verzenden**, op de pagina in het Admin Dashboard of bij iemands meldingsmethoden, stuurt een verzoek met `event` op `test`, de persoon die erop drukte als `user`, en `notificationId`, `record` en `actions` op `null`. Gebruik het om uw dienst uit te proberen voordat er een echte oproep binnenkomt.

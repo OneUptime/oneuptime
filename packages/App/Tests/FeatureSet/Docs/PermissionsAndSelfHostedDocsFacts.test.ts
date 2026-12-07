@@ -155,6 +155,7 @@ const SOURCES: Record<string, string> = {
   updateCheckJob:
     "packages/App/FeatureSet/Workers/Jobs/InstanceUpdate/CheckForNewVersion.ts",
   checkInJob: "packages/App/FeatureSet/Workers/Jobs/InstanceCheckIn/CheckIn.ts",
+  checkInUrl: "packages/Common/Server/Utils/InstanceCheckIn.ts",
   signUpApi: "packages/App/FeatureSet/Identity/API/Authentication.ts",
   registerPage: "packages/App/FeatureSet/Accounts/src/Pages/Register.tsx",
   accountsLocale: "packages/App/FeatureSet/Accounts/src/Locales/en.json",
@@ -209,10 +210,11 @@ const CONFIG_LINE: RegExp = /^([A-Z][A-Z0-9_]*)=(.*)$/;
 
 /*
  * The chart's lines for VAPID_PRIVATE_KEY: the Secret the helper names, under
- * the key it names, or else vapid.privateKey as it always was.
+ * the key it names, or else vapid.privateKey, which the pods read from the
+ * Secret <release>-integrations when it is set (#12865).
  */
 const VAPID_PRIVATE_KEY_FROM_SECRET_OR_VALUE: RegExp =
-  /^ *\{\{- if \$vapidPrivateKeySecret \}\}\n *valueFrom:\n *secretKeyRef:\n *name: \{\{ \$vapidPrivateKeySecret \| quote \}\}\n *key: \{\{ include "oneuptime\.vapid\.privateKeyKey" \$ \| quote \}\}\n *\{\{- else \}\}\n *value: \{\{ include "oneuptime\.envValue" \$\.Values\.vapid\.privateKey \}\}\n *\{\{- end \}\}\n*$/;
+  /^ *\{\{- if \$vapidPrivateKeySecret \}\}\n *valueFrom:\n *secretKeyRef:\n *name: \{\{ \$vapidPrivateKeySecret \| quote \}\}\n *key: \{\{ include "oneuptime\.vapid\.privateKeyKey" \$ \| quote \}\}\n *\{\{- else \}\}\n *\{\{- with include "oneuptime\.integrations\.valueFrom" \(dict "Inline" \$integrations "Release" \$\.Release "Name" "VAPID_PRIVATE_KEY" "Optional" \$\.IntegrationsOptional\) \}\}\n *\{\{- \. \| nindent 2 \}\}\n *\{\{- else \}\}\n *value: \{\{ include "oneuptime\.envValue" \$\.Values\.vapid\.privateKey \}\}\n *\{\{- end \}\}\n *\{\{- end \}\}\n*$/;
 
 // "  services:" and each "  name:" under it, in a compose file.
 const COMPOSE_SERVICE: RegExp = /^ {2}([a-z0-9-]+):$/;
@@ -1198,7 +1200,8 @@ describe("Push Notifications, against the server, the chart and the mobile app",
     /*
      * VAPID_PRIVATE_KEY is named once, and comes from the Secret the helper
      * names - under the key it names, privateKey when none is - or else from
-     * vapid.privateKey, never from both.
+     * vapid.privateKey, kept in <release>-integrations (#12865), never from
+     * both.
      */
     const blocks: Array<Array<string>> = chartEnvBlocks(
       helpers,
@@ -1208,10 +1211,17 @@ describe("Push Notifications, against the server, the chart and the mobile app",
     expect(blocks).toHaveLength(1);
 
     const block: string = (blocks[0] as Array<string>).join("\n");
-
-    expect(helpers).toContain(
-      '{{- $vapidPrivateKeySecret := include "oneuptime.vapid.existingSecretName" $ }}\n\n- name: VAPID_PRIVATE_KEY\n',
+    const secretVariable: number = helpers.indexOf(
+      '{{- $vapidPrivateKeySecret := include "oneuptime.vapid.existingSecretName" $ }}\n',
     );
+    // Not in the nginx gateway's env (WithoutIntegrations), which sends no web push.
+    const entry: number = helpers.indexOf(
+      "{{- if not $.WithoutIntegrations }}\n\n- name: VAPID_PRIVATE_KEY\n",
+    );
+
+    expect(secretVariable).toBeGreaterThan(-1);
+    expect(entry).toBeGreaterThan(secretVariable);
+    expect(helpers.slice(secretVariable, entry)).not.toContain("{{- define");
     expect(block).toMatch(VAPID_PRIVATE_KEY_FROM_SECRET_OR_VALUE);
 
     const secretName: string = textBetween(
@@ -1287,9 +1297,15 @@ describe("Push Notifications, against the server, the chart and the mobile app",
     expect(environment).toMatch(
       /process\.env\["PUSH_NOTIFICATION_RELAY_URL"\] \|\|\s*"https:\/\/oneuptime\.com\/api\/notification\/push-relay\/send"/,
     );
-    expect(environment).toMatch(
-      /process\.env\["VAPID_SUBJECT"\] \|\| "mailto:support@oneuptime\.com"/,
+    /*
+     * Empty, the server's own address (#12843), as the table says - never
+     * OneUptime's support desk, which every server gave the push services.
+     */
+    expect(environment).toContain(
+      'process.env["VAPID_SUBJECT"]?.trim() || `https://${Host || "localhost"}`',
     );
+    expect(page).toContain("Empty means `https://` and your `HOST`.");
+    expect(environment).not.toContain("support@oneuptime.com");
     expect(environment).toMatch(
       /process\.env\["EXPO_ACCESS_TOKEN"\] \|\| undefined/,
     );
@@ -2122,7 +2138,10 @@ describe("SendGrid Inbound Email, against the server, the chart and the ingress"
 
     expect([...providers.matchAll(STRING_LITERAL)].length).toBe(1);
     expect(providers).toContain('SendGrid = "SendGrid",');
-    expect(environment).toContain("InboundEmailProviderType.SendGrid;");
+    // One of the enum's values, else SendGrid, by the shared parser (#12876).
+    expect(environment).toContain(
+      'parseEnumEnvVar(\n  "INBOUND_EMAIL_PROVIDER",\n  Object.values(InboundEmailProviderType),\n  InboundEmailProviderType.SendGrid,\n);',
+    );
     expect(page).toContain(
       "The inbound email provider. SendGrid is the only one.",
     );
@@ -2373,15 +2392,22 @@ describe("Architecture, against the compose file and the chart", () => {
       });
     }
 
-    // The operator-managed databases are the alternatives, off unless chosen.
-    expect(chartValue("postgresOperator.cnpg.enabled")).toBe(false);
-    expect(chartValue("clickhouseOperator.altinity.enabled")).toBe(false);
+    /*
+     * The operator-managed databases are the alternatives, off unless chosen:
+     * their own values ship unset, and highAvailability, which turns them on
+     * for a new install when those are unset, ships off.
+     */
+    expect(chartValue("postgresOperator.cnpg.enabled")).toBeUndefined();
+    expect(chartValue("clickhouseOperator.altinity.enabled")).toBeUndefined();
+    expect(chartValue("highAvailability")).toBe(false);
   });
 
   it("runs one app image for every role, and keeps pending push receipts in Valkey", () => {
     const compose: string = readSource("compose");
 
-    expect(compose).toContain("image: oneuptime/app:${APP_TAG}");
+    expect(compose).toContain(
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
+    );
     expect(page).toContain(
       "All of the app's roles are the same image: Docker Compose runs them in one `app` container",
     );
@@ -2440,8 +2466,9 @@ describe("Architecture, against the compose file and the chart", () => {
       "schedule: IsDevelopment ? EVERY_THREE_HOURS : EVERY_DAY,",
     );
     expect(readSource("updateCheckJob")).toContain("if (DisableUpdateCheck) {");
+    // Read by the shared parser since #12876: true, in any case, stops it.
     expect(readSource("environmentConfig")).toContain(
-      'process.env["DISABLE_UPDATE_CHECK"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_UPDATE_CHECK",\n  false,\n);',
     );
     expect(items[0]).toContain(
       "Once a day, the app asks GitHub's API (`api.github.com`) whether a newer release is out.",
@@ -2489,9 +2516,14 @@ describe("Architecture, against the compose file and the chart", () => {
      */
     const checkInJob: string = readSource("checkInJob");
 
-    expect(checkInJob).toContain(
+    // The address lives beside the Network check that asks it (#12982).
+    expect(readSource("checkInUrl")).toContain(
       '"https://oneuptime.com/api/open-source-deployment/check-in"',
     );
+    expect(checkInJob).toContain(
+      'import { INSTANCE_CHECK_IN_URL } from "Common/Server/Utils/InstanceCheckIn";',
+    );
+    expect(checkInJob).toContain("url: URL.fromString(INSTANCE_CHECK_IN_URL),");
     expect(checkInJob).toContain("schedule: EVERY_DAY,");
     expect(checkInJob).toContain("if (DisableInstanceCheckIn) {");
     expect(
@@ -2503,7 +2535,7 @@ describe("Architecture, against the compose file and the chart", () => {
         .filter(Boolean),
     ).toEqual(["instanceUrl: instanceUrl,", "oneuptimeVersion: AppVersion,"]);
     expect(readSource("environmentConfig")).toContain(
-      'process.env["DISABLE_INSTANCE_CHECK_IN"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_INSTANCE_CHECK_IN",\n  false,\n);',
     );
     expect(items[1]).toContain(
       "Once a day, the app tells `oneuptime.com` your install's address and the version it runs",

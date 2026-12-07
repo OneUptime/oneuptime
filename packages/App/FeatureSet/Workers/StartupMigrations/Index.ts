@@ -1,6 +1,7 @@
 import SeedGlobalLlmProviderFromEnv from "./SeedGlobalLlmProviderFromEnv";
 import SeedBundledGlobalRunner from "./SeedBundledGlobalRunner";
 import SeedHelpAndSupportFromConfiguration from "./SeedHelpAndSupportFromConfiguration";
+import CreateFirstAdminFromConfiguration from "./CreateFirstAdminFromConfiguration";
 import StartupMigrationBase from "./StartupMigrationBase";
 
 /*
@@ -16,6 +17,7 @@ const StartupMigrations: Array<StartupMigrationBase> = [
   new SeedGlobalLlmProviderFromEnv(),
   new SeedBundledGlobalRunner(),
   new SeedHelpAndSupportFromConfiguration(),
+  new CreateFirstAdminFromConfiguration(),
 ];
 
 export default StartupMigrations;

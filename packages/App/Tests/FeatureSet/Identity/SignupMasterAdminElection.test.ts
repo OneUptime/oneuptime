@@ -12,7 +12,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import ObjectID from "Common/Types/ObjectID";
-import { beforeEach, describe, expect, it } from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
 /*
  * ---------------------------------------------------------------------------
@@ -48,6 +48,9 @@ import { beforeEach, describe, expect, it } from "@jest/globals";
 const mockRouter: MockIdentityRouter = createMockIdentityRouter();
 
 let mockBillingEnabled: boolean = false;
+
+// Whether the server's sign-up is turned off (DISABLE_SIGNUP, #12837).
+let mockSignupDisabled: boolean = false;
 
 /*
  * The server does not require single sign-on here: every sign-in and sign-up
@@ -148,6 +151,7 @@ const userUpdateOneByIdAndFetch: jest.Mock = jest.fn();
 const userCreate: jest.Mock = jest.fn();
 const userCreateUserOnSignup: jest.Mock = jest.fn();
 const userCountBy: jest.Mock = jest.fn();
+const userIsAwaitingFirstAccount: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Services/UserService", () => {
   return {
@@ -155,6 +159,9 @@ jest.mock("Common/Server/Services/UserService", () => {
     default: {
       findOneBy: (...args: Array<unknown>): unknown => {
         return userFindOneBy(...args);
+      },
+      isAwaitingFirstAccount: (...args: Array<unknown>): unknown => {
+        return userIsAwaitingFirstAccount(...args);
       },
       updateOneBy: jest.fn(),
       updateOneById: jest.fn(),
@@ -251,7 +258,7 @@ jest.mock("Common/Server/DatabaseConfig", () => {
     __esModule: true,
     default: {
       shouldDisableSignup: (): Promise<boolean> => {
-        return Promise.resolve(false);
+        return Promise.resolve(mockSignupDisabled);
       },
       getHost: (): Promise<unknown> => {
         return Promise.resolve({
@@ -457,6 +464,8 @@ describe("Identity /signup -- Master Admin is never decided by the route", () =>
     jest.clearAllMocks();
 
     mockBillingEnabled = false;
+    mockSignupDisabled = false;
+    userIsAwaitingFirstAccount.mockResolvedValue(false);
 
     userFindOneBy.mockResolvedValue(null);
     createEmailVerificationToken.mockResolvedValue(null);
@@ -679,6 +688,108 @@ describe("Identity /signup -- Master Admin is never decided by the route", () =>
       expect(userCreateUserOnSignup).not.toHaveBeenCalled();
       expect(userCreate).not.toHaveBeenCalled();
       expect(userUpdateOneByIdAndFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * #12837: the first account of a self-hosted server is created only with
+   * the server's setup token, which the setup link carries in the sign-up's
+   * miscDataProps. The election checks it (UserService.createUserOnSignup);
+   * the route hands it over, and lets it past a sign-up switch that is off
+   * from the first start (DISABLE_SIGNUP) - only while the server waits for
+   * its first account.
+   */
+  describe("the setup token", () => {
+    const SETUP_TOKEN: string = "the-servers-setup-token";
+    let tokenBefore: string | undefined;
+
+    const setupLinkBody: SignupBodyFunction = (
+      data?: Record<string, unknown>,
+    ): unknown => {
+      return {
+        ...(signupBody(data) as Record<string, unknown>),
+        miscDataProps: { setupToken: ` ${SETUP_TOKEN} ` },
+      };
+    };
+
+    // What the route handed the election, besides the user.
+    const handedToken: () => unknown = (): unknown => {
+      return (
+        userCreateUserOnSignup.mock.calls[0]![0] as Record<string, unknown>
+      )["setupToken"];
+    };
+
+    beforeEach(() => {
+      tokenBefore = process.env["ONEUPTIME_SETUP_TOKEN"];
+      process.env["ONEUPTIME_SETUP_TOKEN"] = SETUP_TOKEN;
+    });
+
+    afterEach(() => {
+      if (tokenBefore === undefined) {
+        delete process.env["ONEUPTIME_SETUP_TOKEN"];
+      } else {
+        process.env["ONEUPTIME_SETUP_TOKEN"] = tokenBefore;
+      }
+    });
+
+    it("hands the setup link's token to the election", async () => {
+      await signup(setupLinkBody());
+
+      expect(handedToken()).toBe(SETUP_TOKEN);
+    });
+
+    it("hands none over for a sign-up without the link", async () => {
+      await signup(signupBody());
+
+      expect(userCreateUserOnSignup).toHaveBeenCalledTimes(1);
+      expect(handedToken()).toBeUndefined();
+    });
+
+    describe("while sign-up is turned off", () => {
+      beforeEach(() => {
+        mockSignupDisabled = true;
+      });
+
+      it("the setup link still creates the first account", async () => {
+        userIsAwaitingFirstAccount.mockResolvedValue(true);
+
+        const result: InvokeResult = await signup(setupLinkBody());
+
+        expect(result.nextError).toBeNull();
+        expect(userCreateUserOnSignup).toHaveBeenCalledTimes(1);
+        expect(handedToken()).toBe(SETUP_TOKEN);
+      });
+
+      it("a sign-up without it is refused, and creates nothing", async () => {
+        userIsAwaitingFirstAccount.mockResolvedValue(true);
+
+        await signup(signupBody());
+
+        expect(sendErrorResponse).toHaveBeenCalled();
+        expect(userCreateUserOnSignup).not.toHaveBeenCalled();
+      });
+
+      it("a wrong token is refused, and the database is not asked", async () => {
+        userIsAwaitingFirstAccount.mockResolvedValue(true);
+
+        await signup({
+          ...(signupBody() as Record<string, unknown>),
+          miscDataProps: { setupToken: "a-guess" },
+        });
+
+        expect(sendErrorResponse).toHaveBeenCalled();
+        expect(userCreateUserOnSignup).not.toHaveBeenCalled();
+        expect(userIsAwaitingFirstAccount).not.toHaveBeenCalled();
+      });
+
+      it("once the server has an account, the token opens nothing: the switch decides", async () => {
+        userIsAwaitingFirstAccount.mockResolvedValue(false);
+
+        await signup(setupLinkBody());
+
+        expect(sendErrorResponse).toHaveBeenCalled();
+        expect(userCreateUserOnSignup).not.toHaveBeenCalled();
+      });
     });
   });
 });

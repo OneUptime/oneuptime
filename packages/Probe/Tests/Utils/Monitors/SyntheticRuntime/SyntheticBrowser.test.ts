@@ -1,5 +1,6 @@
 import fs from "fs";
 import net from "net";
+import path from "path";
 import {
   Browser,
   BrowserContext,
@@ -22,6 +23,11 @@ import SyntheticBrowser, {
   SyntheticBrowserSession,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticBrowser";
 import SyntheticEgressProxy from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticEgressProxy";
+import {
+  FIREFOX_POLICIES_FILE_NAME,
+  FIREFOX_TRUSTED_CA_DIRECTORY,
+  PLAYWRIGHT_FIREFOX_POLICIES_JSON,
+} from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticBrowserTrust";
 import SyntheticRuntimeFault, {
   SYNTHETIC_RUNTIME_FAULT_KIND,
   isSyntheticRuntimeFault,
@@ -413,6 +419,71 @@ describe("SyntheticBrowser.start", () => {
         expect(existsSync).not.toHaveBeenCalled();
       },
     );
+  });
+
+  /*
+   * #12974: the certificate authorities of your own the probe wrote at
+   * start (SyntheticBrowserTrust). Firefox is told where its policies.json
+   * is; Chromium reads its policy from /etc/opt itself.
+   */
+  describe("your own certificate authorities", () => {
+    const policies: string = path.join(
+      FIREFOX_TRUSTED_CA_DIRECTORY,
+      FIREFOX_POLICIES_FILE_NAME,
+    );
+
+    function providePolicies(withLibrary: boolean): jest.SpyInstance {
+      return jest
+        .spyOn(fs, "existsSync")
+        .mockImplementation((file: fs.PathLike): boolean => {
+          return (
+            file === policies ||
+            (withLibrary && file === FIREFOX_NO_SYNC_LIBRARY_PATH)
+          );
+        });
+    }
+
+    test("hands Firefox the policies.json the probe wrote, alongside the worker's own environment", async () => {
+      providePolicies(false);
+      mockFirefox.launch.mockResolvedValue(createFakeBrowser().browser);
+
+      await SyntheticBrowser.start({
+        config: createConfig({
+          browserType: BrowserType.Firefox,
+          executablePath: FIREFOX_EXECUTABLE_PATH,
+        }),
+      });
+
+      const env: LaunchOptions["env"] = launchOptionsOf(mockFirefox).env;
+      expect(env?.[PLAYWRIGHT_FIREFOX_POLICIES_JSON]).toBe(policies);
+      expect(env?.["PATH"]).toBe(process.env["PATH"]);
+      expect(env).not.toHaveProperty("LD_PRELOAD");
+    });
+
+    test("and with the no-sync library, both", async () => {
+      providePolicies(true);
+      mockFirefox.launch.mockResolvedValue(createFakeBrowser().browser);
+
+      await SyntheticBrowser.start({
+        config: createConfig({
+          browserType: BrowserType.Firefox,
+          executablePath: FIREFOX_EXECUTABLE_PATH,
+        }),
+      });
+
+      const env: LaunchOptions["env"] = launchOptionsOf(mockFirefox).env;
+      expect(env?.[PLAYWRIGHT_FIREFOX_POLICIES_JSON]).toBe(policies);
+      expect(env?.["LD_PRELOAD"]).toBe(FIREFOX_NO_SYNC_LIBRARY_PATH);
+    });
+
+    test("leaves Chromium's launch as it was: it reads its policy itself", async () => {
+      providePolicies(true);
+      mockChromium.launch.mockResolvedValue(createFakeBrowser().browser);
+
+      await SyntheticBrowser.start({ config: createConfig() });
+
+      expect(launchOptionsOf(mockChromium)).not.toHaveProperty("env");
+    });
   });
 
   /*

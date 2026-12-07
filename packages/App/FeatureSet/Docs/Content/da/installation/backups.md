@@ -22,9 +22,10 @@ flowchart TB
 
 - **Konsistent.** PostgreSQL dumpes i én transaktion, så dumpet er databasen, som den var i ét øjeblik, mens OneUptime kører videre. ClickHouse sikkerhedskopierer hver tabel, som den var, da det læste tabellens parts.
 - **Direkte til destinationen.** Outputtet fra `pg_dump` streames til lageret, mens det skrives, og ClickHouse skriver selv sin sikkerhedskopi til lageret. Intet skrives til serverens disk, uanset hvor store dataene er.
-- **Kontrolleret.** Før sikkerhedskopien tæller, læser `pg_restore` dumpet tilbage fra destinationen, og ClickHouses egen registrering af sin sikkerhedskopi findes der. Dumpets SHA-256 gemmes med sikkerhedskopien, og en gendannelse kontrollerer den, før den erstatter noget. En sikkerhedskopi, der mislykkes eller annulleres, sletter det, den har skrevet, så destinationen kun rummer hele sikkerhedskopier.
+- **Kontrolleret.** Før en sikkerhedskopi tæller, skal dumpet på destinationen have den størrelse, der blev skrevet, `pg_restore` skal kunne læse dumpets indholdsfortegnelse tilbage fra destinationen, og ClickHouses registrering af sin sikkerhedskopi skal være der. Det viser, at dumpet er et helt `pg_dump`-arkiv, ikke at dets data kan gendannes: det viser en [gendannelsesøvelse](#gendannelsesøvelser). Dumpets SHA-256 gemmes sammen med sikkerhedskopien, og en gendannelse tjekker den, før den erstatter noget. En sikkerhedskopi, der fejler eller annulleres, sletter det, den har skrevet, så destinationen kun rummer hele sikkerhedskopier.
 - **Krypteret.** Sikkerhedskopier sendes til lageret over HTTPS, medmindre du angiver et `http://`-endpoint. Amazon S3, Google Cloud Storage, Azure Blob Storage og Cloudflare R2 krypterer alt, hvad de gemmer; på andet lager skal du slå bucketens kryptering af data i hvile til. Destinationens loginoplysninger gemmes krypteret og vises aldrig igen.
-- **Én ad gangen.** Der kører kun én sikkerhedskopi eller gendannelse ad gangen på hele installationen. De andre venter på deres tur.
+- **Én ad gangen.** Én sikkerhedskopiering, gendannelse eller gendannelsesøvelse kører på hele installationen ad gangen. De andre venter på deres tur: en planlagt sikkerhedskopiering, der skal køre, mens en anden kører, starter, så snart den er færdig.
+- **Kører igen efter en genstart.** Når OneUptime genstarter under en planlagt sikkerhedskopiering, som en opgradering gør, slettes det, sikkerhedskopieringen havde skrevet, og den kører igen 10 minutter senere. Den kører igen én gang: bliver også den kørsel afbrudt, kører den næste sikkerhedskopiering efter tidsplanen.
 
 Hver sikkerhedskopi er en mappe for sig i destinationens mappe (`oneuptime/backups/`, medmindre du vælger en anden), opkaldt efter det tidspunkt, den startede, i UTC:
 
@@ -161,8 +162,11 @@ For Ceph, DigitalOcean Spaces, Hetzner Object Storage og alt lager med en S3 API
 | **Ugedag** | Den dag, ugentlige sikkerhedskopier kører. |
 | **Behold sikkerhedskopier i (dage)** | Fra 1 til 3650 dage. 30, medmindre du ændrer det. |
 | **Sikkerhedskopiér også ClickHouse** | Slået til, medmindre du slår det fra. PostgreSQL sikkerhedskopieres altid. |
+| **Ugentlig gendannelsesøvelse** | Under **Flere felter**. Slået fra, medmindre du slår den til. Se [Gendannelsesøvelser](#gendannelsesøvelser). |
 
 Efter hver sikkerhedskopi slettes de sikkerhedskopier, der startede for mere end **Behold sikkerhedskopier i (dage)** siden, på destinationen og fra listen, undtagen den nyeste sikkerhedskopi, der lykkedes, som beholdes, uanset hvor gammel den er. At slå sikkerhedskopier fra, eller en licens, der udløber, efterlader dig derfor aldrig uden en sikkerhedskopi at gendanne.
+
+Med planlagte backups slået til tager en opgradering, der har databasemigreringer at køre, først en backup af PostgreSQL, vist som **Før en opgradering**: se [Den backup, der tages før en opgradering](/docs/installation/upgrading#den-backup-der-tages-før-en-opgradering). Den nyeste af dem gemmes også, uanset hvor gammel den er, indtil den næste opgraderings backup lykkes.
 
 **Slå planlagte sikkerhedskopier fra** i statuskortets menu stopper tidsplanen. **Sikkerhedskopiér nu** virker stadig, og ingen sikkerhedskopi slettes. **Slå til** starter tidsplanen igen.
 
@@ -205,12 +209,35 @@ En gendannelse kører trin for trin, og siden viser hvert af dem:
 OneUptime kører videre på de aktuelle data indtil skiftet, og intet, den bruger, ændres før da. En gendannelse, der mislykkes eller annulleres før skiftet, efterlader alt, som det var, og en, der mislykkes under skiftet, lægger det tilbage, den lagde til side. Telemetri, der ankommer, mens ClickHouse gendannes, gemmes ikke. Når PostgreSQL er gendannet, bliver du muligvis logget ud: log ind med en konto, der findes i sikkerhedskopien.
 
 :::details Gendannelsen siger, at sikkerhedskopien blev lavet med en anden ENCRYPTION_SECRET
-De loginoplysninger, OneUptime gemmer, som en destinations nøgle, er krypteret med `ENCRYPTION_SECRET`. Angiv den `ENCRYPTION_SECRET`, sikkerhedskopien blev lavet med, før du gendanner, ellers kan disse loginoplysninger ikke læses bagefter.
+De loginoplysninger, OneUptime gemmer, som en destinations nøgle, er krypteret med `ENCRYPTION_SECRET`. Angiv den `ENCRYPTION_SECRET`, sikkerhedskopien blev lavet med, før du gendanner, ellers kan disse loginoplysninger ikke læses bagefter, login med adgangskode fejler, og OneUptime starter måske ikke igen, før du gør det. Vil du gendanne den alligevel, så sæt flueben i det felt, der siger det, i dialogen til gendannelse.
 :::
+
+## Gendannelsesøvelser
+
+En sikkerhedskopi, der er skrevet, er endnu ikke en sikkerhedskopi, der kan gendannes. Slå **Ugentlig gendannelsesøvelse** til under **Flere felter**, hvor du vælger, hvornår sikkerhedskopier kører, så gendanner OneUptime én gang om ugen den nyeste sikkerhedskopi, der lykkedes, som en gendannelse ville, men i midlertidige databaser ved siden af de aktive. Intet, OneUptime bruger, ændres, og de midlertidige databaser slettes, uanset om øvelsen bestås eller mislykkes.
+
+| Trin | Hvad der sker |
+| --- | --- |
+| **Kontrollér sikkerhedskopien** | Den nyeste sikkerhedskopi, der lykkedes, er på destinationen, uændret, og denne installation kan gendanne den. |
+| **Gendan PostgreSQL** | Dumpet gendannes i en midlertidig database, dets SHA-256 tjekkes, og dets projekter, brugere, monitorer og statussider tælles op mod sikkerhedskopiens. |
+| **Gendan ClickHouse** | Telemetrien gendannes i en midlertidig database, og dens tabeller og rækker tælles. |
+| **Ryd op** | De midlertidige databaser slettes. |
+
+Øvelsen kører på sikkerhedskopiernes tidspunkt på deres **Ugedag**, søndag, medmindre du har sat ugentlige sikkerhedskopier til en anden dag. Den venter på den sikkerhedskopi, der kører da, så den gendanner den sikkerhedskopi. Siden Sikkerhedskopier viser, hvornår øvelsen kører, ved siden af tidsplanen.
+
+En øvelse kræver plads til en kopi mere af dataene. PostgreSQLs midlertidige database fylder lige så meget på PostgreSQL-serverens disk som databasen. ClickHouse gendannes kun, når dens disk har omkring 1.25 gange sikkerhedskopiens størrelse fri. Ellers siger trinnet hvorfor, og øvelsen gendanner og tjekker kun PostgreSQL.
+
+Statuskortet viser, hvordan den seneste øvelse gik, **Gendannelsesøvelser** viser hver øvelse, og **Se trin** viser, hvad hvert trin fandt. En øvelse, der mislykkes, sendes på e-mail til hver masteradministrator. Serveropsætning i Admin Dashboard viser, hvornår en øvelse sidst blev bestået, og hvor lang tid gendannelsen tog. Er øvelser slået til, og ingen er bestået i 30 dage, siger den, at det ikke er bevist, at sikkerhedskopierne kan gendannes, og OneUptime-tilstand advarer.
+
+En øvelse kræver en licens, der omfatter sikkerhedskopier, ligesom en ny sikkerhedskopi gør. Når OneUptime genstarter under en øvelse, slettes dens midlertidige databaser, og den næste øvelse kører en uge senere. Sådan en øvelse siger, at den ikke kunne køre, ligesom en, der ikke fandt nogen sikkerhedskopi at gendanne eller ikke kunne lave sin midlertidige database: den siger intet om sikkerhedskopien, og Serveropsætning tæller den ikke som en mislykket gendannelse.
 
 ## Flyt til en ny server
 
 :::steps
+### Angiv ENCRYPTION_SECRET først
+
+Før den nye server starter første gang, skal den have den gamle installations `ENCRYPTION_SECRET` og dens andre nøgler: i `config.env` på Docker Compose og i chartets værdier på Kubernetes, som [Flyt OneUptime](/docs/installation/move) beskriver. En sikkerhedskopi kan gendannes på begge, så det flytter også en installation fra Docker Compose til Helm-chartet. Uden den gamle `ENCRYPTION_SECRET` kan de loginoplysninger, sikkerhedskopien rummer, ikke læses, login med adgangskode fejler, og OneUptime starter måske ikke på de gendannede data.
+
 ### Installér OneUptime på den nye server
 
 Installér Enterprise Edition i den version, der lavede sikkerhedskopierne, eller en nyere.
@@ -226,7 +253,7 @@ Gendan den som ovenfor. En sikkerhedskopi, som en ældre version af OneUptime la
 
 ## Når en sikkerhedskopi mislykkes
 
-Statuskortet viser **Den seneste sikkerhedskopi mislykkedes** med fejlen, og **Se trin** viser det trin, den stoppede ved, og hvorfor. Hver masteradministrator får også en e-mail, højst én gang hver 12. time, så længe sikkerhedskopier bliver ved med at mislykkes. En gendannelse, der mislykkes, meldes altid via e-mail.
+Statuskortet siger **Den seneste sikkerhedskopi mislykkedes** med fejlen, og **Se trin** viser det trin, den stoppede ved, og hvorfor. Hver masteradministrator får også en e-mail, højst én gang hver 12. time, så længe sikkerhedskopier bliver ved med at mislykkes. En mislykket gendannelse eller gendannelsesøvelse sendes altid på e-mail.
 
 ## Fejlfinding
 
@@ -239,7 +266,7 @@ Enterprise-imaget indeholder `pg_dump` og `pg_restore` 16, 17 og 18, som sikkerh
 :::
 
 :::details Gendannelse af PostgreSQL kræver én ændring
-En gendannelse opretter en database, hvilket OneUptimes databasebruger skal have lov til. Kør dette på PostgreSQL som superbruger, med dit `DATABASE_USERNAME` i stedet for `oneuptime`, og gendan derefter igen:
+En gendannelse, og en gendannelsesøvelse, opretter en database, hvilket OneUptimes databasebruger skal have lov til. Kør dette på PostgreSQL som superbruger med dit `DATABASE_USERNAME` i stedet for `oneuptime`, og gendan derefter igen:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -256,4 +283,5 @@ Når du har skiftet destination, bliver de sikkerhedskopier, der blev lavet på 
 - [Enterprise Edition](/docs/self-hosted/enterprise): Licenser, og hvad Enterprise Edition tilføjer.
 - [Opgradering](/docs/installation/upgrading): Lav en sikkerhedskopi før hver opgradering.
 - [Docker Compose](/docs/installation/docker-compose): Kør OneUptime på én server.
+- [Nødgendannelse](/docs/installation/disaster-recovery): Hvad hver sikkerhedskopi kan miste, og hvordan du øver en gendannelse.
 :::

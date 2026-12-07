@@ -140,7 +140,7 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
  * The consoles the guides click through, kept bold and in English: Slack's
  * app settings and the shortcuts OneUptime's own Slack manifest names,
  * Microsoft Entra ID, the Azure portal and the Teams client, GitHub's app
- * settings, and the Twilio Console.
+ * settings, the Twilio Console, and Cloudflare's dashboard.
  */
 const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
   [SLACK]: [
@@ -215,6 +215,23 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
     "Assignment required?",
     "Properties",
     "Users and groups",
+    /*
+     * What to do for each code Entra refuses the app's sign-in with (#12944):
+     * the app registration's Overview, and the switch that disables the app.
+     */
+    "Overview",
+    "Enabled for users to sign-in?",
+  ],
+  /*
+   * The switch that sends the PROXY protocol (#12980): DigitalOcean's and
+   * Hetzner's load balancer settings, and a Linode NodeBalancer's port. Then
+   * Cloudflare's dashboard, where the DNS-01 API token is made (#12984).
+   */
+  [COMPOSE]: [
+    "Proxy Protocol",
+    "My Profile > API Tokens",
+    "Zone > Zone > Read",
+    "Zone > DNS > Edit",
   ],
   [TWILIO]: ["Account SID", "Auth Token"],
   [GITHUB]: [
@@ -305,11 +322,30 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // The same pages in short, as the Admin's locale words its "Health" group.
+  Health: "Health",
+  // Its Capacity page, which shows how full ClickHouse's disk is (#12783).
+  Capacity: "Capacity",
+  /*
+   * Its plan card, the scale profile that fits what the server measured
+   * (#12915): its own key, as the billing plan is another word.
+   */
+  "Capacity plan": "Capacity plan",
+  // Its Diagnostic Logs page raises one service's log level for a while (#12835).
+  "Diagnostic Logs": "Diagnostic Logs",
+  "Back to LOG_LEVEL now": "Back to LOG_LEVEL now",
+  "Instance Logs": "Instance Logs",
+  // The setup page, which says when the Slack or Teams app stops working (#12944).
+  "Server Setup": "Server Setup",
   // Settings > Products: the products every project on the server offers (#6815).
   Products: "sideMenu.settingsProducts",
   "Monitoring and status pages": "Monitoring and status pages",
   "Incident response": "Incident response",
   "Choose products one by one": "Choose products one by one",
+  // Server Setup's answer for backups, which a quickstart's admin gives once theirs run (#12839).
+  "This server is backed up": "This server is backed up",
+  // Capacity's finding for PostgreSQL's connections, read from PgBouncer's pool behind it (#12913).
+  "PostgreSQL connections": "PostgreSQL connections",
   // Settings > Data Retention: the limit on resolved incidents and alerts (#6941).
   "Data Retention": "sideMenu.settingsDataRetention",
   "Keep for at most": "Keep for at most",
@@ -335,10 +371,20 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Settings > Notifications > Emails",
     "Settings > Shared with All Projects > Global Probes",
     "OneUptime Health",
+    "OneUptime Health > Diagnostic Logs",
+    "Back to LOG_LEVEL now",
+    "Instance Logs",
     "Settings > Products",
     "Monitoring and status pages",
     "Incident response",
     "Choose products one by one",
+    "This server is backed up",
+    "PostgreSQL connections",
+    // Where PostgreSQL's connections and disk are read (#12913, #12766).
+    "Health > Capacity",
+    // Whether a server needs the scale overlay (#12915).
+    "Admin Dashboard → OneUptime Health → Capacity",
+    "Capacity plan",
   ],
   [TWILIO]: [
     "Admin Dashboard > Settings > Call and SMS",
@@ -350,7 +396,12 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
   [SIZING]: [
     "Keep for at most",
     "Admin Dashboard → Settings → Server → Data Retention",
+    "Admin Dashboard → OneUptime Health → Capacity",
+    "Capacity plan",
   ],
+  // Where the server says its Slack or Teams app stopped working (#12944).
+  [SLACK]: ["OneUptime Health", "Server Setup"],
+  [TEAMS]: ["OneUptime Health", "Server Setup"],
 };
 
 /*
@@ -474,7 +525,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Docker Compose v2",
     "Git",
     "Node.js and npm",
-    "Ports 80 and 443",
+    // OTLP over gRPC without TLS has a port of its own (#12977).
+    "Ports 80, 443 and 4317",
     "TLS ends at",
     "You need",
     "Status pages on custom domains",
@@ -490,6 +542,18 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     // ClickHouse backup modes alongside PostgreSQL (#11758).
     "Small instances",
     "Large telemetry volumes (native `BACKUP DATABASE`)",
+    // Watch OneUptime from outside (#12784): the production checklist's row.
+    "Outside watch",
+    // Monitor OneUptime (#12832): the production checklist's row.
+    "Own metrics",
+    // Docker starts at every boot (#12846): the production checklist's row.
+    "Start at boot",
+    // Custom domains behind your own proxy (#12981): the table's rows.
+    "Who orders a domain's certificate",
+    "HOST's certificate",
+    // Order certificates from another ACME server, or over DNS (#12984).
+    "Another ACME server.",
+    "`HOST`'s name over DNS (DNS-01).",
   ],
   [SIZING]: [
     "little CPU and memory",
@@ -512,18 +576,13 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "off by default",
     "small requests and a memory limit",
     "KEDA",
-    "Small / PoC",
-    "Medium / Production fleet",
-    "Large / Multi-fleet",
-    "sharded",
-    "Retention assumed",
     "single instances",
     "3 instances",
     "2 or more replicas per shard",
+    "single pod",
     "3 nodes",
     "ClickHouse TTL counted in days",
     "retention days + 1",
-    "not",
     "collect from your environment for at least four weeks",
   ],
   [SLACK]: ["Outbound", "Inbound"],

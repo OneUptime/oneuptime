@@ -109,6 +109,16 @@ export const FIX_PRODUCTION_CHECK_LABELS: Record<
       "No improvement after the fix",
     ),
   },
+  // FinOps-to-Code right-sizing verification (#13211).
+  [FixProductionCheck.CostOptimization]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey(
+      "Savings verified in production",
+    ),
+    [FixProductionStatus.Regressed]: translationKey(
+      "Cost or reliability regressed",
+    ),
+  },
 };
 
 // The fields of a verdict its words are chosen by.

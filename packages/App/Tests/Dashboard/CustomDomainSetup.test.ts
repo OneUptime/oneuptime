@@ -12,9 +12,11 @@ import {
   FREE_CERTIFICATE_INSTALLATION,
   getCustomDomainCertificateError,
   getCustomDomainState,
+  getUploadedCertificateExpiry,
   isCustomDomainDnsSetupAvailable,
   STATUS_PAGE_CUSTOM_DOMAIN_COPY,
   STATUS_TEST_IDS,
+  UPLOADED_CERTIFICATE_EXPIRY_NOTE,
 } from "../../FeatureSet/Dashboard/src/Components/CustomDomain/CustomDomainCopy";
 import Protocol from "Common/Types/API/Protocol";
 import { CustomDomainCertificateStatus } from "Common/Types/CustomDomain/CustomDomainVerification";
@@ -207,6 +209,107 @@ describe("where a custom domain is on its way to HTTPS", () => {
         "Certificate issued, but renewing it failed. We keep trying.",
       [CustomDomainState.VerifiedWithoutFreeCertificate]:
         "Verified. Uses your own proxy's HTTPS.",
+      [CustomDomainState.UploadedCertificateExpiring]:
+        "Uploaded certificate expires soon. Upload a renewed one.",
+      [CustomDomainState.UploadedCertificateExpired]:
+        "Uploaded certificate expired. Upload a renewed one.",
+    });
+  });
+
+  /*
+   * #12972: a domain served with the certificate its owner uploaded says
+   * when that certificate expires within 30 days, or has, and to upload a
+   * renewed one - the date under it, in the reader's own way.
+   */
+  describe("a certificate its owner uploaded", () => {
+    const NOW: Date = new Date("2026-12-04T10:00:00.000Z");
+
+    const inDays: (days: number) => Date = (days: number): Date => {
+      return new Date(NOW.getTime() + days * 24 * 60 * 60 * 1000);
+    };
+
+    const stateOf: (
+      expiresAt: Date | string | null | undefined,
+    ) => CustomDomainState = (
+      expiresAt: Date | string | null | undefined,
+    ): CustomDomainState => {
+      return getCustomDomainState(
+        {
+          isCnameVerified: true,
+          isCustomCertificate: true,
+          customCertificateExpiresAt: expiresAt,
+        },
+        undefined,
+        NOW,
+      );
+    };
+
+    test.each([
+      [
+        "with 90 days left is in use",
+        90,
+        CustomDomainState.UsesUploadedCertificate,
+      ],
+      [
+        "with 31 days left is in use",
+        31,
+        CustomDomainState.UsesUploadedCertificate,
+      ],
+      [
+        "with 20 days left expires soon",
+        20,
+        CustomDomainState.UploadedCertificateExpiring,
+      ],
+      [
+        "with 5 days left expires soon",
+        5,
+        CustomDomainState.UploadedCertificateExpiring,
+      ],
+      [
+        "that expired yesterday has expired",
+        -1,
+        CustomDomainState.UploadedCertificateExpired,
+      ],
+    ])("one %s", (_name: string, days: number, state: CustomDomainState) => {
+      expect(stateOf(inDays(days))).toBe(state);
+    });
+
+    test("its expiry as the API answers it, in text, reads the same; one not known is in use", () => {
+      expect(stateOf(inDays(10).toISOString())).toBe(
+        CustomDomainState.UploadedCertificateExpiring,
+      );
+      expect(stateOf(null)).toBe(CustomDomainState.UsesUploadedCertificate);
+      expect(stateOf(undefined)).toBe(
+        CustomDomainState.UsesUploadedCertificate,
+      );
+    });
+
+    test("the date goes under the two states about it, and under no other", () => {
+      expect(
+        getUploadedCertificateExpiry(
+          CustomDomainState.UploadedCertificateExpiring,
+          { customCertificateExpiresAt: inDays(20).toISOString() },
+        ),
+      ).toEqual(inDays(20));
+      expect(
+        getUploadedCertificateExpiry(
+          CustomDomainState.UploadedCertificateExpired,
+          { customCertificateExpiresAt: inDays(-1) },
+        ),
+      ).toEqual(inDays(-1));
+      expect(
+        getUploadedCertificateExpiry(
+          CustomDomainState.UsesUploadedCertificate,
+          { customCertificateExpiresAt: inDays(90) },
+        ),
+      ).toBeUndefined();
+      expect(UPLOADED_CERTIFICATE_EXPIRY_NOTE).toEqual({
+        expiring: "It expires on {{date}}.",
+        expired: "It expired on {{date}}.",
+      });
+      expect(STATUS_TEST_IDS.uploadedCertificateExpiry).toBe(
+        "custom-domain-status-uploaded-certificate-expiry",
+      );
     });
   });
 
@@ -485,10 +588,12 @@ describe("the copy", () => {
    * both kinds' intro for two records) and took two away (the Domain
    * dropdown's line and its link to Project Settings): 43. #7025 brought
    * one, Project Settings -> Domains' line over the TXT record it now
-   * draws with DNS Setup's own component: 44.
+   * draws with DNS Setup's own component: 44. #12972 brought the Status
+   * sentences of an uploaded certificate that expires soon and of one that
+   * has expired: 46.
    */
-  test("brings 44 sentences of its own", () => {
-    expect(NEW_SENTENCES).toHaveLength(44);
+  test("brings 46 sentences of its own", () => {
+    expect(NEW_SENTENCES).toHaveLength(46);
   });
 
   test.each(OTHER_LOCALES)(

@@ -373,7 +373,7 @@ Per la profilazione continua, la maggior parte dei profiler invia invece all'end
 
 OneUptime serve OTLP/gRPC sullo stesso host dell'app web, sulla porta 443 tramite TLS. Imposta `OTEL_EXPORTER_OTLP_PROTOCOL` a `grpc` e `OTEL_EXPORTER_OTLP_ENDPOINT` a `https://oneuptime.com:443`, e invia lo stesso header `x-oneuptime-token`. In un collector usa l'exporter `otlp` con `endpoint: oneuptime.com:443` e gli stessi `headers`.
 
-In un'installazione self-hosted, gRPC raggiunge OneUptime solo tramite HTTPS: una connessione HTTP in chiaro (h2c) viene rifiutata. Se la tua istanza è servita in HTTP semplice, usa OTLP/HTTP.
+Un'installazione self-hosted accetta OTLP/gRPC tramite TLS sulla porta 443 quando serve HTTPS da sé, e senza TLS sulla porta 4317, il valore predefinito di OpenTelemetry: imposta `OTEL_EXPORTER_OTLP_ENDPOINT` su `http://your-oneuptime-host:4317`, il cui `http://` disattiva TLS, oppure, nell'esportatore `otlp` di un collector, imposta `tls.insecure: true`. Sulla porta 443 una connessione HTTP in chiaro (h2c) viene rifiutata. Su Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` pubblica la porta 4317 (vedi [Inviare OTLP su gRPC](/docs/installation/docker-compose#inviare-otlp-su-grpc)), e su Kubernetes il valore `nginx.ports.otlpGrpc` del chart Helm.
 
 Due impostazioni di una chiave valgono solo per OTLP/HTTP: il suo **Limite di richieste al minuto** e il suo **Nome del servizio fissato**. I dati inviati tramite gRPC mantengono il `service.name` con cui sono stati inviati e non vengono contati nel limite.
 
@@ -390,7 +390,7 @@ OneUptime risponde a un'esportazione non appena i dati sono in coda, e i dati co
 | `415` | — | `Content-Encoding` non supportato. | Usa `gzip`, `deflate` o `zstd`, oppure nessuna compressione. |
 | `422` | `PERMISSION_DENIED` | La chiave è disattivata, oppure è una chiave Browser usata fuori dalle sue origini consentite. | Riattiva la chiave, oppure invia con una chiave Server. |
 | `429` | `RESOURCE_EXHAUSTED` | È stato raggiunto il **Limite di richieste al minuto** della chiave. | All'inizio niente: gli exporter riprovano dopo il tempo indicato da `Retry-After`. Alza il limite se succede spesso. |
-| `503` | `UNAVAILABLE` | OneUptime si sta avviando, oppure la coda di acquisizione non è disponibile. | Niente: gli exporter OTLP ripetono da soli dopo un `503`. |
+| `503` | `UNAVAILABLE` | OneUptime si sta avviando, oppure la coda di acquisizione non è disponibile. | Niente: gli exporter OTLP riprovano da soli dopo un `503`, trascorso il tempo di `Retry-After` (5 secondi). |
 
 `401`, `402`, `413`, `415` e `422` sono errori permanenti per gli exporter OTLP: l'exporter scarta il batch e registra l'errore invece di riprovare.
 

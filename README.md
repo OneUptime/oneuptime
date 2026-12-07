@@ -82,7 +82,7 @@ sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
 npm start
 ```
 
-`npm start` checks the server, gives every secret in `config.env` its own random value and starts OneUptime. When it prints **OneUptime is up!**, open `http://localhost`, or your server's address, and sign up. The first account becomes the instance's admin.
+`npm start` checks the server, gives every secret in `config.env` its own random value and starts OneUptime. When it prints **OneUptime is up!**, it prints the sign-up link that creates the instance's admin account, on `http://localhost` or your server's address: open it and sign up. Only that link, which holds your server's setup token, can create the first account.
 
 Then follow the [Self-Hosting Guide](https://oneuptime.com/docs/installation/self-hosting-guide) through HTTPS, email and SMS to your first page. The [Docker Compose guide](https://oneuptime.com/docs/installation/docker-compose) covers server sizes, backups and updates.
 

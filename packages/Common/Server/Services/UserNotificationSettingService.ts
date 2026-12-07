@@ -1843,6 +1843,18 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
     );
 
+    /*
+     * A runner they own going offline, and coming back (#12963): on by
+     * email, as a probe's status changes are. Workers Runner:UpdateLiveStatus
+     * seeds it too before it tells, for the members who joined before it
+     * existed.
+     */
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
+    );
+
     await this.addNotificationSettingIfNotExists(
       userId,
       projectId,

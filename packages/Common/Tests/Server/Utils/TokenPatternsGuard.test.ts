@@ -225,8 +225,54 @@ const KOTLIN_TOKEN_PATTERNS: Array<FoundPattern> = kotlinProductFiles().flatMap(
   },
 );
 
+/*
+ * The patterns the support bundles share (#12797) are text in a JSON file -
+ * the App's bundle (AdminHealthProbes), npm run doctor -- --bundle and
+ * diagnose.sh --bundle each build theirs from it - so no literal of the code
+ * holds them. Each rule of it that finds a token is read here, at the line
+ * its name is on, and held to the same rule.
+ */
+const SHARED_SECRET_PATTERNS: string =
+  "packages/Common/Server/Utils/SecretPatterns.json";
+
+interface SharedSecretTextRule {
+  name: string;
+  pattern: string;
+  flags: string;
+}
+
+const SHARED_TOKEN_PATTERNS: Array<FoundPattern> = ((): Array<FoundPattern> => {
+  const text: string = fs.readFileSync(
+    path.join(REPOSITORY_DIRECTORY, SHARED_SECRET_PATTERNS),
+    "utf8",
+  );
+  const lines: Array<string> = text.split("\n");
+  const rules: Array<SharedSecretTextRule> = (
+    JSON.parse(text) as { secretsInText: Array<SharedSecretTextRule> }
+  ).secretsInText;
+
+  return rules
+    .filter((rule: SharedSecretTextRule): boolean => {
+      return rule.pattern.includes(TOKEN_START);
+    })
+    .map((rule: SharedSecretTextRule): FoundPattern => {
+      return {
+        file: SHARED_SECRET_PATTERNS,
+        line:
+          lines.findIndex((line: string): boolean => {
+            return line.includes(`"name": ${JSON.stringify(rule.name)}`);
+          }) + 1,
+        source: rule.pattern,
+        flags: rule.flags,
+        language: "JavaScript",
+        hasTemplate: false,
+      };
+    });
+})();
+
 const TOKEN_PATTERNS: Array<FoundPattern> = [
   ...JAVASCRIPT_TOKEN_PATTERNS,
+  ...SHARED_TOKEN_PATTERNS,
   ...KOTLIN_TOKEN_PATTERNS,
 ];
 
@@ -307,7 +353,8 @@ describe("a pattern that finds a JWT looks for it once per run", () => {
       "packages/Common/Server/Utils/Telemetry/ExceptionSanitizer.ts",
       "packages/Common/Utils/AiRemediation/KubectlOutputRedactor.ts",
       "packages/Common/Utils/AiRemediation/Resource/ResourceOutputRedactor.ts",
-      "packages/App/API/AdminHealthProbes.ts",
+      // The support bundles' JWT rule, which AdminHealthProbes held until #12797.
+      SHARED_SECRET_PATTERNS,
       // And the Android agent's, read from its Kotlin.
       AGENT_REDACTOR,
     ]) {

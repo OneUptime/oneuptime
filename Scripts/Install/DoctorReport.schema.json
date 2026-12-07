@@ -1,0 +1,166 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://oneuptime.com/schemas/doctor-report-v1.json",
+  "title": "OneUptime doctor report",
+  "description": "What `npm run doctor -- --json`, `diagnose.sh --json` and the quickstart's `doctor --json` print: one run of a doctor, as one JSON document (Scripts/Install/DoctorReport.js, #12821). Fields are only added to: a reader ignores a field it does not know, and a change that is not an addition comes with schemaVersion 2.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tool",
+    "version",
+    "checkedAt",
+    "target",
+    "findings",
+    "skipped",
+    "summary",
+    "exitCode"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "description": "The version of this shape.",
+      "const": 1
+    },
+    "tool": {
+      "description": "The doctor that ran: npm run doctor on Docker Compose (and oneuptime doctor --compose, which runs it), HelmChart/Public/diagnose.sh on Kubernetes, the doctor service of compose.quickstart.yml, or the CLI's oneuptime doctor --kubernetes.",
+      "enum": [
+        "npm-run-doctor",
+        "diagnose-sh",
+        "quickstart-doctor",
+        "oneuptime-doctor"
+      ]
+    },
+    "version": {
+      "description": "The OneUptime version the server says it runs; null when it did not say.",
+      "type": ["string", "null"]
+    },
+    "checkedAt": {
+      "description": "When the run began, in UTC (ISO 8601).",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "target": {
+      "description": "What was checked. A field that does not apply to the kind is null.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "context", "namespace", "release", "folder", "host"],
+      "properties": {
+        "kind": {
+          "enum": ["docker-compose", "docker-compose-quickstart", "kubernetes"]
+        },
+        "context": {
+          "description": "Kubernetes: the kubectl context.",
+          "type": ["string", "null"]
+        },
+        "namespace": {
+          "description": "Kubernetes: the namespace OneUptime runs in.",
+          "type": ["string", "null"]
+        },
+        "release": {
+          "description": "Kubernetes: the Helm release.",
+          "type": ["string", "null"]
+        },
+        "folder": {
+          "description": "Docker Compose: the folder of the installation (where config.env is).",
+          "type": ["string", "null"]
+        },
+        "host": {
+          "description": "The address people open OneUptime at (HOST), when the doctor read it.",
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "findings": {
+      "description": "What the run found, in the order the doctor found it.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/finding" }
+    },
+    "skipped": {
+      "description": "The checks that could not run, and why: while one is listed, the run does not say everything is right.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/skipped" }
+    },
+    "summary": {
+      "description": "The last line the run prints for a person, such as \"2 things to fix.\".",
+      "type": "string"
+    },
+    "exitCode": {
+      "description": "The code the doctor exits with, the same as without --json: 0 when nothing is to fix, 1 when something is, 2 when its checks could not run (or the doctor itself could not).",
+      "enum": [0, 1, 2]
+    }
+  },
+  "definitions": {
+    "id": {
+      "description": "A stable kebab-case id: the same from run to run and from release to release, whatever the words say. A finding of the server's keeps the server's own (InstallationHealthFindingId, or setup- and the setup step).",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "level",
+        "source",
+        "component",
+        "title",
+        "fix",
+        "details"
+      ],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "level": {
+          "description": "fix: something required fails; warn: worth a look; note: worth knowing, no fault; ok: a check that passed.",
+          "enum": ["fix", "warn", "note", "ok"]
+        },
+        "source": {
+          "description": "server: a finding OneUptime made of itself, with its id; host: one the doctor made.",
+          "enum": ["host", "server"]
+        },
+        "component": {
+          "description": "What it is about, when findings of one id can be about more than one thing: a service, a pod, a datastore, a setting, or the server's own title of its finding.",
+          "type": ["string", "null"]
+        },
+        "title": {
+          "description": "What was found, in one English sentence.",
+          "type": "string",
+          "minLength": 1
+        },
+        "fix": {
+          "description": "The fix, in English; null when there is none to give.",
+          "type": ["string", "null"]
+        },
+        "details": {
+          "description": "Lines that show it, such as the last lines of a service's log.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "skipped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "source", "component", "title", "fix"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "source": {
+          "description": "server: a check of OneUptime's own (its InstallationHealthCheck); host: one of the doctor's.",
+          "enum": ["host", "server"]
+        },
+        "component": {
+          "description": "The check's name, or what it would have checked.",
+          "type": ["string", "null"]
+        },
+        "title": {
+          "description": "Why it could not run, in one English sentence.",
+          "type": "string",
+          "minLength": 1
+        },
+        "fix": {
+          "description": "How to let it run; null when there is nothing to do.",
+          "type": ["string", "null"]
+        }
+      }
+    }
+  }
+}

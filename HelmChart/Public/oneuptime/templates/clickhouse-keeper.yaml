@@ -3,7 +3,7 @@
 {{- $byoNodes := $altinity.zookeeper.nodes | default list }}
 {{- /* Render the bundled Keeper only when the operator is on, keeper is enabled, and
        the user has NOT supplied their own (bring-your-own) ZooKeeper/Keeper nodes. */ -}}
-{{- if and $altinity.enabled $keeper.enabled (not $byoNodes) }}
+{{- if and (include "oneuptime.altinity.on" .) $keeper.enabled (not $byoNodes) }}
 {{- $replicas := int ($keeper.replicas | default 3) }}
 {{- $fullname := printf "%s-clickhouse-keeper" .Release.Name }}
 {{- $headless := printf "%s-headless" $fullname }}
@@ -155,6 +155,11 @@ spec:
         app.kubernetes.io/component: clickhouse-keeper
         app.kubernetes.io/part-of: oneuptime
         app.kubernetes.io/managed-by: Helm
+        # The labels every other OneUptime pod carries, so `kubectl get pods
+        # -l appname=oneuptime` and diagnose.sh list Keeper too (#12813).
+        # On the pods only: the selector above cannot change.
+        app: {{ .Release.Name }}-clickhouse-keeper
+        appname: oneuptime
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $keeper.terminationGracePeriodSeconds "Default" 60) }}
       nodeSelector:
@@ -181,6 +186,7 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $altinity.podSecurityContext "User" "clickhouse" "Indent" 6) }}
       {{- if $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
@@ -189,6 +195,7 @@ spec:
         - name: clickhouse-keeper
           image: {{ include "oneuptime.imageReference" (dict "Values" $.Values "Key" "clickhouseKeeper" "Default" (printf "%s:%s" $keeper.image.repository (toString $keeper.image.tag))) | quote }}
           imagePullPolicy: {{ $keeper.image.pullPolicy | default "IfNotPresent" }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $altinity.containerSecurityContext "Indent" 10) }}
           command:
             - /bin/sh
             - -c

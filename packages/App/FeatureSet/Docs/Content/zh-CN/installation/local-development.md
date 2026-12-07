@@ -66,7 +66,7 @@ npm run dev
 
 ### 打开 OneUptime
 
-打开 `http://localhost` 并注册。第一个账户会成为主管理员，可以在 `http://localhost/admin` 打开 Admin Dashboard。
+打开 App 启动时写入其日志的注册链接（位于以 `Create the admin account at` 开头的那一行），然后注册。只有包含 `config.env` 中设置令牌的链接才能创建第一个账户。第一个账户会成为主管理员，可以在 `http://localhost/admin` 打开 Admin Dashboard。
 :::
 
 ## 修改代码

@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **자체 호스팅:** `YOUR-ONEUPTIME-HOST:443`을 사용하세요. 자체 호스팅 OneUptime은 TLS를 통해서만 OTLP/gRPC를 받습니다. [gRPC를 통한 OTLP](/docs/telemetry/open-telemetry#grpc를-통한-otlp)를 참고하세요.
+- **자체 호스팅:** OneUptime이 직접 HTTPS를 제공하면 `YOUR-ONEUPTIME-HOST:443`을 사용하고, TLS 없이 OTLP/gRPC를 받는 곳이라면 `--insecure true`와 함께 `YOUR-ONEUPTIME-HOST:4317`을 사용하세요. [gRPC를 통한 OTLP](/docs/telemetry/open-telemetry#grpc를-통한-otlp)를 참고하세요.
 - **속성은 여전히 앱이 설정합니다.** 에이전트는 모든 앱에 자체 `OTEL_EXPORTER_OTLP_ENDPOINT`와 `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`를 넣으므로, 앱에서는 이 두 가지를 빼고 `OTEL_SERVICE_NAME`과 `OTEL_RESOURCE_ATTRIBUTES`를 유지하세요. 에이전트는 앱이 보낸 것을 그대로 전달하므로 `cloud.*`와 복제본 ID는 여전히 각 앱에서 옵니다.
 - **내 `OTEL_RESOURCE_ATTRIBUTES`가 우선합니다.** 에이전트도 `OTEL_RESOURCE_ATTRIBUTES`를 설정하지만, 앱에서 설정한 값이 이를 대체합니다. 내 값에 컨테이너 앱 이름과 복제본 ID를 넣거나, 코드에서 설정하세요.
 

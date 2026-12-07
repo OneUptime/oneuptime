@@ -549,6 +549,33 @@ describe("the docs renderer's components", () => {
       expect(html).toContain("<p>:::steps\nnever closed</p>");
     });
 
+    test("a block that is one HTML comment shows nothing, as the settings reference's note to its editors (#12879)", async () => {
+      const html: string = await docs(
+        "Some text.\n\n<!-- Everything below is made by npm run generate-settings: change it there. -->\n\n## A heading\n",
+      );
+
+      expect(html).not.toContain("generate-settings");
+      expect(html).not.toContain("&lt;!--");
+      expect(html).toContain("<p>Some text.</p>");
+      expect(html).toContain("A heading</span>");
+    });
+
+    test("a comment with HTML after it, or a comment the blog reads, is still escaped", async () => {
+      const html: string = await docs(
+        '<!-- a note --><img src=x onerror="alert(1)">\n\nText <!-- inline --> here.',
+      );
+
+      expect(html).not.toContain("<img src=x");
+      expect(html).toContain("&lt;img src=x");
+
+      const blog: string = await Markdown.convertToHTML(
+        "<!-- a note -->\n\nText.",
+        MarkdownContentType.Blog,
+      );
+
+      expect(blog).toContain("&lt;!-- a note --&gt;");
+    });
+
     test("raw HTML inside a component is still escaped", async () => {
       const html: string = await docs(
         ':::tip\n<img src=x onerror="alert(1)">\n:::\n\n:::steps\n### One\n<script>alert(1)</script>\n:::',

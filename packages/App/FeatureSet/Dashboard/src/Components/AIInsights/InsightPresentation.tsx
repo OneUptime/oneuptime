@@ -35,6 +35,9 @@ export const INSIGHT_TYPE_LABELS: Record<AIInsightType, string> = {
   [AIInsightType.MetricDrift]: translationKey("Metric Drift"),
   [AIInsightType.DataDrift]: translationKey("Data Drift"),
   [AIInsightType.DeployRegression]: translationKey("Deploy Regression"),
+  [AIInsightType.FeatureFlagRegression]: translationKey(
+    "Feature Flag Regression",
+  ),
   [AIInsightType.ProfileHotspot]: translationKey("Slow Code"),
   [AIInsightType.TraceSlowOperation]: translationKey("Slow Operation"),
   [AIInsightType.TraceFailingOperation]: translationKey("Failing Operation"),
@@ -143,6 +146,7 @@ const INSIGHT_TYPE_ICONS: Record<AIInsightType, IconProp> = {
   [AIInsightType.MetricDrift]: IconProp.ArrowTrendingUp,
   [AIInsightType.DataDrift]: IconProp.Database,
   [AIInsightType.DeployRegression]: IconProp.CloudArrowUp,
+  [AIInsightType.FeatureFlagRegression]: IconProp.Flag,
   [AIInsightType.ProfileHotspot]: IconProp.Gauge,
   [AIInsightType.TraceSlowOperation]: IconProp.Waterfall,
   [AIInsightType.TraceFailingOperation]: IconProp.XCircle,

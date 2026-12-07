@@ -363,13 +363,16 @@ describe("a finding, in the reader's words, with where to fix it", () => {
       }
     }
 
+    // The unused ingestion key, after one finding of each reason.
+    const unusedKey: SetupHealthFinding = findings[findings.length - 1]!;
+
     expect(
-      getSetupHealthFixLink({ finding: findings[2]!, translator: translator })!
+      getSetupHealthFixLink({ finding: unusedKey, translator: translator })!
         .text,
     ).toBe("Open Ingestion Key");
     expect(
       getSetupHealthFixLink({
-        finding: findings[2]!,
+        finding: unusedKey,
         translator: dashboardTranslator("de"),
       })!.text,
     ).not.toBe("Open Ingestion Key");

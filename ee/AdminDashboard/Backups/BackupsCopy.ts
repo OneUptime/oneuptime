@@ -66,12 +66,19 @@ export const BackupsCopy: {
   viewStepsButton: string;
   queuedText: string;
   restoreRunningNote: string;
+  drilling: string;
+  drillRunningNote: string;
+  lastDrillPassed: string;
+  lastDrillPassedPostgresOnly: string;
+  lastDrillFailed: string;
+  lastDrillNotRun: string;
   // The settings card.
   settingsTitle: string;
   settingsDescription: string;
   editButton: string;
   destinationLabel: string;
   scheduleLabel: string;
+  drillLabel: string;
   retentionLabel: string;
   contentsLabel: string;
   notBackedUp: string;
@@ -105,9 +112,14 @@ export const BackupsCopy: {
   restoresDescription: string;
   restoreColumn: string;
   fromBackupColumn: string;
+  // The restore drills table.
+  drillsTitle: string;
+  drillsDescription: string;
+  drillColumn: string;
   // The steps dialog.
   stepsTitleBackup: string;
   stepsTitleRestore: string;
+  stepsTitleDrill: string;
   stepsStarted: string;
   stepsTook: string;
   stepsWhere: string;
@@ -140,6 +152,8 @@ export const BackupsCopy: {
   retentionFieldDescription: string;
   clickhouseField: string;
   clickhouseFieldDescription: string;
+  drillField: string;
+  drillFieldDescription: string;
   unchangedPlaceholder: string;
   setupGuide: string;
   // The destination test.
@@ -171,6 +185,8 @@ export const BackupsCopy: {
   restoreBackupFirstTitle: string;
   restoreBackupFirstText: string;
   restoreWithoutBackupWarning: string;
+  restoreAcknowledgeEncryptionSecretTitle: string;
+  restoreAcknowledgeEncryptionSecretText: string;
   restoreWhileRunningTitle: string;
   restoreWhileRunningText: string;
   restoreSignInText: string;
@@ -259,6 +275,19 @@ export const BackupsCopy: {
   restoreRunningNote: translationKey(
     "OneUptime keeps working on the current data until the switch-over, which takes a moment.",
   ),
+  // The weekly restore drill (#12907), running and as it last went.
+  drilling: translationKey("Running the weekly restore drill"),
+  drillRunningNote: translationKey(
+    "The newest backup is restored into a scratch database beside the live one, checked and dropped. Nothing OneUptime uses changes.",
+  ),
+  lastDrillPassed: translationKey("Last restore drill passed {{time}}"),
+  // ClickHouse's disk had no room for a second copy, or its free space could not be read.
+  lastDrillPassedPostgresOnly: translationKey(
+    "Last restore drill passed {{time}} for PostgreSQL; ClickHouse was not restored",
+  ),
+  lastDrillFailed: translationKey("Last restore drill failed {{time}}"),
+  // Restarted while it ran, or there was nothing to restore: it tried no backup.
+  lastDrillNotRun: translationKey("Last restore drill could not run {{time}}"),
   settingsTitle: translationKey("Backup settings"),
   settingsDescription: translationKey(
     "Where backups go, how often they run and how long they are kept.",
@@ -266,6 +295,7 @@ export const BackupsCopy: {
   editButton: translationKey("Edit"),
   destinationLabel: translationKey("Destination"),
   scheduleLabel: translationKey("Schedule"),
+  drillLabel: translationKey("Restore drill"),
   retentionLabel: translationKey("Kept for"),
   contentsLabel: translationKey("Backed up"),
   // ClickHouse, when the settings leave it out.
@@ -314,8 +344,14 @@ export const BackupsCopy: {
   ),
   restoreColumn: translationKey("Restore"),
   fromBackupColumn: translationKey("Backup restored"),
+  drillsTitle: translationKey("Restore Drills"),
+  drillsDescription: translationKey(
+    "Every week, the newest backup is restored into a scratch database, checked and dropped. It proves the backups restore, and nothing OneUptime uses changes.",
+  ),
+  drillColumn: translationKey("Restore drill"),
   stepsTitleBackup: translationKey("Backup of {{time}}"),
   stepsTitleRestore: translationKey("Restore of the backup of {{time}}"),
+  stepsTitleDrill: translationKey("Restore drill of the backup of {{time}}"),
   stepsStarted: translationKey("Started {{time}}"),
   stepsTook: translationKey("Took {{duration}}"),
   stepsWhere: translationKey("Where"),
@@ -360,6 +396,10 @@ export const BackupsCopy: {
   clickhouseField: translationKey("Back up ClickHouse too"),
   clickhouseFieldDescription: translationKey(
     "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.",
+  ),
+  drillField: translationKey("Weekly restore drill"),
+  drillFieldDescription: translationKey(
+    "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   ),
   unchangedPlaceholder: translationKey("Unchanged"),
   setupGuide: translationKey("Setup guide"),
@@ -407,6 +447,12 @@ export const BackupsCopy: {
   ),
   restoreWithoutBackupWarning: translationKey(
     "Without a backup first, this restore cannot be undone.",
+  ),
+  restoreAcknowledgeEncryptionSecretTitle: translationKey(
+    "Restore it with this installation's ENCRYPTION_SECRET",
+  ),
+  restoreAcknowledgeEncryptionSecretText: translationKey(
+    "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty and OneUptime may not start.",
   ),
   restoreWhileRunningTitle: translationKey("While it restores"),
   restoreWhileRunningText: translationKey(
@@ -486,6 +532,7 @@ export const BACKUP_RUN_TRIGGER_COPY: Record<BackupRunTrigger, string> = {
   [BackupRunTrigger.Scheduled]: translationKey("Scheduled"),
   [BackupRunTrigger.Manual]: translationKey("Started by hand"),
   [BackupRunTrigger.BeforeRestore]: translationKey("Before a restore"),
+  [BackupRunTrigger.BeforeUpgrade]: translationKey("Before an upgrade"),
   [BackupRunTrigger.FoundAtDestination]: translationKey(
     "Found at the destination",
   ),
@@ -596,3 +643,4 @@ export const BACKUP_PLURALS: {
 // Test ids.
 export const BACKUP_RUNS_TABLE_ID: string = "backup-runs-table";
 export const RESTORE_RUNS_TABLE_ID: string = "restore-runs-table";
+export const DRILL_RUNS_TABLE_ID: string = "drill-runs-table";

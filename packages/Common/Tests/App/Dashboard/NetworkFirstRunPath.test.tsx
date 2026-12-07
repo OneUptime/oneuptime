@@ -145,7 +145,8 @@ import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/P
 import { PROBE_WAITING_POLL_INTERVAL_IN_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/Network/NetworkProbeSetup";
 import { RUN_PROBE_POLL_INTERVAL_IN_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/Network/AddProbeModal";
 import Probe from "../../../Models/DatabaseModels/Probe";
-import { BILLING_ENABLED } from "../../../UI/Config";
+import { AppVersion, BILLING_ENABLED } from "../../../UI/Config";
+import ProbeImage from "../../../Types/Probe/ProbeImage";
 import Navigation from "../../../UI/Utils/Navigation";
 import { AA_TEXT_CONTRAST, contrastOf } from "../../Helpers/TailwindContrast";
 
@@ -440,7 +441,8 @@ describe("the Add a probe dialog", () => {
     );
     expect(command).toContain(`PROBE_ID=${CREATED_PROBE_ID}`);
     expect(command).toContain(`PROBE_KEY=${PROBE_KEY}`);
-    expect(command).toContain("oneuptime/probe:release");
+    // The release this OneUptime runs (#12960).
+    expect(command).toContain(`-d ${ProbeImage.getImage(AppVersion)}`);
     expect(
       within(dialog()).getByTestId("add-probe-connection"),
     ).toHaveAttribute("data-connected", "false");

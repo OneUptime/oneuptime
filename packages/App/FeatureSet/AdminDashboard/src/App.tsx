@@ -6,8 +6,15 @@ import Init from "./Pages/Init/Init";
 import ServerSetup from "./Pages/Setup/Index";
 import Feedback from "./Pages/Feedback/Index";
 import Health from "./Pages/Health/Index";
+import HealthHistory from "./Pages/Health/History";
 import HealthCapacity from "./Pages/Health/Capacity";
 import HealthQueues from "./Pages/Health/Queues";
+import HealthProcesses from "./Pages/Health/Processes";
+import HealthVersions from "./Pages/Health/Versions";
+import HealthFleet from "./Pages/Health/Fleet";
+import HealthNetwork from "./Pages/Health/Network";
+import HealthScheduledJobs from "./Pages/Health/ScheduledJobs";
+import HealthDelivery from "./Pages/Health/Delivery";
 import HealthInstanceLogs from "./Pages/Health/InstanceLogs";
 import HealthPostgres from "./Pages/Health/Postgres";
 import HealthClickhouse from "./Pages/Health/Clickhouse";
@@ -24,10 +31,12 @@ import SettingsAPIKey from "./Pages/Settings/APIKey/Index";
 import SettingsAuthentication from "./Pages/Settings/Authentication/Index";
 import SettingsSso from "./Pages/Settings/SSO/Index";
 import SettingsProducts from "./Pages/Settings/Products/Index";
+import SettingsConfiguration from "./Pages/Settings/Configuration/Index";
 import SettingsGlobalSSOView from "./Pages/Settings/GlobalSSO/View";
 import SettingsGlobalOIDCView from "./Pages/Settings/GlobalOIDC/View";
 import SettingsDataRetention from "./Pages/Settings/DataRetention/Index";
 import SettingsIngestionBudgets from "./Pages/Settings/IngestionBudgets/Index";
+import SettingsSelfMonitoring from "./Pages/Settings/SelfMonitoring/Index";
 import SettingsCallSMS from "./Pages/Settings/CallSMS/Index";
 import SettingsWhatsApp from "./Pages/Settings/WhatsApp/Index";
 import SettingsTelegram from "./Pages/Settings/Telegram/Index";
@@ -144,6 +153,11 @@ const App: () => JSX.Element = () => {
         />
 
         <PageRoute
+          path={RouteMap[PageMap.HEALTH_HISTORY]?.toString() || ""}
+          element={<HealthHistory />}
+        />
+
+        <PageRoute
           path={RouteMap[PageMap.HEALTH_CAPACITY]?.toString() || ""}
           element={<HealthCapacity />}
         />
@@ -151,6 +165,36 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.HEALTH_QUEUES]?.toString() || ""}
           element={<HealthQueues />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_PROCESSES]?.toString() || ""}
+          element={<HealthProcesses />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_VERSIONS]?.toString() || ""}
+          element={<HealthVersions />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_FLEET]?.toString() || ""}
+          element={<HealthFleet />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_NETWORK]?.toString() || ""}
+          element={<HealthNetwork />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_SCHEDULED_JOBS]?.toString() || ""}
+          element={<HealthScheduledJobs />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_DELIVERY]?.toString() || ""}
+          element={<HealthDelivery />}
         />
 
         <PageRoute
@@ -371,6 +415,11 @@ const App: () => JSX.Element = () => {
         />
 
         <PageRoute
+          path={RouteMap[PageMap.SETTINGS_CONFIGURATION]?.toString() || ""}
+          element={<SettingsConfiguration />}
+        />
+
+        <PageRoute
           path={RouteMap[PageMap.SETTINGS_PROBES]?.toString() || ""}
           element={<SettingsProbes />}
         />
@@ -443,6 +492,11 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.SETTINGS_INGESTION_BUDGETS]?.toString() || ""}
           element={<SettingsIngestionBudgets />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.SETTINGS_SELF_MONITORING]?.toString() || ""}
+          element={<SettingsSelfMonitoring />}
         />
 
         {/*

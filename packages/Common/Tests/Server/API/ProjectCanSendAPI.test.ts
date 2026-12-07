@@ -16,9 +16,11 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
 let storedConfig: Record<string, unknown> | null = null;
 let projectSmsConfig: unknown = undefined;
 let projectCallConfig: unknown = undefined;
+// How the sends through the project's default config went (#12937).
+let projectConfigHealth: ProjectSendingHealth = {};
 let isBillingEnabled: boolean = false;
 const findOneById: jest.Mock = jest.fn();
-const getProjectDefaultTwilioConfig: jest.Mock = jest.fn();
+const getProjectDefaultTwilioConfigHealth: jest.Mock = jest.fn();
 
 jest.mock("../../../Server/Utils/Express", () => {
   return {
@@ -69,8 +71,10 @@ jest.mock("../../../Server/Services/ProjectCallSMSConfigService", () => {
   return {
     __esModule: true,
     default: {
-      getProjectDefaultTwilioConfig: (...args: Array<unknown>): unknown => {
-        return getProjectDefaultTwilioConfig(...args);
+      getProjectDefaultTwilioConfigHealth: (
+        ...args: Array<unknown>
+      ): unknown => {
+        return getProjectDefaultTwilioConfigHealth(...args);
       },
     },
   };
@@ -100,6 +104,8 @@ import ProjectCanSend, {
   ProjectCanSendAnswer,
 } from "../../../Types/ServerSending/ProjectCanSend";
 import { ServerSendingHealth } from "../../../Types/ServerSending/ServerSendingStatus";
+import TwilioPhoneNumbers from "../../../Types/CallAndSMS/TwilioPhoneNumbers";
+import { ProjectSendingHealth } from "../../../Types/ProjectSending/ProjectSendingHealth";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 
 const PROJECT: ObjectID = new ObjectID("71510000-0000-4000-8000-000000000001");
@@ -184,6 +190,7 @@ beforeEach(() => {
   storedConfig = {};
   projectSmsConfig = undefined;
   projectCallConfig = undefined;
+  projectConfigHealth = {};
   isBillingEnabled = false;
 
   findOneById.mockReset();
@@ -191,12 +198,17 @@ beforeEach(() => {
     return storedConfig ? { ...storedConfig } : null;
   });
 
-  getProjectDefaultTwilioConfig.mockReset();
-  getProjectDefaultTwilioConfig.mockImplementation(
+  // As the service answers: a default the senders would send this kind through, or none.
+  getProjectDefaultTwilioConfigHealth.mockReset();
+  getProjectDefaultTwilioConfigHealth.mockImplementation(
     async (_projectId: ObjectID, kind: TwilioMessageKind): Promise<unknown> => {
-      return kind === TwilioMessageKind.SMS
-        ? projectSmsConfig
-        : projectCallConfig;
+      const config: TwilioConfig | undefined = (
+        kind === TwilioMessageKind.SMS ? projectSmsConfig : projectCallConfig
+      ) as TwilioConfig | undefined;
+
+      return TwilioPhoneNumbers.canSend(config, kind)
+        ? { config: config, health: projectConfigHealth }
+        : null;
     },
   );
 
@@ -224,7 +236,7 @@ describe("GET /project-can-send", () => {
     expect(CommonAPI.assertAuthenticatedProjectMember).toHaveBeenCalledWith(
       MEMBER,
     );
-    expect(getProjectDefaultTwilioConfig.mock.calls[0]![0]).toBe(PROJECT);
+    expect(getProjectDefaultTwilioConfigHealth.mock.calls[0]![0]).toBe(PROJECT);
   });
 
   test("somebody who is not a member is refused before anything is read", async () => {
@@ -239,7 +251,35 @@ describe("GET /project-can-send", () => {
     expect(thrown).toBeInstanceOf(NotAuthorizedException);
     expect(sent).toBeUndefined();
     expect(findOneById).not.toHaveBeenCalled();
-    expect(getProjectDefaultTwilioConfig).not.toHaveBeenCalled();
+    expect(getProjectDefaultTwilioConfigHealth).not.toHaveBeenCalled();
+  });
+
+  test("never why of the project's own config either: what Twilio said stays its owners'", async () => {
+    storedConfig = { ...TWILIO_SET_UP };
+    projectSmsConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+    projectCallConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+    projectConfigHealth = {
+      account: {
+        lastSucceededAt: null,
+        lastFailedAt: FAILED_AT,
+        failingSince: FAILED_AT,
+        lastFailure: "Authenticate: AC9999 project-token",
+        errorCode: "20003",
+      },
+    };
+
+    const { sent } = await ask();
+
+    expect(sent).toEqual({ email: false, sms: false, call: false });
+
+    const text: string = JSON.stringify(sent);
+
+    for (const secret of ["20003", "AC9999", "project-token", "Authenticate"]) {
+      expect({ secret, leaked: text.includes(secret) }).toEqual({
+        secret,
+        leaked: false,
+      });
+    }
   });
 
   test("never why: no failure, no setting, no address - three yes-or-noes only", async () => {
@@ -300,14 +340,13 @@ describe("what a page can reach", () => {
     expect((await ProjectCanSendReader.read(PROJECT)).email).toBe(false);
   });
 
-  test("the server's Twilio account sends both, and the project's own is not read", async () => {
+  test("the server's Twilio account sends both, for a project without a default of its own", async () => {
     storedConfig = { ...TWILIO_SET_UP };
 
     expect(await ProjectCanSendReader.read(PROJECT)).toMatchObject({
       sms: true,
       call: true,
     });
-    expect(getProjectDefaultTwilioConfig).not.toHaveBeenCalled();
   });
 
   test("the server's own gateway carries both", async () => {
@@ -349,7 +388,7 @@ describe("what a page can reach", () => {
     expect((await ProjectCanSendReader.read(PROJECT)).call).toBe(true);
   });
 
-  test("OneUptime Cloud: every channel, nothing read", async () => {
+  test("OneUptime Cloud: its own channels send, their status not read", async () => {
     isBillingEnabled = true;
 
     expect(await ProjectCanSendReader.read(PROJECT)).toEqual({
@@ -358,7 +397,98 @@ describe("what a page can reach", () => {
       call: true,
     });
     expect(findOneById).not.toHaveBeenCalled();
-    expect(getProjectDefaultTwilioConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe("a project's own default Twilio config (#12937)", () => {
+  const twilioRefused: (part: string) => ProjectSendingHealth = (
+    part: string,
+  ): ProjectSendingHealth => {
+    return {
+      [part]: {
+        lastSucceededAt: null,
+        lastFailedAt: FAILED_AT,
+        failingSince: FAILED_AT,
+        lastFailure: "Authenticate",
+        errorCode: "20003",
+      },
+    } as ProjectSendingHealth;
+  };
+
+  test("read first: while it fails, no - though the server's own account works, as the senders never fall back to it", async () => {
+    storedConfig = { ...TWILIO_SET_UP };
+    projectSmsConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+    projectCallConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+    projectConfigHealth = twilioRefused("account");
+
+    expect(await ProjectCanSendReader.read(PROJECT)).toEqual({
+      email: false,
+      sms: false,
+      call: false,
+    });
+  });
+
+  test("on OneUptime Cloud too: a failing default is no, while Cloud's own channels work", async () => {
+    isBillingEnabled = true;
+    projectSmsConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+    projectConfigHealth = twilioRefused("sms");
+
+    expect(await ProjectCanSendReader.read(PROJECT)).toEqual({
+      email: true,
+      sms: false,
+      call: true,
+    });
+    expect(getProjectDefaultTwilioConfigHealth).toHaveBeenCalledWith(
+      PROJECT,
+      TwilioMessageKind.SMS,
+    );
+  });
+
+  test("its SMS failing says nothing of its calls", async () => {
+    projectSmsConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+    projectCallConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+    projectConfigHealth = twilioRefused("sms");
+
+    expect(await ProjectCanSendReader.read(PROJECT)).toMatchObject({
+      sms: false,
+      call: true,
+    });
+  });
+
+  test("untested or working: yes, on a server without Twilio of its own", async () => {
+    projectSmsConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+    projectCallConfig = projectConfig(TwilioConfigUse.CallsAndSms);
+
+    expect(await ProjectCanSendReader.read(PROJECT)).toMatchObject({
+      sms: true,
+      call: true,
+    });
+
+    projectConfigHealth = {
+      sms: {
+        lastSucceededAt: FAILED_AT,
+        lastFailedAt: null,
+        failingSince: null,
+        lastFailure: null,
+      },
+    };
+
+    expect(await ProjectCanSendReader.read(PROJECT)).toMatchObject({
+      sms: true,
+      call: true,
+    });
+  });
+
+  test("a default not used for a kind leaves that kind to the server's own account", async () => {
+    storedConfig = { ...TWILIO_SET_UP };
+    projectSmsConfig = projectConfig(TwilioConfigUse.CallsOnly);
+    projectCallConfig = projectConfig(TwilioConfigUse.CallsOnly);
+    projectConfigHealth = twilioRefused("account");
+
+    expect(await ProjectCanSendReader.read(PROJECT)).toMatchObject({
+      sms: true,
+      call: false,
+    });
   });
 });
 

@@ -424,6 +424,8 @@ describe("MattermostAPI", () => {
       expect(written["projectId"]).toEqual(projectId);
       expect(written["workspaceType"]).toBe(WorkspaceType.Mattermost);
       expect(written["workspaceProjectId"]).toBe(TEAM_ID);
+      // Connected again: what Mattermost refused before is forgotten (#12939).
+      expect(written["isConnecting"]).toBe(true);
       expect(written["miscData"]).toEqual({
         serverUrl: SERVER,
         teamId: TEAM_ID,

@@ -51,11 +51,11 @@ import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
  *   - The Dashboard, Persian included: a label, a menu path segment by
  *     segment, a "Mark as <state>" button filled from its template.
  *   - The Admin Dashboard: its breadcrumbs, its OneUptime Health page, the
- *     ways to its Authentication and API Key settings, the edition label's "This
- *     installation" card (worded as the Dashboard words it, #6470), and the
- *     names it draws in English in every language - the Health dashboards
- *     and the Query Console, which its own translated sentences keep in
- *     English.
+ *     ways to its Authentication, API Key and Backups settings, the edition
+ *     label's "This installation" card (worded as the Dashboard words it,
+ *     #6470), and the names of its own the page writes outside a path - the
+ *     Health dashboards and the Query Console among them - each in the
+ *     reader's language, from its locale (ADMIN_LABELS).
  *   - The sign-in page and the Admin Dashboard's switch, for the note on
  *     sign-in links (SIGN_IN_LINK_LABELS).
  *
@@ -229,22 +229,12 @@ const PRODUCT_NAMES: Array<string> = [
 const SCRIPT_OUTPUT: Array<string> = ["OneUptime is up!"];
 
 /*
- * Names the Admin Dashboard draws in English in every language: its own
- * translated sentences keep the Health dashboards and the Query Console in
- * English (ADMIN_SENTENCE_KEEPING_THEM).
- */
-const ADMIN_DRAWN_IN_ENGLISH: Array<string> = ["Health", "Query Console"];
-
-/*
  * The edition label's card that shows the running version. The Admin
  * Dashboard's header draws it in the reader's language, worded as the
  * Dashboard's footer words it (#6470), so a translation names it as a
  * Dashboard label.
  */
 const EDITION_LABEL_CARD: string = "This installation";
-
-const ADMIN_SENTENCE_KEEPING_THEM: string =
-  "The live OneUptime Health dashboards and the query console need an Enterprise license that includes instance health, and this installation's license is missing, expired or does not include it. Activate or renew the license from the Enterprise Edition badge at the top of the Admin Dashboard. While the license is missing or expired, SCIM provisioning and audit logging are off too; they come back with these screens as soon as a license is activated. ClickHouse capacity, the instance log, Global Probes, Migrations and the Support Bundle keep working without it; find them in the menu on the left.";
 
 const KEPT_IN_ENGLISH: Array<string> = [
   ...ROLES_AND_PERMISSIONS,
@@ -259,7 +249,6 @@ const KEPT_IN_ENGLISH: Array<string> = [
   ...STEPS_THE_UPGRADE_ADDS,
   ...PRODUCT_NAMES,
   ...SCRIPT_OUTPUT,
-  ...ADMIN_DRAWN_IN_ENGLISH,
 ];
 
 /*
@@ -295,10 +284,29 @@ const MARK_AS_TEMPLATE: string = "Mark as {{state}}";
 const ADMIN_KEYS: Record<string, string> = {
   "Admin Dashboard": "breadcrumbs.adminDashboard",
   "OneUptime Health": "OneUptime Health",
+  // The Health dashboards and the Query Console, which the 13 → 14 notes name.
+  Health: "Health",
+  // The Query Console's entry in OneUptime Health's menu, and its page's title.
+  "Query Console": "Query Console",
+  // OneUptime Health's Capacity page, which lists ClickHouse's disk (#12783).
+  Capacity: "Capacity",
+  // OneUptime Health's Health log, which keeps each upgrade's report (#12894).
+  "Health log": "Health log",
   Settings: "navbar.settings",
   Authentication: "sideMenu.settingsAuthentication",
   "API Key": "sideMenu.settingsApiKey",
   "Data Retention": "sideMenu.settingsDataRetention",
+  // Where the outage notifications' channels are chosen (#12783).
+  Notifications: "sideMenu.settingsNotifications",
+  Emails: "sideMenu.settingsEmails",
+  /*
+   * The Enterprise Edition's Backups settings, and what they call the
+   * backup an upgrade takes before its migrations (#12908).
+   */
+  Backups: "Backups",
+  "Before an upgrade": "Before an upgrade",
+  // The ClickHouse page's switch for its disk notification (#12783).
+  "Notify on high capacity": "Notify on high capacity",
 };
 
 // The page's bold paths through the Admin Dashboard.
@@ -309,6 +317,16 @@ const ADMIN_PATHS: Array<string> = [
   "Admin Dashboard > Settings > API Key",
   // Where a self-hosted server's log lengths are set (#12202).
   "Admin Dashboard > Settings > Data Retention",
+  // Where ClickHouse's disk notification goes out, and where the disk is listed (#12783).
+  "Admin Dashboard → Settings → Notifications → Emails",
+  "Admin Dashboard → OneUptime Health → Capacity",
+  // Where each upgrade leaves its report (#12894).
+  "Admin Dashboard → OneUptime Health → Health log",
+  /*
+   * Where the backup an upgrade takes is listed (#12908): the Enterprise
+   * Edition's Backups settings, in the Admin Dashboard's Settings.
+   */
+  "Settings → Backups",
 ];
 
 /*
@@ -319,6 +337,22 @@ const ADMIN_PATHS: Array<string> = [
 const SIGN_IN_LINK_LABELS: Array<string> = [
   "Email me a sign-in link",
   "Let people sign in with an emailed link",
+];
+
+/*
+ * The Admin Dashboard's names the page writes outside a path, which a
+ * translation writes as the Admin Dashboard draws them (ADMIN_KEYS): the
+ * Health dashboards and the Query Console, which the Admin Dashboard words
+ * in the reader's language as it words its OneUptime Health menu; the
+ * ClickHouse page's disk notification (#12783); and Backups' name for the
+ * backup an upgrade takes (#12908). "Health" is a Dashboard label too, but
+ * here it is the Admin Dashboard's word.
+ */
+const ADMIN_LABELS: Array<string> = [
+  "Health",
+  "Query Console",
+  "Notify on high capacity",
+  "Before an upgrade",
 ];
 
 /*
@@ -337,6 +371,13 @@ const PROSE_LEADS: Array<string> = [
   "Upgrade one major version at a time",
   "Skip minor and patch releases as you like",
   "Back up before every upgrade",
+  // The steps of `npm run upgrade`, the upgrade in one command (#12894).
+  "It checks before it changes anything",
+  "It backs up PostgreSQL",
+  "It moves this folder to the new version",
+  "It applies the new version's migrations",
+  "It starts the new version.",
+  "It runs `npm run doctor` again",
   "Community Edition without SCIM:",
   "Community Edition with custom roles, IP allowlists, status page access controls, or Powered by OneUptime hidden:",
   "Helm with `image.type: enterprise-edition`:",
@@ -482,6 +523,8 @@ const PROSE_LEADS: Array<string> = [
   "A new on-call rule made through the API or with Terraform starts on Key updates only.",
   "The background check of Incoming Request monitors reads only the request as it came.",
   // Other changes in 18.
+  "From the release after 18.4.0, ClickHouse's disk tells the master admins when it is filling, on every self-hosted server, existing ones too.",
+  "the upgrade turns it on where it was off",
   "A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer.",
   "Incidents, alerts and monitor status changes keep the whole check behind them for 90 days, then its summary, unless a self-hosted server's admin keeps it longer.",
   "A synthetic monitor's browser reaches a private address only on a probe that allows it, and never loopback, link-local or cloud metadata addresses.",
@@ -785,7 +828,8 @@ function pathPattern(language: string, segments: Array<string>): RegExp {
 /*
  * The Dashboard labels of the English page that a translation draws as the
  * Dashboard does: every bold label that is not a path, not kept in English,
- * not prose and not a "Mark as" button.
+ * not prose, not the Admin Dashboard's (ADMIN_LABELS) and not a "Mark as"
+ * button.
  */
 function drawnLabels(): Array<string> {
   return boldLabels(englishPage()).filter((label: string): boolean => {
@@ -793,6 +837,7 @@ function drawnLabels(): Array<string> {
       isDashboardLabel(label) &&
       !KEPT_IN_ENGLISH.includes(label) &&
       !PROSE.includes(label) &&
+      !ADMIN_LABELS.includes(label) &&
       !PATH_SEPARATOR.test(label)
     );
   });
@@ -1037,20 +1082,14 @@ describe("the lists this test keeps", () => {
     }
   });
 
-  it("draw the Admin Dashboard's English names as it draws them", () => {
-    // Its translated sentences keep the Health dashboards and the Query Console.
-    for (const language of LANGUAGES) {
-      const sentence: string =
-        localeValue(adminLocale(language), ADMIN_SENTENCE_KEEPING_THEM) || "";
-
-      expect({
-        language,
-        translated: sentence !== ADMIN_SENTENCE_KEEPING_THEM,
-        health: sentence.includes("Health"),
-        console: sentence.includes("Query Console"),
-      }).toEqual({ language, translated: true, health: true, console: true });
-    }
-
+  /*
+   * The page once kept the Health dashboards and the Query Console in
+   * English, as the Admin Dashboard's license notice did in every language.
+   * Its menus never did: French draws the Query Console as its menu entry
+   * "Console de requêtes", and the notice now does too. So every name of the
+   * Admin Dashboard is drawn from its locale, in the reader's language.
+   */
+  it("draw the Admin Dashboard's names from its own keys, in every language", () => {
     // The Admin Dashboard's own keys say what the page writes in English.
     for (const [english, key] of Object.entries(ADMIN_KEYS)) {
       expect({ english, value: localeValue(adminLocale("en"), key) }).toEqual({
@@ -1058,35 +1097,73 @@ describe("the lists this test keeps", () => {
         value: english,
       });
     }
+
+    // Each name the page writes outside a path is drawn by one of them.
+    for (const label of ADMIN_LABELS) {
+      expect({ label, key: Boolean(ADMIN_KEYS[label]) }).toEqual({
+        label,
+        key: true,
+      });
+    }
+
+    /*
+     * Every language's Admin Dashboard has a word for each, so a translation
+     * is held to it, never to the English a missing key falls back to.
+     */
+    for (const language of LANGUAGES) {
+      for (const [english, key] of Object.entries(ADMIN_KEYS)) {
+        expect({
+          language,
+          english,
+          worded: localeValue(adminLocale(language), key) !== null,
+        }).toEqual({ language, english, worded: true });
+      }
+    }
   });
 
-  it("draw the Health page's path as the Admin Dashboard's code names it", () => {
-    const navBar: string = fs.readFileSync(
-      path.join(
-        PACKAGES_DIR,
-        "App/FeatureSet/AdminDashboard/src/Components/NavBar/NavBar.tsx",
-      ),
-      "utf8",
+  it("draw the Admin Dashboard's paths and names as its code names them", () => {
+    const adminDashboardFile: (file: string) => string = (
+      file: string,
+    ): string => {
+      return fs.readFileSync(
+        path.join(PACKAGES_DIR, "App/FeatureSet/AdminDashboard/src", file),
+        "utf8",
+      );
+    };
+    const navBar: string = adminDashboardFile("Components/NavBar/NavBar.tsx");
+    const healthPage: string = adminDashboardFile(
+      "Pages/Health/HealthPage.tsx",
     );
-    const healthPage: string = fs.readFileSync(
-      path.join(
-        PACKAGES_DIR,
-        "App/FeatureSet/AdminDashboard/src/Pages/Health/HealthPage.tsx",
-      ),
-      "utf8",
-    );
-    const valkey: string = fs.readFileSync(
-      path.join(
-        PACKAGES_DIR,
-        "App/FeatureSet/AdminDashboard/src/Pages/Health/Redis.tsx",
-      ),
-      "utf8",
-    );
+    const healthMenu: string = adminDashboardFile("Pages/Health/SideMenu.tsx");
+    const valkey: string = adminDashboardFile("Pages/Health/Redis.tsx");
 
     expect(navBar).toContain('title: "OneUptime Health"');
     expect(healthPage).toContain('t("breadcrumbs.adminDashboard")');
     expect(healthPage).toContain('title: "OneUptime Health"');
     expect(valkey).toContain('title="Valkey"');
+    // OneUptime Health's menu: the Health log (#12894) and the Query Console.
+    expect(healthMenu).toContain('title: "Health log"');
+    expect(healthMenu).toContain('title: "Query Console"');
+
+    /*
+     * Settings > Backups, and its name for the backup an upgrade takes
+     * (#12908), are the Enterprise Edition's, in ee/, which core CI removes
+     * before the App tests run: they are held to it wherever the checkout
+     * has ee/.
+     */
+    const backups: string = path.join(
+      PACKAGES_DIR,
+      "../ee/AdminDashboard/Backups",
+    );
+
+    if (fs.existsSync(backups)) {
+      expect(
+        fs.readFileSync(path.join(backups, "BackupsPaths.ts"), "utf8"),
+      ).toContain('translationKey("Backups")');
+      expect(
+        fs.readFileSync(path.join(backups, "BackupsCopy.ts"), "utf8"),
+      ).toContain('translationKey("Before an upgrade")');
+    }
 
     for (const path_ of ADMIN_PATHS) {
       for (const segment of path_.split(PATH_SEPARATOR)) {
@@ -1163,6 +1240,7 @@ describe("the lists this test keeps", () => {
       ...FORMER_DASHBOARD_LABELS,
       ...ADMIN_PATHS,
       ...SIGN_IN_LINK_LABELS,
+      ...ADMIN_LABELS,
       ...Object.keys(MARK_AS),
       ...Object.keys(KEPT_IN_ENGLISH_SOME_TIMES),
     ]) {
@@ -1181,6 +1259,7 @@ describe("the lists this test keeps", () => {
       ...FORMER_DASHBOARD_LABELS,
       ...ADMIN_PATHS,
       ...SIGN_IN_LINK_LABELS,
+      ...ADMIN_LABELS,
       ...Object.keys(MARK_AS),
     ];
     const unlisted: Array<string> = boldLabels(englishPage()).filter(
@@ -1596,6 +1675,23 @@ describe.each(LANGUAGES)("the %s upgrade guide", (language: string) => {
       });
 
     expect(missing).toEqual([]);
+  });
+
+  it("names each Admin Dashboard screen, switch and label as the Admin Dashboard draws it, as often as the English page does", () => {
+    const translated: string = translatedPage(language);
+    const tooFew: Array<string> = ADMIN_LABELS.map(
+      (label: string): [string, string] => {
+        return [label, adminLabel(language, label)];
+      },
+    )
+      .filter(([label, drawn]: [string, string]): boolean => {
+        return boldCount(translated, drawn) < boldCount(english, label);
+      })
+      .map(([label, drawn]: [string, string]): string => {
+        return `${label} -> ${drawn}: ${boldCount(translated, drawn)} of ${boldCount(english, label)}`;
+      });
+
+    expect(tooFew).toEqual([]);
   });
 
   it("keeps in English what stays English, as often as the English page names it", () => {

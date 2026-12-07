@@ -58,7 +58,6 @@ import GitHubUtil, {
 } from "../../CodeRepository/GitHub/GitHub";
 import GitHubCommits, {
   GitHubChangedFileWithPatch,
-  GitHubCommitSummary,
   GitHubPullRequestComment,
   GitHubPullRequestCommit,
 } from "../../CodeRepository/GitHub/GitHubCommits";
@@ -1434,24 +1433,19 @@ export default class CodeRepositoryLessonStore {
         getCommitWithPatches: async (
           sha: string,
         ): Promise<Array<ChangedFileSnapshot>> => {
-          const read: {
-            commit: CodeHostCommitSummary;
-            files: Array<CodeHostChangedFile>;
-          } = await api.call(() => {
-            return gitLab.getCommitWithPatches({ project, sha });
+          const files: Array<CodeHostChangedFile> = await api.call(() => {
+            return gitLab.getCommitFilesWithPatches({ project, sha });
           });
-          return read.files.map(
-            (file: CodeHostChangedFile): ChangedFileSnapshot => {
-              return {
-                path: file.filename,
-                status: file.status,
-                previousPath: file.previousFilename || undefined,
-                additions: file.additions,
-                deletions: file.deletions,
-                patch: file.patch,
-              };
-            },
-          );
+          return files.map((file: CodeHostChangedFile): ChangedFileSnapshot => {
+            return {
+              path: file.filename,
+              status: file.status,
+              previousPath: file.previousFilename || undefined,
+              additions: file.additions,
+              deletions: file.deletions,
+              patch: file.patch,
+            };
+          });
         },
         listReviewComments: async (): Promise<
           Array<PullRequestReviewCommentInput>
@@ -1613,27 +1607,14 @@ export default class CodeRepositoryLessonStore {
       getCommitWithPatches: async (
         sha: string,
       ): Promise<Array<ChangedFileSnapshot>> => {
-        const read: {
-          commit: GitHubCommitSummary;
-          files: Array<CodeHostChangedFile>;
-        } = await GitHubCommits.getCommitWithPatches({
-          token,
-          owner: data.organizationName,
-          repository: data.repositoryName,
-          sha,
-        });
-        return read.files.map(
-          (file: CodeHostChangedFile): ChangedFileSnapshot => {
-            return {
-              path: file.filename,
-              status: file.status,
-              previousPath: file.previousFilename || undefined,
-              additions: file.additions,
-              deletions: file.deletions,
-              patch: file.patch,
-            };
-          },
-        );
+        const read: { files: Array<GitHubChangedFileWithPatch> } =
+          await GitHubCommits.getCommitFilesWithPatches({
+            token,
+            owner: data.organizationName,
+            repository: data.repositoryName,
+            sha,
+          });
+        return read.files;
       },
       listReviewComments: async (): Promise<
         Array<PullRequestReviewCommentInput>

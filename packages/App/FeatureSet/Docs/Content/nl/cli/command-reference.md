@@ -436,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Controleert CLI-inloggegevens, bereikbaarheid van de server, versiegelijkheid tussen CLI en server, authenticatie en `/api/admin/health/doctor` bij gebruik van een beheerderssleutel.
+Controleert CLI-inloggegevens, bereikbaarheid van de server, versiegelijkheid tussen CLI en server, authenticatie en, met een master API-sleutel, wat de eigen controles van de server vonden: de bevindingen die OneUptime-gezondheid in het Admin Dashboard toont, uit `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+De controle `server-health` mislukt wanneer de server een bevinding noemt die je moet oplossen, zoals PostgreSQL dat niet antwoordt, en de opdracht stopt dan met afsluitcode 1. Ze waarschuwt wanneer een bevinding alleen een blik waard is, of wanneer een van de controles van de server niet kon draaien, en ze slaagt alleen wanneer de server niets mis vond. Elke bevinding wordt onder de controle getoond, met hoe je haar oplost. Met elke andere API-sleutel wordt de controle overgeslagen.
+
+Met `--json` heeft de controle `server-health` een lijst `findings`, elke bevinding met de vaste `id` van de server (zoals `postgres` of `setup-email`), `level` (`fix` of `warn`), `title`, `sentence`, `fix` en `link` (de pagina van het Admin Dashboard of de handleiding waar je haar oplost), en een lijst `unchecked` met de controles die niet konden draaien, elk met `check`, `title` en `sentence`.
+
+Met `--compose` of `--kubernetes` controleert de opdracht zelf een installatie, zonder API-sleutel. `--compose` voert de controles van `npm run doctor` uit in de map waarin OneUptime met Docker Compose is geïnstalleerd, de opgegeven map of de huidige: de eigen controles van die map, dus altijd die van de release die daar is geïnstalleerd. `--kubernetes` controleert de Helm-release die `kubectl` bereikt, op elke computer met `kubectl`, Windows inbegrepen, zonder bash, jq of curl: elke pod en waarom er een niet start of steeds opnieuw start, de nodes waarop ze draaien, de migrate-Job van een upgrade, de PersistentVolumeClaims, autoscaling, wat de chart in je waarden vond, wat er volgens OneUptime zelf met OneUptime mis is, gevraagd in de app-pod, en of het adres dat mensen openen vanaf je computer deze OneUptime bereikt, met een certificaat dat je computer vertrouwt. `--context` noemt daar de kubectl-context, zoals `--kube-context` dat doet. `diagnose.sh` controleert daarnaast nog de databases van binnen hun pods, het resourcegebruik en de ingress, en schrijft het ondersteuningspakket.
+
+Beide tonen wat ze vonden, het ernstigste eerst, elke bevinding met haar oplossing, onder de ID's die `npm run doctor` en `diagnose.sh` haar geven, en wat er volgens OneUptime zelf met OneUptime mis is, in dezelfde woorden. Met `--json` tonen beide de run als één JSON-document met één vorm, die `Scripts/Install/DoctorReport.schema.json` beschrijft, waarvan `tool` `npm-run-doctor` is voor `--compose` en `oneuptime-doctor` voor `--kubernetes`. Met `-q` tonen ze niets als alles in orde is, en anders alleen wat aandacht nodig heeft. Beide stoppen met afsluitcode `0` als er niets hoeft te worden opgelost, en `1` als dat wel zo is. `--compose` stopt alleen met `2` als de doctor zelf niet kon draaien of niet kon voltooien, zoals `npm run doctor` dat doet: een optie die hij niet aanneemt, een map waarin geen OneUptime is geïnstalleerd, een ondersteuningspakket dat hij niet kon schrijven, of een eigen fout. Een controle van OneUptime zelf die niet kon draaien, staat daar in de lijst en verandert de code niet. `--kubernetes` stopt met `2` als er niets hoeft te worden opgelost maar een van zijn eigen controles niet kon draaien, of geen enkele, zoals `diagnose.sh` dat doet: er is geen `kubectl`, het cluster is niet bereikbaar, of Kubernetes gaf een toestemming niet die een controle nodig heeft. Een controle van OneUptime zelf die niet kon draaien, verandert de code daar ook niet.
+
+| Optie | Verplicht | Wat het is | Standaard |
+| --- | --- | --- | --- |
+| `--compose [folder]` | Nee | Controleert de OneUptime die met Docker Compose in deze map is geïnstalleerd, met de controles van `npm run doctor` | De huidige map |
+| `--kubernetes` | Nee | Controleert de Helm-release van OneUptime die `kubectl` bereikt | |
+| `-n, --namespace <namespace>` | Nee | Met `--kubernetes`: de namespace waarin OneUptime draait | De namespace van de pods met het label `appname=oneuptime` |
+| `-r, --release <release>` | Nee | Met `--kubernetes`: de Helm-release | Gelezen uit de labels van de app-pod |
+| `--kube-context <context>` | Nee | Met `--kubernetes`: de kubectl-context die wordt gebruikt | De huidige context |
+| `--component <component>` | Nee | Met `--kubernetes`: leest alleen de logs van deze component, zoals `app` of `nginx` | Elke component |
+| `--all` | Nee | Toont ook de controles die slaagden | |
+| `--logs` | Nee | Toont de fouten die elke component logde | |
+| `--since <duration>` | Nee | Met `--logs`: hoe ver terug te lezen, zoals `30m`, `6h` of `2d` | `1h` |
+| `--reference <reference>` | Nee | Met `--compose`: toont de logregels die de referentie noemen die een foutmelding gaf | |
+| `--fix` | Nee | Met `--compose`: biedt elke oplossing aan die de opdracht kan toepassen, en past die toe als je ja antwoordt | |
+| `--yes` | Nee | Met `--fix`: past elke aangeboden oplossing toe zonder te vragen | |
+| `--bundle` | Nee | Met `--compose`: schrijft ook één archief om bij een supportverzoek te voegen. Op Kubernetes schrijft `diagnose.sh --bundle` het | |
 
 ### `oneuptime logs`
 

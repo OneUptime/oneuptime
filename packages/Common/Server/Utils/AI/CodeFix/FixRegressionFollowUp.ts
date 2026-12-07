@@ -477,6 +477,8 @@ export function hasProjectAutoFollowUpOptIn(
     case FixProductionCheck.TelemetryLeak:
     case FixProductionCheck.StoreConfiguration:
       return Boolean(project.enableAutomaticDataSecurityAi === true);
+    case FixProductionCheck.CostOptimization:
+      return false;
     default:
       return false;
   }
@@ -757,6 +759,11 @@ export function buildPostDeployTelemetrySummary(data: {
   } else if (baseline?.metricHealth) {
     lines.push(
       `Metric baseline: kind=${baseline.metricHealth.kind}${baseline.metricHealth.metricName ? `, metric=${untrustedLine(baseline.metricHealth.metricName, 120)}` : ""}${baseline.metricHealth.attributeKey ? `, attribute=${untrustedLine(baseline.metricHealth.attributeKey, 80)}` : ""}, value=${baseline.metricHealth.baselineValue}`,
+    );
+  } else if (baseline?.costOptimization) {
+    const cost: typeof baseline.costOptimization = baseline.costOptimization;
+    lines.push(
+      `Cost optimization baseline: kind=${cost.kind}, target=${untrustedLine(cost.targetName, 160)}${cost.baselineMonthlyCostUsd !== undefined ? `, monthlyCostUsd=${cost.baselineMonthlyCostUsd}` : ""}, oomKills=${cost.baselineOomKillCount}${cost.baselineCpuThrottlingPercent !== undefined ? `, cpuThrottling=${cost.baselineCpuThrottlingPercent}%` : ""}${cost.baselineP99LatencyMs !== undefined ? `, p99LatencyMs=${cost.baselineP99LatencyMs}` : ""}`,
     );
   }
 

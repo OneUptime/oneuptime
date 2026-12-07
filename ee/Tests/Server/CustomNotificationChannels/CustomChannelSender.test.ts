@@ -20,7 +20,10 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  *     covers the signing and the retries in full: here they are seen through
  *     the sender's words);
  *   - records how it went on the notification's on-call log row, and says it
- *     in words that never name the URL.
+ *     in words that never name the URL;
+ *   - writes how the channel's pages go on the channel, for its admin
+ *     (#12943): since when it fails and why, cleared by the next page that
+ *     gets through - in OneUptime's words, never the URL.
  *
  * Billing and the edition are pinned in every test (ee/README, "Working on
  * ee/"): CI's config.env sets BILLING_ENABLED=true.
@@ -104,6 +107,12 @@ import OnCallTimelineRows, {
   StoredOnCallNotification,
 } from "Common/Tests/Server/TestingUtils/OnCallTimelineRows";
 import { STUCK_NOTIFICATION_STATUS_MESSAGE } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
+import CustomChannelHealthUtil, {
+  CustomChannelFailure,
+  CustomChannelHealthEntry,
+  CustomChannelHealthState,
+} from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
+import { SERVER_SENDING_HEALTH_REWRITE_INTERVAL_MS } from "Common/Types/ServerSending/ServerSendingStatus";
 import crypto from "crypto";
 
 const CHANNEL_ID: ObjectID = new ObjectID(
@@ -157,6 +166,10 @@ let ssrf: jest.SpiedFunction<
  */
 let timeline: OnCallTimelineRows;
 let sleep: jest.SpiedFunction<typeof SignedWebhookPost.sleep>;
+// How the channel's pages went, written on the channel (#12943).
+let healthWrite: jest.SpiedFunction<
+  typeof CustomNotificationChannelService.updateColumnsByIdWithoutHooks
+>;
 
 async function send(
   overrides: {
@@ -207,6 +220,22 @@ function row(): StoredOnCallNotification {
   return timeline.get(TIMELINE_ID)!;
 }
 
+// The entries written on the channel, in order.
+function healthWrites(): Array<CustomChannelHealthEntry> {
+  return healthWrite.mock.calls.map(
+    (call: Array<unknown>): CustomChannelHealthEntry => {
+      const write: Record<string, unknown> = call[0] as Record<string, unknown>;
+
+      expect((write["id"] as ObjectID).toString()).toBe(CHANNEL_ID.toString());
+      expect(write["skipUpdateDateColumn"]).toBe(true);
+
+      return CustomChannelHealthUtil.readEntry(
+        (write["data"] as Record<string, unknown>)["deliveryHealth"],
+      );
+    },
+  );
+}
+
 beforeEach(() => {
   setTestBillingEnabled(false);
   installFakeEnterpriseModule();
@@ -225,6 +254,9 @@ beforeEach(() => {
   });
   timeline.standIn(UserOnCallLogTimelineService);
   sleep = jest.spyOn(SignedWebhookPost, "sleep").mockResolvedValue(undefined);
+  healthWrite = jest
+    .spyOn(CustomNotificationChannelService, "updateColumnsByIdWithoutHooks")
+    .mockResolvedValue(undefined as never);
 });
 
 afterEach(() => {
@@ -331,6 +363,7 @@ describe("what is sent", () => {
       webhookUrl: true,
       secret: true,
       isEnabled: true,
+      deliveryHealth: true,
     });
     expect(call["props"]).toEqual({ isRoot: true });
   });
@@ -617,6 +650,268 @@ describe("not sent", () => {
   });
 });
 
+/*
+ * #12943: how the channel's pages go is written on the channel, for its
+ * admin - the Custom Channels page, OneUptime Health and the Outage
+ * Notifications read it.
+ */
+describe("written on the channel, for its admin", () => {
+  // A channel whose entry says how its pages went.
+  function withHealth(entry: CustomChannelHealthEntry): void {
+    find.mockResolvedValue(
+      channel({ deliveryHealth: CustomChannelHealthUtil.toJSON(entry) }),
+    );
+  }
+
+  function failingEntry(data: {
+    failure: CustomChannelFailure;
+    statusCode?: number;
+    at: Date;
+  }): CustomChannelHealthEntry {
+    return CustomChannelHealthUtil.withOutcome(
+      CustomChannelHealthUtil.readEntry(null),
+      {
+        isDelivered: false,
+        failure: data.failure,
+        statusCode: data.statusCode,
+        attempts: 3,
+      },
+      data.at,
+    );
+  }
+
+  test("a page that ran out of retries: failing since then, HTTP 503, after 3 attempts", async () => {
+    post.mockResolvedValue(refused(503) as never);
+
+    const before: number = Date.now();
+
+    await send();
+
+    expect(healthWrites()).toHaveLength(1);
+
+    const entry: CustomChannelHealthEntry = healthWrites()[0]!;
+
+    expect(entry).toMatchObject({
+      failure: CustomChannelFailure.HttpStatus,
+      statusCode: 503,
+      attempts: SIGNED_WEBHOOK_MAX_ATTEMPTS,
+      lastFailure: "HTTP 503",
+      lastSucceededAt: null,
+    });
+    expect(Date.parse(entry.failingSince!)).toBeGreaterThanOrEqual(before);
+    expect(
+      CustomChannelHealthUtil.getFact({
+        id: CHANNEL_ID.toString(),
+        name: "CorpoApp",
+        pagesEveryone: true,
+        deliveryHealth: CustomChannelHealthUtil.toJSON(entry),
+      }),
+    ).toMatchObject({
+      state: CustomChannelHealthState.Failing,
+      reason: "HTTP 503",
+    });
+  });
+
+  test("a status it will not take again is written after the one attempt", async () => {
+    post.mockResolvedValue(refused(404) as never);
+
+    await send();
+
+    expect(healthWrites()[0]).toMatchObject({
+      failure: CustomChannelFailure.HttpStatus,
+      statusCode: 404,
+      attempts: 1,
+    });
+  });
+
+  test.each([
+    [
+      `getaddrinfo ENOTFOUND ${HOST}`,
+      CustomChannelFailure.HostNotFound,
+      "host name not found",
+    ],
+    [
+      "connect ECONNREFUSED 10.0.0.5:443",
+      CustomChannelFailure.ConnectionRefused,
+      "connection refused",
+    ],
+    [
+      "timeout of 10000ms exceeded",
+      CustomChannelFailure.Timeout,
+      "no answer in time",
+    ],
+    [
+      `Hostname/IP does not match certificate's altnames: Host: ${HOST}.`,
+      CustomChannelFailure.Certificate,
+      "TLS certificate refused",
+    ],
+    ["socket hang up", CustomChannelFailure.NoAnswer, "no answer"],
+  ])(
+    "no answer (%s) is written as how it failed, never as what was thrown",
+    async (thrown: string, failure: CustomChannelFailure, reason: string) => {
+      post.mockRejectedValue(new Error(thrown));
+
+      await send();
+
+      const entry: CustomChannelHealthEntry = healthWrites()[0]!;
+
+      expect(entry).toMatchObject({
+        failure: failure,
+        attempts: SIGNED_WEBHOOK_MAX_ATTEMPTS,
+        lastFailure: reason,
+      });
+      expect(entry.statusCode).toBeUndefined();
+      expect(JSON.stringify(entry)).not.toContain(HOST);
+      expect(JSON.stringify(entry)).not.toContain("10.0.0.5");
+    },
+  );
+
+  test.each([
+    [
+      "Webhook URL hostname could not be resolved via DNS.",
+      CustomChannelFailure.HostNotFound,
+    ],
+    [
+      `${URL_TEXT} points to a private, loopback, or link-local address and is not allowed.`,
+      CustomChannelFailure.UrlRefused,
+    ],
+  ])(
+    "a URL the check refuses (%s) is written with no attempt made",
+    async (refusal: string, failure: CustomChannelFailure) => {
+      ssrf.mockRejectedValue(new BadDataException(refusal));
+
+      await send();
+
+      expect(healthWrites()).toHaveLength(1);
+      expect(healthWrites()[0]).toMatchObject({
+        failure: failure,
+        attempts: 0,
+      });
+      expect(JSON.stringify(healthWrites()[0])).not.toContain(HOST);
+    },
+  );
+
+  test("the next page that gets through clears it", async () => {
+    withHealth(
+      failingEntry({
+        failure: CustomChannelFailure.HttpStatus,
+        statusCode: 503,
+        at: new Date(Date.now() - 60_000),
+      }),
+    );
+
+    await send();
+
+    expect(healthWrites()).toHaveLength(1);
+    expect(healthWrites()[0]!.failingSince).toBeNull();
+    expect(healthWrites()[0]!.lastSucceededAt).not.toBeNull();
+    expect(CustomChannelHealthUtil.getState(healthWrites()[0]!)).toBe(
+      CustomChannelHealthState.Working,
+    );
+  });
+
+  test("a test that gets through clears it too, even of a channel turned off", async () => {
+    find.mockResolvedValue(
+      channel({
+        isEnabled: false,
+        deliveryHealth: CustomChannelHealthUtil.toJSON(
+          failingEntry({
+            failure: CustomChannelFailure.Timeout,
+            at: new Date(Date.now() - 60_000),
+          }),
+        ),
+      }),
+    );
+
+    await send({ isTest: true, withTimeline: false });
+
+    expect(healthWrites()).toHaveLength(1);
+    expect(CustomChannelHealthUtil.getState(healthWrites()[0]!)).toBe(
+      CustomChannelHealthState.Working,
+    );
+  });
+
+  test("the same news within the hour is not written again; a new reason, or an hour later, is", async () => {
+    // Delivered a minute ago, delivered again.
+    withHealth(
+      CustomChannelHealthUtil.withOutcome(
+        CustomChannelHealthUtil.readEntry(null),
+        { isDelivered: true },
+        new Date(Date.now() - 60_000),
+      ),
+    );
+    await send();
+    expect(healthWrite).not.toHaveBeenCalled();
+
+    // Failing a minute ago with HTTP 503, failing the same way again.
+    withHealth(
+      failingEntry({
+        failure: CustomChannelFailure.HttpStatus,
+        statusCode: 503,
+        at: new Date(Date.now() - 60_000),
+      }),
+    );
+    post.mockResolvedValue(refused(503) as never);
+    await send();
+    expect(healthWrite).not.toHaveBeenCalled();
+
+    // A new reason is news.
+    post.mockResolvedValue(refused(502) as never);
+    await send();
+    expect(healthWrites()).toHaveLength(1);
+    expect(healthWrites()[0]).toMatchObject({ statusCode: 502 });
+
+    // The same failure an hour on is written again, still failing since the first.
+    const since: Date = new Date(
+      Date.now() - SERVER_SENDING_HEALTH_REWRITE_INTERVAL_MS - 60_000,
+    );
+    withHealth(
+      failingEntry({
+        failure: CustomChannelFailure.HttpStatus,
+        statusCode: 502,
+        at: since,
+      }),
+    );
+    await send();
+    expect(healthWrites()).toHaveLength(2);
+    expect(healthWrites()[1]!.failingSince).toBe(since.toISOString());
+  });
+
+  test("nothing is written when nothing was sent: the channel gone or turned off, a body too long, custom channels not active", async () => {
+    find.mockResolvedValue(null);
+    await send();
+
+    find.mockResolvedValue(channel({ isEnabled: false }));
+    await send();
+
+    find.mockResolvedValue(channel());
+    await send({
+      payload: { huge: "x".repeat(MAX_SIGNED_WEBHOOK_BODY_LENGTH + 1) },
+    });
+
+    uninstallEnterpriseModule();
+    await send();
+
+    expect(healthWrite).not.toHaveBeenCalled();
+  });
+
+  test("a write that fails never changes how the page went", async () => {
+    healthWrite.mockRejectedValue(new Error("database is away"));
+
+    const result: CustomChannelDeliveryResult = await send();
+
+    expect(result).toEqual({
+      ok: true,
+      statusCode: 200,
+      message: "Sent to CorpoApp (HTTP 200).",
+    });
+    expect(row()).toMatchObject({ status: UserNotificationStatus.Sent });
+    expect(logger.warn).toHaveBeenCalledWith(
+      `Custom channel ${CHANNEL_ID.toString()}: could not write down how its page went.`,
+    );
+  });
+});
+
 describe("nothing people read names the URL", () => {
   test.each([
     ["delivered", (): void => {}],
@@ -655,6 +950,11 @@ describe("nothing people read names the URL", () => {
 
     for (const write of timelineWrites()) {
       expect(JSON.stringify(write)).not.toContain(HOST);
+    }
+
+    // Nor what is written on the channel for its admin (#12943).
+    for (const entry of healthWrites()) {
+      expect(JSON.stringify(entry)).not.toContain(HOST);
     }
   });
 });

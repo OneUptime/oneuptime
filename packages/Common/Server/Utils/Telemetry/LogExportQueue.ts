@@ -15,6 +15,7 @@ import {
   SdkLogRecord,
 } from "@opentelemetry/sdk-logs";
 import Dictionary from "../../../Types/Dictionary";
+import { formatPlainLogLine } from "../LogLine";
 
 /*
  * The queue between OneUptime's own logs and its OTLP log exporter.
@@ -180,8 +181,9 @@ export class LogDropReporter {
       (
         this.options.log ??
         ((text: string): void => {
+          // In the shape of every other line: LOG_FORMAT's (#12829).
           // eslint-disable-next-line no-console
-          console.warn(text);
+          console.warn(formatPlainLogLine("WARN", text));
         })
       )(message);
     } catch {

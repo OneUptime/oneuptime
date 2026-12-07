@@ -153,6 +153,11 @@ export default class EmailProvedSignUp {
     origin: RequestOrigin;
     // The sign-up's count of emails to the address, given back when none goes.
     permit: PublicMessageSendPermit;
+    /*
+     * The setup token the sign-up carried, for a server waiting for its
+     * first account (UserService.createUserOnSignup, #12837).
+     */
+    setupToken?: string | undefined;
     // A new account is made: what the route does then (its release emails).
     onAccountCreated?: ((account: User) => Promise<void>) | undefined;
   }): Promise<void> {
@@ -203,6 +208,7 @@ export default class EmailProvedSignUp {
     newUser: User;
     welcomeToken: ObjectID;
     permit: PublicMessageSendPermit;
+    setupToken?: string | undefined;
     onAccountCreated?: ((account: User) => Promise<void>) | undefined;
   }): Promise<void> {
     data.newUser.isEmailVerified = false;
@@ -215,6 +221,7 @@ export default class EmailProvedSignUp {
         props: {
           isRoot: true,
         },
+        setupToken: data.setupToken,
       });
     } catch (err) {
       await data.permit.giveBack();

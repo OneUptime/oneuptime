@@ -49,6 +49,13 @@ enum AIInsightType {
    */
   DeployRegression = "DeployRegression",
   /*
+   * A feature flag variant whose cohort regressed measurably against its
+   * baseline/control variant in span error rate, p99 latency, exception rate,
+   * or RUM error session rate (extracted from OpenTelemetry feature_flag.*
+   * attributes and span events).
+   */
+  FeatureFlagRegression = "FeatureFlagRegression",
+  /*
    * Slow code: a function of a service's own code that takes a large share
    * of the service's time in its profiles, or whose share grew well beyond
    * what it took at the same time the day before (Utils/Profiles/

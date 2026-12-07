@@ -41,6 +41,9 @@ import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../Types/AI/CodeFixTaskType";
 import CodeFixTaskContext, {
+  CostOptimizationFixTaskContext,
+  getCostOptimizationFixFolder,
+  getCostOptimizationFixTaskContext,
   getInfrastructureFixFolder,
   getInfrastructureFixTaskContext,
   getInvestigationCodeFixTaskSnapshot,
@@ -1499,6 +1502,96 @@ export default class AIAgentDataAPI {
                     repository.gitHubAppInstallationId || null,
                   resolutionMethod: "only-repository",
                   resolutionEvidence: `The repository ${fix.serviceName || "the service"}'s leaks are written in.`,
+                },
+              ],
+            });
+          }
+
+          /*
+           * FinOps-to-Code IaC / Kubernetes right-sizing pull request
+           * (FixCostOptimization, #13211): target sizing, safety headroom
+           * floors, and DeclaredCodeOwner file hints were captured at trigger
+           * time, and it works strictly in the pinned repository of this
+           * project.
+           */
+          if (taskType === CodeFixTaskType.FixCostOptimization) {
+            const fix: CostOptimizationFixTaskContext | null =
+              getCostOptimizationFixTaskContext(
+                run.taskContext?.costOptimizationFix,
+              );
+
+            if (!fix) {
+              return Response.sendErrorResponse(
+                req,
+                res,
+                new BadDataException(
+                  "This cost optimization fix has no stored sizing recommendation: the task has nothing to work from.",
+                ),
+              );
+            }
+
+            const repository: CodeRepository | null = run.codeRepositoryId
+              ? await CodeRepositoryService.findOneBy({
+                  query: {
+                    _id: run.codeRepositoryId.toString(),
+                    projectId: run.projectId,
+                  },
+                  select: {
+                    _id: true,
+                    name: true,
+                    repositoryHostedAt: true,
+                    organizationName: true,
+                    repositoryName: true,
+                    mainBranchName: true,
+                    setupCommand: true,
+                    buildCommand: true,
+                    testCommand: true,
+                    gitHubAppInstallationId: true,
+                  },
+                  props: { isRoot: true },
+                })
+              : null;
+            const folder: string | null = getCostOptimizationFixFolder(
+              fix.paths,
+            );
+            const basePayload: JSONObject = {
+              subjectType: "infrastructure",
+              subjectTitle: fix.title,
+              analysisMarkdown: ToolResultSerializer.redact(fix.request).text,
+              serviceName: fix.serviceName || null,
+              projectId: run.projectId.toString(),
+              costOptimizationFix: fix as unknown as JSONObject,
+            };
+
+            if (!repository) {
+              return Response.sendJsonObjectResponse(req, res, {
+                ...basePayload,
+                repositories: [],
+                resolutionError:
+                  "The repository this cost optimization fix was asked in is no longer connected to the project. Connect it again in Code, then ask for the right-sizing pull request again.",
+              });
+            }
+
+            return Response.sendJsonObjectResponse(req, res, {
+              ...basePayload,
+              repositories: [
+                {
+                  id: repository.id!.toString(),
+                  name: repository.name || "",
+                  repositoryHostedAt: repository.repositoryHostedAt || "",
+                  organizationName: repository.organizationName || "",
+                  repositoryName: repository.repositoryName || "",
+                  mainBranchName: repository.mainBranchName || "main",
+                  // None for a global Runner, which runs no repository command.
+                  ...CodeFixAgentAuth.getRepositoryCommands(
+                    aiAgent,
+                    repository,
+                  ),
+                  servicePathInRepository: folder,
+                  gitHubAppInstallationId:
+                    repository.gitHubAppInstallationId || null,
+                  resolutionMethod: "only-repository",
+                  resolutionEvidence: `The repository that declares ${fix.resourceName} (${fix.managedAs || fix.codeKind || "infrastructure code"}).`,
                 },
               ],
             });
