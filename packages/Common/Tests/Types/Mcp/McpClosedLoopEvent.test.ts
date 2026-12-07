@@ -392,6 +392,19 @@ describe("McpClosedLoopEvent", () => {
       expect(serialized).not.toContain("secret-billing-service");
     });
 
+    it("scrubs a JWT where a run of its characters starts, or just after a dash in it, keeping the text before it", () => {
+      expect(scrubSecretsFromText(`token ${FAKE_JWT} sent`)).toBe(
+        `token ${MCP_EVENT_REDACTED_PLACEHOLDER} sent`,
+      );
+      expect(scrubSecretsFromText(`trace-id-${FAKE_JWT}.`)).toBe(
+        `trace-id-${MCP_EVENT_REDACTED_PLACEHOLDER}.`,
+      );
+      // Inside a word, an "eyJ" starts no token.
+      expect(scrubSecretsFromText(`trace_${FAKE_JWT}`)).toBe(
+        `trace_${FAKE_JWT}`,
+      );
+    });
+
     it("scrubs tokens, keys, passwords, JWTs, URL credentials, and PEM blocks from text and nested objects", () => {
       const pemBlock: string = [
         ["-----BEGIN", "RSA", "PRIVATE", "KEY-----"].join(" "),
