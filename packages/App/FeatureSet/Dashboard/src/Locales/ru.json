@@ -58263,6 +58263,7 @@
   "Where the time goes, what to fix first, and what the colours mean.": "Куда уходит время, что исправить в первую очередь и что означают цвета.",
   "Where the traffic went.": "Куда ушёл трафик.",
   "Where the values it names appear in your logs and traces from {{start}} to {{end}}.": "Где значения, которые он называет, встречаются в ваших журналах и трассировках с {{start}} по {{end}}.",
+  "Where the work is tracked: its issue or task in any tracker. Tracking the note's action items fills it in from the link each action names.": "Где ведётся работа: тикет или задача в любом трекере. При отслеживании пунктов из заметки заполняется ссылкой, которую указывает каждый пункт.",
   "Where they came from (whole range)": "Откуда пришли (весь период)",
   "Where they overlap, that one is used, as it names who covers.": "Там, где они пересекаются, действует другая, так как в ней указано, кто заменяет.",
   "Where they overlap, that one is used, as it starts first.": "Там, где они пересекаются, действует другая, так как она начинается раньше.",

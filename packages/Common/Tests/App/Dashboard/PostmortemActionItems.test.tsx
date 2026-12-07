@@ -144,6 +144,7 @@ import IncidentPostmortemActionItem from "../../../Models/DatabaseModels/Inciden
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import User from "../../../Models/DatabaseModels/User";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
+import URL from "../../../Types/API/URL";
 import { CodeTaskState, CodeTaskSummaryJSON } from "../../../Types/AI/CodeTask";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
@@ -613,6 +614,87 @@ describe("its ⋯", () => {
       "href",
       expect.stringContaining(`/monitors/${MONITOR_ID}`),
     );
+  });
+});
+
+describe("where an item's work is tracked", () => {
+  test("its link is drawn as its address and opens in a new tab; an item without one draws none", async () => {
+    items[1]!.link = URL.fromString(
+      "https://tracker.example.com/browse/OPS-12",
+    );
+
+    await drawn();
+    await waitFor(() => {
+      expect(rows()).toHaveLength(3);
+    });
+
+    const link: HTMLElement = within(rowOf("Alert on pool usage")).getByTestId(
+      POSTMORTEM_ACTION_ITEMS_TEST_IDS.link,
+    );
+
+    expect(link).toHaveAttribute(
+      "href",
+      "https://tracker.example.com/browse/OPS-12",
+    );
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link).toHaveTextContent("tracker.example.com/browse/OPS-12");
+    expect(
+      within(rowOf("Increase the connection pool")).queryByTestId(
+        POSTMORTEM_ACTION_ITEMS_TEST_IDS.link,
+      ),
+    ).toBeNull();
+  });
+
+  test("the edit dialog keeps it: a new address is saved, an emptied field clears it", async () => {
+    items[1]!.link = URL.fromString(
+      "https://tracker.example.com/browse/OPS-12",
+    );
+
+    await drawn();
+    await waitFor(() => {
+      expect(rows()).toHaveLength(3);
+    });
+
+    const save: (value: string) => Promise<JSONObject> = async (
+      value: string,
+    ): Promise<JSONObject> => {
+      updateByIdMock.mockClear();
+
+      const menu: HTMLElement = await openMore("Alert on pool usage");
+
+      await act(async () => {
+        fireEvent.click(within(menu).getByText("Edit Action Item"));
+      });
+
+      const field: HTMLElement = await screen.findByDisplayValue(
+        "https://tracker.example.com/browse/OPS-12",
+      );
+
+      fireEvent.change(field, { target: { value } });
+
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await waitFor(() => {
+        expect(updateByIdMock).toHaveBeenCalledTimes(1);
+      });
+
+      return (updateByIdMock.mock.calls[0]![0] as { data: JSONObject }).data;
+    };
+
+    const changed: JSONObject = await save(
+      "https://tracker.example.com/browse/OPS-13",
+    );
+
+    expect((changed["link"] as unknown as URL).toString()).toBe(
+      "https://tracker.example.com/browse/OPS-13",
+    );
+
+    const cleared: JSONObject = await save("");
+
+    expect(cleared["link"]).toBeNull();
   });
 });
 

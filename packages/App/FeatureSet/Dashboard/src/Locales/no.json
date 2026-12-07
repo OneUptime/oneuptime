@@ -58263,6 +58263,7 @@
   "Where the time goes, what to fix first, and what the colours mean.": "Hvor tiden går, hva du bør rette først, og hva fargene betyr.",
   "Where the traffic went.": "Hvor trafikken gikk.",
   "Where the values it names appear in your logs and traces from {{start}} to {{end}}.": "Hvor verdiene den nevner, finnes i loggene og sporene dine fra {{start}} til {{end}}.",
+  "Where the work is tracked: its issue or task in any tracker. Tracking the note's action items fills it in from the link each action names.": "Hvor arbeidet følges opp: saken eller oppgaven i et hvilket som helst sporingsverktøy. Når notatets handlingspunkter spores, fylles det ut med lenken hvert punkt nevner.",
   "Where they came from (whole range)": "Hvor de kom fra (hele tidsrommet)",
   "Where they overlap, that one is used, as it names who covers.": "Der de overlapper, brukes den andre, fordi den angir hvem som dekker.",
   "Where they overlap, that one is used, as it starts first.": "Der de overlapper, brukes den andre, fordi den starter først.",

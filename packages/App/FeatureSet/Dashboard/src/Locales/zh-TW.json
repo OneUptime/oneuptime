@@ -58263,6 +58263,7 @@
   "Where the time goes, what to fix first, and what the colours mean.": "時間花在哪裡、先修正什麼，以及顏色的含義。",
   "Where the traffic went.": "流量去向。",
   "Where the values it names appear in your logs and traces from {{start}} to {{end}}.": "{{start}} 至 {{end}} 期間，它指向的值在你的日誌和追蹤中出現的位置。",
+  "Where the work is tracked: its issue or task in any tracker. Tracking the note's action items fills it in from the link each action names.": "追蹤這項工作的位置：任何追蹤工具中的問題或任務。從筆記追蹤行動項目時，會使用每一項提供的連結填入。",
   "Where they came from (whole range)": "來自哪些頁面（整個範圍）",
   "Where they overlap, that one is used, as it names who covers.": "在重疊期間，會使用另一個覆寫，因為它指定了代班的人。",
   "Where they overlap, that one is used, as it starts first.": "在重疊期間，會使用另一個覆寫，因為它較早開始。",

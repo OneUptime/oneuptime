@@ -58263,6 +58263,7 @@
   "Where the time goes, what to fix first, and what the colours mean.": "أين يذهب الوقت، وما الذي تصلحه أولًا، وماذا تعني الألوان.",
   "Where the traffic went.": "إلى أين ذهبت حركة المرور.",
   "Where the values it names appear in your logs and traces from {{start}} to {{end}}.": "حيث تظهر القيم التي يذكرها في سجلاتك وتتبعاتك من {{start}} إلى {{end}}.",
+  "Where the work is tracked: its issue or task in any tracker. Tracking the note's action items fills it in from the link each action names.": "مكان متابعة العمل: المشكلة أو المهمة في أي أداة تتبع. عند تتبّع بنود العمل من الملاحظة، يُملأ من الرابط الذي يذكره كل بند.",
   "Where they came from (whole range)": "من أين جاؤوا (النطاق بأكمله)",
   "Where they overlap, that one is used, as it names who covers.": "حيث يتداخلان، يُستخدم الآخر، لأنه يحدد من ينوب.",
   "Where they overlap, that one is used, as it starts first.": "حيث يتداخلان، يُستخدم الآخر، لأنه يبدأ أولًا.",

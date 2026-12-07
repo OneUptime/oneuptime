@@ -58263,6 +58263,7 @@
   "Where the time goes, what to fix first, and what the colours mean.": "Para onde vai o tempo, o que corrigir primeiro e o que significam as cores.",
   "Where the traffic went.": "Para onde foi o tráfego.",
   "Where the values it names appear in your logs and traces from {{start}} to {{end}}.": "Onde os valores que ele nomeia aparecem nos seus registros e traços, de {{start}} a {{end}}.",
+  "Where the work is tracked: its issue or task in any tracker. Tracking the note's action items fills it in from the link each action names.": "Onde o trabalho é acompanhado: o seu ticket ou tarefa em qualquer ferramenta de acompanhamento. Ao registrar as ações da nota, é preenchido com o link indicado em cada uma.",
   "Where they came from (whole range)": "De onde vieram (período inteiro)",
   "Where they overlap, that one is used, as it names who covers.": "Onde elas se sobrepõem, vale a outra, porque ela indica quem cobre.",
   "Where they overlap, that one is used, as it starts first.": "Onde elas se sobrepõem, vale a outra, porque ela começa antes.",

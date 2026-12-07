@@ -13,14 +13,17 @@ import {
 import {
   ACTION_ITEM_MONITOR_QUERY_PARAM,
   ActionItemDueState,
+  ActionItemLink,
   ActionItemProgress,
   MAX_UNTRACKED_TITLES_SHOWN,
   POSTMORTEM_ACTION_ITEMS_LIMIT,
   POSTMORTEM_ACTION_ITEM_SELECT,
   POSTMORTEM_ACTION_ITEM_TITLE_LIMIT,
   getActionItemDueState,
+  getActionItemLink,
   getActionItemProgress,
   getUntrackedNoteItems,
+  readActionItemLinkInput,
   readNewActionItemTitle,
 } from "./PostmortemActionItemsModel";
 import CodeApi, {
@@ -563,6 +566,7 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
     const stage: CodeTaskStage | null = task
       ? CodeTaskStageUtil.fromSummary(task)
       : null;
+    const link: ActionItemLink | null = getActionItemLink(item);
 
     return (
       <>
@@ -631,6 +635,27 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
                 text={item.monitor?.name?.toString() || ""}
                 className="min-w-0 truncate"
               />
+            </>
+          </Link>
+        ) : (
+          <></>
+        )}
+        {link ? (
+          <Link
+            to={link.url}
+            openInNewTab={true}
+            dataTestId={POSTMORTEM_ACTION_ITEMS_TEST_IDS.link}
+            className="inline-flex min-w-0 items-center gap-1 text-xs font-medium text-gray-700 hover:text-indigo-600 hover:underline"
+          >
+            <>
+              <Icon
+                icon={IconProp.ExternalLink}
+                className="h-3.5 w-3.5 flex-shrink-0"
+              />
+              <span className="sr-only">
+                {translator.translateText(POSTMORTEM_ACTION_ITEMS_COPY.link)}
+              </span>
+              <IsolatedText text={link.text} className="min-w-0 truncate" />
             </>
           </Link>
         ) : (
@@ -1254,6 +1279,7 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
             initialValues: {
               title: dialog.item.title || "",
               dueDate: dialog.item.dueDate || undefined,
+              link: getActionItemLink(dialog.item)?.url.toString() || "",
               description: dialog.item.description || "",
             },
             fields: [
@@ -1270,6 +1296,13 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
                 field: { dueDate: true },
                 title: POSTMORTEM_ACTION_ITEMS_COPY.dueDateField,
                 fieldType: FormFieldSchemaType.Date,
+                required: false,
+              },
+              {
+                field: { link: true },
+                title: POSTMORTEM_ACTION_ITEMS_COPY.link,
+                description: POSTMORTEM_ACTION_ITEMS_COPY.linkHelp,
+                fieldType: FormFieldSchemaType.URL,
                 required: false,
               },
               {
@@ -1304,6 +1337,7 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
                 data: {
                   title,
                   dueDate: record["dueDate"] || null,
+                  link: readActionItemLinkInput(record["link"]),
                   description: description || null,
                 },
               });

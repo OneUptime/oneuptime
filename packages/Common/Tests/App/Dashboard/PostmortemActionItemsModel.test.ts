@@ -1,12 +1,15 @@
 import {
   ACTION_ITEM_MONITOR_QUERY_PARAM,
   ActionItemDueState,
+  ActionItemLink,
   getActionItemDueState,
+  getActionItemLink,
   getActionItemMonitorName,
   getActionItemProgress,
   getUntrackedNoteItems,
   POSTMORTEM_ACTION_ITEM_SELECT,
   POSTMORTEM_ACTION_ITEM_TITLE_LIMIT,
+  readActionItemLinkInput,
   readNewActionItemTitle,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/ActionItems/PostmortemActionItemsModel";
 import {
@@ -14,6 +17,7 @@ import {
   POSTMORTEM_ACTION_ITEM_STATUS_OPTIONS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/ActionItems/PostmortemActionItemsTable";
 import IncidentPostmortemActionItem from "../../../Models/DatabaseModels/IncidentPostmortemActionItem";
+import URL from "../../../Types/API/URL";
 import { Gray500, Green, Yellow } from "../../../Types/BrandColors";
 import ColumnLength from "../../../Types/Database/ColumnLength";
 import PostmortemActionItemStatus from "../../../Types/Incident/PostmortemActionItemStatus";
@@ -151,6 +155,7 @@ describe("what the page reads of each item", () => {
   test("its owner, who closed it, its monitor and its code task, by name", () => {
     expect(POSTMORTEM_ACTION_ITEM_SELECT).toMatchObject({
       title: true,
+      link: true,
       status: true,
       dueDate: true,
       closedAt: true,
@@ -177,5 +182,55 @@ describe("the list's statuses", () => {
       [PostmortemActionItemStatus.Done]: Green,
       [PostmortemActionItemStatus.WontDo]: Gray500,
     });
+  });
+});
+
+describe("where an item's work is tracked", () => {
+  const linkOf: (link: unknown) => ActionItemLink | null = (
+    link: unknown,
+  ): ActionItemLink | null => {
+    return getActionItemLink({ link: link as URL });
+  };
+
+  test("its link, shown as the address without its scheme", () => {
+    const link: ActionItemLink | null = linkOf(
+      URL.fromString("https://tracker.example.com/browse/OPS-12"),
+    );
+
+    expect(link?.url.toString()).toBe(
+      "https://tracker.example.com/browse/OPS-12",
+    );
+    expect(link?.text).toBe("tracker.example.com/browse/OPS-12");
+  });
+
+  test("an address that came as text is read as a URL", () => {
+    expect(linkOf("https://tracker.example.com/browse/OPS-12")?.text).toBe(
+      "tracker.example.com/browse/OPS-12",
+    );
+  });
+
+  test("none when there is no link, or one URL cannot read", () => {
+    expect(linkOf(undefined)).toBeNull();
+    expect(linkOf("")).toBeNull();
+    expect(linkOf("https://bad_host!/browse/OPS-12")).toBeNull();
+    expect(
+      linkOf(URL.fromStringLenient("https://bad_host!/browse/OPS-12")),
+    ).toBeNull();
+  });
+
+  test("the edit form's field: empty is no link, an address is a URL", () => {
+    expect(readActionItemLinkInput(undefined)).toBeNull();
+    expect(readActionItemLinkInput("   ")).toBeNull();
+    expect(
+      readActionItemLinkInput(
+        " https://tracker.example.com/browse/OPS-13 ",
+      )?.toString(),
+    ).toBe("https://tracker.example.com/browse/OPS-13");
+
+    const url: URL = URL.fromString(
+      "https://tracker.example.com/browse/OPS-14",
+    );
+
+    expect(readActionItemLinkInput(url)).toBe(url);
   });
 });
