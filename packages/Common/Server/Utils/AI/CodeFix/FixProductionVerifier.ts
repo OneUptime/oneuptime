@@ -102,6 +102,7 @@ import MetricFixWatch from "./MetricFixWatch";
 import PerformanceFixWatch from "./PerformanceFixWatch";
 import ProfileFixWatch from "./ProfileFixWatch";
 import RecurrenceFixWatch from "./RecurrenceFixWatch";
+import RumUxFixWatch from "./RumUxFixWatch";
 import StoreConfigurationFixWatch from "./StoreConfigurationFixWatch";
 import TelemetryFixWatch from "./TelemetryFixWatch";
 import TelemetryLeakFixWatch from "./TelemetryLeakFixWatch";
@@ -407,6 +408,8 @@ export default class FixProductionVerifier {
         return LogFixWatch.verify(fix, run);
       case FixProductionCheck.MetricHealth:
         return MetricFixWatch.verify(fix, run);
+      case FixProductionCheck.RumUx:
+        return RumUxFixWatch.verify(fix, run);
       case FixProductionCheck.CostOptimization:
         return CostOptimizationFixWatch.verify(fix, run);
       default:
@@ -434,6 +437,8 @@ export default class FixProductionVerifier {
         return LogFixWatch.verify(fix, run);
       case FixProductionCheck.MetricHealth:
         return MetricFixWatch.verify(fix, run);
+      case FixProductionCheck.RumUx:
+        return RumUxFixWatch.verify(fix, run);
       default:
         logger.debug(
           `Fix verification: linked fix pull request ${fix.id?.toString()} has no check this server follows (${String(fix.productionCheck)}).`,

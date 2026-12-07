@@ -314,6 +314,54 @@ export interface MissingStackTraceFixBaseline {
   to: string;
 }
 
+// What a RumUx production check measures (#13208).
+export enum RumUxFixKind {
+  Frustration = "Frustration",
+  WebVitals = "WebVitals",
+  Funnel = "Funnel",
+}
+
+// RumUx: a frontend UX regression (frustration, Web Vitals, or funnel drop) before merge.
+export interface RumUxFixBaseline {
+  kind: RumUxFixKind;
+  // The RUM application whose browser telemetry is measured.
+  rumApplicationId: string;
+  rumApplicationName?: string | undefined;
+  // The originating RUM AIInsight, resolved on Verified and reopened on Regressed.
+  insightId?: string | undefined;
+  // Scrubbed route pattern (e.g. "/checkout", "/products/:id"); absent for app-wide checks.
+  route?: string | undefined;
+  // Frustration: dominant spiking signal and optional custom element/signal target.
+  dominantSignal?: string | undefined;
+  elementOrSignal?: string | undefined;
+  // WebVitals: canonical vital key ("lcp" | "inp" | "cls") and exact ClickHouse metric name.
+  vitalKey?: "lcp" | "inp" | "cls" | undefined;
+  vitalName?: string | undefined;
+  // Funnel: saved funnel view id or inferred step transition details.
+  savedViewId?: string | undefined;
+  funnelName?: string | undefined;
+  funnelSource?: "saved-funnel" | "inferred-transition" | undefined;
+  stepIndex?: number | undefined;
+  fromStepKind?: string | undefined;
+  fromStepName?: string | undefined;
+  toStepKind?: string | undefined;
+  toStepName?: string | undefined;
+  /*
+   * Pre-merge baseline figures over [from, to]:
+   * - Frustration: baselineFrustrationRate (frustration events per session), baselineSampleCount (sessions).
+   * - WebVitals: baselineP75 (ms for LCP/INP, score for CLS), baselineSampleCount (observations).
+   * - Funnel: baselineConversionRatePercent (regressed rate, 0-100), priorHealthyConversionRatePercent (pre-drop rate, 0-100), baselineSampleCount (entered sessions).
+   */
+  baselineFrustrationRate?: number | undefined;
+  baselineP75?: number | undefined;
+  baselineConversionRatePercent?: number | undefined;
+  priorHealthyConversionRatePercent?: number | undefined;
+  baselineSampleCount: number;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
 // Which kind of resource a CostOptimization production watch tracks.
 export enum CostOptimizationBaselineKind {
   KubernetesWorkload = "KubernetesWorkload",
@@ -415,6 +463,7 @@ export interface FixProductionBaseline {
   metricHealth?: MetricHealthFixBaseline | undefined;
   operationFailure?: OperationFailureFixBaseline | undefined;
   missingStackTrace?: MissingStackTraceFixBaseline | undefined;
+  rumUx?: RumUxFixBaseline | undefined;
   costOptimization?: CostOptimizationFixBaseline | undefined;
   verdictComment?: FixProductionVerdictCommentEvidence | undefined;
   revert?: FixProductionRevertEvidence | undefined;

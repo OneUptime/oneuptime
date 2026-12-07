@@ -47,11 +47,17 @@ import CodeFixTaskContext, {
   getInfrastructureFixFolder,
   getInfrastructureFixTaskContext,
   getInvestigationCodeFixTaskSnapshot,
+  getRumUxFixStackTrace,
+  getRumUxFixStartFiles,
+  getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   ImplicatedSpan,
   InfrastructureFixTaskContext,
   InvestigationCodeFixTaskSnapshot,
+  MAX_RUM_UX_BROWSER_ERRORS,
   PerformanceFinding,
+  RumUxFixTaskContext,
+  RumUxLinkedBrowserError,
   TelemetryLeakFixTaskContext,
 } from "../../Types/AI/CodeFixTaskContext";
 import SpanTreeAnalyzer from "../../Utils/Traces/SpanTreeAnalyzer";
@@ -1508,6 +1514,147 @@ export default class AIAgentDataAPI {
           }
 
           /*
+           * Frontend RUM UX regression fix (FixRumUx, #13208): route, failing
+           * selector/component hint, frustration breakdown, Web Vitals, funnel
+           * evidence, and linked browser JS/network errors. Linked JS errors
+           * are source-mapped server-side via ExceptionStackFrameEnricher so
+           * the Runner receives original frontend file paths and snippets.
+           */
+          if (taskType === CodeFixTaskType.FixRumUx) {
+            const fix: RumUxFixTaskContext | null = getRumUxFixTaskContext(
+              run.taskContext?.rumUxFix,
+            );
+
+            if (!fix) {
+              return Response.sendErrorResponse(
+                req,
+                res,
+                new BadDataException(
+                  "This RUM UX fix has no stored UX evidence: the task has nothing to work from.",
+                ),
+              );
+            }
+
+            const enrichedFix: RumUxFixTaskContext =
+              await AIAgentDataAPI.enrichRumUxBrowserErrors({
+                projectId: run.projectId,
+                fix,
+              });
+
+            let repository: CodeRepository | null = null;
+            let servicePathInRepository: string | null =
+              enrichedFix.folder || null;
+            let resolutionMethod: string = "only-repository";
+            let resolutionEvidence: string = `The repository for ${enrichedFix.rumApplicationName || "the RUM application"}.`;
+
+            if (run.codeRepositoryId) {
+              repository = await CodeRepositoryService.findOneBy({
+                query: {
+                  _id: run.codeRepositoryId.toString(),
+                  projectId: run.projectId,
+                },
+                select: {
+                  _id: true,
+                  name: true,
+                  repositoryHostedAt: true,
+                  organizationName: true,
+                  repositoryName: true,
+                  mainBranchName: true,
+                  setupCommand: true,
+                  buildCommand: true,
+                  testCommand: true,
+                  gitHubAppInstallationId: true,
+                },
+                props: { isRoot: true },
+              });
+            } else {
+              const syntheticStackTrace: string | null =
+                getRumUxFixStackTrace(enrichedFix) ||
+                getPerformanceStackTrace(run.taskContext?.codeLocations);
+              const resolution: RepoResolution | null =
+                await CodeRepositoryService.resolveRepositoryForException({
+                  projectId: run.projectId,
+                  stackTrace: syntheticStackTrace,
+                  serviceName:
+                    enrichedFix.rumApplicationName ||
+                    run.taskContext?.serviceName ||
+                    null,
+                  allowance: getRunRepositoryAllowance(run.taskContext),
+                });
+
+              if (resolution) {
+                repository = await CodeRepositoryService.findOneById({
+                  id: new ObjectID(resolution.codeRepositoryId),
+                  select: {
+                    _id: true,
+                    name: true,
+                    repositoryHostedAt: true,
+                    organizationName: true,
+                    repositoryName: true,
+                    mainBranchName: true,
+                    setupCommand: true,
+                    buildCommand: true,
+                    testCommand: true,
+                    gitHubAppInstallationId: true,
+                  },
+                  props: { isRoot: true },
+                });
+                servicePathInRepository =
+                  enrichedFix.folder || resolution.servicePathInRepository;
+                resolutionMethod = resolution.method;
+                resolutionEvidence = resolution.evidence;
+              }
+            }
+
+            const analysisMarkdown: string =
+              ToolResultSerializer.redactAndOmitEmbeddedData(
+                enrichedFix.summary || enrichedFix.title,
+              ).text;
+
+            const basePayload: JSONObject = {
+              subjectType: "rum",
+              subjectTitle: enrichedFix.title,
+              analysisMarkdown,
+              serviceName: enrichedFix.rumApplicationName || null,
+              projectId: run.projectId.toString(),
+              rumUxFix: enrichedFix as unknown as JSONObject,
+            };
+
+            if (!repository) {
+              return Response.sendJsonObjectResponse(req, res, {
+                ...basePayload,
+                repositories: [],
+                resolutionError:
+                  "Could not resolve a frontend repository for this RUM UX fix task. Connect the right repository in Code.",
+              });
+            }
+
+            return Response.sendJsonObjectResponse(req, res, {
+              ...basePayload,
+              repositories: [
+                {
+                  id: repository.id!.toString(),
+                  name: repository.name || "",
+                  repositoryHostedAt: repository.repositoryHostedAt || "",
+                  organizationName: repository.organizationName || "",
+                  repositoryName: repository.repositoryName || "",
+                  mainBranchName: repository.mainBranchName || "main",
+                  // None for a global Runner, which runs no repository command.
+                  ...CodeFixAgentAuth.getRepositoryCommands(
+                    aiAgent,
+                    repository,
+                  ),
+                  servicePathInRepository,
+                  gitHubAppInstallationId:
+                    repository.gitHubAppInstallationId || null,
+                  resolutionMethod,
+                  resolutionEvidence,
+                },
+              ],
+            });
+          }
+
+          /*
            * FinOps-to-Code IaC / Kubernetes right-sizing pull request
            * (FixCostOptimization, #13211): target sizing, safety headroom
            * floors, and DeclaredCodeOwner file hints were captured at trigger
@@ -2902,5 +3049,93 @@ export default class AIAgentDataAPI {
         inputSchema: toolObject["inputSchema"] as JSONObject,
       };
     });
+  }
+
+  /*
+   * Enriches linked browser JS errors on a FixRumUx task context with uploaded
+   * source maps via ExceptionStackFrameEnricher (#13208), redacting error
+   * text/snippets and promoting resolved in-app file paths into startFiles.
+   * Fail-safe: source-map lookup failures fall back cleanly to raw traces.
+   */
+  public static async enrichRumUxBrowserErrors(data: {
+    projectId: ObjectID;
+    fix: RumUxFixTaskContext;
+  }): Promise<RumUxFixTaskContext> {
+    const rawErrors: Array<RumUxLinkedBrowserError> = (
+      data.fix.browserErrors || []
+    ).slice(0, MAX_RUM_UX_BROWSER_ERRORS);
+
+    if (rawErrors.length === 0) {
+      return data.fix;
+    }
+
+    const enrichedErrors: Array<RumUxLinkedBrowserError> = [];
+
+    for (const err of rawErrors) {
+      const redactedMessage: string =
+        ToolResultSerializer.redactAndOmitEmbeddedData(
+          sanitizeExceptionMessage(err.message),
+        ).text;
+      const sanitizedStack: string | undefined = err.stackTrace
+        ? ToolResultSerializer.redactAndOmitEmbeddedData(
+            sanitizeStackTrace(err.stackTrace),
+          ).text
+        : undefined;
+
+      let resolvedFrames: Array<ResolvedStackFrame> | undefined =
+        err.resolvedFrames;
+      let sourceCodeContext: string | undefined = err.sourceCodeContext
+        ? ToolResultSerializer.redactAndOmitEmbeddedData(err.sourceCodeContext)
+            .text
+        : undefined;
+
+      if (err.stackTrace && (!resolvedFrames || resolvedFrames.length === 0)) {
+        try {
+          const enriched: EnrichedExceptionStackTrace =
+            await ExceptionStackFrameEnricher.enrich({
+              projectId: data.projectId,
+              serviceId: data.fix.rumApplicationId,
+              serviceVersion: err.release || data.fix.appVersion,
+              fallbackServiceVersion: data.fix.previousAppVersion,
+              stackTrace: err.stackTrace,
+            });
+
+          if (enriched.resolvedCount > 0) {
+            resolvedFrames = enriched.frames;
+            const formattedSnippets: string =
+              ExceptionStackFrameEnricher.formatSourceSnippets(enriched.frames);
+            if (formattedSnippets) {
+              sourceCodeContext =
+                ToolResultSerializer.redactAndOmitEmbeddedData(
+                  formattedSnippets,
+                ).text;
+            }
+          }
+        } catch (error) {
+          logger.debug(
+            `FixRumUx: source-map enrichment skipped for browser error in project ${data.projectId.toString()}: ${error}`,
+          );
+        }
+      }
+
+      enrichedErrors.push({
+        ...err,
+        message: redactedMessage,
+        ...(sanitizedStack ? { stackTrace: sanitizedStack } : {}),
+        ...(resolvedFrames ? { resolvedFrames } : {}),
+        ...(sourceCodeContext ? { sourceCodeContext } : {}),
+      });
+    }
+
+    const nextFix: RumUxFixTaskContext = {
+      ...data.fix,
+      browserErrors: enrichedErrors,
+    };
+    const startFiles: Array<string> = getRumUxFixStartFiles(nextFix);
+
+    return {
+      ...nextFix,
+      ...(startFiles.length > 0 ? { startFiles } : {}),
+    };
   }
 }

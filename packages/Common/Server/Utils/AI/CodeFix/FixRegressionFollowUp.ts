@@ -477,6 +477,8 @@ export function hasProjectAutoFollowUpOptIn(
     case FixProductionCheck.TelemetryLeak:
     case FixProductionCheck.StoreConfiguration:
       return Boolean(project.enableAutomaticDataSecurityAi === true);
+    case FixProductionCheck.RumUx:
+      return Boolean(project.enableInsightFixTasks === true);
     case FixProductionCheck.CostOptimization:
       return false;
     default:
