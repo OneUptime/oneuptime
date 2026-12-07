@@ -30,6 +30,7 @@ import IncidentService from "../../Services/IncidentService";
 import IncidentStateService from "../../Services/IncidentStateService";
 import ProjectService from "../../Services/ProjectService";
 import ScheduledMaintenanceService from "../../Services/ScheduledMaintenanceService";
+import ScheduledMaintenanceStateService from "../../Services/ScheduledMaintenanceStateService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
@@ -615,9 +616,10 @@ export default class PolicyGatewayService {
     const projectId: ObjectID = new ObjectID(data.projectId);
     const now: Date = new Date(Date.parse(data.evaluatedAt));
 
-    const [project, maintenanceEvents, unresolvedStateIds]: [
+    const [project, maintenanceEvents, unresolvedStateIds, overStateIds]: [
       Project | null,
       Array<ScheduledMaintenance>,
+      Array<ObjectID>,
       Array<ObjectID>,
     ] = await Promise.all([
       data.skipTwoApprovalsLookup
@@ -641,24 +643,36 @@ export default class PolicyGatewayService {
           title: true,
           startsAt: true,
           endsAt: true,
-          currentScheduledMaintenanceState: {
-            isOngoingState: true,
-            isEndedState: true,
-            isResolvedState: true,
-          },
+          currentScheduledMaintenanceStateId: true,
         },
         limit: MAX_LIVE_MAINTENANCE_WINDOWS,
         skip: 0,
         props: { isRoot: true },
       }),
       IncidentStateService.getUnresolvedIncidentStateIds(projectId),
+      ScheduledMaintenanceStateService.getOverScheduledMaintenanceStateIds(
+        projectId,
+      ),
     ]);
+
+    /*
+     * An event that is over - ended, completed, or in a state of the
+     * project's own after Ended, such as "Reviewing" - freezes nothing, even
+     * before its window closes. The project's states say which those are
+     * (ScheduledMaintenanceStartUtil.hasEnded), never the ended or the
+     * completed flag read on its own.
+     */
+    const overStateIdSet: Set<string> = new Set<string>(
+      overStateIds.map((stateId: ObjectID): string => {
+        return stateId.toString();
+      }),
+    );
 
     const changeFreezeWindows: Array<PolicyChangeFreezeWindow> = [];
     for (const event of maintenanceEvents) {
       if (
-        event.currentScheduledMaintenanceState?.isEndedState === true ||
-        event.currentScheduledMaintenanceState?.isResolvedState === true
+        event.currentScheduledMaintenanceStateId &&
+        overStateIdSet.has(event.currentScheduledMaintenanceStateId.toString())
       ) {
         continue;
       }
