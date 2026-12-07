@@ -391,7 +391,10 @@ image, which kubelet pulls after every other image of the install, so on a slow
 network give the first install more time (`--timeout 15m`), above all with
 `--atomic`. Without `--atomic`, a first install that timed out is finished by
 running the same command again: the CRDs are served by then, so the `Cluster`
-goes straight into the release.
+goes straight into the release. With `migrate.hook: true` the migrate Job is a
+post-install hook as well, run after the one that applies the `Cluster`, and on
+that second run it runs after the upgrade (`post-upgrade`), since the database
+it waits for comes with the upgrade.
 
 The previous way still works: apply the CRDs yourself first, and the install
 renders the `Cluster` in the release.
@@ -918,6 +921,9 @@ restart PgBouncer to start over. A connection that sends its own
 `statement_timeout` keeps it: the migration Job connects directly and sends the
 app's, so the role's setting changes nothing for it. A `psql` session for long
 manual work under that role can lift it with `SET statement_timeout = 0`.
+Moving the chart's PostgreSQL onto CloudNativePG keeps the setting: the move
+copies the database's and its roles' settings
+([MigratePostgresStandaloneToOperator.md](./MigratePostgresStandaloneToOperator.md#what-does-not-come-along)).
 
 #### Statements queued in the pooler
 
@@ -1109,7 +1115,12 @@ schema as found, as they did before.
 
 `migrate.hook: true` runs the Job as a Helm hook (`post-install` on install,
 `pre-upgrade` on upgrade): `helm upgrade` applies every migration before it
-touches a Deployment. It complements the wait, but it is not the default:
+touches a Deployment. On an upgrade that brings the database the Job connects
+to (the second run of a one-pass CloudNativePG install, or a switch to the
+Altinity operator's ClickHouse) it is `post-upgrade` instead: Helm runs every
+`pre-upgrade` hook before it applies the release, so the Job would wait for
+that database until Helm's timeout. It complements the wait, but it is not the
+default:
 
 - It blocks the whole deploy on the whole Job, data migrations included (they
   can be long backfills), within Helm's `--timeout` of 5 minutes by default.
@@ -1135,8 +1146,9 @@ deploy.
 Because a `post-install` hook runs only after the release's pods exist (and,
 under `helm install --wait` or Argo CD, only once they are ready), pods that
 waited for it would wait for each other. So with `migrate.hook: true` the pods
-of an install do not wait (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0`); the pods of
-a Helm upgrade keep the wait, which finds the `pre-upgrade` hook's work done.
+of an install do not wait (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0`), nor do
+those of an upgrade whose Job runs `post-upgrade`; the pods of any other Helm
+upgrade keep the wait, which finds the `pre-upgrade` hook's work done.
 
 ### Run the migrations again
 

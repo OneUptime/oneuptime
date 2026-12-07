@@ -1639,6 +1639,8 @@ docker compose -f compose.quickstart.yml up -d
 
 Laden Sie die Datei jedes Mal herunter: Sie enthält die Einstellungen jedes Releases und ihre Standardwerte, die die neuen Images brauchen. Bevor Sie auf eine neue Hauptversion wechseln, lesen Sie [Aktualisierung](/docs/installation/upgrading).
 
+The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#einstellungen-mit-geändertem-standardwert) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+
 Wie bei `npm run update` laufen die Datenbankmigrationen des neuen Releases beim Start der App: `up -d` wartet bis zu 20 Minuten auf sie und startet `ingress`, `probe-1` und `global-runner`, sobald die App bereit ist. Hält es mit `dependency failed to start` an, während `docker compose -f compose.quickstart.yml logs app` noch `Still applying` sagt, lassen Sie die Migration fertig laufen und führen Sie dann `docker compose -f compose.quickstart.yml up -d` erneut aus.
 
 ### Den Schnellstart sichern

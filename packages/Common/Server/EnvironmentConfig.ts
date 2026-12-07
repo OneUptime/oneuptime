@@ -625,9 +625,13 @@ export const DatabaseSslEnabled: boolean = parseBooleanEnvVar(
 
 /*
  * Whether PostgreSQL's certificate is checked: signed by DATABASE_SSL_CA (or,
- * without one, a public CA) for DATABASE_HOST. "true" or "false". Unset, it
+ * without one, a public CA) for DATABASE_HOST. "true" or "false". A new
+ * install sets it: true from config.example.env, and from the Helm chart on a
+ * helm install (#13107). Unset is how a deployment from before looks, which
+ * nothing tells from a new one here, so unset keeps the rule it ran with: it
  * is checked when TLS has no CA, certificate or key, and not when it has
- * one, as before (#12856): OneUptime Health says so.
+ * one (#12856), as a certificate that does not pass would cut OneUptime off
+ * from its database. OneUptime Health says when it is not checked.
  */
 export const DatabaseRejectUnauthorized: boolean = parseBooleanEnvVar(
   "DATABASE_SSL_REJECT_UNAUTHORIZED",
