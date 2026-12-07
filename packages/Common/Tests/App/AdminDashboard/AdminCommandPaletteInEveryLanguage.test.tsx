@@ -8,6 +8,7 @@ import {
   test,
 } from "@jest/globals";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -27,6 +28,7 @@ import {
   buildAdminPageCommands,
   getAdminPageIndexEntries,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
+import * as AdminPageSearchIndex from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
 import { PaletteCommand } from "../../../UI/Components/CommandPalette/Types";
 import Navigation from "../../../UI/Utils/Navigation";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
@@ -484,5 +486,39 @@ describe("the Admin Dashboard's palette, drawn in German", () => {
         ),
       ).toHaveTextContent("Zu dunklem Design wechseln");
     });
+  });
+
+  test("builds its list once however often it is drawn, and again when the reader's language changes", async () => {
+    const build: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      AdminPageSearchIndex,
+      "buildAdminPageCommands",
+    );
+    const instance: i18n = await instanceIn("de");
+    await instance.changeLanguage("en");
+
+    render(
+      <I18nextProvider i18n={instance}>
+        <AdminCommandPalette />
+      </I18nextProvider>,
+    );
+
+    // Opened, closed and opened again: drawn four times, built once.
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+
+    expect(
+      document.getElementById("command-palette-option-admin-page-users"),
+    ).toHaveTextContent("Users");
+    expect(build).toHaveBeenCalledTimes(1);
+
+    await act(async (): Promise<void> => {
+      await instance.changeLanguage("de");
+    });
+
+    expect(
+      document.getElementById("command-palette-option-admin-page-users"),
+    ).toHaveTextContent("Benutzer");
+    expect(build).toHaveBeenCalledTimes(2);
   });
 });

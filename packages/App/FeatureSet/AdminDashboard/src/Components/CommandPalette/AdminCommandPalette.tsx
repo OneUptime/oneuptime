@@ -42,9 +42,15 @@ export const ADMIN_COMMAND_PALETTE_RECENTS_KEY: string =
 
 const SEARCH_RESULT_LIMIT: number = 6;
 
+/*
+ * The Community Edition adds no Settings pages: one empty list for every
+ * render, as a new one each render would build the palette's list again.
+ */
+const NO_ENTERPRISE_SETTINGS_PAGES: ReadonlyArray<EnterpriseSettingsPage> = [];
+
 const AdminCommandPalette: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
-  const { translateString } = useTranslateValue();
+  const { translateString, language } = useTranslateValue();
   const [isOpen, setIsOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -78,8 +84,14 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
   }, []);
 
   const enterpriseSettingsPages: ReadonlyArray<EnterpriseSettingsPage> =
-    getAdminDashboardPlugins().SettingsPages || [];
+    getAdminDashboardPlugins().SettingsPages || NO_ENTERPRISE_SETTINGS_PAGES;
 
+  /*
+   * Built again only when the reader's language or the Settings pages
+   * change, not on every render (#13121): translateString is made anew
+   * each render, but reads its words through t and the language, which
+   * change only when the language does.
+   */
   const commands: Array<PaletteCommand> = useMemo((): Array<PaletteCommand> => {
     /*
      * Every name in the reader's language, as the menus beside the palette
@@ -169,7 +181,7 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
     ];
 
     return [...pageCommands, ...actionCommands];
-  }, [enterpriseSettingsPages, t, translateString]);
+  }, [enterpriseSettingsPages, t, language]);
 
   const searchProviders: Array<PaletteSearchProvider> =
     useMemo((): Array<PaletteSearchProvider> => {
