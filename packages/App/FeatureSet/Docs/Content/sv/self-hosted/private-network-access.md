@@ -170,7 +170,7 @@ OneUptimes egna tjänster nås alltid direkt, vad `NO_PROXY` än säger, så du 
 
 För att se vad servern använder öppnar du supportpaketet i administratörspanelen. Dess `outboundProxy` anger proxyn med värd och port, aldrig dess användarnamn eller lösenord, och listar de värdar som nås direkt vad `NO_PROXY` än säger.
 
-To see what gets through, open **Network & domains** under **OneUptime Health** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+För att se vad som kommer igenom öppnar du **Nätverk och domäner** under **OneUptime-hälsa** i administratörspanelen och väljer **Kör igen**. Dess kort **Utgående** ansluter till varje tjänst som dina inställningar använder, på samma sätt som OneUptimes egna begäranden gör, och anger för var och en om den gick direkt eller via proxyn, och vad som stoppade den: ett namn som inte går att slå upp, en brandvägg som nekar eller kastar anslutningen, proxyn som nekar tunneln (`407` när den inte godtog användarnamnet och lösenordet), eller ett certifikat som signerats av en utfärdare som servern inte litar på.
 
 ## Lita på din egen certifikatutfärdare
 
@@ -196,7 +196,7 @@ På Docker Compose ligger filen på servern, och Docker Compose monterar den i v
 
 ## Sonder och monitorer
 
-Fyra monitortyper påverkas: **API**, **Webbplats**, **Extern statussida** och **Anpassad JavaScript-kod**. På en standardsond kan de nå publika HTTP(S)-mål, men nekar privat adressrymd. Monitorer av typen API, Website och Extern statussida validerar och fäster DNS-resultat för varje anslutning och validerar om varje omdirigering; Anpassad JavaScript-kod tillämpar samma adresspolicy i bryggan till sin sandlåda.
+Fem monitortyper påverkas: **API**, **Webbplats**, **Extern statussida**, **Anpassad JavaScript-kod** och **Syntetisk monitor**. På en standardsond kan de nå publika HTTP(S)-mål, men nekar privat adressrymd. Monitorer av typen API, Webbplats och Extern statussida validerar och fäster DNS-resultat för varje anslutning och validerar om varje omdirigering; Anpassad JavaScript-kod tillämpar samma adresspolicy i bryggan till sin sandlåda; en syntetisk monitors webbläsare och skriptets HTTP-förfrågningar går alla ut genom en proxy på sonden som tillämpar den på varje sida, begäran, WebSocket och omdirigering, och som bara ansluter till den adress den har kontrollerat; en navigering som proxyn nekar misslyckas med orsaken som skriptets fel och nämns i körningens logg.
 
 Reglaget läses av **sondprocessen från dess egen miljö**, inte från API-serverns, och varje sond läser det: de som följer med Docker Compose, de som Helm-chartet driftsätter och varje [egen sond](/docs/probe/custom-probe) som du kör själv. Den som driftsätter en sond styr dess miljö och vet vilket nätverk sonden kan se – en egen sond är oftast en annan maskin, ofta driven av en annan person, och den läser aldrig API-serverns konfiguration.
 
