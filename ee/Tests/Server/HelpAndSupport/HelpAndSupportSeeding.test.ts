@@ -1,15 +1,3 @@
-jest.mock("Common/Server/Utils/Logger", () => {
-  return {
-    __esModule: true,
-    default: {
-      debug: jest.fn(),
-      info: jest.fn(),
-      warn: jest.fn(),
-      error: jest.fn(),
-    },
-  };
-});
-
 import logger from "Common/Server/Utils/Logger";
 import {
   HelpAndSupportProblems,
@@ -38,6 +26,18 @@ import {
   HelpAndSupportSeedOutcome,
   HelpAndSupportSeedingClass,
 } from "../../../Server/HelpAndSupport/HelpAndSupportSeeding";
+
+jest.mock("Common/Server/Utils/Logger", () => {
+  return {
+    __esModule: true,
+    default: {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
+  };
+});
 
 /*
  * HELP AND SUPPORT FROM THE SERVER'S CONFIGURATION, ON THE ENTERPRISE SERVER

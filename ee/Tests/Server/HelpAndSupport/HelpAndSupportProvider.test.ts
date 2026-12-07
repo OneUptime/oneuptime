@@ -1,3 +1,13 @@
+import {
+  HelpAndSupportSettings,
+  HelpChoice,
+  HelpItem,
+  getDefaultHelpAndSupportSettings,
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
+import { JSONObject } from "Common/Types/JSON";
+import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import { HelpAndSupportProvider } from "../../../Server/HelpAndSupport/HelpAndSupportProvider";
+
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
     __esModule: true,
@@ -9,16 +19,6 @@ jest.mock("Common/Server/Utils/Logger", () => {
     },
   };
 });
-
-import {
-  HelpAndSupportSettings,
-  HelpChoice,
-  HelpItem,
-  getDefaultHelpAndSupportSettings,
-} from "Common/Types/HelpAndSupport/HelpAndSupport";
-import { JSONObject } from "Common/Types/JSON";
-import { beforeEach, describe, expect, test } from "@jest/globals";
-import { HelpAndSupportProvider } from "../../../Server/HelpAndSupport/HelpAndSupportProvider";
 
 /*
  * WHERE THE SERVER SENDS ITS PEOPLE FOR HELP, ON THE ENTERPRISE SERVER

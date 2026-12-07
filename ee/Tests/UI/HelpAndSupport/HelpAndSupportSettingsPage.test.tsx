@@ -1273,7 +1273,7 @@ describe("Enterprise license modes on Settings > Help and Support (#13014)", () 
       const demoSwitch: HTMLElement = screen.getByTestId(
         `${getHelpItemTestId(HelpItem.RequestDemo)}-switch`,
       );
-      expect(demoSwitch).toBeDisabled();
+      expect(demoSwitch).toHaveAttribute("aria-disabled", "true");
       fireEvent.click(demoSwitch);
       await flush();
       expect(mockPost).not.toHaveBeenCalled();

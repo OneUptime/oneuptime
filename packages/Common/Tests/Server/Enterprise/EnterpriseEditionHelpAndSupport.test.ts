@@ -6,26 +6,6 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { withLiveBillingFlag } from "./TestBillingFlag";
-
-jest.mock("../../../Server/EnvironmentConfig", () => {
-  return withLiveBillingFlag(
-    jest.requireActual("../../../Server/EnvironmentConfig"),
-  );
-});
-
-jest.mock("../../../Server/Utils/Logger", () => {
-  return {
-    __esModule: true,
-    default: {
-      debug: jest.fn(),
-      info: jest.fn(),
-      warn: jest.fn(),
-      error: jest.fn(),
-    },
-  };
-});
-
 import EnterpriseEdition from "../../../Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "../../../Server/Enterprise/EnterpriseFeature";
 import GlobalConfigAPI from "../../../Server/API/GlobalConfigAPI";
@@ -46,7 +26,32 @@ import FakeEnterpriseModule, {
   installFakeEnterpriseModule,
   uninstallEnterpriseModule,
 } from "./FakeEnterpriseModule";
-import { resetTestBillingEnabled, setTestBillingEnabled } from "./TestBillingFlag";
+import { setTestBillingEnabled } from "./TestBillingFlag";
+
+jest.mock("../../../Server/EnvironmentConfig", () => {
+  const billingFlag: typeof import("./TestBillingFlag") = jest.requireActual(
+    "./TestBillingFlag",
+  ) as typeof import("./TestBillingFlag");
+
+  return billingFlag.withLiveBillingFlag(
+    jest.requireActual("../../../Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >,
+  );
+});
+
+jest.mock("../../../Server/Utils/Logger", () => {
+  return {
+    __esModule: true,
+    default: {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
+  };
+});
 
 /*
  * HELP AND SUPPORT CUSTOMISATION ON THE CORE BOUNDARY (#13014).
@@ -92,7 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   uninstallEnterpriseModule();
-  resetTestBillingEnabled();
+  setTestBillingEnabled(false);
   jest.restoreAllMocks();
 });
 
@@ -170,9 +175,8 @@ describe("EnterpriseEdition.getHelpAndSupportSettings across every edition and l
       helpAndSupportSettings: CUSTOM_SETTINGS,
     });
 
-    delete (fake as unknown as Record<string, unknown>)[
-      "getHelpAndSupportSettings"
-    ];
+    (fake as unknown as Record<string, unknown>)["getHelpAndSupportSettings"] =
+      undefined;
 
     expect(await EnterpriseEdition.getHelpAndSupportSettings()).toEqual(
       getDefaultHelpAndSupportSettings(),

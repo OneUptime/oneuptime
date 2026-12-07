@@ -1,3 +1,50 @@
+import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
+import { EnterpriseServerModuleShape } from "Common/Server/Enterprise/EnterpriseServerModule";
+import UserMiddleware from "Common/Server/Middleware/UserAuthorization";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
+import { ExpressRouter } from "Common/Server/Utils/Express";
+import { expressErrorHandler } from "Common/Server/Utils/StartServer";
+import {
+  createLicenseSnapshot,
+  createLicenseSnapshotWithStatus,
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "Common/Tests/Server/Enterprise/FakeEnterpriseModule";
+import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillingFlag";
+import Email from "Common/Types/Email";
+import {
+  HELP_AND_SUPPORT_LINKS_ROUTE,
+  HELP_AND_SUPPORT_SETTINGS_ROUTE,
+  HelpAndSupportProblems,
+  HelpAndSupportSettings,
+  HelpChoice,
+  HelpItem,
+  getDefaultHelpAndSupportSettings,
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
+import {
+  HelpAndSupportAnswer,
+  parseHelpAndSupportAnswer,
+} from "Common/Types/HelpAndSupport/HelpAndSupportAnswer";
+import { JSONObject } from "Common/Types/JSON";
+import JSONWebTokenData from "Common/Types/JsonWebTokenData";
+import ObjectID from "Common/Types/ObjectID";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import express from "express";
+import http from "http";
+import { AddressInfo } from "net";
+import { createHelpAndSupportRouter } from "../../../Server/HelpAndSupport/API/HelpAndSupportAPI";
+import helpAndSupportProvider from "../../../Server/HelpAndSupport/HelpAndSupportProvider";
+
 jest.mock("Common/Server/Infrastructure/Redis", () => {
   return {
     __esModule: true,
@@ -69,56 +116,6 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
     >,
   );
 });
-
-import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
-import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
-import { EnterpriseServerModuleShape } from "Common/Server/Enterprise/EnterpriseServerModule";
-import UserMiddleware from "Common/Server/Middleware/UserAuthorization";
-import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
-import { ExpressRouter } from "Common/Server/Utils/Express";
-import { expressErrorHandler } from "Common/Server/Utils/StartServer";
-import {
-  createLicenseSnapshot,
-  createLicenseSnapshotWithStatus,
-  installFakeEnterpriseModule,
-  uninstallEnterpriseModule,
-} from "Common/Tests/Server/Enterprise/FakeEnterpriseModule";
-import {
-  resetTestBillingEnabled,
-  setTestBillingEnabled,
-} from "Common/Tests/Server/Enterprise/TestBillingFlag";
-import Email from "Common/Types/Email";
-import {
-  HELP_AND_SUPPORT_LINKS_ROUTE,
-  HELP_AND_SUPPORT_SETTINGS_ROUTE,
-  HelpAndSupportProblems,
-  HelpAndSupportSettings,
-  HelpChoice,
-  HelpItem,
-  getDefaultHelpAndSupportSettings,
-} from "Common/Types/HelpAndSupport/HelpAndSupport";
-import {
-  HelpAndSupportAnswer,
-  parseHelpAndSupportAnswer,
-} from "Common/Types/HelpAndSupport/HelpAndSupportAnswer";
-import { JSONObject } from "Common/Types/JSON";
-import JSONWebTokenData from "Common/Types/JsonWebTokenData";
-import ObjectID from "Common/Types/ObjectID";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  jest,
-  test,
-} from "@jest/globals";
-import express from "express";
-import http from "http";
-import { AddressInfo } from "net";
-import { createHelpAndSupportRouter } from "../../../Server/HelpAndSupport/API/HelpAndSupportAPI";
-import helpAndSupportProvider from "../../../Server/HelpAndSupport/HelpAndSupportProvider";
 
 /*
  * ENTERPRISE HELP AND SUPPORT ROUTES, OVER HTTP (#10864-#10866, #13014).
@@ -300,7 +297,7 @@ describe("help and support, over HTTP", () => {
 
   afterEach(() => {
     uninstallEnterpriseModule();
-    resetTestBillingEnabled();
+    setTestBillingEnabled(false);
     jest.restoreAllMocks();
   });
 
