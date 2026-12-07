@@ -343,7 +343,7 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
           <ul
             data-testid="code-composer-context"
             aria-label={translator.translateText("Context")}
-            className="flex flex-wrap gap-1.5 px-3 pb-1"
+            className="flex flex-wrap gap-1.5 px-3 pb-2.5"
           >
             {drafts.map((draft: CodeContextDraft) => {
               const kind: CodeTaskContextType = draft.input.type;
@@ -407,7 +407,7 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
          */}
         <div
           data-testid="code-composer-toolbar"
-          className="flex items-center gap-1 px-2 pb-2 pt-1"
+          className="flex items-center gap-1.5 rounded-b-2xl border-t border-gray-100 bg-gray-50 px-2.5 py-2"
         >
           <MoreMenu
             isDisabled={isContextLocked}

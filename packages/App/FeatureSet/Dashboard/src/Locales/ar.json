@@ -5940,7 +5940,6 @@
   "Attackers": "المهاجمون",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "الهجمات في الطلبات التي تجيب عليها تطبيقاتك، والطلبات التي تحاول الوصول إلى بيانات الاعتماد السحابية، وحقن المطالبات في ميزات LLM لديك.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "غالبًا ما تظهر الهجمات في السجلات التي ترسلها بالفعل إلى OneUptime. لا حاجة إلى تثبيت أي شيء.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "تظهر الهجمات أيضًا في تتبعاتك وحركة مرور شبكتك وسجل التدقيق وعمليات إعادة تشغيل الجلسات وحساباتك السحابية. فعّل ما يجب أن يراقبه OneUptime.",
   "Attacks that reached the database": "هجمات وصلت إلى قاعدة البيانات",
   "Attempt": "المحاولة",
   "Attempt Count": "عدد المحاولات",
@@ -10218,7 +10217,6 @@
   "Connect a Podman Host": "ربط مضيف Podman",
   "Connect a Proxmox Cluster": "ربط عنقود Proxmox",
   "Connect a Repository": "ربط مستودع",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "اربط منتج SIEM أو EDR / XDR أو أمن سحابة أو أمن شبكات أو هوية، وسيستورد OneUptime كل تنبيه أو نتيجة أو حدث سجل جديد كحدث أمني بصيغة OCSF.",
   "Connect a Slack user group": "ربط مجموعة مستخدمين في Slack",
   "Connect a Storage Array": "ربط مصفوفة تخزين",
   "Connect a cloud": "ربط سحابة",
@@ -69146,5 +69144,15 @@
   "{{count}} similar exceptions_one": "{{count}} استثناء مشابه",
   "{{count}} spans ({{errors}} with errors)": "الامتدادات: {{count}} (بها أخطاء: {{errors}})",
   "{{count}} spans ({{errors}} with errors)_one": "{{count}} امتداد (بها أخطاء: {{errors}})",
-  "{{service}} · release {{release}}": "{{service}} · الإصدار {{release}}"
+  "{{service}} · release {{release}}": "{{service}} · الإصدار {{release}}",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "تظهر الهجمات أيضًا في تتبعاتك وحركة مرور شبكتك وسجل التدقيق وعمليات إعادة تشغيل الجلسات وحساباتك السحابية. اختر ما يراقبه OneUptime.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "اربط منتج SIEM أو EDR / XDR أو أمن سحابة أو أمن شبكات أو هوية، وسيستورد OneUptime كل تنبيه أو نتيجة أو حدث سجل جديد كحدث أمني.",
+  "Turn all on": "تشغيل الكل",
+  "No cloud account": "لا يوجد حساب سحابي",
+  "Filter by category": "تصفية حسب الفئة",
+  "Sends alerts": "يرسل تنبيهات",
+  "Copy file location": "نسخ موقع الملف",
+  "Frame {{number}}": "الإطار {{number}}",
+  "Innermost frame": "الإطار الأعمق",
+  "{{file}} in {{function}}": "{{file}} في {{function}}"
 }

@@ -5940,7 +5940,6 @@
   "Attackers": "Attackers",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "Attacks often show up in the logs you already send OneUptime. Nothing to install.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.",
   "Attacks that reached the database": "Attacks that reached the database",
   "Attempt": "Attempt",
   "Attempt Count": "Attempt Count",
@@ -10218,7 +10217,6 @@
   "Connect a Podman Host": "Connect a Podman Host",
   "Connect a Proxmox Cluster": "Connect a Proxmox Cluster",
   "Connect a Repository": "Connect a Repository",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.",
   "Connect a Slack user group": "Connect a Slack user group",
   "Connect a Storage Array": "Connect a Storage Array",
   "Connect a cloud": "Connect a cloud",
@@ -69146,5 +69144,15 @@
   "{{count}} similar exceptions_one": "{{count}} similar exception",
   "{{count}} spans ({{errors}} with errors)": "{{count}} spans ({{errors}} with errors)",
   "{{count}} spans ({{errors}} with errors)_one": "{{count}} span ({{errors}} with errors)",
-  "{{service}} · release {{release}}": "{{service}} · release {{release}}"
+  "{{service}} · release {{release}}": "{{service}} · release {{release}}",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.",
+  "Turn all on": "Turn all on",
+  "No cloud account": "No cloud account",
+  "Filter by category": "Filter by category",
+  "Sends alerts": "Sends alerts",
+  "Copy file location": "Copy file location",
+  "Frame {{number}}": "Frame {{number}}",
+  "Innermost frame": "Innermost frame",
+  "{{file}} in {{function}}": "{{file}} in {{function}}"
 }

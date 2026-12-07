@@ -5940,7 +5940,6 @@
   "Attackers": "Atacantes",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "Ataques en las solicitudes que responden tus aplicaciones, solicitudes que buscan credenciales de la nube e inyección de prompts en tus funciones de LLM.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "Los ataques suelen aparecer en los registros que ya envías a OneUptime. No hay nada que instalar.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "Los ataques también aparecen en tus trazas, el tráfico de red, el registro de auditoría, las reproducciones de sesiones y las cuentas en la nube. Activa lo que OneUptime debe vigilar.",
   "Attacks that reached the database": "Ataques que llegaron a la base de datos",
   "Attempt": "Intento",
   "Attempt Count": "Número de intentos",
@@ -10218,7 +10217,6 @@
   "Connect a Podman Host": "Conectar un host de Podman",
   "Connect a Proxmox Cluster": "Conectar un clúster de Proxmox",
   "Connect a Repository": "Conectar un repositorio",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "Conecta un producto de SIEM, EDR / XDR, seguridad en la nube, seguridad de red o identidad, y OneUptime importará cada nueva alerta, hallazgo o evento de registro como un evento de seguridad OCSF.",
   "Connect a Slack user group": "Conectar un grupo de usuarios de Slack",
   "Connect a Storage Array": "Conectar una cabina de almacenamiento",
   "Connect a cloud": "Conectar una nube",
@@ -69146,5 +69144,15 @@
   "{{count}} similar exceptions_one": "{{count}} excepción similar",
   "{{count}} spans ({{errors}} with errors)": "{{count}} spans ({{errors}} con errores)",
   "{{count}} spans ({{errors}} with errors)_one": "{{count}} span ({{errors}} con errores)",
-  "{{service}} · release {{release}}": "{{service}} · versión {{release}}"
+  "{{service}} · release {{release}}": "{{service}} · versión {{release}}",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "Los ataques también aparecen en tus trazas, el tráfico de red, el registro de auditoría, las reproducciones de sesiones y las cuentas en la nube. Elige lo que vigila OneUptime.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "Conecta un producto de SIEM, EDR / XDR, seguridad en la nube, seguridad de red o identidad, y OneUptime importará cada nueva alerta, hallazgo o evento de registro como un evento de seguridad.",
+  "Turn all on": "Activar todo",
+  "No cloud account": "Sin cuenta en la nube",
+  "Filter by category": "Filtrar por categoría",
+  "Sends alerts": "Envía alertas",
+  "Copy file location": "Copiar ubicación del archivo",
+  "Frame {{number}}": "Frame {{number}}",
+  "Innermost frame": "Frame más interno",
+  "{{file}} in {{function}}": "{{file}} en {{function}}"
 }

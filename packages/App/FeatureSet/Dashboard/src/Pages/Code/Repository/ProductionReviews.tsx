@@ -237,7 +237,7 @@ const CodeRepositoryProductionReviews: FunctionComponent<
         <div
           data-testid="code-production-reviews-status"
           data-production-review={status}
-          className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm shadow-sm"
+          className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-2xl border border-gray-200 bg-white px-5 py-4 text-sm shadow-sm"
         >
           <span
             className={`inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${pillClassName}`}
@@ -323,33 +323,33 @@ const CodeRepositoryProductionReviews: FunctionComponent<
          * repository is reached - Review a pull request: any of them, one
          * from a fork or anyone else too.
          */}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-1">
-          <h2
-            id="code-production-reviews-heading"
-            className="flex items-baseline gap-2 text-sm font-semibold text-gray-900"
-          >
-            {words(PRODUCTION_REVIEW_COPY.listTitle)}
-            {reviewCount ? (
-              <span
-                data-testid="code-production-reviews-count"
-                className="text-sm font-normal text-gray-500"
-              >
-                {translator.formatNumber(reviewCount)}
-              </span>
+        <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3.5 sm:px-5">
+            <h2
+              id="code-production-reviews-heading"
+              className="flex items-center gap-2 text-sm font-semibold text-gray-900"
+            >
+              {words(PRODUCTION_REVIEW_COPY.listTitle)}
+              {reviewCount ? (
+                <span
+                  data-testid="code-production-reviews-count"
+                  className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium tabular-nums text-gray-600"
+                >
+                  {translator.formatNumber(reviewCount)}
+                </span>
+              ) : (
+                <></>
+              )}
+            </h2>
+            {repository.canAsk && isConnected ? (
+              <CodeProductionReviewAsk
+                repositoryId={repositoryId}
+                provider={provider}
+              />
             ) : (
               <></>
             )}
-          </h2>
-          {repository.canAsk && isConnected ? (
-            <CodeProductionReviewAsk
-              repositoryId={repositoryId}
-              provider={provider}
-            />
-          ) : (
-            <></>
-          )}
-        </div>
-        <div className="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+          </div>
           <CodeTaskList
             scope={{ repositoryId: new ObjectID(repositoryId).toString() }}
             repositoryHost={{
