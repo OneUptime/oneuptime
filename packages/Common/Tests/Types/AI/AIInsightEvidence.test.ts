@@ -528,4 +528,48 @@ describe("AIInsightEvidence", () => {
       ),
     ).toEqual(["checkout", "payments"]);
   });
+
+  test("deployRegression.response round-trips offending PRs, posted comments, rollback, and git revert metadata", () => {
+    const withResponse: DeployRegressionInsightEvidence = {
+      ...deployRegressionEvidence,
+      response: {
+        respondedAt: "2026-10-19T09:35:00.000Z",
+        commitSha: "1a2b3c4d5e6f789012345678901234567890abcd",
+        previousCommitSha: "00112233445566778899aabbccddeeff00112233",
+        compareStatus: "ahead",
+        codeRepositoryId: "7e6a3c1a-1111-4222-8333-944455556666",
+        repositoryFullName: "acme/checkout",
+        offendingPullRequests: [
+          {
+            number: 412,
+            title: "Adjust checkout timeout",
+            url: "https://github.com/acme/checkout/pull/412",
+            authorLogin: "alice",
+            commitShas: ["1a2b3c4d5e6f789012345678901234567890abcd"],
+          },
+        ],
+        commentedPullRequests: [
+          {
+            pullRequestNumber: 412,
+            commentId: 9001,
+            commentUrl:
+              "https://github.com/acme/checkout/pull/412#issuecomment-9001",
+            posting: "Review",
+            postedAt: "2026-10-19T09:35:01.000Z",
+          },
+        ],
+        kubernetesRollback: {
+          status: "Proposed",
+          suggestionId: "8f0e1d2c-3b4a-4596-8877-665544332211",
+          namespace: "prod",
+          deploymentName: "checkout",
+          command: "kubectl rollout undo deployment/checkout -n prod",
+        },
+      },
+    };
+
+    expect(roundTrip({ deployRegression: withResponse })).toEqual({
+      deployRegression: withResponse,
+    });
+  });
 });
