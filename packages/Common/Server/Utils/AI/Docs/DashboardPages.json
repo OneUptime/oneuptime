@@ -6018,6 +6018,24 @@
     "kind": "page"
   },
   {
+    "title": "Autonomy",
+    "where": [
+      "Insights",
+      "Overview"
+    ],
+    "keywords": [
+      "closed loop",
+      "command center",
+      "earned autonomy",
+      "auto merge",
+      "pending approvals",
+      "lessons learned",
+      "self improving"
+    ],
+    "path": "/dashboard/:projectId/ai/insights/autonomy",
+    "kind": "page"
+  },
+  {
     "title": "Settings",
     "where": [
       "Insights",
