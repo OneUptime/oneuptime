@@ -16,6 +16,7 @@ import runMonitorSweep, {
   MONITOR_SWEEP_BATCH_SIZE,
   MONITOR_SWEEP_CONCURRENCY,
 } from "../../../FeatureSet/Workers/Utils/MonitorSweep";
+import RunLockUnavailableError from "../../../FeatureSet/Workers/Utils/RunLockUnavailableError";
 
 jest.mock("Common/Server/Services/MonitorService", () => {
   return { __esModule: true, default: { findBy: jest.fn() } };
@@ -122,13 +123,36 @@ describe("bounded monitor sweeps", () => {
     expect(release).toHaveBeenCalledTimes(2);
   });
 
-  test("Redis acquisition failures skip the tick with a visible error", async () => {
-    const failure: Error = new Error("Redis client is not connected");
-    lock.mockRejectedValue(failure);
-    await run();
+  /*
+   * Valkey not answering is no other sweep running: the run checked no
+   * monitor, and ends as failed, naming the job and its lock (#13050).
+   */
+  test("a lock that cannot be taken for any other reason fails the run, naming the job and the lock", async () => {
+    lock.mockRejectedValue(new Error("Redis client is not connected"));
+    const failure: Error = await run().then(
+      () => {
+        throw new Error("the sweep should have failed");
+      },
+      (error: Error) => {
+        return error;
+      },
+    );
+    expect(failure).toBeInstanceOf(RunLockUnavailableError);
+    expect(failure.message).toBe(
+      "test-sweep: could not take the sweep lock in Valkey, so this run did none of its work: Redis client is not connected",
+    );
     expect(findBy).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
-    expect(logger.error).toHaveBeenCalledWith(failure);
+  });
+
+  test("a Valkey command that fails while taking the lock fails the run too", async () => {
+    lock.mockRejectedValue(
+      new Error("Command timed out\n    at Timeout._onTimeout"),
+    );
+    await expect(run()).rejects.toThrow(
+      "test-sweep: could not take the sweep lock in Valkey, so this run did none of its work: Command timed out",
+    );
+    expect(findBy).not.toHaveBeenCalled();
   });
 
   test("empty pages require no processing and release the lock", async () => {

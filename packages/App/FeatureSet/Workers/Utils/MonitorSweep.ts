@@ -13,6 +13,7 @@ import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
+import RunLockUnavailableError from "./RunLockUnavailableError";
 
 export const MONITOR_SWEEP_BATCH_SIZE: number = 100;
 export const MONITOR_SWEEP_CONCURRENCY: number = 10;
@@ -116,11 +117,18 @@ export default async function runMonitorSweep(data: {
       logger.debug(
         `${data.jobName}: skipping tick because another sweep is running`,
       );
-    } else {
-      logger.error(`${data.jobName}: could not acquire the sweep lock`);
-      logger.error(error);
+      return;
     }
-    return;
+
+    /*
+     * Valkey could not be asked: this run checked no monitor, and ends as
+     * failed rather than as a run that went fine (#13050).
+     */
+    throw new RunLockUnavailableError({
+      jobName: data.jobName,
+      lock: "the sweep lock",
+      error: error,
+    });
   }
 
   try {

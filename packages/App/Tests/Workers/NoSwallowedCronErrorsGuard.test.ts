@@ -19,9 +19,14 @@ import { describe, expect, test } from "@jest/globals";
  * function of the same file, the one a wrapper call is handed, or one
  * imported from a file beside it - and checks each try statement its body
  * is made of. Each catch must throw, or tell the run's report
- * (report.failed, report.partial). Before the body's last statement, a
- * catch may also leave the run with return: a run skipped, such as one
- * whose lock another run holds.
+ * (report.failed, report.partial).
+ *
+ * A catch that only leaves the run with return swallows its failure too
+ * (#13050). Five jobs skipped their run so whenever their lock could not be
+ * taken - another run held it, or Valkey could not be asked - and every run
+ * of a Valkey outage ended as one that went fine. A run skipped because
+ * another run holds its lock leaves only for that error
+ * (SemaphoreLockTimeoutError), and throws any other.
  *
  * A job that must swallow its failure goes in ALLOWED_TO_SWALLOW, with the
  * reason.
@@ -45,7 +50,13 @@ const EE_SERVER_DIRECTORY: string = path.join(
  * Jobs whose run may end as completed when its work failed, each by its
  * name ("Ceph:CleanupStaleResources") and with the reason.
  */
-const ALLOWED_TO_SWALLOW: Array<{ job: string; reason: string }> = [];
+const ALLOWED_TO_SWALLOW: Array<{ job: string; reason: string }> = [
+  {
+    job: "InstanceCheckIn:CheckIn",
+    reason:
+      "An install with no route to oneuptime.com - an air-gapped one - is not failing: the daily check-in is optional, so a check-in that cannot reach it ends quietly, as the update check does.",
+  },
+];
 
 type RunFunction =
   | ts.ArrowFunction
@@ -351,8 +362,7 @@ function tellsTheReport(block: ts.Block, reportName: string | null): boolean {
 
 /*
  * The lines of the try statements a run function's body is made of whose
- * catch swallows the failure: it neither throws nor tells the run's report,
- * and - for the body's last statement - it does not leave the run either.
+ * catch swallows the failure: it neither throws nor tells the run's report.
  */
 function swallowingTriesOf(read: ReadFunction): Array<number> {
   const body: ts.ConciseBody | undefined = read.runFunction.body;
@@ -369,18 +379,16 @@ function swallowingTriesOf(read: ReadFunction): Array<number> {
       : null;
   const lines: Array<number> = [];
 
-  body.statements.forEach((statement: ts.Statement, index: number) => {
+  body.statements.forEach((statement: ts.Statement) => {
     if (!ts.isTryStatement(statement) || !statement.catchClause) {
       return;
     }
 
     const block: ts.Block = statement.catchClause.block;
-    const isLast: boolean = index === body.statements.length - 1;
 
     if (
       holds(block, ts.isThrowStatement) ||
-      tellsTheReport(block, reportName) ||
-      (!isLast && holds(block, ts.isReturnStatement))
+      tellsTheReport(block, reportName)
     ) {
       return;
     }
@@ -539,6 +547,27 @@ describe("scheduled jobs that swallow the failure of their run", () => {
     }
   });
 
+  test("the jobs that skipped their run whatever kept them from their lock end as failed when Valkey cannot be asked (#13050)", () => {
+    const named: Array<string> = [
+      "Slo:EvaluateSlos",
+      "NetworkSite:RecomputeStaleRollups",
+      "NetworkDeviceDiscovery:ProcessAutoImportRules",
+      "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
+      "TelemetryUsage:MeterTelemetryUsage",
+    ];
+
+    for (const name of named) {
+      const call: RunCronCall | undefined = RUN_CRON_CALLS.find(
+        (candidate: RunCronCall) => {
+          return candidate.nameText === name;
+        },
+      );
+
+      expect([name, Boolean(call?.read)]).toEqual([name, true]);
+      expect([name, swallowingTriesOf(call!.read!)]).toEqual([name, []]);
+    }
+  });
+
   describe("what counts as swallowing", () => {
     test("a catch that only logs swallows the failure", () => {
       expect(
@@ -579,17 +608,31 @@ describe("scheduled jobs that swallow the failure of their run", () => {
       ).toEqual([1]);
     });
 
-    test("a catch that leaves the run before its last statement skips the run, and does not swallow it", () => {
+    test("a catch that skips the run whatever failed swallows the failure (#13050)", () => {
+      // Another run holding the lock, or Valkey not answering: both skipped.
       expect(
         swallowingTriesIn(
           `async () => { let lock; try { lock = await take(); } catch (err) { logger.debug("held"); return; } await work(lock); }`,
         ),
-      ).toEqual([]);
+      ).toEqual([1]);
+      expect(
+        swallowingTriesIn(
+          `async () => { let lock; try { lock = await take(); } catch (err) { if (err instanceof SemaphoreLockTimeoutError) { logger.debug("held"); } else { logger.warn(err); } return; } await work(lock); }`,
+        ),
+      ).toEqual([1]);
       expect(
         swallowingTriesIn(
           `async () => { try { await work(); } catch (err) { logger.error(err); return; } }`,
         ),
       ).toEqual([1]);
+    });
+
+    test("a catch that skips the run only while another run holds its lock, and throws for anything else, does not", () => {
+      expect(
+        swallowingTriesIn(
+          `async () => { let lock; try { lock = await take(); } catch (err) { if (err instanceof SemaphoreLockTimeoutError) { logger.debug("held"); return; } throw new RunLockUnavailableError({ jobName: "Job", lock: "the run's lock", error: err }); } await work(lock); }`,
+        ),
+      ).toEqual([]);
     });
 
     test("each of a run's independent steps is checked", () => {

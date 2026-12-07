@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import RunLockUnavailableError from "../../Utils/RunLockUnavailableError";
 import OneUptimeDate from "Common/Types/Date";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
 import { getRepeatEveryMinutes } from "Common/Types/NotificationRule/NotificationRepeat";
@@ -22,6 +23,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Query from "Common/Types/BaseDatabase/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
@@ -253,16 +255,24 @@ RunCron(
         acquireAttemptsLimit: 1,
       });
     } catch (err) {
+      // A sweep already in flight: skipping is the whole point.
+      if (err instanceof SemaphoreLockTimeoutError) {
+        logger.debug(
+          `${JOB_NAME}: a sweep is already in flight. Skipping this run.`,
+        );
+        return;
+      }
+
       /*
-       * Either a sweep is already in flight - in which case skipping is the
-       * whole point - or Redis is unreachable, in which case no job of any
-       * kind is being dispatched anyway and there is nothing for this run to
-       * do differently.
+       * Valkey could not be asked. The queues may be on a Valkey of their own
+       * (REDIS_QUEUE_HOST), which goes on running jobs while this one is
+       * down: the run fails, and says why (#13050).
        */
-      logger.debug(
-        `${JOB_NAME}: could not acquire the sweep lock; a sweep is already in flight (or Redis is unavailable). Skipping this run: ${err}`,
-      );
-      return;
+      throw new RunLockUnavailableError({
+        jobName: JOB_NAME,
+        lock: "the sweep lock",
+        error: err,
+      });
     }
 
     /*

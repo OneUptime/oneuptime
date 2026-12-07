@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import RunLockUnavailableError from "../../Utils/RunLockUnavailableError";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import OneUptimeDate from "Common/Types/Date";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -14,6 +15,7 @@ import NetworkDeviceAutoImportRuleEngineService, {
   ImportAttemptBudgetsByProjectId,
 } from "Common/Server/Services/NetworkDeviceAutoImportRuleEngineService";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
@@ -100,10 +102,19 @@ RunCron(
         acquireAttemptsLimit: 1,
       });
     } catch (err) {
-      logger.debug(
-        `NetworkDeviceDiscovery:ProcessAutoImportRules - Could not acquire the sweep lock; a sweep is already in flight (or Redis is unavailable). Skipping this tick: ${err}`,
-      );
-      return;
+      if (err instanceof SemaphoreLockTimeoutError) {
+        logger.debug(
+          "NetworkDeviceDiscovery:ProcessAutoImportRules - a sweep (or Run Now) is already in flight. Skipping this tick.",
+        );
+        return;
+      }
+
+      // Valkey could not be asked: the run fails, and says why (#13050).
+      throw new RunLockUnavailableError({
+        jobName: "NetworkDeviceDiscovery:ProcessAutoImportRules",
+        lock: "the auto-import engine's lock",
+        error: err,
+      });
     }
 
     try {
