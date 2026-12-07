@@ -6972,5 +6972,12 @@
   "Cloudflare": "Cloudflare",
   "Check-in with oneuptime.com": "الاتصال الدوري بـ oneuptime.com",
   "Mobile app push notifications": "الإشعارات الفورية لتطبيق الهاتف المحمول",
-  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "الشبكة والنطاقات: عنوانك، وعناوين IP للزوار التي سجّل منها عدة أشخاص الدخول، والنطاقات المخصصة، والخدمات الصادرة"
+  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "الشبكة والنطاقات: عنوانك، وعناوين IP للزوار التي سجّل منها عدة أشخاص الدخول، والنطاقات المخصصة، والخدمات الصادرة",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "فعّل ترخيص المؤسسات أو جدّده في لوحة الإدارة لتتمكن من تغيير ذلك مجددًا.",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "فعّل في لوحة الإدارة ترخيصًا يتضمن هذه الميزة لتتمكن من تغييرها مجددًا.",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "يمكن تغيير كل شيء هنا خلال الفترة التجريبية البالغة {{trialDays}} يومًا لتثبيت بلا ترخيص، أو فترة السماح البالغة {{graceDays}} يومًا بعد انتهاء الترخيص. وعند انتهائها: {{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "يلزم ترخيص المؤسسات: لا يمكن تغيير إعدادات المساعدة والدعم، وتُعرض الإعدادات الافتراضية لـ OneUptime.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "لا يتضمن ترخيص المؤسسات لديك إعدادات المساعدة والدعم: لا يمكن تغييرها، وتُعرض الإعدادات الافتراضية لـ OneUptime.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "لا يوجد ترخيص مؤسسات صالح: تعود روابط المساعدة والدعم إلى الإعدادات الافتراضية لـ OneUptime عند انتهاء الفترة التجريبية أو فترة السماح.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "يعرض كل موضع الروابط والرسائل الافتراضية لـ OneUptime. يُحتفظ بإعداداتك المحفوظة وتُطبَّق مجددًا فور تفعيل ترخيص."
 }

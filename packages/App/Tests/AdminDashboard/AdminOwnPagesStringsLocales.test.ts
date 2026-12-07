@@ -116,9 +116,6 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   "you@company.com": "an example address, typed over",
   "member@company.com": "an example address, typed over",
   "email@company.com": "an example address, typed over",
-  "email@yourcompany.com": "an example address, typed over",
-  // Settings > Help and Support's link field (#10864-#10866).
-  "https://help.yourcompany.com": "an example link, typed over",
   "internal-probe": "an example probe name, typed over",
   "0 USD": "an amount in a currency's code, typed over",
   "OpenID Connect (OIDC)": "a protocol's name",
@@ -136,9 +133,6 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
  */
 const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
   de: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
-    "Mobile App",
     "Single Sign-On",
     "Feedback",
     "Version",
@@ -170,8 +164,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Edition",
   ],
   fr: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Question",
     "Page",
     // The Feedback page's docs pages (#7209): French says "Pages" too.
@@ -210,8 +202,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "SMS",
   ],
   es: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "No",
     "Total",
     "Enterprise",
@@ -233,8 +223,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
   ],
   it: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     // What Give feedback was about (#8893): Italian says "Idea" too.
     "Idea",
     "Home",
@@ -260,8 +248,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
   ],
   pt: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Status",
     "Datastores",
@@ -279,8 +265,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
   ],
   nl: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Status",
     "Datastores",
@@ -311,8 +295,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
   ],
   da: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Version",
     "Status",
@@ -344,8 +326,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
   ],
   no: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Status",
     "{{count}} people_one",
     "Team",
@@ -447,6 +427,9 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
  */
 const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   CorpoApp: "an example custom channel's name, typed over",
+  "email@yourcompany.com": "an example address, typed over",
+  // Settings > Help and Support's link field (#10864-#10866).
+  "https://help.yourcompany.com": "an example link, typed over",
   "buyer@acme.com": "an example address, typed over",
   "enterprise@oneuptime.com": "an example address, typed over",
   Postgres: "a product name",
@@ -472,6 +455,9 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
   Record<string, ReadonlyArray<string>>
 > = {
   de: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
+    "Mobile App",
     "Backups",
     "{{size}} in {{duration}}",
     "Backup",
@@ -488,6 +474,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Signal",
   ],
   fr: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Destination",
     "Type",
     "Shards",
@@ -509,6 +497,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Workers",
   ],
   es: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{count}} monitors_one",
     "Shards",
     "Worker",
@@ -517,6 +507,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Workers",
   ],
   it: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{size}} in {{duration}}",
     "Backup",
     "{{count}} monitors_one",
@@ -532,6 +524,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Database {{size}}",
   ],
   pt: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Backups",
     "Backup",
     "{{count}} monitors_one",
@@ -545,6 +539,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "⌘ / Ctrl + ↵",
   ],
   nl: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{size}} in {{duration}}",
     "{{count}} projects_one",
     "{{count}} monitors",
@@ -569,6 +565,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Database {{size}}",
   ],
   da: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Destination",
     "{{count}} monitors_one",
     "Send test",
@@ -589,6 +587,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Database {{size}}",
   ],
   no: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{count}} monitors_one",
     "Send test",
     "Type",

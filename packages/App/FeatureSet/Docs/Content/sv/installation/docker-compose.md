@@ -171,6 +171,55 @@ Den kontrollerar att PostgreSQL, Valkey och ClickHouse svarar och att appen är 
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details Kör den fristående snabbstarten på Unraid med Compose Manager
+Installera Compose Manager (eller Compose Manager Plus) från fliken Apps i Unraid och skapa sedan beständiga mappar på en SSD- eller cache-baserad `appdata`-resurs så att PostgreSQL, ClickHouse och de genererade hemligheterna ligger utanför `docker.img`:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Öppna Docker i Unraid och klicka på Add Stack. Klistra in `https://oneuptime.com/compose.quickstart.yml` under fliken Compose och ersätt blocket `volumes:` längst ned så att varje volym binds till dessa mappar:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraids WebGUI använder portarna 80 och 443, så flytta OneUptime till andra portar på fliken ENV och ange din Unraid-adress med port i `HOST` (eller sätt din omvända proxy framför med `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` och `TRUSTED_PROXY_HOPS=2`):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+I `compose.quickstart.yml` når `probe-1` tjänsten `ingress` via det interna bridge-nätverket `oneuptime`, så att byta värdportar kopplar inte bort den medföljande proben. Klicka på Compose Up och öppna `http://192.168.1.50:8080`.
+:::
+
 ### Fullständig arkivinstallation
 
 :::steps

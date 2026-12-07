@@ -6972,5 +6972,12 @@
   "Cloudflare": "Cloudflare",
   "Check-in with oneuptime.com": "向 oneuptime.com 签到",
   "Mobile app push notifications": "移动应用推送通知",
-  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "网络与域名：您的地址、多人从中登录的访问者 IP 地址、自定义域名和出站服务"
+  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "网络与域名：您的地址、多人从中登录的访问者 IP 地址、自定义域名和出站服务",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "在管理仪表板中激活或续订 Enterprise 许可证，即可再次更改。",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "在管理仪表板中激活包含此功能的许可证，即可再次更改。",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "在无许可证安装的 {{trialDays}} 天试用期内，或许可证到期后的 {{graceDays}} 天宽限期内，这里的一切都可以更改。期限结束后：{{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "需要 Enterprise 许可证：无法更改帮助和支持设置，将显示 OneUptime 的默认设置。",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "你的 Enterprise 许可证不包含帮助和支持设置：无法更改这些设置，将显示 OneUptime 的默认设置。",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "没有有效的 Enterprise 许可证：试用期或宽限期结束后，帮助和支持链接将恢复为 OneUptime 的默认设置。",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "所有位置都会显示 OneUptime 的默认链接和消息。你保存的设置会被保留，激活许可证后会立即重新生效。"
 }

@@ -1,4 +1,8 @@
-import Icon from "../../../UI/Components/Icon/Icon";
+import Icon, {
+  IconType,
+  SizeProp,
+  ThickProp,
+} from "../../../UI/Components/Icon/Icon";
 import IconProp from "../../../Types/Icon/IconProp";
 import ProviderLogo from "../../../Types/ProviderLogo/ProviderLogo";
 import ALL_PROVIDER_LOGO_MARKS from "../../../Types/ProviderLogo/AllProviderLogoMarks";
@@ -431,4 +435,221 @@ describe("Icon brand marks", () => {
       expect(svg.innerHTML).not.toMatch(HEX_COLOUR);
     },
   );
+});
+
+/*
+ * Regression suite for issue #13013 ("What's included icon is missing"):
+ * Icon used to gate its SizeProp class lookup behind `if (className && ...)`,
+ * so omitting `className` dropped `h-*`/`w-*` entirely and wrote literal
+ * `"undefined"` into the SVG class list. Inside flex containers (Support
+ * Bundle's "What's included" tile, Audit Logs empty states, Shift Reminder
+ * chips, MetricAlias formula badge, etc.), an SVG without dimensions shrank
+ * to 0x0 and vanished.
+ */
+describe("Icon sizing and className handling", () => {
+  const getSvgClasses: (svg: Element | null) => Array<string> = (
+    svg: Element | null,
+  ): Array<string> => {
+    expect(svg).not.toBeNull();
+    return (svg!.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+  };
+
+  it.each([
+    [SizeProp.ExtraSmall, "h-1", "w-1"],
+    [SizeProp.Smaller, "h-2", "w-2"],
+    [SizeProp.Small, "h-3", "w-3"],
+    [SizeProp.Regular, "h-4", "w-4"],
+    [SizeProp.Five, "h-5", "w-5"],
+    [SizeProp.Large, "h-6", "w-6"],
+    [SizeProp.Larger, "h-8", "w-8"],
+    [SizeProp.ExtraLarge, "h-10", "w-10"],
+  ])(
+    "applies %s dimensions (%s %s) even when className is omitted",
+    (size: SizeProp, heightClass: string, widthClass: string) => {
+      const { container } = render(
+        <Icon icon={IconProp.Archive} size={size} />,
+      );
+      const classes: Array<string> = getSvgClasses(
+        container.querySelector("svg"),
+      );
+
+      expect(classes).toContain(heightClass);
+      expect(classes).toContain(widthClass);
+      expect(classes).not.toContain("undefined");
+    },
+  );
+
+  it("defaults to h-4 w-4 and never emits 'undefined' for every IconProp without className", () => {
+    const failures: Array<string> = [];
+
+    for (const icon of Object.values(IconProp)) {
+      const { container, unmount } = render(<Icon icon={icon} />);
+      const svg: SVGElement | null = container.querySelector("svg");
+
+      if (!svg) {
+        failures.push(`${icon}: missing <svg>`);
+        unmount();
+        continue;
+      }
+
+      const rawClass: string = svg.getAttribute("class") || "";
+      const classes: Array<string> = rawClass.split(/\s+/).filter(Boolean);
+
+      if (!classes.includes("h-4") || !classes.includes("w-4")) {
+        failures.push(`${icon}: missing default h-4/w-4 (got "${rawClass}")`);
+      }
+
+      if (classes.includes("undefined")) {
+        failures.push(`${icon}: contains literal "undefined" class`);
+      }
+
+      if (svg.querySelectorAll("*").length === 0) {
+        failures.push(`${icon}: empty <svg>`);
+      }
+
+      const viewBox: string | null = svg.getAttribute("viewBox");
+
+      if (!viewBox || viewBox.trim().split(/\s+/).length !== 4) {
+        failures.push(`${icon}: invalid viewBox "${viewBox}"`);
+      }
+
+      unmount();
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it("applies SizeProp when className is empty or whitespace-only", () => {
+    for (const empty of ["", "   "]) {
+      const { container, unmount } = render(
+        <Icon icon={IconProp.Archive} size={SizeProp.Five} className={empty} />,
+      );
+      const classes: Array<string> = getSvgClasses(
+        container.querySelector("svg"),
+      );
+
+      expect(classes).toEqual(["h-5", "w-5"]);
+      unmount();
+    }
+  });
+
+  it.each([
+    "h-5 w-5",
+    "h-3.5 w-3.5 text-gray-400",
+    "h-1/2 w-1/2",
+    "h-[18px] w-[18px]",
+    "!h-5 !w-5",
+    "size-6 text-white",
+    "size-full",
+    "size-[20px]",
+  ])(
+    "does not inject default size classes when className already sets dimensions (%s)",
+    (className: string) => {
+      const { container } = render(
+        <Icon
+          icon={IconProp.Check}
+          size={SizeProp.Large}
+          className={className}
+        />,
+      );
+      const classes: Array<string> = getSvgClasses(
+        container.querySelector("svg"),
+      );
+
+      expect(classes).not.toContain("h-6");
+      expect(classes).not.toContain("w-6");
+      expect(classes).not.toContain("h-4");
+      expect(classes).not.toContain("w-4");
+    },
+  );
+
+  it.each([
+    "min-h-0 text-yellow-500",
+    "max-h-screen shadow-sm",
+    "flex-row-reverse max-w-full",
+    "sm:h-5 sm:w-5 text-indigo-600",
+  ])(
+    "does not mistake non-base or non-dimension classes (%s) for explicit size",
+    (className: string) => {
+      const { container } = render(
+        <Icon
+          icon={IconProp.Alert}
+          size={SizeProp.Five}
+          className={className}
+        />,
+      );
+      const classes: Array<string> = getSvgClasses(
+        container.querySelector("svg"),
+      );
+
+      expect(classes).toContain("h-5");
+      expect(classes).toContain("w-5");
+    },
+  );
+
+  it("fills in only the missing dimension when className sets one axis", () => {
+    const { container: heightContainer, unmount: unmountHeight } = render(
+      <Icon icon={IconProp.Alert} size={SizeProp.Five} className="h-6" />,
+    );
+    const heightClasses: Array<string> = getSvgClasses(
+      heightContainer.querySelector("svg"),
+    );
+
+    expect(heightClasses).toContain("h-6");
+    expect(heightClasses).toContain("w-5");
+    expect(heightClasses).not.toContain("h-5");
+    unmountHeight();
+
+    const { container: widthContainer, unmount: unmountWidth } = render(
+      <Icon icon={IconProp.Alert} size={SizeProp.Five} className="w-6" />,
+    );
+    const widthClasses: Array<string> = getSvgClasses(
+      widthContainer.querySelector("svg"),
+    );
+
+    expect(widthClasses).toContain("h-5");
+    expect(widthClasses).toContain("w-6");
+    expect(widthClasses).not.toContain("w-5");
+    unmountWidth();
+  });
+
+  it("defers to explicit inline style width/height without adding conflicting Tailwind sizes", () => {
+    const { container } = render(
+      <Icon
+        icon={IconProp.Settings}
+        style={{ width: "0.75rem", height: "0.75rem", color: "#64748b" }}
+      />,
+    );
+    const svg: SVGElement | null = container.querySelector("svg");
+    const classes: Array<string> = getSvgClasses(svg);
+
+    expect(classes).not.toContain("h-4");
+    expect(classes).not.toContain("w-4");
+    expect(classes).not.toContain("undefined");
+  });
+
+  it("composes IconType and ThickProp cleanly with default sizing when className is omitted", () => {
+    const { container } = render(
+      <Icon
+        icon={IconProp.ClipboardDocumentList}
+        size={SizeProp.Large}
+        thick={ThickProp.Thick}
+        type={IconType.Info}
+      />,
+    );
+    const classes: Array<string> = getSvgClasses(
+      container.querySelector("svg"),
+    );
+
+    expect(classes).toEqual(["text-indigo-600", "h-6", "w-6", "stroke-2"]);
+  });
+
+  it("gives AddImage its 48x48 viewBox so its upload-photo paths are not clipped", () => {
+    const { container } = render(<Icon icon={IconProp.AddImage} />);
+    const svg: SVGElement | null = container.querySelector("svg");
+
+    expect(svg).not.toBeNull();
+    expect(svg!.getAttribute("viewBox")).toBe("0 0 48 48");
+    expect(svg!.querySelectorAll("path")).toHaveLength(1);
+  });
 });

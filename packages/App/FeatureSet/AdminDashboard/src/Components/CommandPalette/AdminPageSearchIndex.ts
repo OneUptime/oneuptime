@@ -7,6 +7,7 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import { PaletteCommand } from "Common/UI/Components/CommandPalette/Types";
+import { BILLING_ENABLED } from "Common/UI/Config";
 
 export interface AdminPageIndexEntry {
   id: string;
@@ -435,16 +436,6 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
       "modules",
     ],
   },
-  {
-    id: "admin-settings-help-and-support",
-    page: PageMap.SETTINGS_HELP_AND_SUPPORT,
-    title: "Help and Support",
-    category: "Settings",
-    breadcrumb: ["Settings", "Basic"],
-    icon: IconProp.Lifebuoy,
-    iconColor: "slate",
-    keywords: ["support email", "docs", "slack link", "feedback", "mobile app"],
-  },
 
   // Settings — Notifications
   {
@@ -621,10 +612,37 @@ function formatFallbackEnterpriseTitle(pagePath: string): string {
 
 export function getAdminPageIndexEntries(
   enterpriseSettingsPages: ReadonlyArray<EnterpriseSettingsPage> = [],
+  options?: {
+    isBillingEnabled?: boolean | undefined;
+  },
 ): Array<AdminPageIndexEntry> {
-  const entries: Array<AdminPageIndexEntry> = [...ADMIN_CORE_PAGES];
+  const isBillingEnabled: boolean =
+    options?.isBillingEnabled ?? BILLING_ENABLED;
+
+  /*
+   * Match NavBar visibility: Enterprise Licenses is OneUptime Cloud's license
+   * server only (billing on), and Server Setup is for self-hosted servers only
+   * (billing off).
+   */
+  const entries: Array<AdminPageIndexEntry> = ADMIN_CORE_PAGES.filter(
+    (entry: AdminPageIndexEntry): boolean => {
+      if (entry.page === PageMap.ENTERPRISE_LICENSES) {
+        return isBillingEnabled;
+      }
+
+      if (entry.page === PageMap.SERVER_SETUP) {
+        return !isBillingEnabled;
+      }
+
+      return true;
+    },
+  );
 
   for (const eePage of enterpriseSettingsPages) {
+    if (eePage.isAvailable && !eePage.isAvailable()) {
+      continue;
+    }
+
     entries.push({
       id: `admin-ee-settings-${eePage.path}`,
       route: getEnterpriseSettingsPageRoute(eePage.path),
@@ -645,9 +663,13 @@ export function getAdminPageIndexEntries(
 export function buildAdminPageCommands(data: {
   navigate: (route: Route) => void;
   enterpriseSettingsPages?: ReadonlyArray<EnterpriseSettingsPage> | undefined;
+  isBillingEnabled?: boolean | undefined;
 }): Array<PaletteCommand> {
   const entries: Array<AdminPageIndexEntry> = getAdminPageIndexEntries(
     data.enterpriseSettingsPages || [],
+    {
+      isBillingEnabled: data.isBillingEnabled,
+    },
   );
 
   return entries.map((entry: AdminPageIndexEntry): PaletteCommand => {

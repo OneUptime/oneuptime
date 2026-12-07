@@ -1,16 +1,21 @@
 import Alert from "../../../../Models/DatabaseModels/Alert";
+import AutoRemediationRule from "../../../../Models/DatabaseModels/AutoRemediationRule";
 import ExternalMcpServer from "../../../../Models/DatabaseModels/ExternalMcpServer";
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import {
   EVERY_EXTERNAL_MCP_SERVER,
   ExternalMcpServerAllowance,
   allowsAnyExternalMcpServer,
+  getExternalMcpServerAllowance,
 } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAllowance";
+import LIMIT_MAX from "../../../../Types/Database/LimitMax";
 import ObjectID from "../../../../Types/ObjectID";
 import AlertService from "../../../Services/AlertService";
+import AutoRemediationRuleService from "../../../Services/AutoRemediationRuleService";
 import ExternalMcpServerService from "../../../Services/ExternalMcpServerService";
 import IncidentService from "../../../Services/IncidentService";
 import logger from "../../Logger";
+import { ObservabilityAssistantExtraTool } from "../Chat/ObservabilityAssistant";
 import ToolOutputPager from "../Chat/ToolOutputPager";
 import InvestigationRules from "../SRE/InvestigationRules";
 import McpRunToolkit from "./McpRunToolkit";
@@ -61,6 +66,16 @@ const ALERT_RULE_SELECT: {
   labels: { _id: true },
   monitorId: true,
 };
+
+// What a runbook AI step gets of the project's external MCP servers.
+export interface RunbookMcpTools {
+  extraTools: Array<ObservabilityAssistantExtraTool>;
+  instructions: string;
+  // Ends every session the step opened on the servers. Never throws.
+  close: () => Promise<void>;
+}
+
+const EXTERNAL_MCP_SERVERS_HEADING: string = "# External MCP servers";
 
 export default class McpInvestigationTools {
   public static async forIncident(data: {
@@ -187,6 +202,162 @@ export default class McpInvestigationTools {
       );
       return null;
     }
+  }
+
+  /*
+   * A remediation planning or command-composition run (RemediationPlanRunner,
+   * RemediationExecutionRunner): read-only access to the external MCP servers
+   * allowed by the rule that started the fix (AutoRemediationRule.externalMcpServers),
+   * or every enabled server of the project when no rule started the round
+   * (cluster/host round, or project default with no rule). Mirrors
+   * RemediationCodeRepositories.forRule: fails closed (null) if the rule was
+   * deleted or cannot be read.
+   */
+  public static async forRemediationRule(data: {
+    projectId: ObjectID;
+    autoRemediationRuleId?: ObjectID | null | undefined;
+    aiRunId: ObjectID;
+    outputPager: ToolOutputPager;
+    runDeadlineAtMs?: number | undefined;
+  }): Promise<McpRunToolkit | null> {
+    try {
+      let allowance: ExternalMcpServerAllowance = EVERY_EXTERNAL_MCP_SERVER;
+
+      if (data.autoRemediationRuleId) {
+        const rule: AutoRemediationRule | null =
+          await AutoRemediationRuleService.findOneBy({
+            query: {
+              _id: data.autoRemediationRuleId.toString(),
+              projectId: data.projectId,
+            },
+            select: {
+              _id: true,
+              externalMcpServers: { _id: true },
+            },
+            props: { isRoot: true },
+          });
+
+        if (!rule) {
+          return null;
+        }
+
+        allowance = getExternalMcpServerAllowance({
+          rulesSetUp: true,
+          matchingRules: [rule],
+        });
+      }
+
+      return await this.buildToolkit({
+        projectId: data.projectId,
+        aiRunId: data.aiRunId,
+        outputPager: data.outputPager,
+        runDeadlineAtMs: data.runDeadlineAtMs,
+        allowance,
+      });
+    } catch (error) {
+      logger.error(
+        `AI: could not offer external MCP servers for remediation rule ${
+          data.autoRemediationRuleId?.toString() || "(none)"
+        }; continuing without them: ${error}`,
+      );
+      return null;
+    }
+  }
+
+  /*
+   * A runbook AI step (issue #13147): every enabled external MCP server of
+   * the project, read-only only (purpose "runbook"), plus a note naming any
+   * servers turned off for OneUptime AI so a prompt asking about one gets an
+   * accurate explanation. Returns null when the project has no external MCP
+   * servers at all or when reading them fails (enrichment only: never fails
+   * the runbook step).
+   */
+  public static async forRunbookStep(data: {
+    projectId: ObjectID;
+    outputPager: ToolOutputPager;
+    runDeadlineAtMs?: number | undefined;
+  }): Promise<RunbookMcpTools | null> {
+    try {
+      const [onServers, offServers]: [
+        Array<ExternalMcpServer>,
+        Array<ExternalMcpServer>,
+      ] = await Promise.all([
+        ExternalMcpServerService.findServersForRun({
+          projectId: data.projectId,
+          allowance: EVERY_EXTERNAL_MCP_SERVER,
+        }),
+        ExternalMcpServerService.findBy({
+          query: { projectId: data.projectId, isEnabled: false },
+          select: { _id: true, name: true, projectId: true },
+          limit: LIMIT_MAX,
+          skip: 0,
+          props: { isRoot: true },
+        }),
+      ]);
+
+      if (onServers.length === 0 && offServers.length === 0) {
+        return null;
+      }
+
+      const offLine: string = this.buildTurnedOffLine(offServers);
+
+      const toolkit: McpRunToolkit = new McpRunToolkit({
+        projectId: data.projectId,
+        servers: onServers,
+        purpose: "runbook",
+        outputPager: data.outputPager,
+        runDeadlineAtMs: data.runDeadlineAtMs,
+      });
+
+      if (!toolkit.hasServers()) {
+        if (!offLine) {
+          return null;
+        }
+
+        return {
+          extraTools: [],
+          instructions: [
+            EXTERNAL_MCP_SERVERS_HEADING,
+            offLine,
+            "You cannot use them: when the step's instructions ask about one, or for one of its tools, say that it is turned off for OneUptime AI, and that a Project Admin can turn it on on the server's page.",
+          ].join("\n"),
+          close: async (): Promise<void> => {},
+        };
+      }
+
+      return {
+        extraTools: [...toolkit.buildTools(), data.outputPager.buildReadTool()],
+        instructions: [toolkit.buildPersonaAddendum(), offLine]
+          .filter((section: string): boolean => {
+            return section.length > 0;
+          })
+          .join("\n"),
+        close: async (): Promise<void> => {
+          await toolkit.close();
+        },
+      };
+    } catch (error) {
+      logger.error(
+        `AI: could not offer external MCP servers for runbook step in project ${data.projectId.toString()}; running without them: ${error}`,
+      );
+      return null;
+    }
+  }
+
+  private static buildTurnedOffLine(servers: Array<ExternalMcpServer>): string {
+    const names: Array<string> = servers
+      .map((server: ExternalMcpServer): string => {
+        return (server.name || "").replace(/\s+/g, " ").trim();
+      })
+      .filter((name: string): boolean => {
+        return name.length > 0;
+      });
+
+    if (names.length === 0) {
+      return "";
+    }
+
+    return `Turned off for OneUptime AI (Let OneUptime AI use this server is off on its page): ${names.join(", ")}.`;
   }
 
   private static async buildToolkit(data: {

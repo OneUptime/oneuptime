@@ -30,8 +30,10 @@ const originalEnv: NodeJS.ProcessEnv = { ...process.env };
 
 async function render(
   options?: FrontendEnvironmentOptions,
+  edition: "enterprise" | "community" | "expired" = "enterprise",
 ): Promise<{ script: string; env: Record<string, unknown> }> {
   jest.resetModules();
+  process.env["BILLING_ENABLED"] = "false";
 
   const { getFrontendEnvironmentScript } = await import(
     "../../../Server/Utils/FrontendEnvironment"
@@ -39,7 +41,15 @@ async function render(
   const enterpriseKit: typeof import("../Enterprise/FakeEnterpriseModule") =
     await import("../Enterprise/FakeEnterpriseModule");
 
-  enterpriseKit.uninstallEnterpriseModule();
+  if (edition === "community") {
+    enterpriseKit.uninstallEnterpriseModule();
+  } else if (edition === "expired") {
+    enterpriseKit.installFakeEnterpriseModule({
+      snapshot: enterpriseKit.createLicenseSnapshotWithStatus("expired"),
+    });
+  } else {
+    enterpriseKit.installFakeEnterpriseModule();
+  }
 
   const script: string = getFrontendEnvironmentScript(options);
   const browserWindow: BrowserWindow = {};
@@ -158,4 +168,23 @@ describe("HELP_AND_SUPPORT in env.js", () => {
       (await render({ helpAndSupport: ownSettings() })).env,
     ).not.toHaveProperty("HELP_AND_SUPPORT");
   });
+
+  test.each(["community", "expired"] as const)(
+    "is never carried on %s edition even when settings are handed in",
+    async (edition: "community" | "expired") => {
+      for (const frontend of ["/dashboard", "/accounts"]) {
+        const { env, script } = await render(
+          {
+            frontend: frontend,
+            helpAndSupport: ownSettings(),
+          },
+          edition,
+        );
+
+        expect(env).not.toHaveProperty("HELP_AND_SUPPORT");
+        expect(script).not.toContain("it-help@example.com");
+        expect(script).not.toContain("intranet.example.com");
+      }
+    },
+  );
 });

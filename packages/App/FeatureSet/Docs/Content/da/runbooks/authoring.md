@@ -221,6 +221,8 @@ Bed AI om at analysere, opsummere eller beslutte noget midt i kørslen. Svaret b
 
 For at holde et menneske med i løkken slår du **Kræv godkendelse** til på trinnet efter et AI-trin: AI'en analyserer, en person læser svaret, og det afhjælpende trin kører først, når personen godkender det.
 
+Når projektet har aktiveret [Eksterne MCP-servere](/docs/ai/external-mcp-servers), kan et AI-trin vise og kalde deres skrivebeskyttede værktøjer – både værktøjer, serveren markerer som skrivebeskyttede, og værktøjer, en Projektadministrator har markeret som skrivebeskyttede – under kørslen. Værktøjer, der kan ændre noget, kaldes aldrig i et AI-trin, fordi der ikke er noget godkendelseskort pr. kald; læg ændringer i et senere trin med **Kræv godkendelse** slået til, eller godkend dem i Spørg AI.
+
 **Hvad AI'en aldrig ser.** Et AI-trins svar gemmes som trinoutput på udførelsen, og udførelser kan læses af alle med læsetilladelse til runbooks, et bredere publikum end hændelsens. Derfor udelader udløserkonteksten **private interne noter** og **kanalbeskeder fra Slack og Microsoft Teams**. Outputtet fra tidligere trin scannes for hemmeligheder (tokens, nøgler, loginoplysninger), som maskeres, før det sendes til modellen. Indlejrede billeder og lange kodede data, f.eks. et skærmbillede indsat i en hændelses beskrivelse, udelades også med en kort note i stedet.
 
 AI-trin måles og faktureres som enhver anden AI-funktion. Trinnet fejler med en meddelelse, der siger hvorfor, når det ikke har nogen prompt, når AI-funktioner er slået fra for projektet, når ingen LLM-udbyder er tilgængelig, eller når den fastlagte udbyder ikke længere er tilgængelig for projektet. Slå **Fortsæt ved fejl** til, hvis resten af runbooket stadig skal køre.

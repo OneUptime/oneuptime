@@ -1,13 +1,10 @@
-import HelpAndSupportServerSettings from "./HelpAndSupportServerSettings";
-import GlobalConfigService from "../../Services/GlobalConfigService";
-import logger from "../Logger";
-import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
-import { JSONObject } from "../../../Types/JSON";
-import ObjectID from "../../../Types/ObjectID";
+import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
+import logger from "Common/Server/Utils/Logger";
 import {
   HelpItem,
   readHelpAndSupportSettings,
-} from "../../../Types/HelpAndSupport/HelpAndSupport";
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
 import {
   HELP_AND_SUPPORT_SEED_VARIABLES,
   HelpAndSupportSeed,
@@ -15,31 +12,27 @@ import {
   getUnappliedSeedItems,
   readHelpAndSupportSeed,
   toSeededHelpAndSupportJSON,
-} from "../../../Types/HelpAndSupport/HelpAndSupportSeed";
+} from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
+import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
+import helpAndSupportProvider from "./HelpAndSupportProvider";
 
 /*
- * HELP AND SUPPORT FROM THE SERVER'S CONFIGURATION, ON THE SERVER (#10938).
+ * HELP AND SUPPORT FROM THE SERVER'S CONFIGURATION, ON THE ENTERPRISE SERVER
+ * (#10938).
  *
- * The rules are pure (Types/HelpAndSupport/HelpAndSupportSeed); this reads
- * the configuration (process.env: config.env, or the Helm chart's
+ * The rules are pure (Common/Types/HelpAndSupport/HelpAndSupportSeed); this
+ * reads the configuration (process.env: config.env, or the Helm chart's
  * helpAndSupport values) and seeds Admin Dashboard > Settings > Help and
  * Support from it while nothing is saved there yet.
  *
- * It runs on every start (Workers' startup migration
- * SeedHelpAndSupportFromConfiguration) and once on a new server, the moment
- * its settings row is made (the UpdateGlobalConfigFromEnv data migration):
- * the first start of a new server may run the startup migration before the
- * row exists. Several servers starting at once are safe: the write holds to
- * nothing being saved (GlobalConfigService.seedHelpAndSupport), so the
- * first one seeds and the rest find it seeded.
- *
- * What it says in the log, so an operator who set a value knows what
- * became of it:
- *
- *   - each value that would be refused, with why, and that it was left out;
- *   - what was seeded, by variable;
- *   - once the settings are saved, each configured value that differs from
- *     them: not applied, and where it changes instead.
+ * Core's startup migration (SeedHelpAndSupportFromConfiguration) and fresh
+ * install migration (UpdateGlobalConfigFromEnv) call
+ * EnterpriseEdition.seedHelpAndSupportFromConfiguration(), which invokes this
+ * only when the Enterprise module is loaded and HelpAndSupport is active.
+ * Several servers starting at once are safe: the write holds to nothing being
+ * saved (GlobalConfigService.seedHelpAndSupport), so the first one seeds and
+ * the rest find it seeded.
  *
  * Never throws: a start is never held up by it.
  */
@@ -125,7 +118,7 @@ export class HelpAndSupportSeedingClass {
       }
 
       if (stored === null && (await this.writeIfNothingSaved(settings))) {
-        HelpAndSupportServerSettings.forget();
+        helpAndSupportProvider.forget();
         logger.info(
           `Admin Dashboard > Settings > Help and Support was set from this server's configuration: ${variables.join(", ")}. Changes made on that page are kept from now on, and a restart never sets them back.`,
         );

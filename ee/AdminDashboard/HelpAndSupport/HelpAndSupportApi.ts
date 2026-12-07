@@ -19,9 +19,9 @@ import { translateText } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * Admin Dashboard > Settings > Help and Support, over HTTP (#10864-#10866):
- * GET and POST /global-config/help-and-support (Types/HelpAndSupport/
- * HelpAndSupportAnswer). A refusal throws, with the server's words for the
- * page to show.
+ * GET and POST /global-config/help-and-support (ee/Server/HelpAndSupport/API/
+ * HelpAndSupportAPI.ts, Common/Types/HelpAndSupport/HelpAndSupportAnswer.ts).
+ * A refusal throws, with the server's words for the page to show.
  */
 
 const helpAndSupportUrl: () => URL = (): URL => {

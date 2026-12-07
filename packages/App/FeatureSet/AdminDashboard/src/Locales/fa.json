@@ -2173,7 +2173,7 @@
   "{{itemName}} ID": "شناسهٔ {{itemName}}",
   "Go to API Docs": "رفتن به مستندات API",
   "ID of this {{itemName}}:": "شناسهٔ این مورد ({{itemName}}):",
-  "You can use this ID to interact with {{itemName}} via the OneUptime API. Click the button below to go to API Reference.": "می‌توانید با این شناسه از طریق API وان‌آپ‌تایم با {{itemName}} کار کنید. برای رفتن به مرجع API روی دکمهٔ زیر کلیک کنید.",
+  "You can use this ID to interact with {{itemName}} via the OneUptime API. Click the button below to go to API Reference.": "می‌توانید با این شناسه از طریق API OneUptime با {{itemName}} کار کنید. برای رفتن به مرجع API روی دکمهٔ زیر کلیک کنید.",
   "This {{itemName}} has no ID.": "این مورد ({{itemName}}) شناسه ندارد.",
   "Copy to clipboard": "کپی در کلیپ‌بورد",
   "Copied": "کپی شد",
@@ -6972,5 +6972,12 @@
   "Cloudflare": "Cloudflare",
   "Check-in with oneuptime.com": "اعلام حضور به oneuptime.com",
   "Mobile app push notifications": "اعلان‌های پوش برنامهٔ موبایل",
-  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "شبکه و دامنه‌ها: نشانی شما، نشانی‌های IP بازدیدکننده که چند نفر از آن‌ها وارد شده‌اند، دامنه‌های سفارشی و سرویس‌های خروجی"
+  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "شبکه و دامنه‌ها: نشانی شما، نشانی‌های IP بازدیدکننده که چند نفر از آن‌ها وارد شده‌اند، دامنه‌های سفارشی و سرویس‌های خروجی",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "برای تغییر دوباره، پروانهٔ Enterprise را در داشبورد مدیریت فعال یا تمدید کنید.",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "برای تغییر دوباره، پروانه‌ای را که این قابلیت را دارد در داشبورد مدیریت فعال کنید.",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "در دورهٔ آزمایشی {{trialDays}} روزهٔ نصبی بدون پروانه، یا دورهٔ مهلت {{graceDays}} روزه پس از پایان اعتبار پروانه، همه‌چیز اینجا قابل تغییر است. پس از پایان آن: {{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "پروانهٔ Enterprise لازم است: تنظیمات راهنما و پشتیبانی را نمی‌توان تغییر داد و پیش‌فرض‌های OneUptime نمایش داده می‌شوند.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "پروانهٔ Enterprise شما شامل تنظیمات راهنما و پشتیبانی نمی‌شود: نمی‌توان آن‌ها را تغییر داد و پیش‌فرض‌های OneUptime نمایش داده می‌شوند.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "پروانهٔ Enterprise معتبری نیست: با پایان دورهٔ آزمایشی یا مهلت، پیوندهای راهنما و پشتیبانی به پیش‌فرض‌های OneUptime برمی‌گردند.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "هر بخش پیوندها و پیام‌های پیش‌فرض OneUptime را نشان می‌دهد. تنظیمات ذخیره‌شدهٔ شما نگه داشته می‌شوند و به‌محض فعال شدن پروانه دوباره اعمال می‌شوند."
 }

@@ -241,7 +241,7 @@ describe("Admin Settings: only Basic starts open", () => {
    * (#6815) follows them: what the server offers every project is as basic
    * as who may sign in.
    */
-  test("Basic holds Authentication, Single Sign-On, Products and Help and Support, and nothing is called Global SSO", async () => {
+  test("Basic holds Authentication, Single Sign-On and Products on Community Edition (no Help and Support or Global SSO)", async () => {
     goTo(adminRoute(PageMap.SETTINGS_AUTHENTICATION));
     await renderMenu(<AdminSettingsSideMenu />);
 
@@ -249,12 +249,7 @@ describe("Admin Settings: only Basic starts open", () => {
       linksIn("Basic").map((link: MenuLink): string => {
         return link.title;
       }),
-    ).toEqual([
-      "Authentication",
-      "Single Sign-On",
-      "Products",
-      "Help and Support",
-    ]);
+    ).toEqual(["Authentication", "Single Sign-On", "Products"]);
     expect(
       linksIn("Basic").map((link: MenuLink): string => {
         return link.href;
@@ -263,9 +258,9 @@ describe("Admin Settings: only Basic starts open", () => {
       "/admin/settings/authentication",
       "/admin/settings/sso",
       "/admin/settings/products",
-      "/admin/settings/help-and-support",
     ]);
     expect(document.body.textContent).not.toMatch(/Global (SSO|OIDC)/);
+    expect(document.body.textContent).not.toContain("Help and Support");
   });
 
   test("a folded section opens with a click", async () => {

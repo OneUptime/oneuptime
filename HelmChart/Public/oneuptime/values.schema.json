@@ -5137,6 +5137,27 @@
             },
             "additionalProperties": false
         },
+        "externalMcp": {
+            "type": "object",
+            "properties": {
+                "connectTimeoutInMs": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 300000
+                },
+                "listTimeoutInMs": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 300000
+                },
+                "toolCallTimeoutInMs": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 3600000
+                }
+            },
+            "additionalProperties": false
+        },
         "queueDashboard": {
             "type": "object",
             "properties": {

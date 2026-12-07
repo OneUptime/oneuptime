@@ -1332,6 +1332,7 @@ import { AddHolidayCalendarKeys1809189490000 } from "./1809189490000-AddHolidayC
 import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-ReplacePurgeBrinIndexesWithBTrees";
 import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
+import { AddExternalMcpServerToolCallTimeout1809189530000 } from "./1809189530000-AddExternalMcpServerToolCallTimeout";
 import { TurnOnClickhouseDiskNotifications1809203000000 } from "./1809203000000-TurnOnClickhouseDiskNotifications";
 import { AddInstanceCapacitySamples1809203010000 } from "./1809203010000-AddInstanceCapacitySamples";
 import { AddInstanceIngestLostQueues1809204000000 } from "./1809204000000-AddInstanceIngestLostQueues";
@@ -2701,6 +2702,7 @@ export default [
   ReplacePurgeBrinIndexesWithBTrees1809189500000,
   IndexDataAssetLateTables1809189510000,
   AddScheduleOnCallHours1809189520000,
+  AddExternalMcpServerToolCallTimeout1809189530000,
   TurnOnClickhouseDiskNotifications1809203000000,
   AddInstanceCapacitySamples1809203010000,
   AddInstanceIngestLostQueues1809204000000,

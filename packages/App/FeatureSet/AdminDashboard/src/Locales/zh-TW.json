@@ -6972,5 +6972,12 @@
   "Cloudflare": "Cloudflare",
   "Check-in with oneuptime.com": "向 oneuptime.com 報到",
   "Mobile app push notifications": "行動應用程式推播通知",
-  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "網路與網域：你的位址、多人從中登入的訪客 IP 位址、自訂網域和對外服務"
+  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "網路與網域：你的位址、多人從中登入的訪客 IP 位址、自訂網域和對外服務",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "在管理儀表板中啟用或續訂 Enterprise 授權，即可再次變更。",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "在管理儀表板中啟用包含此功能的授權，即可再次變更。",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "在無授權安裝的 {{trialDays}} 天試用期內，或授權到期後的 {{graceDays}} 天寬限期內，這裡的一切都可以變更。期限結束後：{{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "需要 Enterprise 授權：無法變更說明與支援設定，將顯示 OneUptime 的預設值。",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "你的 Enterprise 授權不包含說明與支援設定：無法變更這些設定，將顯示 OneUptime 的預設值。",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "沒有有效的 Enterprise 授權：試用期或寬限期結束後，說明與支援連結將恢復為 OneUptime 的預設值。",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "每個位置都會顯示 OneUptime 的預設連結與訊息。你儲存的設定會被保留，啟用授權後會立即重新生效。"
 }

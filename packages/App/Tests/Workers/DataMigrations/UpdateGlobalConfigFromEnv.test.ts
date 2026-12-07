@@ -12,18 +12,13 @@ import {
   StoredRow,
   useInMemoryTable,
 } from "Common/Tests/Server/TestingUtils/InMemoryRepository";
-import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
-import {
-  HelpAndSupportSettings,
-  HelpChoice,
-  HelpItem,
-  getDefaultHelpAndSupportSettings,
-} from "Common/Types/HelpAndSupport/HelpAndSupport";
-import {
-  HELP_AND_SUPPORT_SEED_VARIABLES,
-  readSeededItems,
-} from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
+import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
+import { HELP_AND_SUPPORT_SEED_VARIABLES } from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
 import { CLICKHOUSE_CAPACITY_SEED_VARIABLES } from "Common/Types/InstanceCapacity/ClickhouseCapacitySeed";
+import FakeEnterpriseModule, {
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "Common/Tests/Server/Enterprise/FakeEnterpriseModule";
 import ObjectID from "Common/Types/ObjectID";
 import Port from "Common/Types/Port";
 import {
@@ -407,143 +402,46 @@ describe("a fresh server, end to end", () => {
 });
 
 /*
- * A NEW SERVER'S HELP AND SUPPORT, FROM ITS CONFIGURATION (#10938).
+ * A NEW SERVER'S HELP AND SUPPORT, FROM ITS CONFIGURATION (#10938, #13014).
  *
  * The first start of a new server may run the startup migration that seeds
  * Admin Dashboard > Settings > Help and Support before AddDefaultGlobalConfig
  * makes the settings row; so this migration, which runs right after it,
- * seeds it too. End to end: the row AddDefaultGlobalConfig makes, this
- * migration run over it through the real GlobalConfigService, the write held
- * to nothing being saved as the statement holds it, and the settings read
- * back as every page reads them.
+ * delegates to EnterpriseEdition.seedHelpAndSupportFromConfiguration(). On
+ * Community Edition (no enterprise module) it is a no-op and never writes
+ * helpAndSupport; on Enterprise Edition it invokes the enterprise module's
+ * seeder (ee/Server/HelpAndSupport/HelpAndSupportSeeding.ts).
  */
 describe("a fresh server's Help and Support, from its configuration", () => {
-  // The statement compareAndSetColumnsByIdWithoutHooks sends, on the table.
-  function answerConditionalWrites(table: InMemoryTable): void {
-    jest
-      .spyOn(GlobalConfigService, "compareAndSetColumnsByIdWithoutHooks")
-      .mockImplementation(
-        async (input: {
-          id: ObjectID;
-          data: unknown;
-          expectedData: unknown;
-        }): Promise<boolean> => {
-          const row: StoredRow | undefined = table.get(input.id);
-
-          if (!row) {
-            return false;
-          }
-
-          for (const [column, expected] of Object.entries(
-            input.expectedData as Record<string, unknown>,
-          )) {
-            if (
-              JSON.stringify(row[column] ?? null) !== JSON.stringify(expected)
-            ) {
-              return false;
-            }
-          }
-
-          Object.assign(row, input.data as StoredRow);
-          return true;
-        },
-      );
-  }
-
-  async function readHelpAndSupport(): Promise<HelpAndSupportSettings> {
-    HelpAndSupportServerSettings.forget();
-    return await HelpAndSupportServerSettings.getSettings();
-  }
-
   afterEach(() => {
-    HelpAndSupportServerSettings.forget();
+    uninstallEnterpriseModule();
   });
 
-  test("nothing configured: nothing written, every setting OneUptime's default as today", async () => {
+  test("on Community Edition, does not seed helpAndSupport even when HELP_AND_SUPPORT_* are set", async () => {
+    uninstallEnterpriseModule();
+    process.env["HELP_AND_SUPPORT_SUPPORT_EMAIL"] = "it-help@acme.example";
+
     const table: InMemoryTable = useInMemoryTable(GlobalConfigService, [
       defaultRow(),
     ]);
-    answerConditionalWrites(table);
 
     await new UpdateGlobalConfigFromEnv().migrate();
 
     expect(table.get(SETTINGS_ID)!["helpAndSupport"] ?? null).toBeNull();
-    expect(await readHelpAndSupport()).toEqual(
-      getDefaultHelpAndSupportSettings(),
-    );
   });
 
-  test("configured: seeded as soon as the row is made, and read as every page reads it", async () => {
-    process.env["HELP_AND_SUPPORT_SUPPORT_EMAIL"] = "it-help@acme.example";
-    process.env["HELP_AND_SUPPORT_CHAT"] =
-      "https://acme.slack.com/archives/C024BE91L";
-    process.env["HELP_AND_SUPPORT_GITHUB"] = "false";
+  test("on Enterprise Edition, delegates seeding once after writing the row", async () => {
+    const fake: FakeEnterpriseModule = installFakeEnterpriseModule();
+    const seedSpy: SpyInstance<
+      typeof EnterpriseEdition.seedHelpAndSupportFromConfiguration
+    > = jest.spyOn(EnterpriseEdition, "seedHelpAndSupportFromConfiguration");
 
-    const table: InMemoryTable = useInMemoryTable(GlobalConfigService, [
-      defaultRow(),
-    ]);
-    answerConditionalWrites(table);
+    useInMemoryTable(GlobalConfigService, [defaultRow()]);
 
     await new UpdateGlobalConfigFromEnv().migrate();
 
-    const settings: HelpAndSupportSettings = await readHelpAndSupport();
-
-    expect(settings[HelpItem.SupportEmail]).toEqual({
-      choice: HelpChoice.Email,
-      value: "it-help@acme.example",
-    });
-    expect(settings[HelpItem.Chat]).toEqual({
-      choice: HelpChoice.Link,
-      value: "https://acme.slack.com/archives/C024BE91L",
-    });
-    expect(settings[HelpItem.GitHub]).toEqual({
-      choice: HelpChoice.Hidden,
-      value: null,
-    });
-    expect(settings[HelpItem.RequestDemo].choice).toBe(HelpChoice.Default);
-    expect(readSeededItems(table.get(SETTINGS_ID)!["helpAndSupport"])).toEqual([
-      HelpItem.SupportEmail,
-      HelpItem.Chat,
-      HelpItem.GitHub,
-    ]);
-  });
-
-  test("an unsafe link is left out and said, and the rest still seeded", async () => {
-    process.env["HELP_AND_SUPPORT_HELP_LINK"] = "javascript:alert(1)";
-    process.env["HELP_AND_SUPPORT_SUPPORT_EMAIL"] = "it-help@acme.example";
-
-    const table: InMemoryTable = useInMemoryTable(GlobalConfigService, [
-      defaultRow(),
-    ]);
-    answerConditionalWrites(table);
-
-    await new UpdateGlobalConfigFromEnv().migrate();
-
-    const settings: HelpAndSupportSettings = await readHelpAndSupport();
-
-    expect(settings[HelpItem.HelpLink].choice).toBe(HelpChoice.Default);
-    expect(settings[HelpItem.SupportEmail].value).toBe("it-help@acme.example");
-    expect(
-      JSON.stringify(table.get(SETTINGS_ID)!["helpAndSupport"]),
-    ).not.toContain("javascript");
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining("HELP_AND_SUPPORT_HELP_LINK"),
-    );
-  });
-
-  test("an install whose page was saved before keeps what was saved", async () => {
-    process.env["HELP_AND_SUPPORT_SUPPORT_EMAIL"] = "it-help@acme.example";
-
-    const table: InMemoryTable = useInMemoryTable(GlobalConfigService, [
-      defaultRow({ helpAndSupport: { chat: { choice: "hidden" } } }),
-    ]);
-    answerConditionalWrites(table);
-
-    await new UpdateGlobalConfigFromEnv().migrate();
-
-    expect(table.get(SETTINGS_ID)!["helpAndSupport"]).toEqual({
-      chat: { choice: "hidden" },
-    });
+    expect(seedSpy).toHaveBeenCalledTimes(1);
+    expect(fake.seedHelpAndSupportCount).toBe(1);
   });
 });
 

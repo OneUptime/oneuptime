@@ -1,3 +1,4 @@
+import Reseller from "../../Models/DatabaseModels/Reseller";
 import ResellerPlan from "../../Models/DatabaseModels/ResellerPlan";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import {
@@ -49,6 +50,7 @@ import IncidentSeverityService from "./IncidentSeverityService";
 import IncidentStateService from "./IncidentStateService";
 import IncidentPostmortemStatusService from "./IncidentPostmortemStatusService";
 import SecurityCaseDefaultValues from "../Utils/SecurityCase/SecurityCaseDefaultValues";
+import SecuritySourceDefaultValues from "../Utils/SecurityEvent/SecuritySourceDefaultValues";
 import IncidentRoleService from "./IncidentRoleService";
 import MailService from "./MailService";
 import MonitorStatusService from "./MonitorStatusService";
@@ -57,6 +59,7 @@ import NetworkSiteTypeService from "./NetworkSiteTypeService";
 import NotificationService from "./NotificationService";
 import AIBillingService from "./AIBillingService";
 import PromoCodeService from "./PromoCodeService";
+import ResellerService from "./ResellerService";
 import ScheduledMaintenanceStateService from "./ScheduledMaintenanceStateService";
 import TeamMemberService from "./TeamMemberService";
 import TeamPermissionService from "./TeamPermissionService";
@@ -4479,6 +4482,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       this.addDefaultNetworkDeviceRoles(createdItem),
       this.addDefaultSecurityCasePriorities(createdItem),
       this.addDefaultSecurityCaseStatuses(createdItem),
+      this.addDefaultSecuritySources(createdItem),
     ]);
 
     // How long it keeps resolved incidents and alerts: the server's default.
@@ -4786,6 +4790,46 @@ export class ProjectService extends ProjectReferencesService<Model> {
     createdItem: Model,
   ): Promise<Model> {
     await SecurityCaseDefaultValues.addDefaultStatuses(createdItem.id!);
+
+    return createdItem;
+  }
+
+  /*
+   * Built-in read-only security sources ("Your logs" and "Your OneUptime
+   * data") start on for every new project whose plan includes telemetry
+   * features, so attacks in logs, traces, network flows, session replays,
+   * cloud audit logs (and the audit log on Enterprise) show up without a
+   * manual flip of every switch. Idempotent.
+   */
+  @CaptureSpan()
+  public async addDefaultSecuritySources(createdItem: Model): Promise<Model> {
+    if (createdItem.reseller?.enableTelemetryFeatures === false) {
+      return createdItem;
+    }
+
+    if (
+      createdItem.resellerId &&
+      createdItem.reseller?.enableTelemetryFeatures !== true
+    ) {
+      const reseller: Reseller | null = await ResellerService.findOneById({
+        id: createdItem.resellerId,
+        select: {
+          _id: true,
+          enableTelemetryFeatures: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!reseller?.enableTelemetryFeatures) {
+        return createdItem;
+      }
+    }
+
+    await SecuritySourceDefaultValues.addDefaultSecuritySources(
+      createdItem.id!,
+    );
 
     return createdItem;
   }

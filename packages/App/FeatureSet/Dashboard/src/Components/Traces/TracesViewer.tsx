@@ -101,6 +101,7 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import TraceRow from "./TraceRow";
+import TraceListHeader from "./TraceListHeader";
 import SpanDetailsPanel from "./SpanDetailsPanel";
 import TelemetrySavedViewsControl from "../Telemetry/TelemetrySavedViewsControl";
 import TelemetryFirstStepsEmptyState from "../Telemetry/TelemetryFirstStepsEmptyState";
@@ -118,6 +119,19 @@ import {
   SavedViewFilterTuple,
 } from "Common/Utils/Telemetry/SavedViewFilters";
 import TraceSavedView from "Common/Models/DatabaseModels/TraceSavedView";
+import {
+  DEFAULT_TRACE_SORT_FIELD,
+  DEFAULT_TRACE_SORT_ORDER,
+  TraceSortField,
+  TraceSortState,
+  buildTraceSortUrlParams,
+  getNextTraceSort,
+  isDefaultTraceSort,
+  readTraceSortFromSavedView,
+  readTraceSortFromUrl,
+  toSpanApiSort,
+  toTraceSortSavedViewFields,
+} from "Common/Types/Telemetry/TraceSort";
 import TelemetrySavedViewState from "Common/Types/Telemetry/TelemetrySavedViewState";
 import Search from "Common/Types/BaseDatabase/Search";
 import TracesAnalyticsView, {
@@ -503,6 +517,8 @@ interface InitialUrlState {
   timeRange: RangeStartAndEndDateTime;
   page: number;
   pageSize: number;
+  sortField: TraceSortField;
+  sortOrder: SortOrder;
   viewMode: "spans" | "analytics";
   // Which spans the list shows: Entry (the default), Root or All spans.
   spanType: TraceSpanType;
@@ -607,6 +623,12 @@ function readInitialUrlState(defaultSpanType: TraceSpanType): InitialUrlState {
       ? Math.max(1, parseInt(pageSizeRaw, 10))
       : DEFAULT_PAGE_SIZE;
 
+  const initialSort: TraceSortState = readTraceSortFromUrl(
+    (name: string): string | null => {
+      return params.get(name);
+    },
+  );
+
   const viewMode: "spans" | "analytics" =
     params.get("view") === "analytics" ? "analytics" : "spans";
 
@@ -641,6 +663,8 @@ function readInitialUrlState(defaultSpanType: TraceSpanType): InitialUrlState {
     timeRange,
     page,
     pageSize,
+    sortField: initialSort.field,
+    sortOrder: initialSort.order,
     viewMode,
     spanType,
     savedViewId,
@@ -863,6 +887,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           },
         page: 1,
         pageSize: props.limit || DEFAULT_PAGE_SIZE,
+        sortField: DEFAULT_TRACE_SORT_FIELD,
+        sortOrder: DEFAULT_TRACE_SORT_ORDER,
         viewMode: "spans",
         // Host scope may pin it; a snapshot otherwise shows every span it matched.
         spanType: spanScope.rootOnly ? TraceSpanType.Root : defaultSpanType,
@@ -928,6 +954,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   const [resultTotalRefreshKey, setResultTotalRefreshKey] = useState<number>(0);
   const [page, setPage] = useState<number>(initialUrlState.page);
   const [pageSize, setPageSize] = useState<number>(initialUrlState.pageSize);
+  const [sortField, setSortField] = useState<TraceSortField>(
+    initialUrlState.sortField,
+  );
+  const [sortOrder, setSortOrder] = useState<SortOrder>(
+    initialUrlState.sortOrder,
+  );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   /*
@@ -1718,6 +1750,16 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     if (pageSize !== DEFAULT_PAGE_SIZE) {
       params.set("pageSize", String(pageSize));
     }
+    const sortParams: Dictionary<string | null> = buildTraceSortUrlParams({
+      field: sortField,
+      order: sortOrder,
+    });
+    for (const name of Object.keys(sortParams)) {
+      const value: string | null = sortParams[name] ?? null;
+      if (value) {
+        params.set(name, value);
+      }
+    }
     if (viewMode === "analytics") {
       params.set("view", "analytics");
     }
@@ -1745,6 +1787,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     timeRange,
     page,
     pageSize,
+    sortField,
+    sortOrder,
     viewMode,
     spanType,
     defaultSpanType,
@@ -1870,10 +1914,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           limit: pageSize,
           skip: skip,
           select: listSelect,
-          sort: { startTime: SortOrder.Descending } as Record<
-            string,
-            SortOrder
-          >,
+          sort: toSpanApiSort({ field: sortField, order: sortOrder }),
           requestOptions: {},
         });
         if (isSuperseded()) {
@@ -1917,7 +1958,16 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         }
       }
     },
-    [baseQuery, page, pageSize, listSelect, viewMode, timeRange],
+    [
+      baseQuery,
+      page,
+      pageSize,
+      sortField,
+      sortOrder,
+      listSelect,
+      viewMode,
+      timeRange,
+    ],
   );
 
   /*
@@ -2655,11 +2705,14 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   }, [fetchHistogramAndFacets]);
 
   /*
-   * Traces list is always sorted newest-first (`startTime: Descending`).
-   * Gate live polling on page 1, newest-first sort, list view, and not
-   * auto-paused while inspecting or scrolled away — matching LogsViewer.
+   * Gate live polling on page 1, newest-first sort (`startTime: Descending`),
+   * list view, and not auto-paused while inspecting or scrolled away —
+   * matching LogsViewer.
    */
-  const isNewestFirstSort: boolean = true;
+  const isNewestFirstSort: boolean = isDefaultTraceSort({
+    field: sortField,
+    order: sortOrder,
+  });
   const isLivePollingEligible: boolean =
     isLive &&
     !isLiveAutoPaused &&
@@ -2693,6 +2746,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         if (page !== 1) {
           setPage(1);
         }
+        if (sortField !== DEFAULT_TRACE_SORT_FIELD) {
+          setSortField(DEFAULT_TRACE_SORT_FIELD);
+        }
+        if (sortOrder !== DEFAULT_TRACE_SORT_ORDER) {
+          setSortOrder(DEFAULT_TRACE_SORT_ORDER);
+        }
         setLiveResumeOverride(false);
       } else {
         setIsScrollAutoPaused(false);
@@ -2700,7 +2759,23 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       }
       setIsLive(nextLive);
     },
-    [page],
+    [page, sortField, sortOrder],
+  );
+
+  const handleSortChange: (clickedField: TraceSortField) => void = useCallback(
+    (clickedField: TraceSortField): void => {
+      const nextSort: TraceSortState = getNextTraceSort(
+        { field: sortField, order: sortOrder },
+        clickedField,
+      );
+      setSortField(nextSort.field);
+      setSortOrder(nextSort.order);
+      setPage(1);
+      if (!isDefaultTraceSort(nextSort)) {
+        setIsLive(false);
+      }
+    },
+    [sortField, sortOrder],
   );
 
   const handleLiveResume: () => void = useCallback((): void => {
@@ -3825,7 +3900,11 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       Boolean(props.timeRangeOverride) ||
       initialUrlState.search.length > 0 ||
       initialUrlState.filters.length > 0 ||
-      initialUrlState.timeRange.range !== TimeRange.PAST_ONE_HOUR
+      initialUrlState.timeRange.range !== TimeRange.PAST_ONE_HOUR ||
+      !isDefaultTraceSort({
+        field: initialUrlState.sortField,
+        order: initialUrlState.sortOrder,
+      })
     );
   }, [initialUrlState, props.timeRangeOverride, hostOwnsView]);
 
@@ -3841,8 +3920,17 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         pageSize: pageSize,
         // spanType, and rootOnly for readers that only know it.
         ...toTraceSpanTypeSavedViewFields(spanType),
+        ...toTraceSortSavedViewFields({ field: sortField, order: sortOrder }),
       };
-    }, [submittedSearch, activeFilters, timeRange, pageSize, spanType]);
+    }, [
+      submittedSearch,
+      activeFilters,
+      timeRange,
+      pageSize,
+      spanType,
+      sortField,
+      sortOrder,
+    ]);
 
   // Apply a saved view's state back into the explorer.
   const applySavedViewState: (state: TelemetrySavedViewState) => void =
@@ -3879,6 +3967,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
          * either) opens the default, entry spans.
          */
         setSpanType(readTraceSpanTypeFromSavedView(state, defaultSpanType));
+        const nextSort: TraceSortState = readTraceSortFromSavedView(state);
+        setSortField(nextSort.field);
+        setSortOrder(nextSort.order);
+        if (!isDefaultTraceSort(nextSort)) {
+          setIsLive(false);
+        }
         setPage(1);
       },
       [defaultSpanType],
@@ -4206,6 +4300,13 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
        * entry spans are counted as such.
        */
       itemLabel={getTraceSpanTypeItemLabel(spanType)}
+      listHeader={
+        <TraceListHeader
+          sortField={sortField}
+          sortOrder={sortOrder}
+          onSortChange={handleSortChange}
+        />
+      }
       renderRow={(span: Span): ReactElement => {
         /*
          * A loaded Service renders exactly as before; any other entity (a RUM

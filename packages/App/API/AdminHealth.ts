@@ -149,12 +149,11 @@ import { ClickhouseInsertRefusal } from "Common/Types/AnalyticsDatabase/Clickhou
 import ProbeReplicaDiagnosticsStore, {
   FleetProbeDescriptor,
 } from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
-import ProbesForFleetDiagnostics from "Common/Server/Utils/Probe/ProbesForFleetDiagnostics";
 import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
   TlsCertificateExpirySummary,
+  TlsCertificateNotIssuedItem,
 } from "Common/Server/Utils/Greenlock/Greenlock";
-import CustomDomainPages from "Common/Server/Utils/CustomDomain/CustomDomainPages";
 import ServedCertificate from "Common/Server/Utils/InstanceHealth/ServedCertificate";
 import { ServedCertificateFact } from "Common/Types/InstallationHealth/ServedCertificate";
 import UploadedCertificateExpiry, {
@@ -2199,20 +2198,33 @@ function toValkeyDoctorSnapshot(
 }
 
 /*
- * What the replicas of the connected probes report, for OneUptime Health's
- * findings, the support bundle and the Probe replicas card of Health >
- * Global Probes (/probe-replicas): every connected global probe first,
- * then the custom probes that reported last, up to
- * MAX_FLEET_PROBES_FOR_DIAGNOSTICS, so the global probes are never left
- * out where many custom probes are connected (#12956).
+ * Per-replica diagnostics for the installation's connected global probes.
+ * Customer custom probes (`isGlobalProbe: false`) belong to their projects
+ * and are never listed on Admin Health > Global Probes (`/admin/health/probes`),
+ * so filtering by `isGlobalProbe: true` prevents tenant probe noise from
+ * flooding the master admin dashboard or crowding global probes out of the
+ * 200-probe query cap (#13012).
  */
 export async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
   if (!PostgresAppInstance.getDataSource() || !Redis.isConnected()) {
     return null;
   }
 
-  const probes: Array<FleetProbeDescriptor> =
-    await ProbesForFleetDiagnostics.read(MAX_FLEET_PROBES_FOR_DIAGNOSTICS);
+  const probes: Array<Probe> = await ProbeService.findBy({
+    query: {
+      isGlobalProbe: true,
+      connectionStatus: ProbeConnectionStatus.Connected,
+    },
+    select: {
+      _id: true,
+      name: true,
+    },
+    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
 
   if (probes.length === 0) {
     return {
@@ -2223,7 +2235,18 @@ export async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnostics
     };
   }
 
-  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(probes);
+  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(
+    probes
+      .filter((probe: Probe): boolean => {
+        return Boolean(probe.id);
+      })
+      .map((probe: Probe): FleetProbeDescriptor => {
+        return {
+          id: probe.id!,
+          name: probe.name,
+        };
+      }),
+  );
 }
 
 /*
@@ -2741,6 +2764,71 @@ async function readTlsCertificateExpirySummary(): Promise<TlsCertificateExpirySu
   }
 
   return await GreenlockUtil.getTlsCertificateExpirySummary();
+}
+
+/*
+ * Only the installation's own primary HOST TLS certificate belongs on the
+ * master admin health dashboard (`What needs attention` / `/admin/settings/host`).
+ * Customer custom domain certificates (status pages, dashboards, forms) and
+ * orphaned certificates from deleted resources belong to their projects and
+ * resources, never to master admin server health (#13012).
+ */
+export async function readPrimaryHostTlsCertificateIssues(): Promise<Array<InstallationHealthTlsCertificateIssue> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const primaryHostCert: TlsCertificateDiagnosticItem | null =
+    await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic();
+
+  if (!primaryHostCert) {
+    // HOST's failed first order: no certificate yet (#12970).
+    const notIssued: TlsCertificateNotIssuedItem | null =
+      await GreenlockUtil.getPrimaryHostTlsCertificateNotIssued();
+
+    if (!notIssued) {
+      return [];
+    }
+
+    return [
+      {
+        domain: notIssued.domain,
+        isPrimaryHost: true,
+        status: "not_issued",
+        daysUntilExpiry: 0,
+        recentOrderFailures: notIssued.recentOrderFailures,
+        lastOrderError: notIssued.lastOrderError
+          ? scrubSecretsFromText(notIssued.lastOrderError)
+          : null,
+        lastOrderCause: notIssued.lastOrderCause || null,
+      },
+    ];
+  }
+
+  const hasIssue: boolean =
+    primaryHostCert.status === "expired" ||
+    primaryHostCert.status === "expiring_soon" ||
+    primaryHostCert.recentOrderFailures >=
+      GreenlockUtil.DEFAULT_REPEATED_FAILURE_THRESHOLD;
+
+  if (!hasIssue) {
+    return [];
+  }
+
+  return [
+    {
+      domain: primaryHostCert.domain,
+      isPrimaryHost: true,
+      status: primaryHostCert.status,
+      daysUntilExpiry: primaryHostCert.daysUntilExpiry,
+      recentOrderFailures: primaryHostCert.recentOrderFailures,
+      lastOrderError: primaryHostCert.lastOrderError
+        ? scrubSecretsFromText(primaryHostCert.lastOrderError)
+        : null,
+      // What OneUptime read in its last failed order, for HOST's fix (#12969).
+      lastOrderCause: primaryHostCert.lastOrderCause || null,
+    },
+  ];
 }
 
 function serializeTlsDiagnosticItem(
@@ -3347,86 +3435,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   tlsCertificateIssues:
     async (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
-      const summary: TlsCertificateExpirySummary | null =
-        await readTlsCertificateExpirySummary();
-
-      if (!summary) {
-        return null;
-      }
-
-      const byDomain: Map<string, InstallationHealthTlsCertificateIssue> =
-        new Map<string, InstallationHealthTlsCertificateIssue>();
-
-      for (const item of [
-        ...summary.expired,
-        ...summary.repeatedFailures,
-        ...summary.expiringSoon,
-      ]) {
-        if (byDomain.has(item.domain)) {
-          continue;
-        }
-
-        byDomain.set(item.domain, {
-          domain: item.domain,
-          status: item.status,
-          daysUntilExpiry: item.daysUntilExpiry,
-          recentOrderFailures: item.recentOrderFailures,
-          lastOrderError: item.lastOrderError
-            ? scrubSecretsFromText(item.lastOrderError)
-            : null,
-          isPrimaryHost: item.isPrimaryHost,
-          lastOrderCause: item.lastOrderCause || null,
-        });
-      }
-
-      // HOST's failed first order: no certificate yet (#12970).
-      if (
-        summary.primaryHostNotIssued &&
-        !byDomain.has(summary.primaryHostNotIssued.domain)
-      ) {
-        byDomain.set(summary.primaryHostNotIssued.domain, {
-          domain: summary.primaryHostNotIssued.domain,
-          status: "not_issued",
-          daysUntilExpiry: 0,
-          recentOrderFailures: summary.primaryHostNotIssued.recentOrderFailures,
-          lastOrderError: summary.primaryHostNotIssued.lastOrderError
-            ? scrubSecretsFromText(summary.primaryHostNotIssued.lastOrderError)
-            : null,
-          isPrimaryHost: true,
-          lastOrderCause: summary.primaryHostNotIssued.lastOrderCause || null,
-        });
-      }
-
-      /*
-       * The projects of the custom domains, which the finding links
-       * (#12969). Not read, they are only not linked.
-       */
-      const projectIdsByDomain: Map<
-        string,
-        Array<string>
-      > = await CustomDomainPages.getProjectIdsByDomain(
-        Array.from(byDomain.values())
-          .filter((issue: InstallationHealthTlsCertificateIssue): boolean => {
-            return !issue.isPrimaryHost;
-          })
-          .map((issue: InstallationHealthTlsCertificateIssue): string => {
-            return issue.domain;
-          }),
-      ).catch((): Map<string, Array<string>> => {
-        return new Map<string, Array<string>>();
-      });
-
-      for (const issue of byDomain.values()) {
-        const projectIds: Array<string> | undefined = projectIdsByDomain.get(
-          issue.domain,
-        );
-
-        if (projectIds && projectIds.length > 0) {
-          issue.projectIds = projectIds;
-        }
-      }
-
-      return Array.from(byDomain.values());
+      return await readPrimaryHostTlsCertificateIssues();
     },
   /*
    * The certificate people get at HOST, read from this server (#12970):

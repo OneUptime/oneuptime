@@ -6972,5 +6972,12 @@
   "Cloudflare": "Cloudflare",
   "Check-in with oneuptime.com": "Check-in bij oneuptime.com",
   "Mobile app push notifications": "Pushmeldingen van de mobiele app",
-  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "Netwerk en domeinen: uw adres, IP-adressen van bezoekers waarvandaan meerdere mensen zich aanmeldden, aangepaste domeinen en uitgaande diensten"
+  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "Netwerk en domeinen: uw adres, IP-adressen van bezoekers waarvandaan meerdere mensen zich aanmeldden, aangepaste domeinen en uitgaande diensten",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "Activeer of verleng de Enterprise-licentie in het beheerdashboard om dit weer te kunnen wijzigen.",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "Activeer in het beheerdashboard een licentie die dit omvat om dit weer te kunnen wijzigen.",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "Alles hier kan worden gewijzigd tijdens de proefperiode van {{trialDays}} dagen van een installatie zonder licentie, of tijdens de respijtperiode van {{graceDays}} dagen nadat een licentie is verlopen. Daarna geldt: {{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise-licentie vereist: instellingen voor hulp en ondersteuning kunnen niet worden gewijzigd en de standaardwaarden van OneUptime worden getoond.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Uw Enterprise-licentie omvat geen instellingen voor hulp en ondersteuning: ze kunnen niet worden gewijzigd en de standaardwaarden van OneUptime worden getoond.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Geen geldige Enterprise-licentie: links voor hulp en ondersteuning keren terug naar de standaardwaarden van OneUptime wanneer de proef- of respijtperiode afloopt.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Elke plek toont de standaardlinks en -berichten van OneUptime. Uw opgeslagen instellingen blijven bewaard en gelden weer zodra een licentie is geactiveerd."
 }

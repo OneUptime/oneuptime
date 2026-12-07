@@ -51,6 +51,7 @@ import {
   buildSpanPanelLogQuery,
 } from "../../Utils/TraceCorrelatedSignals";
 import LlmSpanPanel from "./LlmSpanPanel";
+import CompactStackTrace from "../Exceptions/CompactStackTrace";
 import SpanPodExceptions from "./TraceDetail/SpanPodExceptions";
 import SpanPodLogs from "./TraceDetail/SpanPodLogs";
 import { getPodNameFromSpanAttributes } from "../../Utils/TracePodLogs";
@@ -903,7 +904,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                                   {message}
                                 </span>
                               )}
-                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-red-400">
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-red-700">
                                 {exception.exceptionType && (
                                   <span className="font-mono">
                                     {exception.exceptionType}
@@ -930,6 +931,11 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                               </Link>
                             )}
                           </div>
+                          {exception.stackTrace && (
+                            <CompactStackTrace
+                              stackTrace={exception.stackTrace}
+                            />
+                          )}
                         </li>
                       );
                     },

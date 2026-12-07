@@ -1,4 +1,55 @@
-jest.mock("../../../Server/Infrastructure/Redis", () => {
+import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
+import { EnterpriseServerModuleShape } from "Common/Server/Enterprise/EnterpriseServerModule";
+import UserMiddleware from "Common/Server/Middleware/UserAuthorization";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
+import {
+  ExpressApplication,
+  ExpressJson,
+  ExpressRouter,
+  createExpressApp,
+} from "Common/Server/Utils/Express";
+import { expressErrorHandler } from "Common/Server/Utils/StartServer";
+import {
+  createLicenseSnapshot,
+  createLicenseSnapshotWithStatus,
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "Common/Tests/Server/Enterprise/FakeEnterpriseModule";
+import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillingFlag";
+import Email from "Common/Types/Email";
+import {
+  HELP_AND_SUPPORT_LINKS_ROUTE,
+  HELP_AND_SUPPORT_SETTINGS_ROUTE,
+  HelpAndSupportProblems,
+  HelpAndSupportSettings,
+  HelpChoice,
+  HelpItem,
+  getDefaultHelpAndSupportSettings,
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
+import {
+  HelpAndSupportAnswer,
+  parseHelpAndSupportAnswer,
+} from "Common/Types/HelpAndSupport/HelpAndSupportAnswer";
+import { JSONObject } from "Common/Types/JSON";
+import JSONWebTokenData from "Common/Types/JsonWebTokenData";
+import ObjectID from "Common/Types/ObjectID";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import http from "http";
+import { AddressInfo } from "net";
+import { createHelpAndSupportRouter } from "../../../Server/HelpAndSupport/API/HelpAndSupportAPI";
+import helpAndSupportProvider from "../../../Server/HelpAndSupport/HelpAndSupportProvider";
+
+jest.mock("Common/Server/Infrastructure/Redis", () => {
   return {
     __esModule: true,
     default: {
@@ -8,7 +59,7 @@ jest.mock("../../../Server/Infrastructure/Redis", () => {
   };
 });
 
-jest.mock("../../../Server/Utils/Logger", () => {
+jest.mock("Common/Server/Utils/Logger", () => {
   return {
     __esModule: true,
     default: {
@@ -21,13 +72,13 @@ jest.mock("../../../Server/Utils/Logger", () => {
   };
 });
 
-jest.mock("../../../Server/Middleware/UserAuthorization", () => {
+jest.mock("Common/Server/Middleware/UserAuthorization", () => {
   const actual: { default: Record<string, unknown> } = jest.requireActual(
-    "../../../Server/Middleware/UserAuthorization",
+    "Common/Server/Middleware/UserAuthorization",
   ) as { default: Record<string, unknown> };
 
   const ObjectIdType: new (id: string) => unknown = (
-    jest.requireActual("../../../Types/ObjectID") as {
+    jest.requireActual("Common/Types/ObjectID") as {
       default: new (id: string) => unknown;
     }
   ).default;
@@ -56,65 +107,33 @@ jest.mock("../../../Server/Middleware/UserAuthorization", () => {
   return actual;
 });
 
-import GlobalConfigAPI from "../../../Server/API/GlobalConfigAPI";
-import { IsBillingEnabled } from "../../../Server/EnvironmentConfig";
-import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
-import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
-import HelpAndSupportServerSettings from "../../../Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
-import { ExpressRouter } from "../../../Server/Utils/Express";
-import { expressErrorHandler } from "../../../Server/Utils/StartServer";
-import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
-import Email from "../../../Types/Email";
-import {
-  HELP_AND_SUPPORT_LINKS_ROUTE,
-  HELP_AND_SUPPORT_SETTINGS_ROUTE,
-  HelpAndSupportProblems,
-  HelpAndSupportSettings,
-  HelpChoice,
-  HelpItem,
-  getDefaultHelpAndSupportSettings,
-} from "../../../Types/HelpAndSupport/HelpAndSupport";
-import {
-  HelpAndSupportAnswer,
-  parseHelpAndSupportAnswer,
-} from "../../../Types/HelpAndSupport/HelpAndSupportAnswer";
-import { JSONObject } from "../../../Types/JSON";
-import JSONWebTokenData from "../../../Types/JsonWebTokenData";
-import ObjectID from "../../../Types/ObjectID";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  test,
-} from "@jest/globals";
-import express from "express";
-import http from "http";
-import { AddressInfo } from "net";
-import timers from "timers";
+jest.mock("Common/Server/EnvironmentConfig", () => {
+  const billingFlag: typeof import("Common/Tests/Server/Enterprise/TestBillingFlag") =
+    jest.requireActual(
+      "Common/Tests/Server/Enterprise/TestBillingFlag",
+    ) as typeof import("Common/Tests/Server/Enterprise/TestBillingFlag");
 
-// jsdom has no setImmediate, and Express needs it.
-if (
-  typeof (globalThis as unknown as { setImmediate?: unknown }).setImmediate !==
-  "function"
-) {
-  (globalThis as unknown as { setImmediate: unknown }).setImmediate =
-    timers.setImmediate;
-}
+  return billingFlag.withLiveBillingFlag(
+    jest.requireActual("Common/Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >,
+  );
+});
 
 /*
- * WHERE THE SERVER SENDS ITS PEOPLE FOR HELP, OVER HTTP (#10864-#10866).
+ * ENTERPRISE HELP AND SUPPORT ROUTES, OVER HTTP (#10864-#10866, #13014).
  *
  *   - GET /global-config/help-and-support: the settings page's answer, for
- *     a master admin, read fresh, never cached.
+ *     a master admin, read fresh, never cached — readable even when the
+ *     license has lapsed so admins can view stored settings read-only.
  *   - POST /global-config/help-and-support: one place changed, for a signed-
- *     in master admin only. Every value is checked here whatever the page
- *     checked: a javascript: link, an address with a name, HTML in the
- *     message - each is refused with why, and nothing is saved.
+ *     in master admin only, gated by EnterpriseEdition.assertFeatureAvailable(
+ *     EnterpriseFeature.HelpAndSupport) (402 when license lapsed or excluded).
  *   - GET /global-config/help-and-support/links: the links a signed-in
- *     person sees, a chat invitation among them; nobody else gets them.
+ *     person sees, a chat invitation among them; returns {} when the license
+ *     has lapsed or excludes HelpAndSupport.
+ *   - Router contains routes only, no router.use() layers.
  */
 
 interface HttpResult {
@@ -198,6 +217,16 @@ function session(isMasterAdmin: boolean): JSONWebTokenData {
   } as JSONWebTokenData;
 }
 
+describe("Enterprise Help and Support router", () => {
+  test("contains routes only, with no router.use() layers", () => {
+    const router: ExpressRouter = createHelpAndSupportRouter();
+
+    expect(EnterpriseServerModuleShape.findLayersWithoutRoute(router)).toEqual(
+      [],
+    );
+  });
+});
+
 describe("help and support, over HTTP", () => {
   let server: http.Server;
   let port: number;
@@ -205,11 +234,9 @@ describe("help and support, over HTTP", () => {
   let save: ReturnType<typeof jest.spyOn>;
 
   beforeAll(async () => {
-    const app: express.Express = express();
-    app.use(express.json());
-    const router: ExpressRouter = express.Router();
-    router.use(new GlobalConfigAPI().getRouter());
-    app.use("/api", router);
+    const app: ExpressApplication = createExpressApp();
+    app.use(ExpressJson());
+    app.use("/api", createHelpAndSupportRouter());
     app.use(expressErrorHandler);
 
     server = http.createServer(app);
@@ -230,6 +257,11 @@ describe("help and support, over HTTP", () => {
   });
 
   beforeEach(() => {
+    setTestBillingEnabled(false);
+    installFakeEnterpriseModule({
+      snapshot: createLicenseSnapshotWithStatus("valid"),
+    });
+
     stored = getDefaultHelpAndSupportSettings();
     stored[HelpItem.Chat] = {
       choice: HelpChoice.Link,
@@ -241,13 +273,13 @@ describe("help and support, over HTTP", () => {
     };
 
     jest
-      .spyOn(HelpAndSupportServerSettings, "getSettings")
+      .spyOn(helpAndSupportProvider, "getSettings")
       .mockImplementation(async (): Promise<HelpAndSupportSettings> => {
         return stored;
       });
 
     save = jest
-      .spyOn(HelpAndSupportServerSettings, "save")
+      .spyOn(helpAndSupportProvider, "save")
       .mockImplementation(async (): Promise<HelpAndSupportSettings> => {
         return stored;
       });
@@ -268,6 +300,8 @@ describe("help and support, over HTTP", () => {
   });
 
   afterEach(() => {
+    uninstallEnterpriseModule();
+    setTestBillingEnabled(false);
     jest.restoreAllMocks();
   });
 
@@ -303,14 +337,30 @@ describe("help and support, over HTTP", () => {
         value: "https://join.slack.com/t/acme/shared_invite/zt-secret",
       });
       expect(answer?.adminNotificationEmail).toBe("admins@example.com");
-      /*
-       * Whether this server is OneUptime Cloud - billing on, as Common Test
-       * runs, or a self-hosted server's - which decides where Give
-       * feedback's default goes.
-       */
-      expect(answer?.isOneUptimeCloud).toBe(IsBillingEnabled);
+      expect(answer?.isOneUptimeCloud).toBe(false);
       expect(typeof answer?.canSendEmail).toBe("boolean");
       expect(answer?.isProductRenamed).toBe(false);
+    });
+
+    test("remains readable by a master admin even when the Enterprise license has lapsed", async () => {
+      installFakeEnterpriseModule({
+        snapshot: createLicenseSnapshotWithStatus("expired"),
+      });
+      signedInAs(true);
+
+      const result: HttpResult = await request({
+        port,
+        path: HELP_AND_SUPPORT_SETTINGS_ROUTE,
+        method: "GET",
+      });
+
+      expect(result.status).toBe(200);
+      const answer: HelpAndSupportAnswer | null = parseHelpAndSupportAnswer(
+        result.body,
+      );
+      expect(answer?.settings[HelpItem.Chat].value).toBe(
+        "https://join.slack.com/t/acme/shared_invite/zt-secret",
+      );
     });
 
     test("someone who is not a master admin is refused, and told nothing", async () => {
@@ -329,7 +379,7 @@ describe("help and support, over HTTP", () => {
   });
 
   describe("changing one place", () => {
-    test("a master admin saves an address of the server's own, kept as the rules keep it", async () => {
+    test("a master admin saves an address of the server's own with a valid Enterprise license", async () => {
       signedInAs(true);
 
       const result: HttpResult = await request({
@@ -351,6 +401,66 @@ describe("help and support, over HTTP", () => {
       });
       expect(parseHelpAndSupportAnswer(result.body)).not.toBeNull();
     });
+
+    test("allows saving during grace period and on OneUptime Cloud", async () => {
+      signedInAs(true);
+
+      installFakeEnterpriseModule({
+        snapshot: createLicenseSnapshotWithStatus("grace"),
+      });
+      const graceResult: HttpResult = await request({
+        port,
+        path: HELP_AND_SUPPORT_SETTINGS_ROUTE,
+        method: "POST",
+        body: { item: "gitHub", choice: "hidden" },
+      });
+      expect(graceResult.status).toBe(200);
+
+      setTestBillingEnabled(true);
+      installFakeEnterpriseModule({
+        snapshot: createLicenseSnapshotWithStatus("expired"),
+      });
+      const cloudResult: HttpResult = await request({
+        port,
+        path: HELP_AND_SUPPORT_SETTINGS_ROUTE,
+        method: "POST",
+        body: { item: "gitHub", choice: "hidden" },
+      });
+      expect(cloudResult.status).toBe(200);
+      expect(save).toHaveBeenCalledTimes(2);
+    });
+
+    test.each([
+      ["expired license", createLicenseSnapshotWithStatus("expired")],
+      [
+        "missing license after trial",
+        createLicenseSnapshotWithStatus("missing"),
+      ],
+      ["invalid license", createLicenseSnapshotWithStatus("invalid")],
+      [
+        "license without HelpAndSupport",
+        createLicenseSnapshot({ features: [EnterpriseFeature.SCIM] }),
+      ],
+    ])(
+      "returns 402 Payment Required and saves nothing with %s",
+      async (
+        _label: string,
+        snapshot: ReturnType<typeof createLicenseSnapshot>,
+      ) => {
+        installFakeEnterpriseModule({ snapshot });
+        signedInAs(true);
+
+        const result: HttpResult = await request({
+          port,
+          path: HELP_AND_SUPPORT_SETTINGS_ROUTE,
+          method: "POST",
+          body: { item: "gitHub", choice: "hidden" },
+        });
+
+        expect(result.status).toBe(402);
+        expect(save).not.toHaveBeenCalled();
+      },
+    );
 
     test.each([
       [
@@ -466,6 +576,27 @@ describe("help and support, over HTTP", () => {
       });
       // The sign-in message is the server's to show, not a link of this answer.
       expect(result.raw).not.toContain("Ask the IT service desk.");
+    });
+
+    test("answers {} when the Enterprise license has lapsed or excludes HelpAndSupport", async () => {
+      for (const snapshot of [
+        createLicenseSnapshotWithStatus("expired"),
+        createLicenseSnapshotWithStatus("missing"),
+        createLicenseSnapshot({ features: [EnterpriseFeature.SCIM] }),
+      ]) {
+        installFakeEnterpriseModule({ snapshot });
+
+        const result: HttpResult = await request({
+          port,
+          path: HELP_AND_SUPPORT_LINKS_ROUTE,
+          method: "GET",
+          userId: ObjectID.generate().toString(),
+        });
+
+        expect(result.status).toBe(200);
+        expect(result.body).toEqual({});
+        expect(result.raw).not.toContain("zt-secret");
+      }
     });
 
     test("nobody signed in reads them", async () => {

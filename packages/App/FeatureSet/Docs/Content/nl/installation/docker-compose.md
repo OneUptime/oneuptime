@@ -171,6 +171,55 @@ Hij controleert of PostgreSQL, Valkey en ClickHouse antwoorden en of de app gere
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details De zelfstandige snelstart op Unraid uitvoeren met Compose Manager
+Installeer Compose Manager (of Compose Manager Plus) via het tabblad Apps in Unraid en maak daarna blijvende mappen aan op een SSD- of cache-gebaseerde `appdata`-share zodat PostgreSQL, ClickHouse en de gegenereerde geheimen buiten `docker.img` blijven:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Open Docker in Unraid en klik op Add Stack. Plak `https://oneuptime.com/compose.quickstart.yml` in het tabblad Compose en vervang het blok `volumes:` onderaan zodat elk volume aan die mappen wordt gekoppeld:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+De WebGUI van Unraid gebruikt poorten 80 en 443, dus verplaats OneUptime in het tabblad ENV naar andere poorten en stel `HOST` in op het adres en de poort van uw Unraid-server (of zet uw reverse proxy ervoor met `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` en `TRUSTED_PROXY_HOPS=2`):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+In `compose.quickstart.yml` bereikt `probe-1` de service `ingress` via het interne bridge-netwerk `oneuptime`, waardoor het verplaatsen van de hostpoorten de meegeleverde probe niet verbreekt. Klik op Compose Up en open `http://192.168.1.50:8080`.
+:::
+
 ### Volledige installatie vanuit de repository
 
 :::steps

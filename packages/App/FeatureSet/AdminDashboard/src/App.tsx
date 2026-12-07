@@ -32,7 +32,6 @@ import SettingsAuthentication from "./Pages/Settings/Authentication/Index";
 import SettingsSso from "./Pages/Settings/SSO/Index";
 import SettingsProducts from "./Pages/Settings/Products/Index";
 import SettingsConfiguration from "./Pages/Settings/Configuration/Index";
-import SettingsHelpAndSupport from "./Pages/Settings/HelpAndSupport/Index";
 import SettingsGlobalSSOView from "./Pages/Settings/GlobalSSO/View";
 import SettingsGlobalOIDCView from "./Pages/Settings/GlobalOIDC/View";
 import SettingsDataRetention from "./Pages/Settings/DataRetention/Index";
@@ -396,11 +395,6 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.SETTINGS_CONFIGURATION]?.toString() || ""}
           element={<SettingsConfiguration />}
-        />
-
-        <PageRoute
-          path={RouteMap[PageMap.SETTINGS_HELP_AND_SUPPORT]?.toString() || ""}
-          element={<SettingsHelpAndSupport />}
         />
 
         <PageRoute

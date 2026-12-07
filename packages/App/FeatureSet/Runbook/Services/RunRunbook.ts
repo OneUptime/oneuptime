@@ -335,6 +335,9 @@ export default class RunRunbook {
                   triggerDetails: execution.triggerDetails,
                   inputs: execution.inputs,
                   waitForRunnerHere: waitsForRunnerHere,
+                  isCancelled: async (): Promise<boolean> => {
+                    return await this.hasReachedTerminalState(execution._id!);
+                  },
                 },
               );
               span.setStatus({

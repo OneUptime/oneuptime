@@ -6972,5 +6972,12 @@
   "Cloudflare": "Cloudflare",
   "Check-in with oneuptime.com": "oneuptime.com 체크인",
   "Mobile app push notifications": "모바일 앱 푸시 알림",
-  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "네트워크 및 도메인: 접속 주소, 여러 사람이 로그인한 방문자 IP 주소, 사용자 정의 도메인 및 아웃바운드 서비스"
+  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "네트워크 및 도메인: 접속 주소, 여러 사람이 로그인한 방문자 IP 주소, 사용자 정의 도메인 및 아웃바운드 서비스",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "다시 변경하려면 관리 대시보드에서 Enterprise 라이선스를 활성화하거나 갱신하세요.",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "다시 변경하려면 관리 대시보드에서 이 기능이 포함된 라이선스를 활성화하세요.",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "라이선스가 없는 설치의 {{trialDays}}일 평가판 기간이나 라이선스 만료 후 {{graceDays}}일 유예 기간 동안에는 여기 있는 모든 것을 변경할 수 있습니다. 기간이 끝나면: {{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise 라이선스 필요: 도움말 및 지원 설정을 변경할 수 없으며 OneUptime 기본값이 표시됩니다.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Enterprise 라이선스에 도움말 및 지원 설정이 포함되어 있지 않습니다. 변경할 수 없으며 OneUptime 기본값이 표시됩니다.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "유효한 Enterprise 라이선스 없음: 평가판 또는 유예 기간이 끝나면 도움말 및 지원 링크가 OneUptime 기본값으로 돌아갑니다.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "모든 위치에 OneUptime 기본 링크와 메시지가 표시됩니다. 저장된 설정은 유지되며 라이선스가 활성화되면 즉시 다시 적용됩니다."
 }

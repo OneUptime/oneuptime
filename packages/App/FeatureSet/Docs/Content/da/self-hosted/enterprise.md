@@ -53,6 +53,7 @@ Denne side beskriver, hvad hver udgave indeholder, hvordan du kører Enterprise 
 | [Sikkerhedskopier](/docs/installation/backups) af PostgreSQL og ClickHouse til dit eget lager, efter en tidsplan, med gendannelse | Nej | Ja | Ikke relevant |
 | [Brugerdefinerede notifikationskanaler](/docs/self-hosted/custom-notification-channels): tilkald folk gennem din egen tjeneste, for eksempel din virksomheds app | Nej | Ja | Ikke relevant |
 | [Sessionslængde](/docs/self-hosted/session-length): hvor længe folk forbliver logget ind, og hvor længe uden at bruge OneUptime | Nej | Ja | Ikke relevant |
+| [Hjælp og support](/docs/self-hosted/help-and-support): peg support-e-mail, chat, hjælpelinks, feedback, mobilapp-beskeder og loginbeskeder på dit eget team | Nej | Ja | Ikke relevant |
 | Kapacitetsvisning for ClickHouse, kapacitetsadvarsler og automatisk oprydning af disken | Ja | Ja | Ikke relevant |
 | OneUptime-tilstand: hvad der kræver opmærksomhed, kapacitet med advarsler pr. e-mail, besked om nedbrud og tilstandsloggen | Ja | Ja | Ikke relevant |
 | Migreringsstatus, supportpakke, diagnoseprotokoller, globale sonder, låseventetider i PostgreSQL, hvorfor baggrundsjob mislykkedes, hvad der krævede opmærksomhed og hvornår, og hvad der ændrede sig på serveren, i Admin Dashboard | Ja | Ja | Ikke relevant |
@@ -198,6 +199,7 @@ Hvad der stopper, når en licens udløber:
 - **Statussider viser Powered by OneUptime igen.** En side, der skjuler linjen, viser den, indtil en licens aktiveres. Indstillingen bevares.
 - **Planlagte sikkerhedskopier stopper.** Der laves ingen ny sikkerhedskopi. Sikkerhedskopier, der allerede er lavet, bliver på deres destination, og du kan stadig gendanne og slette dem.
 - **Brugerdefinerede kanaler stopper.** Der sendes ingen alarmer eller notifikationer til en brugerdefineret kanal, og ingen tilbydes i vagtregler. Kanalerne og de regler, der bruger dem, bevares, og du kan stadig slette en kanal.
+- **Hjælp og support vender tilbage til OneUptimes standardindstillinger.** Hvert link og hver besked viser OneUptimes standard, indtil en licens aktiveres. Dine gemte indstillinger bevares.
 
 Hvad der **ikke** stopper:
 
@@ -224,6 +226,7 @@ Din konfiguration bliver i databasen. Et skift tilbage til Enterprise-imaget gen
 - **Statussider viser Powered by OneUptime igen.** Indstillingen bliver i databasen og skjuler linjen igen, når du skifter tilbage.
 - **Brugerdefinerede roller, IP-tilladelseslister og adgangskontrol for statussider gælder fortsat.** Deres indstillinger viser en opfordring til at opgradere, med det, der stadig er indstillet, og en knap til at fjerne det.
 - **Sessionslængder holder op med at gælde.** Hvert login varer som i Community Edition. Længderne bliver i databasen og gælder igen, når du skifter tilbage.
+- **Hjælp og support vender tilbage til OneUptimes standardindstillinger.** Dine gemte indstillinger forbliver i databasen og gælder igen, når du skifter tilbage.
 - **Enterprise-indstillingssider viser en opfordring til at opgradere.** Via API'en kan du stadig læse og slette enterprise-konfiguration og nulstille et SCIM-bearer-token, men ikke oprette eller ændre noget andet. Auditlogning kan ikke slås til.
 - **Enterprise-Health-dashboards, Query Console og health-advarslerne for PostgreSQL og Valkey stopper.** Kapacitetsovervågning og oprydning for ClickHouse, migreringsstatus og supportpakken virker fortsat.
 

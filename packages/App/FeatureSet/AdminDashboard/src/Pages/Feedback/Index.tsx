@@ -1,3 +1,5 @@
+import { EnterpriseSettingsPage } from "../../Enterprise/EnterprisePlugins";
+import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
 import AdminModelAPI from "../../Utils/ModelAPI";
 import PageMap from "../../Utils/PageMap";
 import {
@@ -48,7 +50,7 @@ import TableEmptyState, {
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import Column from "Common/UI/Components/Table/Types/Column";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import { BILLING_ENABLED } from "Common/UI/Config";
+import { BILLING_ENABLED, IS_ENTERPRISE_EDITION } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -599,17 +601,28 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
         cardDescription={
           /*
            * Give feedback is also emailed (#8893): on OneUptime Cloud to the
-           * OneUptime team, on a self-hosted server where Settings > Help
-           * and Support sends it (#10865) - its Admin Notification Email
-           * when one is set, by default - never to OneUptime.
+           * OneUptime team, on a self-hosted Enterprise server where
+           * Settings > Help and Support sends it (#10865) - its Admin
+           * Notification Email when one is set, by default - and on the
+           * Community Edition to the Admin Notification Email when one is
+           * set, never to OneUptime.
            */
           BILLING_ENABLED
             ? translationKey(
                 "Answers are kept on this server and read here by its master admins. Give feedback is also emailed to support@oneuptime.com, and scores, never words, go to product analytics.",
               )
-            : translationKey(
-                "Answers are kept on this server and read here by its master admins. Give feedback also goes where Settings › Help and Support sends it, the Admin Notification Email by default. Nothing goes to OneUptime.",
-              )
+            : IS_ENTERPRISE_EDITION &&
+                (getAdminDashboardPlugins().SettingsPages || []).some(
+                  (page: EnterpriseSettingsPage): boolean => {
+                    return page.path === "help-and-support";
+                  },
+                )
+              ? translationKey(
+                  "Answers are kept on this server and read here by its master admins. Give feedback also goes where Settings › Help and Support sends it, the Admin Notification Email by default. Nothing goes to OneUptime.",
+                )
+              : translationKey(
+                  "Answers are kept on this server and read here by its master admins. Give feedback is also emailed to the Admin Notification Email, when one is set. Nothing is sent to OneUptime.",
+                )
         }
         title="Ask people how things went"
         getDescription={(isOn: boolean): string => {

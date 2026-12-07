@@ -6972,5 +6972,12 @@
   "Cloudflare": "Cloudflare",
   "Check-in with oneuptime.com": "Check-in con oneuptime.com",
   "Mobile app push notifications": "Notifiche push dell'app mobile",
-  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "Rete e domini: il tuo indirizzo, indirizzi IP dei visitatori da cui hanno effettuato l'accesso più persone, domini personalizzati e servizi in uscita"
+  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "Rete e domini: il tuo indirizzo, indirizzi IP dei visitatori da cui hanno effettuato l'accesso più persone, domini personalizzati e servizi in uscita",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "Attiva o rinnova la licenza Enterprise nel pannello di amministrazione per poterla modificare di nuovo.",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "Attiva nel pannello di amministrazione una licenza che la includa per poterla modificare di nuovo.",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "Qui tutto può essere modificato durante la prova di {{trialDays}} giorni di un'installazione senza licenza o durante il periodo di tolleranza di {{graceDays}} giorni dopo la scadenza di una licenza. Al termine: {{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Licenza Enterprise necessaria: le impostazioni di aiuto e supporto non possono essere modificate e vengono mostrati i valori predefiniti di OneUptime.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "La tua licenza Enterprise non include le impostazioni di aiuto e supporto: non possono essere modificate e vengono mostrati i valori predefiniti di OneUptime.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Nessuna licenza Enterprise valida: i collegamenti di aiuto e supporto tornano ai valori predefiniti di OneUptime al termine della prova o del periodo di tolleranza.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Ogni sezione mostra i collegamenti e i messaggi predefiniti di OneUptime. Le impostazioni salvate vengono mantenute e si riapplicano non appena si attiva una licenza."
 }

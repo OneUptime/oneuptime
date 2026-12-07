@@ -6972,5 +6972,12 @@
   "Cloudflare": "Cloudflare",
   "Check-in with oneuptime.com": "Innsjekk hos oneuptime.com",
   "Mobile app push notifications": "Push-varslinger i mobilappen",
-  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "Nettverk og domener: adressen din, besøkendes IP-adresser som flere personer logget inn fra, egendefinerte domener og utgående tjenester"
+  "Network & domains: your address, visitor IP addresses several people signed in from, custom domains & outbound services": "Nettverk og domener: adressen din, besøkendes IP-adresser som flere personer logget inn fra, egendefinerte domener og utgående tjenester",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "Aktiver eller forny Enterprise-lisensen i administrasjonsdashbordet for å kunne endre dette igjen.",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "Aktiver en lisens som inkluderer det, i administrasjonsdashbordet for å kunne endre dette igjen.",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "Alt her kan endres i prøveperioden på {{trialDays}} dager for en installasjon uten lisens, eller i fristen på {{graceDays}} dager etter at en lisens utløper. Når den er over: {{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise-lisens kreves: innstillinger for hjelp og støtte kan ikke endres, og OneUptimes standardinnstillinger vises.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Enterprise-lisensen din inkluderer ikke innstillinger for hjelp og støtte: de kan ikke endres, og OneUptimes standardinnstillinger vises.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Ingen gyldig Enterprise-lisens: lenker for hjelp og støtte går tilbake til OneUptimes standardinnstillinger når prøveperioden eller fristen er over.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Hvert sted viser OneUptimes standardlenker og -meldinger. De lagrede innstillingene dine beholdes og gjelder igjen så snart en lisens er aktivert."
 }

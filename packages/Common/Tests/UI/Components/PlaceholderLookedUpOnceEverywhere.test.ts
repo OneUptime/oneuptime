@@ -2074,7 +2074,7 @@ describe("the components that hand a tooltip on, and their callers (#8423)", () 
     ).toEqual([[true, true]]);
     expect(
       statesIn(
-        "App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityTelemetrySourcesCard.tsx",
+        "App/FeatureSet/Dashboard/src/Components/AISettings/SecurityCaseAiRespondFirstCard.tsx",
         "<Toggle tooltip>",
       ),
     ).toEqual([[true, true]]);

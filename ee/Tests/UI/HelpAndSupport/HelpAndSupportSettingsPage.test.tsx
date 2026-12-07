@@ -13,7 +13,7 @@ import { createInstance, i18n } from "i18next";
 import path from "path";
 import React, { ReactElement, ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
-import getJestMockFunction, { MockFunction } from "../../MockType";
+import getJestMockFunction, { MockFunction } from "Common/Tests/MockType";
 
 /*
  * ADMIN DASHBOARD > SETTINGS > HELP AND SUPPORT (#10864, #10865, #10866).
@@ -32,23 +32,36 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * Server/API/HelpAndSupportRoutes.test.ts.
  */
 
-const mockFetch: MockFunction = getJestMockFunction();
-const mockPost: MockFunction = getJestMockFunction();
+let mockLicenseMode: string = "editable";
+const mockLicenseFeatureCalls: Array<unknown> = [];
 
 jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/HelpAndSupport/HelpAndSupportApi",
+  "../../../Dashboard/Identity/License/UseEnterpriseLicenseMode",
   () => {
     return {
       __esModule: true,
-      fetchHelpAndSupport: (...args: Array<unknown>): unknown => {
-        return mockFetch(...args);
-      },
-      postHelpItemChange: (...args: Array<unknown>): unknown => {
-        return mockPost(...args);
+      default: (feature: unknown): string => {
+        mockLicenseFeatureCalls.push(feature);
+        return mockLicenseMode;
       },
     };
   },
 );
+
+const mockFetch: MockFunction = getJestMockFunction();
+const mockPost: MockFunction = getJestMockFunction();
+
+jest.mock("../../../AdminDashboard/HelpAndSupport/HelpAndSupportApi", () => {
+  return {
+    __esModule: true,
+    fetchHelpAndSupport: (...args: Array<unknown>): unknown => {
+      return mockFetch(...args);
+    },
+    postHelpItemChange: (...args: Array<unknown>): unknown => {
+      return mockPost(...args);
+    },
+  };
+});
 
 interface MockPageProps {
   title?: string | undefined;
@@ -58,7 +71,7 @@ interface MockPageProps {
 
 const mockPageRenders: Array<MockPageProps> = [];
 
-jest.mock("../../../UI/Components/Page/Page", () => {
+jest.mock("Common/UI/Components/Page/Page", () => {
   return {
     __esModule: true,
     default: (props: MockPageProps): ReactElement => {
@@ -68,19 +81,22 @@ jest.mock("../../../UI/Components/Page/Page", () => {
   };
 });
 
-jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/SideMenu",
-  () => {
-    return {
-      __esModule: true,
-      default: (): null => {
-        return null;
-      },
-    };
-  },
-);
+jest.mock("@oneuptime/admin-dashboard/Pages/Settings/SideMenu", () => {
+  return {
+    __esModule: true,
+    default: (): null => {
+      return null;
+    },
+  };
+});
 
-import SettingsHelpAndSupport from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/HelpAndSupport/Index";
+import SettingsHelpAndSupport from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportSettingsPage";
+import { HELP_AND_SUPPORT_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportPaths";
+import { getEnterpriseSettingsPageRoute } from "@oneuptime/admin-dashboard/Enterprise/EnterprisePlugins";
+import {
+  EnterpriseLicenseMode,
+  LicensedFeature,
+} from "../../../Dashboard/Identity/License/EnterpriseLicenseMode";
 import {
   HELP_AND_SUPPORT_FROM_CONFIGURATION_TEST_ID,
   HELP_AND_SUPPORT_PAGE_TEST_ID,
@@ -90,9 +106,7 @@ import {
   HelpCard,
   getHelpCardTestId,
   getHelpItemTestId,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/HelpAndSupport/HelpAndSupportCopy";
-import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
-import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
+} from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportCopy";
 import {
   DEFAULT_INVITE_MESSAGE,
   HELP_ITEMS,
@@ -103,10 +117,10 @@ import {
   HelpItemSetting,
   INVITE_MESSAGE_MAX_LENGTH,
   getDefaultHelpAndSupportSettings,
-} from "../../../Types/HelpAndSupport/HelpAndSupport";
-import { HelpAndSupportAnswer } from "../../../Types/HelpAndSupport/HelpAndSupportAnswer";
-import { HelpAndSupportSeedProblems } from "../../../Types/HelpAndSupport/HelpAndSupportSeed";
-import Toast from "../../../UI/Utils/Toast";
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
+import { HelpAndSupportAnswer } from "Common/Types/HelpAndSupport/HelpAndSupportAnswer";
+import { HelpAndSupportSeedProblems } from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
+import Toast from "Common/UI/Utils/Toast";
 
 const ADMIN_SRC: string = path.join(
   __dirname,
@@ -114,6 +128,7 @@ const ADMIN_SRC: string = path.join(
   "..",
   "..",
   "..",
+  "packages",
   "App",
   "FeatureSet",
   "AdminDashboard",
@@ -238,6 +253,8 @@ const previewEntries: () => Array<string> = (): Array<string> => {
 };
 
 beforeEach(() => {
+  mockLicenseMode = EnterpriseLicenseMode.Editable;
+  mockLicenseFeatureCalls.length = 0;
   mockFetch.mockReset();
   mockPost.mockReset();
   mockPageRenders.length = 0;
@@ -254,9 +271,11 @@ describe("the page", () => {
     mockFetch.mockResolvedValue(answer());
     await renderPage();
 
-    expect(RouteMap[PageMap.SETTINGS_HELP_AND_SUPPORT]?.toString()).toBe(
-      "/admin/settings/help-and-support",
-    );
+    expect(
+      getEnterpriseSettingsPageRoute(
+        HELP_AND_SUPPORT_SETTINGS_PAGE_PATH,
+      ).toString(),
+    ).toBe("/admin/settings/help-and-support");
 
     const trail: Array<string> = (
       mockPageRenders[mockPageRenders.length - 1]?.breadcrumbLinks || []
@@ -1179,4 +1198,93 @@ describe("what came from the server's configuration", () => {
       "Aus HELP_AND_SUPPORT_SUPPORT_EMAIL (helpAndSupport.supportEmail) in der Konfiguration dieses Servers gesetzt.",
     );
   });
+});
+
+describe("Enterprise license modes on Settings > Help and Support (#13014)", () => {
+  test("asks useEnterpriseLicenseMode for LicensedFeature.HelpAndSupport", async () => {
+    mockFetch.mockResolvedValue(answer());
+    await renderPage();
+
+    expect(mockLicenseFeatureCalls).toContain(LicensedFeature.HelpAndSupport);
+    expect(
+      screen.queryByTestId(
+        "enterprise-setting-license-read-only-notice-help-and-support",
+      ),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId(
+        "enterprise-setting-license-grace-notice-help-and-support",
+      ),
+    ).toBeNull();
+  });
+
+  test("during Grace period: shows warning notice and keeps editing enabled", async () => {
+    mockLicenseMode = EnterpriseLicenseMode.Grace;
+    mockFetch.mockResolvedValue(answer());
+    await renderPage();
+
+    expect(
+      screen.getByTestId(
+        "enterprise-setting-license-grace-notice-help-and-support",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`${getHelpItemTestId(HelpItem.SupportEmail)}-change`),
+    ).not.toBeDisabled();
+    expect(
+      screen.getByTestId(`${getHelpItemTestId(HelpItem.RequestDemo)}-switch`),
+    ).not.toBeDisabled();
+  });
+
+  test.each([
+    [
+      EnterpriseLicenseMode.ReadOnly,
+      "enterprise-setting-license-read-only-notice-help-and-support",
+    ],
+    [
+      EnterpriseLicenseMode.NotIncluded,
+      "enterprise-setting-license-not-included-notice-help-and-support",
+    ],
+  ])(
+    "when license mode is %s: shows danger notice, keeps saved values visible, and disables all switches and Change buttons",
+    async (mode: EnterpriseLicenseMode, expectedNoticeTestId: string) => {
+      mockLicenseMode = mode;
+      mockFetch.mockResolvedValue(
+        answer({
+          [HelpItem.SupportEmail]: {
+            choice: HelpChoice.Email,
+            value: "it-help@acme.example",
+          },
+          [HelpItem.GitHub]: {
+            choice: HelpChoice.Hidden,
+            value: null,
+          },
+        }),
+      );
+      await renderPage();
+
+      expect(screen.getByTestId(expectedNoticeTestId)).toBeInTheDocument();
+      // Saved settings remain visible so admins can inspect them.
+      expect(valueOf(HelpItem.SupportEmail)).toBe("it-help@acme.example");
+      expect(stateOf(HelpItem.GitHub)).toBe("Hidden");
+
+      // Change buttons are disabled and clicking never opens the dialog or saves.
+      const changeBtn: HTMLElement = screen.getByTestId(
+        `${getHelpItemTestId(HelpItem.SupportEmail)}-change`,
+      );
+      expect(changeBtn).toBeDisabled();
+      fireEvent.click(changeBtn);
+      await flush();
+      expect(screen.queryByTestId("modal")).toBeNull();
+
+      // Switch rows are disabled and clicking never calls POST.
+      const demoSwitch: HTMLElement = screen.getByTestId(
+        `${getHelpItemTestId(HelpItem.RequestDemo)}-switch`,
+      );
+      expect(demoSwitch).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(demoSwitch);
+      await flush();
+      expect(mockPost).not.toHaveBeenCalled();
+    },
+  );
 });
