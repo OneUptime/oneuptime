@@ -42,7 +42,6 @@ const mockFetchFeedbackList: MockFunction = getJestMockFunction();
 const mockDeleteFeedbackAnswer: MockFunction = getJestMockFunction();
 
 let askSwitchOnChange: ((isOn: boolean) => void) | undefined;
-let docsSwitchOnChange: ((isOn: boolean) => void) | undefined;
 
 jest.mock("../../../UI/Config", () => {
   const actualConfig: Record<string, unknown> = jest.requireActual(
@@ -92,10 +91,6 @@ jest.mock("../../../UI/Components/ModelSwitch/ModelSwitchCard", () => {
         askSwitchOnChange = props.onChange;
       }
 
-      if (props.column === "keepDocsFeedback") {
-        docsSwitchOnChange = props.onChange;
-      }
-
       return react.createElement(
         "div",
         { "data-testid": props.dataTestId, "data-column": props.column },
@@ -141,6 +136,7 @@ jest.mock("../../../UI/Components/Page/Page", () => {
 
 import FeedbackPage from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Feedback/Index";
 import {
+  FeedbackOverviewMetrics,
   FeedbackQuickFilter,
   computeFeedbackOverviewMetrics,
   formatFeedbackPercent,
@@ -303,7 +299,6 @@ async function renderFeedback(lang: string = "en"): Promise<void> {
 beforeEach(() => {
   billingEnabled = false;
   askSwitchOnChange = undefined;
-  docsSwitchOnChange = undefined;
   resetTabUrlStateForTests();
   mockFetchFeedbackSummary.mockReset();
   mockFetchFeedbackList.mockReset();
@@ -324,7 +319,10 @@ afterEach(() => {
 describe("FeedbackHelpers pure view-model logic", () => {
   test("computes overview metrics across product, docs, and Ask AI for self-hosted vs Cloud", () => {
     const summary: ProductFeedbackAdminSummary = populatedSummary();
-    const selfHosted = computeFeedbackOverviewMetrics(summary, false);
+    const selfHosted: FeedbackOverviewMetrics = computeFeedbackOverviewMetrics(
+      summary,
+      false,
+    );
 
     expect(selfHosted.productAnswers).toBe(3);
     expect(selfHosted.productAnswersWithDetails).toBe(2);
@@ -341,7 +339,10 @@ describe("FeedbackHelpers pure view-model logic", () => {
     expect(selfHosted.totalNeedsAttention).toBe(4);
 
     // On Cloud, docs metrics are excluded.
-    const cloud = computeFeedbackOverviewMetrics(summary, true);
+    const cloud: FeedbackOverviewMetrics = computeFeedbackOverviewMetrics(
+      summary,
+      true,
+    );
     expect(cloud.docsAnswers).toBe(0);
     expect(cloud.docsHelpfulPercent).toBeNull();
     expect(cloud.totalAnswers).toBe(3);
@@ -664,7 +665,9 @@ describe("Responses search, quick filters, drill-down, and empty states", () => 
     const summaryBody: HTMLElement = document.getElementById(
       "admin-feedback-summary-body",
     ) as HTMLElement;
-    const firstRow: HTMLElement = summaryBody.querySelector("tr") as HTMLElement;
+    const firstRow: HTMLElement = summaryBody.querySelector(
+      "tr",
+    ) as HTMLElement;
 
     fireEvent.click(
       within(firstRow).getByRole("button", { name: "View answers" }),

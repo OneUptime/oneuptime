@@ -1,6 +1,7 @@
 import { PRODUCT_TITLES } from "Common/Types/Product/ProductCatalog";
 import ProductKey from "Common/Types/Product/ProductKey";
 import {
+  DocsPageFeedbackSummary,
   GiveFeedbackCategory,
   NEEDS_ATTENTION_GIVE_FEEDBACK_CATEGORIES,
   PRODUCT_FEEDBACK_HARD_SCORE,
@@ -133,7 +134,9 @@ export const computeFeedbackOverviewMetrics: (
     }
   }
 
-  const docsPages = isCloud ? [] : summary?.docsPages || [];
+  const docsPages: Array<DocsPageFeedbackSummary> = isCloud
+    ? []
+    : summary?.docsPages || [];
   let docsAnswers: number = 0;
   let docsHelpful: number = 0;
   let docsNotHelpful: number = 0;
@@ -314,10 +317,13 @@ export const formatFeedbackPercent: (
   language: string,
 ) => string = (percent: number, language: string): string => {
   try {
-    return new Intl.NumberFormat(language === "ar" ? "ar-u-nu-latn" : language, {
-      style: "percent",
-      maximumFractionDigits: 0,
-    }).format(percent / 100);
+    return new Intl.NumberFormat(
+      language === "ar" ? "ar-u-nu-latn" : language,
+      {
+        style: "percent",
+        maximumFractionDigits: 0,
+      },
+    ).format(percent / 100);
   } catch {
     return `${percent}%`;
   }
