@@ -150,7 +150,7 @@ De DNS-server van de sonde kent de hostnaam niet. Controleer de naam, of vul in 
 :::details Pakketverlies en jitter zijn leeg
 De sonde die de controle uitvoerde kan geen pings versturen, dus ze controleerde in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
 
-Het resultaat van de controle zegt dat onder **Gecontroleerd met**, met de reden van de sonde. Om een [aangepaste sonde](/docs/probe/custom-probe) weer te laten pingen, geeft u haar container `CAP_NET_RAW` of stelt u `net.ipv4.ping_group_range` in, en start u haar daarna opnieuw; waar haar netwerk ICMP blokkeert, staat u uitgaand ICMP vanaf de sonde toe. De pagina van de sonde toont onder **Zelfcontroles** of ze pings kan versturen.
+Het resultaat van de controle zegt dat onder **Gecontroleerd met**, met de reden van de sonde. Om een [aangepaste sonde](/docs/probe/custom-probe) weer te laten pingen, geeft u haar container `CAP_NET_RAW` of stelt u `net.ipv4.ping_group_range` in, en start u haar daarna opnieuw; waar haar netwerk ICMP blokkeert, staat u uitgaand ICMP vanaf de sonde toe. De pagina van de sonde toont onder **Zelfcontroles** of ze pings kan versturen. Een globale sonde wordt gedraaid door wie uw OneUptime-server beheert, niet door uw project, dus het resultaat geeft geen reden: kies een andere sonde onder **Configuratie → Sondes en interval**, zoals een aangepaste sonde die pings kan versturen.
 :::
 
 ## Volgende stappen

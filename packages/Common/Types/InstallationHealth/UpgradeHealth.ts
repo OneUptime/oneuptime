@@ -1,6 +1,7 @@
 import { translationKey } from "../Translator";
 import VersionUtil from "../../Utils/VersionUtil";
 import MigrationRunUtil, {
+  MigrationRunPhase,
   MigrationRunSnapshot,
   MigrationRunStatus,
 } from "../Database/MigrationRun";
@@ -36,6 +37,10 @@ import {
  * goes on, stopped once it has been silent for 2 minutes, failed with the
  * error it recorded, and over once it is done. The failures are read only
  * when no newer release has a run: before its runner kept one.
+ *
+ * A run that failed in the migrate Job's check of the major version was
+ * refused before it migrated anything, as it skips one (#13116): running
+ * it again is refused again, so its fix takes the major versions in turn.
  *
  * Pure, with no Node or browser APIs.
  */
@@ -74,6 +79,14 @@ export interface InstallationHealthUpgrade {
   migrationTotal?: number | null | undefined;
   runningForMs?: number | null | undefined;
   silentForMs?: number | null | undefined;
+  /*
+   * The migrate Job refused it before it migrated anything, as it skips a
+   * major version from the one the database is migrated to: its run failed
+   * in MajorVersionCheck (#13116). Left out otherwise, and by a server from
+   * before it, which tells it as any other failure, with the refusal as
+   * its error.
+   */
+  isMajorVersionSkip?: boolean | undefined;
 }
 
 /*
@@ -104,13 +117,21 @@ export const UPGRADE_NO_ERROR_RECORDED: string = "no error was recorded";
  * words of a failed migration's own fix (MigrationFailed, #12889): the
  * release and namespace the pod was told, and the chart of the release the
  * upgrade is to, with --reset-then-reuse-values.
+ *
+ * With migrate.enabled: false the chart renders no migrate Job, and each
+ * pod applies the migrations as it starts (#13067): restarting the new
+ * release's app pods runs it again, and their log holds the error.
  */
 export const INSTALLATION_HEALTH_UPGRADE_STUCK_FIX: Readonly<{
   kubernetes: string;
+  kubernetesWithoutMigrateJob: string;
   dockerCompose: string;
 }> = {
   kubernetes: translationKey(
     "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
+  ),
+  kubernetesWithoutMigrateJob: translationKey(
+    "Fix what the error names, then restart the app's pods, which run the migration again as they start (migrate.enabled: false): kubectl rollout restart deployment -n {{namespace}} {{release}}-app. Their log: kubectl logs -n {{namespace}} -l app={{release}}-app --prefix --tail=-1.",
   ),
   dockerCompose: translationKey(
     "Fix what the error names, then run npm run update again: OneUptime runs the migration again when it starts.",
@@ -158,15 +179,21 @@ export const INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS: Readonly<{
 /*
  * The fix of an upgrade whose runner stopped saying it goes on: see why it
  * stopped, then apply what is left, the install's own way; on an install
- * that does not say what it is, both ways.
+ * that does not say what it is, both ways. On Kubernetes without a migrate
+ * Job (migrate.enabled: false, #13067), what stopped is a pod, which
+ * applies what is left when it starts again.
  */
 export const INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX: Readonly<{
   kubernetes: string;
+  kubernetesWithoutMigrateJob: string;
   dockerCompose: string;
   anyInstall: string;
 }> = {
   kubernetes: translationKey(
     "See why the migrate Job stopped: kubectl describe job -n {{namespace}} -l app={{release}}-migrate, or diagnose.sh. Then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. It applies the migrations that are left.",
+  ),
+  kubernetesWithoutMigrateJob: translationKey(
+    "See why the pod applying the migrations stopped: kubectl get pods -n {{namespace}} shows the pods that restarted, and kubectl describe pod -n {{namespace}} with a pod's name says why. Then restart the app's pods, which apply the migrations that are left as they start (migrate.enabled: false): kubectl rollout restart deployment -n {{namespace}} {{release}}-app.",
   ),
   dockerCompose: translationKey(
     "See why OneUptime stopped in docker compose logs app, then run npm run update again: OneUptime applies the migrations that are left when it starts.",
@@ -174,6 +201,62 @@ export const INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX: Readonly<{
   anyInstall: translationKey(
     "See why it stopped in its log, then run the upgrade again: on Kubernetes, delete the migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
   ),
+};
+
+/*
+ * An upgrade the migrate Job refused before it migrated anything, as it
+ * skips a major version from the one the database is migrated to
+ * (Server/Utils/Database/MigratedVersion, #12864). The same upgrade is
+ * refused again, so the fix takes the major versions in turn ({{steps}}:
+ * "18 → 19 → 20"), each with the latest chart of that major version.
+ * Only the chart's migrate Job makes the check, so its words are
+ * Kubernetes' (#13116).
+ */
+export const INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS: Readonly<{
+  words: string;
+  fix: string;
+}> = {
+  words: translationKey(
+    "The migrate Job refused the upgrade to {{target}} on {{time}}, before it migrated anything, as it skips a major version: OneUptime still runs {{current}}.",
+  ),
+  fix: translationKey(
+    "Upgrade one major version at a time ({{steps}}), with the latest chart of each in turn: helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version <chart version> --reset-then-reuse-values, and let its migrate Job finish before the next. Under Argo CD, set the chart version and sync, one major version at a time. To skip one anyway, with a backup you have checked, set migrate.allowMajorSkip: true for that upgrade.",
+  ),
+};
+
+// The most major versions a refused upgrade's fix lists one by one.
+const MAX_MAJOR_VERSION_STEPS: number = 10;
+
+/*
+ * The major versions from this release's to the one an upgrade goes to,
+ * in turn: "18 → 19 → 20". Only the ends, past MAX_MAJOR_VERSION_STEPS.
+ */
+const majorVersionStepsOf: (
+  currentVersion: string,
+  targetVersion: string,
+) => string = (currentVersion: string, targetVersion: string): string => {
+  const from: number | null = VersionUtil.parse(currentVersion)?.major ?? null;
+  const to: number | null = VersionUtil.parse(targetVersion)?.major ?? null;
+
+  if (to === null) {
+    return targetVersion;
+  }
+
+  if (from === null || from >= to) {
+    return String(to);
+  }
+
+  if (to - from > MAX_MAJOR_VERSION_STEPS) {
+    return `${from} → … → ${to}`;
+  }
+
+  const steps: Array<string> = [];
+
+  for (let major: number = from; major <= to; major++) {
+    steps.push(String(major));
+  }
+
+  return steps.join(" → ");
 };
 
 /*
@@ -352,6 +435,10 @@ export default class UpgradeHealthUtil {
           ...upgrade,
           state: InstallationHealthUpgradeState.Failed,
           failedAt: failedAt,
+          // Refused for skipping a major version (#13116).
+          ...(run.phase === MigrationRunPhase.MajorVersionCheck
+            ? { isMajorVersionSkip: true }
+            : {}),
         };
   }
 
@@ -453,6 +540,14 @@ export default class UpgradeHealthUtil {
       }
     }
 
+    // Only an upgrade that failed was refused (#13116).
+    if (
+      value["isMajorVersionSkip"] === true &&
+      upgrade.state === InstallationHealthUpgradeState.Failed
+    ) {
+      upgrade.isMajorVersionSkip = true;
+    }
+
     return upgrade;
   }
 
@@ -461,7 +556,11 @@ export default class UpgradeHealthUtil {
    * migration it is on, its place and how long it has run; stopped, with
    * how long it has been silent; failed, with its error. The fix is the
    * install's own (installKind); on one that does not say, both. On
-   * Kubernetes it names the chart's migrate Job (migrateJob, #12889).
+   * Kubernetes it names the chart's migrate Job (migrateJob, #12889) - and
+   * where there is none (null: migrate.enabled: false, read as
+   * getMigrationFixOn reads it), the app's pods, which run the migrations
+   * as they start (#13067). A reader that did not ask (undefined) is told
+   * the Job's, which the chart runs unless told not to.
    */
   public static describe(data: {
     upgrade: InstallationHealthUpgrade;
@@ -480,6 +579,7 @@ export default class UpgradeHealthUtil {
       data.installKind === ServerInstallKind.Kubernetes;
     const isDockerCompose: boolean =
       data.installKind === ServerInstallKind.DockerCompose;
+    const isWithoutMigrateJob: boolean = data.migrateJob === null;
     /*
      * What the Kubernetes fix names: the release and namespace the pod was
      * told, or placeholders, and the chart of the release it upgrades to,
@@ -529,7 +629,9 @@ export default class UpgradeHealthUtil {
           ? INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stopped
           : INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stoppedBetweenMigrations,
         fix: isKubernetes
-          ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetes
+          ? isWithoutMigrateJob
+            ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetesWithoutMigrateJob
+            : INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetes
           : isDockerCompose
             ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.dockerCompose
             : INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.anyInstall,
@@ -539,13 +641,42 @@ export default class UpgradeHealthUtil {
       };
     }
 
+    /*
+     * Refused for skipping a major version (#13116): nothing was migrated,
+     * and the same upgrade is refused again. Its fix takes the major
+     * versions in turn, from this release's, with the release and
+     * namespace the pod was told: only the chart's migrate Job refuses one.
+     */
+    if (upgrade.isMajorVersionSkip) {
+      return {
+        isStuck: true,
+        words: INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS.words,
+        fix: INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS.fix,
+        values: {
+          ...values,
+          release:
+            data.migrateJob?.release || MIGRATE_JOB_UNKNOWN_VALUES.release,
+          namespace:
+            data.migrateJob?.namespace || MIGRATE_JOB_UNKNOWN_VALUES.namespace,
+          steps: majorVersionStepsOf(
+            data.currentVersion,
+            upgrade.targetVersion,
+          ),
+        },
+        durations: {},
+        times: upgrade.failedAt ? { time: upgrade.failedAt } : {},
+      };
+    }
+
     return {
       isStuck: true,
       words: name
         ? null
         : INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.failedBetweenMigrations,
       fix: isKubernetes
-        ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes
+        ? isWithoutMigrateJob
+          ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetesWithoutMigrateJob
+          : INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes
         : isDockerCompose
           ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.dockerCompose
           : null,

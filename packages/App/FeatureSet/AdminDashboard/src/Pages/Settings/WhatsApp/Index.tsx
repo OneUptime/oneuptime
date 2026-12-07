@@ -1677,11 +1677,10 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
 
       {renderPageContent()}
 
-      {/* Full Meta WhatsApp Config Edit Modal: 2 required fields open, 4 optional folded under More fields */}
+      {/* Full Meta WhatsApp Config Edit Modal: 2 required fields open, 4 optional folded under More fields. Titled like the Edit Credentials button that opens it. */}
       {showEditConfigModal ? (
         <Modal
-          title={t("pages.settings.whatsapp.metaEditButton")}
-          isTitleTranslated={true}
+          title="Edit Credentials"
           description="Save your Meta WhatsApp credentials directly without calling Meta."
           onClose={() => {
             setShowEditConfigModal(false);

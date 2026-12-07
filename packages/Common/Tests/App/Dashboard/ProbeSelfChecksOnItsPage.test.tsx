@@ -42,7 +42,10 @@ import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
  * Synthetic Browser, Ready or Not Ready with the probe's reason, and the
  * /dev/shm figure it reported; on how many replicas when only some fail;
  * Not reported when none reported. A ping monitor's latest result checked
- * over TCP port 80 says so, why, and what to do.
+ * over TCP port 80 says so, why, and what to do. A global probe's says so
+ * too, but not the probe's self-check, which is for the server's admins,
+ * and what a project's member can do instead of its operator's fix
+ * (#13049).
  */
 
 const PROBE_ID: ObjectID = new ObjectID("1f7e3c2a-9b4d-4e6f-8a0c-2d4b6f8a0c11");
@@ -329,6 +332,57 @@ describe("a ping monitor's latest result, checked over TCP port 80", () => {
     expect(
       screen.getByTestId(PING_FALLBACK_FACTS_TEST_ID).textContent,
     ).toContain(PING_FALLBACK_COPY.fix[PingFallbackCause.IcmpBlockedOutbound]);
+  });
+
+  test("a global probe's says it was a TCP connection, and what a project's member can do, but no self-check or fix for the probe (#13049)", () => {
+    render(
+      <PingFallbackFacts
+        probeMonitorResponse={pingResult({
+          port: 80,
+          cause: PingFallbackCause.NoIcmpOnProbe,
+          reason: "",
+          isGlobalProbe: true,
+        })}
+      />,
+    );
+
+    const text: string = withoutIsolateMarks(
+      screen.getByTestId(PING_FALLBACK_FACTS_TEST_ID).textContent || "",
+    );
+
+    expect(text).toContain("Checked With");
+    expect(text).toContain(
+      "A TCP connection to port 80, not a ping: this probe cannot send ICMP pings. A host that answers pings but has nothing on port 80 reads Offline.",
+    );
+    expect(text).toContain(
+      "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.",
+    );
+    expect(screen.queryByTestId(PING_FALLBACK_REASON_TEST_ID)).toBeNull();
+
+    for (const probeFix of Object.values(PING_FALLBACK_COPY.fix)) {
+      expect(text).not.toContain(probeFix);
+    }
+  });
+
+  test("a global probe's shows no self-check, whatever the result carries", () => {
+    render(
+      <PingFallbackFacts
+        probeMonitorResponse={pingResult({
+          port: 80,
+          cause: PingFallbackCause.IcmpBlockedOutbound,
+          reason: NO_CAP_NET_RAW,
+          isGlobalProbe: true,
+        })}
+      />,
+    );
+
+    const text: string = withoutIsolateMarks(
+      screen.getByTestId(PING_FALLBACK_FACTS_TEST_ID).textContent || "",
+    );
+
+    expect(screen.queryByTestId(PING_FALLBACK_REASON_TEST_ID)).toBeNull();
+    expect(text).not.toContain(NO_CAP_NET_RAW);
+    expect(text).toContain(PING_FALLBACK_COPY.globalProbeFix);
   });
 
   test("a real ping, or a result from a probe that did not say, shows nothing of it", () => {
