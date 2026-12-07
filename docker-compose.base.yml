@@ -148,6 +148,14 @@ x-common-runtime-variables: &common-runtime-variables
   # Whether projects choose their own call voice, with the account or without it (#11462).
   GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE: ${GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE:-}
 
+  # Independent global SMS and Voice Call provider overrides (mix-and-match).
+  GLOBAL_SMS_PROVIDER: ${GLOBAL_SMS_PROVIDER:-}
+  GLOBAL_SMS_PROVIDER_CONFIG_JSON: ${GLOBAL_SMS_PROVIDER_CONFIG_JSON:-}
+  GLOBAL_SMS_PROVIDER_SECRETS_JSON: ${GLOBAL_SMS_PROVIDER_SECRETS_JSON:-}
+  GLOBAL_CALL_PROVIDER: ${GLOBAL_CALL_PROVIDER:-}
+  GLOBAL_CALL_PROVIDER_CONFIG_JSON: ${GLOBAL_CALL_PROVIDER_CONFIG_JSON:-}
+  GLOBAL_CALL_PROVIDER_SECRETS_JSON: ${GLOBAL_CALL_PROVIDER_SECRETS_JSON:-}
+
   # The server's email settings, set here instead of in Admin Dashboard >
   # Settings > Emails (see config.example.env). Defaulted so a config.env
   # without the keys starts, and keeps the settings saved there.
@@ -934,6 +942,41 @@ services:
         max-size: "50m"
         max-file: "3"
 
+  # Standalone offline SIP Voice Gateway for air-gapped on-call voice alerts
+  # over local SIP PBX trunks (UDP/TCP/TLS) with offline Piper/eSpeak-NG TTS.
+  # Off unless COMPOSE_PROFILES=sip-voice-gateway.
+  sip-voice-gateway:
+    profiles:
+      - sip-voice-gateway
+    restart: always
+    stop_grace_period: 30s
+    networks:
+      - oneuptime
+    environment:
+      PORT: ${SIP_VOICE_GATEWAY_PORT:-3500}
+      GATEWAY_SECRET: ${SIP_VOICE_GATEWAY_SECRET:-}
+      SIP_PBX_HOST: ${SIP_PBX_HOST:-}
+      SIP_PBX_PORT: ${SIP_PBX_PORT:-5060}
+      SIP_TRANSPORT: ${SIP_TRANSPORT:-udp}
+      SIP_DOMAIN: ${SIP_DOMAIN:-}
+      SIP_USERNAME: ${SIP_USERNAME:-}
+      SIP_PASSWORD: ${SIP_PASSWORD:-}
+      SIP_FROM_NUMBER: ${SIP_FROM_NUMBER:-}
+      SIP_LOCAL_IP: ${SIP_LOCAL_IP:-}
+      TTS_ENGINE: ${SIP_TTS_ENGINE:-auto}
+      PIPER_VOICES_DIR: /voices
+      RTP_PORT_MIN: ${SIP_RTP_PORT_MIN:-10000}
+      RTP_PORT_MAX: ${SIP_RTP_PORT_MAX:-10200}
+    ports:
+      - "${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}:${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}/udp"
+    volumes:
+      - sip-voice-gateway-voices:/voices
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
   clickhouse:
     # Pinned to 26.7 to match the Helm/production ClickHouse (which tracks the
     # newer server). ClickHouse 26.7 validates that every off-key column on an
@@ -1170,7 +1213,7 @@ services:
       # docker-compose.scale.yml extend this (#12973).
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
-      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
+      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav,sip-voice-gateway"
       # Your own certificate authorities (#12974): the PEM file
       # TRUSTED_CA_CERTIFICATES_FILE in config.env names, mounted below, which
       # Node.js then trusts besides the public ones - for an SMTP relay, an SSO
@@ -1574,7 +1617,7 @@ services:
       # the app itself, and the rest of OneUptime, directly (#12973).
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
-      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
+      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav,sip-voice-gateway"
       # Your own certificate authorities, as the app takes them (#12974).
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"
@@ -1821,6 +1864,7 @@ volumes:
   postgres-17:
   clickhouse:
   clamav:
+  sip-voice-gateway-voices:
   valkey:
 
 networks:
