@@ -5,6 +5,7 @@ import { processTelnyxSmsStatusCallback } from "../Providers/Telnyx/TelnyxDelive
 import { processVonageSmsStatusCallback } from "../Providers/Vonage/VonageDeliveryCallback";
 import { processPlivoSmsStatusCallback } from "../Providers/Plivo/PlivoDeliveryCallback";
 import { processAzureEventGridSmsWebhook } from "../Providers/AzureAcs/AzureAcsEventCallback";
+import { processSinchSmsStatusCallback } from "../Providers/Sinch/SinchDeliveryCallback";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
@@ -825,6 +826,25 @@ router.post(
       }
 
       res.status(outcome.statusCode).send(outcome.text || "OK");
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/sinch-status-callback/:smsLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const smsLogIdRaw: string = (req.params["smsLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const outcome: { statusCode: number; message: string } =
+        await processSinchSmsStatusCallback({
+          smsLogIdRaw,
+          token,
+          body: (req.body || {}) as JSONObject,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
     }

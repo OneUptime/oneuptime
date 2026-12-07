@@ -243,6 +243,9 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
             "https://oneuptime.example/api/on-call/keypad/99",
           ),
           noInputMessage: "Goodbye.",
+          onInputCallRequest: {
+            default: { sayMessage: "Invalid input." },
+          },
         },
       ],
     };
@@ -273,7 +276,7 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
     // Now simulate CloudEvents callbacks: CallConnected -> :recognize, then RecognizeCompleted -> keypad bridge + :terminate
     jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
       id: callLogId,
-      status: CallStatus.Ringing,
+      status: CallStatus.Calling,
       statusCallbackToken: "acs-tok-1",
       userOnCallLogTimelineId: timelineId,
       createdAt: new Date(Date.now() - 1000),
