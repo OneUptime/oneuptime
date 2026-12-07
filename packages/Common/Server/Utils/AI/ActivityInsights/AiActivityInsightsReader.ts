@@ -279,6 +279,12 @@ export function isPreventiveInsightAboutScope(data: {
       return fingerprint.startsWith(`latency:${scopeId}:`);
     case AIInsightType.DeployRegression:
       return fingerprint.startsWith(`deploy-regression:${scopeId}:`);
+    case AIInsightType.LlmBadAnswerSpike:
+      return fingerprint.startsWith(`llm-bad-answer:${scopeId}:`);
+    case AIInsightType.LlmToolLoop:
+      return fingerprint.startsWith(`llm-tool-loop:${scopeId}:`);
+    case AIInsightType.LlmCostRegression:
+      return fingerprint.startsWith(`llm-cost-regression:${scopeId}:`);
     // Slow code in a service: Utils/Profiles/ProfileInsight's fingerprint.
     case AIInsightType.ProfileHotspot:
       return fingerprint.startsWith(

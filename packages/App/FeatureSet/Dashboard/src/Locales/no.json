@@ -69202,5 +69202,8 @@
   "Steps Used": "Brukte trinn",
   "Structured Output": "Strukturert utdata",
   "Use Observability Tools": "Bruk observerbarhetsverktøy",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Validert JSON som samsvarer med Utdata-JSON-skjema, kan brukes direkte i Hvis / Ellers- og Valg / Sak-trinn."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Validert JSON som samsvarer med Utdata-JSON-skjema, kan brukes direkte i Hvis / Ellers- og Valg / Sak-trinn.",
+  "AI Bad Answer Spike": "AI Bad Answer Spike",
+  "AI Cost Regression": "AI Cost Regression",
+  "AI Tool Loop": "AI Tool Loop"
 }

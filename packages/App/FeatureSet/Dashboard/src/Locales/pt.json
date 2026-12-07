@@ -69202,5 +69202,8 @@
   "Steps Used": "Etapas usadas",
   "Structured Output": "Saída estruturada",
   "Use Observability Tools": "Usar ferramentas de observabilidade",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON validado que corresponde a Esquema JSON de saída, utilizável diretamente nas etapas Se / Senão e Escolha / Caso."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON validado que corresponde a Esquema JSON de saída, utilizável diretamente nas etapas Se / Senão e Escolha / Caso.",
+  "AI Bad Answer Spike": "AI Bad Answer Spike",
+  "AI Cost Regression": "AI Cost Regression",
+  "AI Tool Loop": "AI Tool Loop"
 }

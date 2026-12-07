@@ -69202,5 +69202,8 @@
   "Steps Used": "گام‌های استفاده‌شده",
   "Structured Output": "خروجی ساختاریافته",
   "Use Observability Tools": "استفاده از ابزارهای مشاهده‌پذیری",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON اعتبارسنجی‌شده مطابق با طرح‌واره JSON خروجی، قابل استفاده مستقیم در گام‌های اگر / وگرنه و انتخاب / حالت."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON اعتبارسنجی‌شده مطابق با طرح‌واره JSON خروجی، قابل استفاده مستقیم در گام‌های اگر / وگرنه و انتخاب / حالت.",
+  "AI Bad Answer Spike": "AI Bad Answer Spike",
+  "AI Cost Regression": "AI Cost Regression",
+  "AI Tool Loop": "AI Tool Loop"
 }

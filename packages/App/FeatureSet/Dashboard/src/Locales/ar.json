@@ -69202,5 +69202,8 @@
   "Steps Used": "الخطوات المستخدمة",
   "Structured Output": "المخرجات المهيكلة",
   "Use Observability Tools": "استخدام أدوات قابلية الملاحظة",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON مُتحقَّق منه يطابق مخطط JSON للمخرجات، قابل للاستخدام مباشرةً في خطوات إذا / وإلا واختيار / حالة."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON مُتحقَّق منه يطابق مخطط JSON للمخرجات، قابل للاستخدام مباشرةً في خطوات إذا / وإلا واختيار / حالة.",
+  "AI Bad Answer Spike": "AI Bad Answer Spike",
+  "AI Cost Regression": "AI Cost Regression",
+  "AI Tool Loop": "AI Tool Loop"
 }

@@ -69202,5 +69202,8 @@
   "Steps Used": "已用步骤数",
   "Structured Output": "结构化输出",
   "Use Observability Tools": "使用可观测性工具",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "符合输出 JSON Schema 的已校验 JSON，可直接用于如果 / 否则和分支选择步骤。"
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "符合输出 JSON Schema 的已校验 JSON，可直接用于如果 / 否则和分支选择步骤。",
+  "AI Bad Answer Spike": "AI Bad Answer Spike",
+  "AI Cost Regression": "AI Cost Regression",
+  "AI Tool Loop": "AI Tool Loop"
 }

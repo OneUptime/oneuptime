@@ -69202,5 +69202,8 @@
   "Steps Used": "使用ステップ数",
   "Structured Output": "構造化出力",
   "Use Observability Tools": "オブザーバビリティツールを使用",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "出力 JSON Schema に一致する検証済み JSON で、条件分岐やケース分岐ステップでそのまま使用できます。"
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "出力 JSON Schema に一致する検証済み JSON で、条件分岐やケース分岐ステップでそのまま使用できます。",
+  "AI Bad Answer Spike": "AI Bad Answer Spike",
+  "AI Cost Regression": "AI Cost Regression",
+  "AI Tool Loop": "AI Tool Loop"
 }

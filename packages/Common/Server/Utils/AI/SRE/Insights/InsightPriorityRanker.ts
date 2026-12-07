@@ -168,7 +168,10 @@ export default class InsightPriorityRanker {
         item.evidence?.exceptionStackTrace?.serviceId ||
         item.evidence?.log?.serviceId ||
         item.evidence?.metric?.serviceId ||
-        item.evidence?.metricDrift?.primaryEntityId,
+        item.evidence?.metricDrift?.primaryEntityId ||
+        item.evidence?.llmBadAnswer?.serviceId ||
+        item.evidence?.llmToolLoop?.serviceId ||
+        item.evidence?.llmCostRegression?.serviceId,
     );
   }
 
@@ -181,7 +184,10 @@ export default class InsightPriorityRanker {
   }): string {
     return normalizeName(
       item.serviceName ||
-        item.evidence?.logSpike?.topServices?.[0]?.serviceName,
+        item.evidence?.logSpike?.topServices?.[0]?.serviceName ||
+        item.evidence?.llmBadAnswer?.serviceName ||
+        item.evidence?.llmToolLoop?.serviceName ||
+        item.evidence?.llmCostRegression?.serviceName,
     );
   }
 
@@ -204,6 +210,10 @@ export default class InsightPriorityRanker {
       readNonNegativeCount(evidence?.exceptionStackTrace?.occurrenceCount) ||
       readNonNegativeCount(evidence?.deployRegression?.after?.errorSpanCount) ||
       readNonNegativeCount(evidence?.profile?.functionSampleCount) ||
+      readNonNegativeCount(evidence?.llmBadAnswer?.recentBadAnswerCount) ||
+      readNonNegativeCount(evidence?.llmToolLoop?.totalLoopToolCalls) ||
+      readNonNegativeCount(evidence?.llmToolLoop?.affectedConversationCount) ||
+      readNonNegativeCount(evidence?.llmCostRegression?.recentCallCount) ||
       0
     );
   }
@@ -661,6 +671,21 @@ export default class InsightPriorityRanker {
       if (cost) {
         signals.costDelta = cost;
       }
+    }
+
+    if (
+      !signals.costDelta &&
+      candidate.evidence?.llmCostRegression &&
+      ((candidate.evidence.llmCostRegression.estimatedDailyCostIncreaseUsd ??
+        0) > 0 ||
+        (candidate.evidence.llmCostRegression.costIncreasePercent ?? 0) > 0)
+    ) {
+      signals.costDelta = {
+        dailyCostIncreaseUsd:
+          candidate.evidence.llmCostRegression.estimatedDailyCostIncreaseUsd,
+        costIncreasePercent:
+          candidate.evidence.llmCostRegression.costIncreasePercent,
+      };
     }
 
     return signals;

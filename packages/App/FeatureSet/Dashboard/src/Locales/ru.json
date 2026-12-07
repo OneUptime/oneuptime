@@ -69202,5 +69202,8 @@
   "Steps Used": "Использовано шагов",
   "Structured Output": "Структурированный вывод",
   "Use Observability Tools": "Использовать инструменты наблюдаемости",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Проверенный JSON, соответствующий JSON-схеме вывода, который можно использовать напрямую в шагах Если / Иначе и Выбор / Вариант."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Проверенный JSON, соответствующий JSON-схеме вывода, который можно использовать напрямую в шагах Если / Иначе и Выбор / Вариант.",
+  "AI Bad Answer Spike": "AI Bad Answer Spike",
+  "AI Cost Regression": "AI Cost Regression",
+  "AI Tool Loop": "AI Tool Loop"
 }

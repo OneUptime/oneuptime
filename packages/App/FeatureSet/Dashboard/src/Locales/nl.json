@@ -69202,5 +69202,8 @@
   "Steps Used": "Gebruikte stappen",
   "Structured Output": "Gestructureerde uitvoer",
   "Use Observability Tools": "Observability-hulpmiddelen gebruiken",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Gevalideerde JSON die overeenkomt met Uitvoer-JSON-schema, direct bruikbaar in Als / Anders- en Keuze / Geval-stappen."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Gevalideerde JSON die overeenkomt met Uitvoer-JSON-schema, direct bruikbaar in Als / Anders- en Keuze / Geval-stappen.",
+  "AI Bad Answer Spike": "AI Bad Answer Spike",
+  "AI Cost Regression": "AI Cost Regression",
+  "AI Tool Loop": "AI Tool Loop"
 }

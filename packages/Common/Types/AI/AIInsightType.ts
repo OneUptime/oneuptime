@@ -139,6 +139,23 @@ enum AIInsightType {
    * every span.
    */
   MetricMissingRequestMetrics = "MetricMissingRequestMetrics",
+  /*
+   * A service, model, or operation whose AI/LLM bad-answer rate (Failed,
+   * Refused, Cut off, Empty, or failing gen_ai.evaluation.result) spiked
+   * sharply above its own baseline over OpenTelemetry gen_ai.* spans.
+   */
+  LlmBadAnswerSpike = "LlmBadAnswerSpike",
+  /*
+   * An AI/LLM agent service or conversation exhibiting repeated identical
+   * tool calls or a sharp spike in turns per conversation above baseline.
+   */
+  LlmToolLoop = "LlmToolLoop",
+  /*
+   * A service, model, or operation whose average AI/LLM USD cost or token
+   * usage per call or per conversation regressed sharply above its prior
+   * baseline or following a deploy.
+   */
+  LlmCostRegression = "LlmCostRegression",
 }
 
 export default AIInsightType;
