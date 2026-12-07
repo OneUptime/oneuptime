@@ -147,10 +147,14 @@ function tagsNamed(job) {
 }
 
 /**
- * The APP_TAG the job's pin step writes into config.env: the step's script,
- * run by bash in an empty directory, read back.
+ * The job's pin step, run by bash in an empty directory, with a GITHUB_ENV
+ * file of its own, as Actions gives every step one: the self-hosted job's
+ * step writes to it, and outside Actions the variable is unset, so the step
+ * failed there; in Actions it wrote into the env of the job running the suite.
+ * Returns the APP_TAG it pinned, the config.env it wrote, and what it wrote
+ * to GITHUB_ENV.
  */
-function pinnedTag(job, workDir) {
+function runPinStep(job, workDir) {
   const pin = (job.steps || []).find((step) => {
     return /^Pin APP_TAG/.test(step.name || "");
   });
@@ -158,20 +162,35 @@ function pinnedTag(job, workDir) {
     throw new Error("the job has no step that pins APP_TAG");
   }
   const dir = fs.mkdtempSync(path.join(workDir, "pin-"));
+  const githubEnv = path.join(
+    fs.mkdtempSync(path.join(workDir, "pin-env-")),
+    "env",
+  );
+  fs.writeFileSync(githubEnv, "");
   const result = spawnSync("bash", ["--norc", "-c", withVersion(pin.run)], {
     cwd: dir,
     encoding: "utf8",
+    env: { ...process.env, GITHUB_ENV: githubEnv },
   });
   if (result.status !== 0) {
     throw new Error(`the pin step failed: ${result.stderr}`);
   }
-  const line = fs
-    .readFileSync(path.join(dir, "config.env"), "utf8")
-    .split("\n")
-    .find((candidate) => {
-      return candidate.startsWith("APP_TAG=");
-    });
-  return line.slice("APP_TAG=".length);
+  const configEnv = fs.readFileSync(path.join(dir, "config.env"), "utf8");
+  const line = configEnv.split("\n").find((candidate) => {
+    return candidate.startsWith("APP_TAG=");
+  });
+  return {
+    tag: line.slice("APP_TAG=".length),
+    configEnv,
+    githubEnv: fs.readFileSync(githubEnv, "utf8"),
+  };
+}
+
+/**
+ * The APP_TAG the job's pin step writes into config.env.
+ */
+function pinnedTag(job, workDir) {
+  return runPinStep(job, workDir).tag;
 }
 
 describe(`${TEST_RELEASE}: the e2e jobs run the amd64 images this run's builds push`, () => {
@@ -414,6 +433,47 @@ describe(`${TEST_RELEASE}: the e2e jobs run the amd64 images this run's builds p
     expect(pinnedTag(jobs["test-e2e-test-self-hosted"], workDir)).toBe(
       `${VERSION}-test-amd64`,
     );
+  });
+
+  /*
+   * The self-hosted job's pin step writes to $GITHUB_ENV, which only Actions
+   * sets: the suite gives each pin step a file of its own, so the steps run
+   * on a developer's machine too, and in Actions they no longer write into
+   * the env of the job running this suite (#13018).
+   */
+  test("runs every pin step with no GITHUB_ENV set, and leaves a GITHUB_ENV the suite runs with as it was", () => {
+    const saved = process.env.GITHUB_ENV;
+    const suiteEnv = path.join(workDir, "suite-github-env");
+    fs.writeFileSync(suiteEnv, "");
+    try {
+      delete process.env.GITHUB_ENV;
+      for (const name of E2E_JOBS) {
+        expect(pinnedTag(jobs[name], workDir)).toMatch(/-amd64$/);
+      }
+      process.env.GITHUB_ENV = suiteEnv;
+      for (const name of E2E_JOBS) {
+        expect(pinnedTag(jobs[name], workDir)).toMatch(/-amd64$/);
+      }
+    } finally {
+      if (saved === undefined) {
+        delete process.env.GITHUB_ENV;
+      } else {
+        process.env.GITHUB_ENV = saved;
+      }
+    }
+    expect(fs.readFileSync(suiteEnv, "utf8")).toBe("");
+  });
+
+  test("the self-hosted job's pin step turns session replay on, in config.env and for the job's later steps", () => {
+    const { configEnv, githubEnv } = runPinStep(
+      jobs["test-e2e-test-self-hosted"],
+      workDir,
+    );
+
+    expect(configEnv.split("\n")).toContain(
+      "SESSION_REPLAY_ENABLED_BY_DEFAULT=true",
+    );
+    expect(githubEnv).toBe("SESSION_REPLAY_ENABLED_BY_DEFAULT=true\n");
   });
 });
 
