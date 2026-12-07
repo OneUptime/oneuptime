@@ -1,5 +1,5 @@
 {
-  "de": ["Details", "Offline", "Status", "Status:"],
+  "de": ["Details", "Offline", "Status", "Status:", "Valkey"],
   "fr": [
     "Description",
     "Incident",
@@ -7,11 +7,12 @@
     "Incident {{number}}",
     "Incidents",
     "Note",
+    "Valkey",
     "[Incident] {{title}}",
     "{{count}} minutes",
     "{{count}} minutes_one"
   ],
-  "es": ["Monitor: {{monitorName}}", "No"],
+  "es": ["Monitor: {{monitorName}}", "No", "Valkey"],
   "it": [
     "Monitor: {{monitorName}}",
     "No",
@@ -32,6 +33,7 @@
     "Single sign-on:",
     "Status",
     "Status:",
+    "Valkey",
     "[Incident] {{title}}"
   ],
   "da": [
@@ -41,9 +43,10 @@
     "Offline",
     "Single sign-on:",
     "Status",
-    "Status:"
+    "Status:",
+    "Valkey"
   ],
-  "no": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:"],
+  "no": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:", "Valkey"],
   "sv": [
     "Incident",
     "Incident - {{title}}",
@@ -56,8 +59,11 @@
     "Valkey",
     "[Incident] {{title}}"
   ],
+  "hi": ["Valkey"],
   "ar": ["Valkey"],
   "ja": ["Valkey"],
+  "ko": ["Valkey"],
   "ru": ["Valkey"],
-  "zh-CN": ["Valkey"]
+  "zh-CN": ["Valkey"],
+  "zh-TW": ["Valkey"]
 }

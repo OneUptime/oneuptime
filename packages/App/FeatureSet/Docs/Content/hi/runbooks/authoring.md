@@ -121,7 +121,7 @@ OneUptime Worker द्वारा किया गया एक आउटब�
 जब कई चरण ऐसी सेवाओं को कॉल करते हैं जिन्हें आपके अपने CA ने साइन किया है, तो उसका प्रमाणपत्र एक [runbook वेरिएबल](/docs/runbooks/variables) में रखें और **CA प्रमाणपत्र** में केवल `{{global.variables.INTERNAL_CA}}` लिखें। चरण हर बार चलने पर वेरिएबल पढ़ता है, इसलिए CA बदलने पर आप वेरिएबल को सिर्फ़ एक बार बदलते हैं। एक सामान्य वेरिएबल काफ़ी है, क्योंकि प्रमाणपत्र कोई सीक्रेट नहीं है; सीक्रेट वेरिएबल भी काम करता है, और चरण जो दर्ज करता है उसमें छिपा रहता है। जो वेरिएबल मौजूद न हो, या जिसमें कोई प्रमाणपत्र न हो, वह कुछ भी भेजे जाने से पहले चरण को विफल कर देता है, और त्रुटि उस वेरिएबल का नाम बताती है। जब तक **स्व-हस्ताक्षरित प्रमाणपत्रों की अनुमति दें** चालू है, चरण वेरिएबल नहीं पढ़ता।
 
 > [!TIP]
-> To trust your own CA for every request at once instead, monitors included, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+> इसके बजाय हर अनुरोध के लिए एक साथ, मॉनिटर सहित, अपने खुद के CA पर भरोसा करने के लिए, सेल्फ-होस्टेड इंस्टॉलेशन Docker Compose पर `TRUSTED_CA_CERTIFICATES_FILE`, या Kubernetes पर `ssl.trustedCaBundle` सेट करता है। देखें [अपने खुद के प्रमाणपत्र प्राधिकरण पर भरोसा करें](/docs/self-hosted/private-network-access#अपने-खुद-के-प्रमाणपत्र-प्राधिकरण-पर-भरोसा-करें)।
 
 API और Terraform के ज़रिए, स्विच चरण के कॉन्फ़िगरेशन का `allowSelfSignedCertificates` है, `true` या `false`, और CA प्रमाणपत्र उसका `caCertificate` है: टेक्स्ट के रूप में PEM, या अकेला एक वेरिएबल संदर्भ। जब `caCertificate` इनमें से कुछ भी न हो या उसमें निजी कुंजी हो, तो सहेजना अस्वीकार किया जाता है।
 

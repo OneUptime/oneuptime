@@ -82,22 +82,22 @@ Docker 把 OneUptime 的資料庫放在它的資料根目錄 `/var/lib/docker` �
 - **Docker** 以及 **Docker Compose v2** 外掛程式（也就是 `docker compose` 指令）。
 - **Git**，用來取得 OneUptime。
 - **Node.js 和 npm**，用來執行包裝 Docker Compose 的 `npm start` 與 `npm run update` 指令碼。
-- **Ports 80, 443 and 4317** free on the server. The table below lists every port OneUptime uses on the host.
+- 伺服器上的 **連接埠 80、443 和 4317** 沒有被佔用。下表列出 OneUptime 在主機上使用的每個連接埠。
 
 | 主機連接埠 | 使用者 | 設定 | 用途 |
 | --- | --- | --- | --- |
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | 儀表板、API、遙測資料接收與 Let's Encrypt 驗證。 |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | 當 OneUptime 管理憑證時，為執行個體提供 HTTPS，並為自訂網域上的狀態頁面與儀表板提供 HTTPS。 |
-| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC without TLS, from OpenTelemetry exporters and from your own proxy. Leave the setting empty to close it. See [Send OTLP over gRPC](#send-otlp-over-grpc). |
+| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | 來自 OpenTelemetry 匯出器和你自己的代理、以 gRPC 傳送且不使用 TLS 的 OTLP。把這項設定留空即可關閉它。請參閱 [透過 gRPC 傳送 OTLP](#透過-grpc-傳送-otlp)。 |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | 讓 `npm run backup` 和 `restore.sh` 從伺服器本機連到 PostgreSQL。它只發布在 `127.0.0.1` 上。 |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 探測器本身的伺服器。伺服器以外不需要連到它。 |
-| 5140, UDP and TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog from your network devices. See [Network Events](/docs/monitor/network-events). |
-| 2055, 4739 and 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX and sFlow from your network devices. See [Network Traffic](/docs/monitor/network-traffic). |
-| 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP traps. The probe has no privilege for a port below 1024, so on most servers it cannot open this one: set a port above 1024, such as `1162`, and send your devices' traps there. See [Network Device Monitor](/docs/monitor/network-device-monitor). |
+| 5140，UDP 和 TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | 來自你的網路設備的 Syslog。請參閱 [網路事件](/docs/monitor/network-events)。 |
+| 2055、4739 和 6343，UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 來自你的網路設備的 NetFlow、IPFIX 和 sFlow。請參閱 [網路流量](/docs/monitor/network-traffic)。 |
+| 162，UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trap。探測器沒有使用 1024 以下連接埠的權限，因此在大多數伺服器上無法開啟這個連接埠：請設定一個高於 1024 的連接埠（例如 `1162`），並把你的設備的 trap 傳送到那裡。請參閱 [網路設備監控](/docs/monitor/network-device-monitor)。 |
 
-`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM overlay, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
+`probe-1` 使用主機的網路，因此它會在伺服器的每個位址上接聽 Syslog、流記錄和 SNMP trap。請透過防火牆只讓你的網路設備連到這些連接埠。若要關閉某個接收器，請在 `config.env` 中把它的設定設為 `false`，然後執行 `npm start`：`GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`、`GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`（全部三個流量連接埠）或 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`。設為 `0` 的流量連接埠只會關閉該連接埠。低記憶體覆寫設定 `docker-compose.low-ram.yml` 會讓 Syslog 接收器和流量收集器保持關閉。
 
-These ports do not have to be free. When another program holds one, that receiver stays off and the rest of OneUptime runs. The probe's log says which port it could not open, and `npm run doctor` names the setting that moves it.
+這些連接埠不一定要空著。當其他程式佔用其中一個時，該接收器會保持關閉，而 OneUptime 的其餘部分照常執行。探測器的日誌會說明它無法開啟哪個連接埠，而 `npm run doctor` 會指出用來變更該連接埠的設定。
 
 另有一段安裝過程的 [影片導覽](https://youtu.be/j1SWmMW2oL4)。
 
@@ -135,12 +135,12 @@ curl -fsSL https://oneuptime.com/install.sh | \
 快速開始只用一個檔案執行 OneUptime，用於試用：對於你要倚賴的伺服器，請使用上方的安裝程式。快速開始沒有完整安裝的任何工具：
 
 - `npm run update`：它會加入新設定、套用已變更的預設值，並在更新會跳過某個主要版本之前停下。快速開始改為在[更新快速開始](#更新快速開始)中重新下載檔案。
-- `npm run backup` 和 `npm run restore`，以及 Admin Dashboard 的伺服器設定中顯示的有關其備份的資訊：[備份快速開始](#備份快速開始)改為手動完成。
+- `npm run backup` 和 `npm run restore`，以及 Admin Dashboard 的伺服器初始設定中顯示的有關其備份的資訊：[備份快速開始](#備份快速開始)改為手動完成。
 - `npm run doctor`，以及 `npm start` 在啟動 OneUptime 前後所做的檢查：快速開始有自己的 doctor，見下文。
 - 依伺服器大小設定的記憶體上限：記憶體少於 16 GB 時，請依檔案開頭的說明，自己在 `.env` 中設定。
 - 低記憶體與擴展覆寫設定、隨附的 ClamAV，以及 Valkey 的 append-only 檔案（`VALKEY_APPEND_ONLY`）。
-- OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
-- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
+- 以 gRPC 在連接埠 4317 上傳送的 OTLP，完整安裝會開啟它：只有在 `.env` 設定了 `ONEUPTIME_OTLP_GRPC_PORT` 時，快速開始才會開啟它，如檔案開頭所示。
+- 你自己的憑證授權單位（`TRUSTED_CA_CERTIFICATES_FILE`）：快速開始不會掛載這樣的檔案。
 
 如果你已經安裝了含 Compose v2 外掛程式的 Docker，並想在不複製儲存庫、也不在主機上安裝 Node.js 的情況下啟動 OneUptime，請下載獨立的 `compose.quickstart.yml` 檔案，並在它旁邊放上探測器的 seccomp 設定檔，然後在該資料夾中啟動它：
 
@@ -165,7 +165,7 @@ docker compose -f compose.quickstart.yml logs app | grep "Create the admin accou
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix, then what is worth knowing but no fault, marked •, such as which products are switched off. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
+它會檢查 PostgreSQL、Valkey 和 ClickHouse 是否有回應、應用程式是否就緒，並像 `npm run doctor` 一樣詢問 OneUptime 它對自己看到了什麼，然後列出有問題的地方（最嚴重的排在最前面，每項都附上修正方法），接著列出值得了解但不算故障的事項（以 • 標示），例如哪些產品已關閉。當有標示為 ✗ 的項目需要修正時，它會以 `1` 結束，並且和 `npm run doctor` 一樣接受 `--json` 和 `--quiet`。它看不到容器本身，並會告訴你執行 `docker compose -f compose.quickstart.yml ps` 來查看它們，除非你在那次執行時以唯讀方式把 Docker socket 交給它：
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
@@ -195,7 +195,7 @@ cp config.example.env config.env
 
 `config.example.env` 列出大多數安裝會變更的設定。OneUptime 伺服器讀取的其他每項設定也都可以寫在 `config.env` 中，例如用於登入速率限制的 `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50`：`npm start` 會把它傳給 OneUptime，而你沒有設定的設定會保留其預設值。
 
-The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
+[設定參考](/docs/self-hosted/settings-reference) 列出每項設定，以及它的預設值和設定它的 Helm chart 值。
 
 如果 `config.env` 中有 OneUptime 任何部分都不會讀取的名稱，`npm start` 會發出警告，並指出你可能想用的設定：
 
@@ -271,14 +271,14 @@ grep -c "please-change-this" config.env
 
 ## 設定 HTTPS
 
-OneUptime serves plain HTTP until you choose one of three ways to add HTTPS:
+OneUptime 會提供一般的 HTTP，直到你從以下三種新增 HTTPS 的方式中選擇一種：
 
-| | Let OneUptime get a certificate | Use your own certificate | Use your own reverse proxy |
+| | 讓 OneUptime 取得憑證 | 使用你自己的憑證 | 使用你自己的反向代理 |
 | --- | --- | --- | --- |
-| **TLS ends at** | OneUptime's `ingress`, with a free Let's Encrypt certificate it renews itself | OneUptime's `ingress`, with a certificate you give it: from your own certificate authority, a wildcard, or one you bought | Your proxy: Caddy, Nginx or a load balancer |
-| **You need** | A public domain name pointing at the server, and ports 80 and 443 reachable from the internet | A certificate for your domain and its private key | A proxy, and a certificate for your domain |
-| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`, `SSL_CERTIFICATE_KEY_FILE`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |
-| **Status pages on custom domains** | Work with no extra setup | Free certificates with `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, or one you upload for each domain | Your proxy has to serve those domains too: see [Custom domains behind your own proxy](#custom-domains-behind-your-own-proxy) |
+| **TLS 終止於** | OneUptime 的 `ingress`，使用它自行續約的免費 Let's Encrypt 憑證 | OneUptime 的 `ingress`，使用你提供給它的憑證：來自你自己的憑證授權單位、萬用字元憑證，或你購買的憑證 | 你的代理：Caddy、Nginx 或負載平衡器 |
+| **你需要** | 指向伺服器的公開網域名稱，以及可從網際網路連到的連接埠 80 和 443 | 你的網域的憑證及其私密金鑰 | 一個代理，以及你的網域的憑證 |
+| **設定** | `PROVISION_SSL=true`、`HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`、`SSL_CERTIFICATE_KEY_FILE`、`HTTP_PROTOCOL=https` | `PROVISION_SSL=false`、`HTTP_PROTOCOL=https`、`TRUSTED_PROXY_HOPS=2` |
+| **自訂網域上的狀態頁面** | 無需額外設定即可運作 | 使用 `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` 取得免費憑證，或為每個網域上傳一張憑證 | 你的代理也必須為這些網域提供服務：請參閱 [位於你自己的代理之後的自訂網域](#位於你自己的代理之後的自訂網域) |
 
 如果你把狀態頁面或儀表板放在自訂網域上，讓 OneUptime 處理 TLS 是比較簡單的做法：ingress 會自行申請並提供這些網域的憑證。
 
@@ -315,18 +315,18 @@ npm start
 開啟 `https://oneuptime.example.com`。OneUptime 會在啟動時申請憑證，之後每小時檢查一次，並在剩餘效期少於 30 天時更新。在第一張憑證到來之前（通常在幾分鐘內），ingress 會提供一張暫時的自我簽署憑證，瀏覽器會發出警告。
 :::
 
-### Order certificates from another ACME server, or over DNS
+### 從另一個 ACME 伺服器或透過 DNS 申請憑證
 
-OneUptime orders `HOST`'s certificate and the custom domains' from Let's Encrypt, which checks each name by connecting to it on port 80 from the internet. Settings in `config.env` change that:
+OneUptime 會向 Let's Encrypt 申請 `HOST` 的憑證和自訂網域的憑證，而 Let's Encrypt 會從網際網路透過連接埠 80 連到每個名稱來檢查它。`config.env` 中的設定可以改變這一點：
 
-- **Another ACME server.** `ACME_DIRECTORY_URL` orders them from a certificate authority of your own that speaks ACME, such as step-ca, HashiCorp Vault or Active Directory Certificate Services, which a server without internet access can reach; or from a public one that asks for an external account binding, such as ZeroSSL or Sectigo.
-- **`HOST`'s name over DNS (DNS-01).** `ACME_DNS_PROVIDER` proves `HOST`'s name with the TXT record `_acme-challenge.<HOST>`, which OneUptime adds through your DNS provider's API before the check and removes after it, so port 80 can stay closed to the internet. It works with Cloudflare and Amazon Route 53. Custom domains are their owners' names, in zones OneUptime cannot write to: they are still checked on port 80.
+- **另一個 ACME 伺服器。** `ACME_DIRECTORY_URL` 會向你自己的、支援 ACME 的憑證授權單位申請憑證，例如 step-ca、HashiCorp Vault 或 Active Directory Certificate Services，讓沒有網際網路連線的伺服器也能連到；或向要求外部帳戶綁定（external account binding）的公開憑證授權單位申請，例如 ZeroSSL 或 Sectigo。
+- **透過 DNS 證明 `HOST` 的名稱（DNS-01）。** `ACME_DNS_PROVIDER` 會以 TXT 記錄 `_acme-challenge.<HOST>` 證明 `HOST` 的名稱：OneUptime 會在檢查前透過你的 DNS 供應商的 API 新增這筆記錄，並在檢查後移除它，因此連接埠 80 可以對網際網路保持關閉。它適用於 Cloudflare 和 Amazon Route 53。自訂網域是其擁有者的名稱，位於 OneUptime 無法寫入的區域中：它們仍會在連接埠 80 上接受檢查。
 
-Set them besides the settings of [Let OneUptime get a certificate](#讓-oneuptime-取得憑證), and restart with `npm start`. A `config.env` from before these settings does not have their lines: `npm run update` adds them.
+請在 [讓 OneUptime 取得憑證](#讓-oneuptime-取得憑證) 的設定之外再加上這些設定，然後以 `npm start` 重新啟動。在這些設定推出之前建立的 `config.env` 沒有它們的那幾行：`npm run update` 會加上它們。
 
-#### Your own ACME server
+#### 你自己的 ACME 伺服器
 
-With step-ca, for example, on a network the internet does not reach:
+例如，在網際網路連不到的網路上使用 step-ca：
 
 ```ini title="config.env"
 HOST=oneuptime.example.internal
@@ -336,9 +336,9 @@ ACME_DIRECTORY_URL=https://ca.example.internal/acme/acme/directory
 TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 ```
 
-OneUptime connects to the ACME server over HTTPS, so it has to trust the server's certificate: put your certificate authority's root in the file `TRUSTED_CA_CERTIFICATES_FILE` names (see [Trust your own certificate authority](#trust-your-own-certificate-authority)). Without it, the order fails and says so. The ACME server then checks `HOST`'s name on port 80 of the server, or over DNS with `ACME_DNS_PROVIDER`. Browsers trust the certificate when the devices they run on trust your certificate authority, and `npm run doctor` checks it against that file too.
+OneUptime 透過 HTTPS 連到 ACME 伺服器，因此它必須信任該伺服器的憑證：請把你的憑證授權單位的根憑證放進 `TRUSTED_CA_CERTIFICATES_FILE` 所指定的檔案中（請參閱 [信任你自己的憑證授權單位](#信任你自己的憑證授權單位)）。沒有它時，申請會失敗並說明原因。接著 ACME 伺服器會在伺服器的連接埠 80 上檢查 `HOST` 的名稱，或透過 `ACME_DNS_PROVIDER` 以 DNS 檢查。當瀏覽器所在的裝置信任你的憑證授權單位時，瀏覽器就會信任該憑證，而 `npm run doctor` 也會根據該檔案檢查它。
 
-For an ACME server that asks for an external account binding, set the key ID and the HMAC key it shows you, here ZeroSSL's:
+對於要求外部帳戶綁定的 ACME 伺服器，請設定它顯示給你的金鑰 ID 和 HMAC 金鑰，這裡以 ZeroSSL 的為例：
 
 ```ini title="config.env"
 ACME_DIRECTORY_URL=https://acme.zerossl.com/v2/DV90
@@ -346,18 +346,18 @@ ACME_EAB_KID=your-eab-key-id
 ACME_EAB_HMAC_KEY=your-eab-hmac-key
 ```
 
-OneUptime spaces its orders to stay within Let's Encrypt's rate limits only when it orders from Let's Encrypt. A certificate that lives less than 90 days, as step-ca's do (24 hours unless you change it), is renewed, and warned about by **OneUptime Health** and `npm run doctor`, in the same share of its life as a 90-day one: `HOST`'s is renewed in its last third, 8 hours before a 24-hour certificate expires.
+只有在向 Let's Encrypt 申請時，OneUptime 才會把申請間隔開來，以保持在 Let's Encrypt 的速率限制之內。效期少於 90 天的憑證（例如 step-ca 的憑證，除非你變更，否則為 24 小時）會在與 90 天憑證相同的效期比例時續約，**OneUptime 健康狀態** 和 `npm run doctor` 也會在同樣的比例時發出警告：`HOST` 的憑證會在其效期的最後三分之一續約，也就是 24 小時憑證到期前 8 小時。
 
-#### Prove HOST's name over DNS
+#### 透過 DNS 證明 HOST 的名稱
 
-With Cloudflare, create an API token in **My Profile > API Tokens** with the **Zone > Zone > Read** and **Zone > DNS > Edit** permissions for the zone that holds `HOST`:
+使用 Cloudflare 時，請在 **My Profile > API Tokens** 中建立一個 API 權杖，並為保存 `HOST` 的區域授予 **Zone > Zone > Read** 和 **Zone > DNS > Edit** 權限：
 
 ```ini title="config.env"
 ACME_DNS_PROVIDER=cloudflare
 ACME_DNS_CLOUDFLARE_API_TOKEN=your-api-token
 ```
 
-With Amazon Route 53, give the access key of an IAM user:
+使用 Amazon Route 53 時，請提供 IAM 使用者的存取金鑰：
 
 ```ini title="config.env"
 ACME_DNS_PROVIDER=route53
@@ -367,7 +367,7 @@ ACME_DNS_ROUTE53_SECRET_ACCESS_KEY=your-secret-access-key
 ACME_DNS_ROUTE53_HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ
 ```
 
-On an EC2 instance, leave the access key empty to use the role of the instance's profile instead, and set the instance's metadata hop limit to 2, so that containers reach it. The IAM user or role needs these permissions:
+在 EC2 執行個體上，把存取金鑰留空即可改用執行個體設定檔的角色，並把執行個體的中繼資料跳數限制設為 2，讓容器能連到它。IAM 使用者或角色需要以下權限：
 
 ```json
 {
@@ -387,16 +387,16 @@ On an EC2 instance, leave the access key empty to use the role of the instance's
 }
 ```
 
-OneUptime waits until Route 53 serves the record on all of its name servers before the ACME server checks it. When an order fails, **OneUptime Health** in the Admin Dashboard says why, as the DNS provider answered: a token or key it does not take, a missing permission, or no zone that holds `HOST`. A record OneUptime cannot remove after an order does no harm: the log names it, and you can remove it by hand.
+OneUptime 會等到 Route 53 在它的所有名稱伺服器上都提供這筆記錄後，才讓 ACME 伺服器檢查它。申請失敗時，Admin Dashboard 中的 **OneUptime 健康狀態** 會依 DNS 供應商的回應說明原因：它不接受的權杖或金鑰、缺少的權限，或沒有保存 `HOST` 的區域。OneUptime 在申請後無法移除的記錄不會造成損害：日誌會指出它，你可以手動移除。
 
-### Use your own certificate
+### 使用你自己的憑證
 
-OneUptime's ingress serves `HOST` over HTTPS with a certificate you already have: one your own certificate authority issued, a wildcard certificate, or one you bought. No proxy goes in front, and nothing is ordered from Let's Encrypt.
+OneUptime 的 ingress 會以你已有的憑證透過 HTTPS 提供 `HOST`：由你自己的憑證授權單位簽發的憑證、萬用字元憑證，或你購買的憑證。前方不需要代理，也不會向 Let's Encrypt 申請任何憑證。
 
 :::steps
-#### Put the certificate in the certs folder
+#### 把憑證放進 certs 資料夾
 
-Copy the certificate, followed by its chain, and its private key into the `certs` folder of the OneUptime folder, and keep the key to its owner:
+把憑證（後面接著它的憑證鏈）和它的私密金鑰複製到 OneUptime 資料夾的 `certs` 資料夾中，並讓金鑰只有其擁有者能讀取：
 
 ```bash
 cp /path/to/fullchain.pem certs/oneuptime.crt
@@ -404,9 +404,9 @@ cp /path/to/privkey.pem certs/oneuptime.key
 chmod 600 certs/oneuptime.key
 ```
 
-Both files are in PEM form. The certificate file starts with `-----BEGIN CERTIFICATE-----`: your domain's certificate first, then the certificates of the authorities that issued it, as `fullchain.pem` holds them. The key file starts with `-----BEGIN PRIVATE KEY-----`, or a line like it, and has no passphrase, which the ingress cannot type: `openssl pkey -in key.pem -out key-without-passphrase.pem` writes it without one. A `.pfx` or `.p12` file gives both with `openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt` and `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key`. Git leaves your files in the `certs` folder alone.
+兩個檔案都是 PEM 格式。憑證檔案以 `-----BEGIN CERTIFICATE-----` 開頭：先是你的網域的憑證，然後是簽發它的授權單位的憑證，順序與 `fullchain.pem` 相同。金鑰檔案以 `-----BEGIN PRIVATE KEY-----` 或類似的一行開頭，而且沒有密碼片語，因為 ingress 無法輸入密碼片語：`openssl pkey -in key.pem -out key-without-passphrase.pem` 會寫出不含密碼片語的金鑰。`.pfx` 或 `.p12` 檔案可透過 `openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt` 和 `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key` 取得這兩個檔案。Git 不會動 `certs` 資料夾中你的檔案。
 
-#### Name the files in config.env
+#### 在 config.env 中指定檔案
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
@@ -416,26 +416,26 @@ SSL_CERTIFICATE_FILE=./certs/oneuptime.crt
 SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key
 ```
 
-The certificate has to cover `HOST`: its name, or a wildcard such as `*.example.com`. Both paths start with `./certs/`: Docker Compose mounts that folder, read-only, in the ingress, and no other folder of this server. A `config.env` from before these settings does not have the lines: `npm run update` adds them.
+憑證必須涵蓋 `HOST`：它的名稱，或萬用字元，例如 `*.example.com`。兩個路徑都以 `./certs/` 開頭：Docker Compose 會以唯讀方式把該資料夾掛載到 ingress 中，而不會掛載此伺服器的其他任何資料夾。在這些設定推出之前建立的 `config.env` 沒有這幾行：`npm run update` 會加上它們。
 
-#### Restart with the new settings
+#### 以新的憑證設定重新啟動
 
 ```bash
 npm start
 ```
 
-`npm start` checks the files first, as the ingress does. It stops when a file is missing, when the key is not the certificate's, when the certificate does not cover `HOST`, has expired or comes after its chain, and when `PROVISION_SSL=true` would order another certificate for `HOST` besides. It says what to change, and which certificate `HOST` is served with when nothing is wrong. `npm run doctor` says the same.
+`npm start` 會先像 ingress 一樣檢查這些檔案。當檔案遺失、金鑰不屬於該憑證、憑證未涵蓋 `HOST`、已過期或排在它的憑證鏈之後，以及 `PROVISION_SSL=true` 會另外為 `HOST` 申請一張憑證時，它會停止。它會說明要變更什麼；沒有問題時，則說明 `HOST` 使用哪張憑證提供服務。`npm run doctor` 也會說明相同的內容。
 
-#### Open your instance over HTTPS
+#### 開啟你的執行個體並查看你的憑證
 
-Open `https://oneuptime.example.com`. Your browser shows your certificate.
+開啟 `https://oneuptime.example.com`。你的瀏覽器會顯示你的憑證。
 :::
 
-To renew the certificate, copy the new files over the old ones, under the same names. The ingress reads them again every minute and serves the new certificate within a minute or two, with no restart. It serves only a pair that passes its checks: a renewed certificate with the old key, for example, is not served. The ingress then keeps the certificate it has and says why in its log, `docker compose logs ingress`.
+若要續約憑證，請以相同的名稱把新檔案複製到舊檔案上。ingress 每分鐘會重新讀取它們，並在一兩分鐘內提供新憑證，不需要重新啟動。它只會提供通過其檢查的一對檔案：例如，續約後的憑證搭配舊金鑰就不會被提供。這時 ingress 會保留它現有的憑證，並在它的日誌 `docker compose logs ingress` 中說明原因。
 
-**OneUptime Health** in the Admin Dashboard warns 14 days before the certificate `HOST` is served with expires, and emails the server admins. It also says when the ingress serves its temporary certificate instead, which happens when it has never been able to serve yours, and where to look.
+Admin Dashboard 中的 **OneUptime 健康狀態** 會在 `HOST` 所使用的憑證到期前 14 天發出警告，並以電子郵件通知伺服器管理員。當 ingress 改為提供它的暫時憑證時，它也會說明這一點（這發生在 ingress 從未能提供你的憑證時），以及該去哪裡查看。
 
-The [standalone quickstart](#獨立快速開始無需複製無需-nodejs) mounts no `certs` folder: to use your own certificate, run OneUptime with the installer.
+[獨立快速開始](#獨立快速開始無需複製無需-nodejs) 不會掛載 `certs` 資料夾：若要使用你自己的憑證，請使用安裝程式執行 OneUptime。
 
 ### 使用你自己的反向代理
 
@@ -452,7 +452,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-The last line keeps OTLP over gRPC on the loopback address too. [Through your own proxy](#through-your-own-proxy) passes it on from your proxy.
+最後一行也讓以 gRPC 傳送的 OTLP 只在回送位址上發布。[透過你自己的代理](#透過你自己的代理) 會從你的代理把它轉送過來。
 
 探測器使用主機的網路，透過 `http://localhost` 連到 OneUptime。`npm start` 會把它改到 ingress 的新連接埠 `http://localhost:8080`，並加以說明。
 
@@ -488,7 +488,7 @@ oneuptime.example.com {
 ```
 Caddy 會自行取得並更新憑證、把 HTTP 重新導向到 HTTPS，並放行 WebSocket 連線。修改檔案後請重新載入 Caddy，例如使用 `sudo systemctl reload caddy`。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Caddy and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上述步驟的設定：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，其中的 2 計算的是 Caddy 和 ingress。之後 `npm run doctor -- --all` 會顯示 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Nginx
 ```nginx title="/etc/nginx/conf.d/oneuptime.conf"
 map $http_upgrade $oneuptime_connection_upgrade {
@@ -536,9 +536,9 @@ server {
 ```
 憑證路徑是 Certbot 存放 Let's Encrypt 憑證的位置；如果你的憑證來自其他地方，請使用它自己的路徑。使用 `sudo nginx -t && sudo systemctl reload nginx` 檢查檔案並重新載入 Nginx。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Nginx and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上述步驟的設定：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，其中的 2 計算的是 Nginx 和 ingress。之後 `npm run doctor -- --all` 會顯示 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Traefik
-Run Traefik on this server as a service, or in a container with `network_mode: host`, so it reaches `127.0.0.1:8080`. Its static configuration names the entry points, a certificate resolver and a longer read timeout, and a file of dynamic configuration sends `HOST` to OneUptime:
+以服務的形式在此伺服器上執行 Traefik，或在使用 `network_mode: host` 的容器中執行它，讓它能連到 `127.0.0.1:8080`。它的靜態設定會指定進入點、憑證解析器和較長的讀取逾時，而一個動態設定檔會把 `HOST` 送到 OneUptime：
 
 ```yaml title="/etc/traefik/traefik.yml"
 entryPoints:
@@ -584,13 +584,13 @@ http:
         servers:
           - url: http://127.0.0.1:8080
 ```
-Traefik gets and renews the certificate itself, passes on the host name, sets `X-Forwarded-Proto` and `X-Forwarded-For` in place of any a visitor sends, and passes WebSocket connections and MCP streams through. From Traefik 3 on, it ends a request it has not read within 60 seconds, such as a long upload: `readTimeout` gives it the 300 seconds of OneUptime's own ingress. It limits no request body, and OneUptime's ingress refuses one over 50 MB. Restart Traefik after you change its static configuration; it reads the dynamic file again by itself.
+Traefik 會自行取得並續約憑證、傳遞主機名稱、以自己的值取代訪客送出的任何 `X-Forwarded-Proto` 和 `X-Forwarded-For`，並讓 WebSocket 連線和 MCP 串流通過。從 Traefik 3 起，它會結束 60 秒內未讀完的請求，例如長時間的上傳：`readTimeout` 讓它擁有與 OneUptime 自己的 ingress 相同的 300 秒。它不限制請求本文，而 OneUptime 的 ingress 會拒絕超過 50 MB 的請求。變更 Traefik 的靜態設定後請重新啟動它；它會自行重新讀取動態檔案。
 
-With Cloudflare's proxy in front of Traefik too, list Cloudflare's addresses under the entry point's `forwardedHeaders.trustedIPs`, so that Traefik keeps the visitor's address Cloudflare sends, and set `TRUSTED_PROXY_HOPS=3`: Cloudflare, Traefik and the ingress.
+當 Traefik 前方也有 Cloudflare 的代理時，請在進入點的 `forwardedHeaders.trustedIPs` 下列出 Cloudflare 的位址，讓 Traefik 保留 Cloudflare 送來的訪客位址，並設定 `TRUSTED_PROXY_HOPS=3`：Cloudflare、Traefik 和 ingress。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Traefik and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上述步驟的設定：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，其中的 2 計算的是 Traefik 和 ingress。之後 `npm run doctor -- --all` 會顯示 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab HAProxy
-HAProxy reads the certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`. Keep the `global` section of `/etc/haproxy/haproxy.cfg`, and put these sections after it, in place of the rest:
+HAProxy 從一個檔案讀取憑證（後面接著它的憑證鏈）和它的金鑰：`cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`。保留 `/etc/haproxy/haproxy.cfg` 的 `global` 區段，並在它之後放入以下區段，取代其餘內容：
 
 ```text title="/etc/haproxy/haproxy.cfg"
 defaults
@@ -614,11 +614,11 @@ frontend oneuptime_https
 backend oneuptime
     server ingress 127.0.0.1:8080
 ```
-HAProxy passes on the host name as the browser sent it, `option forwardfor` adds the visitor's address to `X-Forwarded-For`, and `timeout tunnel` keeps WebSocket connections open while they are quiet. It limits no request body, and OneUptime's ingress refuses one over 50 MB. Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`.
+HAProxy 會照瀏覽器送出的樣子傳遞主機名稱，`option forwardfor` 會把訪客的位址加到 `X-Forwarded-For`，而 `timeout tunnel` 會在 WebSocket 連線閒置時讓它們保持開啟。它不限制請求本文，而 OneUptime 的 ingress 會拒絕超過 50 MB 的請求。使用 `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` 檢查檔案並重新載入 HAProxy。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts HAProxy and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上述步驟的設定：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，其中的 2 計算的是 HAProxy 和 ingress。之後 `npm run doctor -- --all` 會顯示 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Apache
-On Debian and Ubuntu, turn on the modules the site needs:
+在 Debian 和 Ubuntu 上，開啟網站所需的模組：
 
 ```bash
 sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
@@ -656,11 +656,11 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
     ProxyPassReverse / http://127.0.0.1:8080/
 </VirtualHost>
 ```
-Apache adds the visitor's address to `X-Forwarded-For` itself. The certificate paths are where Certbot puts a Let's Encrypt certificate; use your own certificate's paths if it comes from elsewhere. Turn the site on and reload Apache with `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2`.
+Apache 會自行把訪客的位址加到 `X-Forwarded-For`。憑證路徑是 Certbot 存放 Let's Encrypt 憑證的位置；如果你的憑證來自其他地方，請使用它自己的路徑。使用 `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` 啟用網站並重新載入 Apache。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Apache and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上述步驟的設定：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，其中的 2 計算的是 Apache 和 ingress。之後 `npm run doctor -- --all` 會顯示 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Cloudflare Tunnel
-Cloudflare ends TLS at its edge, and `cloudflared` on this server brings each request to the ingress, so no port of this server has to be open to the internet. Create the tunnel with `cloudflared tunnel create oneuptime`, which writes its credentials file, and point `HOST` at it with `cloudflared tunnel route dns oneuptime oneuptime.example.com`. Then move the credentials file to `/etc/cloudflared`, and send `HOST` to the ingress:
+Cloudflare 在它的邊緣結束 TLS，而此伺服器上的 `cloudflared` 會把每個請求帶到 ingress，因此此伺服器不需要對網際網路開放任何連接埠。使用 `cloudflared tunnel create oneuptime` 建立通道，它會寫出通道的認證檔案，再使用 `cloudflared tunnel route dns oneuptime oneuptime.example.com` 讓 `HOST` 指向通道。然後把認證檔案移到 `/etc/cloudflared`，並把 `HOST` 送到 ingress：
 
 ```yaml title="/etc/cloudflared/config.yml"
 tunnel: <tunnel ID>
@@ -671,26 +671,26 @@ ingress:
     service: http://localhost:8080
   - service: http_status:404
 ```
-Run `cloudflared` on this server as a service, or in a container with `network_mode: host`, so it reaches `localhost:8080`, and restart it after you change the file. In a tunnel you manage from Cloudflare's dashboard instead, route `HOST` to the service `http://localhost:8080` there.
+以服務的形式在此伺服器上執行 `cloudflared`，或在使用 `network_mode: host` 的容器中執行它，讓它能連到 `localhost:8080`，並在變更檔案後重新啟動它。如果是改從 Cloudflare 儀表板管理的通道，請在那裡把 `HOST` 路由到服務 `http://localhost:8080`。
 
-Cloudflare passes on the host name, sends `X-Forwarded-Proto`, adds the visitor's address to `X-Forwarded-For`, and passes WebSocket connections through. It ends a request with error 524 when OneUptime takes more than 100 seconds to answer it, where OneUptime's own ingress waits 300 seconds. It takes request bodies of up to 100 MB on its Free and Pro plans, more than the 50 MB OneUptime's ingress takes.
+Cloudflare 會傳遞主機名稱、傳送 `X-Forwarded-Proto`、把訪客的位址加到 `X-Forwarded-For`，並讓 WebSocket 連線通過。當 OneUptime 花超過 100 秒才回應某個請求時，它會以錯誤 524 結束該請求，而 OneUptime 自己的 ingress 會等 300 秒。在 Free 和 Pro 方案中，它接受最大 100 MB 的請求本文，比 OneUptime 的 ingress 接受的 50 MB 還多。
 
-Cloudflare passes on only the names it serves: status pages, dashboards and forms on their own domains reach the tunnel only as zones of your Cloudflare account, each routed to the tunnel with a rule of its own above the last one, or as custom hostnames of Cloudflare for SaaS.
+Cloudflare 只會傳遞它提供服務的名稱：位於自有網域上的狀態頁面、儀表板和表單，只有在它們是你的 Cloudflare 帳戶中的區域（每個區域都以一條位於最後一條規則之上的專屬規則路由到通道），或是 Cloudflare for SaaS 的自訂主機名稱時，才會到達通道。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Cloudflare and the ingress, as `cloudflared` adds no address to `X-Forwarded-For`. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上述步驟的設定：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，其中的 2 計算的是 Cloudflare 和 ingress，因為 `cloudflared` 不會在 `X-Forwarded-For` 中加入位址。之後 `npm run doctor -- --all` 會顯示 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab AWS ALB
-An Application Load Balancer ends TLS with a certificate from AWS Certificate Manager, and forwards each request to port 80 of this server. As with any proxy on another machine, skip the first step above: the ingress stays on ports 80 and 443, and only the load balancer's security group may reach them. Set up the load balancer with:
+Application Load Balancer 會使用來自 AWS Certificate Manager 的憑證結束 TLS，並把每個請求轉送到此伺服器的連接埠 80。與位於另一台機器上的任何代理一樣，請略過上面的第一個步驟：ingress 保留在連接埠 80 和 443 上，而且只有負載平衡器的安全群組可以連到它們。以下列設定建立負載平衡器：
 
-- A target group with the protocol `HTTP` and the port `80`, this server as its target, and health checks on the path `/status/live`, which OneUptime answers whatever the host name.
-- A listener for `HTTPS` on port 443, with your certificate, that forwards to the target group, and one for `HTTP` on port 80 that redirects to HTTPS.
-- An idle timeout of 300 seconds in the load balancer's attributes, in place of 60, as long as OneUptime's own ingress waits for its slowest answers.
+- 一個協定為 `HTTP`、連接埠為 `80` 的目標群組，以此伺服器為目標，並在路徑 `/status/live` 上進行健康檢查；無論主機名稱為何，OneUptime 都會回應該路徑。
+- 一個位於連接埠 443、使用你的憑證並轉送到目標群組的 `HTTPS` 接聽程式，以及一個位於連接埠 80、重新導向到 HTTPS 的 `HTTP` 接聽程式。
+- 在負載平衡器的屬性中，把閒置逾時設為 300 秒（取代 60 秒），與 OneUptime 自己的 ingress 等待其最慢回應的時間一樣長。
 
-The load balancer passes on the host name, sends `X-Forwarded-Proto`, adds the visitor's address to `X-Forwarded-For`, and passes WebSocket connections through. It limits no request body, and OneUptime's ingress refuses one over 50 MB.
+負載平衡器會傳遞主機名稱、傳送 `X-Forwarded-Proto`、把訪客的位址加到 `X-Forwarded-For`，並讓 WebSocket 連線通過。它不限制請求本文，而 OneUptime 的 ingress 會拒絕超過 50 MB 的請求。
 
-`config.env` keeps the settings of the step that tells OneUptime it is behind a proxy: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts the load balancer and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留告訴 OneUptime 它位於代理之後的那個步驟的設定：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，其中的 2 計算的是負載平衡器和 ingress。之後 `npm run doctor -- --all` 會顯示 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 :::
 
-Each of them sends `X-Forwarded-Proto`, which tells OneUptime that a visitor came over HTTPS. Any other proxy has to send it too, or the sign-in cookies of status pages and dashboards on your custom domains are not kept on HTTPS.
+它們每一個都會傳送 `X-Forwarded-Proto`，告訴 OneUptime 訪客是透過 HTTPS 而來。其他任何代理也必須傳送它，否則你自訂網域上的狀態頁面和儀表板的登入 Cookie 不會保留在 HTTPS 上。
 
 #### 透過代理開啟你的執行個體
 
@@ -698,23 +698,23 @@ Each of them sends `X-Forwarded-Proto`, which tells OneUptime that a visitor cam
 :::
 
 > [!NOTE]
-> OTLP over HTTP (`/otlp`) reaches OneUptime through your proxy as it is. For OTLP over gRPC, have your proxy pass it on to port 4317: see [Through your own proxy](#through-your-own-proxy).
+> 透過 HTTP 傳送的 OTLP（`/otlp`）會照原樣經由你的代理到達 OneUptime。若要以 gRPC 傳送 OTLP，請讓你的代理把它轉送到連接埠 4317：請參閱 [透過你自己的代理](#透過你自己的代理)。
 
-### Custom domains behind your own proxy
+### 位於你自己的代理之後的自訂網域
 
-Status pages, dashboards and forms on their own domains reach OneUptime through your proxy as well, so the proxy has to serve each of those domains over HTTPS. Two setups do that with no change to the proxy when someone adds a domain, and only for a domain whose CNAME record OneUptime has verified:
+位於自有網域上的狀態頁面、儀表板和表單也會透過你的代理到達 OneUptime，因此代理必須透過 HTTPS 為這些網域中的每一個提供服務。有兩種設定可以做到這一點：有人新增網域時不需要變更代理，而且只為 OneUptime 已驗證其 CNAME 記錄的網域提供服務：
 
-| | Caddy orders the certificates | HAProxy passes the domains on to OneUptime |
+| | 由 Caddy 申請憑證 | 由 HAProxy 把網域轉送給 OneUptime |
 | --- | --- | --- |
-| **Who orders a domain's certificate** | Caddy, the first time someone opens the domain | OneUptime, from Let's Encrypt, once the domain is verified |
-| **HOST's certificate** | Caddy's | Your proxy's |
-| **Settings** | Those of the steps above | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, `INGRESS_PROXY_PROTOCOL=true`, `TRUSTED_PROXY_HOPS=1` |
+| **誰申請網域的憑證** | Caddy，在有人第一次開啟該網域時 | OneUptime，在網域通過驗證後向 Let's Encrypt 申請 |
+| **HOST 的憑證** | Caddy 的 | 你的代理的 |
+| **設定** | 上述步驟的設定 | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`、`INGRESS_PROXY_PROTOCOL=true`、`TRUSTED_PROXY_HOPS=1` |
 
-Nginx does neither: it orders no certificates, and while it ends TLS for `HOST` it cannot also pass other names on whole and still name each visitor to OneUptime. Behind Nginx, upload a certificate for each domain under its **更多欄位**, or put Caddy or HAProxy in front of OneUptime instead.
+Nginx 兩者都做不到：它不會申請憑證，而且在為 `HOST` 結束 TLS 的同時，它無法把其他名稱完整轉送出去，又同時向 OneUptime 指出每位訪客。在 Nginx 之後，請在每個網域的 **更多欄位** 下為它上傳憑證，或改為在 OneUptime 前方放置 Caddy 或 HAProxy。
 
-#### Let Caddy order the certificates
+#### 讓 Caddy 申請憑證
 
-Before Caddy orders a certificate for a name it has none for, it asks OneUptime. `GET /status-page-api/custom-domain-allowed?domain=<name>` answers `200` for the domain of a status page, a dashboard or a form whose CNAME record OneUptime has verified, and `404` for any other name, so nobody can make Caddy order certificates for names of their own. Replace the Caddyfile of the steps above with:
+在 Caddy 為一個它還沒有憑證的名稱申請憑證之前，它會先詢問 OneUptime。`GET /status-page-api/custom-domain-allowed?domain=<name>` 對於 OneUptime 已驗證其 CNAME 記錄的狀態頁面、儀表板或表單的網域會回應 `200`，對其他任何名稱則回應 `404`，因此沒有人能讓 Caddy 為他們自己的名稱申請憑證。請把上述步驟的 Caddyfile 替換為：
 
 ```text title="Caddyfile"
 {
@@ -735,21 +735,21 @@ https:// {
 }
 ```
 
-Reload Caddy, for example with `sudo systemctl reload caddy`. `config.env` keeps the settings of the steps above, `TRUSTED_PROXY_HOPS=2` included: Caddy replaces any `X-Forwarded-For` a visitor sends with the address it sees.
+重新載入 Caddy，例如使用 `sudo systemctl reload caddy`。`config.env` 保留上述步驟的設定，包括 `TRUSTED_PROXY_HOPS=2`：Caddy 會以它看到的位址取代訪客送出的任何 `X-Forwarded-For`。
 
-The first visit to a newly verified domain waits a few seconds while Caddy orders its certificate. A domain verified in the last minute may answer `404` until the minute is over, as OneUptime keeps each answer a minute. Caddy passes each name on as the browser sent it, so OneUptime serves that domain's status page, dashboard or form.
+第一次造訪新驗證的網域時，會等待幾秒鐘讓 Caddy 申請它的憑證。在最近一分鐘內驗證的網域，在這一分鐘結束前可能會回應 `404`，因為 OneUptime 會把每個回應保留一分鐘。Caddy 會照瀏覽器送出的樣子傳遞每個名稱，因此 OneUptime 會提供該網域的狀態頁面、儀表板或表單。
 
-#### Pass the domains on to OneUptime with HAProxy
+#### 使用 HAProxy 把網域轉送給 OneUptime
 
-Here HAProxy ends TLS for `HOST` with its own certificate, and passes every other name on whole to OneUptime's ingress, which orders each domain's certificate from Let's Encrypt and serves it, as it does with no proxy in front. A connection passed on whole has no `X-Forwarded-For` for the proxy to add the visitor to, so HAProxy names each visitor with the PROXY protocol instead, on every connection it opens to the ingress, `HOST`'s included. The ingress then adds the only `X-Forwarded-For` entry OneUptime counts, so `TRUSTED_PROXY_HOPS` goes back to `1`.
+在這裡，HAProxy 以它自己的憑證為 `HOST` 結束 TLS，並把其他每個名稱完整轉送給 OneUptime 的 ingress，由 ingress 向 Let's Encrypt 申請每個網域的憑證並提供它，就像前方沒有代理時一樣。完整轉送的連線沒有可供代理加入訪客的 `X-Forwarded-For`，因此 HAProxy 改用 PROXY 協定指出每位訪客，用在它對 ingress 開啟的每條連線上，包括 `HOST` 的連線。接著 ingress 會加入 OneUptime 唯一計算的 `X-Forwarded-For` 項目，因此 `TRUSTED_PROXY_HOPS` 改回 `1`。
 
-The ingress sees HAProxy's connections come from the gateway of OneUptime's Docker network. Print its address:
+ingress 看到的 HAProxy 連線來自 OneUptime 的 Docker 網路的閘道。輸出它的位址：
 
 ```bash
 docker network ls --quiet --filter name=_oneuptime | xargs docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}'
 ```
 
-Put it in `config.env`, in place of `172.18.0.1`, next to the settings of the steps above:
+把它放進 `config.env`，取代 `172.18.0.1`，放在上述步驟的設定旁邊：
 
 ```ini title="config.env"
 TRUSTED_PROXY_HOPS=1
@@ -758,7 +758,7 @@ INGRESS_PROXY_PROTOCOL=true
 INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=172.18.0.1
 ```
 
-HAProxy reads `HOST`'s certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`.
+HAProxy 從一個檔案讀取 `HOST` 的憑證（後面接著它的憑證鏈）和它的金鑰：`cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`。
 
 ```text title="/etc/haproxy/haproxy.cfg"
 defaults
@@ -803,13 +803,13 @@ backend oneuptime_ingress_tls
     server ingress 127.0.0.1:8443 send-proxy-v2
 ```
 
-Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`, then run `npm start`. The ingress now takes only connections that open with the PROXY protocol on ports 8080 and 8443, and `npm start`, `npm run doctor` and the bundled probe reach it on `127.0.0.1:7848` instead (see [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)).
+使用 `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` 檢查檔案並重新載入 HAProxy，然後執行 `npm start`。現在 ingress 在連接埠 8080 和 8443 上只接受以 PROXY 協定開始的連線，而 `npm start`、`npm run doctor` 和隨附的探測器改為透過 `127.0.0.1:7848` 連到它（請參閱 [在傳送 PROXY 協定的負載平衡器之後](#在傳送-proxy-協定的負載平衡器之後)）。
 
-`npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` A custom domain is served with its own Let's Encrypt certificate within 15 minutes of being verified: its Status column says when.
+之後 `npm run doctor -- --all` 會顯示 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` 自訂網域在通過驗證後 15 分鐘內，就會以它自己的 Let's Encrypt 憑證提供服務：它的狀態欄會說明何時。
 
-## Send OTLP over gRPC
+## 透過 gRPC 傳送 OTLP
 
-The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default, where `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` publishes it. Point an exporter at `oneuptime.example.com:4317` with TLS off, and send your ingestion key in the `x-oneuptime-token` header. In an OpenTelemetry Collector:
+ingress 會在伺服器的連接埠 4317（OpenTelemetry 的預設值）上接受以 gRPC 傳送、不使用 TLS 的 OTLP，由 `config.env` 中的 `ONEUPTIME_OTLP_GRPC_PORT` 發布。把匯出器指向 `oneuptime.example.com:4317` 並關閉 TLS，然後在 `x-oneuptime-token` 標頭中傳送你的擷取金鑰。在 OpenTelemetry Collector 中：
 
 ```yaml title="otel-collector-config.yaml"
 exporters:
@@ -821,17 +821,17 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime serves its address over HTTPS itself, with a Let's Encrypt certificate (`PROVISION_SSL=true`) or [your own](#use-your-own-certificate) (`SSL_CERTIFICATE_FILE`), or through your own proxy.
+不使用 TLS 時，匯出器和 OneUptime 之間網路上的任何人都能讀取擷取金鑰和遙測資料，因此請在你信任的網路上使用連接埠 4317。透過網際網路時，請以 TLS 傳送 gRPC：當 OneUptime 自己以 HTTPS 提供它的位址時，傳送到連接埠 443（使用 Let's Encrypt 憑證時為 `PROVISION_SSL=true`，使用 [你自己的憑證](#使用你自己的憑證) 時為 `SSL_CERTIFICATE_FILE`），或透過你自己的代理傳送。
 
-### Through your own proxy
+### 透過你自己的代理
 
-Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS. With the proxy on this server, publish the port on the loopback address only, as [Use your own reverse proxy](#使用你自己的反向代理) does:
+你的代理會結束 TLS，並把 gRPC 以不使用 TLS 的 HTTP/2 轉送到連接埠 4317。當代理位於此伺服器上時，請只在回送位址上發布該連接埠，就像 [使用你自己的反向代理](#使用你自己的反向代理) 的做法：
 
 ```ini title="config.env"
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-Then have the proxy send the OTLP gRPC services there, next to what it sends to OneUptime already:
+然後讓代理把 OTLP gRPC 服務送到那裡，與它已經送到 OneUptime 的內容並列：
 
 :::tabs
 @tab Caddy
@@ -860,7 +860,7 @@ server {
     }
 }
 ```
-Add the `location` and `http2 on;` to the server you already have, and keep its certificate and `proxy_set_header` lines. Nginx before 1.25.1 takes `listen 443 ssl http2;` instead of `http2 on;`.
+把 `location` 和 `http2 on;` 加到你已有的 server 區塊中，並保留它的憑證和 `proxy_set_header` 行。1.25.1 之前的 Nginx 使用 `listen 443 ssl http2;`，而不是 `http2 on;`。
 @tab Traefik
 ```yaml title="traefik-dynamic.yaml"
 http:
@@ -877,29 +877,29 @@ http:
 ```
 :::
 
-Exporters then send to `oneuptime.example.com:443` over TLS, without `insecure: true`. With the proxy on another machine, point it at port 4317 of this server rather than `127.0.0.1:4317`, and let only the proxy reach that port.
+之後匯出器會透過 TLS 傳送到 `oneuptime.example.com:443`，不需要 `insecure: true`。當代理位於另一台機器上時，請把它指向此伺服器的連接埠 4317，而不是 `127.0.0.1:4317`，並只讓該代理連到這個連接埠。
 
-### Close the port
+### 關閉連接埠
 
-Leave the setting empty in `config.env`, and run `npm start`:
+在 `config.env` 中把這項設定留空，然後執行 `npm start`：
 
 ```ini title="config.env"
 ONEUPTIME_OTLP_GRPC_PORT=
 ```
 
-OTLP over HTTP keeps working on `ONEUPTIME_HTTP_PORT`. A `config.env` from before this setting has no line for it, so the port stays closed until `npm run update` adds the line. `NGINX_HTTP2=off` turns gRPC off on this port too.
+透過 HTTP 傳送的 OTLP 會繼續在 `ONEUPTIME_HTTP_PORT` 上運作。在這項設定推出之前建立的 `config.env` 沒有它的那一行，因此在 `npm run update` 加上那一行之前，該連接埠會保持關閉。`NGINX_HTTP2=off` 也會關閉此連接埠上的 gRPC。
 
-`npm run doctor` sends the port a call with no key, as an exporter would, and says whether OneUptime answers it.
+`npm run doctor` 會像匯出器一樣，不帶金鑰地呼叫該連接埠，並說明 OneUptime 是否有回應。
 
 ## 訪客位址
 
-OneUptime counts each visitor by the address they connect from: the sign-in limits, the other limits per address, and the IP allowlists of status pages and dashboards all read it. Three setups need a setting for that address to be the visitor's own:
+OneUptime 依每位訪客連線時使用的位址來計算訪客：登入限制、其他依位址的限制，以及狀態頁面和儀表板的 IP 允許清單都會讀取它。有三種部署需要一項設定，才能讓該位址成為訪客自己的位址：
 
 | 部署 | 設定 |
 | --- | --- |
 | 有人透過 IPv6 存取 OneUptime，例如透過 `AAAA` 記錄 | 在 `docker-compose.override.yml` 中為 OneUptime 的網路開啟 IPv6 |
 | OneUptime 前面有你自己的反向代理 | `TRUSTED_PROXY_HOPS=2`，並且 ingress 發布在 `127.0.0.1` 上（請參閱[使用你自己的反向代理](#使用你自己的反向代理)） |
-| A load balancer that ends each connection itself is in front: DigitalOcean's, Hetzner's, a Linode NodeBalancer, an AWS Classic Load Balancer, HAProxy | `INGRESS_PROXY_PROTOCOL=true`, with the load balancer's addresses (see [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)) |
+| 前方是自行結束每條連線的負載平衡器：DigitalOcean 的、Hetzner 的、Linode NodeBalancer、AWS Classic Load Balancer、HAProxy | `INGRESS_PROXY_PROTOCOL=true`，並加上負載平衡器的位址（請參閱 [在傳送 PROXY 協定的負載平衡器之後](#在傳送-proxy-協定的負載平衡器之後)） |
 
 OneUptime 的網路沒有開啟 IPv6 時，Docker 會用它自己的一個位址把每位透過 IPv6 來的訪客轉交給 OneUptime，OneUptime 就會把他們全部算作同一位訪客：一個人的登入失敗可能會把其他人鎖在外面。開啟 IPv6 需要 Docker Engine 27 或更新版本（`docker version` 會顯示你的版本）。
 
@@ -932,43 +932,43 @@ docker network ls --quiet --filter name=_oneuptime | xargs docker network inspec
 它會輸出 `"EnableIPv6": true,`。
 :::
 
-### Behind a load balancer that sends the PROXY protocol
+### 在傳送 PROXY 協定的負載平衡器之後
 
-A load balancer that ends each connection itself passes every visitor on to OneUptime from its own address, so OneUptime counts all of them as one visitor. Most such load balancers can send the PROXY protocol, which names the visitor at the start of each connection: in DigitalOcean's and Hetzner's load balancer settings it is a switch called **Proxy Protocol**, and on a Linode NodeBalancer the **Proxy Protocol** of each port's configuration.
+自行結束每條連線的負載平衡器會從它自己的位址把每位訪客轉交給 OneUptime，因此 OneUptime 會把他們全部算成一位訪客。大多數這類負載平衡器都能傳送 PROXY 協定，它會在每條連線的開頭指出訪客：在 DigitalOcean 和 Hetzner 的負載平衡器設定中，它是一個名為 **Proxy Protocol** 的開關；在 Linode NodeBalancer 上，則是每個連接埠設定中的 **Proxy Protocol**。
 
-Turn it on at the load balancer and in `config.env` at the same time. With it on, the ingress takes only connections that open with the PROXY protocol where `ONEUPTIME_HTTP_PORT`, `STATUS_PAGE_HTTPS_PORT` and `ONEUPTIME_OTLP_GRPC_PORT` publish it, and drops any other:
+請同時在負載平衡器和 `config.env` 中開啟它。開啟後，ingress 在 `ONEUPTIME_HTTP_PORT`、`STATUS_PAGE_HTTPS_PORT` 和 `ONEUPTIME_OTLP_GRPC_PORT` 發布它的地方，只接受以 PROXY 協定開始的連線，並捨棄其他任何連線：
 
 ```ini title="config.env"
 INGRESS_PROXY_PROTOCOL=true
 INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8
 ```
 
-`INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` are the addresses the load balancer connects to this server from, separated by commas: the range of its private network, or its own addresses. OneUptime takes the visitor's address from the PROXY protocol only on connections from them, and a connection from anywhere else keeps its own. Then run `npm start`, which stops if the switch is on without an address.
+`INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` 是負載平衡器用來連到此伺服器的位址，以逗號分隔：它的私人網路範圍，或它自己的位址。OneUptime 只會在來自這些位址的連線上，從 PROXY 協定取得訪客的位址，而來自其他任何地方的連線則保留它自己的位址。然後執行 `npm start`；如果開關已開啟卻沒有位址，它會停止。
 
-Let nothing but the load balancer reach those ports, with your cloud provider's firewall: whoever reaches them from an address you trust can name any address as theirs.
+請用你的雲端供應商的防火牆，只讓負載平衡器連到這些連接埠：任何從你信任的位址連到它們的人，都可以把任何位址宣稱為自己的位址。
 
-This server's own requests, from the bundled probes, the check that ends `npm start` and `npm run doctor`, go to `127.0.0.1:7848`, where the ingress takes them without the PROXY protocol while it is on; `npm start` points the probes there, and says so. Keep `TRUSTED_PROXY_HOPS` as it is: a load balancer that sends the PROXY protocol adds no `X-Forwarded-For`.
+此伺服器自己的請求（來自隨附的探測器、`npm start` 結尾的檢查和 `npm run doctor`）會送到 `127.0.0.1:7848`，在開關開啟期間，ingress 會在那裡接受不使用 PROXY 協定的請求；`npm start` 會把探測器指向那裡，並加以說明。`TRUSTED_PROXY_HOPS` 保持不變：傳送 PROXY 協定的負載平衡器不會加入 `X-Forwarded-For`。
 
-The [standalone quickstart](#獨立快速開始無需複製無需-nodejs) takes both settings in its `.env`. Its probe reaches the ingress by its name on the quickstart's own network, so point it at the port that takes requests without the PROXY protocol there too, with `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` in the same `.env`: otherwise it shows Disconnected and runs no monitor.
+[獨立快速開始](#獨立快速開始無需複製無需-nodejs) 在它的 `.env` 中接受這兩項設定。它的探測器在快速開始自己的網路上以名稱連到 ingress，因此也請在同一個 `.env` 中以 `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` 把它指向那裡不使用 PROXY 協定接受請求的連接埠：否則它會顯示為已中斷連線，而且不執行任何監測器。
 
-To turn it off, empty `INGRESS_PROXY_PROTOCOL` in `config.env`, turn it off at the load balancer, and run `npm start`.
+若要關閉它，請清空 `config.env` 中的 `INGRESS_PROXY_PROTOCOL`，在負載平衡器上關閉它，然後執行 `npm start`。
 
 當多人從同一個私人網路位址登入時，Admin Dashboard 的 **OneUptime 健康狀態** 頁面會指出這一點，並列出可以改變它的設定。
 
-## Behind an outbound proxy
+## 在對外代理伺服器之後
 
-When this server reaches the internet only through a proxy, three parts of OneUptime need it. Each takes it from a place of its own:
+當此伺服器只能透過代理伺服器連到網際網路時，OneUptime 有三個部分需要它。每個部分都從自己的地方取得它：
 
-| What reaches the internet | Where its proxy is set |
+| 什麼會連到網際網路 | 在哪裡設定它的代理伺服器 |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
-| The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
-| Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
+| OneUptime 的應用程式和全域 Runner，以及擴展覆寫設定的 worker、critical worker 和 telemetry writer：電子郵件和簡訊供應商、Slack、Microsoft Teams、Webhook、LLM 供應商和 Let's Encrypt | `config.env` 中的 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY` |
+| 探測器，用於它所監測的網站 | `config.env` 中的 `GLOBAL_PROBE_1_HTTPS_PROXY_URL`、`GLOBAL_PROBE_1_HTTP_PROXY_URL` 和 `GLOBAL_PROBE_1_NO_PROXY` |
+| Docker，用於拉取 OneUptime 的映像檔 | Docker 常駐程式自己的代理伺服器設定 |
 
-Before it pulls anything, `npm start` warns when a proxy is set but the Docker daemon has none, and when your shell has a proxy that `config.env` does not name.
+在拉取任何內容之前，當已設定代理伺服器但 Docker 常駐程式沒有設定時，以及當你的 shell 有一個 `config.env` 沒有指定的代理伺服器時，`npm start` 會發出警告。
 
 :::steps
-### Set the proxy in config.env
+### 在 config.env 中設定代理伺服器
 
 ```bash title="config.env"
 HTTPS_PROXY=http://proxy.corp.example:3128
@@ -976,19 +976,19 @@ HTTP_PROXY=http://proxy.corp.example:3128
 NO_PROXY=.corp.example,10.0.0.0/8
 ```
 
-A user name and password go in the URL, percent-encoded: `http://user:p%40ss@proxy.corp.example:3128` for the password `p@ss`. Name the proxy by an address the containers reach. Inside a container, `127.0.0.1` and `localhost` are the container itself, not this server.
+使用者名稱和密碼要放在 URL 中，並經過百分比編碼：密碼 `p@ss` 寫成 `http://user:p%40ss@proxy.corp.example:3128`。請以容器能連到的位址指定代理伺服器。在容器內，`127.0.0.1` 和 `localhost` 是容器本身，而不是此伺服器。
 
-OneUptime's own services are always reached directly. `NO_PROXY` names the other hosts to reach directly, separated by commas: a name, a suffix such as `.corp.example`, or a range such as `10.0.0.0/8`. A `config.env` from before these lines does not have them: `npm run update` adds them.
+OneUptime 自己的服務一律直接連線。`NO_PROXY` 指定其他要直接連線的主機，以逗號分隔：名稱、後綴（例如 `.corp.example`）或範圍（例如 `10.0.0.0/8`）。在這幾行推出之前建立的 `config.env` 沒有它們：`npm run update` 會加上它們。
 
-### Give the Docker daemon the proxy
+### 讓 Docker 常駐程式使用代理伺服器
 
-On Linux, open a drop-in for Docker's service:
+在 Linux 上，為 Docker 的服務開啟一個 drop-in 檔案：
 
 ```bash
 sudo systemctl edit docker
 ```
 
-Add these lines and save:
+加入以下幾行並儲存：
 
 ```ini
 [Service]
@@ -997,72 +997,72 @@ Environment="HTTP_PROXY=http://proxy.corp.example:3128"
 Environment="NO_PROXY=localhost,127.0.0.1"
 ```
 
-Restart Docker. OneUptime's containers stop while it restarts:
+重新啟動 Docker。在它重新啟動期間，OneUptime 的容器會停止：
 
 ```bash
 sudo systemctl restart docker
 ```
 
-`docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
+現在 `docker info` 會把代理伺服器顯示為 `HTTP Proxy` 和 `HTTPS Proxy`。在 Docker Desktop 上，請改在 Docker Desktop 自己的設定中設定它，位於 Resources 下的 Proxies。
 
-### Start OneUptime with the proxy
+### 使用代理伺服器啟動 OneUptime
 
 ```bash
 npm start
 ```
 
-The containers are created again with the proxy. `docker compose restart` does not read `config.env` again.
+容器會以代理伺服器重新建立。`docker compose restart` 不會重新讀取 `config.env`。
 :::
 
-To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#behind-an-outbound-proxy) for which connections use the proxy.
+若要查看伺服器使用的是什麼，請在 Admin Dashboard 中開啟支援套件。它的 `outboundProxy` 會以主機和連接埠指出代理伺服器，絕不包含其使用者名稱或密碼，並列出不論 `NO_PROXY` 如何設定都會直接連線的主機。哪些連線會使用代理伺服器，請參閱 [私有網路存取](/docs/self-hosted/private-network-access#在對外代理伺服器之後)。
 
-## Trust your own certificate authority
+## 信任你自己的憑證授權單位
 
-OneUptime trusts the public certificate authorities. A server whose certificate your own certificate authority signed is refused until OneUptime trusts that authority too: an SMTP relay, an SSO provider, a webhook, a site you monitor, or a proxy that inspects TLS. One setting makes every part of OneUptime trust it.
+OneUptime 信任公開的憑證授權單位。由你自己的憑證授權單位簽署憑證的伺服器會被拒絕，直到 OneUptime 也信任該授權單位為止：SMTP 轉送伺服器、SSO 提供者、Webhook、你監測的網站，或檢查 TLS 的代理伺服器。一項設定就能讓 OneUptime 的每個部分都信任它。
 
 :::steps
-### Put the certificates on the server
+### 把憑證放在伺服器上
 
-Copy the certificate of your certificate authority into the `certs` folder of the OneUptime folder, and let every user of the server read it:
+把你的憑證授權單位的憑證複製到 OneUptime 資料夾的 `certs` 資料夾中，並讓伺服器的每個使用者都能讀取它：
 
 ```bash
 cp /path/to/corp-root-ca.pem certs/ca-certificates.pem
 chmod 644 certs/ca-certificates.pem
 ```
 
-The file is in PEM form: it starts with `-----BEGIN CERTIFICATE-----`. To trust several authorities, put their certificates one after another in the file. A certificate in DER form converts with `openssl x509 -inform der -in ca.crt -out ca.pem`. Git leaves your files in the `certs` folder alone.
+該檔案是 PEM 格式：它以 `-----BEGIN CERTIFICATE-----` 開頭。若要信任多個授權單位，請把它們的憑證一個接一個放進檔案中。DER 格式的憑證可以用 `openssl x509 -inform der -in ca.crt -out ca.pem` 轉換。Git 不會動 `certs` 資料夾中你的檔案。
 
-### Name the file in config.env
+### 在 config.env 中指定該檔案
 
 ```bash title="config.env"
 TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 ```
 
-A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
+不以 `/` 開頭的路徑會從 OneUptime 資料夾讀取。在這項設定推出之前建立的 `config.env` 沒有這一行：`npm run update` 會加上它。
 
-### Start OneUptime with your certificate authority
+### 使用你的憑證授權單位啟動 OneUptime
 
 ```bash
 npm start
 ```
 
-`npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
+`npm start` 會先檢查該檔案。當檔案遺失或不含任何憑證時，它會停止，並說明 OneUptime 信任多少個憑證授權單位。
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt or [your own ACME server](#order-certificates-from-another-acme-server-or-over-dns), and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#獨立快速開始無需複製無需-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose 會以唯讀方式把該檔案掛載到應用程式、ingress、探測器和全域 Runner 中，以及擴展覆寫設定的 worker、critical worker 和 telemetry writer 中。除了公開的憑證授權單位之外，它們每一個都會信任它：用於電子郵件、單一登入、Webhook、LLM 供應商、Let's Encrypt 或 [你自己的 ACME 伺服器](#從另一個-acme-伺服器或透過-dns-申請憑證)，以及每個監測器。探測器啟動時，也會把它提供給合成監測器的瀏覽器。[獨立快速開始](#獨立快速開始無需複製無需-nodejs) 不會掛載這樣的檔案：若要信任你自己的憑證授權單位，請使用安裝程式執行 OneUptime。
 
-Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
+每個容器都會在啟動時讀取該檔案。變更檔案內容後，請重新啟動 OneUptime：
 
 ```bash
 npm stop
 npm start
 ```
 
-`NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED` in `config.env` reach no container, so they change nothing: `npm run doctor` says so when it finds them. Do not turn certificate checks off to reach such a server. Anyone on the network could then read and change what OneUptime sends.
+`config.env` 中的 `NODE_EXTRA_CA_CERTS` 和 `NODE_TLS_REJECT_UNAUTHORIZED` 不會傳到任何容器，因此它們不會改變任何事情：`npm run doctor` 發現它們時會說明這一點。不要為了連到這樣的伺服器而關閉憑證檢查。否則網路上的任何人都能讀取並變更 OneUptime 傳送的內容。
 
-`TWILIO_CA_BUNDLE`, when set, names the only certificate authorities that OneUptime's requests to Twilio trust: not the public ones, and not yours. Leave it empty, and those requests trust both.
+設定 `TWILIO_CA_BUNDLE` 時，它會指定 OneUptime 對 Twilio 的請求唯一信任的憑證授權單位：不包括公開的，也不包括你的。把它留空，這些請求就會同時信任兩者。
 
-**OneUptime Health** in the Admin Dashboard warns 30 days before one of your certificate authorities expires, and says when one has expired or the file cannot be read. The Support Bundle lists them in `trustedCaCertificates`: the name, issuer, expiry date and fingerprint of each one, never the file itself.
+Admin Dashboard 中的 **OneUptime 健康狀態** 會在你的某個憑證授權單位到期前 30 天發出警告，並在某個已經到期或無法讀取該檔案時說明。支援套件會在 `trustedCaCertificates` 中列出它們：每一個的名稱、簽發者、到期日和指紋，絕不包含檔案本身。
 
 ## 正式環境檢查清單
 
@@ -1115,13 +1115,13 @@ npm run backup
 
 它不使用 `sudo`，直接執行 Docker，並寫入 `Backups/db-<date>T<time>Z-v<version>.backup`，檔名取自它開始的時間（UTC）以及產生它的 OneUptime 版本。備份成功後，它會刪除比它早 `BACKUP_KEEP_DAYS` 天以上的備份（預設 14 天；設為 0 則全部保留）；當資料夾的空間小於上一次備份的大小再加五分之一時，它會拒絕開始，而不是占滿資料庫所在的磁碟。請另外備份 `config.env`（特別是 `ENCRYPTION_SECRET`，或 `ENCRYPTION_SECRET_FILE` 指定的檔案）。請以擁有 `config.env` 的使用者或 root 身分執行它：其他人都無法讀取私有的 `config.env`。
 
-每次執行都會把結果告訴 OneUptime，因此 Admin Dashboard 中的伺服器設定會顯示上一次備份何時完成，並在備份失敗或上一次備份已超過一週時提示。傾印失敗的執行會說明這一點並以錯誤結束，這樣 cron 工作也能察覺。
+每次執行都會把結果告訴 OneUptime，因此 Admin Dashboard 中的伺服器初始設定會顯示上一次備份何時完成，並在備份失敗或上一次備份已超過一週時提示。傾印失敗的執行會說明這一點並以錯誤結束，這樣 cron 工作也能察覺。
 
 備份失敗，或一週內沒有產生任何備份，都會在 OneUptime 健康狀態中列為需要修正的問題；主要管理員會透過他們的[故障通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知)收到通知，並在備份恢復正常時再收到一次。
 
 ### 檢查每晚的備份
 
-`npm start` 會排程在這台伺服器的時間每天 03:00 執行 `npm run backup`：以 root 執行時使用 systemd 計時器 `oneuptime-backup.timer`，否則使用 `/etc/cron.d/oneuptime-backup`，再不然就使用你的 crontab。每次排程執行都會把它做了什麼寫入 `Backups/backup.log`，並且除了傾印檔之外，還會在磁碟上保留 2 GB 的可用空間（小於 20 GB 的磁碟則保留十分之一）：空間不足時，它不會產生傾印，伺服器設定會顯示備份因磁碟空間不足而失敗。如果使用的是 systemd 計時器，下面的指令會顯示它下一次執行的時間：
+`npm start` 會排程在這台伺服器的時間每天 03:00 執行 `npm run backup`：以 root 執行時使用 systemd 計時器 `oneuptime-backup.timer`，否則使用 `/etc/cron.d/oneuptime-backup`，再不然就使用你的 crontab。每次排程執行都會把它做了什麼寫入 `Backups/backup.log`，並且除了傾印檔之外，還會在磁碟上保留 2 GB 的可用空間（小於 20 GB 的磁碟則保留十分之一）：空間不足時，它不會產生傾印，伺服器初始設定會顯示備份因磁碟空間不足而失敗。如果使用的是 systemd 計時器，下面的指令會顯示它下一次執行的時間：
 
 ```bash
 systemctl list-timers oneuptime-backup.timer
@@ -1139,7 +1139,7 @@ npm run backup -- --verify
 
 備份完成後，它會使用 `pg_restore --exit-on-error` 把傾印還原到 Docker 中一個臨時的 PostgreSQL，計算其中的專案數，然後移除這個臨時 PostgreSQL。OneUptime 使用的任何東西都不會變更。傾印無法還原時，這次執行會說明原因並以錯誤結束，傾印則會保留。在 `config.env` 中設定 `BACKUP_VERIFY=weekly`，每晚的備份就會每週檢查一次傾印，並在某次檢查未通過之後改為每晚檢查。
 
-這項檢查需要 Docker 存放資料的位置有可用的磁碟空間，以容納資料庫的第二份副本。空間不足，或 Docker 無法啟動臨時 PostgreSQL 時，檢查不會執行：這次執行會說明原因並以錯誤結束，備份則會保留。每次檢查都會把結果告訴 OneUptime，因此伺服器設定會顯示備份上一次成功還原的時間，以及還原花了多久。設定了 `BACKUP_VERIFY=weekly`，而 30 天內沒有任何檢查通過時，伺服器設定會顯示備份未經證實可以還原。
+這項檢查需要 Docker 存放資料的位置有可用的磁碟空間，以容納資料庫的第二份副本。空間不足，或 Docker 無法啟動臨時 PostgreSQL 時，檢查不會執行：這次執行會說明原因並以錯誤結束，備份則會保留。每次檢查都會把結果告訴 OneUptime，因此伺服器初始設定會顯示備份上一次成功還原的時間，以及還原花了多久。設定了 `BACKUP_VERIFY=weekly`，而 30 天內沒有任何檢查通過時，伺服器初始設定會顯示備份未經證實可以還原。
 
 ### 把備份複製到伺服器以外
 
@@ -1161,7 +1161,7 @@ BACKUP_OFFSITE_SECRET_ACCESS_KEY=your-secret-access-key
 
 金鑰或 SSH 帳號需要能在那裡寫入、讀取、列出和刪除檔案。`npm run doctor` 會用一個測試檔案逐一執行這些動作，並指出哪一項失敗，讓錯誤在當晚的備份之前就顯現出來。金鑰和密語絕不會顯示，也不會寫入 `Backups/backup.log`。只會複製 PostgreSQL 的備份：下面說明的 ClickHouse 備份不會複製。
 
-複製失敗時，備份會留在 `Backups` 資料夾中，這次執行會說明原因並以錯誤結束，伺服器設定會把備份顯示為失敗：它會說明上一次備份沒有複製到伺服器以外。否則，伺服器設定會說明上一次備份是否已複製到伺服器以外，還是只在這台伺服器上。
+複製失敗時，備份會留在 `Backups` 資料夾中，這次執行會說明原因並以錯誤結束，伺服器初始設定會把備份顯示為失敗：它會說明上一次備份沒有複製到伺服器以外。否則，伺服器初始設定會說明上一次備份是否已複製到伺服器以外，還是只在這台伺服器上。
 
 若要連同還原所需的 `ENCRYPTION_SECRET` 一起複製 `config.env`，請設定 `BACKUP_OFFSITE_INCLUDE_CONFIG=true`，並在 `BACKUP_OFFSITE_PASSPHRASE` 中設定一個長密語。`config.env` 會以該密語加密，以 `config-<date>T<time>Z-v<version>.env.enc` 的名稱複製到每個備份旁邊。若要讀取它，請使用 OpenSSL 1.1.1 或更新版本，它會詢問密語：
 
@@ -1200,7 +1200,7 @@ ClickHouse 把遙測資料保存在 Docker 磁碟區 `oneuptime_clickhouse` 中�
 
 在原生備份的目標中，`{BACKUP}` 會替換為傾印的名稱，因此每個備份都有自己的位置：ClickHouse 不會覆寫任何備份，所以含有 `{DAY}` 的目標會在一個月後、當天的備份已經存在時失敗。`File(...)` 備份需要 ClickHouse 磁碟上有可用空間，空間不足時會拒絕執行；它會隨傾印一起刪除。S3 中的備份會一直保留，直到儲存貯體本身的生命週期規則將其刪除。金鑰絕不會出現在命令列上，也不會出現在備份的輸出中。
 
-當一次執行中的 ClickHouse 部分失敗時，這次執行會以錯誤結束，伺服器設定會把備份顯示為失敗：它會說明 PostgreSQL 已備份，但 ClickHouse 備份失敗。
+當一次執行中的 ClickHouse 部分失敗時，這次執行會以錯誤結束，伺服器初始設定會把備份顯示為失敗：它會說明 PostgreSQL 已備份，但 ClickHouse 備份失敗。
 
 若要連同 PostgreSQL 一起還原 ClickHouse，請執行 `npm run restore -- --with-clickhouse`。它會先把匯出內容還原到一個新的 ClickHouse 資料庫中，然後才用它取代 OneUptime 的資料庫，原資料庫會以 `oneuptime_old_<time>` 的名稱保留，但不含其具體化檢視。如果某個步驟失敗，ClickHouse 的資料庫會保持原樣。確認還原後的資料無誤後，請使用還原結束時列印的命令刪除舊資料庫。
 
@@ -1283,7 +1283,7 @@ MQTT_INGEST_ENABLED=false
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台設定它的伺服器上都是 2048 MB：足以容納探測器和一次最多 1.5 GiB 的合成執行，因此 `probe-1` 一次只進行一次合成執行，啟動時日誌會說明這一點。它不計入那五分之四，因為一次執行的瀏覽器通常佔用 600 到 900 MiB，且只在執行期間佔用記憶體。只要 `config.env` 設定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不給 `probe-1` 設定上限，並在每次啟動時提示：18.3.0 及更早版本的 `config.env` 將它們設為 `4` 和 `1610612736`，即同時進行四次執行、每次最多 1.5 GiB，2048 MB 容納不下。清空這兩項即可設定該上限。
 
-`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM overlay either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
+`npm start` 會填入空白或缺少的設定，並保留你設定的值：你清空的設定會在下次啟動時重新計算大小。記憶體為 16 GB 以上時，它不設定任何上限，每個服務保留自己的預設值。使用低記憶體覆寫設定時，它也不設定任何上限，因為該覆寫設定會自行限制每個容器。在這些設定推出之前的安裝，其 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 會保留它：當它說上限加起來佔用了太多記憶體時，請清空該設定。
 
 `npm start` 也會把它計算上限時依據的記憶體以 `ONEUPTIME_MEMORY_SIZED_FOR` 寫入 `config.env`。當 Docker 的記憶體變動超過 5% 時（例如你調整了伺服器的大小），它會重新計算每個仍保有它所寫入之值的上限。記憶體在 16 GB 以上且未使用擴展覆寫設定時，它會清空這些上限，讓每個服務重新採用自己的預設值。它會輸出它變更的每個上限。你變更過的上限會保持你設定的值；當它少於 `npm start` 會給的值的一半時，`npm start` 會在每次啟動時提示。
 
@@ -1363,7 +1363,7 @@ DATABASE_PORT=6432
 
 若要讓覆寫設定及其設定檔在 `npm start` 和 `npm run update` 之後持續生效，請在 `config.env` 中設定它們：`COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`，以及列出你執行之設定檔的 `COMPOSE_PROFILES`，例如 `worker,pgbouncer`。`config.example.env` 列出覆寫設定讀取的每項設定。
 
-To know whether a server needs the overlay, open **Admin Dashboard → OneUptime Health → Capacity**. Under **Capacity plan**, it holds the telemetry the server took over the last 30 days to the [starting tiers](/docs/installation/sizing#起步級別), and prints the `config.env` lines that run the `medium` profile's tiers, merged with the files and profiles `config.env` already names, then `npm start`.
+若要知道伺服器是否需要擴展覆寫設定，請開啟 **Admin Dashboard → OneUptime 健康狀態 → 容量**。在 **容量規劃** 下，它會把伺服器過去 30 天接收的遙測資料與 [起步級別](/docs/installation/sizing#起步級別) 對照，並輸出執行 `medium` 設定檔各級別所需的 `config.env` 行（已與 `config.env` 已指定的檔案和設定檔合併），以及接著要執行的 `npm start`。
 
 ## 將 OneUptime 的資料放在專屬磁碟上
 
@@ -1444,9 +1444,9 @@ sudo resize2fs /dev/nvme0n1p1
 
 對於 XFS，請改用 `sudo xfs_growfs` 加上它的掛載點來擴大檔案系統，例如 `sudo xfs_growfs /`。沒有分割區的磁碟只需要擴大它的檔案系統。使用 LVM 時，請先擴大分割區，再擴大實體磁碟區，以及邏輯磁碟區和它的檔案系統，例如 `sudo pvresize /dev/sda2` 和 `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`。`growpart` 隨附於 `cloud-guest-utils` 套件（在以 RHEL 為基礎的系統上是 `cloud-utils-growpart`）。
 
-## Run everyday operations
+## 執行日常操作
 
-`./oneuptime`, in the folder OneUptime is installed in, runs the everyday operations of a Docker Compose installation. Each one acts on this installation's Compose project only: no command stops or removes the containers, images or volumes of anything else on the server.
+OneUptime 安裝資料夾中的 `./oneuptime` 會執行 Docker Compose 安裝的日常操作。每項操作只作用於此安裝的 Compose 專案：沒有任何指令會停止或移除伺服器上其他任何東西的容器、映像檔或磁碟區。
 
 ```bash
 ./oneuptime start              # start OneUptime with config.env
@@ -1461,25 +1461,25 @@ sudo resize2fs /dev/nvme0n1p1
 ./oneuptime help               # every command
 ```
 
-`logs`, `ps`, `stop` and `restart` need only Docker, so they work on a server without Node.js or npm. The other commands run the same scripts as `npm start`, `npm run update` and the rest, with Node.js and without npm, except `upgrade`, which needs npm as `npm run upgrade` does. The npm scripts still work. Give `npm run logs` the service after `--`, as in `npm run logs -- app`: npm warns that `--services=app` will stop working. When `./oneuptime doctor` runs the doctor, its fixes name `./oneuptime` commands.
+`logs`、`ps`、`stop` 和 `restart` 只需要 Docker，因此在沒有 Node.js 或 npm 的伺服器上也能運作。其他指令執行的指令碼與 `npm start`、`npm run update` 等相同，使用 Node.js 而不需要 npm，但 `upgrade` 除外，它和 `npm run upgrade` 一樣需要 npm。npm 指令碼仍可使用。請在 `--` 之後把服務傳給 `npm run logs`，例如 `npm run logs -- app`：npm 會警告 `--services=app` 將停止運作。當 `./oneuptime doctor` 執行 doctor 時，它的修正方法會指出 `./oneuptime` 指令。
 
-### Change the address, HTTPS or products
+### 變更位址、HTTPS 或產品
 
-The installer asks for the address people open OneUptime at, how they connect over HTTPS and which products it runs, but only on a new server. `./oneuptime configure` asks the same questions on an installation you already have. Each question shows the current value from `config.env`, which you keep by pressing Enter. It changes only the settings you changed, then starts OneUptime with them. Docker Compose recreates only the containers whose settings changed.
+安裝程式會詢問大家開啟 OneUptime 的位址、他們如何透過 HTTPS 連線，以及要執行哪些產品，但只在新伺服器上詢問。`./oneuptime configure` 會在你已有的安裝上詢問相同的問題。每個問題都會顯示 `config.env` 中的目前值，按 Enter 即可保留。它只會變更你修改過的設定，然後以這些設定啟動 OneUptime。Docker Compose 只會重新建立設定有變更的容器。
 
 ```bash
 ./oneuptime configure
 ```
 
-To give the answers without being asked, as in a script:
+若要不經詢問直接提供答案（例如在指令碼中）：
 
 ```bash
 ./oneuptime configure --host oneuptime.example.com --https letsencrypt --email ops@example.com --products everything
 ```
 
-`--https` takes `http`, `letsencrypt` or `proxy` (your own reverse proxy). `--products` takes `everything`, `monitoring-and-status-pages` or `incident-response`. Add `--no-restart` to change `config.env` without starting OneUptime.
+`--https` 接受 `http`、`letsencrypt` 或 `proxy`（你自己的反向代理）。`--products` 接受 `everything`、`monitoring-and-status-pages` 或 `incident-response`。加上 `--no-restart` 可在不啟動 OneUptime 的情況下變更 `config.env`。
 
-To read or change one setting, then start OneUptime with it:
+若要讀取或變更一項設定，然後以它啟動 OneUptime：
 
 ```bash
 ./oneuptime config get HOST
@@ -1487,15 +1487,15 @@ To read or change one setting, then start OneUptime with it:
 ./oneuptime start
 ```
 
-`config set` says which services read the setting, which `./oneuptime start` recreates with it. It refuses a name that no part of OneUptime reads, and names the setting you probably meant.
+`config set` 會說明哪些服務讀取該設定，`./oneuptime start` 會以它重新建立這些服務。它會拒絕 OneUptime 沒有任何部分讀取的名稱，並指出你可能想用的設定。
 
-### Start OneUptime when the server boots
+### 在伺服器開機時啟動 OneUptime
 
 ```bash
 ./oneuptime enable-boot
 ```
 
-This makes systemd start Docker when the server boots. Docker then starts OneUptime's containers again.
+這會讓 systemd 在伺服器開機時啟動 Docker。接著 Docker 會再次啟動 OneUptime 的容器。
 
 ## 更新 OneUptime
 
@@ -1512,13 +1512,13 @@ npm run update
 
 重新啟動時，Docker 會給應用程式一分鐘時間停止。應用程式用這段時間完成正在執行的背景工作，並儲存它持有的資料。到這一分鐘快結束時仍在執行的工作會被停止，佇列會在幾分鐘後重新開始它。
 
-新版本的資料庫移轉會在應用程式啟動時、開始回應之前執行。大多數只需幾秒。在大型資料表上建立索引，或等待鎖定的移轉，可能需要好幾分鐘。Docker 會給應用程式 20 分鐘的時間就緒，就緒後才啟動 `ingress`、`probe-1` 和 `global-runner`。在此期間，`npm run doctor` 會指出正在執行的移轉，並附上應用程式日誌的最後幾行，而應用程式的 `/status/ready` 會以 `503` 回應，並附上移轉的名稱及開始時間。請讓它執行完畢：重新啟動應用程式會讓移轉回復，下次啟動時會再執行一次。如果移轉超過 20 分鐘，`npm run update` 會以 `dependency failed to start` 停止，而 doctor 會說明哪一個移轉仍在執行。完成之後，請執行 `npm start` 啟動其餘的服務。
+新版本的資料庫遷移會在應用程式啟動時、開始回應之前執行。大多數只需幾秒。在大型資料表上建立索引，或等待鎖定的遷移，可能需要好幾分鐘。Docker 會給應用程式 20 分鐘的時間就緒，就緒後才啟動 `ingress`、`probe-1` 和 `global-runner`。在此期間，`npm run doctor` 會指出正在執行的遷移，並附上應用程式日誌的最後幾行，而應用程式的 `/status/ready` 會以 `503` 回應，並附上遷移的名稱及開始時間。請讓它執行完畢：重新啟動應用程式會讓遷移回復，下次啟動時會再執行一次。如果遷移超過 20 分鐘，`npm run update` 會以 `dependency failed to start` 停止，而 doctor 會說明哪一個遷移仍在執行。完成之後，請執行 `npm start` 啟動其餘的服務。
 
 下載之前，`npm run update` 會檢查 Docker 存放映像檔的磁碟是否有足夠空間容納新映像檔：大約是現在執行的 OneUptime 映像檔所佔的空間，再加上供資料庫使用的 2 GB。空間不足時，它會在做出任何變更之前停止，並說明需要釋放多少空間；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 則無論如何都會更新。新版本執行起來之後，它會刪除沒有任何容器使用的舊版本映像檔，免得它們隨著一次次更新占滿磁碟。它只刪除 OneUptime 的映像檔和此安裝執行過的映像檔，絕不刪除容器正在使用的映像檔，也絕不刪除磁碟區。要保留它們，請執行 `npm run update -- --keep-old-images`，或在 `config.env` 中設定 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次執行時都會刪除它們。
 
-Before it changes anything, `npm run update` asks whether to run `npm run backup`. With the Enterprise Edition's backups set up and scheduled backups on, it has the app that runs back PostgreSQL up instead, when the new release has database migrations to run, and waits for that backup: when it fails, the update stops with its error and changes nothing. With `npm run backup` scheduled every night and nobody at the terminal to answer, as in a cron job, it runs `npm run backup` first, unless the new release has no migration to run. `ONEUPTIME_SKIP_BACKUP=true npm run update` takes no backup at all, and `SKIP_PRE_UPGRADE_BACKUP=true npm run update` none of the Enterprise Edition's.
+在做出任何變更之前，`npm run update` 會詢問是否要執行 `npm run backup`。當 Enterprise Edition 的備份已設定且排程備份已開啟時，如果新版本有要執行的資料庫遷移，它會改由執行中的應用程式備份 PostgreSQL，並等待該備份完成：備份失敗時，更新會以其錯誤停止，且不做任何變更。當 `npm run backup` 已排程在每晚執行，而終端機前沒有人回答時（例如在 cron 工作中），它會先執行 `npm run backup`，除非新版本沒有要執行的遷移。`ONEUPTIME_SKIP_BACKUP=true npm run update` 完全不進行備份，而 `SKIP_PRE_UPGRADE_BACKUP=true npm run update` 則不進行 Enterprise Edition 的任何備份。
 
-`npm run upgrade` does all of this, and more: it stops before it changes anything when `npm run doctor` finds something to fix, applies the new release's migrations while the release that runs still serves, so status pages keep answering, and says afterwards what came and what went. See [Upgrade with one command](/docs/installation/upgrading#upgrade-with-one-command).
+`npm run upgrade` 會做這一切，還會做更多：當 `npm run doctor` 發現需要修正的問題時，它會在做出任何變更之前停止；它會在目前執行的版本仍提供服務時套用新版本的遷移，讓狀態頁面持續回應；之後它會說明新增了什麼、移除了什麼。請參閱 [用一個指令升級](/docs/installation/upgrading#用一個指令升級)。
 
 升級到新的主要版本（例如從 13 到 14）可能需要更多步驟：開始前請閱讀 [升級 OneUptime](/docs/installation/upgrading)。
 
@@ -1528,7 +1528,7 @@ Before it changes anything, `npm run update` asks whether to run `npm run backup
 
 若要移到某個版本並停留在該版本，請執行 `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`：它會簽出該版本的檔案，並把 `APP_TAG` 設為該版本，讓該版本的映像檔搭配它自己的檔案執行。當更新會跳過某個主要版本時，`npm run update` 會在做出任何變更之前停止，並依序為每個主要版本輸出這個指令。
 
-On a server with no internet access, `npm run update` takes the release from a bundle that `air-gap.sh` saved on a machine that reaches GitHub and Docker Hub: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` checks it, loads its images and moves the files to it, with no `docker compose pull`. When `npm run update` cannot reach GitHub and has no bundle, it says so and changes nothing. `IMAGE_REGISTRY` in `config.env` pulls every image from your own registry instead of Docker Hub. See [Docker Compose without internet access](/docs/installation/air-gapped#docker-compose).
+在沒有網際網路連線的伺服器上，`npm run update` 會從離線套件取得版本，該套件由 `air-gap.sh` 在能連到 GitHub 和 Docker Hub 的機器上儲存：`ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` 會檢查它、載入其映像檔並把檔案移到該版本，不需要 `docker compose pull`。當 `npm run update` 無法連到 GitHub 且沒有離線套件時，它會說明這一點，且不做任何變更。`config.env` 中的 `IMAGE_REGISTRY` 會改從你自己的映像檔登錄（而不是 Docker Hub）拉取每個映像檔。請參閱 [沒有網際網路連線的 Docker Compose](/docs/installation/air-gapped#docker-compose)。
 
 仍是某個預設值、而後來的版本刻意變更了該預設值的設定，並不是你自己設定的值：`npm run update` 會設定新的預設值；如果新的預設值會改變 OneUptime 的行為，則會說明變更了什麼，如 [預設值已變更的設定](/docs/installation/upgrading#預設值已變更的設定) 所列。`config.env` 中的 `ONEUPTIME_KEEP_OLD_DEFAULTS` 會保留它指定的設定。
 
@@ -1590,7 +1590,7 @@ docker compose -f compose.quickstart.yml up -d
 
 每次都要重新下載檔案：其中包含每個版本的設定及其預設值，新映像檔需要它們。在升級到新的主要版本之前，請閱讀[升級 OneUptime](/docs/installation/upgrading)。
 
-與 `npm run update` 一樣，新版本的資料庫移轉會在應用程式啟動時執行：`up -d` 最多會等待它們 20 分鐘，並在應用程式就緒後啟動 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍顯示 `Still applying`，請讓移轉執行完畢，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。
+與 `npm run update` 一樣，新版本的資料庫遷移會在應用程式啟動時執行：`up -d` 最多會等待它們 20 分鐘，並在應用程式就緒後啟動 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍顯示 `Still applying`，請讓遷移執行完畢，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。
 
 ### 備份快速開始
 
@@ -1601,7 +1601,7 @@ docker compose -f compose.quickstart.yml exec -T postgres sh -c 'pg_dump -Fc -U 
 docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -cf - oneuptime-secrets oneuptime-agent-secrets > oneuptime-secrets.tar
 ```
 
-任何拿到 `oneuptime-secrets.tar` 的人都能讀取傾印中的內容：請把兩者都保存在伺服器之外、只有你能讀取的地方。ClickHouse 中的遙測資料不在其中。每天備份一次（例如用 cron），然後在 Admin Dashboard 的伺服器設定中確認 **此伺服器已有備份**。
+任何拿到 `oneuptime-secrets.tar` 的人都能讀取傾印中的內容：請把兩者都保存在伺服器之外、只有你能讀取的地方。ClickHouse 中的遙測資料不在其中。每天備份一次（例如用 cron），然後在 Admin Dashboard 的伺服器初始設定中確認 **此伺服器已有備份**。
 
 ### 還原快速開始
 
@@ -1624,7 +1624,7 @@ docker compose -f compose.quickstart.yml up -d
 npm run doctor
 ```
 
-它會列出出錯的地方，最嚴重的排在最前，每行都附有確切的修正方法，最後顯示 **Everything looks right.** 或需要修正的問題數量。它會檢查每個容器，並顯示未執行容器日誌的最後幾行，還會檢查 `config.env`、`HOST` 能否到達這台伺服器、前方的代理伺服器是否傳遞了主機名稱和 `X-Forwarded-Proto`、`PROVISION_SSL` 開啟時的憑證以及可用磁碟空間。它還會詢問 OneUptime 對自身的了解：PostgreSQL、ClickHouse 和 Valkey、移轉、佇列、過去一天內接受後又遺失的遙測資料以及沒有在接收的時段、因佇列中等待的資料過多而目前拒收的遙測資料、PostgreSQL、ClickHouse 和 Valkey 的時鐘是否與它自己的一致、版本，以及伺服器的設定步驟，例如電子郵件和探測器。OneUptime 無法執行的檢查絕不會算作通過：自身讀取失敗的檢查（例如逾時的查詢）會標記為 ! 並說明原因；只要有任何檢查無法執行，doctor 結束時就會說明伺服器的檢查中有多少沒有發現問題、有多少無法執行，而絕不會顯示 **Everything looks right.**。每項檢查都只有幾秒鐘，讓 OneUptime 能在 doctor 等待的 10 秒內回應：接受連線卻沒有及時回應的資料庫會標記為 ✗（太慢），逾時的檢查則標記為 !（無法執行）。當 OneUptime 完全沒有回應 doctor 時（例如某個資料庫停住了），也會標記為 ✗，並附上顯示應用程式日誌的指令。標記為 • 的行是值得了解的資訊，並非故障，也不計入數量：這台伺服器上關閉了哪些產品、是在哪裡設定的，以及因所需資料庫沒有回應而無法執行的檢查。如果 `SERVER_PRODUCTS` 中有 OneUptime 不認識的名稱，會標記為 ! 提醒你查看。`npm start` 結束時也會做同樣的檢查，只列出需要處理的問題。當 Docker 不會在開機時啟動，以致 OneUptime 在重新開機後不會恢復運作時，doctor 也會發出警告；無法判斷的伺服器則以 • 標記。
+它會列出出錯的地方，最嚴重的排在最前，每行都附有確切的修正方法，最後顯示 **Everything looks right.** 或需要修正的問題數量。它會檢查每個容器，並顯示未執行容器日誌的最後幾行，還會檢查 `config.env`、`HOST` 能否到達這台伺服器、前方的代理伺服器是否傳遞了主機名稱和 `X-Forwarded-Proto`、`PROVISION_SSL` 開啟時的憑證以及可用磁碟空間。它還會詢問 OneUptime 對自身的了解：PostgreSQL、ClickHouse 和 Valkey、遷移、佇列、過去一天內接受後又遺失的遙測資料以及沒有在接收的時段、因佇列中等待的資料過多而目前拒收的遙測資料、PostgreSQL、ClickHouse 和 Valkey 的時鐘是否與它自己的一致、版本，以及伺服器的初始設定步驟，例如電子郵件和探測器。OneUptime 無法執行的檢查絕不會算作通過：自身讀取失敗的檢查（例如逾時的查詢）會標記為 ! 並說明原因；只要有任何檢查無法執行，doctor 結束時就會說明伺服器的檢查中有多少沒有發現問題、有多少無法執行，而絕不會顯示 **Everything looks right.**。每項檢查都只有幾秒鐘，讓 OneUptime 能在 doctor 等待的 10 秒內回應：接受連線卻沒有及時回應的資料庫會標記為 ✗（太慢），逾時的檢查則標記為 !（無法執行）。當 OneUptime 完全沒有回應 doctor 時（例如某個資料庫停住了），也會標記為 ✗，並附上顯示應用程式日誌的指令。標記為 • 的行是值得了解的資訊，並非故障，也不計入數量：這台伺服器上關閉了哪些產品、是在哪裡設定的，以及因所需資料庫沒有回應而無法執行的檢查。如果 `SERVER_PRODUCTS` 中有 OneUptime 不認識的名稱，會標記為 ! 提醒你查看。`npm start` 結束時也會做同樣的檢查，只列出需要處理的問題。當 Docker 不會在開機時啟動，以致 OneUptime 在重新開機後不會恢復運作時，doctor 也會發出警告；無法判斷的伺服器則以 • 標記。
 
 當啟動失敗時（因為 Docker Compose 無法啟動某個容器，或 OneUptime 沒有及時回應），`npm start` 會在停止之前執行 doctor：螢幕上最後顯示的就是出錯的地方及其修正方法。它仍會以錯誤結束，因此執行 `npm start` 的指令碼也會停止。`npm run update` 最後會執行 `npm start`，因此更新也是如此。
 
@@ -1661,7 +1661,7 @@ npm run doctor -- --fix
 - 當隨附的探測器呼叫 ingress 未發布的連接埠時，讓它們指向 ingress；
 - 磁碟快滿時，刪除沒有任何容器使用的舊版 OneUptime 映像檔。
 
-In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM profile. For those it says what to do.
+在指令碼中，`npm run doctor -- --fix --yes` 會不經詢問直接進行所有修正。`--fix` 絕不會變更 `DATABASE_PASSWORD`、`ENCRYPTION_SECRET`、`ONEUPTIME_SECRET`、`HOST`、`PROVISION_SSL` 或 `SERVER_PRODUCTS`，絕不會移除磁碟區或任何資料，絕不會執行、略過或復原遷移，絕不會把 OneUptime 移到較舊的版本，也絕不會切換到或離開低記憶體設定檔。對於這些，它會說明該怎麼做。
 
 當有標記為 ✗ 的問題需要修正時，它以結束代碼 `1` 結束，因此可以在指令碼中執行。Admin Dashboard 會在 **OneUptime 健康狀態** 頁面頂端顯示 OneUptime 對自身的了解，在 Kubernetes 上則由 `HelmChart/Public/diagnose.sh` 輸出，它還會檢查使用者開啟的位址及其憑證。OneUptime 寫入日誌的每一行，開頭都是寫入的時間（UTC）和層級。回應請求時寫入的行還帶有該請求的參考編號，也就是錯誤訊息向請求失敗的人顯示的那個編號：在日誌中搜尋它，就能找到該請求的每一行。
 
@@ -1695,7 +1695,7 @@ npm run --silent doctor -- --json
 npm run --silent doctor -- --quiet
 ```
 
-It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix, nor does `--bundle`, whose archive holds the report they do not print. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+一切正常時，它不會輸出任何內容，否則會輸出需要處理的問題，最嚴重的排在最前面，每項都附上修正方法。`--fix` 不會與 `--json` 或 `--quiet` 一起執行，因為它會在每次修正前詢問；`--bundle` 也不會，因為它的封存檔包含這兩個選項不會輸出的報告。在 Kubernetes 上，`diagnose.sh --json` 和 `diagnose.sh --quiet` 的作用相同；在獨立快速開始上，它的 doctor 也一樣，需加上 `-T`，讓 Docker Compose 不為它配置終端機：`docker compose -f compose.quickstart.yml run --rm -T doctor --json`。
 
 ## 從外部監看 OneUptime
 
@@ -1734,7 +1734,7 @@ It prints nothing when all is well, and otherwise what needs attention, worst fi
 
 位址只有在伺服器運作時才會回應：整台伺服器停止運作時，只有心跳的沉默能說明這一點。請兩者並用。
 
-OneUptime 的背景工作每 5 分鐘檢查一次它對自身的了解，並將結果保留 90 天。**OneUptime 健康狀態** 會顯示最近一次檢查，包括每個問題從何時開始存在，以及過去 24 小時內已解除的問題；它的「歷程記錄」頁面則顯示過去 30 天：每個問題何時開始、何時解除，以及每天有多少比例的檢查沒有發現需要修正的問題。「歷程記錄」也會顯示伺服器上的變更：每個啟動的 `app` 或 `worker` 處理程序及其執行的版本、每次版本變更、每次移轉執行，以及每次儲存伺服器設定（顯示設定的名稱和儲存者，絕不顯示其值）。在版本變更、設定變更或移轉執行後 2 小時內開始的問題，會與該變更一起顯示。如果最近一次檢查已超過 15 分鐘，兩個頁面都會提示：請檢查 `app` 服務（或擴展覆寫設定的 `worker` 服務）是否正在執行。頁面上的「重新檢查」、`npm run doctor` 和 `diagnose.sh` 一律會立即檢查。
+OneUptime 的背景工作每 5 分鐘檢查一次它對自身的了解，並將結果保留 90 天。**OneUptime 健康狀態** 會顯示最近一次檢查，包括每個問題從何時開始存在，以及過去 24 小時內已解除的問題；它的「歷程記錄」頁面則顯示過去 30 天：每個問題何時開始、何時解除，以及每天有多少比例的檢查沒有發現需要修正的問題。「歷程記錄」也會顯示伺服器上的變更：每個啟動的 `app` 或 `worker` 處理程序及其執行的版本、每次版本變更、每次遷移執行，以及每次儲存伺服器設定（顯示設定的名稱和儲存者，絕不顯示其值）。在版本變更、設定變更或遷移執行後 2 小時內開始的問題，會與該變更一起顯示。如果最近一次檢查已超過 15 分鐘，兩個頁面都會提示：請檢查 `app` 服務（或擴展覆寫設定的 `worker` 服務）是否正在執行。頁面上的「重新檢查」、`npm run doctor` 和 `diagnose.sh` 一律會立即檢查。
 
 應用程式啟動時會等待 PostgreSQL、Valkey 和 ClickHouse，直到每一個都有回應，而不是重新啟動。每次重試時，它的日誌都會說明在等哪一個、原因以及要檢查什麼。doctor 也會顯示同樣的原因：
 
@@ -1750,7 +1750,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 先執行 `npm run doctor`：它會指出下面大多數問題，並提供修正方法。
 
-When you ask for help, in a GitHub issue or at [oneuptime.com/support](https://oneuptime.com/support), attach the one archive `npm run doctor -- --bundle` writes in the `oneuptime` folder, `oneuptime-support-<host>-<UTC time>.tar.gz`. It holds what the doctor says, `docker compose ps`, each container's state from `docker inspect`, the last 1,000 lines of each service's log, `config.env` with each secret's value replaced by `[redacted]`, and the versions of OneUptime, Docker and the images; when OneUptime answers, its own support bundle and checks too. It is written while OneUptime is down as well, only you can read it, and it is sent nowhere: you attach it yourself. The logs can still name your users and what they monitor, so read it before you share it.
+當你尋求協助時（在 GitHub issue 中或在 [oneuptime.com/support](https://oneuptime.com/support)），請附上 `npm run doctor -- --bundle` 在 `oneuptime` 資料夾中寫入的單一封存檔 `oneuptime-support-<host>-<UTC time>.tar.gz`。它包含 doctor 所說的內容、`docker compose ps`、`docker inspect` 中每個容器的狀態、每個服務日誌的最後 1,000 行、每個密鑰的值都以 `[redacted]` 取代的 `config.env`，以及 OneUptime、Docker 和映像檔的版本；當 OneUptime 有回應時，也包含它自己的支援套件和檢查。即使 OneUptime 停止運作時也會寫入它，只有你能讀取它，而且它不會被傳送到任何地方：你要自己附加它。日誌仍可能指出你的使用者和他們監測的內容，因此分享之前請先閱讀它。
 
 :::details npm start 在啟動 OneUptime 之前停止
 `npm start` 會先檢查伺服器，遇到任何會讓 OneUptime 無法運作的問題都會停下來：缺少 Docker 或其 Compose 外掛程式、Docker 未執行或你的使用者無權使用、某個連接埠被其他程式占用，或是 `HOST` 為任何瀏覽器都開不了的位址。每一行標有 ✗ 的內容都說明了要改什麼。改好後再次執行 `npm start`。如果某項檢查對你的伺服器判斷有誤，可以略過檢查啟動：
@@ -1779,7 +1779,7 @@ sudo usermod -aG docker $USER
 npm run doctor
 ```
 
-`npm start` 最後的檢查在 OneUptime 回應之前就放棄了。第一次啟動時要下載映像檔與建立資料庫，所需時間可能比檢查等待的時間還長。升級時也可能如此，因為要執行資料庫移轉：應用程式的日誌會說明正在執行哪一個移轉（執行較久時每 30 秒說明一次），以及它是否在等待鎖定。請讓它執行完畢，因為重新啟動 OneUptime 會讓進行中的移轉回復，下次啟動時會再執行一次。查看正在執行的內容並閱讀日誌：
+`npm start` 最後的檢查在 OneUptime 回應之前就放棄了。第一次啟動時要下載映像檔與建立資料庫，所需時間可能比檢查等待的時間還長。升級時也可能如此，因為要執行資料庫遷移：應用程式的日誌會說明正在執行哪一個遷移（執行較久時每 30 秒說明一次），以及它是否在等待鎖定。請讓它執行完畢，因為重新啟動 OneUptime 會讓進行中的遷移回復，下次啟動時會再執行一次。查看正在執行的內容並閱讀日誌：
 
 ```bash
 npm run ps
@@ -1823,7 +1823,7 @@ Admin Dashboard 在 **設定 > 所有專案共用 > 全域探測器** 下列出�
 :::
 
 :::details OneUptime 健康狀態顯示 PostgreSQL 查詢在等待鎖定
-**OneUptime 健康狀態** 會計算等待鎖定超過 30 秒的查詢，並指出持有該鎖定的工作階段：它的處理程序 ID、應用程式、使用者、位址和狀態，例如 `pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`。五個這樣的等待是需要修正的問題，而等待超過 5 分鐘的單一等待值得查看。等待 OneUptime 自己的 advisory 鎖定絕不計入：某個副本會在另一個副本執行移轉時等待這種鎖定，而受專案限制約束的寫入會刻意輪流進行。
+**OneUptime 健康狀態** 會計算等待鎖定超過 30 秒的查詢，並指出持有該鎖定的工作階段：它的處理程序 ID、應用程式、使用者、位址和狀態，例如 `pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`。五個這樣的等待是需要修正的問題，而等待超過 5 分鐘的單一等待值得查看。等待 OneUptime 自己的 advisory 鎖定絕不計入：某個副本會在另一個副本執行遷移時等待這種鎖定，而受專案限制約束的寫入會刻意輪流進行。
 
 常見的原因是某個工作階段停留在交易中，例如在 `BEGIN` 之後一直開著的 `psql`。請用該發現指出的處理程序 ID 結束它。它未完成的交易會被回復：
 
@@ -1831,13 +1831,13 @@ Admin Dashboard 在 **設定 > 所有專案共用 > 全域探測器** 下列出�
 echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
 ```
 
-絕不要結束正在執行移轉的工作階段：當持有鎖定的工作階段正在執行 OneUptime 的某個移轉時，該發現會指出這一點，而移轉完成後，查詢就會繼續進行。
+絕不要結束正在執行遷移的工作階段：當持有鎖定的工作階段正在執行 OneUptime 的某個遷移時，該發現會指出這一點，而遷移完成後，查詢就會繼續進行。
 :::
 
 :::details OneUptime 健康狀態顯示某個 PostgreSQL 交易已開啟數小時
 OneUptime 自己的工作階段無法長時間讓交易保持開啟，但其資料庫的其他用戶端可以：在 `BEGIN` 之後一直開著的 `psql`、執行很久的 `pg_dump`、報表工具、沒有人認可的已準備的交易，或備援伺服器或取用端已落後的複寫槽。Vacuum 無法移除這類交易可能仍看得到的資料列，因此資料表及其索引會不斷變大，查詢也會變慢。
 
-**OneUptime 健康狀態** 會指出讓交易保持開啟超過一小時的對象：工作階段（附上其處理程序 ID、應用程式、使用者、位址和狀態）、已準備的交易（附上其 gid），或複寫槽。超過 6 小時，或讓 vacuum 落後超過 1 億個交易 ID 時，就是需要修正的問題。如果是備份或還原（例如 `npm run backup` 的 `pg_dump`），它會說明這一點：除非它卡住了，否則請讓它執行完畢。絕不要結束正在執行 OneUptime 移轉的工作階段。
+**OneUptime 健康狀態** 會指出讓交易保持開啟超過一小時的對象：工作階段（附上其處理程序 ID、應用程式、使用者、位址和狀態）、已準備的交易（附上其 gid），或複寫槽。超過 6 小時，或讓 vacuum 落後超過 1 億個交易 ID 時，就是需要修正的問題。如果是備份或還原（例如 `npm run backup` 的 `pg_dump`），它會說明這一點：除非它卡住了，否則請讓它執行完畢。絕不要結束正在執行 OneUptime 遷移的工作階段。
 
 請用該發現指出的處理程序 ID 結束工作階段。它未完成的交易會被回復：
 

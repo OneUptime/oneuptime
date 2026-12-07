@@ -72,7 +72,7 @@ Runbook 權限位於 `Runbook` 權限群組中：
 - `CreateRunbook`、`EditRunbook`、`DeleteRunbook`、`ReadRunbook` —— 管理 Runbook 範本。
 - `CreateRunbookExecution`、`EditRunbookExecution`、`DeleteRunbookExecution`、`ReadRunbookExecution` —— 啟動、勾選、刪除和讀取執行。
 - `CreateRunbookRule`、`EditRunbookRule`、`DeleteRunbookRule`、`ReadRunbookRule` —— 管理自動觸發規則。
-- `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` —— 管理在您自己基礎架構中執行步驟的 Runner。（在更名為 Runner 之前它們叫做 `*RunbookAgent`；現有的授權已經移轉，無需重新指派。）
+- `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` —— 管理在您自己基礎架構中執行步驟的 Runner。（在更名為 Runner 之前它們叫做 `*RunbookAgent`；現有的授權已經遷移，無需重新指派。）
 - `RunbookAdmin`、`RunbookMember`、`RunbookViewer`（角色）—— `RunbookAdmin` 建構 Runbook、其規則以及執行它們的 Runner，並執行 Runbook。`RunbookMember` 開啟 Runbook 及其執行並執行它們（啟動執行、完成或略過其步驟、取消執行），但不建立、變更或刪除任何 Runbook 或 Runner。`RunbookViewer` 只讀取 Runbook 及其執行，不執行任何東西。`RunbookAdmin` 包含上述所有細部權限。
 
 角色會執行其範圍所及的 Runbook。限定於某些標籤的 `RunbookMember`、`RunbookAdmin` 或 `ProjectMember` 授權，可以啟動並推進帶有這些標籤之 Runbook 的執行；限定於 **Owned** 的授權，可以啟動並推進其團隊擁有之 Runbook 的執行；團隊對某個標籤的封鎖會把這些 Runbook 排除在外。`CreateRunbookExecution` 和 `EditRunbookExecution` 針對的是沒有標籤的執行，因此能觸及專案中的每個 Runbook。核准一項會啟動 Runbook 的修復建議，也以同樣方式檢查。

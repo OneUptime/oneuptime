@@ -1372,7 +1372,13 @@ describe("notification methods", () => {
       expect(readCommonSource("Server/Utils/SafeWebhookRequest.ts")).toContain(
         "doNotFollowRedirects: true,",
       );
-      expect(sender.match(WEBHOOK_TIMEOUT)?.[1]).toBe("10_000");
+      // The timeout is Common's, shared with OneUptime's own alerts (#12789).
+      expect(sender).toContain("timeout: WEBHOOK_REQUEST_TIMEOUT_MS,");
+      expect(
+        readCommonSource(
+          "Server/Utils/Notification/WebhookRetryPolicy.ts",
+        ).match(WEBHOOK_TIMEOUT)?.[1],
+      ).toBe("10_000");
 
       expect(methods).toContain(
         "Answer with any `2xx` status within 10 seconds; redirects are not followed.",

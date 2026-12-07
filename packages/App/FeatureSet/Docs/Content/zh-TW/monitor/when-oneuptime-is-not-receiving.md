@@ -54,7 +54,7 @@ env:
 
 當您升級到包含此記錄的版本時，OneUptime 開始保存這份記錄；之前的時間仍按原來的方式判斷。當沒有任何程序記錄自己正在接收時，自最後一次記錄以來的時間最多按一小時的中斷處理；之後沉默會重新計算，因此不再寫入的記錄無法長時間掩蓋資源的故障。記錄保留 400 天，當 OneUptime 無法讀取它們時，會按一直在接收的情況來判斷沉默。
 
-OneUptime also records telemetry it accepted and then lost, and why: ClickHouse refused it until OneUptime gave up, it waited in the queue longer than OneUptime keeps it, the queue's Valkey lost what it held, or its project's scrub rules could not be read. That time is left out like the rest. When the queue's Valkey lost what it held, the record also names the queues that held jobs then, with how many, such as the notifications not yet sent and the workflow runs. OneUptime Health in the Admin Dashboard shows both records for the last week, each time with when it started and ended, how long it lasted and why. Its list of what needs attention, `npm run doctor` and `diagnose.sh` name each one for a day after it, and the support bundle holds the last month of both.
+OneUptime 也會記錄它已接受、之後卻遺失的遙測資料及原因：ClickHouse 一直拒絕寫入，直到 OneUptime 放棄；資料在佇列中等待的時間超過 OneUptime 保留它的時間；佇列的 Valkey 遺失了它所保存的內容；或無法讀取其專案的清理規則。這段時間也像其他時間一樣會被排除。當佇列的 Valkey 遺失了它所保存的內容時，記錄還會列出當時有工作的佇列及其數量，例如尚未傳送的通知和工作流程執行。Admin Dashboard 中的 OneUptime 健康狀態會顯示最近一週的這兩種記錄，每一次都附有開始和結束的時間、持續了多久以及原因。它的需要處理的問題清單、`npm run doctor` 和 `diagnose.sh` 會在每一次發生後的一天內指出它，而支援套件則保存這兩種記錄最近一個月的內容。
 
 ## 後續步驟
 
