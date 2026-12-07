@@ -23,7 +23,8 @@ import {
  *    CustomChannelSender) and a send refused before it went out
  *    (UserOnCallLogTimelineService.markNotSent): Sent, or Error;
  *  - the provider's report of how the message ended (API/SMS.ts,
- *    API/WhatsApp.ts, API/Call.ts, ExpoPushReceiptService), which can land
+ *    API/WhatsApp.ts, API/Call.ts, ExpoPushReceiptService, and a bounce
+ *    the mail service reported: EmailEventRecorder, #13086), which can land
  *    before the send's own write - Twilio calls back within milliseconds;
  *  - the page's own request to the Notification service, when it failed
  *    or was answered with an error (OnCallSendFailure): Error;
@@ -299,7 +300,8 @@ export async function recordSendResult(data: {
 
 /*
  * What the provider reported later: an SMS or a WhatsApp message that did
- * not reach the person is an Error, a call not answered Not Answered - or,
+ * not reach the person, or an email that bounced, is an Error, a call not
+ * answered Not Answered - or,
  * with no status, only the message says how it went (a call answered, an
  * SMS or a WhatsApp message delivered, one read). Over Sent or Sending
  * only, and - with `unlessItSays` - never over a report that came after it:

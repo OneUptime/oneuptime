@@ -35,6 +35,8 @@ import {
 } from "Common/Types/Email/EmailEvents";
 import MailStatus from "Common/Types/Mail/MailStatus";
 import ObjectID from "Common/Types/ObjectID";
+import { getOnCallMethodPageRecipientCode } from "Common/Types/OnCallDutyPolicy/OnCallMethodDelivery";
+import { ReadinessMethodType } from "Common/Types/OnCallDutyPolicy/OnCallReadiness";
 import { readProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import { ServerDeliveryFailureKind } from "Common/Types/ServerSending/ServerDeliveryHealth";
@@ -528,6 +530,37 @@ describe("a bounce of an email sent for an on-call page (#13086)", () => {
     });
   });
 
+  test("is read by On-Call Readiness as the address's: what it counts the address no longer getting its pages by", () => {
+    expect(
+      getOnCallMethodPageRecipientCode({
+        methodType: ReadinessMethodType.Email,
+        page: {
+          status: UserNotificationStatus.Error,
+          statusMessage: PAGE_BOUNCE_MESSAGE,
+        },
+      }),
+    ).toBe("550 5.1.1");
+
+    // A bounce refused as spam is not the address's.
+    expect(
+      getOnCallMethodPageRecipientCode({
+        methodType: ReadinessMethodType.Email,
+        page: {
+          status: UserNotificationStatus.Error,
+          statusMessage: EmailEventRecorder.getPageBounceMessage({
+            provider: EmailEventProvider.SendGrid,
+            kind: EmailEventKind.HardBounce,
+            messageIds: [X_MESSAGE_ID],
+            recipient: RECIPIENT,
+            detail: "550 5.7.1 Message rejected as spam.",
+            code: "5.7.1",
+            at: null,
+          }),
+        },
+      }),
+    ).toBeNull();
+  });
+
   test("is counted as an on-call page's email not delivered, as its send was", async () => {
     await post({ events: [BOUNCE], signWith: SENDGRID_KEYS.privateKey });
 
@@ -591,7 +624,8 @@ describe("a bounce of an email sent for an on-call page (#13086)", () => {
         kind: EmailEventKind.HardBounce,
         messageIds: [X_MESSAGE_ID],
         recipient: RECIPIENT,
-        detail: "550 5.1.1 The email account that you tried to reach does not exist.",
+        detail:
+          "550 5.1.1 The email account that you tried to reach does not exist.",
         code: "5.1.1",
         at: null,
       }),

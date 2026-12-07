@@ -51,7 +51,8 @@ import OnCallMoveOnsInFlight from "./OnCallMoveOnsInFlight";
  *
  *  - a notification of it is written as not delivered: a carrier's or a
  *    push service's report (API/SMS.ts, API/Call.ts, API/WhatsApp.ts,
- *    ExpoPushReceiptService), a send refused, a channel switched off
+ *    ExpoPushReceiptService), a mail service's bounce (EmailEventRecorder,
+ *    #13086), a send refused, a channel switched off
  *    (UserOnCallLogTimelineService's update hook);
  *  - a person's page has sent all it was going to: their notification log
  *    is Completed, or ended in Error (UserOnCallLogService's update hook) -

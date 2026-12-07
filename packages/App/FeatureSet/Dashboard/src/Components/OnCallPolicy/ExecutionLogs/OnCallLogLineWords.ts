@@ -487,13 +487,18 @@ export const LOG_MERGED_PAGE_SENTENCES: Readonly<{
   ),
 };
 
-// A provider's delivery report, by the status it says (SmsStatus, WhatsAppStatus).
+/*
+ * A provider's delivery report, by the status it says (SmsStatus,
+ * WhatsAppStatus) - and an email's bounce, which the server's own mail
+ * service reported (MailStatus.Bounced, #13086).
+ */
 export const LOG_PROVIDER_STATUS_SENTENCES: Readonly<Record<string, string>> = {
   Delivered: translationKey("The provider delivered it."),
   Undelivered: translationKey("The provider could not deliver it."),
   Failed: translationKey("The provider could not send it."),
   Sent: translationKey("The provider sent it."),
   Read: translationKey("The person read it."),
+  Bounced: translationKey("The recipient's mail server refused it."),
 };
 
 // A person's page that stopped because its record was acknowledged.
