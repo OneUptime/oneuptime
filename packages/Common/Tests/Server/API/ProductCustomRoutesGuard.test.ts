@@ -1658,6 +1658,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       },
     ),
     ...decided(
+      "An MCP client's subscription to its project's agent events (#13343) - a fix regressed or verified, a pull request's checks failed, a deploy regressed, a code fault found - registered or deleted with its key: where the events of several products go, kept in the cache, of no one product, and never a record of one.",
+      {
+        "packages/App/FeatureSet/MCP/Handlers/McpEventsRouteHandler.ts": 2,
+      },
+    ),
+    ...decided(
       "A probe's own, with its key: it takes the work it checks and reports what it found. Monitors keep checking while their product is switched off, as switching it off promises, and a probe is the server's infrastructure, never a person's write.",
       {
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/DataObservability.ts": 2,
