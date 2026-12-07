@@ -69624,5 +69624,9 @@
   "Use TLS": "Bruk TLS",
   "Voice Application Key": "Taleapplikasjonsnøkkel",
   "Voice Application Secret": "Taleapplikasjonshemmelighet",
-  "Webhook Public Key": "Offentlig webhook-nøkkel"
+  "Webhook Public Key": "Offentlig webhook-nøkkel",
+  "AI quality fixes verified": "AI quality fixes verified",
+  "AI quality improved in production": "AI quality improved in production",
+  "AI quality or latency regressed": "AI quality or latency regressed",
+  "Fix AI Quality and Eval Regression": "Fix AI Quality and Eval Regression"
 }

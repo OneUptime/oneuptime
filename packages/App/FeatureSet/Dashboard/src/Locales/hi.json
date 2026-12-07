@@ -69624,5 +69624,9 @@
   "Use TLS": "TLS का उपयोग करें",
   "Voice Application Key": "वॉइस एप्लिकेशन कुंजी",
   "Voice Application Secret": "वॉइस एप्लिकेशन सीक्रेट",
-  "Webhook Public Key": "वेबहुक सार्वजनिक कुंजी"
+  "Webhook Public Key": "वेबहुक सार्वजनिक कुंजी",
+  "AI quality fixes verified": "AI quality fixes verified",
+  "AI quality improved in production": "AI quality improved in production",
+  "AI quality or latency regressed": "AI quality or latency regressed",
+  "Fix AI Quality and Eval Regression": "Fix AI Quality and Eval Regression"
 }

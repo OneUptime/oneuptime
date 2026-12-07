@@ -231,10 +231,11 @@ export function buildRevertPullRequestBody(
     80,
   );
   const shortSha: string = shortCommitSha(input.mergeCommitSha);
-  const prRef: string =
+  // The number mid-line, where its "#" or "!" stays the code host's link to it.
+  const heading: MarkdownText =
     typeof input.pullRequestNumber === "number" && input.pullRequestNumber > 0
-      ? `${prMark}${input.pullRequestNumber}`
-      : `commit \`${shortSha}\``;
+      ? mdText`### ${productName}: Revert regressed ${term} ${prMark}${input.pullRequestNumber}`
+      : mdText`### ${productName}: Revert regressed ${term} commit ${FeedMarkdown.code(shortSha)}`;
 
   const taskLink: MarkdownText | null = input.taskUrl
     ? FeedMarkdown.link(`View in ${productName}`, input.taskUrl)
@@ -245,7 +246,7 @@ export function buildRevertPullRequestBody(
     Boolean(input.omitTelemetrySummary);
 
   const lines: Array<string> = [
-    mdText`### ${productName}: Revert regressed ${term} ${prRef}`.toString(),
+    heading.toString(),
     mdText`Reverts commit ${FeedMarkdown.code(githubSafeText(input.mergeCommitSha, 64))} after production verification marked the merged fix as regressed.`.toString(),
   ];
 
@@ -256,15 +257,15 @@ export function buildRevertPullRequestBody(
   }
 
   if (!shouldHideTelemetry) {
-    const details: Array<string> = [];
+    const details: Array<MarkdownText> = [];
 
     if (input.deployedVersion) {
       details.push(
-        mdText`- **Deployed version:** ${FeedMarkdown.code(githubSafeText(input.deployedVersion, 80))}`.toString(),
+        mdText`**Deployed version:** ${FeedMarkdown.code(githubSafeText(input.deployedVersion, 80))}`,
       );
     } else if (input.deployedCommitSha) {
       details.push(
-        mdText`- **Deployed commit:** ${FeedMarkdown.code(githubSafeText(shortCommitSha(input.deployedCommitSha), 40))}`.toString(),
+        mdText`**Deployed commit:** ${FeedMarkdown.code(githubSafeText(shortCommitSha(input.deployedCommitSha), 40))}`,
       );
     }
 
@@ -273,12 +274,14 @@ export function buildRevertPullRequestBody(
         input.productionSummary,
       );
       details.push(
-        mdText`- **Production verdict:** ${githubSafeText(redacted, 400)}`.toString(),
+        mdText`**Production verdict:** ${githubSafeText(redacted, 400)}`,
       );
     }
 
     if (details.length > 0) {
-      lines.push(`**Why this revert was opened**\n${details.join("\n")}`);
+      lines.push(
+        mdText`**Why this revert was opened**\n${FeedMarkdown.bulletList(details)}`.toString(),
+      );
     }
   }
 

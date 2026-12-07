@@ -181,6 +181,18 @@ enum CodeFixTaskType {
    * CPU-throttling / p99-latency regressions.
    */
   FixCostOptimization = "FixCostOptimization",
+  /*
+   * Self-improving AI app regression fix (#13210): takes clustered,
+   * privacy-redacted production LLM failure signatures (bad-answer spikes,
+   * agent tool loops, and cost/token regressions from #13209 — never raw
+   * prompts, completions, raw tool arguments, or end-user PII), synthesizes a
+   * deterministic golden eval regression test in the repository, and proposes
+   * a minimal scoped prompt, tool-schema, max-tokens, circuit-breaker, or
+   * model-routing pull request. Verified post-deploy by LlmQualityFixWatch
+   * against OpenTelemetry gen_ai.* spans for target failure-rate / cost drop
+   * without latency or service-health regressions.
+   */
+  FixLlmQuality = "FixLlmQuality",
 }
 
 export default CodeFixTaskType;
@@ -253,6 +265,7 @@ export class CodeFixTaskTypeHelper {
       case CodeFixTaskType.FixSensitiveDataInTelemetry:
       case CodeFixTaskType.FixRumUx:
       case CodeFixTaskType.FixCostOptimization:
+      case CodeFixTaskType.FixLlmQuality:
         return CodeFixContextKind.TaskContext;
       default:
         return CodeFixContextKind.TelemetryException;
@@ -384,6 +397,7 @@ export class CodeFixTaskTypeHelper {
       CodeFixTaskType.FixSensitiveDataInTelemetry,
       CodeFixTaskType.FixRumUx,
       CodeFixTaskType.FixCostOptimization,
+      CodeFixTaskType.FixLlmQuality,
     ];
   }
 
@@ -433,7 +447,8 @@ export class CodeFixTaskTypeHelper {
           taskType !== CodeFixTaskType.FixInfrastructureCode &&
           taskType !== CodeFixTaskType.FixSensitiveDataInTelemetry &&
           taskType !== CodeFixTaskType.FixRumUx &&
-          taskType !== CodeFixTaskType.FixCostOptimization
+          taskType !== CodeFixTaskType.FixCostOptimization &&
+          taskType !== CodeFixTaskType.FixLlmQuality
         );
       },
     );
