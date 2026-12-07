@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import {
+  APP_CONNECTION_OPTIONS,
+  standInForLockConnection,
+} from "../../Helpers/MigrationLockConnection";
 
 /*
  * A TABLE'S "DONE" ROW IS NEVER TAKEN FOR A DATA MIGRATION (issue #6942).
@@ -43,17 +47,8 @@ jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
     __esModule: true,
     default: {
       getDataSource: (): unknown => {
-        return {
-          createQueryRunner: () => {
-            return {
-              connect: jest.fn(async (): Promise<void> => {}),
-              query: jest.fn(async (): Promise<Array<unknown>> => {
-                return [{ pg_advisory_unlock: true }];
-              }),
-              release: jest.fn(async (): Promise<void> => {}),
-            };
-          },
-        };
+        // The lock's connection is opened with its options (standInForLockConnection).
+        return { options: APP_CONNECTION_OPTIONS };
       },
     },
   };
@@ -151,6 +146,7 @@ describe("a table's done row in DataMigrations", () => {
     findOneBy.mockReset();
     create.mockReset();
     create.mockResolvedValue({});
+    standInForLockConnection();
   });
 
   test("is never taken for a migration that ran: the runner asks for each of its own by name, and runs the ones it does not find", async () => {
