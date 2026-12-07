@@ -39,6 +39,7 @@ import {
   PRODUCT_FEEDBACK_ADMIN_SUMMARY_ROUTE,
   PRODUCT_FEEDBACK_RETENTION_IN_DAYS,
   ProductFeedbackKind,
+  isProductFeedbackNeedsAttention,
   summarizeDocsPageFeedback,
   summarizeProductFeedback,
 } from "Common/Types/ProductFeedback/ProductFeedback";
@@ -215,9 +216,41 @@ API.get = async (options) => {
   }
 
   if (path.endsWith(PRODUCT_FEEDBACK_ADMIN_LIST_ROUTE)) {
-    const kind = new URL(url).searchParams.get("kind");
+    const queryParams = new URL(url).searchParams;
+    const kind = queryParams.get("kind");
+    const topic = queryParams.get("topic");
+    const withDetails = queryParams.get("withDetails") === "true";
+    const needsAttention = queryParams.get("needsAttention") === "true";
+    const search = (queryParams.get("search") || "").trim().toLowerCase();
+
     const items = answers.filter((answer) => {
-      return !kind || answer.kind === kind;
+      if (kind && answer.kind !== kind) {
+        return false;
+      }
+      if (topic && answer.topic !== topic) {
+        return false;
+      }
+      if (withDetails && !answer.details) {
+        return false;
+      }
+      if (needsAttention && !isProductFeedbackNeedsAttention(answer)) {
+        return false;
+      }
+      if (search) {
+        const haystack = [
+          answer.details || "",
+          answer.topic || "",
+          answer.page || "",
+          answer.version || "",
+          answer.reason || "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(search)) {
+          return false;
+        }
+      }
+      return true;
     });
     return new HTTPResponse(200, { items, count: items.length }, {});
   }

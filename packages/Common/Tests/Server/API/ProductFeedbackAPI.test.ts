@@ -804,7 +804,37 @@ describe("the master admins' reads", () => {
         skip: "-1",
       }),
     ).toBeInstanceOf(BadDataException);
+    expect(
+      await call("GET", PRODUCT_FEEDBACK_ADMIN_LIST_ROUTE, undefined, {
+        withDetails: "maybe",
+      }),
+    ).toBeInstanceOf(BadDataException);
+    expect(
+      await call("GET", PRODUCT_FEEDBACK_ADMIN_LIST_ROUTE, undefined, {
+        needsAttention: "yes",
+      }),
+    ).toBeInstanceOf(BadDataException);
     expect(getAdminList).not.toHaveBeenCalled();
+  });
+
+  test("the list passes optional topic, withDetails, needsAttention, and search filters", async () => {
+    await call("GET", PRODUCT_FEEDBACK_ADMIN_LIST_ROUTE, undefined, {
+      kind: "setup_flow",
+      topic: "  website_down  ",
+      withDetails: "true",
+      needsAttention: "true",
+      search: "  spam  ",
+    });
+
+    expect(getAdminList.mock.calls[0]![0]).toEqual({
+      kind: ProductFeedbackKind.SetupFlow,
+      skip: 0,
+      limit: PRODUCT_FEEDBACK_LIST_PAGE_SIZE,
+      topic: "website_down",
+      onlyWithDetails: true,
+      onlyNeedsAttention: true,
+      search: "spam",
+    });
   });
 });
 
