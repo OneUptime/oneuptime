@@ -1114,7 +1114,7 @@ Rett verdien i Helm-verdiene dine og kjør `helm upgrade`, eller, når ingen ver
 
 ### Tofaktorautentisering for hovedadministratorer
 
-En hovedadministrator kan endre alle innstillingene på denne serveren og administrere alle prosjekter og brukere, så et stjålet passord ville være nok til å ta over serveren. Funnet nevner hver hovedadministrator som logger på med bare et passord. Hver av dem slår på tofaktorautentisering på sin egen profil i dashbordet, slik [Slå på tofaktorautentisering](/docs/introduction/your-account#slå-på-tofaktorautentisering) viser. Hovedadministratorer med kontoer som single sign-on har opprettet, utelates: Identitetsleverandøren deres ber om den andre faktoren.
+En hovedadministrator kan endre alle innstillingene på denne serveren og administrere alle prosjekter og brukere, så et stjålet passord ville være nok til å ta over serveren. Funnet nevner hver hovedadministrator som logger på med bare et passord. Hver av dem slår på tofaktorautentisering på sin egen profil i dashbordet, slik [Slå på tofaktorautentisering](/docs/introduction/your-account#slå-på-tofaktorautentisering) viser. Eller slå på **Krev tofaktorautentisering av alle hovedadministratorer** under **Admin Dashboard > Innstillinger > Autentisering**: da setter hver av dem opp en autentiseringsapp eller en sikkerhetsnøkkel neste gang de logger på. Til alle har gjort det, nevner funnet ingen ved navn: det sier hvor mange som gjenstår, og du trenger ikke gjøre noe. Hovedadministratorer med kontoer som single sign-on har opprettet, utelates: Identitetsleverandøren deres ber om den andre faktoren.
 
 :::tabs
 @tab Docker Compose

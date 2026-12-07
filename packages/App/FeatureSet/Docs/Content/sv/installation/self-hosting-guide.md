@@ -110,7 +110,7 @@ För att i stället leverera ett certifikat som du redan har låter du `ssl.prov
 
 ## Gör klart servern
 
-Sidan **Serverkonfiguration** i Admin Dashboard, på `/admin/setup`, listar vad en ny server behöver, det viktigaste först. E-post, HTTPS och vem som kan registrera sig krävs. Tvåfaktorsautentisering för varje huvudadministratör, sms och samtal, en global sond, säkerhetskopior och uppdateringskontroller rekommenderas: varje huvudadministratör aktiverar tvåfaktorsautentisering i sin egen profil i Dashboard, och till dess nämner checklistan och sidan OneUptime-hälsa dem som inte har gjort det än. Varje punkt har en knapp som öppnar platsen där den ställs in, och `npm start` slutar med att skriva ut sidans adress.
+Sidan **Serverkonfiguration** i Admin Dashboard, på `/admin/setup`, listar vad en ny server behöver, det viktigaste först. E-post, HTTPS och vem som kan registrera sig krävs. Tvåfaktorsautentisering för varje huvudadministratör, sms och samtal, en global sond, säkerhetskopior och uppdateringskontroller rekommenderas: varje huvudadministratör aktiverar tvåfaktorsautentisering i sin egen profil i Dashboard, och till dess nämner checklistan och sidan OneUptime-hälsa dem som inte har gjort det än. Eller kräv den av alla huvudadministratörer under **Inställningar > Autentisering**: då markerar checklistan punkten som klar, och var och en av dem konfigurerar den nästa gång de loggar in. Varje punkt har en knapp som öppnar platsen där den ställs in, och `npm start` slutar med att skriva ut sidans adress.
 
 :::steps
 ### Ställ in e-post

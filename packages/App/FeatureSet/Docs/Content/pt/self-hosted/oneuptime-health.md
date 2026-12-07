@@ -1114,7 +1114,7 @@ Corrija o valor nos seus values do Helm e execute `helm upgrade`, ou, quando nen
 
 ### Autenticação de dois fatores para administradores principais
 
-Um administrador mestre pode mudar todas as configurações deste servidor e gerenciar todos os projetos e usuários, então uma senha roubada bastaria para tomar o servidor. A descoberta indica cada administrador mestre que entra só com a senha. Cada um deles ativa a autenticação de dois fatores no próprio perfil, no Dashboard, como mostra [Ativar a autenticação de dois fatores](/docs/introduction/your-account#ativar-a-autenticação-de-dois-fatores). Ficam de fora os administradores mestres cujas contas foram criadas pelo login único: o provedor de identidade deles pede o segundo fator.
+Um administrador mestre pode mudar todas as configurações deste servidor e gerenciar todos os projetos e usuários, então uma senha roubada bastaria para tomar o servidor. A descoberta indica cada administrador mestre que entra só com a senha. Cada um deles ativa a autenticação de dois fatores no próprio perfil, no Dashboard, como mostra [Ativar a autenticação de dois fatores](/docs/introduction/your-account#ativar-a-autenticação-de-dois-fatores). Ou ative **Exigir autenticação de dois fatores de todos os administradores mestres** em **Admin Dashboard > Configurações > Autenticação**: cada um deles configura então um app autenticador ou uma chave de segurança no próximo login. Até que todos o tenham feito, a descoberta não nomeia ninguém: diz quantos ainda faltam, e você não precisa fazer nada. Ficam de fora os administradores mestres cujas contas foram criadas pelo login único: o provedor de identidade deles pede o segundo fator.
 
 :::tabs
 @tab Docker Compose

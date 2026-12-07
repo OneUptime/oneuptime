@@ -1114,7 +1114,7 @@ Corrigeer de waarde in uw Helm-waarden en voer `helm upgrade` uit, of start de a
 
 ### Tweefactorauthenticatie voor hoofdbeheerders
 
-Een hoofdbeheerder kan elke instelling van deze server wijzigen en elk project en elke gebruiker beheren, dus een gestolen wachtwoord zou genoeg zijn om de server over te nemen. De bevinding noemt elke hoofdbeheerder die zich met alleen een wachtwoord aanmeldt. Elk van hen schakelt tweefactorauthenticatie in op het eigen profiel in het Dashboard, zoals [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen) laat zien. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
+Een hoofdbeheerder kan elke instelling van deze server wijzigen en elk project en elke gebruiker beheren, dus een gestolen wachtwoord zou genoeg zijn om de server over te nemen. De bevinding noemt elke hoofdbeheerder die zich met alleen een wachtwoord aanmeldt. Elk van hen schakelt tweefactorauthenticatie in op het eigen profiel in het Dashboard, zoals [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen) laat zien. Of zet **Tweefactorauthenticatie verplichten voor elke hoofdbeheerder** aan in **Admin Dashboard > Instellingen > Authenticatie**: elk van hen stelt dan bij de volgende aanmelding een authenticator-app of een beveiligingssleutel in. Tot ze dat allemaal hebben gedaan, noemt de bevinding niemand: ze zegt hoeveel er nog over zijn, en u hoeft niets te doen. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
 
 :::tabs
 @tab Docker Compose

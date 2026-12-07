@@ -1114,7 +1114,7 @@ Rätta värdet i dina Helm-värden och kör `helm upgrade`, eller, när inget v�
 
 ### Tvåfaktorsautentisering för huvudadministratörer
 
-En huvudadministratör kan ändra varje inställning på den här servern och hantera varje projekt och användare, så ett stulet lösenord skulle räcka för att ta över den. Fyndet namnger varje huvudadministratör som loggar in med bara ett lösenord. Var och en av dem aktiverar själv tvåfaktorsautentisering i sin egen profil i instrumentpanelen, så som [Slå på tvåfaktorsautentisering](/docs/introduction/your-account#slå-på-tvåfaktorsautentisering) visar. Huvudadministratörer vars konton skapades av enkel inloggning utelämnas: deras identitetsleverantör ber om den andra faktorn.
+En huvudadministratör kan ändra varje inställning på den här servern och hantera varje projekt och användare, så ett stulet lösenord skulle räcka för att ta över den. Fyndet namnger varje huvudadministratör som loggar in med bara ett lösenord. Var och en av dem aktiverar själv tvåfaktorsautentisering i sin egen profil i instrumentpanelen, så som [Slå på tvåfaktorsautentisering](/docs/introduction/your-account#slå-på-tvåfaktorsautentisering) visar. Eller slå på **Kräv tvåfaktorsautentisering av alla huvudadministratörer** under **Admin Dashboard > Inställningar > Autentisering**: då konfigurerar var och en av dem en autentiseringsapp eller en säkerhetsnyckel nästa gång de loggar in. Tills alla har gjort det namnger fyndet ingen: det säger hur många som återstår, och du behöver inte göra något. Huvudadministratörer vars konton skapades av enkel inloggning utelämnas: deras identitetsleverantör ber om den andra faktorn.
 
 :::tabs
 @tab Docker Compose

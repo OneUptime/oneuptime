@@ -1114,7 +1114,7 @@ Fix the value in your Helm values and run `helm upgrade`, or, when no value chan
 
 ### Two-factor authentication for master admins
 
-A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over. The finding names each master admin a password alone signs in. Each of them turns on two-factor authentication on their own profile in the Dashboard, as [Turn on two-factor authentication](/docs/introduction/your-account#turn-on-two-factor-authentication) shows. Master admins whose accounts single sign-on made are left out: their identity provider asks for the second factor.
+A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over. The finding names each master admin a password alone signs in. Each of them turns on two-factor authentication on their own profile in the Dashboard, as [Turn on two-factor authentication](/docs/introduction/your-account#turn-on-two-factor-authentication) shows. Or turn on **Require two-factor authentication of every master admin** in **Admin Dashboard > Settings > Authentication**: each of them then sets up an authenticator app or a security key at their next sign-in. Until they all have, the finding names nobody: it says how many have yet to, and there is nothing for you to do. Master admins whose accounts single sign-on made are left out: their identity provider asks for the second factor.
 
 :::tabs
 @tab Docker Compose
