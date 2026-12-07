@@ -44,6 +44,7 @@ import {
   getSubscriptionSwitchSelect,
   hasPublicSubscribeControl,
 } from "./SubscriberChannelsCopy";
+import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import File from "Common/Models/DatabaseModels/File";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
@@ -69,6 +70,7 @@ import {
 import { DEFAULT_STATUS_PAGE_LANGUAGE } from "Common/Types/StatusPage/StatusPageLanguage";
 import StatusPageTheme, {
   doesStatusPageThemeFollowDevice,
+  parseStatusPageTheme,
 } from "Common/Types/StatusPage/StatusPageTheme";
 import StatusPageVisualTheme, {
   parseStatusPageVisualTheme,
@@ -356,9 +358,9 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
           ...getSubscriptionSwitchSelect(),
         };
 
-        const emptyList = <T,>(): ListResult<T> => {
+        function emptyList<T extends DatabaseBaseModel>(): ListResult<T> {
           return { data: [], count: 0, skip: 0, limit: 0 };
-        };
+        }
 
         const [
           statusPage,
@@ -674,7 +676,7 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
   const showPoweredBy: boolean =
     statusPage?.getColumnValue(POWERED_BY_COLUMN) !== true;
   const showsVisitorThemeSwitch: boolean = doesStatusPageThemeFollowDevice(
-    statusPage?.theme,
+    parseStatusPageTheme(statusPage?.theme),
   );
 
   const activeLanguageLabel: string = useMemo(() => {
@@ -1336,7 +1338,9 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
                     <span
                       aria-hidden="true"
                       className={`status-page-header-mobile-btn h-7 w-7 items-center justify-center rounded-md ${
-                        isMobileViewport ? "inline-flex" : "inline-flex sm:hidden"
+                        isMobileViewport
+                          ? "inline-flex"
+                          : "inline-flex sm:hidden"
                       }`}
                     >
                       <Icon icon={IconProp.More} className="h-3.5 w-3.5" />
@@ -1888,7 +1892,9 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
                     className="h-1.5 w-1.5 flex-none rounded-full"
                     style={{ backgroundColor: OPERATIONAL_ACCENT_HEX }}
                   />
-                  <span>{tx(StatusPageLivePreviewCopy.poweredByOneUptime)}</span>
+                  <span>
+                    {tx(StatusPageLivePreviewCopy.poweredByOneUptime)}
+                  </span>
                 </span>
               ) : (
                 <></>
@@ -1899,11 +1905,11 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
       </div>
     );
 
-    if (isMobileViewport) {
-      return <div className="bg-gray-100/70 px-4 py-5">{canvasInner}</div>;
-    }
-
-    return canvasInner;
+    return (
+      <div className={isMobileViewport ? "bg-gray-100/70 px-4 py-5" : ""}>
+        {canvasInner}
+      </div>
+    );
   };
 
   const utilityButtonClass: string =

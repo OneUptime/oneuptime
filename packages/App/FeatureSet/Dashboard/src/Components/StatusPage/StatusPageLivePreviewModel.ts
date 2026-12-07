@@ -11,6 +11,7 @@ import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import StatusPageGroup from "Common/Models/DatabaseModels/StatusPageGroup";
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
 import { Green } from "Common/Types/BrandColors";
+import Color from "Common/Types/Color";
 import { formatReaderFigure } from "Common/Types/DateLanguage";
 import StatusPageVisualTheme from "Common/Types/StatusPage/StatusPageVisualTheme";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
@@ -179,7 +180,9 @@ export const StatusPageLivePreviewCopy: {
   incidentCardBody: translationKey(
     "Elevated latency detected on {{resource}}. Our team is investigating.",
   ),
-  maintenanceCardTitle: translationKey("Scheduled maintenance for {{resource}}"),
+  maintenanceCardTitle: translationKey(
+    "Scheduled maintenance for {{resource}}",
+  ),
   maintenanceCardBody: translationKey(
     "Planned infrastructure maintenance affecting {{resource}}.",
   ),
@@ -320,7 +323,7 @@ function resolveDayBarColor(data: {
   statusFallbackHex?: string | undefined;
 }): string {
   if (data.barColorRules.length > 0) {
-    const matched = getBarColorForUptimePercent(
+    const matched: Color | null = getBarColorForUptimePercent(
       data.barColorRules,
       data.dayUptime,
     );
@@ -851,6 +854,9 @@ export function parsePreviewMarkdown(
     }
   };
 
+  const headingRegex: RegExp = /^#{1,4}\s+/;
+  const listRegex: RegExp = /^[-*+]\s+/;
+
   for (const rawLine of lines) {
     const line: string = rawLine.trim();
     if (!line) {
@@ -858,17 +864,17 @@ export function parsePreviewMarkdown(
       continue;
     }
 
-    if (/^#{1,4}\s+/.test(line)) {
+    if (headingRegex.test(line)) {
       flushList();
       blocks.push({
         kind: "heading",
-        tokens: parsePreviewMarkdownInline(line.replace(/^#{1,4}\s+/, "")),
+        tokens: parsePreviewMarkdownInline(line.replace(headingRegex, "")),
       });
       continue;
     }
 
-    if (/^[-*+]\s+/.test(line)) {
-      listItems.push(parsePreviewMarkdownInline(line.replace(/^[-*+]\s+/, "")));
+    if (listRegex.test(line)) {
+      listItems.push(parsePreviewMarkdownInline(line.replace(listRegex, "")));
       continue;
     }
 

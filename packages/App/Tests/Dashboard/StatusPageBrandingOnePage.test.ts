@@ -501,6 +501,8 @@ describe("one place for each branding setting", () => {
   const SAID_IN_WORDS: Record<string, Array<string>> = {
     theme: [
       "Components/StatusPage/StatusPageCustomCodeCopy.ts",
+      "Components/StatusPage/StatusPageLivePreviewModel.ts",
+      "Components/StatusPage/StatusPageLivePreviewSanitizer.ts",
       "Components/StatusPage/StatusPageVisualThemeCopy.ts",
       "Pages/StatusPages/View/Branding.tsx",
     ],
