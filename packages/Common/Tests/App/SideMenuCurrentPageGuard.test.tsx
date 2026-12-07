@@ -280,7 +280,9 @@ function populateConcretePath(rawPath: string): string {
 }
 
 function normalizeTemplate(rawPath: string): string {
-  return rawPath.replace(/\/\*$/, "").replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+  return (
+    rawPath.replace(/\/\*$/, "").replace(/\/+/g, "/").replace(/\/$/, "") || "/"
+  );
 }
 
 function joinPaths(base: string, rel: string): string {
@@ -386,7 +388,10 @@ interface ExtractedRoute {
 }
 
 function evalDashboardPathExpr(exprText: string): string | null {
-  const trimmed: string = exprText.trim().replace(/^\{|\}$/g, "").trim();
+  const trimmed: string = exprText
+    .trim()
+    .replace(/^\{|\}$/g, "")
+    .trim();
 
   if (trimmed === '""' || trimmed === "''") {
     return "";
