@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 Caddy、Nginx、ロードバランサーなどのリバースプロキシをすでに使っている場合は、`PROVISION_SSL=false` のままにし、`HTTP_PROTOCOL=https` と `TRUSTED_PROXY_HOPS=2` を設定して、[独自のリバースプロキシを使う](/docs/installation/docker-compose#独自のリバースプロキシを使う)を参照してください。
 
-自社の認証局が発行したもの、ワイルドカード証明書、購入したものなど、証明書をすでにお持ちですか？ `PROVISION_SSL=false` のままにし、 [独自の証明書を使う](/docs/installation/docker-compose#use-your-own-certificate) を参照してください。
+自社の認証局が発行したもの、ワイルドカード証明書、購入したものなど、証明書をすでにお持ちですか？ `PROVISION_SSL=false` のままにし、 [独自の証明書を使う](/docs/installation/docker-compose#独自の証明書を使う) を参照してください。
 @tab Kubernetes
 `values.yaml` に次の値を設定してから適用します:
 
