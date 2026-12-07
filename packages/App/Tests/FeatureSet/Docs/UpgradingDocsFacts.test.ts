@@ -466,7 +466,22 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(job).toContain("{{- $useHook := .Values.migrate.hook }}");
     expect(job).toContain(
-      '"helm.sh/hook": {{ ternary "post-install" "pre-upgrade" .Release.IsInstall }}',
+      '{{- $hookEvent := include "oneuptime.migrate.hook" . }}',
+    );
+    expect(job).toContain('"helm.sh/hook": {{ $hookEvent }}');
+
+    /*
+     * post-install on an install and pre-upgrade on an upgrade, but
+     * post-upgrade on one that brings the database the Job waits for, which
+     * Helm applies only after every pre-upgrade hook (#13023): helm upgrade
+     * waits for it all the same.
+     */
+    const helpers: string = source(`${CHART}/templates/_helpers.tpl`);
+
+    expect(
+      helpers.slice(helpers.indexOf('{{- define "oneuptime.migrate.hook" -}}')),
+    ).toMatch(
+      /^\{\{- define "oneuptime\.migrate\.hook" -\}\}\n\{\{- if \.Values\.migrate\.hook -\}\}\n\{\{- if \.Release\.IsInstall -\}\}\npost-install\n\{\{- else if include "oneuptime\.migrate\.databaseComesLater" \. -\}\}\npost-upgrade\n\{\{- else -\}\}\npre-upgrade\n/,
     );
   });
 
