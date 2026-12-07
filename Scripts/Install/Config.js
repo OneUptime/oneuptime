@@ -54,7 +54,14 @@ const { configFindings, finding, linesOf, summaryOf } = require("./Doctor");
 const { diskAt } = require("./DataDisk");
 // One setting changed as by hand, and the commands of ./oneuptime (#12840).
 const { setSetting } = require("./EditConfig");
+const {
+  writeFileAtomically,
+  notWrittenReasonOf,
+  notWrittenFixOf,
+} = require("./WriteConfig");
 const { operatorLogOf } = require("./OneUptimeCommand");
+// Whose config.env is, when the user running this may not read it (#13237).
+const { readConfigFile } = require("./ConfigFileAccess");
 const { servicesUsingOf } = require("./DoctorFixes");
 // "a", "a and b", "a, b and c": the workloads a name or a value is in.
 const { listed: listedAll } = require("./StartOutput");
@@ -419,16 +426,24 @@ const checkConfigFile = (argv, given, log) => {
   const cwd = given.cwd || process.cwd();
   const runCommand = given.runCommand || defaultRunCommand;
   const file = optionOf(argv, "--file") || CONFIG_FILE;
-  let contents;
+  let contents = null;
 
-  try {
-    contents = fs.readFileSync(path.resolve(cwd, file), "utf8");
-  } catch (error) {
-    log(
-      file === CONFIG_FILE
-        ? `There is no ${CONFIG_FILE} in ${cwd}. Run this in the folder OneUptime is installed in, or give the file with --file.`
-        : `${file} could not be read (${error.code || error.message}).`,
+  if (file === CONFIG_FILE) {
+    contents = configContentsOf(
+      given,
+      log,
+      "npm run config -- check",
+      `There is no ${CONFIG_FILE} in ${cwd}. Run this in the folder OneUptime is installed in, or give the file with --file.`,
     );
+  } else {
+    try {
+      contents = fs.readFileSync(path.resolve(cwd, file), "utf8");
+    } catch (error) {
+      log(`${file} could not be read (${error.code || error.message}).`);
+    }
+  }
+
+  if (contents === null) {
     return 2;
   }
 
@@ -456,22 +471,39 @@ const checkConfigFile = (argv, given, log) => {
  * with the one probably meant. A change applies once OneUptime starts with
  * it, which recreates the containers whose settings changed.
  */
-const configContentsOf = (given, log) => {
+/*
+ * config.env's text, or null once it has said why it could not be read
+ * (#13237): whose it is when it is there but this user may not read it, as
+ * npm start and npm run doctor say, with `command` for its owner to run;
+ * `missing` (that there is none) only when there is none; and the error's
+ * code otherwise.
+ */
+const configContentsOf = (given, log, command, missing) => {
   const cwd = given.cwd || process.cwd();
-
-  try {
-    return fs.readFileSync(path.resolve(cwd, CONFIG_FILE), "utf8");
-  } catch (error) {
-    log(
+  const read = readConfigFile(
+    path.resolve(cwd, CONFIG_FILE),
+    command,
+    missing ||
       `There is no ${CONFIG_FILE} in ${cwd}. Run this in the folder OneUptime is installed in.`,
-    );
+    { fileSystem: given.fileSystem, uid: given.uid, platform: given.platform },
+  );
+
+  if (read.said) {
+    for (const line of read.said) {
+      log(line);
+    }
+
     return null;
   }
+
+  return read.contents;
 };
 
 const getConfigSetting = (argv, given, log) => {
   const name = argv[1];
-  const contents = name ? configContentsOf(given, log) : null;
+  const contents = name
+    ? configContentsOf(given, log, "npm run config -- get")
+    : null;
 
   if (!name) {
     log(USAGE);
@@ -531,7 +563,7 @@ const setConfigSetting = (argv, given, log) => {
     return 2;
   }
 
-  const contents = configContentsOf(given, log);
+  const contents = configContentsOf(given, log, "npm run config -- set");
 
   if (contents === null) {
     return 2;
@@ -563,7 +595,15 @@ const setConfigSetting = (argv, given, log) => {
 
   const changed = setSetting(contents, name, value);
 
-  fs.writeFileSync(path.resolve(cwd, CONFIG_FILE), changed);
+  // Whole or not at all: a full disk leaves config.env as it was (#13029).
+  try {
+    writeFileAtomically(path.resolve(cwd, CONFIG_FILE), changed);
+  } catch (error) {
+    log(
+      `${CONFIG_FILE} could not be changed, so ${name} is as it was: ${notWrittenReasonOf(error)}. ${notWrittenFixOf(error, "npm run config -- set")}`,
+    );
+    return 1;
+  }
 
   const services = servicesReadingOf(
     { key: name, value: value },

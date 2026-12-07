@@ -361,6 +361,18 @@ export default class BackupSettingsUtil {
   }
 
   /*
+   * The parts of a destination's config that sign in to it: the access
+   * key's id, and which of Azure's credentials is used. With the secrets,
+   * they are the destination's credentials, which its fingerprint leaves
+   * out. A restore of a backup made at this installation's destination
+   * keeps this installation's (#13277).
+   */
+  public static readonly CREDENTIAL_CONFIG_KEYS: ReadonlyArray<string> = [
+    "accessKeyId",
+    "authentication",
+  ];
+
+  /*
    * Whether two settings point at the same place: the storage, its
    * address, the bucket or container and the folder - never a credential,
    * so a rotated key is still the same destination. Kept on every run, so

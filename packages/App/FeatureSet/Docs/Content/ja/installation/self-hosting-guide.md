@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**うまくいったかどうか:** `kubectl get pods` がすべての Pod を `Running` と表示し、`helm install` が表示したアドレスで OneUptime が開けば完了です。詳しくは [チャートのインストールガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md)を参照してください。
+**うまくいったかどうか:** `kubectl get pods` がすべての Pod を `Running` と表示し、`helm install` が表示したアドレスで OneUptime が開けば完了です。詳しくは [チャートのインストールガイド](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md)を参照してください。
 :::
 
 ## HTTPS を有効にする
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 代わりに独自の Ingress コントローラーで TLS を終端するには、`ssl.provision` をオフのままにし、`httpProtocol: https` を設定して、コントローラーの `ingress.className` とともに `ingress.enabled: true` を設定します。するとチャートはゲートウェイの Service を内部向けにし、`trustedProxyHops` を設定するため、OneUptime は各訪問者自身のアドレスを認識できます。
 
-代わりに手持ちの証明書を配信するには、`ssl.provision` をオフのままにし、その証明書を保持する `kubernetes.io/tls` の Secret を `ssl.certificate.existingSecret` に指定します。チャートのドキュメントの [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) を参照してください。
+代わりに手持ちの証明書を配信するには、`ssl.provision` をオフのままにし、その証明書を保持する `kubernetes.io/tls` の Secret を `ssl.certificate.existingSecret` に指定します。チャートのドキュメントの [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) を参照してください。
 :::
 
 **うまくいったかどうか:** `https://oneuptime.example.com` が証明書の警告なしに開けば完了です。最初の証明書は通常数分以内に届きます。`localhost` で OneUptime を試している場合は、この手順を飛ばしてください。証明書にはドメイン名が必要です。以降は、Admin Dashboard の OneUptime のヘルスが、誰が配信しているかにかかわらず、このアドレスで利用者が受け取る証明書をチェックし、ブラウザーが拒否したときや有効期限が近づいたときにマスター管理者にメールを送ります。ヘアピン NAT やスプリット DNS の背後にあって自身のアドレスを開けないサーバーでは、チェックできなかったと表示されます。その場合は、任意のプロジェクトでそのアドレスに SSL 証明書モニターを作成すると、代わりに外部から証明書を監視できます。
@@ -146,7 +146,7 @@ npm run doctor
 
 すべてのコンテナー、`config.env`、`HOST` がこのサーバーに届くか、証明書、空きディスクを確認し、メールやプローブなど、OneUptime 自身から見える状態を尋ねます。問題ごとに直し方が示されます。[インストールを確認する](/docs/installation/docker-compose#インストールを確認する)を参照してください。
 @tab Kubernetes
-[チャートのトラブルシューティングガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)の手順に従って、チャートの診断スクリプトをクラスターに対して実行します。読み取りだけを行い、見つかったことを深刻な順にまとめて終わります。
+[インストールを確認する](/docs/installation/kubernetes#インストールを確認する)の手順に従って、チャートの診断スクリプトをお使いの OneUptime からダウンロードし、クラスターに対して実行します。読み取りだけを行い、見つかったことを深刻な順にまとめて終わります。
 :::
 
 **うまくいったかどうか:** doctor が **Everything looks right.** で終わり、`0` で終了すれば完了です。直すべきものがあれば `1`、確認を実行できなかった場合は `2` で終了します。Kubernetes では、診断スクリプトも同じように終了します: 概要に `CRITICAL` の検出事項がなく、すべてのチェックが実行された場合は `0`、直すべきものがある場合は `1`、チェックを実行できなかった場合は `2` で、実行できなかったチェックは概要の `COULD NOT CHECK` に一覧表示されます。

@@ -3716,7 +3716,7 @@
                 },
                 "overrides": {
                     "type": "object",
-                    "description": "Image references that replace the ones the chart builds, by image (app, nginx, probe, runner, home, test, postgres, clickhouse, clickhouseKeeper, valkey, pgbouncer, vllm, clamav, kubectl): a full reference, or {registry, repository, tag | digest}.",
+                    "description": "Image references that replace the ones the chart builds, by image (app, nginx, probe, runner, home, test, postgres, clickhouse, clickhouseKeeper, valkey, pgbouncer, vllm, clamav, sipVoiceGateway, kubectl): a full reference, or {registry, repository, tag | digest}.",
                     "additionalProperties": {
                         "oneOf": [
                             {
@@ -11231,6 +11231,325 @@
                         },
                         "pullPolicy": {
                             "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "resources": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "nodeSelector": {
+                    "type": "object"
+                },
+                "affinity": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "tolerations": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "podSecurityContext": {
+                    "type": "object"
+                },
+                "containerSecurityContext": {
+                    "type": "object"
+                }
+            },
+            "additionalProperties": false
+        },
+        "smsProvider": {
+            "type": "object",
+            "properties": {
+                "provider": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "configJson": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "secretsJson": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "existingSecret": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretsKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "callProvider": {
+            "type": "object",
+            "properties": {
+                "provider": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "configJson": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "secretsJson": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "existingSecret": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretsKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "sipVoiceGateway": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "replicaCount": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "image": {
+                    "type": "object",
+                    "properties": {
+                        "repository": {
+                            "type": "string"
+                        },
+                        "tag": {
+                            "type": [
+                                "string",
+                                "number",
+                                "null"
+                            ]
+                        },
+                        "pullPolicy": {
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                },
+                "gatewaySecret": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "existingSecret": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "gatewaySecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "sipPasswordKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "sip": {
+                    "type": "object",
+                    "properties": {
+                        "pbxHost": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "pbxPort": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                        },
+                        "transport": {
+                            "type": "string",
+                            "enum": [
+                                "udp",
+                                "tcp",
+                                "tls"
+                            ]
+                        },
+                        "domain": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "username": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "password": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "fromNumber": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "localIp": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "tts": {
+                    "type": "object",
+                    "properties": {
+                        "engine": {
+                            "type": "string",
+                            "enum": [
+                                "auto",
+                                "piper",
+                                "espeak-ng",
+                                "synthetic"
+                            ]
+                        },
+                        "voicesPvcName": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "rtp": {
+                    "type": "object",
+                    "properties": {
+                        "portMin": {
+                            "type": "integer",
+                            "minimum": 1024,
+                            "maximum": 65535
+                        },
+                        "portMax": {
+                            "type": "integer",
+                            "minimum": 1024,
+                            "maximum": 65535
+                        },
+                        "hostNetwork": {
+                            "type": "boolean"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "inbound": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "listenPort": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                        },
+                        "transport": {
+                            "type": "string",
+                            "enum": [
+                                "udp",
+                                "tcp",
+                                "both"
+                            ]
+                        },
+                        "allowedIps": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "webhookUrl": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
                         }
                     },
                     "additionalProperties": false

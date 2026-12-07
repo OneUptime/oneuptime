@@ -241,7 +241,7 @@ Valkey の代わりに Redis やマネージドのキャッシュを使ってい
 PostgreSQL を新しいメジャーバージョンに移すには、ダンプとリストアが必要です:
 
 - Docker Compose では、[PostgreSQL を新しいメジャーバージョンに移す](/docs/installation/docker-compose#postgresql-を新しいメジャーバージョンに移す) のとおり、`npm run upgrade-postgres` が OneUptime 自身の PostgreSQL を 15 から 17 に移し、古いデータを残します。新規インストールは最初から 17 を実行します: `npm start` は、PostgreSQL が初めて起動する前に `config.env` に `POSTGRES_VERSION=17` を設定します。
-- Kubernetes では、データのあるインストールのチャートの PostgreSQL は 15 のままです。PostgreSQL 17 はそのデータでは起動しないためです。`postgresOperator.cnpg.migrateFrom: standalone` で 17 を実行する CloudNativePG に移すと、ダンプとリストアでコピーされるため、メジャーバージョンをまたいでも移せます。[チャートのガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) を参照してください。新規インストールでは、最初に起動する前に `postgresql.image.tag: "17"` を設定できます。
+- Kubernetes では、データのあるインストールのチャートの PostgreSQL は 15 のままです。PostgreSQL 17 はそのデータでは起動しないためです。`postgresOperator.cnpg.migrateFrom: standalone` で 17 を実行する CloudNativePG に移すと、ダンプとリストアでコピーされるため、メジャーバージョンをまたいでも移せます。[チャートのガイド](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) を参照してください。新規インストールでは、最初に起動する前に `postgresql.image.tag: "17"` を設定できます。
 - 独自の PostgreSQL は、そのプロバイダーの説明どおりに移します。先にバックアップを取ってください。
 
 ### リリースチャネル
@@ -304,7 +304,7 @@ helm rollback my-oneuptime
 
 `helm rollback` は、チャート、値、イメージを一つ前のリビジョンに戻します。`helm history my-oneuptime` でリビジョンを一覧表示でき、`helm rollback my-oneuptime <revision>` でそのどれかに戻れます。公開されているチャートのように `image.tag` がバージョンを指定している間は、イメージも戻ります。`release` はすべてのリリースに追従するため、Pod が最新のものをもう一度取得してしまいます。データベースは新しいリリースのマイグレーションの Job が残したままで、古いリリースの Pod がその上で動きます。
 
-CloudNativePG では、`helm.sh/resource-policy: keep` によって、チャートの `Cluster` とそのボリュームは `helm rollback` や `helm uninstall` の後もそのまま残ります。CloudNativePG はボリュームスナップショットを、そこから始まる新しいクラスターとして復元します（`bootstrap.recovery`）。チャートの [PostgreSQL のノート](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) を参照してください。
+CloudNativePG では、`helm.sh/resource-policy: keep` によって、チャートの `Cluster` とそのボリュームは `helm rollback` や `helm uninstall` の後もそのまま残ります。CloudNativePG はボリュームスナップショットを、そこから始まる新しいクラスターとして復元します（`bootstrap.recovery`）。チャートの [PostgreSQL のノート](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) を参照してください。
 
 #### アップグレードの前に取るバックアップ
 
@@ -996,7 +996,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<agent-id> \
   -e ONEUPTIME_RUNNER_KEY=<agent-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 （または、 **Runbook → Runner** で Runner を開き、 **セットアップ手順を表示** で入力済みのコマンドを取得します。）

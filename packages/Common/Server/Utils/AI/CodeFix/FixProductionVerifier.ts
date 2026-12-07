@@ -78,6 +78,7 @@ import FixProductionSideEffectGuard, {
 import { CHANGE_IMPACT_THRESHOLDS } from "../SRE/ChangeImpact";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import FixRegressionFollowUp from "./FixRegressionFollowUp";
+import AutoMergeEligibilityGate from "./AutoMergeEligibilityGate";
 import CodeRepositoryLessonStore from "./CodeRepositoryLessonStore";
 import {
   CHECK_EVERY_MINUTES,
@@ -104,6 +105,7 @@ import {
   watchedMilliseconds,
 } from "./FixProductionVerdict";
 import CostOptimizationFixWatch from "./CostOptimizationFixWatch";
+import LlmQualityFixWatch from "./LlmQualityFixWatch";
 import LogFixWatch from "./LogFixWatch";
 import MetricFixWatch from "./MetricFixWatch";
 import PerformanceFixWatch from "./PerformanceFixWatch";
@@ -426,6 +428,8 @@ export default class FixProductionVerifier {
         return RumUxFixWatch.verify(fix, run);
       case FixProductionCheck.CostOptimization:
         return CostOptimizationFixWatch.verify(fix, run);
+      case FixProductionCheck.LlmQuality:
+        return LlmQualityFixWatch.verify(fix, run);
       default:
         // A check a newer server wrote: left for that server.
         logger.debug(
@@ -2144,6 +2148,23 @@ export default class FixProductionVerifier {
           `Fix verification: production regression lesson capture failed for fix pull request ${fix.id?.toString()}: ${error}`,
         );
       }
+
+      /*
+       * Immediately demote earned autonomy back to Level 2 for this
+       * (project, repository, taskType) tuple on any Regressed verdict
+       * (Issue #13221). Best-effort: never throws.
+       */
+      try {
+        await AutoMergeEligibilityGate.recordRegressionDemotionForFix({
+          fix,
+          productionSummary: verdict.summary || fix.productionSummary || "",
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: autonomy regression demotion failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
     }
 
     /*
@@ -2160,9 +2181,9 @@ export default class FixProductionVerifier {
       void McpEventBroadcaster.publishFixVerdict({
         projectId: fix.projectId,
         status: verdict.status,
-        pullRequestRecordId: fix.id,
+        pullRequestRecordId: fix.id || undefined,
         pullRequestNumber: fix.pullRequestNumber,
-        pullRequestUrl: fix.pullRequestUrl,
+        pullRequestUrl: fix.pullRequestUrl?.toString(),
         aiRunId: fix.aiRunId,
         codeRepositoryId: fix.codeRepositoryId,
         summary: verdict.summary || fix.productionSummary || "",

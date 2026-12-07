@@ -752,6 +752,13 @@ export interface CodeFixTaskContext {
    */
   costOptimizationFix?: CostOptimizationFixTaskContext | undefined;
   /*
+   * Self-improving AI app regression fix (CodeFixTaskType.FixLlmQuality,
+   * #13210): clustered, privacy-redacted production LLM failure signatures
+   * (finish reasons, redacted eval notes, tool error categories, signature
+   * hashes, token/cost stats — never raw prompts, completions, or PII).
+   */
+  llmQualityFix?: LlmQualityFixTaskContext | undefined;
+  /*
    * GitHubPullRequestProductionReview: what the pull request's review was
    * asked to do, and what it keeps between reviews. `github` names a
    * GitHub pull request, `codeHostPullRequest` one on any other host.
@@ -2565,6 +2572,677 @@ export function getRumUxFixStackTrace(
   }
 
   return lines.length > 0 ? lines.join("\n") : null;
+}
+
+// Which production LLM failure mode a FixLlmQuality cluster represents (#13210).
+export enum LlmQualityFailureMode {
+  BadAnswerSpike = "BadAnswerSpike",
+  ToolLoop = "ToolLoop",
+  CostRegression = "CostRegression",
+}
+
+// Recommended remediation levers for an LLM quality / tool-loop / cost PR (#13210).
+export enum LlmQualityFixCategory {
+  PromptRefinement = "PromptRefinement",
+  MaxTokensAdjustment = "MaxTokensAdjustment",
+  ToolSchemaFix = "ToolSchemaFix",
+  LoopCircuitBreaker = "LoopCircuitBreaker",
+  ModelRouting = "ModelRouting",
+  OutputValidation = "OutputValidation",
+}
+
+export interface LlmQualityFinishReasonSummary {
+  reason: string;
+  count: number;
+}
+
+export interface LlmQualityIssueBreakdown {
+  failed: number;
+  refused: number;
+  cutOff: number;
+  empty: number;
+  flagged: number;
+}
+
+/*
+ * One privacy-redacted failure signature cluster produced from #13209 LLM
+ * insights. Carries ONLY aggregate statistics, sanitized labels, allowlisted
+ * finish reasons, irreversible tool signature hashes, and redacted categorical
+ * notes — NEVER raw end-user prompts, completions, raw tool arguments, or PII.
+ */
+export interface LlmQualityFailureCluster {
+  clusterId: string;
+  failureMode: LlmQualityFailureMode;
+  insightId?: string | undefined;
+  insightIds?: Array<string> | undefined;
+  insightType: string;
+  model?: string | undefined;
+  operationName?: string | undefined;
+  agentName?: string | undefined;
+  provider?: string | undefined;
+  callCount: number;
+  // Bad-answer spike aggregates.
+  badAnswerCount?: number | undefined;
+  badAnswerRatePercent?: number | undefined;
+  baselineBadAnswerRatePercent?: number | undefined;
+  rateMultiplier?: number | undefined;
+  topIssue?: string | undefined;
+  issueBreakdown?: LlmQualityIssueBreakdown | undefined;
+  finishReasons?: Array<LlmQualityFinishReasonSummary> | undefined;
+  // Short, secret/PII-redacted categorical eval explanations and tool error codes.
+  evalNotes?: Array<string> | undefined;
+  toolErrorCategories?: Array<string> | undefined;
+  // Agent tool-loop aggregates (signature hash is irreversible hex only).
+  toolLoopMode?: "repeated_tool_call" | "turns_spike" | "both" | undefined;
+  loopedToolName?: string | undefined;
+  loopedSignatureHash?: string | undefined;
+  maxConsecutiveRepeats?: number | undefined;
+  maxRepeatedCallsInConversation?: number | undefined;
+  affectedConversationCount?: number | undefined;
+  recentConversationCount?: number | undefined;
+  recentAvgTurnsPerConversation?: number | undefined;
+  baselineAvgTurnsPerConversation?: number | undefined;
+  // Cost / token regression aggregates.
+  regressionDriver?:
+    | "cost_per_call"
+    | "tokens_per_call"
+    | "cost_per_conversation"
+    | "tokens_per_conversation"
+    | undefined;
+  recentAvgCostPerCallUsd?: number | undefined;
+  baselineAvgCostPerCallUsd?: number | undefined;
+  recentAvgTokensPerCall?: number | undefined;
+  baselineAvgTokensPerCall?: number | undefined;
+  recentAvgInputTokensPerCall?: number | undefined;
+  recentAvgOutputTokensPerCall?: number | undefined;
+  recentAvgCostPerConversationUsd?: number | undefined;
+  baselineAvgCostPerConversationUsd?: number | undefined;
+  recentAvgTokensPerConversation?: number | undefined;
+  baselineAvgTokensPerConversation?: number | undefined;
+  estimatedDailyCostIncreaseUsd?: number | undefined;
+  recommendedFixCategories: Array<LlmQualityFixCategory>;
+  // Hex OpenTelemetry trace ID only (never user data).
+  sampleTraceId?: string | undefined;
+}
+
+/*
+ * Self-improving AI app task context (CodeFixTaskType.FixLlmQuality, #13210):
+ * carries clustered, privacy-redacted LLM failure signatures for both the
+ * Runner golden-eval + fix PR handler and LlmQualityFixWatch post-deploy
+ * verification.
+ */
+export interface LlmQualityFixTaskContext {
+  title: string;
+  request: string;
+  primaryFailureMode: LlmQualityFailureMode;
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  model?: string | undefined;
+  operationName?: string | undefined;
+  agentName?: string | undefined;
+  provider?: string | undefined;
+  primaryInsightId?: string | undefined;
+  insightIds?: Array<string> | undefined;
+  clusters: Array<LlmQualityFailureCluster>;
+  recommendedFixCategories: Array<LlmQualityFixCategory>;
+  targetPaths?: Array<string> | undefined;
+  evalFrameworkHint?: string | undefined;
+  insightUrl?: string | undefined;
+  // Mandatory fail-closed marker confirming raw prompts/completions/PII were stripped.
+  privacyRedacted: true;
+}
+
+export const MAX_LLM_QUALITY_CLUSTERS: number = 8;
+export const MAX_LLM_QUALITY_PATHS: number = 10;
+export const MAX_LLM_QUALITY_INSIGHT_IDS: number = 16;
+export const MAX_LLM_QUALITY_FINISH_REASONS: number = 6;
+export const MAX_LLM_QUALITY_EVAL_NOTES: number = 5;
+export const MAX_LLM_QUALITY_EVAL_NOTE_LENGTH: number = 240;
+export const MAX_LLM_QUALITY_TOOL_ERRORS: number = 5;
+export const MAX_LLM_QUALITY_TOOL_ERROR_LENGTH: number = 120;
+const MAX_LLM_QUALITY_TEXT: number = 20_000;
+const MAX_LLM_QUALITY_LABEL: number = 120;
+const MAX_LLM_QUALITY_TITLE: number = 300;
+const LLM_SAFE_FINISH_REASON_REGEX: RegExp = /^[a-z0-9_.-]{1,40}$/;
+const LLM_SAFE_SIGNATURE_HASH_REGEX: RegExp = /^sig:[0-9a-f]{8,64}$/;
+const LLM_SAFE_TRACE_ID_REGEX: RegExp = /^[0-9a-f]{16,64}$/;
+
+function isLlmQualityFailureMode(
+  value: unknown,
+): value is LlmQualityFailureMode {
+  return (
+    value === LlmQualityFailureMode.BadAnswerSpike ||
+    value === LlmQualityFailureMode.ToolLoop ||
+    value === LlmQualityFailureMode.CostRegression
+  );
+}
+
+function isLlmQualityFixCategory(
+  value: unknown,
+): value is LlmQualityFixCategory {
+  return (
+    value === LlmQualityFixCategory.PromptRefinement ||
+    value === LlmQualityFixCategory.MaxTokensAdjustment ||
+    value === LlmQualityFixCategory.ToolSchemaFix ||
+    value === LlmQualityFixCategory.LoopCircuitBreaker ||
+    value === LlmQualityFixCategory.ModelRouting ||
+    value === LlmQualityFixCategory.OutputValidation
+  );
+}
+
+function readLlmFixCategories(value: unknown): Array<LlmQualityFixCategory> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const result: Array<LlmQualityFixCategory> = [];
+
+  for (const item of value) {
+    if (isLlmQualityFixCategory(item) && !result.includes(item)) {
+      result.push(item);
+    }
+  }
+
+  return result;
+}
+
+function readLlmToolLoopMode(
+  value: unknown,
+): "repeated_tool_call" | "turns_spike" | "both" | undefined {
+  if (
+    value === "repeated_tool_call" ||
+    value === "turns_spike" ||
+    value === "both"
+  ) {
+    return value;
+  }
+
+  return undefined;
+}
+
+function readLlmRegressionDriver(
+  value: unknown,
+):
+  | "cost_per_call"
+  | "tokens_per_call"
+  | "cost_per_conversation"
+  | "tokens_per_conversation"
+  | undefined {
+  if (
+    value === "cost_per_call" ||
+    value === "tokens_per_call" ||
+    value === "cost_per_conversation" ||
+    value === "tokens_per_conversation"
+  ) {
+    return value;
+  }
+
+  return undefined;
+}
+
+function readBoundedPercent(value: unknown): number | undefined {
+  const num: number | undefined = readNonNegativeFinite(value);
+
+  return num !== undefined ? Math.min(100, num) : undefined;
+}
+
+function readLlmFailureCluster(
+  value: unknown,
+): LlmQualityFailureCluster | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const raw: Record<string, unknown> = value as Record<string, unknown>;
+  const failureMode: unknown = raw["failureMode"];
+
+  if (!isLlmQualityFailureMode(failureMode)) {
+    return null;
+  }
+
+  const clusterId: string = readFixText(raw["clusterId"], 160).trim();
+  const insightType: string = readFixText(raw["insightType"], 80).trim();
+
+  if (!clusterId || !insightType) {
+    return null;
+  }
+
+  const callCount: number = Math.floor(
+    readNonNegativeFinite(raw["callCount"]) ?? 0,
+  );
+  const insightId: string = readFixText(raw["insightId"], 100).trim();
+  const insightIds: Array<string> = (
+    Array.isArray(raw["insightIds"])
+      ? (raw["insightIds"] as Array<unknown>)
+      : []
+  )
+    .map((id: unknown): string => {
+      return readFixText(id, 100).trim();
+    })
+    .filter(Boolean)
+    .slice(0, MAX_LLM_QUALITY_INSIGHT_IDS);
+
+  const model: string = readFixText(raw["model"], MAX_LLM_QUALITY_LABEL).trim();
+  const operationName: string = readFixText(
+    raw["operationName"],
+    MAX_LLM_QUALITY_LABEL,
+  ).trim();
+  const agentName: string = readFixText(
+    raw["agentName"],
+    MAX_LLM_QUALITY_LABEL,
+  ).trim();
+  const provider: string = readFixText(
+    raw["provider"],
+    MAX_LLM_QUALITY_LABEL,
+  ).trim();
+
+  const badAnswerCount: number | undefined = readNonNegativeFinite(
+    raw["badAnswerCount"],
+  );
+  const badAnswerRatePercent: number | undefined = readBoundedPercent(
+    raw["badAnswerRatePercent"],
+  );
+  const baselineBadAnswerRatePercent: number | undefined = readBoundedPercent(
+    raw["baselineBadAnswerRatePercent"],
+  );
+  const rateMultiplier: number | undefined = readNonNegativeFinite(
+    raw["rateMultiplier"],
+  );
+  const topIssue: string = readFixText(raw["topIssue"], 40).trim();
+
+  let issueBreakdown: LlmQualityIssueBreakdown | undefined;
+
+  if (
+    raw["issueBreakdown"] &&
+    typeof raw["issueBreakdown"] === "object" &&
+    !Array.isArray(raw["issueBreakdown"])
+  ) {
+    const b: Record<string, unknown> = raw["issueBreakdown"] as Record<
+      string,
+      unknown
+    >;
+    issueBreakdown = {
+      failed: Math.floor(readNonNegativeFinite(b["failed"]) ?? 0),
+      refused: Math.floor(readNonNegativeFinite(b["refused"]) ?? 0),
+      cutOff: Math.floor(readNonNegativeFinite(b["cutOff"]) ?? 0),
+      empty: Math.floor(readNonNegativeFinite(b["empty"]) ?? 0),
+      flagged: Math.floor(readNonNegativeFinite(b["flagged"]) ?? 0),
+    };
+  }
+
+  const finishReasons: Array<LlmQualityFinishReasonSummary> = (
+    Array.isArray(raw["finishReasons"])
+      ? (raw["finishReasons"] as Array<unknown>)
+      : []
+  )
+    .map((entry: unknown): LlmQualityFinishReasonSummary | null => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        return null;
+      }
+
+      const item: Record<string, unknown> = entry as Record<string, unknown>;
+      const reason: string = readFixText(item["reason"], 40)
+        .trim()
+        .toLowerCase();
+      const count: number | undefined = readPositiveFinite(item["count"]);
+
+      if (!LLM_SAFE_FINISH_REASON_REGEX.test(reason) || count === undefined) {
+        return null;
+      }
+
+      return { reason, count: Math.floor(count) };
+    })
+    .filter(
+      (
+        entry: LlmQualityFinishReasonSummary | null,
+      ): entry is LlmQualityFinishReasonSummary => {
+        return entry !== null;
+      },
+    )
+    .slice(0, MAX_LLM_QUALITY_FINISH_REASONS);
+
+  const evalNotes: Array<string> = (
+    Array.isArray(raw["evalNotes"]) ? (raw["evalNotes"] as Array<unknown>) : []
+  )
+    .map((note: unknown): string => {
+      return readFixText(note, MAX_LLM_QUALITY_EVAL_NOTE_LENGTH).trim();
+    })
+    .filter(Boolean)
+    .slice(0, MAX_LLM_QUALITY_EVAL_NOTES);
+
+  const toolErrorCategories: Array<string> = (
+    Array.isArray(raw["toolErrorCategories"])
+      ? (raw["toolErrorCategories"] as Array<unknown>)
+      : []
+  )
+    .map((cat: unknown): string => {
+      return readFixText(cat, MAX_LLM_QUALITY_TOOL_ERROR_LENGTH).trim();
+    })
+    .filter(Boolean)
+    .slice(0, MAX_LLM_QUALITY_TOOL_ERRORS);
+
+  const toolLoopMode:
+    | "repeated_tool_call"
+    | "turns_spike"
+    | "both"
+    | undefined = readLlmToolLoopMode(raw["toolLoopMode"]);
+  const loopedToolName: string = readFixText(
+    raw["loopedToolName"],
+    MAX_LLM_QUALITY_LABEL,
+  ).trim();
+  const rawSignatureHash: string = readFixText(raw["loopedSignatureHash"], 80)
+    .trim()
+    .toLowerCase();
+  const loopedSignatureHash: string | undefined =
+    LLM_SAFE_SIGNATURE_HASH_REGEX.test(rawSignatureHash)
+      ? rawSignatureHash
+      : undefined;
+
+  const maxConsecutiveRepeats: number | undefined = readNonNegativeFinite(
+    raw["maxConsecutiveRepeats"],
+  );
+  const maxRepeatedCallsInConversation: number | undefined =
+    readNonNegativeFinite(raw["maxRepeatedCallsInConversation"]);
+  const affectedConversationCount: number | undefined = readNonNegativeFinite(
+    raw["affectedConversationCount"],
+  );
+  const recentConversationCount: number | undefined = readNonNegativeFinite(
+    raw["recentConversationCount"],
+  );
+  const recentAvgTurnsPerConversation: number | undefined =
+    readNonNegativeFinite(raw["recentAvgTurnsPerConversation"]);
+  const baselineAvgTurnsPerConversation: number | undefined =
+    readNonNegativeFinite(raw["baselineAvgTurnsPerConversation"]);
+
+  const regressionDriver:
+    | "cost_per_call"
+    | "tokens_per_call"
+    | "cost_per_conversation"
+    | "tokens_per_conversation"
+    | undefined = readLlmRegressionDriver(raw["regressionDriver"]);
+  const recentAvgCostPerCallUsd: number | undefined = readNonNegativeFinite(
+    raw["recentAvgCostPerCallUsd"],
+  );
+  const baselineAvgCostPerCallUsd: number | undefined = readNonNegativeFinite(
+    raw["baselineAvgCostPerCallUsd"],
+  );
+  const recentAvgTokensPerCall: number | undefined = readNonNegativeFinite(
+    raw["recentAvgTokensPerCall"],
+  );
+  const baselineAvgTokensPerCall: number | undefined = readNonNegativeFinite(
+    raw["baselineAvgTokensPerCall"],
+  );
+  const recentAvgInputTokensPerCall: number | undefined = readNonNegativeFinite(
+    raw["recentAvgInputTokensPerCall"],
+  );
+  const recentAvgOutputTokensPerCall: number | undefined =
+    readNonNegativeFinite(raw["recentAvgOutputTokensPerCall"]);
+  const recentAvgCostPerConversationUsd: number | undefined =
+    readNonNegativeFinite(raw["recentAvgCostPerConversationUsd"]);
+  const baselineAvgCostPerConversationUsd: number | undefined =
+    readNonNegativeFinite(raw["baselineAvgCostPerConversationUsd"]);
+  const recentAvgTokensPerConversation: number | undefined =
+    readNonNegativeFinite(raw["recentAvgTokensPerConversation"]);
+  const baselineAvgTokensPerConversation: number | undefined =
+    readNonNegativeFinite(raw["baselineAvgTokensPerConversation"]);
+  const estimatedDailyCostIncreaseUsd: number | undefined =
+    readNonNegativeFinite(raw["estimatedDailyCostIncreaseUsd"]);
+
+  const rawTraceId: string = readFixText(raw["sampleTraceId"], 80)
+    .trim()
+    .toLowerCase();
+  const sampleTraceId: string | undefined = LLM_SAFE_TRACE_ID_REGEX.test(
+    rawTraceId,
+  )
+    ? rawTraceId
+    : undefined;
+
+  const recommendedFixCategories: Array<LlmQualityFixCategory> =
+    readLlmFixCategories(raw["recommendedFixCategories"]);
+
+  return {
+    clusterId,
+    failureMode,
+    insightType,
+    callCount,
+    recommendedFixCategories:
+      recommendedFixCategories.length > 0
+        ? recommendedFixCategories
+        : [LlmQualityFixCategory.PromptRefinement],
+    ...(insightId ? { insightId } : {}),
+    ...(insightIds.length > 0 ? { insightIds } : {}),
+    ...(model ? { model } : {}),
+    ...(operationName ? { operationName } : {}),
+    ...(agentName ? { agentName } : {}),
+    ...(provider ? { provider } : {}),
+    ...(badAnswerCount !== undefined
+      ? { badAnswerCount: Math.floor(badAnswerCount) }
+      : {}),
+    ...(badAnswerRatePercent !== undefined ? { badAnswerRatePercent } : {}),
+    ...(baselineBadAnswerRatePercent !== undefined
+      ? { baselineBadAnswerRatePercent }
+      : {}),
+    ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
+    ...(topIssue ? { topIssue } : {}),
+    ...(issueBreakdown ? { issueBreakdown } : {}),
+    ...(finishReasons.length > 0 ? { finishReasons } : {}),
+    ...(evalNotes.length > 0 ? { evalNotes } : {}),
+    ...(toolErrorCategories.length > 0 ? { toolErrorCategories } : {}),
+    ...(toolLoopMode ? { toolLoopMode } : {}),
+    ...(loopedToolName ? { loopedToolName } : {}),
+    ...(loopedSignatureHash ? { loopedSignatureHash } : {}),
+    ...(maxConsecutiveRepeats !== undefined
+      ? { maxConsecutiveRepeats: Math.floor(maxConsecutiveRepeats) }
+      : {}),
+    ...(maxRepeatedCallsInConversation !== undefined
+      ? {
+          maxRepeatedCallsInConversation: Math.floor(
+            maxRepeatedCallsInConversation,
+          ),
+        }
+      : {}),
+    ...(affectedConversationCount !== undefined
+      ? { affectedConversationCount: Math.floor(affectedConversationCount) }
+      : {}),
+    ...(recentConversationCount !== undefined
+      ? { recentConversationCount: Math.floor(recentConversationCount) }
+      : {}),
+    ...(recentAvgTurnsPerConversation !== undefined
+      ? { recentAvgTurnsPerConversation }
+      : {}),
+    ...(baselineAvgTurnsPerConversation !== undefined
+      ? { baselineAvgTurnsPerConversation }
+      : {}),
+    ...(regressionDriver ? { regressionDriver } : {}),
+    ...(recentAvgCostPerCallUsd !== undefined
+      ? { recentAvgCostPerCallUsd }
+      : {}),
+    ...(baselineAvgCostPerCallUsd !== undefined
+      ? { baselineAvgCostPerCallUsd }
+      : {}),
+    ...(recentAvgTokensPerCall !== undefined ? { recentAvgTokensPerCall } : {}),
+    ...(baselineAvgTokensPerCall !== undefined
+      ? { baselineAvgTokensPerCall }
+      : {}),
+    ...(recentAvgInputTokensPerCall !== undefined
+      ? { recentAvgInputTokensPerCall }
+      : {}),
+    ...(recentAvgOutputTokensPerCall !== undefined
+      ? { recentAvgOutputTokensPerCall }
+      : {}),
+    ...(recentAvgCostPerConversationUsd !== undefined
+      ? { recentAvgCostPerConversationUsd }
+      : {}),
+    ...(baselineAvgCostPerConversationUsd !== undefined
+      ? { baselineAvgCostPerConversationUsd }
+      : {}),
+    ...(recentAvgTokensPerConversation !== undefined
+      ? { recentAvgTokensPerConversation }
+      : {}),
+    ...(baselineAvgTokensPerConversation !== undefined
+      ? { baselineAvgTokensPerConversation }
+      : {}),
+    ...(estimatedDailyCostIncreaseUsd !== undefined
+      ? { estimatedDailyCostIncreaseUsd }
+      : {}),
+    ...(sampleTraceId ? { sampleTraceId } : {}),
+  };
+}
+
+/*
+ * Defensive reader for AIRun.taskContext.llmQualityFix (#13210): fails closed
+ * when missing, malformed, missing clusters, or lacking explicit
+ * privacyRedacted === true so unredacted LLM payloads never reach a Runner.
+ */
+export function getLlmQualityFixTaskContext(
+  value: unknown,
+): LlmQualityFixTaskContext | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const raw: Record<string, unknown> = value as Record<string, unknown>;
+
+  if (raw["privacyRedacted"] !== true) {
+    return null;
+  }
+
+  const primaryFailureMode: unknown = raw["primaryFailureMode"];
+
+  if (!isLlmQualityFailureMode(primaryFailureMode)) {
+    return null;
+  }
+
+  const request: string = readFixText(raw["request"], MAX_LLM_QUALITY_TEXT);
+
+  if (!request.trim()) {
+    return null;
+  }
+
+  const clusters: Array<LlmQualityFailureCluster> = (
+    Array.isArray(raw["clusters"]) ? (raw["clusters"] as Array<unknown>) : []
+  )
+    .map(readLlmFailureCluster)
+    .filter(
+      (
+        cluster: LlmQualityFailureCluster | null,
+      ): cluster is LlmQualityFailureCluster => {
+        return cluster !== null;
+      },
+    )
+    .slice(0, MAX_LLM_QUALITY_CLUSTERS);
+
+  if (clusters.length === 0) {
+    return null;
+  }
+
+  const serviceId: string = readFixText(raw["serviceId"], 100).trim();
+  const serviceName: string = readFixText(
+    raw["serviceName"],
+    MAX_LLM_QUALITY_LABEL,
+  ).trim();
+  const model: string = readFixText(raw["model"], MAX_LLM_QUALITY_LABEL).trim();
+  const operationName: string = readFixText(
+    raw["operationName"],
+    MAX_LLM_QUALITY_LABEL,
+  ).trim();
+  const agentName: string = readFixText(
+    raw["agentName"],
+    MAX_LLM_QUALITY_LABEL,
+  ).trim();
+  const provider: string = readFixText(
+    raw["provider"],
+    MAX_LLM_QUALITY_LABEL,
+  ).trim();
+  const primaryInsightId: string = readFixText(
+    raw["primaryInsightId"],
+    100,
+  ).trim();
+  const insightIds: Array<string> = (
+    Array.isArray(raw["insightIds"])
+      ? (raw["insightIds"] as Array<unknown>)
+      : []
+  )
+    .map((id: unknown): string => {
+      return readFixText(id, 100).trim();
+    })
+    .filter(Boolean)
+    .slice(0, MAX_LLM_QUALITY_INSIGHT_IDS);
+
+  const targetPaths: Array<string> = (
+    Array.isArray(raw["targetPaths"])
+      ? (raw["targetPaths"] as Array<unknown>)
+      : []
+  )
+    .map((pathItem: unknown): string => {
+      return readFixText(pathItem, 500).trim();
+    })
+    .filter(Boolean)
+    .slice(0, MAX_LLM_QUALITY_PATHS);
+
+  const evalFrameworkHint: string = readFixText(
+    raw["evalFrameworkHint"],
+    60,
+  ).trim();
+  const insightUrl: string = readFixText(raw["insightUrl"], 2000).trim();
+
+  const topCategories: Array<LlmQualityFixCategory> = readLlmFixCategories(
+    raw["recommendedFixCategories"],
+  );
+  const derivedCategories: Array<LlmQualityFixCategory> = [];
+
+  for (const cat of topCategories) {
+    if (!derivedCategories.includes(cat)) {
+      derivedCategories.push(cat);
+    }
+  }
+
+  if (derivedCategories.length === 0) {
+    for (const cluster of clusters) {
+      for (const cat of cluster.recommendedFixCategories) {
+        if (!derivedCategories.includes(cat)) {
+          derivedCategories.push(cat);
+        }
+      }
+    }
+  }
+
+  const fallbackSubject: string =
+    model || operationName || agentName || serviceName || "AI application";
+
+  return {
+    title:
+      readFixText(raw["title"], MAX_LLM_QUALITY_TITLE).trim() ||
+      `Fix LLM quality regression in ${fallbackSubject}`,
+    request,
+    primaryFailureMode,
+    clusters,
+    recommendedFixCategories:
+      derivedCategories.length > 0
+        ? derivedCategories
+        : [LlmQualityFixCategory.PromptRefinement],
+    privacyRedacted: true,
+    ...(serviceId ? { serviceId } : {}),
+    ...(serviceName ? { serviceName } : {}),
+    ...(model ? { model } : {}),
+    ...(operationName ? { operationName } : {}),
+    ...(agentName ? { agentName } : {}),
+    ...(provider ? { provider } : {}),
+    ...(primaryInsightId ? { primaryInsightId } : {}),
+    ...(insightIds.length > 0 ? { insightIds } : {}),
+    ...(targetPaths.length > 0 ? { targetPaths } : {}),
+    ...(evalFrameworkHint ? { evalFrameworkHint } : {}),
+    ...(insightUrl.startsWith("https://") || insightUrl.startsWith("http://")
+      ? { insightUrl }
+      : {}),
+  };
+}
+
+// Deepest shared directory of hinted LLM prompt/agent paths, or null for repo root.
+export function getLlmQualityFixFolder(
+  paths: ReadonlyArray<string> | undefined,
+): string | null {
+  return getInfrastructureFixFolder(paths);
 }
 
 export default CodeFixTaskContext;

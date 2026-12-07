@@ -296,15 +296,19 @@ describe("metering", () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  test("a lock that fails for another reason skips the run and says so", async () => {
+  /*
+   * A run that counted nothing because Valkey did not answer ends as failed,
+   * not as a run that went fine (#13050).
+   */
+  test("a lock that fails for another reason fails the run, and says why", async () => {
     lockMock.mockRejectedValue(new Error("Redis connection refused"));
 
-    await expect(run(METER_JOB)).resolves.toBeUndefined();
+    await expect(run(METER_JOB)).rejects.toThrow(
+      "TelemetryUsage:MeterTelemetryUsage: could not take the run's lock in Valkey, so this run did none of its work: Redis connection refused",
+    );
 
     expect(meterMock).not.toHaveBeenCalled();
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining("could not take the run's lock"),
-    );
+    expect(releaseMock).not.toHaveBeenCalled();
   });
 
   test("gives the loop a two-hour deadline, inside the job's timeout", async () => {

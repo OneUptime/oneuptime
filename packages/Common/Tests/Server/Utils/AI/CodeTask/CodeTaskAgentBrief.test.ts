@@ -680,4 +680,10 @@ describe("a task OneUptime started from an insight", () => {
     );
     expect(details.startedBy?.findingUrl).toContain(INSIGHT_ID.toString());
   });
+
+  test("describes FixLlmQuality recipe clearly for follow-up briefs", () => {
+    expect(
+      CodeTaskAgentBrief.describeRecipe(CodeFixTaskType.FixLlmQuality),
+    ).toContain("golden eval");
+  });
 });

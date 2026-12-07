@@ -316,6 +316,27 @@ external: {{ or (has $type (list "LoadBalancer" "NodePort")) (not (empty $servic
 {{- end -}}
 
 {{/*
+Whether OneUptime sees visitors at a node's address: "true" or empty. The
+gateway's Service is one visitors reach from outside the cluster, no ingress
+controller of yours fronts it, nginx.service.externalTrafficPolicy names no
+choice, so Kubernetes' default (Cluster) hands every visitor to the gateway
+from the address of the node they came through, and the gateway does not
+take the PROXY protocol (nginx.proxyProtocol.enabled, #12980), which names
+each visitor whatever the policy. NOTES.txt warns on it ("OneUptime sees
+visitors at a node's address") and _chart-findings.tpl lists the finding
+visitor-addresses-at-node on it, so OneUptime Health says what helm upgrade
+says.
+*/}}
+{{- define "oneuptime.gateway.visitorsAtNode" -}}
+{{- $service := include "oneuptime.gateway.service" . | fromYaml -}}
+{{- $fronted := eq (include "oneuptime.edge.fronted" .) "true" -}}
+{{- $proxyProtocol := eq (toString (dig "enabled" false (.Values.nginx.proxyProtocol | default (dict)))) "true" -}}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $service.external (not $fronted) (not .Values.nginx.service.externalTrafficPolicy) (not $proxyProtocol) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 The Ingress's annotations: ingress.annotations, over what the controller of
 its class needs to serve OneUptime (what you set wins):
   - nginx: request bodies of up to 50 MB (uploads; ingress-nginx refuses

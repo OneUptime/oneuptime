@@ -241,7 +241,7 @@ Valkey 대신 쓰는 Redis나 관리형 캐시는 Valkey 버전을 알리지 않
 PostgreSQL을 더 새로운 메이저 버전으로 옮기려면 덤프와 복원이 필요합니다:
 
 - Docker Compose에서는 [PostgreSQL을 더 새로운 메이저 버전으로 옮기기](/docs/installation/docker-compose#postgresql을-더-새로운-메이저-버전으로-옮기기) 에 나온 대로 `npm run upgrade-postgres` 가 OneUptime 자체의 PostgreSQL을 15에서 17로 옮기고 기존 데이터를 보관합니다. 새 설치는 처음부터 17을 실행합니다. PostgreSQL이 처음 시작되기 전에 `npm start` 가 `config.env` 에 `POSTGRES_VERSION=17` 을 설정합니다.
-- Kubernetes에서는 데이터가 있는 설치의 경우 차트 자체의 PostgreSQL이 15에 머뭅니다. PostgreSQL 17은 그 데이터로 시작되지 않기 때문입니다. `postgresOperator.cnpg.migrateFrom: standalone` 으로 17을 실행하는 CloudNativePG로 옮기면 덤프와 복원으로 복사하므로, 메이저 버전을 넘어서도 옮겨집니다. [차트의 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 를 참고하십시오. 새 설치는 처음 시작하기 전에 `postgresql.image.tag: "17"` 을 설정할 수 있습니다.
+- Kubernetes에서는 데이터가 있는 설치의 경우 차트 자체의 PostgreSQL이 15에 머뭅니다. PostgreSQL 17은 그 데이터로 시작되지 않기 때문입니다. `postgresOperator.cnpg.migrateFrom: standalone` 으로 17을 실행하는 CloudNativePG로 옮기면 덤프와 복원으로 복사하므로, 메이저 버전을 넘어서도 옮겨집니다. [차트의 가이드](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 를 참고하십시오. 새 설치는 처음 시작하기 전에 `postgresql.image.tag: "17"` 을 설정할 수 있습니다.
 - 직접 운영하는 PostgreSQL은 제공업체가 설명하는 대로 옮기십시오. 먼저 백업하십시오.
 
 ### 릴리스 채널
@@ -304,7 +304,7 @@ helm rollback my-oneuptime
 
 `helm rollback`은 차트, 값, 이미지를 이전 리비전으로 되돌립니다. `helm history my-oneuptime`은 리비전을 나열하며, `helm rollback my-oneuptime <revision>`은 그중 하나로 되돌아갑니다. 게시된 차트처럼 `image.tag`가 버전을 지정하는 동안에는 이미지도 되돌아갑니다. `release`는 모든 릴리스를 따라가므로, 파드가 다시 가장 새로운 이미지를 받게 됩니다. 데이터베이스는 새 릴리스의 마이그레이션 Job이 남긴 그대로이며, 이전 릴리스의 파드가 그 위에서 실행됩니다.
 
-CloudNativePG에서는 `helm.sh/resource-policy: keep`이 차트의 `Cluster`와 그 볼륨을 `helm rollback`과 `helm uninstall`을 거쳐도 그대로 남겨 둡니다. CloudNativePG는 차트의 [PostgreSQL 노트](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)에서 설명하듯 볼륨 스냅샷을 그 스냅샷에서 시작하는 새 클러스터로 복원합니다(`bootstrap.recovery`).
+CloudNativePG에서는 `helm.sh/resource-policy: keep`이 차트의 `Cluster`와 그 볼륨을 `helm rollback`과 `helm uninstall`을 거쳐도 그대로 남겨 둡니다. CloudNativePG는 차트의 [PostgreSQL 노트](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)에서 설명하듯 볼륨 스냅샷을 그 스냅샷에서 시작하는 새 클러스터로 복원합니다(`bootstrap.recovery`).
 
 #### 업그레이드 전에 만드는 백업
 
@@ -996,7 +996,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<agent-id> \
   -e ONEUPTIME_RUNNER_KEY=<agent-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 (또는 **런북 → Runbook 에이전트** 에서 Runner를 열고 **설정 지침 표시** 를 써서 미리 채워진 명령을 얻으십시오.)

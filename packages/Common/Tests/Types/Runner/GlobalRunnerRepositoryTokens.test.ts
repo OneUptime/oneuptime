@@ -1,10 +1,10 @@
 import {
   GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL,
   GLOBAL_RUNNER_REPOSITORY_TOKEN_REFUSAL,
-  GLOBAL_RUNNER_TOO_OLD_FOR_GITLAB_REFUSAL,
   GlobalRunnerKeptOffReason,
   getGlobalRunnerKeptOffReason,
   getGlobalRunnerKeptOffRefusal,
+  getGlobalRunnerTooOldForGitLabRefusal,
   isRepositoryKeptOffGlobalRunners,
 } from "../../../Types/Runner/GlobalRunnerRepositoryTokens";
 import GlobalRunnerRepositoryTokens, {
@@ -125,9 +125,20 @@ describe("isRepositoryKeptOffGlobalRunners", () => {
     expect(GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL).toContain(
       "Maintainer role and the api scope",
     );
-    expect(GLOBAL_RUNNER_TOO_OLD_FOR_GITLAB_REFUSAL).toContain(
-      "global Runner of the latest version",
+    // The release the server runs, never "the latest version" (#13275).
+    expect(getGlobalRunnerTooOldForGitLabRefusal("18.3.0")).toBe(
+      "This global Runner is older than the short-lived tokens AI pushes to GitLab with. AI works in this repository on a global Runner of OneUptime 18.3.0, the release this OneUptime runs, or on one of your own Runners.",
     );
+    expect(getGlobalRunnerTooOldForGitLabRefusal("v18.3.0")).toContain(
+      "on a global Runner of OneUptime 18.3.0, the release this OneUptime runs,",
+    );
+
+    // A development or pre-release build names the latest release.
+    for (const serverVersion of ["1.0.0", "18.4.0-rc.1", "unknown", ""]) {
+      expect(getGlobalRunnerTooOldForGitLabRefusal(serverVersion)).toContain(
+        "on a global Runner of the latest release, or on one of your own Runners.",
+      );
+    }
 
     for (const refusal of [
       GLOBAL_RUNNER_REPOSITORY_TOKEN_REFUSAL,

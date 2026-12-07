@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**已生效的標誌：** `kubectl get pods` 顯示每個 Pod 都是 `Running`，而且 `helm install` 輸出的位址能開啟 OneUptime。[chart 的安裝指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md)中有全部細節。
+**已生效的標誌：** `kubectl get pods` 顯示每個 Pod 都是 `Running`，而且 `helm install` 輸出的位址能開啟 OneUptime。[chart 的安裝指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md)中有全部細節。
 :::
 
 ## 開啟 HTTPS
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 若要改在你自己的 Ingress 控制器終止 TLS，請保持 `ssl.provision` 關閉，設定 `httpProtocol: https`，並設定 `ingress.enabled: true` 以及你的控制器的 `ingress.className`。這時 chart 會把其閘道的 Service 設為僅限內部，並設定 `trustedProxyHops`，讓 OneUptime 看見每位訪客自己的位址。
 
-若要改為提供你已有的憑證，請保持 `ssl.provision` 關閉，並在 `ssl.certificate.existingSecret` 中指定保存該憑證的 `kubernetes.io/tls` Secret：請參閱 [使用你自己的憑證](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)。
+若要改為提供你已有的憑證，請保持 `ssl.provision` 關閉，並在 `ssl.certificate.existingSecret` 中指定保存該憑證的 `kubernetes.io/tls` Secret：請參閱 [使用你自己的憑證](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)。
 :::
 
 **已生效的標誌：** `https://oneuptime.example.com` 開啟時沒有憑證警告。第一張憑證通常幾分鐘內就會到位。在 `localhost` 上試用 OneUptime？跳過這一步：憑證需要網域名稱。從那時起，Admin Dashboard 中的 OneUptime 健康狀態會檢查人們在這個位址取得的憑證（無論由誰提供），並在瀏覽器拒絕它或它即將到期時以電子郵件通知主要管理員。無法開啟自身位址的伺服器（位於 hairpin NAT 或分割 DNS 之後）會顯示它無法檢查：這時可在任何專案中為該位址建立 SSL 憑證監測器，改從外部監看憑證。
@@ -146,7 +146,7 @@ npm run doctor
 
 它會檢查每個容器、`config.env`、`HOST` 能否連到這台伺服器、憑證和剩餘磁碟，並詢問 OneUptime 它看到的自身狀態，例如電子郵件和探測器。每個問題都附帶修正方法：請參閱[檢查你的安裝](/docs/installation/docker-compose#檢查你的安裝)。
 @tab Kubernetes
-依 [chart 的疑難排解指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步驟，針對你的叢集執行 chart 的診斷指令碼。它只讀取，最後依嚴重程度列出它發現的問題摘要。
+依 [檢查你的安裝](/docs/installation/kubernetes#檢查你的安裝)中的步驟，從你的 OneUptime 下載 chart 的診斷指令碼，並針對你的叢集執行它。它只讀取，最後依嚴重程度列出它發現的問題摘要。
 :::
 
 **已生效的標誌：** doctor 以 **Everything looks right.** 結束，並以 `0` 結束執行。有需要修正的問題時以 `1` 結束，無法執行檢查時以 `2` 結束。在 Kubernetes 上，診斷指令碼也以相同方式結束：摘要中沒有 `CRITICAL` 問題且每項檢查都已執行時以 `0` 結束，有需要修正的問題時以 `1` 結束，無法執行某項檢查時以 `2` 結束，摘要會把該檢查列在 `COULD NOT CHECK` 之下。

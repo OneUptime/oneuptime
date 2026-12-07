@@ -139,7 +139,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 Ogni istanza di OneUptime serve lo script di installazione della propria release: il comando qui sotto lo scarica da `https://oneuptime.com`, quindi su un'istanza self-hosted sostituisci questo indirizzo con il tuo URL. Lo script di installazione viene prima salvato come `install.sh`, così puoi leggerlo prima di eseguirlo.
@@ -161,7 +161,7 @@ Torna in **Runbook → Agenti di runbook**. Entro un minuto dall'avvio del conta
 Quando un agente esegue una versione più vecchia del tuo OneUptime, accanto alla sua **Versione dell'agente Runbook** compare un segnale di avviso nella sua pagina. Selezionalo per vedere come aggiornarlo: scarica la nuova immagine e rimuovi il container, poi esegui di nuovo il comando di installazione del passaggio 2. Un agente installato dal chart dell'agente Kubernetes si aggiorna invece con il chart.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 

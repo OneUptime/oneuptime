@@ -20,33 +20,39 @@ altinityOff: {{ printf "%s, but this install's telemetry is in the ClickHouseIns
 What the storage-sync hook keeps in step with the values, as YAML:
 
 statefulSets: the StatefulSets of the built-in Postgres, ClickHouse and
-Valkey that this render applies, with the data volume template ("data") it
-gives each. Read from the rendered manifests themselves, so the hook compares
+Valkey, ClickHouse Keeper's and vLLM's (#13033) that this render applies,
+with the data volume template ("data") it gives each. Read from the rendered
+manifests themselves, so the hook compares
 the live StatefulSet with exactly what the sync applies: under Argo CD the
 size and storage class the values ask for (lookup returns nothing), under
 helm the live ones the templates keep. Each holds
   name             the StatefulSet
-  volume           whether its template has a data volume (Valkey's only with
-                   persistence on)
+  volume           whether its template has a data volume (Valkey's and
+                   vLLM's only with persistence on)
   size             the volume's size
   storageClassSet  whether the template names a storage class, and
   storageClass     which ("" for none or the empty class)
   labels           the volume's labels as JSON, "" for none
   accessModes      its access modes as JSON, "" for none
 
-volumes: the data volumes whose claims grow, oneuptime.persistence.volumes',
-the ones templates/storage-grow.yaml grows under helm. Each holds
-  claim     the claim: each StatefulSet runs one pod, so data-<StatefulSet>-0
+volumes: the claims that grow, of oneuptime.persistence.volumes', the ones
+templates/storage-grow.yaml grows under helm. Each holds
+  claim     the claim: data-<StatefulSet>-<ordinal>, for each pod the
+            StatefulSet runs (one for the databases, each replica's for
+            ClickHouse Keeper and vLLM)
   desired   the size the values ask for
   sizeKey   the setting that sizes it
   explicit  whether that size is set explicitly: a scale profile's size alone
             grows no volume that exists (oneuptime.persistence.state)
+  instead   what else to do when its storage class cannot grow it: the doc
+            that moves its volume's data, or empty
+            (oneuptime.persistence.volumes)
 
 Usage: include "oneuptime.storageSync.plan" . | fromYaml
 */}}
 {{- define "oneuptime.storageSync.plan" -}}
 {{- $statefulSets := list -}}
-{{- range $file := list "postgresql-statefulset.yaml" "clickhouse-statefulset.yaml" "valkey-statefulset.yaml" -}}
+{{- range $file := list "postgresql-statefulset.yaml" "clickhouse-statefulset.yaml" "valkey-statefulset.yaml" "clickhouse-keeper.yaml" "vllm.yaml" -}}
 {{- range $document := splitList "\n---" (include (print $.Template.BasePath "/" $file) $) -}}
 {{- $object := fromYaml $document -}}
 {{- if and $object (eq (toString $object.kind) "StatefulSet") -}}
@@ -72,11 +78,14 @@ Usage: include "oneuptime.storageSync.plan" . | fromYaml
 {{- $volumes := list -}}
 {{- range $volume := ((include "oneuptime.persistence.volumes" . | fromYaml).volumes) -}}
 {{- $state := include "oneuptime.persistence.state" (dict "Root" $ "Service" $volume.service) | fromYaml -}}
+{{- range $ordinal := until (int ($volume.replicas | default 1)) -}}
 {{- $volumes = append $volumes (dict
-  "claim" (printf "data-%s-0" $volume.statefulSet)
+  "claim" (printf "data-%s-%d" $volume.statefulSet $ordinal)
   "desired" (toString $state.desired)
   "sizeKey" $volume.sizeKey
-  "explicit" (ne (toString $volume.configured) (toString $volume.stockDefault))) -}}
+  "explicit" (ne (toString $volume.configured) (toString $volume.stockDefault))
+  "instead" (toString ($volume.instead | default ""))) -}}
+{{- end -}}
 {{- end -}}
 {{- toYaml (dict "statefulSets" $statefulSets "volumes" $volumes) -}}
 {{- end -}}

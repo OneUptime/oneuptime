@@ -478,13 +478,16 @@ describe("a team's and an API key's Add dialogs say what their button said", () 
 });
 
 describe("the Admin Dashboard's settings dialogs are titled like their buttons", () => {
-  // Settings > API Key edits no row: its dialog is Reset Key's, below.
+  /*
+   * Settings > API Key edits no row: its dialog is Reset Key's, below.
+   * Settings > WhatsApp and Settings > Telegram edit no row's card either
+   * since #13268 and #13173: their own buttons open their own dialogs,
+   * read below as the pages draw them now.
+   */
   const PAGES: Array<Array<string>> = [
     ["Email", "Index.tsx"],
     ["CallSMS", "Index.tsx"],
     ["DataRetention", "Index.tsx"],
-    ["WhatsApp", "Index.tsx"],
-    ["Telegram", "Index.tsx"],
   ];
 
   const EDIT_BUTTON: RegExp = /editButtonText=\{t\("([^"]+)"\)\}/g;
@@ -510,6 +513,48 @@ describe("the Admin Dashboard's settings dialogs are titled like their buttons",
       });
     }
   });
+
+  /*
+   * An Edit button of a page's own - a card's, or one in its body - and
+   * the dialog it opens (setShow...Modal(true)), read with every run of
+   * white space as one. Never "Edit Telegram Config" behind Edit Bot.
+   */
+  const OWN_EDIT_BUTTON: RegExp =
+    /title(?:: |=)"(Edit [^"]+)",?[^<>]*?onClick(?:: |=\{)\(\) => \{[^}]*?\bset(Show\w+Modal)\(true\);/g;
+
+  test.each([["WhatsApp"], ["Telegram"]])(
+    "Settings > %s, whose buttons and dialogs are its own",
+    (folder: string) => {
+      const page: string = read(
+        ADMIN,
+        "Pages",
+        "Settings",
+        folder,
+        "Index.tsx",
+      ).replace(/\s+/g, " ");
+      const buttons: Array<{ words: string; dialog: string }> = [
+        ...page.matchAll(OWN_EDIT_BUTTON),
+      ].map((match: RegExpMatchArray): { words: string; dialog: string } => {
+        const shown: string = match[2] as string;
+
+        return {
+          words: match[1] as string,
+          dialog: shown.charAt(0).toLowerCase() + shown.slice(1),
+        };
+      });
+
+      expect(buttons.length).toBeGreaterThan(0);
+
+      for (const button of buttons) {
+        expect({
+          ...button,
+          titled: page.includes(
+            `{${button.dialog} ? ( <Modal title="${button.words}"`,
+          ),
+        }).toEqual({ ...button, titled: true });
+      }
+    },
+  );
 
   /*
    * Settings > API Key makes a key rather than editing a row (#7901): Reset

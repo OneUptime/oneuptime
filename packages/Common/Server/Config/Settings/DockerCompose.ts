@@ -11,10 +11,16 @@ const DockerComposeSettings: SettingGroupDefinition = {
   title: "Docker Compose",
   template: SettingTemplatePart.Advanced,
   settings: [
+    /*
+     * The server's IsDevelopment and IsTest, and the ingress's certificate
+     * checks: Compose hands it to the containers beside NODE_ENV, and the
+     * chart sets both from nodeEnvironment (#13036).
+     */
     {
       name: "ENVIRONMENT",
       type: SettingType.String,
-      readBy: [SettingReader.Compose],
+      readBy: [SettingReader.Compose, SettingReader.App, SettingReader.Ingress],
+      helm: "nodeEnvironment",
       template: {
         value: "production",
         comment: [
@@ -94,10 +100,14 @@ const DockerComposeSettings: SettingGroupDefinition = {
         "true keeps the images of the release npm run update or npm run rollback left behind.",
       readBy: [SettingReader.Scripts],
     },
+    // npm run update (Scripts/Install/Update.js), for one run (#13036).
     {
       name: "ONEUPTIME_RUN_BACKUP",
       type: SettingType.String,
+      description:
+        "true has npm run update back up the database before it changes anything.",
       readBy: [SettingReader.Scripts],
+      forOneRunOf: "npm run update",
     },
     // npm run finish-setup (Scripts/Install/FinishSetup.js, #12847).
     {
@@ -108,11 +118,15 @@ const DockerComposeSettings: SettingGroupDefinition = {
       description:
         "How long npm run finish-setup waits for the certificate, a global probe and the admin account, in seconds.",
       readBy: [SettingReader.Scripts],
+      forOneRunOf: "npm run finish-setup",
     },
     {
       name: "ONEUPTIME_SKIP_BACKUP",
       type: SettingType.String,
+      description:
+        "true has npm run update go on without the backup it takes first.",
       readBy: [SettingReader.Scripts],
+      forOneRunOf: "npm run update",
     },
     // npm run update (Scripts/Install/OldImages.js, #12845).
     {
@@ -129,10 +143,14 @@ const DockerComposeSettings: SettingGroupDefinition = {
       description:
         "true lets npm run upgrade start when npm run doctor finds something to fix.",
       readBy: [SettingReader.Scripts],
+      forOneRunOf: "npm run upgrade",
     },
+    // npm start (Scripts/Install/Preflight.js): from config.env too (#13036).
     {
       name: "ONEUPTIME_SKIP_PREFLIGHT",
       type: SettingType.String,
+      description:
+        "true starts OneUptime without npm start's checks of this server: in config.env for every start, or for one start, ONEUPTIME_SKIP_PREFLIGHT=true npm start.",
       readBy: [SettingReader.Scripts],
     },
     {
@@ -143,7 +161,10 @@ const DockerComposeSettings: SettingGroupDefinition = {
     {
       name: "ONEUPTIME_UPDATE_TO",
       type: SettingType.String,
+      description:
+        "The release npm run update moves to, such as 18.3.0, instead of the newest one APP_TAG follows.",
       readBy: [SettingReader.Scripts],
+      forOneRunOf: "npm run update",
     },
     {
       // npm run update and rollback from a release bundle (Scripts/Install/ReleaseBundle.js, #12978).
@@ -152,6 +173,7 @@ const DockerComposeSettings: SettingGroupDefinition = {
       description:
         "The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network.",
       readBy: [SettingReader.Scripts],
+      forOneRunOf: "npm run update",
       guide: "/docs/installation/air-gapped#update-from-a-bundle",
     },
   ] as Array<SettingDefinition>,

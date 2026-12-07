@@ -597,7 +597,7 @@ For å få monitorene sjekket igjen gjør du ett av disse i Admin Dashboard, und
 - Gi sonden den gamle nøkkelen tilbake. Velg **Vis ID og nøkkel** på den gamle raden, sett den nøkkelen som sondens `PROBE_KEY` (sondens `key` i verdiene til Helm-chartet, eller `GLOBAL_PROBE_1_KEY` i `config.env`), start sonden på nytt, og slett deretter den nye raden.
 - Eller velg **Flytt monitorer** på den gamle raden, og velg den nye sonden. Hver monitor til den gamle sonden, i hvert prosjekt, flyttes til den i ett trinn. En monitor som allerede kjører på begge, beholder begge. Slett deretter den gamle raden.
 
-Fest nøkkelen så den ikke endres igjen: Med Helm-chartet setter du sondens `key` eller `existingSecret`, eller `gitops: argocd` (se chartets [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
+Fest nøkkelen så den ikke endres igjen: Med Helm-chartet setter du sondens `key` eller `existingSecret`, eller `gitops: argocd` (se chartets [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
 :::
 
 :::details En overvåker sier at den ikke når en privat adresse

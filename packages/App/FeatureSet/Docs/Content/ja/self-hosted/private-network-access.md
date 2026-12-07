@@ -164,7 +164,7 @@ outboundProxy:
 ```
 :::
 
-Docker Compose では、app とグローバル Runner がこれらを読み取り、scale オーバーレイのワーカー、クリティカルワーカー、テレメトリライターも同様です。プローブは `GLOBAL_PROBE_1_HTTPS_PROXY_URL` とその隣の設定を読み取り、Docker デーモンは独自のプロキシを使います: [送信プロキシの背後で](/docs/installation/docker-compose#送信プロキシの背後で) を参照してください。変更した後は `npm start` を実行します。Kubernetes では、チャートが OneUptime のコードを実行するすべての Pod (グローバル Runner とプローブを含む) にこれらを設定します: チャートのリファレンスの [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) を参照してください。
+Docker Compose では、app とグローバル Runner がこれらを読み取り、scale オーバーレイのワーカー、クリティカルワーカー、テレメトリライターも同様です。プローブは `GLOBAL_PROBE_1_HTTPS_PROXY_URL` とその隣の設定を読み取り、Docker デーモンは独自のプロキシを使います: [送信プロキシの背後で](/docs/installation/docker-compose#送信プロキシの背後で) を参照してください。変更した後は `npm start` を実行します。Kubernetes では、チャートが OneUptime のコードを実行するすべての Pod (グローバル Runner とプローブを含む) にこれらを設定します: チャートのリファレンスの [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) を参照してください。
 
 OneUptime 自身のサービスには、`NO_PROXY` の内容にかかわらず常に直接接続するため、そこに挙げる必要はありません。それは `SERVER_APP_HOSTNAME`、`SERVER_HOME_HOSTNAME`、`DATABASE_HOST`、`CLICKHOUSE_HOST`、`VALKEY_HOST`、`TELEMETRY_WRITER_URL` が指すホストと、すべての Kubernetes の Service です: `.svc` で終わる名前、または `.svc.cluster.local` (クラスターのドメインがほかにある場合は `.svc.` とそのドメイン) で終わる名前です。このマシン (`localhost`、`127.0.0.1`、`::1`) にも、プロキシがこのマシンで動いていない限り直接接続します。Webhook や Runbook の HTTP ステップが呼び出す API など、ほかの社内ホストは `NO_PROXY` に挙げてください。
 
@@ -190,7 +190,7 @@ ssl:
 ```
 :::
 
-Docker Compose では、ファイルはサーバー上にあり、Docker Compose がそれを OneUptime のコードを実行するすべてのコンテナーにマウントします: [独自の認証局を信頼する](/docs/installation/docker-compose#独自の認証局を信頼する) を参照してください。設定した後は `npm start` を実行します。Kubernetes では、チャートが ConfigMap (または `existingSecret` が指す Secret) を、OneUptime のコードを実行するすべての Pod (グローバル Runner とプローブを含む) にマウントします。代わりに `pem` に証明書そのものを渡すこともできます: チャートのリファレンスの [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) を参照してください。どちらの場合も、OneUptime は公開の認証局に加えて独自の認証局を信頼し、シンセティックモニターのブラウザーも同様です。
+Docker Compose では、ファイルはサーバー上にあり、Docker Compose がそれを OneUptime のコードを実行するすべてのコンテナーにマウントします: [独自の認証局を信頼する](/docs/installation/docker-compose#独自の認証局を信頼する) を参照してください。設定した後は `npm start` を実行します。Kubernetes では、チャートが ConfigMap (または `existingSecret` が指す Secret) を、OneUptime のコードを実行するすべての Pod (グローバル Runner とプローブを含む) にマウントします。代わりに `pem` に証明書そのものを渡すこともできます: チャートのリファレンスの [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) を参照してください。どちらの場合も、OneUptime は公開の認証局に加えて独自の認証局を信頼し、シンセティックモニターのブラウザーも同様です。
 
 `config.env` の `NODE_EXTRA_CA_CERTS` は、どのコンテナーにも届きません。`NODE_TLS_REJECT_UNAUTHORIZED=0` やチャートの `ssl.skipVerification` で証明書の確認をオフにすると、ネットワーク上の誰もが OneUptime の送る内容を読み取り、書き換えられるようになります。管理者ダッシュボードの **OneUptime のヘルス** はこれを指摘し、インストールに合った上記の設定を示します。
 

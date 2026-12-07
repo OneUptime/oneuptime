@@ -426,12 +426,35 @@ describeWithHelm("the storage-sync hook of gitops: argocd (#12861)", () => {
       `Could not grow data-${RELEASE}-clickhouse-shard0-0 to 50Gi: see the error above. A claim grows only when its storage class allows volume expansion`,
     );
     expect(run.stderr).toContain(
-      "The sync stops here, before it applies anything. Set clickhouse.persistence.size back to 25Gi to sync without growing it",
+      "The sync stops here, before it applies anything. Set clickhouse.persistence.size back to 25Gi to sync without growing it, or copy the data to a bigger volume (HelmChart/Docs/Clickhouse.md).",
     );
+    expect(run.stderr).not.toContain("Postgres.md");
     expect(run.orphaned).toEqual([]);
     expect(run.claims[`data-${RELEASE}-clickhouse-shard0-0`].storage).toBe(
       "25Gi",
     );
+  });
+
+  /*
+   * Each volume names its own doc when its claim cannot grow: the log named
+   * Postgres.md and Clickhouse.md for every claim, vLLM's model cache too.
+   */
+  test("a vLLM cache claim that cannot grow names vLLM's doc, not a database's", () => {
+    const vllm = { ...ARGOCD, vllm: { enabled: true } };
+    const run = runHook(
+      { ...ARGOCD, vllm: { enabled: true, persistence: { size: "100Gi" } } },
+      clusterAfter(vllm, { expandable: false }),
+    );
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      `Could not grow data-${RELEASE}-vllm-0 to 100Gi: see the error above.`,
+    );
+    expect(run.stderr).toContain(
+      "Set vllm.persistence.size back to 50Gi to sync without growing it, or move the model cache to a bigger volume, where the model downloads again (HelmChart/Docs/Vllm.md).",
+    );
+    expect(run.stderr).not.toMatch(/Postgres\.md|Clickhouse\.md/);
+    expect(run.orphaned).toEqual([]);
   });
 
   test("a scale profile's size alone grows no claim, and says which setting does", () => {

@@ -1,3 +1,4 @@
+import { getNumberLocale } from "Common/Types/DateLanguage";
 import { PRODUCT_TITLES } from "Common/Types/Product/ProductCatalog";
 import ProductKey from "Common/Types/Product/ProductKey";
 import {
@@ -317,13 +318,11 @@ export const formatFeedbackPercent: (
   language: string,
 ) => string = (percent: number, language: string): string => {
   try {
-    return new Intl.NumberFormat(
-      language === "ar" ? "ar-u-nu-latn" : language,
-      {
-        style: "percent",
-        maximumFractionDigits: 0,
-      },
-    ).format(percent / 100);
+    // Arabic in Latin digits, in every engine and for every region (ar-EG).
+    return new Intl.NumberFormat(getNumberLocale(language), {
+      style: "percent",
+      maximumFractionDigits: 0,
+    }).format(percent / 100);
   } catch {
     return `${percent}%`;
   }

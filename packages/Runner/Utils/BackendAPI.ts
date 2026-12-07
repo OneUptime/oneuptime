@@ -12,10 +12,12 @@ import {
   CostOptimizationFixTaskContext,
   getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
+  getLlmQualityFixTaskContext,
   getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
   ImplicatedSpan,
+  LlmQualityFixTaskContext,
   PerformanceFinding,
   RumUxFixTaskContext,
   TelemetryLeakFixTaskContext,
@@ -131,6 +133,8 @@ interface SubjectTaskDetailsResponse {
   memoryBrief?: string | null;
   // FinOps-to-Code right-sizing PR (FixCostOptimization) only.
   costOptimizationFix?: unknown;
+  // Self-improving AI app golden-eval & prompt/tool/routing PR (FixLlmQuality) only.
+  llmQualityFix?: unknown;
 }
 
 interface RepositoryTokenResponse {
@@ -312,6 +316,12 @@ export interface SubjectTaskDetails {
    * and DeclaredCodeOwner hints. None for every other recipe.
    */
   costOptimizationFix?: CostOptimizationFixTaskContext | null | undefined;
+  /*
+   * Self-improving AI app regression fix (FixLlmQuality, #13210) only:
+   * clustered, privacy-redacted LLM failure signatures for golden-eval
+   * synthesis and prompt/tool/max-tokens/routing PRs. None for other recipes.
+   */
+  llmQualityFix?: LlmQualityFixTaskContext | null | undefined;
 }
 
 export interface RepositoryToken {
@@ -933,11 +943,12 @@ export default class BackendAPI {
       rumUxFix: getRumUxFixTaskContext(data.rumUxFix),
       ...(typeof data.memoryBrief === "string" &&
       data.memoryBrief.trim().length > 0
-        ? { memoryBrief: data.memoryBrief }
+        ? { memoryBrief: data.memoryBrief.trim() }
         : {}),
       costOptimizationFix: getCostOptimizationFixTaskContext(
         data.costOptimizationFix,
       ),
+      llmQualityFix: getLlmQualityFixTaskContext(data.llmQualityFix),
     };
   }
 

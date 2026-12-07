@@ -41,10 +41,12 @@ import {
 import GlobalRunnerRepositoryTokens from "../../Runner/GlobalRunnerRepositoryTokens";
 import {
   GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL,
-  GLOBAL_RUNNER_TOO_OLD_FOR_GITLAB_REFUSAL,
   GlobalRunnerKeptOffReason,
   getGlobalRunnerKeptOffRefusal,
+  getGlobalRunnerTooOldForGitLabRefusal,
 } from "../../../../Types/Runner/GlobalRunnerRepositoryTokens";
+import { getRunnerUpdateTarget } from "../../../../Types/Runner/RunnerContainer";
+import { AppVersion } from "../../../EnvironmentConfig";
 
 /*
  * WHAT A RUNNER IS HANDED TO WORK IN A REPOSITORY THAT IS NOT ON GITHUB.
@@ -84,10 +86,18 @@ import {
  * connection's (Types/Runner/GlobalRunnerRepositoryTokens).
  */
 
+/*
+ * What a Runner older than a code host is told: to update to the release
+ * the OneUptime runs, by its number (#13275, getRunnerUpdateTarget).
+ */
 export const RUNNER_TOO_OLD_FOR_CODE_HOST_MESSAGE: (
   hostName: string,
-) => string = (hostName: string): string => {
-  return `This Runner is older than ${hostName} repositories in Code. Update it to the latest version to work in this repository.`;
+  serverVersion?: unknown,
+) => string = (
+  hostName: string,
+  serverVersion: unknown = AppVersion,
+): string => {
+  return `This Runner is older than ${hostName} repositories in Code. To work in this repository, update it to ${getRunnerUpdateTarget(serverVersion)}.`;
 };
 
 /*
@@ -169,9 +179,16 @@ export default class CodeHostRunnerToken {
     // Test seam: how the server asks the Git server whether it takes the token.
     transport?: CodeHostTransport | undefined;
     now?: Date | undefined;
+    /*
+     * Test seam: the release the server runs (APP_VERSION), which a Runner
+     * too old for the repository is told to update to (#13275).
+     */
+    serverVersion?: unknown;
   }): Promise<CodeHostRunnerDecision> {
     const repository: CodeRepository = data.repository;
     const now: Date = data.now || new Date();
+    const serverVersion: unknown =
+      data.serverVersion === undefined ? AppVersion : data.serverVersion;
     const type: CodeRepositoryType = CodeHost.readType(
       repository.repositoryHostedAt,
     );
@@ -207,7 +224,9 @@ export default class CodeHostRunnerToken {
         type === CodeRepositoryType.GitLab &&
         (!opensPullRequestsThroughServer || !data.runId)
       ) {
-        return { refusal: GLOBAL_RUNNER_TOO_OLD_FOR_GITLAB_REFUSAL };
+        return {
+          refusal: getGlobalRunnerTooOldForGitLabRefusal(serverVersion),
+        };
       }
     }
 
@@ -215,6 +234,7 @@ export default class CodeHostRunnerToken {
       return {
         refusal: RUNNER_TOO_OLD_FOR_CODE_HOST_MESSAGE(
           CodeHost.getFacts(type).name,
+          serverVersion,
         ),
       };
     }

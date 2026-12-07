@@ -135,6 +135,130 @@ tests:
             name: NODE_EXTRA_CA_CERTS
             value: /etc/oneuptime/trusted-ca/ca-certificates.pem
 
+  # The ENCRYPTION_SECRET rotation Job, the test server and the e2e cron run
+  # OneUptime's code too, and took none of it: their lists were merged
+  # without the chart's root, which the bundle's entries come from.
+  - it: gives the ENCRYPTION_SECRET rotation Job the same
+    templates:
+      - templates/rotate-encryption-secret-job.yaml
+    set:
+      encryptionSecretRotation.runJob: true
+      encryptionSecretRotation.previousSecret.existingSecret.name: oneuptime-encryption-secret-previous
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: corp-ca
+              items:
+                - key: ca.crt
+                  path: ca-certificates.pem
+              optional: true
+
+  - it: gives the test server the same
+    templates:
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      testServer.enabled: true
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: corp-ca
+              items:
+                - key: ca.crt
+                  path: ca-certificates.pem
+              optional: true
+
+  - it: gives the e2e cron the same
+    templates:
+      - templates/e2e-cron.yml
+    set:
+      cronJobs.e2e.enabled: true
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: corp-ca
+              items:
+                - key: ca.crt
+                  path: ca-certificates.pem
+              optional: true
+
+  - it: mounts nothing in those three pods by default
+    templates:
+      - templates/rotate-encryption-secret-job.yaml
+      - templates/test-server.yaml
+      - templates/e2e-cron.yml
+    set:
+      encryptionSecretRotation.runJob: true
+      encryptionSecretRotation.previousSecret.existingSecret.name: oneuptime-encryption-secret-previous
+      testServer.enabled: true
+      cronJobs.e2e.enabled: true
+    asserts:
+      - template: templates/rotate-encryption-secret-job.yaml
+        notExists:
+          path: spec.template.spec.volumes
+      - template: templates/rotate-encryption-secret-job.yaml
+        notExists:
+          path: spec.template.spec.containers[0].volumeMounts
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+          any: true
+      - template: templates/e2e-cron.yml
+        notExists:
+          path: spec.jobTemplate.spec.template.spec.volumes
+
   # --- an existing Secret, and the key ----------------------------------------------------
   - it: mounts an existing Secret under the key given
     templates:

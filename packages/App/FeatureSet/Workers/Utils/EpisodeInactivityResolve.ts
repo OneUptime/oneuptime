@@ -4,6 +4,7 @@ import {
   forEachKeysetPage,
   forEachWithConcurrency,
 } from "./BatchedWork";
+import CronRunReport from "./CronRunReport";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
@@ -32,7 +33,9 @@ import ObjectID from "Common/Types/ObjectID";
  * every due episode each run; and they are resolved a few at a time
  * (forEachWithConcurrency). Each one is read again just before it is
  * resolved, so an episode a new alert joined since its page was read stays
- * open - with its new alert.
+ * open - with its new alert. One whose resolve failed stays open, is tried
+ * again next run, and is told to the run's report: the run ends as failed
+ * (#13052).
  */
 
 export const EPISODE_INACTIVITY_RESOLVE_PAGE_SIZE: number = 200;
@@ -133,6 +136,8 @@ export interface EpisodeInactivityResolveResult {
 export default async function runEpisodeInactivityResolve(data: {
   kind: EpisodeInactivityResolveKind;
   deadline?: JobDeadline | undefined;
+  // The run's report: the episodes whose resolve failed are told to it.
+  report: CronRunReport;
 }): Promise<EpisodeInactivityResolveResult> {
   const { kind } = data;
 
@@ -171,6 +176,8 @@ export default async function runEpisodeInactivityResolve(data: {
          * are still open, and still due, for the next run.
          */
         deadline: data.deadline,
+        report: data.report,
+        what: "episodes",
         work: async (episode: InactiveEpisode): Promise<void> => {
           /*
            * The page was read a while ago - up to a page of resolves, each

@@ -228,6 +228,41 @@ tests:
       - notMatchRegexRaw:
           pattern: "OneUptime sees visitors at a node's address"
 
+  # OneUptime Health lists what the notes warn of (the ConfigMap
+  # <release>-chart-findings): it said this one while the notes did not.
+  - it: has OneUptime Health not say it either, as its findings repeat the notes' warnings
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "OneUptime sees visitors at a node's address"
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.json"]
+          pattern: 'visitor-addresses-at-node'
+
+  - it: has OneUptime Health say it beside the note while the protocol is off
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "ACTION RECOMMENDED -- OneUptime sees visitors at a node's address\\."
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.json"]
+          pattern: '"id":"visitor-addresses-at-node","setting":"nginx\.service\.externalTrafficPolicy","severity":"warn"'
+
   - it: names the setting in that note while it is off
     templates:
       - templates/NOTES.txt

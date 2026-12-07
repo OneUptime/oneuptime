@@ -37,11 +37,11 @@ Docker Compose هر پایگاه داده را در یک ولوم Docker نگه 
 
 | ولوم | چه چیزی را نگه می‌دارد | از دست دادنش چه هزینه‌ای دارد | چگونه بازیابی کنید | آیا OneUptime به شما خبر می‌دهد؟ |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | PostgreSQL داخلی: هر چیزی که راه‌اندازی کرده‌اید، مانند Docker Compose. | همه چیز. OneUptime مانند یک سرور تازه و بدون هیچ حسابی دوباره شروع می‌شود. | آخرین پشتیبان را بازیابی کنید: اسنپ‌شات ابرتان از ولوم، یک دامپ ([بازیابی PostgreSQL داخلی از یک دامپ](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) را ببینید)، یا پشتیبان Enterprise Edition ([بازیابی یک نسخهٔ پشتیبان](/docs/installation/backups#بازیابی-یک-نسخهٔ-پشتیبان) را ببینید). | نه، مانند Docker Compose. تا وقتی PostgreSQL پاسخ نمی‌دهد: **PostgreSQL** (`postgres`). |
+| `data-<release>-postgresql-0` | PostgreSQL داخلی: هر چیزی که راه‌اندازی کرده‌اید، مانند Docker Compose. | همه چیز. OneUptime مانند یک سرور تازه و بدون هیچ حسابی دوباره شروع می‌شود. | آخرین پشتیبان را بازیابی کنید: اسنپ‌شات ابرتان از ولوم، یک دامپ ([بازیابی PostgreSQL داخلی از یک دامپ](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) را ببینید)، یا پشتیبان Enterprise Edition ([بازیابی یک نسخهٔ پشتیبان](/docs/installation/backups#بازیابی-یک-نسخهٔ-پشتیبان) را ببینید). | نه، مانند Docker Compose. تا وقتی PostgreSQL پاسخ نمی‌دهد: **PostgreSQL** (`postgres`). |
 | `data-<release>-clickhouse-shard0-0` | ClickHouse داخلی: تله‌متری، و رکوردهای Keeper آن از جدول‌ها. | تاریخچه تله‌متری. | یک پشتیبان ClickHouse را بازیابی کنید: پشتیبان Enterprise Edition، یا پشتیبان خود ClickHouse ([بازیابی ClickHouse روی Kubernetes](/docs/installation/move#clickhouse-را-روی-kubernetes-بازیابی-کنید) را ببینید). یا با جدول‌های خالی شروع کنید، که Job مهاجرت در `helm upgrade` بعدی آن‌ها را می‌سازد. | نه. تا وقتی ClickHouse پاسخ نمی‌دهد: **ClickHouse** (`clickhouse`). وقتی دیسکش پر می‌شود: **دیسک ClickHouse** (`clickhouse-disk`). |
 | `data-<release>-valkey-queue-0` | با `valkey.queue.enabled`: صف‌ها، در یک فایل append-only. | کارهایی که در انتظار اجرا هستند، و تله‌متری‌ای که پذیرفته شده ولی هنوز ذخیره نشده است. | چیزی برای بازیابی نیست. | نه. تا وقتی پاسخ نمی‌دهد: **Valkey صف‌ها** (`queue-valkey`). وقتی نمی‌تواند فایلش را بنویسد: **ذخیره‌سازی پایدار Valkey** (`valkey-persistence-failed`). |
 | `data-<release>-valkey-0` | فقط با `valkey.master.persistence.enabled`: کش، و صف‌ها، مگر اینکه Valkey صف‌ها اجرا شود. | کارهای در صفی که نگه می‌دارد، مانند بالا. | چیزی برای بازیابی نیست. | نه. تا وقتی پاسخ نمی‌دهد: **Valkey** (`valkey`). |
-| `<release>-postgresql-cnpg-1`، `-2`، `-3` | با CloudNativePG: یک کپی از PostgreSQL برای هر نمونه. | یکی: هیچ، چون بقیه همان داده را دارند. از دست رفتن ولوم نمونهٔ اصلی ممکن است آخرین نوشتن‌هایی را که نمونه‌های آماده‌به‌کار هنوز دریافت نکرده بودند از بین ببرد. همه: همه چیز. | یکی: CloudNativePG آن نمونه را از روی بقیه دوباره می‌سازد. همه: یک اسنپ‌شات ولوم را بازیابی کنید ([بازیابی خوشه CloudNativePG از یک اسنپ‌شات ولوم](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) را ببینید). | نه. تا وقتی PostgreSQL پاسخ نمی‌دهد: **PostgreSQL** (`postgres`). |
+| `<release>-postgresql-cnpg-1`، `-2`، `-3` | با CloudNativePG: یک کپی از PostgreSQL برای هر نمونه. | یکی: هیچ، چون بقیه همان داده را دارند. از دست رفتن ولوم نمونهٔ اصلی ممکن است آخرین نوشتن‌هایی را که نمونه‌های آماده‌به‌کار هنوز دریافت نکرده بودند از بین ببرد. همه: همه چیز. | یکی: CloudNativePG آن نمونه را از روی بقیه دوباره می‌سازد. همه: یک اسنپ‌شات ولوم را بازیابی کنید ([بازیابی خوشه CloudNativePG از یک اسنپ‌شات ولوم](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) را ببینید). | نه. تا وقتی PostgreSQL پاسخ نمی‌دهد: **PostgreSQL** (`postgres`). |
 | `data-volume-template-chi-…`، یکی برای هر رونوشت ClickHouse | با اپراتور Altinity: یک کپی از تله‌متری برای هر رونوشت. | یکی: هیچ، تا وقتی رونوشت دیگر همان داده را دارد. همه: تاریخچه تله‌متری. | یکی: وقتی رونوشت روی ولوم تازه اجرا شد، در **سلامت OneUptime → ClickHouse** بررسی کنید که عقب‌ماندگی‌اش را جبران کرده است. همه: مانند ClickHouse داخلی. | **سلامت OneUptime → ClickHouse** رونوشتی را که عقب مانده یا وجود ندارد نشان می‌دهد (Enterprise Edition). |
 | `data-<release>-clickhouse-keeper-0`، `-1`، `-2` | با اپراتور Altinity: ClickHouse Keeper، که رکوردهای جدول‌های تکثیرشده را نگه می‌دارد. | یکی: هیچ، چون دو تای دیگر همچنان با هم توافق دارند. بیش از یکی: جدول‌های ClickHouse ممکن است فقط‌خواندنی شوند، و تله‌متری تازه ذخیره نمی‌شود. | یکی: Keeper تازه از روی دو تای دیگر به‌روز می‌شود. بیش از یکی: وقتی Keeper اجرا شد، [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) را روی هر جدولی که فقط‌خواندنی است اجرا کنید. | **سلامت OneUptime → ClickHouse** رونوشت‌های فقط‌خواندنی و اتصال Keeper را نشان می‌دهد (Enterprise Edition). |
 
@@ -123,16 +123,12 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### تمرین با پشتیبان‌های Enterprise Edition
 
-روی یک نصب staging تمرین کنید، هرگز روی نصب عملیاتی: بازیابی داده‌های نصبی را که روی آن اجرا می‌شود جایگزین می‌کند. پایگاه دادهٔ بازیابی‌شده تنظیمات پشتیبان‌گیری نصبی را هم که آن را ساخته با خود می‌آورد، پس گام‌های زیر نصب staging را از پشتیبان‌های نصب عملیاتی شما دور نگه می‌دارند. میان تمرین‌ها، [تمرین بازیابی](/docs/installation/backups#تمرینهای-بازیابی) هفتگی تازه‌ترین پشتیبان را در پایگاه‌های دادهٔ موقتی کنار پایگاه‌های دادهٔ در حال کار بازیابی می‌کند، و راه‌اندازی سرور نشان می‌دهد آخرین بار کی یکی از آن‌ها موفق شد.
+روی یک نصب staging تمرین کنید، هرگز روی نصب عملیاتی: بازیابی داده‌های نصبی را که روی آن اجرا می‌شود جایگزین می‌کند. نصب staging پشتیبان را از فضای ذخیره‌سازی جداگانهٔ خودش بازیابی می‌کند، پس تنظیمات پشتیبان‌گیری خودش را نگه می‌دارد و هرگز در فضای ذخیره‌سازی نصب عملیاتی شما پشتیبان نمی‌گیرد. میان تمرین‌ها، [تمرین بازیابی](/docs/installation/backups#تمرینهای-بازیابی) هفتگی تازه‌ترین پشتیبان را در پایگاه‌های دادهٔ موقتی کنار پایگاه‌های دادهٔ در حال کار بازیابی می‌کند، و راه‌اندازی سرور نشان می‌دهد آخرین بار کی یکی از آن‌ها موفق شد.
 
 :::steps
-#### با زمان‌بندی خاموش، یک پشتیبان بگیرید
+#### یک پشتیبان را در فضای ذخیره‌سازی جداگانه‌ای کپی کنید
 
-روی نصب عملیاتی، در **تنظیمات ← نسخه‌های پشتیبان**، در منوی کارت وضعیت روی **خاموش کردن پشتیبان‌گیری زمان‌بندی‌شده** کلیک کنید، سپس روی **اکنون پشتیبان بگیر**. وقتی تمام شد، روی **روشن کردن** کلیک کنید. یک نصب staging که این پشتیبان را بازیابی کند، خودش هیچ پشتیبانی نمی‌گیرد.
-
-#### آن را در فضای ذخیره‌سازی جداگانه‌ای کپی کنید
-
-پوشهٔ پشتیبان را، یعنی `oneuptime/backups/<backup>/` با هر چه در آن است، از مقصدتان به باکت یا کانتینری که برای هیچ کار دیگری استفاده نمی‌شود، در همان مسیر کپی کنید. آن‌گاه نصب staging آنجا می‌خواند و می‌نویسد، هرگز در پشتیبان‌های نصب عملیاتی شما.
+یک پشتیبان را روی نصب عملیاتی انتخاب کنید، مثلاً جدیدترین را در **تنظیمات ← نسخه‌های پشتیبان**، و پوشه‌اش را، یعنی `oneuptime/backups/<backup>/` با هر چه در آن است، از مقصدتان به باکت یا کانتینری که برای هیچ کار دیگری استفاده نمی‌شود، در همان مسیر کپی کنید. آن‌گاه نصب staging آنجا می‌خواند و می‌نویسد، هرگز در پشتیبان‌های نصب عملیاتی شما.
 
 #### یک OneUptime برای staging نصب کنید
 
@@ -144,13 +140,13 @@ Enterprise Edition را روی سرور یا خوشه‌ای دیگر نصب ک�
 
 #### نصب staging را بررسی و سپس حذف کنید
 
-با حسابی از نصب عملیاتی وارد شوید، مانیتورهایتان را پیدا کنید و **سلامت OneUptime** را باز کنید: هیچ یافته **کلید رمزنگاری** در آن نیست. دیگر روی staging پشتیبان نگیرید، بازیابی نکنید و پشتیبانی را حذف نکنید: تنظیمات پشتیبان‌گیری آن اکنون همان تنظیمات نصب عملیاتی است. نصب را حذف کنید، و باکتش را پاک کنید.
+با حسابی از نصب عملیاتی وارد شوید، مانیتورهایتان را پیدا کنید و **سلامت OneUptime** را باز کنید: هیچ یافته **کلید رمزنگاری** در آن نیست. بازیابی، تنظیمات پشتیبان‌گیری خودِ staging را نگه داشت، پس staging هرگز در فضای ذخیره‌سازی نصب عملیاتی شما پشتیبان نگرفت. نصب را حذف کنید، و باکتش را پاک کنید.
 :::
 
 ### تمرین در Kubernetes
 
-- **PostgreSQL داخلی:** یک دامپ را در پایگاه داده تازه‌ای کنار پایگاه داده OneUptime، که به کار ادامه می‌دهد، بازیابی کنید: گام‌های ۲ و ۳ [بازیابی PostgreSQL داخلی از یک دامپ](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) را اجرا کنید، ردیف‌ها را بررسی کنید، سپس پایگاه داده تازه را حذف کنید.
-- **CloudNativePG:** یک اسنپ‌شات ولوم را در خوشه جداگانه‌ای، کنار خوشه OneUptime، بازیابی کنید: گام‌های ۱ و ۲ [بازیابی خوشه CloudNativePG از یک اسنپ‌شات ولوم](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) را اجرا کنید، داده‌هایش را با داده‌های OneUptime مقایسه کنید، سپس آن خوشه را حذف کنید: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
+- **PostgreSQL داخلی:** یک دامپ را در پایگاه داده تازه‌ای کنار پایگاه داده OneUptime، که به کار ادامه می‌دهد، بازیابی کنید: گام‌های ۲ و ۳ [بازیابی PostgreSQL داخلی از یک دامپ](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) را اجرا کنید، ردیف‌ها را بررسی کنید، سپس پایگاه داده تازه را حذف کنید.
+- **CloudNativePG:** یک اسنپ‌شات ولوم را در خوشه جداگانه‌ای، کنار خوشه OneUptime، بازیابی کنید: گام‌های ۱ و ۲ [بازیابی خوشه CloudNativePG از یک اسنپ‌شات ولوم](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) را اجرا کنید، داده‌هایش را با داده‌های OneUptime مقایسه کنید، سپس آن خوشه را حذف کنید: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
 
 ## این‌ها را بیرون از سرور نگه دارید
 
@@ -173,7 +169,7 @@ VALKEY_APPEND_ONLY=yes
 
 آن‌گاه Valkey یک فایل append-only در ولوم خود می‌نویسد، حداکثر یک ثانیه عقب‌تر، که تا حدود `VALKEY_MAX_MEMORY` فضای دیسک می‌گیرد، به‌علاوه حافظه برای کپی‌ای که هنگام بازنویسی فایل می‌سازد. ولوم را روی SSD بگذارید: هر دسته در صف، همزمان با رسیدن تله‌متری در آن نوشته می‌شود. روشن کردنش Valkey را یک بار دوباره راه‌اندازی می‌کند، که آنچه را در آن لحظه نگه می‌دارد از بین می‌برد، پس این کار را وقتی انجام دهید که **سلامت OneUptime ← صف‌های پس‌زمینه** صف‌های کوتاهی نشان می‌دهد.
 
-در Kubernetes، به صف‌ها یک Valkey جداگانه بدهید، که یک فایل append-only روی یک ولوم نگه می‌دارد: `valkey.queue.enabled: true`. برای نصب تازه با `scale` برابر `medium`، `large` یا `petabyte`، یا با `highAvailability`، به‌طور پیش‌فرض روشن است. [یک Valkey جداگانه برای صف‌ها](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey) را ببینید.
+در Kubernetes، به صف‌ها یک Valkey جداگانه بدهید، که یک فایل append-only روی یک ولوم نگه می‌دارد: `valkey.queue.enabled: true`. برای نصب تازه با `scale` برابر `medium`، `large` یا `petabyte`، یا با `highAvailability`، به‌طور پیش‌فرض روشن است. [یک Valkey جداگانه برای صف‌ها](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey) را ببینید.
 
 وقتی Valkey نمی‌تواند فایلش را بنویسد، **سلامت OneUptime** یافته **ذخیره‌سازی پایدار Valkey** (`valkey-persistence-failed`) را نشان می‌دهد.
 

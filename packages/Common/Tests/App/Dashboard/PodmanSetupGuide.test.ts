@@ -1086,3 +1086,41 @@ describe("the guide matches agents/PodmanAgent", () => {
     expect(docsPage).toContain("/run/user/<uid>/podman/podman.sock");
   });
 });
+
+/*
+ * The AI agent registers with this OneUptime's API and re-checks every
+ * command against its copy of this OneUptime's policy, so the guide starts
+ * and upgrades the agent of the release this OneUptime runs, never the
+ * newest, which can be newer (#13276).
+ */
+describe.each(METHODS)(
+  "the %s guide, drawn for OneUptime 18.3.0",
+  (method: PodmanInstallMethod) => {
+    const markdown: string = getSetupGuideMarkdown(
+      getPodmanSetupGuide({
+        oneuptimeUrl: URL,
+        apiKey: KEY,
+        method,
+        serverVersion: "18.3.0",
+      }),
+    );
+
+    test("starts and upgrades the AI agent of that release", () => {
+      expect(markdown).toContain("oneuptime/resource-ai-agent:18.3.0");
+      expect(markdown).not.toContain("resource-ai-agent:release");
+    });
+  },
+);
+
+test("a guide drawn for a build that runs no release starts the newest", () => {
+  expect(
+    getSetupGuideMarkdown(
+      getPodmanSetupGuide({
+        oneuptimeUrl: URL,
+        apiKey: KEY,
+        method: "podman-compose",
+        serverVersion: "1.0.0",
+      }),
+    ),
+  ).toContain(`image: ${PODMAN_AI_AGENT_IMAGE}`);
+});

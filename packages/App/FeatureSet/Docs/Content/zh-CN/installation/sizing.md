@@ -41,7 +41,7 @@ flowchart TB
 | **PostgreSQL** | 配置和状态（监视器、事件、警报、用户、团队、项目、工作流、状态页面、仪表板） | **实体数量和历史**，而不是遥测数据量。增长缓慢。 |
 | **Valkey** | 缓存、工作队列和会话 | **队列深度和活跃会话**。受内存限制，规模不大。不是权威数据源。 |
 
-OneUptime 运行时从不需要对象存储（S3、MinIO）。使用 Helm chart 时，ClickHouse 可以把较旧的遥测数据保存在您自己的 S3、GCS 或 Azure 存储桶中，作为它的冷存储层：请参阅 [S3 / GCS / Azure 冷存储分层](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。备份到对象存储也需要一个存储桶：CloudNativePG 的 Barman Cloud 插件，或 ClickHouse 的 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)。Chart 自带的 CloudNativePG 备份（`postgresOperator.cnpg.backup`）会创建卷快照，不需要对象存储。CloudNativePG 从不删除旧快照：请自行清理，否则它们会不断增加。
+OneUptime 运行时从不需要对象存储（S3、MinIO）。使用 Helm chart 时，ClickHouse 可以把较旧的遥测数据保存在您自己的 S3、GCS 或 Azure 存储桶中，作为它的冷存储层：请参阅 [S3 / GCS / Azure 冷存储分层](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。备份到对象存储也需要一个存储桶：CloudNativePG 的 Barman Cloud 插件，或 ClickHouse 的 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)。Chart 自带的 CloudNativePG 备份（`postgresOperator.cnpg.backup`）会创建卷快照，不需要对象存储。CloudNativePG 从不删除旧快照：请自行清理，否则它们会不断增加。
 
 ## ClickHouse：最主要的因素
 
@@ -106,7 +106,7 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 它们都运行 Node.js，Node.js 按容器的内存上限（`resources.limits.memory`）确定堆的大小：上限的 75%，最少 256 MB，最多 8096 MB。没有上限时，堆最多可增长到 8096 MB。上限的其余部分留给 Node.js 在堆之外使用的内存。要自己选择堆的大小，请将 `NODE_OPTIONS` 设为 `--max-old-space-size=` 加上以 MB 为单位的大小，写在服务的 `extraEnv` 中（使用 Docker Compose 时，写在覆盖文件里服务的 `environment` 中）。它优先于由上限得出的大小。
 
-Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 配置档时，对于该配置档运行的 worker、critical worker、遥测写入器和摄取层，只开启 `keda.enabled` 就够了：它们自己的 `keda.enabled` 默认不设置，设为 `false` 可让其中任何一个不使用 KEDA。在尚未安装 KEDA 的集群上，同一次安装会把 KEDA 一起装好：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
+Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 配置档时，对于该配置档运行的 worker、critical worker、遥测写入器和摄取层，只开启 `keda.enabled` 就够了：它们自己的 `keda.enabled` 默认不设置，设为 `false` 可让其中任何一个不使用 KEDA。在尚未安装 KEDA 的集群上，同一次安装会把 KEDA 一起装好：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
 
 您不需要为应用的副本设置粘性会话（sticky sessions）。页面通过一个 WebSocket 打开实时更新：只需一次请求，之后连接会一直留在应答它的应用 Pod 上。在屏蔽 WebSocket 的网络中，浏览器会改用 HTTP 长轮询，长轮询的所有请求都必须到达同一个应用 Pod，而入口网关会把它们留在同一个 Pod 上：网关对第一个请求的应答会设置 `oneuptime_realtime_route` Cookie，指明应答的应用 Pod，此后页面的请求只要该 Pod 仍在运行，就会发往该 Pod。网关通过它到应用的连接池做到这一点：设置 `nginx.upstreamKeepalive.enabled: false` 时，网关会把每个请求发往任意一个应用 Pod，长轮询只在应用只有一个副本时可用。如果由您自己的 Ingress 控制器代替网关把请求发往应用（`nginx.enabled: false`），请在那里为 `/realtime` 配置基于 Cookie 的亲和性。
 
@@ -158,7 +158,7 @@ app:
 
 ## 起步档位
 
-找到您每天发送的遥测数据量和保留时长，然后在 Helm values 中设置该行的 `scale` 配置档和卷。标为“配置档自带”的卷是该配置档为新安装提供的卷；其他卷请自行设置，即 `clickhouse.persistence.size` 和 `postgresql.primary.persistence.size`。Helm chart 的[规模页面](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md)有同样的表格，还列出了每个配置档运行的所有内容。
+找到您每天发送的遥测数据量和保留时长，然后在 Helm values 中设置该行的 `scale` 配置档和卷。标为“配置档自带”的卷是该配置档为新安装提供的卷；其他卷请自行设置，即 `clickhouse.persistence.size` 和 `postgresql.primary.persistence.size`。Helm chart 的[规模页面](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/sizing.md)有同样的表格，还列出了每个配置档运行的所有内容。
 
 | 每天的遥测数据（压缩前） | 保留时长 | `scale` | ClickHouse 卷 | PostgreSQL 卷 | Pod 请求（至少） | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -190,7 +190,7 @@ Chart 内置的数据存储默认以 **单实例** 运行，每个 `scale` 配�
 | **Valkey** | `highAvailability: true` 会为队列提供一个单独的、带卷的 Valkey，但 chart 不复制 Valkey：缓存仍是 **单个 Pod**。如需可故障转移的缓存，请让 OneUptime 指向您自己带 Sentinel 的 Redis 或 Valkey（`externalValkey.sentinel`），或指向托管服务的主端点（`externalValkey`），而不是集群模式的端点。 |
 
 > [!WARNING]
-> `highAvailability: true` 不会移动任何数据。在现有安装上，单实例数据库会保持原位，安装说明会打印把每个数据库迁移到其 operator 上的升级命令，如 Chart 指南所述：[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 和 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)。自行开启任一 operator 都会启动一个新的空数据库，因此在数据迁移之前，chart 会拒绝这样做。
+> `highAvailability: true` 不会移动任何数据。在现有安装上，单实例数据库会保持原位，安装说明会打印把每个数据库迁移到其 operator 上的升级命令，如 Chart 指南所述：[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 和 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)。自行开启任一 operator 都会启动一个新的空数据库，因此在数据迁移之前，chart 会拒绝这样做。
 
 ## 保留期及其对存储的影响
 
@@ -198,7 +198,7 @@ Chart 内置的数据存储默认以 **单实例** 运行，每个 `scale` 配�
 
 日志、指标、追踪、异常和性能剖析数据在保留期结束后的第一个午夜（ClickHouse 服务器时间）按天删除，这样 ClickHouse 不必在数据过期期间每隔几小时重写每一天的数据。每种保留期各自到期：保留 90 天的错误追踪不会让同一天的其余追踪继续留在磁盘上。在午夜之前，磁盘上最多还会多保留一天的数据：请按 **保留天数 + 1** 为日志、指标、追踪、异常和性能剖析数据确定规模。
 
-由于保留期会让 ClickHouse 的存储成倍增长，请在确定磁盘规模之前先决定保留期。要把较旧的遥测数据保存在更便宜的存储上，Helm chart 可以在 ClickHouse 写满其卷时，把这些数据移到您自己的 S3、GCS 或 Azure 存储桶：请参阅 [S3 / GCS / Azure 冷存储分层](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。如果出于合规需要保留多年，请延长保留窗口并相应地确定 ClickHouse 存储或其存储桶的规模，或导出到您选择的外部归档。
+由于保留期会让 ClickHouse 的存储成倍增长，请在确定磁盘规模之前先决定保留期。要把较旧的遥测数据保存在更便宜的存储上，Helm chart 可以在 ClickHouse 写满其卷时，把这些数据移到您自己的 S3、GCS 或 Azure 存储桶：请参阅 [S3 / GCS / Azure 冷存储分层](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。如果出于合规需要保留多年，请延长保留窗口并相应地确定 ClickHouse 存储或其存储桶的规模，或导出到您选择的外部归档。
 
 ## 先测量再决定
 

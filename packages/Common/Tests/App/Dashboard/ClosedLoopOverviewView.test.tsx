@@ -1,0 +1,786 @@
+import "@testing-library/jest-dom";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import React from "react";
+import { MemoryRouter } from "react-router-dom";
+import {
+  CLOSED_LOOP_AUTONOMY_LANES_TEST_ID,
+  CLOSED_LOOP_FUNNEL_TEST_ID,
+  CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
+  CLOSED_LOOP_PENDING_APPROVALS_TEST_ID,
+  SAFETY_GUARDS_PLACE,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AI/ClosedLoop/ClosedLoopOverviewCopy";
+import ClosedLoopOverviewView, {
+  ClosedLoopOverviewRoutes,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AI/ClosedLoop/ClosedLoopOverviewView";
+import ClosedLoopOverview from "../../../../App/FeatureSet/Dashboard/src/Pages/AIInsights/ClosedLoopOverview";
+import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import Project from "../../../Models/DatabaseModels/Project";
+import { AutonomyTrustLevel } from "../../../Types/AI/AutonomyTrustLevel";
+import {
+  CLOSED_LOOP_OVERVIEW_AUTONOMY_PATH,
+  CLOSED_LOOP_OVERVIEW_SUMMARY_PATH,
+  ClosedLoopAutonomyAdjustmentResponse,
+  ClosedLoopAutonomyLaneSummary,
+  ClosedLoopOverviewData,
+  ClosedLoopPendingApprovalItem,
+} from "../../../Types/AI/ClosedLoopOverview";
+import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import Route from "../../../Types/API/Route";
+import {
+  UnifiedApprovalDecisionAction,
+  UnifiedApprovalEngine,
+  UnifiedApprovalRiskLevel,
+  UnifiedApprovalStatus,
+} from "../../../Types/Approval/UnifiedApproval";
+import { JSONObject } from "../../../Types/JSON";
+import API from "../../../UI/Utils/API/API";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import Toast from "../../../UI/Utils/Toast";
+import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import type { Mock } from "jest-mock";
+
+jest.mock("react-i18next", () => {
+  return {
+    useTranslation: () => {
+      return {
+        t: (value: string): string => {
+          return value;
+        },
+      };
+    },
+  };
+});
+
+const TEST_ROUTES: ClosedLoopOverviewRoutes = {
+  insights: new Route(`/dashboard/${PROJECT_ID}/ai/insights`),
+  codeTasks: new Route(`/dashboard/${PROJECT_ID}/code`),
+  aiResults: new Route(`/dashboard/${PROJECT_ID}/settings/ai/results`),
+  repositories: new Route(`/dashboard/${PROJECT_ID}/code/repositories`),
+  insightsSettings: new Route(`/dashboard/${PROJECT_ID}/ai/insights/settings`),
+  projectAiSettings: new Route(`/dashboard/${PROJECT_ID}/settings/ai`),
+  slos: new Route(`/dashboard/${PROJECT_ID}/slos`),
+};
+
+function makePendingApproval(
+  overrides?: Partial<ClosedLoopPendingApprovalItem>,
+): ClosedLoopPendingApprovalItem {
+  return {
+    id: "AutoRemediation:55555555-5555-4555-8555-555555555555",
+    engine: UnifiedApprovalEngine.AutoRemediation,
+    engineLabel: "Auto-Remediation",
+    sourceRecordId: "55555555-5555-4555-8555-555555555555",
+    title: "Restart degraded checkout pods",
+    summary: "Error rate exceeded 5% after recent release.",
+    riskLevel: UnifiedApprovalRiskLevel.High,
+    status: UnifiedApprovalStatus.AwaitingSecondApproval,
+    requiredApprovals: 2,
+    receivedApprovals: 1,
+    planFingerprint: "fp1234567890abcd",
+    createdAt: "2026-12-07T17:00:00.000Z",
+    deepLinkPath: `/dashboard/${PROJECT_ID}/incidents/66666666-6666-4666-8666-666666666666`,
+    canCurrentUserApprove: true,
+    ...overrides,
+  };
+}
+
+function makeLane(
+  overrides?: Partial<ClosedLoopAutonomyLaneSummary>,
+): ClosedLoopAutonomyLaneSummary {
+  return {
+    taskType: CodeFixTaskType.ImproveLogging,
+    label: "Logging Hygiene",
+    earnedLevel: AutonomyTrustLevel.AutoMergeCanary,
+    earnedLevelLabel: "Level 3: Policy-Gated Auto-Merge into Canary",
+    activeLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+    activeLevelLabel: "Level 2: Auto-PR + CI Self-Repair",
+    verifiedStreak: 22,
+    sampleCount: 22,
+    verifiedCount: 22,
+    regressedCount: 0,
+    verifiedRatePercent: 100,
+    acceptanceRatePercent: 100,
+    isAllowlisted: true,
+    isOptedIn: false,
+    isDemoted: false,
+    demotionReason: null,
+    nextLevel: null,
+    nextLevelLabel: null,
+    nextLevelSummary: null,
+    requirementsMet: 1,
+    requirementsTotal: 1,
+    canLoosen: true,
+    canTighten: true,
+    ...overrides,
+  };
+}
+
+function makeOverviewData(
+  overrides?: Partial<ClosedLoopOverviewData>,
+): ClosedLoopOverviewData {
+  return {
+    projectId: PROJECT_ID,
+    generatedAt: "2026-12-07T18:00:00.000Z",
+    windowDays: 90,
+    canManageAutonomy: true,
+    pendingApprovals: [],
+    pendingApprovalsTotalCount: 0,
+    funnel: {
+      windowDays: 90,
+      detected: 18,
+      fixed: 22,
+      openFixes: 3,
+      verifiedInProduction: 20,
+      regressedInProduction: 2,
+      lessonsLearned: 7,
+      verificationRatePercent: 91,
+    },
+    autonomyLanes: [
+      makeLane(),
+      makeLane({
+        taskType: CodeFixTaskType.FixException,
+        label: "Exception Fixes",
+        earnedLevel: AutonomyTrustLevel.Manual,
+        earnedLevelLabel: "Level 0: Manual",
+        activeLevel: AutonomyTrustLevel.Manual,
+        activeLevelLabel: "Level 0: Manual",
+        verifiedStreak: 1,
+        sampleCount: 2,
+        verifiedCount: 1,
+        regressedCount: 0,
+        verifiedRatePercent: 100,
+        acceptanceRatePercent: 100,
+        isOptedIn: false,
+        isDemoted: false,
+        nextLevel: AutonomyTrustLevel.AutoPullRequest,
+        nextLevelLabel: "Level 1: Auto-PR",
+        nextLevelSummary:
+          "Need at least 3 decided pull requests for Level 1 (currently 2/3).",
+        requirementsMet: 2,
+        requirementsTotal: 3,
+        canLoosen: false,
+        canTighten: false,
+      }),
+    ],
+    advancedSettings: {
+      projectAiEnabled: true,
+      projectAutoMergeOptIn: false,
+      optedInTaskTypes: [],
+      sloDeploymentsAllowed: true,
+      frozenSloCount: 0,
+      evaluatedSloCount: 4,
+      activePolicyRuleCount: 3,
+      autoRemediationRuleCount: 2,
+      connectedRepositoryCount: 2,
+      productionReviewEnabledRepositoryCount: 1,
+      sandboxMode: "isolated-container",
+      sandboxRuntimeLabel: "Docker",
+    },
+    degradedSources: [],
+    ...overrides,
+  };
+}
+
+describe("ClosedLoopOverviewView", () => {
+  beforeEach(() => {
+    window.history.replaceState(
+      null,
+      "",
+      `/dashboard/${PROJECT_ID}/ai/insights/autonomy`,
+    );
+    Toast.dismissAll();
+  });
+
+  afterEach(() => {
+    cleanup();
+    Toast.dismissAll();
+    jest.restoreAllMocks();
+  });
+
+  test("hides pending approvals strip cleanly when there are zero pending approvals", () => {
+    const onAdjust: Mock<
+      (
+        lane: ClosedLoopAutonomyLaneSummary,
+        targetLevel: AutonomyTrustLevel,
+      ) => void
+    > = jest.fn();
+    const onDecide: Mock<
+      (
+        item: ClosedLoopPendingApprovalItem,
+        action: UnifiedApprovalDecisionAction,
+      ) => void
+    > = jest.fn();
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverviewView
+          data={makeOverviewData({
+            pendingApprovals: [],
+            pendingApprovalsTotalCount: 0,
+          })}
+          routes={TEST_ROUTES}
+          onAdjustAutonomy={onAdjust}
+          onDecideApproval={onDecide}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.queryByTestId(CLOSED_LOOP_PENDING_APPROVALS_TEST_ID),
+    ).not.toBeInTheDocument();
+  });
+
+  test("renders pending approvals strip at top when > 0 and wires Approve, Dismiss, and Open link", () => {
+    const onAdjust: Mock<
+      (
+        lane: ClosedLoopAutonomyLaneSummary,
+        targetLevel: AutonomyTrustLevel,
+      ) => void
+    > = jest.fn();
+    const onDecide: Mock<
+      (
+        item: ClosedLoopPendingApprovalItem,
+        action: UnifiedApprovalDecisionAction,
+      ) => void
+    > = jest.fn();
+
+    const actionable: ClosedLoopPendingApprovalItem = makePendingApproval();
+    const blocked: ClosedLoopPendingApprovalItem = makePendingApproval({
+      id: "PublicNote:77777777-7777-4777-8777-777777777777",
+      engine: UnifiedApprovalEngine.PublicNote,
+      engineLabel: "Public Note",
+      sourceRecordId: "77777777-7777-4777-8777-777777777777",
+      title: "Publish status update",
+      canCurrentUserApprove: false,
+      cannotApproveReason: "You already approved this request.",
+      requiresDismissReason: true,
+    });
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverviewView
+          data={makeOverviewData({
+            pendingApprovals: [actionable, blocked],
+            pendingApprovalsTotalCount: 2,
+          })}
+          routes={TEST_ROUTES}
+          onAdjustAutonomy={onAdjust}
+          onDecideApproval={onDecide}
+        />
+      </MemoryRouter>,
+    );
+
+    const strip: HTMLElement = screen.getByTestId(
+      CLOSED_LOOP_PENDING_APPROVALS_TEST_ID,
+    );
+    expect(strip).toBeInTheDocument();
+    const actionableRow: HTMLElement = within(strip).getByTestId(
+      `closed-loop-approval-item-${actionable.id}`,
+    );
+    expect(
+      within(actionableRow).getByText("Restart degraded checkout pods"),
+    ).toBeInTheDocument();
+    expect(
+      within(actionableRow).getByText("1/2 approvals"),
+    ).toBeInTheDocument();
+    expect(
+      within(strip).getByText("You already approved this request."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      within(strip).getByTestId(`closed-loop-approve-${actionable.id}`),
+    );
+    expect(onDecide).toHaveBeenCalledWith(
+      actionable,
+      UnifiedApprovalDecisionAction.Approve,
+    );
+
+    fireEvent.click(
+      within(strip).getByTestId(`closed-loop-dismiss-${actionable.id}`),
+    );
+    expect(onDecide).toHaveBeenCalledWith(
+      actionable,
+      UnifiedApprovalDecisionAction.Dismiss,
+    );
+
+    // Blocked item offers no Approve/Dismiss buttons, only Open link.
+    expect(
+      within(strip).queryByTestId(`closed-loop-approve-${blocked.id}`),
+    ).not.toBeInTheDocument();
+    expect(
+      within(strip).getByTestId(`closed-loop-approval-open-${blocked.id}`),
+    ).toHaveAttribute("href", blocked.deepLinkPath);
+  });
+
+  test("renders 4-step Closed-Loop Funnel with real counts, honest empty figures, and drill-down links", () => {
+    const onAdjust: Mock<
+      (
+        lane: ClosedLoopAutonomyLaneSummary,
+        targetLevel: AutonomyTrustLevel,
+      ) => void
+    > = jest.fn();
+    const onDecide: Mock<
+      (
+        item: ClosedLoopPendingApprovalItem,
+        action: UnifiedApprovalDecisionAction,
+      ) => void
+    > = jest.fn();
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverviewView
+          data={makeOverviewData()}
+          routes={TEST_ROUTES}
+          onAdjustAutonomy={onAdjust}
+          onDecideApproval={onDecide}
+        />
+      </MemoryRouter>,
+    );
+
+    const funnel: HTMLElement = screen.getByTestId(CLOSED_LOOP_FUNNEL_TEST_ID);
+    expect(
+      within(funnel).getByTestId("closed-loop-funnel-detected-count"),
+    ).toHaveTextContent("18");
+    expect(
+      within(funnel).getByTestId("closed-loop-funnel-fixed-count"),
+    ).toHaveTextContent("22");
+    expect(
+      within(funnel).getByTestId("closed-loop-funnel-verified-count"),
+    ).toHaveTextContent("20");
+    expect(
+      within(funnel).getByTestId("closed-loop-funnel-lessons-count"),
+    ).toHaveTextContent("7");
+    expect(
+      within(funnel).getByTestId("closed-loop-verification-rate-pill"),
+    ).toHaveTextContent("91% verified");
+
+    expect(
+      within(funnel).getByTestId("closed-loop-funnel-detected-link"),
+    ).toHaveAttribute("href", TEST_ROUTES.insights.toString());
+    expect(
+      within(funnel).getByTestId("closed-loop-funnel-fixed-link"),
+    ).toHaveAttribute("href", TEST_ROUTES.codeTasks.toString());
+    expect(
+      within(funnel).getByTestId("closed-loop-funnel-verified-link"),
+    ).toHaveAttribute("href", TEST_ROUTES.aiResults.toString());
+    expect(
+      within(funnel).getByTestId("closed-loop-funnel-lessons-link"),
+    ).toHaveAttribute("href", TEST_ROUTES.repositories.toString());
+
+    cleanup();
+
+    // Unpermitted / null funnel counts draw EmptyFigure instead of 0.
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverviewView
+          data={makeOverviewData({
+            funnel: {
+              windowDays: 90,
+              detected: null,
+              fixed: null,
+              openFixes: null,
+              verifiedInProduction: null,
+              regressedInProduction: null,
+              lessonsLearned: null,
+              verificationRatePercent: null,
+            },
+          })}
+          routes={TEST_ROUTES}
+          onAdjustAutonomy={onAdjust}
+          onDecideApproval={onDecide}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByText("Waiting for production verdicts"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByTestId("empty-figure")).toHaveLength(4);
+  });
+
+  test("renders per-lane earned autonomy badges, tightens/loosens within bounds, and locks unearned or demoted lanes", () => {
+    const onAdjust: Mock<
+      (
+        lane: ClosedLoopAutonomyLaneSummary,
+        targetLevel: AutonomyTrustLevel,
+      ) => void
+    > = jest.fn();
+    const onDecide: Mock<
+      (
+        item: ClosedLoopPendingApprovalItem,
+        action: UnifiedApprovalDecisionAction,
+      ) => void
+    > = jest.fn();
+
+    const earnedLane: ClosedLoopAutonomyLaneSummary = makeLane();
+    const demotedLane: ClosedLoopAutonomyLaneSummary = makeLane({
+      taskType: CodeFixTaskType.ImproveTracing,
+      label: "Tracing Hygiene",
+      earnedLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+      activeLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+      isDemoted: true,
+      demotionReason: "Instantly demoted after regression on PR #404.",
+      canLoosen: false,
+      canTighten: true,
+    });
+    const manualLane: ClosedLoopAutonomyLaneSummary = makeLane({
+      taskType: CodeFixTaskType.FixException,
+      label: "Exception Fixes",
+      earnedLevel: AutonomyTrustLevel.Manual,
+      activeLevel: AutonomyTrustLevel.Manual,
+      verifiedStreak: 0,
+      sampleCount: 1,
+      verifiedCount: 0,
+      verifiedRatePercent: null,
+      nextLevel: AutonomyTrustLevel.AutoPullRequest,
+      nextLevelSummary: "Need at least 3 decided pull requests for Level 1.",
+      requirementsMet: 1,
+      requirementsTotal: 3,
+      canLoosen: false,
+      canTighten: false,
+    });
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverviewView
+          data={makeOverviewData({
+            autonomyLanes: [earnedLane, demotedLane, manualLane],
+          })}
+          routes={TEST_ROUTES}
+          onAdjustAutonomy={onAdjust}
+          onDecideApproval={onDecide}
+        />
+      </MemoryRouter>,
+    );
+
+    const lanesSection: HTMLElement = screen.getByTestId(
+      CLOSED_LOOP_AUTONOMY_LANES_TEST_ID,
+    );
+
+    // Earned Level 3 lane: toggle Auto-merge on -> Level 3, Tighten -> Level 1, Loosen -> Level 3.
+    const autoMergeToggle: HTMLElement = within(lanesSection).getByTestId(
+      `closed-loop-auto-merge-toggle-${CodeFixTaskType.ImproveLogging}`,
+    );
+    fireEvent.click(autoMergeToggle);
+    expect(onAdjust).toHaveBeenCalledWith(
+      earnedLane,
+      AutonomyTrustLevel.AutoMergeCanary,
+    );
+
+    fireEvent.click(
+      within(lanesSection).getByTestId(
+        `closed-loop-tighten-${CodeFixTaskType.ImproveLogging}`,
+      ),
+    );
+    expect(onAdjust).toHaveBeenCalledWith(
+      earnedLane,
+      AutonomyTrustLevel.AutoPullRequest,
+    );
+
+    fireEvent.click(
+      within(lanesSection).getByTestId(
+        `closed-loop-loosen-${CodeFixTaskType.ImproveLogging}`,
+      ),
+    );
+    expect(onAdjust).toHaveBeenCalledWith(
+      earnedLane,
+      AutonomyTrustLevel.AutoMergeCanary,
+    );
+
+    // Demoted lane shows Demoted pill and disables Loosen.
+    expect(
+      within(lanesSection).getByTestId(
+        `closed-loop-lane-demoted-pill-${CodeFixTaskType.ImproveTracing}`,
+      ),
+    ).toHaveTextContent("Demoted");
+    expect(
+      within(lanesSection).getByTestId(
+        `closed-loop-lane-demotion-${CodeFixTaskType.ImproveTracing}`,
+      ),
+    ).toHaveTextContent("PR #404");
+    expect(
+      within(lanesSection).getByTestId(
+        `closed-loop-loosen-${CodeFixTaskType.ImproveTracing}`,
+      ),
+    ).toBeDisabled();
+
+    // Level 0 unearned lane disables both Tighten and Loosen.
+    expect(
+      within(lanesSection).getByTestId(
+        `closed-loop-tighten-${CodeFixTaskType.FixException}`,
+      ),
+    ).toBeDisabled();
+    expect(
+      within(lanesSection).getByTestId(
+        `closed-loop-loosen-${CodeFixTaskType.FixException}`,
+      ),
+    ).toBeDisabled();
+  });
+
+  test("keeps More settings collapsed by default, expands on click, and opens automatically at #safety-guards anchor", () => {
+    const onAdjust: Mock<
+      (
+        lane: ClosedLoopAutonomyLaneSummary,
+        targetLevel: AutonomyTrustLevel,
+      ) => void
+    > = jest.fn();
+    const onDecide: Mock<
+      (
+        item: ClosedLoopPendingApprovalItem,
+        action: UnifiedApprovalDecisionAction,
+      ) => void
+    > = jest.fn();
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverviewView
+          data={makeOverviewData({
+            advancedSettings: {
+              projectAiEnabled: true,
+              projectAutoMergeOptIn: false,
+              optedInTaskTypes: [],
+              sloDeploymentsAllowed: false,
+              frozenSloCount: 2,
+              evaluatedSloCount: 5,
+              activePolicyRuleCount: 4,
+              autoRemediationRuleCount: 2,
+              connectedRepositoryCount: 3,
+              productionReviewEnabledRepositoryCount: 2,
+              sandboxMode: "isolated-container",
+              sandboxRuntimeLabel: "gVisor",
+            },
+          })}
+          routes={TEST_ROUTES}
+          onAdjustAutonomy={onAdjust}
+          onDecideApproval={onDecide}
+        />
+      </MemoryRouter>,
+    );
+
+    const moreSettings: HTMLElement = screen.getByTestId(
+      CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
+    );
+    const foldToggle: HTMLElement = within(moreSettings).getByRole("button", {
+      name: /More settings/i,
+    });
+    // Folded by default!
+    expect(foldToggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(foldToggle).getByText(/Safety Guards/i)).toBeInTheDocument();
+    expect(within(foldToggle).getByText("2 SLOs frozen")).toBeInTheDocument();
+
+    // Clicking expands the fold.
+    fireEvent.click(foldToggle);
+    expect(foldToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(moreSettings).getByTestId("closed-loop-slo-gate-pill"),
+    ).toHaveTextContent("2 SLOs frozen");
+    expect(
+      within(moreSettings).getByTestId("closed-loop-sandbox-pill"),
+    ).toHaveTextContent("Isolated container");
+    expect(
+      within(moreSettings).getByTestId("closed-loop-related-link-slos"),
+    ).toHaveAttribute("href", TEST_ROUTES.slos.toString());
+
+    cleanup();
+
+    // Opening directly at the card anchor (#safety-guards) opens the fold immediately.
+    window.history.replaceState(null, "", `#${SAFETY_GUARDS_PLACE}`);
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverviewView
+          data={makeOverviewData()}
+          routes={TEST_ROUTES}
+          onAdjustAutonomy={onAdjust}
+          onDecideApproval={onDecide}
+        />
+      </MemoryRouter>,
+    );
+
+    const anchoredSection: HTMLElement = screen.getByTestId(
+      CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
+    );
+    const anchoredToggle: HTMLElement = within(anchoredSection).getByRole(
+      "button",
+      { name: /More settings/i },
+    );
+    expect(anchoredToggle).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
+describe("ClosedLoopOverview page integration", () => {
+  beforeEach(() => {
+    goTo(`/dashboard/${PROJECT_ID}/ai/insights/autonomy`);
+    Toast.dismissAll();
+
+    jest.spyOn(ModelAPI, "getCommonHeaders").mockReturnValue({});
+    jest.spyOn(ModelAPI, "getItem").mockResolvedValue({
+      enableAi: true,
+    } as unknown as Project);
+  });
+
+  afterEach(() => {
+    cleanup();
+    Toast.dismissAll();
+    jest.restoreAllMocks();
+  });
+
+  test("loads overview, updates autonomy preference on click, and shows non-blocking toast", async () => {
+    const initial: ClosedLoopOverviewData = makeOverviewData({
+      pendingApprovals: [makePendingApproval()],
+      pendingApprovalsTotalCount: 1,
+    });
+    const updatedResponse: ClosedLoopAutonomyAdjustmentResponse = {
+      lane: makeLane({
+        activeLevel: AutonomyTrustLevel.AutoMergeCanary,
+        activeLevelLabel: "Level 3: Policy-Gated Auto-Merge into Canary",
+        isOptedIn: true,
+        canLoosen: false,
+        canTighten: true,
+      }),
+      projectAutoMergeOptIn: true,
+      optedInTaskTypes: [CodeFixTaskType.ImproveLogging],
+    };
+
+    const apiPostSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(API, "post")
+      .mockImplementation((async (args: {
+        url: { toString: () => string };
+      }): Promise<HTTPResponse<JSONObject>> => {
+        const urlStr: string = args.url.toString();
+
+        if (urlStr.endsWith(CLOSED_LOOP_OVERVIEW_SUMMARY_PATH)) {
+          return new HTTPResponse<JSONObject>(
+            200,
+            initial as unknown as JSONObject,
+            {},
+          );
+        }
+
+        if (urlStr.endsWith(CLOSED_LOOP_OVERVIEW_AUTONOMY_PATH)) {
+          return new HTTPResponse<JSONObject>(
+            200,
+            updatedResponse as unknown as JSONObject,
+            {},
+          );
+        }
+
+        if (urlStr.endsWith("/unified-approval/decide")) {
+          return new HTTPResponse<JSONObject>(200, { ok: true }, {});
+        }
+
+        return new HTTPResponse<JSONObject>(200, {}, {});
+      }) as unknown as typeof API.post);
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverview
+          pageRoute={RouteMap[PageMap.AI_INSIGHTS_CLOSED_LOOP] as Route}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("closed-loop-loading")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("closed-loop-overview-view"),
+      ).toBeInTheDocument();
+    });
+
+    const toggle: HTMLElement = screen.getByTestId(
+      `closed-loop-auto-merge-toggle-${CodeFixTaskType.ImproveLogging}`,
+    );
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(
+          `closed-loop-lane-level-${CodeFixTaskType.ImproveLogging}`,
+        ),
+      ).toHaveTextContent("Level 3: Policy-Gated Auto-Merge");
+    });
+
+    expect(apiPostSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          taskType: CodeFixTaskType.ImproveLogging,
+          targetLevel: AutonomyTrustLevel.AutoMergeCanary,
+        },
+      }),
+    );
+    expect(Toast.getToasts().length).toBeGreaterThan(0);
+
+    // Approve pending item from strip.
+    fireEvent.click(
+      screen.getByTestId(
+        `closed-loop-approve-${initial.pendingApprovals[0]!.id}`,
+      ),
+    );
+
+    await waitFor(() => {
+      expect(apiPostSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            engine: UnifiedApprovalEngine.AutoRemediation,
+            action: UnifiedApprovalDecisionAction.Approve,
+          }),
+        }),
+      );
+      expect(
+        screen.getByTestId(
+          `closed-loop-approve-${initial.pendingApprovals[0]!.id}`,
+        ),
+      ).not.toBeDisabled();
+    });
+  });
+
+  test("renders ErrorMessage with retry when overview fetch fails", async () => {
+    jest
+      .spyOn(API, "post")
+      .mockResolvedValue(
+        new HTTPErrorResponse(
+          500,
+          { message: "Database temporarily unavailable." },
+          {},
+        ),
+      );
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverview
+          pageRoute={RouteMap[PageMap.AI_INSIGHTS_CLOSED_LOOP] as Route}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("closed-loop-error")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText(/Database temporarily unavailable/i),
+    ).toBeInTheDocument();
+  });
+});

@@ -425,6 +425,8 @@
     "Subscribers & Announcements": "Подписчики и объявления",
     "One Status Page per Audience": "Отдельная страница статуса для каждой аудитории",
     "Twilio Integration": "Интеграция с Twilio",
+    "SMS and Call Providers": "Провайдеры SMS и звонков",
+    "Air-Gapped SMS and Calls": "SMS и звонки в изолированной сети",
     "Monitor Templates": "Шаблоны мониторов",
     "Criteria & Statuses": "Критерии и статусы",
     "Monitor Groups": "Группы мониторов",

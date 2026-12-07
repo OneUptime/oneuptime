@@ -723,7 +723,7 @@ export default class CanaryEvaluationService {
         requestedBucketSizeInSeconds > MAX_CANARY_BUCKET_SIZE_SECONDS
       ) {
         throw new BadDataException(
-          `bucketSizeInSeconds must be a whole number between ${MIN_CANARY_BUCKET_SIZE_SECONDS} and ${MAX_CANARY_BUCKET_SIZE_SECONDS}.`,
+          `Send bucketSizeInSeconds as a whole number from ${MIN_CANARY_BUCKET_SIZE_SECONDS} to ${MAX_CANARY_BUCKET_SIZE_SECONDS}.`,
         );
       }
 
@@ -750,11 +750,15 @@ export default class CanaryEvaluationService {
     metricSpecs: Array<CanaryCustomMetricSpec>;
   } {
     if (!request.projectId || !request.projectId.toString().trim()) {
-      throw new BadDataException("projectId is required.");
+      throw new BadDataException(
+        "A canary evaluation needs the project it belongs to.",
+      );
     }
 
     if (!request.serviceId || !request.serviceId.toString().trim()) {
-      throw new BadDataException("serviceId is required.");
+      throw new BadDataException(
+        "A canary evaluation needs the service whose canary it compares.",
+      );
     }
 
     const baselineVersion: string = (request.baselineVersion || "").trim();
@@ -765,7 +769,7 @@ export default class CanaryEvaluationService {
       baselineVersion.length > SLO_RELEASE_CHECK_MAX_VERSION_LENGTH
     ) {
       throw new BadDataException(
-        `baselineVersion must be a non-empty string of at most ${SLO_RELEASE_CHECK_MAX_VERSION_LENGTH} characters.`,
+        `Send the baseline's version as baselineVersion, at most ${SLO_RELEASE_CHECK_MAX_VERSION_LENGTH} characters long.`,
       );
     }
 
@@ -774,13 +778,13 @@ export default class CanaryEvaluationService {
       canaryVersion.length > SLO_RELEASE_CHECK_MAX_VERSION_LENGTH
     ) {
       throw new BadDataException(
-        `canaryVersion must be a non-empty string of at most ${SLO_RELEASE_CHECK_MAX_VERSION_LENGTH} characters.`,
+        `Send the canary's version as canaryVersion, at most ${SLO_RELEASE_CHECK_MAX_VERSION_LENGTH} characters long.`,
       );
     }
 
     if (baselineVersion === canaryVersion) {
       throw new BadDataException(
-        "baselineVersion and canaryVersion must be different versions.",
+        "The baseline and the canary are the same version. Send two different versions as baselineVersion and canaryVersion.",
       );
     }
 
@@ -799,7 +803,9 @@ export default class CanaryEvaluationService {
       request.endTime.getTime() - request.startTime.getTime();
 
     if (windowMs <= 0) {
-      throw new BadDataException("endTime must be after startTime.");
+      throw new BadDataException(
+        "The evaluation window ends before it starts. Send an endTime after its startTime.",
+      );
     }
 
     if (windowMs > MAX_CANARY_WINDOW_MS) {
@@ -818,7 +824,7 @@ export default class CanaryEvaluationService {
       !ATTRIBUTE_KEY_PATTERN.test(versionAttributeKey)
     ) {
       throw new BadDataException(
-        "versionAttributeKey must be a valid attribute key.",
+        `Send versionAttributeKey as an attribute key of at most ${MAX_CANARY_ATTRIBUTE_KEY_LENGTH} letters, digits, dots, underscores, colons, slashes and hyphens.`,
       );
     }
 

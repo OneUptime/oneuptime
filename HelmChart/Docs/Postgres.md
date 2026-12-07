@@ -380,10 +380,10 @@ What decides it, all three at once:
 
 - `postgresOperator.cnpg.enabled: true`, which installs the bundled operator;
 - the API server does not serve `postgresql.cnpg.io/v1` yet;
-- Helm renders against the cluster (it can read `kube-system`). Under
-  `helm template` (Argo CD, Flux's templating, a pipe into kubectl) nothing
-  changes: the `Cluster` stays in the manifest, and those tools apply CRDs
-  first themselves.
+- Helm renders against the cluster (it can read `kube-system`), as it does
+  for Flux, which installs through Helm. Under `helm template` (Argo CD, a
+  pipe into kubectl) nothing changes: the `Cluster` stays in the manifest, and
+  those tools apply CRDs first themselves.
 
 Helm waits for the Job for as long as `--timeout` allows, five minutes by
 default. On a new cluster the Job waits for the operator's pod and for its own
@@ -553,9 +553,10 @@ CLUSTER=$RELEASE-postgresql-cnpg
 ```
 
 With Argo CD or Flux, turn off automated sync for OneUptime first, and make
-each `helm upgrade` below a change to your values in Git instead. Under
-`helm template` the chart cannot look at the cluster, so it does not check
-step 6 for you.
+each `helm upgrade` below a change to your values in Git instead. Argo CD
+renders the chart with `helm template`, which cannot look at the cluster, so
+there the chart does not check step 6 for you; Flux installs through Helm,
+which does.
 
 1. **Pick the snapshot.** List the backups, oldest first (with Velero in the
    cluster too, write `backups.postgresql.cnpg.io` for `backups`):

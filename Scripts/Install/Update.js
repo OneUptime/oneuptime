@@ -34,7 +34,13 @@ const {
 } = require("./RollbackCheck");
 const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
-const { PRIVATE_MODE } = require("./ConfigFileAccess");
+const { PRIVATE_MODE, unreadableFindingOf } = require("./ConfigFileAccess");
+const {
+  configWriter,
+  writeFileAtomically,
+  notWrittenReasonOf,
+  notWrittenFixOf,
+} = require("./WriteConfig");
 const { checkBeforeUpdate } = require("./OldImages");
 const { scheduleBackups } = require("./BackupSchedule");
 const { askTheApp } = require("./DoctorInContainers");
@@ -149,6 +155,8 @@ const {
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
+// What the operator ran, unless npm run upgrade or npm run rollback runs this.
+const UPDATE_COMMAND = "npm run update";
 
 // The branches of the release channels APP_TAG names (#12895).
 const RELEASE_BRANCH = "release";
@@ -1240,10 +1248,20 @@ const moveCheckout = (plan, options) => {
 };
 
 /*
+ * How pinAppTag and mergeConfig write config.env: `options.writer`, the one
+ * of the update they are steps of, which keeps one copy of config.env as
+ * the update found it, or one of their own (WriteConfig.js, #13029).
+ */
+const writerOf = (options) => {
+  return options.writer || configWriter({ fileSystem: options.fileSystem });
+};
+
+/*
  * Sets APP_TAG in config.env to the release ONEUPTIME_UPDATE_TO picked, so
  * npm start runs its images. Without config.env, makes it from the release's
  * config.example.env first, as npm start would: private, mode 600, as it
- * holds every password and key (ConfigFileAccess.js).
+ * holds every password and key (ConfigFileAccess.js). Throws what a write
+ * failed with: config.env is then as it was (WriteConfig.js).
  */
 const pinAppTag = (options) => {
   const fileSystem = options.fileSystem || fs;
@@ -1256,23 +1274,27 @@ const pinAppTag = (options) => {
       return false;
     }
 
-    fileSystem.writeFileSync(
+    writeFileAtomically(
       configPath,
-      fileSystem.readFileSync(templatePath, "utf8"),
-      { mode: PRIVATE_MODE },
+      setSetting(
+        fileSystem.readFileSync(templatePath, "utf8"),
+        "APP_TAG",
+        options.tag,
+      ),
+      { fileSystem: options.fileSystem, mode: PRIVATE_MODE },
     );
     log(
       ok(
         "Created config.env from config.example.env. Your settings live there.",
       ),
     );
-  }
+  } else {
+    const before = fileSystem.readFileSync(configPath, "utf8");
+    const after = setSetting(before, "APP_TAG", options.tag);
 
-  const before = fileSystem.readFileSync(configPath, "utf8");
-  const after = setSetting(before, "APP_TAG", options.tag);
-
-  if (after !== before) {
-    fileSystem.writeFileSync(configPath, after);
+    if (after !== before) {
+      writerOf(options).write(configPath, after);
+    }
   }
 
   log(
@@ -1290,7 +1312,8 @@ const pinAppTag = (options) => {
  * the new one, or names it (ChangedDefaults.js). `release`: the release
  * being updated to, which the comment above a moved setting names; `keep`:
  * this update's ONEUPTIME_KEEP_OLD_DEFAULTS. Returns whether it wrote
- * config.env.
+ * config.env; throws what the write failed with, and config.env is then as
+ * it was (WriteConfig.js).
  */
 const mergeConfig = (options) => {
   const fileSystem = options.fileSystem || fs;
@@ -1332,7 +1355,7 @@ const mergeConfig = (options) => {
   });
 
   if (moved.contents !== before) {
-    fileSystem.writeFileSync(configPath, moved.contents);
+    writerOf(options).write(configPath, moved.contents);
   }
 
   // Each setting added, by name: it sits under the template's comment.
@@ -1462,7 +1485,7 @@ const handlePreUpdateBackup = (options) => {
 
   log(
     warn(
-      "Reminder: back up PostgreSQL (npm run backup) and config.env (ENCRYPTION_SECRET) before upgrading. Set ONEUPTIME_RUN_BACKUP=true to back up automatically, or ONEUPTIME_SKIP_BACKUP=true to silence this reminder.",
+      "Reminder: back up PostgreSQL (npm run backup) and config.env (ENCRYPTION_SECRET) before upgrading. ONEUPTIME_RUN_BACKUP=true npm run update backs up first, and ONEUPTIME_SKIP_BACKUP=true npm run update updates without this reminder: both are read from the shell, not config.env.",
     ),
   );
   return { ok: true, action: "warned" };
@@ -1951,6 +1974,10 @@ const goingBack = (options) => {
  * the disk check and before the backup. facts: { from, runs, targetVersion,
  * pendingMigrations() }. beforeChanges resolves to false to stop the update,
  * having said why.
+ *
+ * `command`: what the operator ran, which a line that says what to run
+ * again names - npm run update unless npm run upgrade or npm run rollback
+ * says otherwise.
  */
 const run = async (options) => {
   const given = options || {};
@@ -1963,6 +1990,37 @@ const run = async (options) => {
     given.argv !== undefined ? given.argv : process.argv.slice(2),
     env,
   );
+  const rollback = given.rollback || null;
+
+  // npm run upgrade says its own (Upgrade.js, #12894).
+  if (!rollback && given.heading !== false) {
+    log("Updating OneUptime:");
+  }
+
+  /*
+   * A config.env this user cannot read (#13038): someone else's, as in a
+   * folder several people run the scripts in, private to its owner
+   * (ConfigFileAccess.js). Every read of it below would find no setting at
+   * all - no APP_TAG, so neither the channel nor the edition - and the merge
+   * would stop on EACCES once the checkout had moved, leaving the checkout on
+   * the new release and config.env on the old. So it stops here, before
+   * anything moves, saying whose it is and what to run.
+   */
+  const unreadable = unreadableFindingOf(
+    path.join(cwd, "config.env"),
+    given.command || UPDATE_COMMAND,
+    { fileSystem: given.fileSystem, uid: given.uid, platform: given.platform },
+  );
+
+  if (unreadable) {
+    log(
+      stop(
+        `${unreadable.message} Nothing was updated or restarted, and the checkout is where it was.`,
+      ),
+    );
+    log(`    ${unreadable.fix}`);
+    return 1;
+  }
 
   const checkoutVersion = readPackageVersion(cwd, fileSystem);
   const appTag = readConfigSetting(cwd, "APP_TAG", fileSystem);
@@ -1972,13 +2030,7 @@ const run = async (options) => {
       ? ENTERPRISE_TAG_PREFIX
       : "";
 
-  const rollback = given.rollback || null;
   const restoring = rollback && rollback.restore ? rollback.backup : null;
-
-  // npm run upgrade says its own (Upgrade.js, #12894).
-  if (!rollback && given.heading !== false) {
-    log("Updating OneUptime:");
-  }
 
   // A release bundle in place of GitHub and Docker Hub, checked before anything moves (#12978).
   const bundle =
@@ -2300,23 +2352,68 @@ const run = async (options) => {
     return 1;
   }
 
-  if (plan.kind === "release") {
-    pinAppTag({
+  /*
+   * config.env, written whole or not at all, after one copy of it as this
+   * update found it (WriteConfig.js, #13029). A write that fails - on a full
+   * disk - leaves it whole, and the update stops before anything is pulled
+   * or restarted; run again, it finds the checkout moved and writes the rest.
+   */
+  const writer = configWriter({ fileSystem: given.fileSystem });
+
+  try {
+    if (plan.kind === "release") {
+      pinAppTag({
+        cwd: cwd,
+        log: log,
+        fileSystem: given.fileSystem,
+        writer: writer,
+        tag: `${tagPrefix}${plan.tag}`,
+      });
+    }
+
+    mergeConfig({
       cwd: cwd,
       log: log,
       fileSystem: given.fileSystem,
-      tag: `${tagPrefix}${plan.tag}`,
+      writer: writer,
+      // The checkout has moved: its package.json is the release updated to.
+      release: readPackageVersion(cwd, fileSystem) || "",
+      keep: flags.keepOldDefaults,
     });
+  } catch (error) {
+    // Only APP_TAG is written before the merge, and only for a release.
+    const config = writer.backupPath
+      ? `config.env has APP_TAG ${tagPrefix}${plan.tag} now, but could not take the rest of this update's changes, so it is otherwise as it was`
+      : "config.env could not be changed, so it is as it was";
+    const checkout =
+      plan.kind === "release"
+        ? `The checkout is at ${plan.tag} now, and nothing`
+        : plan.move
+          ? "The checkout has moved, and nothing"
+          : "Nothing";
+
+    log(
+      stop(
+        `${config}: ${notWrittenReasonOf(error)}. ${checkout} was pulled or restarted.`,
+      ),
+    );
+    log(
+      `    ${
+        restoring
+          ? `The database is the backup ${restoring} now, and OneUptime is stopped. Once config.env can be written, start ${plan.tag} on it: ${PIN_COMMAND} ${tagPrefix}${plan.tag} && npm start`
+          : notWrittenFixOf(error, given.command || UPDATE_COMMAND)
+      }`,
+    );
+    return 1;
   }
 
-  mergeConfig({
-    cwd: cwd,
-    log: log,
-    fileSystem: given.fileSystem,
-    // The checkout has moved: its package.json is the release updated to.
-    release: readPackageVersion(cwd, fileSystem) || "",
-    keep: flags.keepOldDefaults,
-  });
+  if (writer.backupPath) {
+    log(
+      ok(
+        `config.env as it was before this update: ${path.basename(writer.backupPath)}.`,
+      ),
+    );
+  }
 
   /*
    * The release that ran until now, as read from it: npm start moves it to
